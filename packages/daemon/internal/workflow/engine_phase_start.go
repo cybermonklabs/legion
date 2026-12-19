@@ -115,7 +115,7 @@ type moveStart struct {
 //   - The take of a merge already made where the move takes it (mergeClosesAtMove, closeMerged):
 //     the merge's own move, into verifying, where the close waits, or into done, where it waits
 //     for nothing. A merge into another issue's branch takes nothing, and the issue stays in
-//     merging until a person for a root, or a person or its architect for a child, writes done and
+//     merging until a person for a root, or the controller or a person for a child, writes done and
 //     ends the standing step. The issues beneath the issue are a term of what its close waits for
 //     (record.CloseFacts.Beneath), so the issue waits for them in verifying, and the document of
 //     its close wait names them (enterVerifying).
@@ -198,15 +198,16 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 }
 
 // mergeClosesAtMove is whether a move into into takes the merge of its issue on pr, its pull
-// request row, nil for none: pr merged before the move into merging (record.MergedInMerging), into
-// no other Legion issue's branch (record.PullRequest.MergedIntoIssueBase). The move takes it
+// request row, nil for none: pr merged before the move into merging (record.MergedInMerging) as
+// the issue's merge (record.IssueMerged). The move takes it
 // (closeMerged): the issue waits in verifying for its close, or closes where its close waits for
-// nothing. A merge into such a branch takes nothing, at the move as at the merge (merged) and the
+// nothing. A merge into another issue's branch that is no merge of the issue takes nothing, at the
+// move as at the merge (merged) and the
 // boot's sweep (sweepMerged): the issue stays in merging. It is the statement that the move's take
 // (startMove) and the task of the retro beside the merge (handRetroTask) read, so that the task
 // says the merger merges beside it only where a merger starts.
 func mergeClosesAtMove(pr *record.PullRequest, into phase.Phase) bool {
-	return record.MergedInMerging(pr, into) && !pr.MergedIntoIssueBase
+	return record.MergedInMerging(pr, into) && record.IssueMerged(pr)
 }
 
 // markRunStarted records that issue's run started now, at its own first phase: the run of issue
@@ -306,14 +307,14 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 // here.
 //
 // It is the one place a child's first phase starts the child's architect (a later phase start
-// starts a failed one again, reviveArchitect), because every door into a child's run — an
-// architect's release_children or rerun_child, a person's todo under a live tree, the close of the
+// starts a failed one again, reviveArchitect), because every door into a child's run — the
+// managing architect's todo in Dispatch, a person's todo under a live tree, the close of the
 // last issue a child waited on — reaches the child's first phase only here. A start in each door
 // would start an architect for a child that then waits at admitted for a slot, and build a pod
 // for it. The start is the plain one (gateOpened's), with no task: the architect's catch-up at
 // its launch's ready tells it the child and every issue under it (claimReady). Starting a claim
-// that already exists resumes its session, so a child that comes back — a rerun, a person's move
-// back to todo — gets the architect that worked it before (in a new session once supervise's
+// that already exists resumes its session, so a child that comes back — a person's move back to
+// todo — gets the architect that worked it before (in a new session once supervise's
 // Machine.forgetSession has dropped the old one). A root's architect is admission's, started
 // when its tree was admitted, so a root's first phase starts no architect.
 //
@@ -380,17 +381,18 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 
 // gateOpened moves an admitted member of a tree whose gate is open into the first step of its
 // plan, behind a row creating its branch (record.IssueBranch): its first worker's start waits for
-// that row, so no worker's push is the one that creates the branch. A member whose earlier row a
-// linger dropped, or one admitted before the daemon queued such rows, gets its row here. The plan
-// is settled first (planFirstStep). issue stands at admitted: it is a member the waiting line
-// offers its first step (record.LineFirstPhase). Whatever the plan's count of tasks, each task
-// whose needs are done starts at its first step (startReady), which writes the plan node after the
-// first task's status and tells the architect the gate's opening once, after that task's start
-// (noticeFor). The gate's opening is the move out of admitted (Table's one row of
-// TriggerGateOpened): an issue that has left admitted starts nothing and tells nothing at a second
-// opening, and a tree that lingers starts nothing, as no move runs in it. A run with no plan rows,
-// which the first step settles for no issue Legion records, moves out of admitted on today's line
-// (transition on noPlanScope).
+// that row, so no worker's push is the one that creates the branch. A member whose earlier row
+// finished without acting while its tree had left the workflow (record.IssueBranch), or one
+// admitted before the daemon queued such rows, gets its row here. The plan is settled first
+// (planFirstStep). issue stands at admitted: it is a member the waiting line offers its first step
+// (record.LineFirstPhase). Whatever the plan's count of tasks, each task whose needs are done
+// starts at its first step (startReady), which writes the plan node after the first task's status
+// and tells the architect the gate's opening once, after that task's start (noticeFor). The gate's
+// opening is the move out of admitted (Table's one row of TriggerGateOpened): an issue that has
+// left admitted starts nothing and tells nothing at a second opening, and a tree that has left
+// the workflow starts nothing, as no move runs in it. A run with no plan rows, which the first
+// step settles for no issue Legion records, moves out of admitted on today's line (transition on
+// noPlanScope).
 //
 // A child's own architect starts between the branch row and the first worker's start
 // (StartFirstPhase says why here): the start childArchitectStart writes, with no phase, entry or
@@ -422,7 +424,7 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	if stored == nil {
 		return e.transition(ctx, tx, noPlanScope(issue), TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{}, nil, "")
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase != phase.Admitted {
+	if treeLeft, err := record.TreeLeft(ctx, e.store, tx, issue.Tree); err != nil || treeLeft || issue.Phase != phase.Admitted {
 		return err
 	}
 	return e.startReady(ctx, tx, issue, stored, TriggerGateOpened, "the design gate opened")

@@ -177,11 +177,10 @@ func (d *droppingDispatch) moveBy(t *testing.T, key, changed string, by dispatch
 	for _, link := range d.links[key] {
 		externalLinks = append(externalLinks, map[string]any{"url": link.URL, "kind": link.Kind})
 	}
+	// Dispatch's issue payload always names its parent, null for a root (model.Issue's parent has no
+	// omitempty), and the daemon reads an event that omits it as partial.
 	payload := map[string]any{"key": key, "status": summary.Status, "title": summary.Title, "rank": summary.Rank, "labels": labels,
-		"resolved_repo": summary.ResolvedRepo, "external_links": externalLinks, "changed": []string{changed}}
-	if summary.Parent != nil {
-		payload["parent"] = *summary.Parent
-	}
+		"resolved_repo": summary.ResolvedRepo, "external_links": externalLinks, "changed": []string{changed}, "parent": summary.Parent}
 	raw := issueEvent(key, summary.LastSeq, "issue.updated", by, payload)
 	if d.logs == nil {
 		d.logs = map[string][]json.RawMessage{}
@@ -206,9 +205,9 @@ func (d *droppingDispatch) assertNoWrite(t *testing.T) {
 	t.Helper()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if len(d.statuses) != 0 || len(d.handOvers) != 0 || len(d.messages) != 0 || len(d.acceptanceWrites) != 0 || len(d.markedWrites) != 0 {
-		t.Fatalf("the daemon wrote to Dispatch: statuses %v, hand-overs %v, messages %v, acceptance writes %v, marked writes %v",
-			d.statuses, d.handOvers, d.messages, d.acceptanceWrites, d.markedWrites)
+	if len(d.statuses) != 0 || len(d.messages) != 0 || len(d.acceptanceWrites) != 0 || len(d.markedWrites) != 0 {
+		t.Fatalf("the daemon wrote to Dispatch: statuses %v, messages %v, acceptance writes %v, marked writes %v",
+			d.statuses, d.messages, d.acceptanceWrites, d.markedWrites)
 	}
 }
 
@@ -324,7 +323,7 @@ func (r *issueReconcileRig) assertRepaired(t *testing.T, key, field, recorded, n
 }
 
 // reconcileView is what the reconcile's tests read of an issue: where its record stands, the
-// Dispatch status and sequence it last took, its label, whether it lingers and whether it holds
+// Dispatch status and sequence it last took, its label, whether it left the workflow and whether it holds
 // an admission slot.
 type reconcileView struct {
 	Phase           phase.Phase
@@ -333,7 +332,7 @@ type reconcileView struct {
 	LastDispatchSeq int64
 	OwnState        record.IssueState
 	HandedOver      bool
-	Lingers         bool
+	Left            bool
 	Slot            bool
 }
 
@@ -346,7 +345,7 @@ func viewOf(t *testing.T, pool *store.Pool, key string) reconcileView {
 			return err
 		}
 		view = reconcileView{Phase: issue.Phase, Status: issue.Status, DispatchStatus: issue.DispatchStatus, LastDispatchSeq: issue.LastDispatchSeq,
-			OwnState: issue.OwnState, HandedOver: issue.HandedOver, Lingers: issue.LingerUntil != nil}
+			OwnState: issue.OwnState, HandedOver: issue.HandedOver, Left: issue.Left()}
 		slots, err := records.Slots(ctx, tx)
 		view.Slot = slices.ContainsFunc(slots, func(slot record.Slot) bool { return slot.Issue == key })
 		return err

@@ -512,12 +512,11 @@ func TestTheGatesRequestIsNoPersonsActWhateverTheOrder(t *testing.T) {
 }
 
 // parkedAskRoot is LEGION-208 as a person's park leaves a root that ran: its phase done, its tree
-// lingering, in backlog, so nobody in its tree hears a decision made on it (relayParkedDecision).
+// parked in backlog, so nobody in its tree hears a decision made on it (relayParkedDecision).
 func parkedAskRoot() record.Issue {
-	until := time.Date(2026, 9, 26, 0, 0, 0, 0, time.UTC)
 	return record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 		Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "U",
-		HandedOver: true, LastDispatchSeq: 1, LingerUntil: &until}
+		HandedOver: true, LastDispatchSeq: 1}
 }
 
 // keptDecision is the decision LEGION-208 keeps under ref, nil when it keeps none.

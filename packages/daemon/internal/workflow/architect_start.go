@@ -20,8 +20,8 @@ import (
 const (
 	// ArchitectFreshTreeLabel is in the task of a tree nobody has architected.
 	ArchitectFreshTreeLabel = "its tree is open at generation"
-	// ArchitectCarriedPhaseLabel is in the task of a root a hand-over carried in.
-	ArchitectCarriedPhaseLabel = "in the run a hand-over carried it into"
+	// ArchitectCarriedPhaseLabel is in the task of a root an orphan's carry created.
+	ArchitectCarriedPhaseLabel = "in the run its admission as a root of its own carried it into"
 	// ArchitectGateRowsLabel is in the task of a root that holds design gate rows while its gate
 	// is not open.
 	ArchitectGateRowsLabel = "its design gate already stands part way"
@@ -49,30 +49,33 @@ type ArchitectStart struct {
 	// is open at, the phase it stands in and whether its run has stood in a phase of its own
 	// (record.Issue.TakenBack).
 	Root record.Issue
-	// Carried says a hand-over carried the root in at the generation it stands at, which the
-	// hand-over row of that generation says (ArchitectCarried): the root stands in the run that
-	// hand-over carried it into, in the phase that came with it or in one it has moved to since,
-	// which the record does not tell apart (ArchitectAtWork says why). The derivation reads it for
-	// a root past phase.Admitted alone, so the reader reads that row for such a root alone.
+	// Carried says an orphan's carry created the root at the generation it stands at, which the
+	// carry's row of that generation says (ArchitectCarried): the root stands in the run the
+	// carry brought from the tree it left, in the phase that came with it or in one it has moved
+	// to since, which the record does not tell apart (ArchitectAtWork says why). The derivation
+	// reads it for a root past phase.Admitted alone, so the reader reads that row for such a root
+	// alone.
 	Carried bool
-	// GateCarried says the hand-over that carried the root in brought its design gate with it
-	// (record.HandedOverRoot.GateCarried), which it does where the tree it left had one. A tree
-	// whose root was reopened in its linger has its gate cleared, so its children are handed over
-	// with none, and their architects register their own steps
-	// (internal/prompts/roles/architect-root.md). The reader reads it with Carried.
+	// GateCarried says the carry that created the root brought its old root's design gate with it
+	// (record.HandedOverRoot.GateCarried), which it does where the tree it left had one. A root's
+	// re-admission clears its tree's gate with the generation (Engine.ClearTreeGeneration), so an
+	// orphan that leaves the tree before its architect registers the gate again carries none, and
+	// the orphan's architect registers its own steps (internal/prompts/roles/architect-root.md).
+	// The reader reads it with Carried.
 	GateCarried bool
 	// PhaseFinished says the phase a carried root stands in is over by its own terminating fact
-	// (PhaseFinished): it stands in merging and its pull request has merged, so the daemon starts
-	// no worker of that phase again: the promotion that opens its tree passes it over (admit's
-	// startMidPhaseMembers). The reader reads it for a carried root alone, the one root whose task
-	// names that phase's worker.
+	// for every task at its merge (StepFinished's rule, carriedPhaseFinishedBy): it stands in
+	// merging and the own pull request of each such task has merged, so the daemon starts no
+	// worker of that phase again: the promotion that opens its tree passes each such step over
+	// (admit's startMidPhaseMembers). The reader reads it for a carried root alone, the one root
+	// whose task names that phase's worker.
 	PhaseFinished bool
 	// StackedMerge is the pull request whose merge finished a carried root's phase (PhaseFinished)
-	// where that merge went into another issue's branch (record.PullRequest.MergedIntoIssueBase),
+	// where that merge went into another issue's branch (record.MergedIntoIssueBranch),
 	// nil for every other root. Such a merge is no merge of the root: it closes nothing and moves no
 	// phase (merged, transition), so the root stays in merging until a person closes it, and its
 	// task says so in the words the merge's notice uses (otherIssueBaseReason). The reader reads it
-	// with PhaseFinished, from the one row that answers both (phaseFinishedBy).
+	// with PhaseFinished, from the one row that answers both (carriedPhaseFinishedBy).
 	StackedMerge *record.PullRequest
 	// Runs is the root's open runs (record.Store.OpenRuns), which say the role that works the phase
 	// a carried root stands in (record.Issue.RunWorkerAt), whose start its task names. The reader
@@ -114,7 +117,7 @@ type ArchitectStart struct {
 }
 
 // ArchitectStartOf reads from the record what the first task of root's architect is derived from
-// (ArchitectStart), all but Decided: whether a hand-over carried the root in at its generation
+// (ArchitectStart), all but Decided: whether an orphan's carry created the root at its generation
 // and whether it brought a design gate with it (ArchitectCarried) and, for such a root, whether
 // its phase is over by its own terminating fact (PhaseFinished) and whether that fact is a merge
 // into another issue's branch (StackedMerge), the design gate rows it holds under steps, the
@@ -130,17 +133,16 @@ type ArchitectStart struct {
 // task's own decisions are claimed by that task, so the unclaimed read would pass over them
 // (record.Store.UnclaimedKept), and it takes a lock on every decision of the tree besides.
 //
-// The hand-over row is read only for a root past phase.Admitted, the one root the derivation
-// reads Carried for (its first rule, and its rule 0 where a hand-over carried the root in). At
-// admission's promotion that row already stands for a root a hand-over carried in with its phase:
-// the re-admission that carried it (admit's readmit) writes
-// it at the generation it opens, in the promotion's own pass or one before it, and nothing raises
-// a queued root's generation before its promotion. A root whose mark says it left another tree
-// without its run (record.Issue.HandedOverFrom) holds no row, and it stands at phase.Admitted,
-// where Carried decides nothing. So the row gives the promotion the answer the mark gave it, and
-// every reader after the promotion, whose write clears the mark, the same answer again. The pull
-// request PhaseFinished reads is read for a carried root alone, and only in merging, the one phase
-// it answers for, and StackedMerge is read from that same row.
+// The carry's row is read only for a root past phase.Admitted, the one root the derivation reads
+// Carried for (its first rule, and its rule 0 where a carry created the root). At admission's
+// promotion that row already stands for an orphan carried in with its phase: the re-admission that
+// carried it (admit's readmit) writes it at the generation it opens, in the promotion's own pass or
+// one before it, and nothing raises a queued root's generation before its promotion. A root whose
+// mark says it left another tree without its run (record.Issue.HandedOverFrom) holds no row, and
+// it stands at phase.Admitted, where Carried decides nothing. So the row gives the promotion the
+// answer the mark gave it, and every reader after the promotion, whose write clears the mark, the
+// same answer again. The pull requests PhaseFinished reads are read for a carried root alone, and
+// only in merging, the one phase it answers for, and StackedMerge is read from the same rows.
 //
 // Whether a member runs is read in the caller's transaction, at the moment the task is composed,
 // by each of the three that compose it. Admission's promotion composes it (StartArchitect) after
@@ -189,16 +191,50 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 		if start.Runs, err = store.OpenRuns(ctx, tx, []string{root.Key}); err != nil {
 			return ArchitectStart{}, err
 		}
-		finishedBy, err := phaseFinishedByRun(ctx, store, renames, tx, root.Key, root.Phase)
+		finishedBy, err := carriedPhaseFinishedBy(ctx, store, renames, tx, root)
 		if err != nil {
 			return ArchitectStart{}, err
 		}
 		start.PhaseFinished = finishedBy != nil
-		if start.PhaseFinished && finishedBy.MergedIntoIssueBase {
+		if start.PhaseFinished && record.MergedIntoIssueBranch(finishedBy) {
 			start.StackedMerge = finishedBy
 		}
 	}
 	return start, nil
+}
+
+// carriedPhaseFinishedBy is the pull request whose merge finished the merging phase root stands
+// in, by StepFinished's rule on each task of root's plan that stands at its merge and has not
+// ended there, a held or stopped one among them, whose step is no open step until its hold is
+// released: nil while any of them is not finished, the first one's own merge where all are. So
+// another task that merges by itself, its pull request merged into another issue's branch, ends
+// nothing of a task whose own pull request is open. A root that stands in no merging is not
+// finished; a run with no plan rows reads phaseFinishedByRun's row, its one task's.
+func carriedPhaseFinishedBy(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, root record.Issue) (*record.PullRequest, error) {
+	if root.Phase != phase.Merging {
+		return nil, nil
+	}
+	stored, err := store.Plan(ctx, tx, root.Key, root.Generation)
+	if err != nil {
+		return nil, err
+	}
+	if stored == nil {
+		return phaseFinishedByRun(ctx, store, renames, tx, root.Key, root.Phase)
+	}
+	var first *record.PullRequest
+	for _, task := range stored.Tasks {
+		if task.Place.Kind != record.PlaceMerge || task.State == record.TaskDone || task.State == record.TaskLeft {
+			continue
+		}
+		pr, err := taskPhaseFinishedOn(ctx, store, renames, tx, root, stored, task.Task, phase.Merging)
+		if err != nil || pr == nil {
+			return nil, err
+		}
+		if first == nil {
+			first = pr
+		}
+	}
+	return first, nil
 }
 
 // ArchitectStartTask is what a root architect is given with the start its admission queues: the
@@ -217,18 +253,19 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 // stating the tree.
 //
 // The derivation serves two roots: one standing at phase.Admitted, which is where every tree the
-// workflow opens stands, and one a hand-over carried in, past phase.Admitted in the run that
-// hand-over carried it into. It gives every other root nothing. Which of its shapes a root it
+// workflow opens stands, and one an orphan's carry created, past phase.Admitted in the run that
+// carry brought it. It gives every other root nothing. Which of its shapes a root it
 // serves gets is read here rather than by each caller. The first rule that holds wins:
 //
 //  0. The root's open next change carries a request for new work (Requested, D17). Whatever
 //     phase it stands in and whatever its gate, it is told that its work merged, that a request
 //     started this change, and what the request asks of it (requestedTask). It names none of
 //     the change's reasons: the first start of the change's phase names each. Where rule 1's
-//     hand-over carried it in, as it carries a child that a request made a root of its own
-//     (admit's carryGateTo), the hand-over's lines follow the request's (writeCarriedPhase), so
-//     its architect reads that a hand-over made it a root, with the gate where one came.
-//  1. A hand-over carried the root in (Carried) and it is past phase.Admitted. It came into that
+//     carry created it, as the carry does for a child that a request made a root of its own
+//     (admit's carryGateTo), the carry's lines follow the request's (writeCarriedPhase), so its
+//     architect reads that its admission as a root of its own carried it in, with the gate where
+//     one came.
+//  1. An orphan's carry created the root (Carried) and it is past phase.Admitted. It came into that
 //     run with its phase records, its pull request and, where the row says so, its design gate
 //     (GateCarried), so it is told to take up the phase it stands in and that it decomposes
 //     nothing (internal/prompts/roles/architect-root.md, "decompose nothing and release no
@@ -257,9 +294,9 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 //     member of the tree can run here only at generation 1 (rule 4 takes it after), and the task
 //     then says nothing that member makes false (writeFreshTree).
 //
-// A root a hand-over carried in that stands at phase.Admitted falls past rule 1 to rules 3, 4 and
-// 5. That is right: a child handed over before it ever started has no phase of its own to take up,
-// and it writes its own spec like any tree nobody has architected.
+// An orphan that stands at phase.Admitted as a root of its own falls past rule 1 to rules 3, 4
+// and 5. That is right: an orphan admitted before it ever started a phase has no phase of its own
+// to take up, and it writes its own spec like any tree nobody has architected.
 //
 // Four readings of rule 4 are worth stating, because they are easy to get wrong.
 //
@@ -307,7 +344,7 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 // next work, and every clause of it holds of the root the shape is written for.
 // Only the fresh tree is told that nothing else starts it and that no message is coming, and only
 // while no member of its tree runs: it holds no gate row, so no person has a step of it to review,
-// and a child released under its closed gate waits for that gate (api's WaveReleaseResponse). A
+// and a child set todo under its closed gate waits for that gate. A
 // fresh tree whose member runs is told instead that its own first phase waits for its gate. A
 // carried root is told whether the daemon starts the worker of the phase it stands in
 // (admit's startMidPhaseMembers for the phase that came with it, the transition that moved it for
@@ -410,14 +447,14 @@ func writeFreshTree(task *strings.Builder, start ArchitectStart) {
 	task.WriteString(closing)
 }
 
-// writeCarriedPhase writes the task of a root a hand-over carried in. It stands in the run that
-// hand-over carried it into, with the phase records and the pull request the carry brought and,
-// where the hand-over row says so, the design gate (GateCarried), so it is asked for no spec and
-// no decomposition (internal/prompts/roles/architect-root.md).
+// writeCarriedPhase writes the task of a root an orphan's carry created. It stands in the run
+// that carry brought from the tree it left, with the phase records and the pull request the carry
+// brought and, where the carry's row says so, the design gate (GateCarried), so it is asked for no
+// spec and no decomposition (internal/prompts/roles/architect-root.md).
 //
 // The phase it names is the phase the root stands in now, which is the phase that came with it
 // until the root moves on and one of that same run after. The record does not tell the two apart
-// — the hand-over row names no phase, and nothing else the promotion writes says the root still
+// — the carry's row names no phase, and nothing else the promotion writes says the root still
 // stands where the carry put it (ArchitectAtWork says what was read) — so every clause here holds
 // of either. What its closing sentence says turns on that phase. A phase its own terminating fact
 // has already ended (PhaseFinished: merging, its pull request merged) starts no worker: the
@@ -435,9 +472,9 @@ func writeFreshTree(task *strings.Builder, start ArchitectStart) {
 // accepting are the architect's own phases, and a phase no role works, which is held or a wait on
 // a person, starts no worker until the architect retries it or the person answers.
 func writeCarriedPhase(task *strings.Builder, start ArchitectStart) {
-	gate := ", and that hand-over brought no design gate"
+	gate := ", and that admission brought no design gate"
 	if start.GateCarried {
-		gate = ", with the design gate that hand-over brought"
+		gate = ", with the design gate that admission brought"
 	}
 	fmt.Fprintf(task, "%s is yours and stands in %s, %s%s. "+
 		"Take it up in this turn, as your role says: claim it in Dispatch and resume the tree from that phase. "+

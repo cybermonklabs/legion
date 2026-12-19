@@ -21,7 +21,6 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"DispatchClaim":             DispatchClaim{Key: issue},
 		"DispatchCheckState":        DispatchCheckState{Key: issue},
 		"DispatchResultChanged":     DispatchResultChanged{Key: issue},
-		"Handover":                  Handover{Issue: issue},
 		"MergeQueueReadDone":        MergeQueueReadDone{Issue: issue},
 		"CloseChecksRead":           CloseChecksRead{Issue: issue},
 		"MergeSnapshotRead":         MergeSnapshotRead{Issue: issue},
@@ -50,7 +49,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"TaskConfirmed":             TaskConfirmed{Issue: issue},
 		"GateRequestFound":          GateRequestFound{Issue: issue},
 		"CatchUpApplied":            CatchUpApplied{Issue: issue},
-		"LingerExpired":             LingerExpired{Issue: issue},
+		"CloseTree":                 CloseTree{Issue: issue},
 		"CheckReport":               CheckReport{Issue: issue},
 		"CheckWakeDue":              CheckWakeDue{Issue: issue},
 		"CheckLookEnded":            CheckLookEnded{Issue: issue},
@@ -63,7 +62,6 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"TaskJoined":                TaskJoined{Issue: issue},
 	}
 	namesNone := map[string]Fact{
-		"ChildAdoption":               ChildAdoption{Tree: issue, Children: []AdoptedChild{{Issue: issue}}},
 		"DispatchConsumerPosition":    DispatchConsumerPosition{},
 		"ProjectUpdated":              ProjectUpdated{Project: "LEGION"},
 		"ForeignIssue":                ForeignIssue{Key: "OTHER-1"},

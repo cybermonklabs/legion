@@ -2,7 +2,6 @@ import { mayHaveReachedServer, outage, retryAfterMs } from "@legion/contracts/ht
 import {
   type LegionActivityRequest,
   LegionAgentActionResponse,
-  LegionChildRequest,
   LegionClaimRequest,
   LegionCompactResponse,
   LegionControllerGrantRequest,
@@ -69,8 +68,6 @@ import {
   LegionWaitNewsResponse,
   LegionWaitRequest,
   LegionWaitResponse,
-  LegionWaveReleaseRequest,
-  LegionWaveReleaseResponse,
 } from "@legion/contracts/legion-api";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { messageFor } from "@legion/envoy-client/errors";
@@ -377,9 +374,6 @@ export interface LegionDaemonClient {
   readonly intakeDiscard: (
     input: z.input<typeof LegionIntakeDiscardRequest>
   ) => Promise<z.output<typeof LegionIntakeDiscardResponse>>;
-  readonly waveRelease: (
-    input: z.input<typeof LegionWaveReleaseRequest>
-  ) => Promise<z.output<typeof LegionWaveReleaseResponse>>;
   readonly phaseBackward: (
     input: z.input<typeof LegionPhaseBackwardRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
@@ -426,9 +420,6 @@ export interface LegionDaemonClient {
   ) => Promise<z.output<typeof LegionDefectWithdrawResponse>>;
   readonly rootClose: (
     input: z.input<typeof LegionRootCloseRequest>
-  ) => Promise<z.output<typeof LegionEmptyResponse>>;
-  readonly childRerun: (
-    input: z.input<typeof LegionChildRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
   /** The architect's `assign_review` (`POST /legion/v1/reviews/assign`, entry 20261213110235,
    * review-assignment): the reviewer of an issue of its tree reviews one pull request of the
@@ -1197,8 +1188,6 @@ export function createLegionDaemonClient(
       ),
     gateRegister: (input) =>
       post("/legion/v1/gates/register", LegionGateRegisterRequest, LegionEmptyResponse, input),
-    waveRelease: (input) =>
-      post("/legion/v1/waves/release", LegionWaveReleaseRequest, LegionWaveReleaseResponse, input),
     phaseBackward: (input) =>
       post("/legion/v1/phase/backward", LegionPhaseBackwardRequest, LegionEmptyResponse, input),
     phaseRetry: (input) =>
@@ -1225,8 +1214,6 @@ export function createLegionDaemonClient(
       ),
     rootClose: (input) =>
       post("/legion/v1/roots/close", LegionRootCloseRequest, LegionEmptyResponse, input),
-    childRerun: (input) =>
-      post("/legion/v1/children/rerun", LegionChildRequest, LegionEmptyResponse, input),
     reviewAssign: (input) =>
       post("/legion/v1/reviews/assign", LegionReviewAssignRequest, LegionEmptyResponse, input),
     planRegister: (input) =>

@@ -20,7 +20,7 @@ func (e *Engine) readForwardMerge(ctx context.Context, tx pgx.Tx, s TaskScope, p
 	if !record.StandsIn(s.issue, phase.Merging) || pr.State != record.PullRequestOpen || pr.HeadSHA == "" {
 		return nil
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree); err != nil || lingers {
+	if treeLeft, err := record.TreeLeft(ctx, e.store, tx, s.issue.Tree); err != nil || treeLeft {
 		return err
 	}
 	reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
@@ -101,7 +101,7 @@ func forwardMergeReadAt(ctx context.Context, store record.Store, tx pgx.Tx,
 	if err != nil || !record.StandsIn(s.issue, phase.Merging) {
 		return nil, err
 	}
-	if lingers, err := record.TreeLingers(ctx, store, tx, issue.Tree); err != nil || lingers {
+	if treeLeft, err := record.TreeLeft(ctx, store, tx, issue.Tree); err != nil || treeLeft {
 		return nil, err
 	}
 	return pr, nil

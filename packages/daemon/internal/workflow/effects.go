@@ -16,33 +16,37 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// PhaseFinished says whether issue's phase is over by its own terminating fact rather than by its
-// worker's completion, so no worker of it is started or resumed for it. Merging's fact is the pull
-// request of the task that merges being merged, the issue's merge (a merged pull request of
-// another task of its plan finishes no merging), which it reads by the one statement of that rule
+// StepFinished says whether step, a running step of issue, stands in a phase its own terminating
+// fact has ended rather than its worker's completion, so no worker of it is started or resumed for
+// it. Merging's fact is the own pull request of the step's task being merged (taskPhaseFinishedBy):
+// a merged pull request of another task of the plan, one that merges by itself among them,
+// finishes no merging of it, which it reads by the one statement of that rule
 // (record.MergedInMerging, where a pull request the record does not hold is not merged): the merger
-// merges, the daemon merges nothing, and the merge then moves the issue on to verifying
-// (closeMerged), where its close waits for its checks and for the issues beneath it, except a merge
-// into another issue's branch (record.PullRequest.MergedIntoIssueBase), which moves nothing and
-// still leaves the merger nothing to merge. A merge in hand whose close a pull request of the
-// issue's set still holds (setHolds) moves nothing either (dispatch://INFRA-5910 D4), and leaves
-// merging unfinished: its merger keeps working them. Accepting's is the architect's sign-off, which
-// moves the issue on in the transaction that records it, so an issue standing in accepting is
-// always still waiting for it; every other phase ends with its worker's completion, which moves
-// the issue too. A recorded completion answers nothing here: the merger's is recorded and moves no
-// issue. The pull request's state is what it reads, so it reads the row alone: the one the run of
-// the merging task's place names, an ended run's too, and, where that place has no run yet, the
-// row the record ranks for the merge (record.Store.MergeRunPullRequestRow); and of a merge in hand
-// the links of the issue's set, under the configured renames.
-func PhaseFinished(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, issue record.Issue) (bool, error) {
-	pr, err := phaseFinishedByRun(ctx, store, renames, tx, issue.Key, issue.Phase)
+// merges, the daemon merges nothing, and the merge then moves the task on (closeMerged), the
+// issue to verifying at its last merge, where its close waits for its checks and for the issues
+// beneath it, except a merge into another issue's branch that is no merge of the issue
+// (record.MergedIntoIssueBranch), which moves nothing and still leaves the merger nothing to
+// merge. A merge in hand whose close a pull request of the issue's set still holds (setHolds)
+// moves nothing either (dispatch://INFRA-5910 D4), and leaves merging unfinished: its merger keeps
+// working them. Accepting's is the architect's sign-off, which moves the issue on in the
+// transaction that records it, so a step standing in accepting is always still waiting for it;
+// every other phase ends with its worker's completion, which moves the task too. A recorded
+// completion answers nothing here: the merger's is recorded and moves no issue. The pull request's
+// state is what it reads, so it reads the row alone, and of a merge in hand the links of the
+// issue's set, under the configured renames. The boot's resume (suspendedPhaseOwners) and a
+// re-admission's promotion (admit's startMidPhaseMembers) each ask it of each step they would
+// start, on stored, the plan of issue's run each has read.
+func StepFinished(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan,
+	step record.RunningStep,
+) (bool, error) {
+	pr, err := taskPhaseFinishedOn(ctx, store, renames, tx, issue, stored, step.Task, step.Phase)
 	return pr != nil, err
 }
 
 // phaseFinishedBy is the pull request whose merge finished the phase at of the issue keyed key by
-// PhaseFinished's rule, under renames, read once, nil where that phase is not finished, for a
+// StepFinished's rule, under renames, read once, nil where that phase is not finished, for a
 // reader that asks it of a phase the issue's copy does not name yet, the step it is about to start
-// before any run of it has (startAgent, recordUpgradedMerge): it reads the row the record ranks for
+// before any run of it has (recordUpgradedMerge): it reads the row the record ranks for
 // the merge (record.Store.MergePullRequestRow).
 func phaseFinishedBy(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, key string, at phase.Phase) (*record.PullRequest, error) {
 	if at != phase.Merging {
@@ -56,9 +60,8 @@ func phaseFinishedBy(ctx context.Context, store record.Store, renames ghrepo.Ren
 }
 
 // phaseFinishedByRun is phaseFinishedBy for a reader of a step of the issue keyed key that has a
-// run, as a carried root's start reads where that merge went (ArchitectStartOf), the ready of a
-// worker (readyWorkerTask), a silence (PhaseWorkerOwedTurn) and the boot's and the promotion's
-// passes over the issues at work (PhaseFinished): the merge it judges is the pull request the run
+// run, as a carried root's start reads where that merge went (ArchitectStartOf), and a step no
+// task of the plan holds (taskPhaseFinishedBy): the merge it judges is the pull request the run
 // of the merging task's place names, an ended run's too, and, where that place has no run of the
 // issue's generation, the row phaseFinishedBy reads (record.Store.MergeRunPullRequestRow).
 func phaseFinishedByRun(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, key string, at phase.Phase) (*record.PullRequest, error) {
@@ -84,10 +87,6 @@ func mergeFinishedBy(ctx context.Context, store record.Store, renames ghrepo.Ren
 		return nil, err
 	}
 	return pr, nil
-}
-
-func (e *Engine) phaseFinished(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	return PhaseFinished(ctx, e.store, e.cfg.RepositoryRenames, tx, issue)
 }
 
 // PastBound is whether at is more than bound before now. A zero at is no recorded moment, and a
@@ -174,11 +173,11 @@ func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role clai
 
 // unpromptedPhaseWorker is the half of SilentPhaseWorker that is not about a moment: a live claim
 // of the worker of one of issue's steps that take work (OpenStepsOf), on an issue at work in a
-// tree that does not linger, up and between turns, in no update round, holding no task it still
-// works, with no acting stop and no queued start and recorded in root's tree. Ready and idle are
-// both a process waiting to be prompted; the role, not the state, tells a fault from health. The
-// last three terms are StartFor's, read the other way, so no claim a start of the daemon's is
-// already on its way to is named. Admission's repair of a role behind its entry (admit's
+// tree that has not left the workflow, up and between turns, in no update round, holding no task
+// it still works, with no acting stop and no queued start and recorded in root's tree. Ready and
+// idle are both a process waiting to be prompted; the role, not the state, tells a fault from
+// health. The last three terms are StartFor's, read the other way, so no claim a start of the
+// daemon's is already on its way to is named. Admission's repair of a role behind its entry (admit's
 // owedEntryRoles) can name the same claim when it is behind the entry its run names, and
 // both then send that entry's work (repairSilence, SendOwedEntry); whichever writes first leaves a
 // queued start the other's rule reads and passes over. BackgroundStalledWorker stands on it too,
@@ -191,7 +190,7 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 	if _, ok := readyStep(issue, role); !ok {
 		return false
 	}
-	if !record.AtWork(issue, gate) || root.Lingers() {
+	if !record.AtWork(issue, gate) || root.Left() {
 		return false
 	}
 	c := run.Claim
@@ -208,29 +207,70 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 	return stop == 0 && c.Tree == root.Key && !queuedStartActs(run, stop, current)
 }
 
-// PhaseWorkerOwedTurn is whether the worker of a step of issue, at phase current of its selected
+// PhaseWorkerOwedTurn is whether the worker of a step of task of issue, at phase current of that
 // task and whose row is row (the role's row where that task stands, read on its scope: phaseRowOn),
 // is still owed a turn, the half of a silence only the store can answer: false for a phase whose
-// terminating fact has arrived (phaseFinishedByRun, under renames) and for a role whose completion
+// terminating fact has arrived (taskPhaseFinishedBy, under renames) and for a role whose completion
 // of this phase entry the workflow accepted (row's CompletedAt, which the next phase's start
-// clears in clearHandoff). Both the phase and the row are the selected task's, never another
-// task's standing or the role's row now across the issue.
-func PhaseWorkerOwedTurn(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, issue record.Issue, current phase.Phase,
-	row record.PhaseRow,
+// clears in clearHandoff). The phase, the row and the merge are the task's, never another task's
+// standing, the role's row now across the issue, or another task's merge.
+func PhaseWorkerOwedTurn(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, issue record.Issue, task string,
+	current phase.Phase, row record.PhaseRow,
 ) (bool, error) {
-	finished, err := phaseFinishedByRun(ctx, store, renames, tx, issue.Key, current)
+	finished, err := taskPhaseFinishedBy(ctx, store, renames, tx, issue, task, current)
 	if err != nil || finished != nil {
 		return false, err
 	}
 	return row.CompletedAt.IsZero(), nil
 }
 
+// taskPhaseFinishedBy is phaseFinishedByRun for task of issue's plan at its generation, read here
+// (taskPhaseFinishedOn).
+func taskPhaseFinishedBy(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, issue record.Issue, task string,
+	at phase.Phase,
+) (*record.PullRequest, error) {
+	if at != phase.Merging {
+		return nil, nil
+	}
+	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, err
+	}
+	return taskPhaseFinishedOn(ctx, store, renames, tx, issue, stored, task, at)
+}
+
+// taskPhaseFinishedOn is phaseFinishedByRun for task of stored, the plan of issue's run, which the
+// caller read: the merge it judges is the task's own pull request, the one its applicable run
+// names, else its own by the record's ranking (scopePullRequestRowIn), so another task that merges
+// by itself finishes nothing of it. A run with no plan rows, or a task the plan does not hold,
+// reads phaseFinishedByRun's issue-wide row.
+func taskPhaseFinishedOn(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, issue record.Issue,
+	stored *record.StoredPlan, task string, at phase.Phase,
+) (*record.PullRequest, error) {
+	if at != phase.Merging {
+		return nil, nil
+	}
+	s, ok := scopeOn(issue, stored, task)
+	if !ok {
+		return phaseFinishedByRun(ctx, store, renames, tx, issue.Key, at)
+	}
+	s, err := scopeWithRun(ctx, store, tx, s)
+	if err != nil {
+		return nil, err
+	}
+	pr, err := scopePullRequestRowIn(ctx, store, tx, s)
+	if err != nil {
+		return nil, err
+	}
+	return mergeFinishedBy(ctx, store, renames, tx, issue.Key, pr)
+}
+
 func (e *Engine) enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error {
 	return e.enqueueAt(ctx, tx, issue, payload, e.now())
 }
 
-// enqueueAt enqueues payload for issue due at at: a deadline row (a linger's close, a production
-// check's bounds), where enqueue's rows are due now.
+// enqueueAt enqueues payload for issue due at at: a deadline row (a production check's bounds,
+// a tree's close after its retros), where enqueue's rows are due now.
 func (e *Engine) enqueueAt(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload, at time.Time) error {
 	row, err := queuedRow(ctx, tx, e.store, issue, payload, at)
 	if err != nil {
@@ -267,10 +307,10 @@ func refused(code, message string) intake.Result {
 	return intake.Result{Refusal: &intake.Refusal{Status: 409, Code: code, Message: message}}
 }
 
-// refusedLingering refuses a worker's request on issue while its tree lingers: linger holds the
-// member where it stood (record.TreeLingers), so the request changed nothing.
-func refusedLingering(issue record.Issue, request string) intake.Result {
-	return refused("TREE_LINGERING", fmt.Sprintf("the tree %s is lingering after it left the workflow, so %s of %s changed nothing", issue.Tree, request, issue.Key))
+// refusedTreeLeft refuses a worker's request on issue while its tree has left the workflow: the
+// member stands where its tree's leave left it (record.TreeLeft), so the request changed nothing.
+func refusedTreeLeft(issue record.Issue, request string) intake.Result {
+	return refused("TREE_LEFT_WORKFLOW", fmt.Sprintf("the tree %s left the workflow, so %s of %s changed nothing", issue.Tree, request, issue.Key))
 }
 
 // suspend stops every claim role holds on issue, for reason, which each suspended claim logs: a
@@ -311,5 +351,3 @@ func (e *Engine) endSlotBinding(ctx context.Context, tx pgx.Tx, issue *record.Is
 	issue.SlotBinding = nil
 	return nil
 }
-
-func (e *Engine) lingerAt() time.Time { return e.now().Add(e.cfg.Linger) }

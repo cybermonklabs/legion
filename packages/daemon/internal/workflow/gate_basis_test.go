@@ -65,14 +65,13 @@ func seedLiveAncestor(t *testing.T, pool *pgxpool.Pool) {
 }
 
 // seedAncestorOnTheBacklog records LEGION-100 as a move to the backlog leaves a root (workflow's
-// leave, beginLinger): at phase done with its tree lingering, and with the status Dispatch showed,
+// leave, suspendTree): at phase done with its tree parked, and with the status Dispatch showed,
 // backlog. R1 counts such an ancestor as not accepted.
 func seedAncestorOnTheBacklog(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	until := basisEngineNow.Add(time.Hour)
 	seedAt(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog",
-		Rank: "T", HandedOver: true, LastDispatchSeq: 1, LingerUntil: &until}, phase.Done)
+		Rank: "T", HandedOver: true, LastDispatchSeq: 1}, phase.Done)
 }
 
 // pendingSeeds is every pending-basis seed the outbox holds for issue, in order.

@@ -250,7 +250,6 @@ func defaultsFor(port int) Config {
 			Implement: GitHubApp{AppID: "1", PrivateKey: "implement-test-key", Installations: map[string]string{}},
 			Review:    GitHubApp{AppID: "2", PrivateKey: "review-test-key", Installations: map[string]string{}},
 		},
-		Linger:               72 * time.Hour,
 		ProductionCheckBound: 336 * time.Hour,
 		PodUpdateGrace:       30 * time.Minute,
 		StalledTreeNotice:    6 * time.Hour,
@@ -436,7 +435,6 @@ github_apps:
   review:
     app_id: "22"
     private_key: review-key
-linger_hours: 96
 production_check_hours: 48
 review_round_cap: 5
 worker_silence_minutes: 45
@@ -475,8 +473,8 @@ hooks:
 	if cfg.GitHubApps.Review.AppID != "22" || cfg.GitHubApps.Review.PrivateKey != "review-key" {
 		t.Errorf("review app = %#v", cfg.GitHubApps.Review)
 	}
-	if cfg.Linger != 96*time.Hour || cfg.ProductionCheckBound != 48*time.Hour || cfg.ReviewRoundCap != 5 {
-		t.Errorf("Linger=%s ProductionCheckBound=%s ReviewRoundCap=%d, want 96h, 48h and 5", cfg.Linger, cfg.ProductionCheckBound, cfg.ReviewRoundCap)
+	if cfg.ProductionCheckBound != 48*time.Hour || cfg.ReviewRoundCap != 5 {
+		t.Errorf("ProductionCheckBound=%s ReviewRoundCap=%d, want 48h and 5", cfg.ProductionCheckBound, cfg.ReviewRoundCap)
 	}
 	if cfg.WorkerSilence != 45*time.Minute {
 		t.Errorf("WorkerSilence = %s, want the file's 45m", cfg.WorkerSilence)
@@ -1423,11 +1421,6 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 			name: "github_apps one_app_for_both_roles is not a boolean",
 			body: minimalFile + "github_apps: {implement: {app_id: \"1\", private_key: key}, review: {app_id: \"1\", private_key: key}, one_app_for_both_roles: \"true\"}\n",
 			want: "github_apps.one_app_for_both_roles must be true or false",
-		},
-		{
-			name: "linger_hours exceeds the timer bound",
-			body: minimalFile + "linger_hours: 597\n",
-			want: "linger_hours must be at most 596",
 		},
 		{
 			name: "review_round_cap is not positive",
@@ -2755,7 +2748,6 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "projects", line: "projects: {DEMO: {}}", class: modelled},
 		{key: "gates", line: "gates: {design: off}", class: modelled},
 		{key: "github_apps", line: "github_apps: {implement: {app_id: \"1\", private_key: key}, review: {app_id: \"2\", private_key: key}}", class: modelled},
-		{key: "linger_hours", line: "linger_hours: 72", class: modelled},
 		{key: "production_check_hours", line: "production_check_hours: 336", class: modelled},
 		{key: "pod_update_grace_minutes", line: "pod_update_grace_minutes: 30", class: modelled},
 		{key: "review_round_cap", line: "review_round_cap: 3", class: modelled},
@@ -2775,6 +2767,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 			key: "github_session_rest_budget", line: "github_session_rest_budget: 0", class: warned,
 			want: "setting github_session_rest_budget changes nothing: legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
 		},
+		{key: "linger_hours", line: "linger_hours: 72", class: warned},
 		{key: "capabilities", line: `capabilities: {decided: {secrets: "dispatch://LEGION-205 enrolls pods later"}}`, class: modelled},
 		{key: "hooks", line: "hooks: [{name: stuck, on: work_back, every: 5, roles: [implementer], prompt: Say what is in your way.}]", class: modelled},
 

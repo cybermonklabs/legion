@@ -77,8 +77,8 @@ type ProductionCheck struct {
 	// an older release, or a report of an older fact, which fences nothing. It is not RelookSeq,
 	// which counts the events a check spent and marks a result-opened assessment.
 	ResultFloor int64
-	// Generation is the issue generation the check belongs to. A hand-over that carries the
-	// run moves its checks to the new generation but preserves OpenedGeneration. Zero binds
+	// Generation is the issue generation the check belongs to. An orphan's carry of its run
+	// moves its checks to the new generation but preserves OpenedGeneration. Zero binds
 	// no generation: a check opened before this column runs as it did then but never meets
 	// the close's production term.
 	Generation uint64
@@ -95,7 +95,7 @@ type ProductionCheck struct {
 	LookIDOpenedAt time.Time
 	// OpenedGeneration is the issue's generation when workflow.openCheck opened the check. It is
 	// the fallback where Generation is 0: CheckGeneration reads Generation first and
-	// this field only for a check with none, so after a hand-over that carried the run it still
+	// this field only for a check with none, so after an orphan's carry of its run it still
 	// names the run the check opened in. It is zero for a check an older binary opened or wrote,
 	// until RepairOpenChecks gives an open check one; a closed check of that binary keeps zero.
 	OpenedGeneration uint64

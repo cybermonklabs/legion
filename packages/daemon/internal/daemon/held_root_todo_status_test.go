@@ -56,7 +56,7 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 			records := record.NewStore()
 			now := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-				Linger: time.Hour, Clock: func() time.Time { return now }}, quietLogger())
+				Clock: func() time.Time { return now }}, quietLogger())
 			admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 			parent := rootKey
 			root := record.Issue{Key: rootKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: rootKey, Project: "LEGION",
@@ -156,7 +156,7 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 				if strings.HasPrefix(post, heldSentence) {
 					told++
 				}
-				if strings.Contains(post, record.EndChildRule) || strings.Contains(post, record.StatusNotTakenYet) {
+				if strings.Contains(post, record.EndChildRule) {
 					t.Errorf("Dispatch was posted %q, which carries the architect's rules for ending a child: a person reads it", post)
 				}
 			}

@@ -287,10 +287,10 @@ func (r *retroLineRig) admitted(title string, number int) string {
 	return created.Key
 }
 
-// nextChange is a person's todo on issue, done after its merge, once its linger has closed its tree.
-// The request starts its one next change at generation 2 with its approved spec and version kept.
-// Admission promotes it straight to planning and resumes its architect in its session (comesBack).
-// The change walks the retro beside the merge without another register_gate.
+// nextChange is a person's todo on issue, done after its merge, once the close its done queued has
+// closed its tree. The request starts its one next change at generation 2 with its approved spec
+// and version kept. Admission promotes it straight to planning and resumes its architect in its
+// session (comesBack). The change walks the retro beside the merge without another register_gate.
 // It runs on pull request number, which GitHub lists open on the same branch after the change's
 // clear of the merged pull request of the run before.
 // It answers how many launches the implementer's claim had before the change, which the planner's
@@ -298,7 +298,7 @@ func (r *retroLineRig) admitted(title string, number int) string {
 func (r *retroLineRig) nextChange(issue *inFlightIssue, number int) int {
 	t := r.t
 	t.Helper()
-	r.waitLingerEnded(1)
+	r.waitTreeClosed(1)
 	architects, implementers := len(launchesOf(r.rt, r.tokenOf(issue.key, claim.RoleArchitect))), len(launchesOf(r.rt, r.tokenOf(issue.key, claim.RoleImplementer)))
 	r.todoAgain()
 	r.waitStands(issue.key, 2, phase.Planning)

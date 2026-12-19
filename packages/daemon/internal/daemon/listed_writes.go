@@ -120,6 +120,30 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 	return intake.NewestStatusChange(events, listed.Seq)
 }
 
+// listedTodo is the status change that made listed, an unrecorded todo child of the listing, todo:
+// the newest status change of its Dispatch event log at or below the listing's sequence, read from
+// the log's start (intake.NewestStatusChange), nil for none, and, where a session Dispatch did not
+// judge made it, the status the child stood at before it (intake.StatusTransitionAt). Its writer,
+// its status_rights and that status are what the engine records the child by (workflow's
+// childWriteTaken), as it records it by those of its todo's own event. A page the client cannot
+// read, or an event the daemon cannot decode or place at or below the listing's sequence, is a
+// *dispatch.EventLogError, which leaves the issue out of admission's decision (leftOutOfListing).
+func (w *workflowRuntime) listedTodo(ctx context.Context, listed intake.DispatchIssue) (*intake.StatusChange, string, error) {
+	events, err := w.dispatch.EventsAfter(ctx, listed.Key, 0)
+	if err != nil {
+		return nil, "", fmt.Errorf("read the event log of %s from Dispatch for who set it todo: %w", listed.Key, err)
+	}
+	change, err := intake.NewestStatusChange(events, listed.Seq)
+	if err != nil || change == nil || change.Session() == "" || change.StatusRights {
+		return change, "", err
+	}
+	before, _, err := intake.StatusTransitionAt(events, change.Seq, listed.Status)
+	if err != nil {
+		return nil, "", &dispatch.EventLogError{Seq: change.Seq, Err: fmt.Errorf("read the status %s stood at before event %d: %w", listed.Key, change.Seq, err)}
+	}
+	return change, before, nil
+}
+
 // outOfWorkflowSource says whether the listing of recorded, outside the workflow and showing
 // another status than its record, needs the status source that listedWrite reads where no move of
 // recorded does what it does by who made it: where a marked write's identity is open.
@@ -196,7 +220,7 @@ func (w *workflowRuntime) owesListedWrites() bool {
 // each summary's preparation reads again (listedWrite). An issue owed no longer is passed over:
 // one the workflow no longer records, one whose record has applied a fact at or past the sequence
 // of the summary left out, which then holds all that summary showed, and one that has left the
-// workflow (record.InWorkflow) since the listing left it out, parked or handed over among them,
+// workflow (record.InWorkflow) since the listing left it out, a parked one among them,
 // unless its record stands closed, at phase done with status done (record.DoneStatus). A close
 // moves no applied sequence, so one that commits after the listing left the issue out keeps the
 // issue owed while its record is behind that summary: the preparation reads its log as a closed

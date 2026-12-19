@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  An open Dispatch child no longer stops its parent's work. The admission pass stops no phase under
+  way: the worker finishes it, and the parent's next start waits in `awaiting_children` until no
+  child under it is open. An issue moved to todo beneath an ancestor in retro or merging is no
+  longer held at admitted; it waits in the line as any other child does. In a plan of several tasks
+  an open child, which binds no task, holds no task's `sign_off`. A parent of one task held in
+  `accepting` by its open child gives its admission slot back while it waits, so the child can
+  start. A migration deletes the queued `phase_ended` messages and `retire_task` supervise rows of
+  the stop. The held word `accepted_ancestor` stays in the API's domain and is never written.
+time: 2026-12-14T10:13:38Z
+custom:
+    Issue: open-child-stops-no-task

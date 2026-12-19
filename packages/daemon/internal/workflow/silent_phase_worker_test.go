@@ -104,8 +104,8 @@ func TestASilentPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskWhoseLastStepPass
 			change: func(s *silentRun) { s.role = claim.RoleTester },
 		},
 		{
-			name:   "the tree lingers after its close, so nothing of it runs",
-			change: func(s *silentRun) { s.root.LingerUntil = &silentNow },
+			name:   "the tree left the workflow at its root's close, so nothing of it runs",
+			change: func(s *silentRun) { s.root.Phase = phase.Done },
 		},
 		{
 			name:   "a turn is running",

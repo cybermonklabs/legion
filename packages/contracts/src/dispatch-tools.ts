@@ -1626,6 +1626,16 @@ export const dispatchToolSpecs = [
       "with status alone, with reason when the status is done, and with expected_sequence when " +
       "it is not, and include_children does not go with unlink_children. With status done, " +
       "include_children closes the open issues under the issue together with it. " +
+      "unlink_children and a parent of null give work away, so Dispatch takes them only from a " +
+      "person or the project's controller and refuses any other agent session with 403 " +
+      "DETACH_NOT_PERMITTED. " +
+      "On a child Legion runs, in a project where Dispatch keeps the rule above, only a person, the " +
+      "project's controller and the Legion daemon move the child to backlog, icebox, triage or " +
+      "done; the architect of an issue above it in its Legion tree sets it to todo, on its own broker credential, " +
+      "only from triage. Dispatch refuses any other such status with 403 " +
+      "STATUS_WRITE_NOT_PERMITTED, changing nothing, and refuses labels that leave out the legion " +
+      "label from any agent session but the controller with 403 LEGION_LABEL_NOT_PERMITTED. To " +
+      "have either made, ask a person with an ask on the issue, or ask the project's controller. " +
       "A closed issue still takes messages and comments, though not asks or artifacts; of this " +
       "tool's fields it takes only a board move " +
       "(before, after), components, " +
@@ -1661,7 +1671,7 @@ export const dispatchToolSpecs = [
       unlink_children: z
         .boolean()
         .describe(
-          "With status, also remove each open child from this issue, so that it has no parent. Each child keeps its status, and a done child stays."
+          "With status, also remove each open child from this issue, so that it has no parent. Each child keeps its status, and a done child stays. This gives work away: Dispatch takes it only from a person, or from the controller of the project of the issue and of each child on its own broker credential, and refuses any other agent session, the issue's architect included, with 403 DETACH_NOT_PERMITTED, changing nothing. To have it done, ask a person with an ask on the issue, or ask the project's controller."
         )
         .optional(),
       include_parent: z
@@ -1738,7 +1748,11 @@ export const dispatchToolSpecs = [
             "components or legion label. An issue with no priority of its own takes the nearest priority above it in any project. " +
             "A move under a parent that changes the issue from non-P0 to inherited P0 needs the p0 scope unless the registered " +
             "controller of the moved issue's project uses its own broker credential. The controller's credential must prove " +
-            "the registered session. A move that leaves priorities unchanged or sets no parent needs neither."
+            "the registered session. A move that leaves priorities unchanged needs neither, and null needs no p0. Null on " +
+            "an issue that has a parent detaches it and gives work away: Dispatch takes that only from a person, or from " +
+            "the registered controller of the issue's project on its own broker credential, and refuses any other agent " +
+            "session, the parent's architect included, with 403 DETACH_NOT_PERMITTED, changing nothing. To have it done, " +
+            "ask a person with an ask on the issue, or ask the project's controller."
         ),
       advances: z
         .array(z.string({ min: 1 }), { max: MAX_ISSUE_ADVANCES })

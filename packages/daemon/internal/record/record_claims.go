@@ -307,19 +307,18 @@ func (c RoleClaim) GivenEntryOf(role claim.Role) int64 {
 	return supervise.GivenEntryOf(c.Role, c.GivenEntry, c.RoleEntries, role)
 }
 
-// TreeLingers says whether tree lingers after its close: its root is recorded with a linger
-// deadline, which re-admission clears. Linger holds every member where it stood, so nothing in such
-// a tree transitions, starts a worker, or records a completion.
-func TreeLingers(ctx context.Context, store Store, tx pgx.Tx, tree string) (bool, error) {
+// TreeLeft says whether tree has left the workflow: its root is recorded and has left it
+// (Issue.Left). Nothing in such a tree transitions, starts a worker, or records a completion.
+func TreeLeft(ctx context.Context, store Store, tx pgx.Tx, tree string) (bool, error) {
 	root, err := store.Issue(ctx, tx, tree)
-	return root != nil && root.Lingers(), err
+	return root != nil && root.Left(), err
 }
 
 // ArchitectOfTree says whether architect is an architect of issue's tree now: the architect of the
 // tree's root (issue.Tree), or of a member the record holds in that tree, a sub-architect. It is
 // the one rule of who owns an issue, and both readers of that hold to it: an architect's call on a
-// recorded issue (api's architectForIssue, register_plan, and rerun_child's childOfTree over the
-// tree it read, ArchitectOfTreeIn) and the giver of a stored plan at the issue's first step
+// recorded issue (api's architectForIssue and register_plan, over the tree it read,
+// ArchitectOfTreeIn) and the giver of a stored plan at the issue's first step
 // (PlansOfEarlierOwners, which the workflow's gateOpened reads). So an
 // architect whose issue moved to another tree, or whose tree the issue left, is no owner of it any
 // longer, whatever tree its claim was registered in. A claim that ends in no architect role is
@@ -430,18 +429,21 @@ func ArchitectAbove(ctx context.Context, store Store, tx pgx.Tx, architect claim
 // a merge forward of the pull request of the claim's task holds the role, the one the claim's run
 // names, an ended run's too (PullRequestOfRunIn), and for a claim that runs none, the pull request
 // of the issue's task that merges (MergeForwardHolds, whose worker at step is the role of the open
-// run of the pull request's task there); and whether the pull request of the task that merges is
-// merged while the issue stands in merging (MergedInMerging): the merge of an issue is the work of
-// the task that merges, and a merged pull request of another of its tasks finishes no merging,
-// nor does a pull request of that task's branch the merger's run does not name. Those are the
-// facts the idle release's reminder hold reads beside each claim (workflow's IdleRelease, through
-// PhaseOwed), and the ones a backstop's writer reads of the one claim it would arm a backstop for
-// (internal/daemon's getsBackstop). It reads them through tx, the caller's own transaction: the
-// issue's phases rows, its entry runs (Store.EntryRuns), its open runs (Store.OpenRuns), the rows
-// of its tasks' pull requests (Store.TaskPullRequestRows), and the row of the pull request of its
-// task that merges alone, the one that task's run names where its place has one and, before it
-// has, the one the record ranks for the merge (Store.MergeRunPullRequestRow), as workflow's
-// PhaseFinished judges it. Whether a declared wait stands (WaitStanding) it judges with
+// run of the pull request's task there); and whether the claim's pull request is merged in
+// merging (MergedInMerging): for a claim that runs a step, the pull request its run names, so the
+// merged pull request of another task, one that merges by itself among them, finishes no merging
+// of it, nor does a pull request of its task's branch its run does not name; for a claim that runs
+// none, the pull request of the issue's task that merges. Merging is the phase the claim's open
+// run works (WorkPhase), whatever phase the issue's other tasks derive, and where it has no open
+// run, the phase the issue stands at: an ended run says nothing of where the claim works now.
+// Those are the facts the idle release's reminder hold reads beside each claim (workflow's
+// IdleRelease, through PhaseOwed), and the ones a backstop's writer reads of the one claim it would
+// arm a backstop for (internal/daemon's getsBackstop). It reads them through tx, the caller's own
+// transaction: the issue's phases rows, its entry runs (Store.EntryRuns), its open runs
+// (Store.OpenRuns), the rows of its tasks' pull requests (Store.TaskPullRequestRows), and the row
+// of the pull request of its task that merges alone, the one that task's run names where its place
+// has one and, before it has, the one the record ranks for the merge (Store.MergeRunPullRequestRow),
+// for a claim that runs no step. Whether a declared wait stands (WaitStanding) it judges with
 // WaitEndCause on the issue's complete record (Store.Issue), read once and only when a run
 // declares an open wait. The pod view carries neither the issue's tree nor its status, which that
 // rule reads. The store's idle view calls this through the reader the daemon supplies
@@ -478,7 +480,6 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 	if err != nil {
 		return err
 	}
-	merged := MergedInMerging(merge, at)
 	var waitIssue *Issue
 	waitIssueRead := false
 	for i := range claims {
@@ -534,7 +535,11 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 			pr = PullRequestOfRunIn(prs, run.PullRequest)
 		}
 		claims[i].MergeForwardHeld = MergeForwardHolds(pr, issue, entries, heldAt, claims[i].Role)
-		claims[i].MergedInMerging = merged
+		mergedAt := at
+		if claims[i].WorkPhase != "" {
+			mergedAt = claims[i].WorkPhase
+		}
+		claims[i].MergedInMerging = MergedInMerging(pr, mergedAt)
 	}
 	return nil
 }

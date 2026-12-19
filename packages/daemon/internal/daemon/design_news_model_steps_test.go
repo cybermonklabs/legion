@@ -666,8 +666,8 @@ func (m *newsModel) reviewerTakesTheTesters() {
 	}
 }
 
-// readmit is a person closing the root and setting it back to todo inside the linger, before any
-// suspension the linger queued has run: a new generation of the whole tree (admit's readmit), which
+// readmit is a person closing the root and setting it back to todo before any suspension or close
+// its leave queued has run: a new generation of the whole tree (admit's readmit), which
 // clears what every issue of it took and its gate, and raises the root's generation alone. The
 // child keeps its generation and its phase, and its claims whatever they hold. The tree's
 // architect then registers the spec again at the version a person approved. A tree whose gate rows
@@ -690,8 +690,8 @@ func (m *newsModel) readmit() {
 	// merged (D17) is what lets the todo take today's re-admission.
 	confirmOutboxNeverMerged(m.t, m.r.pool, pathRoot)
 	m.r.statusEvent(pathRoot, "todo")
-	if root := readIssue(m.t, m.r.pool, pathRoot); root.Generation != before.Generation+1 || root.Lingers() {
-		m.fail("%s = %+v after it was closed and set back to todo, want generation %d and no linger", pathRoot, root, before.Generation+1)
+	if root := readIssue(m.t, m.r.pool, pathRoot); root.Generation != before.Generation+1 || root.Left() {
+		m.fail("%s = %+v after it was closed and set back to todo, want generation %d with its tree back in the workflow", pathRoot, root, before.Generation+1)
 	}
 	m.rootGen++
 	m.clear(m.child)

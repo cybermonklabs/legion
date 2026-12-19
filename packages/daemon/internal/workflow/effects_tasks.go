@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -41,35 +40,6 @@ func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) stri
 		at.own, at.pullNotes = "", ""
 	}
 	return taskReported(issue, at, begun.StartReport, begun.StartReason)
-}
-
-// entryWork is the task the worker of run's entry was given for it, as it was composed, before the
-// daemon decorated its send: the given task where it was given for that entry in the issue's
-// generation (record.Run.GivenFor; record.RunEntry.Given, which the raise of the entry and each
-// retry of it write, enter and restart), whatever the run's entry task holds, so a retry after a
-// generation's clear emptied that task is held too. It is what the admission pass holds for a
-// start that has not reached its worker and for a phase it stops in the middle (StopForChildren),
-// read from the run alone, so it holds the same task whether or not the turn that took it has
-// ended, and the return decorates it once.
-//
-// The reviewer and a deployment role's review step can carry the old round's suffix in their
-// stored entry text. Without a saved composed task, they need a fresh undecorated resume task so
-// the return adds the new suffix once, after the children that merged. Other steps keep their
-// entry's reason, which a generic resume task would lose.
-func (e *Engine) entryWork(ctx context.Context, tx pgx.Tx, s TaskScope, run record.Run) (string, record.PullRequestSnapshot, error) {
-	if given, ok := run.GivenFor(s.issue.Generation); ok {
-		return given, run.Entry.GivenPull, nil
-	}
-	if run.Entry.Task != "" && run.Role != claim.RoleReviewer &&
-		!(claim.IsDeploymentRole(run.Role) && plan.Type(run.Kept.Type) == plan.TypeReview) {
-		return run.Entry.Task, record.PullRequestSnapshot{}, nil
-	}
-	pull, err := e.startPull(ctx, tx, s, taskPull{})
-	if err != nil {
-		return "", record.PullRequestSnapshot{}, err
-	}
-	work, err := e.resumeTaskOn(ctx, tx, s, nil, pull)
-	return work, pull.snapshot(), err
 }
 
 // The labels of a started worker's task that a prompt or a skill names to the worker, each the
@@ -339,8 +309,7 @@ func resumeText(issue record.Issue, at Standing) string {
 // worker works (TaskScope.workPhase) and not the role that works it: the architect's phases,
 // admitted and accepting, are not testing, so their resume task takes no sentence. A re-admitted
 // tree's promotion (StartPromotedWorker) composes the resume task alone (resumeTaskOn) and its
-// start decorates it (enter), and the admission pass's hold of a phase whose row holds no task it
-// can keep (entryWork) composes it alone too (resumeTaskOn), which the return decorates once.
+// start decorates it (enter).
 //
 // It is exported for the tests of other packages that hold a start's task to the resume task
 // (internal/admit's re-admission cases, internal/daemon's resume, silence and upgrade cases), as

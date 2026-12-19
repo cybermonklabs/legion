@@ -296,6 +296,20 @@ var (
 	// neither person nor issue-create, or holding issue-create but not person and naming a project
 	// other than the create's, independent of the actor the request body names.
 	IssueCreateWithoutScope = Condition{"issue creation without the person or issue-create scope, or with issue-create bound to another project"}
+	// DetachWithoutAuthority is a status change with unlink_children, or a parent of null on an
+	// issue that has one, from an agent session that is not the project's proven controller and
+	// whose credential does not hold person (api's detachNeedsController and detachAuthorized).
+	DetachWithoutAuthority = Condition{"work detached by an agent session that is neither the project's controller nor holds the person scope"}
+	// StatusWriteWithoutRight is a status write on a child from an agent session that is neither
+	// the child's project's proven controller nor its Legion daemon, and whose credential does not
+	// hold person: any status but todo, a reopen of a closed child included, from any such session,
+	// and todo from one that is not the proven architect of an issue above the child in its Legion
+	// tree, or on a child that is not in triage (api's refuseStatusWriteWithoutRight).
+	StatusWriteWithoutRight = Condition{"a child's status written by an agent session that has no right to that status"}
+	// LegionLabelRemovedWithoutAuthority is a labels write that leaves out the legion label an
+	// issue holds, from an agent session that is not the project's proven controller and whose
+	// credential does not hold person (api's refuseLegionLabelRemoval).
+	LegionLabelRemovedWithoutAuthority = Condition{"the legion label removed by an agent session that is neither the project's controller nor holds the person scope"}
 	// AgentArtifactListWithoutPersonScope is the list of an agent conversation's files and images,
 	// the form that names no slug, read by a credential that does not hold the person scope.
 	AgentArtifactListWithoutPersonScope = Condition{"agent conversation's file list without the person scope"}

@@ -136,8 +136,8 @@ func consumedTodoSource(issue record.Issue, change intake.StatusChange) bool {
 // generation replaced it through a write that clears the field and the status (enterChild, by
 // ReenterChild or by adoption's todo), so the done is that later generation's. Re-admission clears
 // the field too, but it makes the issue the root of a tree of its own with HandedOverFrom set, which
-// record.ClosedMemberTodo refuses. Adoption of a member whose status is not todo, and a person's or
-// the owning architect's done during an open change, leave the field set, and that reading holds.
+// record.ClosedMemberTodo refuses. Adoption of a member whose status is not todo, and a person's
+// done during an open change, leave the field set, and that reading holds.
 func (e *Engine) markedTodoWitness(ctx context.Context, tx pgx.Tx, issue record.Issue, change intake.StatusChange) (*record.StatusWriteID, error) {
 	if change.WriteID == "" || issue.Phase != phase.Done || issue.Status != record.DoneStatus || issue.NextChange != 0 {
 		return nil, nil

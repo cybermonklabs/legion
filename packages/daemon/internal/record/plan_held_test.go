@@ -130,8 +130,8 @@ func TestAHeldTaskKeepsItsPlaceAndItsReason(t *testing.T) {
 	})
 }
 
-// A hand-over that carries its run copies each task's hold with the rest of where it stands, since
-// the run goes on there; the copy that starts the plan from its start holds no task.
+// An orphan's carry of its run copies each task's hold with the rest of where it stands, since the
+// run goes on there; the copy that starts the plan from its start holds no task.
 func TestACarriedPlanKeepsEachTasksHold(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -304,9 +304,9 @@ func TestTheStepThatWaitedLongestForItsAgentIsNext(t *testing.T) {
 	})
 }
 
-// A hand-over that carries its run copies each task's hold and its step's wait with the rest of
-// where it stands, since the run goes on there; the copy that starts the plan from its start holds
-// no task and has no step wait.
+// An orphan's carry of its run copies each task's hold and its step's wait with the rest of where
+// it stands, since the run goes on there; the copy that starts the plan from its start holds no task
+// and has no step wait.
 //
 // The fault it catches is a carried run whose waiting step reads as one whose start is due, so its
 // agent would be given two steps (its control: the carried copy without the wait's two columns,

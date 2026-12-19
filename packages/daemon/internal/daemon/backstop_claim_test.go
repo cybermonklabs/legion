@@ -245,7 +245,7 @@ func TestADueBackstopWakesTheStepWorkerNotTheRolesFirstReleasedClaim(t *testing.
 		t.Fatal(err)
 	}
 	records := projectRecords{Store: record.NewStore(), project: "LEGION", wake: w.wakeOutbox, log: quietLogger()}
-	w.handlers = []intake.Handler{workflow.New(records, workflow.Config{Project: "LEGION", Pods: podRecords, Linger: time.Hour}, quietLogger())}
+	w.handlers = []intake.Handler{workflow.New(records, workflow.Config{Project: "LEGION", Pods: podRecords}, quietLogger())}
 
 	w.fireDueBackstops(ctx, time.Now().UTC())
 

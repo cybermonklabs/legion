@@ -177,7 +177,7 @@ type DesignGate struct {
 	// Carried says the row is a copy the re-admission's carry brought from an old root's gate
 	// (admit's carriedGate, Departure D3), on the old root's document, whose events arrive keyed
 	// by that root; false on every step registered on the issue's own document. The migration
-	// that added it marked each copy it found by the hand-over that carried it.
+	// that added it marked each copy it found by the carry that brought it (handed_over_roots).
 	Carried bool
 }
 

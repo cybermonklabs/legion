@@ -26,7 +26,7 @@ func TestARowOfAnIssueWhoseKeyNamesNoClaimNamesNone(t *testing.T) {
 		name, issue  string
 		token, named claim.Token
 	}{
-		{"a key claim.IsIssueKey refuses", "LEGION-LINGER", "", ""},
+		{"a key claim.IsIssueKey refuses", "LEGION-NOKEY", "", ""},
 		{"an issue key, the role's own claim", "LEGION-208", own, ""},
 		{"an issue key, another claim on the role's step", "LEGION-208", other, other},
 	} {
@@ -37,7 +37,7 @@ func TestARowOfAnIssueWhoseKeyNamesNoClaimNamesNone(t *testing.T) {
 			}
 		})
 	}
-	if token, err := ClaimOrOwn(project, "LEGION-LINGER", claim.RoleTester, ""); err == nil {
-		t.Fatalf("the claim a row of LEGION-LINGER that names none stands for = %q, want the refusal of a key that has no claim token", token)
+	if token, err := ClaimOrOwn(project, "LEGION-NOKEY", claim.RoleTester, ""); err == nil {
+		t.Fatalf("the claim a row of LEGION-NOKEY that names none stands for = %q, want the refusal of a key that has no claim token", token)
 	}
 }

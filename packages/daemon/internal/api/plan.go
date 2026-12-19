@@ -142,7 +142,7 @@ func (s *server) writeRefusal(w http.ResponseWriter, r *http.Request, refusal *i
 // document's approval for the version Dispatch has and the issue carrying it (documentOfIssue),
 // reads the plan's blocks at the version given, each task block in its place and each need as
 // the task it names (planAt, through plan.FromBlocks), and refuses with one reason for each cause
-// of a plan this release does not carry out or no release can (plan.Refusals), the first
+// of a plan this release does not carry out or no release can (plan.RefusalsWithDefaults), the first
 // plan.MostReasons of each kind named and the rest of it counted; each of those answers records
 // nothing. A plan both take is recorded as intake.PlanGiven, its needs as task ids, whose rules of
 // a later version are the workflow's, and answered with each task's needs, the tasks the version
@@ -208,8 +208,9 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	// checks run, so a plan with two causes gets two reasons: what this release does not carry out
 	// yet, then what no release can, each check naming at most plan.MostReasons causes of each kind.
 	// Each judges the plan against the deployment the server is given (Options.Deployment), so a
-	// role the deployment defines is a role a step names.
-	refusals := plan.Refusals(given, s.deployment)
+	// role the deployment defines is a role a step names, and a task that names no steps by the
+	// project's default steps (Options.DefaultSteps), which it runs.
+	refusals := plan.RefusalsWithDefaults(given, s.deployment, s.defaultSteps)
 	if len(refusals) > 0 {
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
 		return
@@ -306,11 +307,12 @@ func (s *server) takenAt(ctx context.Context, issue string, generation uint64, a
 // generation the plan is given at. A recorded issue is its tree's architects', the root's or a
 // sub-architect's (architectOfRecord, by record.ArchitectOfTree, the rule every architect
 // operation holds it to), and its plan is given at its generation. One the daemon has not
-// recorded — a child before release_children records it — is the tree's when Dispatch's parent
-// chain reaches the tree (treeChain) and it has not entered the workflow, triage, backlog, icebox
-// or todo, and its plan is given at generation 0, where it waits for the issue's first step. These
-// reads come before the fact lock, so each refusal here is an early one: the workflow judges the
-// giver and the generation again on the record its fact reads (workflow's planGiven).
+// recorded — a child before its architect's todo in Dispatch records it — is the tree's when
+// Dispatch's parent chain reaches the tree (treeChain) and it has not entered the workflow,
+// triage, backlog, icebox or todo, and its plan is given at generation 0, where it waits for the
+// issue's first step. These reads come before the fact lock, so each refusal here is an early one:
+// the workflow judges the giver and the generation again on the record its fact reads (workflow's
+// planGiven).
 func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issue string) (credential.Grant, uint64, bool) {
 	grant, recorded, ok := s.architectOfRecord(w, r, grantID, issue)
 	if !ok {

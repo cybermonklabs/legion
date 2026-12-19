@@ -7,27 +7,26 @@ import (
 )
 
 // The close of an issue whose run started and had no retro owes the run its retro and starts it
-// (assertRetroOwed): a child whose run started, closed by its owning architect's done or by a
-// person's, and a root after its first phase closed by a person's done.
+// (assertRetroOwed): a child whose run started, closed by a person's done, and a root after its
+// first phase closed by a person's done.
 func TestACloseOfARunThatStartedOwesItsRetro(t *testing.T) {
 	t.Parallel()
 	closes := []struct {
 		name string
 		key  string
 		run  uint64
-		// root says whether key is the tree's root, which lingers at its close.
+		// root says whether key is the tree's root, whose close takes its tree out of the workflow.
 		root  bool
 		setup func(t *testing.T, r *retroRig)
 		close func(t *testing.T, r *retroRig)
 	}{
-		{name: "a child in implementing, its owning architect's done", key: "LEGION-209", run: 3,
+		{name: "a child in implementing, a person's done", key: "LEGION-209", run: 3,
 			setup: func(t *testing.T, r *retroRig) {
 				r.root(t, phase.Implementing)
 				r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 				r.runTo(t, "LEGION-209", phase.Implementing)
-				r.seedOwner(t)
 			},
-			close: func(t *testing.T, r *retroRig) { r.owner(t, "LEGION-209", "done") }},
+			close: func(t *testing.T, r *retroRig) { r.person(t, "LEGION-209", "done") }},
 		{name: "a child in testing, a person's done", key: "LEGION-209", run: 3,
 			setup: func(t *testing.T, r *retroRig) {
 				r.root(t, phase.Implementing)
@@ -50,7 +49,7 @@ func TestACloseOfARunThatStartedOwesItsRetro(t *testing.T) {
 			mark := r.mark(t)
 			c.close(t, r)
 			if c.root {
-				lingering(t, r.pool, c.key)
+				rootLeft(t, r.pool, c.key)
 			} else {
 				issueStandsIn(t, r.pool, c.key, phase.Done)
 			}

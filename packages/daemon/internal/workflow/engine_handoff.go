@@ -129,12 +129,12 @@ func (e *Engine) ranUnreported(issue record.Issue, row record.PhaseRow, entry re
 
 // pastCompletion answers role's completion of reported, a phase issue no longer stands in, in one
 // of three ways: now, the refusal handoff answers at once, where the completion is of no run it
-// records or refuses as late (NotCurrentPhase); late, the refusal handoff answers after the
-// lingering tree's, for a task with plan rows whose stop ended the step's run (lateReport); or
-// neither, where handoff records the completion of a run the daemon moved the issue on from
-// without it (leftPhaseReported), on its own row, moving nothing, with or without plan rows. row is
-// the role's row where s's task stands, as the caller read it in this transaction, which nothing
-// has written since.
+// records or refuses as late (NotCurrentPhase); late, the refusal handoff answers after that of a
+// tree that left the workflow (refusedTreeLeft), for a task with plan rows whose stop ended the
+// step's run (lateReport); or neither, where handoff records the completion of a run the daemon
+// moved the issue on from without it (leftPhaseReported), on its own row, moving nothing, with or
+// without plan rows. row is the role's row where s's task stands, as the caller read it in this
+// transaction, which nothing has written since.
 func (e *Engine) pastCompletion(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, entry record.Run, fact intake.HandoffComplete, reported phase.Phase) (now, late *intake.Refusal, err error) {
 	issue := s.issue
 	past, err := e.pastReportOf(ctx, tx, s, row, entry, fact, reported)
@@ -368,14 +368,15 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 			return intake.Result{Refusal: now}, err
 		}
 	}
-	// A worker still in its turn when its tree's root closed can yet complete; linger holds the
-	// member where it stood (record.TreeLingers), so the completion moves nothing.
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+	// A worker still in its turn when its tree's root left the workflow can yet complete; the
+	// leave and the tree's close leave every member where it stands (record.TreeLeft), so the
+	// completion moves nothing.
+	treeLeft, err := record.TreeLeft(ctx, e.store, tx, issue.Tree)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if lingers {
-		return refusedLingering(*issue, fmt.Sprintf("the %s's completion of phase %s", fact.Role, reported)), nil
+	if treeLeft {
+		return refusedTreeLeft(*issue, fmt.Sprintf("the %s's completion of phase %s", fact.Role, reported)), nil
 	}
 	if late != nil {
 		if err := e.spendLateHandoff(ctx, tx, fact, row); err != nil {
@@ -433,11 +434,12 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		row.LastHandoff = fact.HandoffRecord
 	}
 	// The rating of the plan is judged here (planRatingRefusal), past every refusal above, so a
-	// held issue's, a stale run's or a lingering tree's completion is told that first, and before
-	// anything is written. It reads the issue this transaction read under the fact's lock, which is
-	// the read the retro ends on below (TriggerRetroCompleted): the route's read came before that
-	// lock, and the issue can move between the two, as a retried hold does. Its refusal writes
-	// nothing and leaves the fact unspent, so the same completion, corrected, applies under its key.
+	// held issue's completion, a stale run's or one in a tree that left the workflow is told that
+	// first, and before anything is written. It reads the issue this transaction read under the
+	// fact's lock, which is the read the retro ends on below (TriggerRetroCompleted): the route's
+	// read came before that lock, and the issue can move between the two, as a retried hold does.
+	// Its refusal writes nothing and leaves the fact unspent, so the same completion, corrected,
+	// applies under its key.
 	if refusal := planRatingRefusal(fact, current && at == phase.Retro, reported); refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: true}, nil
 	}

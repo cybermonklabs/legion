@@ -1,15 +1,14 @@
 package storetext
 
-// ShownRoots selects the current Dispatch roots and open operator lifecycles.
-// Its parameters are the claim project token ($1), Dispatch project ($2), and snapshot time ($3).
+// ShownRoots selects the current Dispatch roots and open operator lifecycles. A root that left the
+// workflow (record.Issue.Left), closed or parked, is not current unless a todo waits to re-admit it
+// or it holds a slot. Its parameters are the claim project token ($1) and the Dispatch project ($2).
 const ShownRoots = `select i.key from issues i
 	where i.project = $2 and i.key = i.tree and (i.phase <> 'done' or i.status = 'todo')
 	union all
 	select i.key from slots s cross join lateral (
 		select key, tree, project from issues where key = s.issue offset 0
 	) i where i.project = $2 and i.key = i.tree
-	union all
-	select i.key from issues i where i.project = $2 and i.key = i.tree and i.linger_until > $3
 	union all
 	select l.tree as key from tree_lifecycles l
 	where l.project = $1 and l.authority = 'operator' and l.cleanup_confirmed_at is null`

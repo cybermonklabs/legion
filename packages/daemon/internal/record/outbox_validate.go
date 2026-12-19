@@ -32,7 +32,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		// A reason is posted on the issue before the status lands: a done write's, and an ordinary
 		// move's that nothing else on Dispatch explains (workflow's moveReason: a worker's backward
-		// move). A hand-over, a re-assertion or a person's handover repeats or carries out a move
+		// move). A re-assertion or a person's handover repeats or carries out a move
 		// whose cause is already on the issue, so it posts none.
 		if value.Reason != "" && value.Status != "done" && value.Kind != OrdinaryStatusRow {
 			return fmt.Errorf("a %s status write to %s carries a reason; only a done write or the workflow's own move does", value.Kind, value.Status)
@@ -58,7 +58,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return fmt.Errorf("a message of undelivered hook prompts requires its role and at least one prompt, and carries no artifact")
 			}
 		}
-	case GateSeed, LingerClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
+	case GateSeed, CloseTree, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
 	case TaskBranch:
 		if value.Task == "" {
 			return fmt.Errorf("a task's branch row requires the task it makes the branch of")
@@ -128,8 +128,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("an issue release requires its tree and both workflow generations")
 		}
 	case WorkspaceRemove:
-		if value.Linger == 0 {
-			return fmt.Errorf("workspace removal requires the root generation of its linger")
+		if value.TreeClose == 0 {
+			return fmt.Errorf("workspace removal requires the root generation of its tree's close")
 		}
 	case Notice:
 		if !validNoticeKind(value.Kind) {
@@ -288,11 +288,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return fmt.Errorf("a supervise %s on %s names branch %q; only a start of a task or a start for news can name a task branch of its own issue", value.Op, issue, value.Branch)
 			}
 		}
-		if (value.Op == "tree_close") != (value.Linger != 0) {
-			return fmt.Errorf("a tree close, and only a tree close, names the root generation of its linger")
-		}
-		if value.Op == "retire_task" && (value.Role == "" || value.Phase == "" || value.Task != "" || value.NeedsSlot) {
-			return fmt.Errorf("a supervise retire_task names the role and the phase whose task it retires, and carries no task")
+		if (value.Op == "tree_close") != (value.TreeClose != 0) {
+			return fmt.Errorf("a tree close, and only a tree close, names the root generation of its tree's close")
 		}
 		if value.ResumeTask && (value.Op != "start" || value.Task == "" || value.Phase == "") {
 			return fmt.Errorf("a supervise resume task requires a start with a task and a phase")
@@ -465,29 +462,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case RetroBound:
 		if value.Generation == 0 {
 			return fmt.Errorf("retro bound requires the run it bounds")
-		}
-	case PhaseEnded:
-		if !claim.IsRole(value.Role) || value.Role == claim.RoleArchitect {
-			return fmt.Errorf("a phase-ended message goes to the worker whose phase ended, never to an architect, which its awaiting-children notice tells; %q is neither", value.Role)
-		}
-		if err := namedClaim(value.Claim, issue); err != nil {
-			return err
-		}
-		if value.From == "" || value.From == phase.AwaitingChildren || value.To != phase.AwaitingChildren {
-			return fmt.Errorf("a phase-ended message names the phase that ended and awaiting_children, the phase the parent waits in; it names %q and %q", value.From, value.To)
-		}
-		if value.Reason == "" {
-			return fmt.Errorf("a phase-ended message carries the open children that hold the parent")
-		}
-		if dropped := value.MergeForward; dropped != nil && (dropped.Head == "" || dropped.Base == "") {
-			return fmt.Errorf("a phase-ended message that names a dropped merge forward names its head and its base; it names head %q and base %q", dropped.Head, dropped.Base)
-		}
-		// The role is one a merge forward's ask goes to (MergeForwardReaches on MergeForwardAsk),
-		// the role asked (MergeForward.Asked), which awaitChildren writes on every dropped merge
-		// forward (DroppedMergeForward.Role): a row with another role, or none, would address its
-		// message to no role that was asked.
-		if dropped := value.MergeForward; dropped != nil && !MergeForwardReaches(MergeForwardAsk, dropped.Role) {
-			return fmt.Errorf("a phase-ended message that names a dropped merge forward names the role it was asked of, the implementer, the merger or a role the deployment or the plan defines; it names %q", dropped.Role)
 		}
 	case HookPrompt:
 		if value.Hook == "" {
@@ -798,7 +772,7 @@ func namedClaim(named claim.Token, issue string) error {
 
 func validSuperviseOp(op SuperviseOp) bool {
 	switch op {
-	case "start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
+	case "start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_look", "pause_stop":
 		return true
 	default:
 		return false

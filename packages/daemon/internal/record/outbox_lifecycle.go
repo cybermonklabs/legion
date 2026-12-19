@@ -162,19 +162,16 @@ type ReparentSeed struct {
 
 func (ReparentSeed) OutboxKind() OutboxKind { return OutboxKindReparentSeed }
 
-// LingerClose records the issue generation whose linger should close. RetrosEnded, set, makes it
-// the hour after the end of the tree's last retro after a close (at RetrosEnded) coming due: the
-// end of that retro queues it, due then. In a tree whose linger still runs it stops the root
-// architect a retro's wake brought back, and the root's pod with it (the workflow's
-// suspendArchitectAfterRetros and suspendAfterRetros); in a tree past its linger it closes what the
-// linger's end left to the tree's retros (the workflow's closeTreeAfterRetros and
-// closeAfterRetros). A row with none is the linger's own end.
-type LingerClose struct {
+// CloseTree closes the tree whose root left the workflow at done, at the root generation it
+// names, due at the root's done. With RetrosEnded it is due the hour after the end of the tree's
+// last retro after a close, and closes a closed tree again or stops the root architect of a parked
+// one (the workflow's closeAfterRetros and suspendAfterRetros).
+type CloseTree struct {
 	Generation  uint64     `json:"generation"`
 	RetrosEnded *time.Time `json:"retrosEnded,omitempty"`
 }
 
-func (LingerClose) OutboxKind() OutboxKind { return OutboxKindLingerClose }
+func (CloseTree) OutboxKind() OutboxKind { return OutboxKindCloseTree }
 
 // IssueSuspend stops an issue's pod after its close has stopped every role, and deletes the
 // Sandbox the roles ran in (runtime.IssueSuspender). Both workflow generations and this row's ID
@@ -324,13 +321,14 @@ func (IssueRelease) OutboxKind() OutboxKind { return OutboxKindIssueRelease }
 
 // WorkspaceRemove removes the workspace named by the row's issue.
 type WorkspaceRemove struct {
-	// Linger is the root generation whose linger the removal expires. Like a tree close, it acts
-	// only while the tree lingers at that root generation: once re-admission moves the root on, the
-	// workspace there is the tree's next run's, whatever generation the issue itself keeps.
-	Linger uint64 `json:"linger"`
-	// Tree is the tree whose linger queued the removal. An issue adopted into another tree since
+	// TreeClose is the root generation whose tree's close the removal is part of. Like a tree
+	// close, it acts only while the tree has left the workflow at that root generation: once
+	// re-admission moves the root on, the workspace there is the tree's next run's, whatever
+	// generation the issue itself keeps.
+	TreeClose uint64 `json:"treeClose"`
+	// Tree is the tree whose close queued the removal. An issue adopted into another tree since
 	// (workflow.Engine.Adopt) works there now, so the removal finishes without acting. A row queued
-	// by an earlier release has none, and is fenced by Linger against the issue's current tree.
+	// by an earlier release has none, and is fenced by TreeClose against the issue's current tree.
 	Tree string `json:"tree,omitempty"`
 }
 
@@ -342,7 +340,7 @@ func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemov
 // start of the issue waits while the row is unfinished (outboxInOrder).
 type IssueBranch struct {
 	// Generation is the issue generation the branch is created for. A row of an earlier generation,
-	// or of a tree that lingers, finishes without acting.
+	// or of a tree that has left the workflow, finishes without acting.
 	Generation uint64 `json:"generation"`
 	// From is where a next change's branch starts: the base the merge it starts from merged into
 	// and the head that was merged (Issue.NextChangeStart, the newest merge of the run it left in

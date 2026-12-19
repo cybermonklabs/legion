@@ -127,7 +127,7 @@ A move under another parent or a clear of the issue's own priority needs the sam
 A new child with no priority of its own under a P0 parent needs the same authority, unless the writer qualifies as the parent's architect.
 The controller must use its own broker credential, and the project's daemon must publish its session.
 The shared agent token never qualifies for the controller exception, even if the project does not require proven sessions for other writes.
-A move that sets no parent, and the `unlink_children` of a status change, need no scope: a detach makes no issue P0.
+A move that sets no parent, and the `unlink_children` of a status change, need no `p0`: a detach makes no issue P0, though from an agent session it needs the authority the next paragraph names.
 Keeping P0, lowering it, priorities `1` to `3` and a move that leaves each resolved priority as it was need no scope.
 If no exception applies, Dispatch refuses a credential without `p0` with `403 OAUTH_SCOPE_REQUIRED` and `WWW-Authenticate: Bearer error="insufficient_scope", scope="p0"`.
 This refusal precedes the refusals that read the stored issue, such as `409 ISSUE_CLOSED`, and changes no issue field or event.
@@ -145,6 +145,26 @@ Neither scope bypasses P0 or parent rules.
 Apart from Dispatch sign-ins and marked controller tokens, no broker-issued token holds `issue-create`; only a Dispatch sign-in's may hold `p0`.
 No shared token or service-account token holds either.
 Personal tokens cannot combine `read` with `approve`, `p0` or `issue-create`; both token API versions refuse those combinations with `400 TOKEN_SCOPES_INPUT` before storage.
+
+A write that detaches work gives it away, so an agent session makes one only as the project's controller.
+The two such writes are a status change with `unlink_children` (`POST /api/v1/issues/{key}/status-change`, and `PATCH /api/v2/issues/{key}` with the option), and a `parent` of `null` on an issue that has a parent (`PATCH /api/v1/issues/{key}` and `PATCH /api/v2/issues/{key}`).
+Dispatch takes either from a person at a browser, from any credential that holds `person`, and from the project's registered Legion controller on its own broker credential, proven as for P0 above.
+For `unlink_children` the controller must be the controller of the issue's project and of each child's, and for a detach of the project of the issue it detaches.
+Any other agent session, an issue's architect and a credential that holds `issue-create` alone among them, is refused with `403 DETACH_NOT_PERMITTED` and `WWW-Authenticate: Bearer error="insufficient_scope", scope="person"`, whatever `DISPATCH_ISSUE_CREATE_SCOPE` says.
+The refusal comes before the first write: a status change, its dry run included, writes no step, and a close that detaches settles none of the issue's documents.
+Its message says who can make the write and how to ask for it.
+`include_children` detaches nothing and needs neither, though each status it writes on a child is judged as below.
+Dispatch's own parent-status fix writes as its system actor, which is no agent session.
+
+A child's status has its own writers on a child Legion runs, one that carries `legion` or has an issue of its own project above it that does, in a project the parent-status rule holds in.
+A person, a credential that holds `person`, the project's registered controller on its own broker credential and the project's Legion daemon write any status there.
+The daemon's session named on a credential that proves no session, such as the shared token, is the daemon only while the project's proven-sessions setting is off, as for a role-holder publication.
+Any other agent session, the child's architect and implementer among them, writes no status there but todo, and that only as the architect of an issue above the child in its Legion tree (the child's ancestors of its own project, up to the highest that carries `legion`), on a broker credential that proves its session, while the child is in triage.
+So a status of work (`in_progress`, `testing`, `needs_review`, `retro`), a held status, done, todo from any other status and any reopen of a closed child are `403 STATUS_WRITE_NOT_PERMITTED` from such a session, under the same challenge for `person`, on every route that writes a status, a status change's dry run included, and write nothing.
+A release before these rights lets the owning architect end its child with its own status write, so they hold only in a project the rule lists.
+The `issue.updated` or `issue.closed` of a write that moved the status of a child the rights hold for carries `status_rights: true`: the Legion daemon takes such a write as written, and judges a status write whose event carries none by its own copy of these rights.
+A labels write that leaves out the `legion` label an issue holds takes the issue out of Legion, so an agent session makes one only as the project's controller: any other, the issue's architect and the project's daemon among them, is refused with `403 LEGION_LABEL_NOT_PERMITTED` under that challenge.
+`labels_add` removes no label and needs neither.
 
 A read-only token is any token that holds `read`, and it may only read.
 The broker mints it from a read entry (`BROKER_EXCHANGE_READ_ACCOUNTS`): that token holds the OAuth scope `read` alone and the project scope `none`, names a service and a fixed session, and names no person and no project.

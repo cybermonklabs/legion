@@ -827,8 +827,9 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 	})
 }
 
-// TestAMoveOrAClearThatMakesWorkP0NeedsP0 (R5): under the shared token, which holds no scope, each
-// from a fresh seed, a write that makes the written issue, or an issue under it that takes its
+// TestAMoveOrAClearThatMakesWorkP0NeedsP0 (R5): under a personal token that holds person and not
+// p0, which may move work (an agent session that proves no session may not: refuseReparentGiveAway)
+// and holds no p0, each
 // priority from it, go from a resolved priority that is not 0 to 0 is refused 403
 // OAUTH_SCOPE_REQUIRED naming p0 (requireP0Refusal), and leaves each issue's parent, status, own
 // priority, last_seq and resolved priority as they were: an own priority of 0 on C; a move of Y
@@ -844,20 +845,20 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 func TestAMoveOrAClearThatMakesWorkP0NeedsP0(t *testing.T) {
 	t.Parallel()
 	rig := newResolvedRig(t, testServerOptions{})
-	shared := rig.credential(t, legionSharedToken)
-	// refused sends body as the shared token's PATCH of key and fails unless it is the refusal
+	writer := rig.credential(t, "a personal token holding person")
+	// refused sends body as the person token's PATCH of key and fails unless it is the refusal
 	// naming p0 and each issue of kept is as it was.
 	refused := func(t *testing.T, seed resolvedSeed, key string, body map[string]any, kept ...string) {
 		t.Helper()
 		before := rig.readResolvedStates(t, kept...)
-		requireP0Refusal(t, shared.send(t, http.MethodPatch, "/api/v1/issues/"+key, body))
+		requireP0Refusal(t, writer.send(t, http.MethodPatch, "/api/v1/issues/"+key, body))
 		rig.requireResolvedStatesKept(t, seed.issueNames, before)
 	}
-	// written sends body as the shared token's PATCH of key, which needs no scope, and fails
+	// written sends body as the person token's PATCH of key, which needs no p0, and fails
 	// unless it writes and each issue reads as wants say.
 	written := func(t *testing.T, seed resolvedSeed, key string, body map[string]any, wants ...resolvedWant) {
 		t.Helper()
-		requireTaken(t, "the shared token's PATCH of "+seed.name(key), shared.send(t, http.MethodPatch, "/api/v1/issues/"+key, body), http.StatusOK)
+		requireTaken(t, "the person token's PATCH of "+seed.name(key), writer.send(t, http.MethodPatch, "/api/v1/issues/"+key, body), http.StatusOK)
 		for _, want := range wants {
 			read := readResolved(t, rig.handler, want.key)
 			seed.requireResolvedAs(t, "GET /api/v1/issues/{key} after the write", want, read.Priority, read.ResolvedPriority, read.PriorityFrom)
@@ -930,16 +931,16 @@ func TestAMoveOrAClearThatMakesWorkP0NeedsP0(t *testing.T) {
 	})
 }
 
-// TestADetachNeverNeedsP0 (R6): under the shared token, which holds no scope, a detach writes,
-// since taking away the issues above an issue only turns a priority it took from them into none. A
-// PATCH that sets no parent on M0 writes, and M0c keeps 0 from M0; the same on C writes, and C reads
-// none; and POST /api/v1/issues/{key}/status-change on B with done and unlink_children writes, M0 is
-// a root, and M0c keeps 0 from M0. A check by the root's priority, under which M0c goes from 1 to 0,
-// refuses the first and the third.
+// TestADetachNeverNeedsP0 (R6): under a personal token that holds person and not p0, a detach
+// writes, since taking away the issues above an issue only turns a priority it took from them into
+// none. A PATCH that sets no parent on M0 writes, and M0c keeps 0 from M0; the same on C writes,
+// and C reads none; and POST /api/v1/issues/{key}/status-change on B with done and unlink_children
+// writes, M0 is a root, and M0c keeps 0 from M0. A check by the root's priority, under which M0c
+// goes from 1 to 0, refuses the first and the third.
 func TestADetachNeverNeedsP0(t *testing.T) {
 	t.Parallel()
 	rig := newResolvedRig(t, testServerOptions{})
-	shared := rig.credential(t, legionSharedToken)
+	person := rig.credential(t, "a personal token holding person")
 	// detached fails unless key is a root and each issue reads as wants say.
 	detached := func(t *testing.T, seed resolvedSeed, key string, wants ...resolvedWant) {
 		t.Helper()
@@ -954,17 +955,17 @@ func TestADetachNeverNeedsP0(t *testing.T) {
 
 	t.Run("a PATCH that sets no parent on M0", func(t *testing.T) {
 		seed := rig.freshSeed(t)
-		requireTaken(t, "the detach of M0", shared.send(t, http.MethodPatch, "/api/v1/issues/"+seed.m0, map[string]any{"parent": nil}), http.StatusOK)
+		requireTaken(t, "the detach of M0", person.send(t, http.MethodPatch, "/api/v1/issues/"+seed.m0, map[string]any{"parent": nil}), http.StatusOK)
 		detached(t, seed, seed.m0, resolvedWant{key: seed.m0c, resolved: new(0), from: seed.m0})
 	})
 	t.Run("a PATCH that sets no parent on C", func(t *testing.T) {
 		seed := rig.freshSeed(t)
-		requireTaken(t, "the detach of C", shared.send(t, http.MethodPatch, "/api/v1/issues/"+seed.c, map[string]any{"parent": nil}), http.StatusOK)
+		requireTaken(t, "the detach of C", person.send(t, http.MethodPatch, "/api/v1/issues/"+seed.c, map[string]any{"parent": nil}), http.StatusOK)
 		detached(t, seed, seed.c, resolvedWant{key: seed.c})
 	})
 	t.Run("a status change of B to done with unlink_children", func(t *testing.T) {
 		seed := rig.freshSeed(t)
-		requireTaken(t, "the status change of B", shared.send(t, http.MethodPost, legionStatusChangePath(seed.b), map[string]any{
+		requireTaken(t, "the status change of B", person.send(t, http.MethodPost, legionStatusChangePath(seed.b), map[string]any{
 			"status": "done", "unlink_children": true,
 		}), http.StatusOK)
 		detached(t, seed, seed.m0, resolvedWant{key: seed.m0c, resolved: new(0), from: seed.m0})

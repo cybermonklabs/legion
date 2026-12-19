@@ -26,11 +26,11 @@ analyze claims; analyze issues`)
 	now := time.Now().UTC()
 	for name, read := range map[string]func(context.Context, pgx.Tx) error{
 		"recorded names": func(ctx context.Context, tx pgx.Tx) error {
-			_, _, _, err := recordedNames(ctx, tx, "legion", "LEGION", now)
+			_, _, _, err := recordedNames(ctx, tx, "legion", "LEGION")
 			return err
 		},
 		"recent issues": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := record.NewStore().RecentClaimIssues(ctx, tx, "LEGION", now.Add(-time.Hour), now)
+			_, err := record.NewStore().RecentClaimIssues(ctx, tx, "LEGION", now.Add(-time.Hour))
 			return err
 		},
 	} {

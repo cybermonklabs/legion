@@ -267,9 +267,8 @@ func relayOfParked(t *testing.T, pool *pgxpool.Pool, steps []record.DesignStep, 
 	if !ok {
 		t.Fatalf("a %s notice is no spec decision", notice.Kind)
 	}
-	until := time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC)
 	parked := record.Issue{Key: issue, Tree: issue, Project: "LEGION", Title: "parked", Phase: phase.Done, Generation: 4, Status: "backlog",
-		DispatchStatus: "backlog", Rank: "U", LingerUntil: &until}
+		DispatchStatus: "backlog", Rank: "U"}
 	var outcome record.RelayOutcome
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		gates, err := record.NewStore().GatesOf(t.Context(), tx, issue)
@@ -806,15 +805,15 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		}
 	})
 
-	// carriedRig is LEGION-209, carried out of LEGION-208's tree as a root of its own, holding a
-	// copy of LEGION-208's spec gate (copy), and the facts applied to it.
+	// carriedRig is LEGION-209, carried out of LEGION-208's tree as a root of its own (an orphan's
+	// carry), holding a copy of LEGION-208's spec gate (copy), and the facts applied to it.
 	carriedRig := func(t *testing.T, copy record.DesignGate) (*pgxpool.Pool, func(string, intake.Fact)) {
 		t.Helper()
 		pool, apply := rig(t)
 		seedAt(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: gatedRoot, Project: "LEGION", Title: "the old root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"}, phase.Done)
 		seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-			Tree: "LEGION-209", Project: "LEGION", Title: "the carried root", Parent: new(gatedRoot), Phase: phase.Admitted, Generation: 2,
+			Tree: "LEGION-209", Project: "LEGION", Title: "the carried root", Phase: phase.Admitted, Generation: 2,
 			Status: "in_progress", Rank: "V", HandedOver: true, HandedOverFrom: gatedRoot, LastDispatchSeq: 1})
 		seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 		seedGate(t, pool, copy)

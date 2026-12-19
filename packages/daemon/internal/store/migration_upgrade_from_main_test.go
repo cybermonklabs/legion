@@ -264,6 +264,11 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // validates those rows too. None of the answer-record migrations rewrites that check or changes
 // the seeded rows. The negative controls are each of the eight kinds taken out of any of
 // the eight lists, where the Migrate below then fails on that pending row.
+//
+// That upgrade is the one to the release before 20261214095008 (noMidPhaseStopVersion), which
+// deletes each queued phase_ended row on purpose, since that release no longer decodes the kind:
+// every kind list and the outbox kinds stand below it, so the test holds the eight rows there.
+// The upgrade on through it then deletes the phase_ended row and keeps the other seven.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -288,16 +293,35 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 			t.Fatalf("queue the %s row the baseline's daemon writes: %v", kind, err)
 		}
 	}
-	if _, err := store.Migrate(ctx); err != nil {
+	belowTheStop := slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
+		return migration.Version >= noMidPhaseStopVersion
+	})
+	if _, err := store.migrate(ctx, belowTheStop); err != nil {
 		t.Fatalf("upgrade the baseline database with a row of each of %v pending: %v", kinds, err)
 	}
-	for _, kind := range kinds {
-		var pending int
-		if err := store.pool.QueryRow(ctx, `select count(*) from outbox where kind = $1`, kind).Scan(&pending); err != nil {
+	pending := func(kind string) int {
+		t.Helper()
+		var count int
+		if err := store.pool.QueryRow(ctx, `select count(*) from outbox where kind = $1`, kind).Scan(&count); err != nil {
 			t.Fatalf("count the %s rows the upgrade left: %v", kind, err)
 		}
-		if pending != 1 {
-			t.Fatalf("%s rows after the upgrade = %d, want the pending one kept", kind, pending)
+		return count
+	}
+	for _, kind := range kinds {
+		if count := pending(kind); count != 1 {
+			t.Fatalf("%s rows after the upgrade to the release before %d = %d, want the pending one kept", kind, noMidPhaseStopVersion, count)
+		}
+	}
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("upgrade on through %d: %v", noMidPhaseStopVersion, err)
+	}
+	for _, kind := range kinds {
+		want := 1
+		if kind == "phase_ended" {
+			want = 0
+		}
+		if count := pending(kind); count != want {
+			t.Fatalf("%s rows after the upgrade through %d = %d, want %d: the stop's message deleted, every other row kept", kind, noMidPhaseStopVersion, count, want)
 		}
 	}
 }
@@ -740,8 +764,22 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 				},
 				check: func(t *testing.T, store *Store) {
 					kept := rowsAsText(t, store, `select kind from outbox order by kind collate "C"`)
-					if want := slices.Sorted(slices.Values(seeded)); !slices.Equal(kept, want) {
-						t.Errorf("rows after the upgrade = %v, want the pending rows %v", kept, want)
+					// This branch's migrations carry two of the historical kinds across: a linger_close
+					// row becomes a close_tree row (20261214080226_linger_and_promotion_deleted), and a
+					// phase_ended row goes (20261214095008_no_mid_phase_stop).
+					var want []string
+					for _, kind := range seeded {
+						switch kind {
+						case "linger_close":
+							want = append(want, "close_tree")
+						case "phase_ended":
+						default:
+							want = append(want, kind)
+						}
+					}
+					slices.Sort(want)
+					if !slices.Equal(kept, want) {
+						t.Errorf("rows after the upgrade = %v, want the pending rows as this branch carries them, %v", kept, want)
 					}
 					if got := rowsAsText(t, store, `select coalesce(to_regclass('outbox_kinds')::text, 'none')`); !slices.Equal(got, []string{"none"}) {
 						t.Errorf("outbox_kinds after the upgrade = %v, want no table", got)

@@ -25,10 +25,10 @@ import (
 
 const (
 	// failureHeldIssue is the held root whose implementer failed and whose tree still runs, and
-	// failureLingeringIssue the held root of a tree that lingers, whose implementer an operator
-	// retired after it failed. The two part on `holdReason` and agree on `heldFrom`.
-	failureHeldIssue      = "LEGION-220"
-	failureLingeringIssue = "LEGION-221"
+	// failureLeftTreeIssue the held issue of a tree that has left the workflow, whose implementer an
+	// operator retired after it failed. The two part on `holdReason` and agree on `heldFrom`.
+	failureHeldIssue     = "LEGION-220"
+	failureLeftTreeIssue = "LEGION-221"
 	// failureRetryRoot is the running root whose architect answers the holds of its two held
 	// children, one retry naming a reason and one naming none.
 	failureRetryRoot = "LEGION-222"
@@ -101,8 +101,8 @@ func failureRecordSettings(t *testing.T, limits supervise.Limits) Settings {
 
 // failureRecordState is the state internal/projection builds from those two claims and their two
 // held issues: the running tree's root carries both the reason and the phase it is held from, and
-// the lingering tree's root carries the phase alone, which is R4's deliberate difference
-// (internal/projection's own row holds the producer to it).
+// the issue of the tree that left the workflow carries the phase alone, which is R4's deliberate
+// difference (internal/projection's own row holds the producer to it).
 func failureRecordState(t *testing.T, failed, retired supervise.Claim, limits supervise.Limits) State {
 	t.Helper()
 	return State{
@@ -126,12 +126,12 @@ func failureRecordState(t *testing.T, failed, retired supervise.Claim, limits su
 					}, Rounds: 1},
 				},
 			},
-			failureLingeringIssue: {
-				Key:        failureLingeringIssue,
+			failureLeftTreeIssue: {
+				Key:        failureLeftTreeIssue,
 				Generation: 1,
 				Phase:      phase.Held,
 				Status:     "in_progress",
-				Tree:       failureLingeringIssue,
+				Tree:       failureLeftTreeIssue,
 				Repo:       "acme/widgets",
 				HeldFrom:   string(phase.Implementing),
 				Workers: map[claim.Role]PhaseView{
@@ -215,13 +215,7 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 	h := newHarness(t)
 	limits := h.supervisor.deps.Limits
 	failed := failedWorker(t, h, failureHeldIssue, "ses_implementer_220")
-	retired := retiredAfterFailure(t, h, failureLingeringIssue, "ses_implementer_221")
-	if _, err := h.store.Pool().Exec(h.ctx, `insert into issues
-		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until)
-		values ($1, $1, $2, 'lingering', 'done', 1, 'done', '1', 0, now() + interval '1 hour')`,
-		failureLingeringIssue, testDispatchProject); err != nil {
-		t.Fatal(err)
-	}
+	retired := retiredAfterFailure(t, h, failureLeftTreeIssue, "ses_implementer_221")
 	state := failureRecordState(t, failed, retired, limits)
 
 	t.Run("GET /legion/v1/state", func(t *testing.T) {
@@ -262,16 +256,17 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 				served.Settings, limits)
 		}
 
-		// The lingering tree's root: the phase it is held from is served, the reason is not, and
-		// its implementer carries the record still although an operator retired it.
-		lingering := served.Issues[failureLingeringIssue]
-		if lingering.HeldFrom != string(phase.Implementing) || lingering.HoldReason != "" {
-			t.Errorf("the root of the lingering tree is held from %q for %q, want held from %s for no reason served",
-				lingering.HeldFrom, lingering.HoldReason, phase.Implementing)
+		// The issue of the tree that left the workflow: the phase it is held from is served, the
+		// reason is not, and its implementer carries the record still although an operator
+		// retired it.
+		left := served.Issues[failureLeftTreeIssue]
+		if left.HeldFrom != string(phase.Implementing) || left.HoldReason != "" {
+			t.Errorf("the issue of the tree that left the workflow is held from %q for %q, want held from %s for no reason served",
+				left.HeldFrom, left.HoldReason, phase.Implementing)
 		}
-		retiredView := lingering.Workers[string(claim.RoleImplementer)].Claim
+		retiredView := left.Workers[string(claim.RoleImplementer)].Claim
 		if retiredView.State != string(supervise.StateRetired) {
-			t.Fatalf("the lingering tree's implementer is %q, want it retired", retiredView.State)
+			t.Fatalf("the implementer of the tree that left the workflow is %q, want it retired", retiredView.State)
 		}
 		// The record the retirement left untouched, read field by field: the moment crosses the
 		// wire as a timestamp, which is equal to the claim's rather than identical to it.
@@ -317,24 +312,21 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 	// every claim of it, beside the budgets an operator already reads there, so the seat that
 	// runs the command is told the cause the daemon chose rather than left to read it out of
 	// the sentence. This route narrows by no contract — it answers an operator's token, not a
-	// pod's plugin — so both claims carry the record whole, the retired one included.
+	// pod's plugin — so both claims carry the record whole, the retired one included. The list
+	// asked with no parameter shows live claims and retired claims of open trees, and the retired
+	// claim's tree has left the workflow, so that claim is read where an operator finds it, in its
+	// issue's list (`issue=`), which answers the issue's claims in any state.
 	t.Run("GET /legion/v1/operator/claims", func(t *testing.T) {
-		recorder := h.operator(http.MethodGet, "/legion/v1/operator/claims", nil)
-		if recorder.Code != http.StatusOK {
-			t.Fatalf("list the claims = %d, want 200; body %s", recorder.Code, recorder.Body)
-		}
-		var list OperatorClaims
-		if err := json.Unmarshal(recorder.Body.Bytes(), &list); err != nil {
-			t.Fatalf("decode the listing %s: %v", recorder.Body, err)
-		}
-		listed := make(map[claim.Token]OperatorClaim, len(list.Claims))
-		for _, c := range list.Claims {
-			listed[c.Token] = c
+		listed := map[claim.Token]OperatorClaim{}
+		for _, query := range []string{"", "?issue=" + failureLeftTreeIssue} {
+			for _, c := range listClaims(t, h, query).Claims {
+				listed[c.Token] = c
+			}
 		}
 		for _, held := range []supervise.Claim{failed, retired} {
 			got, ok := listed[held.Token]
 			if !ok {
-				t.Fatalf("the listing carries no %s: %s", held.Token, recorder.Body)
+				t.Fatalf("neither the list asked with no parameter nor %s's list carries %s", failureLeftTreeIssue, held.Token)
 			}
 			// Field by field, as the state's row above: the moment crosses the wire as a
 			// timestamp, which is equal to the claim's rather than identical to it.

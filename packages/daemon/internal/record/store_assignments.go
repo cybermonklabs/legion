@@ -29,28 +29,29 @@ type Assignment struct {
 	// record.DesignStep), so an import of config here would close a cycle.
 	Unit string
 	// Variant is the arm drawn (config.Variant.Name), "" for no variant: an experiment at mode
-	// off, which gives every new unit no arm, and the answer a hand-over settles a child at for
-	// an experiment the tree it left held no row for.
+	// off, which gives every new unit no arm, and the answer an orphan's carry settles a child at
+	// for an experiment the tree it left held no row for.
 	Variant string
 	// Mode is the experiment's mode when the draw was made (a config.ExperimentMode word), "" where
-	// a hand-over settled the row and the old tree held none, so no draw was ever made under any
-	// mode.
+	// an orphan's carry settled the row and the old tree held none, so no draw was ever made under
+	// any mode.
 	Mode string
-	// DrawnAt is when the draw was made, nil where a hand-over settled the row with no draw.
+	// DrawnAt is when the draw was made, nil where an orphan's carry settled the row with no draw.
 	DrawnAt *time.Time
-	// Carried marks a row a hand-over wrote rather than a draw: the answer this unit took from the
-	// tree it left, whether that answer was an arm or no arm at all (Store.CarryAssignments).
+	// Carried marks a row an orphan's carry wrote rather than a draw: the answer this unit took
+	// from the tree it left, whether that answer was an arm or no arm at all
+	// (Store.CarryAssignments).
 	Carried bool
 	// Plan is how the issue drawn is done, a config.PlanGroup word taken as a string for the
 	// reason Unit is: `owner` or `default`, the `plan` of the arm drawn, and "" where the arm
-	// names none, the draw was made under mode off, a hand-over wrote the row, or the row was
+	// names none, the draw was made under mode off, an orphan's carry wrote the row, or the row was
 	// drawn before the column existed. The loader refuses `owner-alone`, so no draw writes it. An
 	// issue keeps it for its whole life, whatever the project's file says later
 	// (internal/experiment's GroupOf reads it).
 	Plan string
 }
 
-// DeclaredExperiment is one experiment a hand-over settles a child at: the name the project
+// DeclaredExperiment is one experiment an orphan's carry settles a child at: the name the project
 // declares it under and the unit it covers, which together are the whole of what the settling
 // write records (Store.CarryAssignments). A settled row carries no arm, no mode and no instant
 // by construction, so there is no field here to pass one in.
@@ -120,11 +121,11 @@ func (s *Postgres) PutAssignments(ctx context.Context, tx pgx.Tx, issue string, 
 	return int(tag.RowsAffected()), nil
 }
 
-// CarryAssignments settles the assignments of key, a child handed over as a tree of its own, from
+// CarryAssignments settles the assignments of key, an orphan admitted as a tree of its own, from
 // the tree it left. The copy comes first: every tree-unit assignment row of from's root, onto key
 // with its arm, its mode and its instant verbatim and the carried mark set, so the work that has
 // been running under those arms goes on running under them. Then each experiment of settled — the
-// experiments declared at the hand-over — is written at no variant, no mode and no instant, under
+// experiments declared at the carry — is written at no variant, no mode and no instant, under
 // the same write-once insert, so it lands only for an experiment the copy left unwritten: an
 // experiment the old tree held a tree row for keeps the copy, and one it held none for is settled
 // here at no variant and is never drawn for later. A row key already holds stands either way. It
@@ -135,13 +136,13 @@ func (s *Postgres) PutAssignments(ctx context.Context, tx pgx.Tx, issue string, 
 // off the root's key, so the child takes it on as the root of its own tree. An issue row of the
 // old root is that one issue's own answer, drawn for it and read back under its own key alone: it
 // says nothing about the child, which held no row of its own for that experiment and so ran in no
-// arm of it before the hand-over. Copied, the child would run in the old root's arm afterwards
+// arm of it before the carry. Copied, the child would run in the old root's arm afterwards
 // and be marked as having carried it, where the settling below is what answers for it — at no
 // variant, as for any experiment the tree it left held no row for.
 //
 // The driver row is the old tree's lifecycle row, under project, the normalized runtime token
 // tree_lifecycles is keyed by (issues.project is the Dispatch key). A tree with no such row was
-// never opened and hands nothing over, so key is drawn for at its own first open. The old tree's
+// never opened and carries nothing, so key is drawn for at its own first open. The old tree's
 // root record is not required — an operator opened a tree the daemon recorded no root for —
 // since the copy reads the assignment rows themselves, of which such a tree has none, and the
 // settled rows then answer for it. key's own record is required, as PutAssignments' target is: a
@@ -174,7 +175,7 @@ func (s *Postgres) CarryAssignments(ctx context.Context, tx pgx.Tx, project, key
 		where life.project = $1 and life.tree = $3
 		on conflict (issue_key, experiment) do nothing`, project, key, from, experiments, units)
 	if err != nil {
-		return 0, fmt.Errorf("settle %d experiments of %s at the hand-over out of %s: %w", len(settled), key, from, err)
+		return 0, fmt.Errorf("settle %d experiments of %s at its carry out of %s: %w", len(settled), key, from, err)
 	}
 	return written + int(tag.RowsAffected()), nil
 }

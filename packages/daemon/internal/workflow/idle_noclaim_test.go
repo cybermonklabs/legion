@@ -102,8 +102,8 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 			sandbox: true, want: IdleHoldUnownedTreeNotLive,
 		},
 		{
-			name:    "the tree lingers after its close",
-			view:    func() pods.IdleView { v := unownedIssue(); v.Root.LingerUntil = &idleNow; return v }(),
+			name:    "the tree root has left the workflow",
+			view:    func() pods.IdleView { v := unownedIssue(); v.Root.Phase, v.Root.Status = phase.Done, "done"; return v }(),
 			sandbox: true, want: IdleHoldUnownedTreeNotLive,
 		},
 		{

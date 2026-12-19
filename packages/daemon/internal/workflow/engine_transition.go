@@ -41,8 +41,8 @@ func (e *Engine) oweSlot(ctx context.Context, tx pgx.Tx, issue *record.Issue, bi
 // signOffAccepts share, so the judgement of whether a sign-off accepts reads the row the
 // transition takes. transition adds to it whether the close waits (Snapshot.CloseWaits) for a
 // merge alone, which no sign-off's row reads.
-func transitionSnapshot(at phase.Phase, pr *record.PullRequest) Snapshot {
-	return Snapshot{Phase: at, HasOpenOrMergedPR: record.LetsImplementationMove(pr)}
+func transitionSnapshot(w Walk, at phase.Phase, pr *record.PullRequest) Snapshot {
+	return Snapshot{Phase: at, HasOpenOrMergedPR: record.LetsImplementationMove(pr), HasPullRequest: pr != nil || !w.opensNoPullRequest()}
 }
 
 func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, target record.TaskPlace, handoff record.PhaseRow, pr *record.PullRequest, reason string) error {
@@ -68,11 +68,12 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// the step at the task's place names (Walk.endingRole), so a step of the task is never read as
 	// another task's step at the same phase.
 	ended := w.endingRole(at)
-	snapshot := transitionSnapshot(at, pr)
+	snapshot := transitionSnapshot(w, at, pr)
 	// The merge's two rows are chosen by whether the close waits (closeWait): the predicate is read
 	// as at an entry into verifying now, so no read made before the merge counts, and a merge alone
-	// closes nothing (D4, "A merge is not sufficient by itself").
-	if trigger == TriggerPullRequestMerged {
+	// closes nothing (D4, "A merge is not sufficient by itself"). A merge that is not the issue's
+	// last (plan.MergeStep) takes the row into done, which ends its task alone.
+	if trigger == TriggerPullRequestMerged && takenMerge(s).Last {
 		view, err := e.closeWaitFrom(ctx, tx, issue, e.now())
 		if err != nil {
 			return err
@@ -87,7 +88,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	if !ok && !w.returnsUnnamed(at, trigger, target) {
 		return nil
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+	if treeLeft, err := record.TreeLeft(ctx, e.store, tx, issue.Tree); err != nil || treeLeft {
 		return err
 	}
 	// An attesting task has no implementation step of its own. Return only the inputs its
@@ -124,8 +125,9 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// force defines, or the plan defines it on a model the deployment no longer lists) starts no
 	// role: the task stops where it stands, naming the step (stopLostRole), and the step it stood
 	// at ends as the move would have ended it. A move to done moves into no step: the last step of a
-	// line with no merge stays the task's place (Row.ToPlace), and nothing starts there.
-	if lost, ok := w.lostAt(row.ToPlace, e.cfg.Deployment); ok && row.To != phase.Done {
+	// line with no merge stays the task's place (Row.ToPlace), and nothing starts there, as at the
+	// move with no pull request into verifying (Row.closesUnmerged).
+	if lost, ok := w.lostAt(row.ToPlace, e.cfg.Deployment); ok && row.To != phase.Done && !row.closesUnmerged() {
 		return e.stopLostRole(ctx, tx, s, lost, endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff))
 	}
 	// A step's pass is the task's implementation pass only at its last step of the type
@@ -280,9 +282,20 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	if held.code != "" {
 		return e.holdBeforeRetro(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, held, ended, reports)
 	}
+	// A move with no pull request into verifying in place of the merge leaves its task done where
+	// it stands (Row.ToPlace). Only the issue's last merge (plan.MergeStep) takes its close there
+	// (enterUnmerged); an earlier one ends its task alone, into done, as an earlier merge does. The
+	// row turns to done only here, after the heads above read it as a move into verifying: read as
+	// done, the last step of a task that implements nothing would be asked for a passed head it has
+	// no commit for, which SetPassedHead refuses.
+	if row.closesUnmerged() {
+		if takenMerge(s).Last {
+			return e.enterUnmerged(ctx, tx, s, trigger, row.ToPlace, handoff)
+		}
+		row.To = phase.Done
+	}
 	// A merge whose close waits stands the issue in verifying, where no role works and nothing
-	// starts (enterVerifying). Only the task that merges walks the merge (plan.Line), so s is that
-	// task, done at its merge, the row's own place (Row.ToPlace).
+	// starts (enterVerifying).
 	if row.To == phase.Verifying {
 		return e.enterVerifying(ctx, tx, s, trigger, row.ToPlace, handoff, pr)
 	}
@@ -365,7 +378,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// made enters merging, never done, so the move that takes it (startMove, closeMerged) is the end
 	// of its move.
 	if written.Phase == phase.Done {
-		return e.leave(ctx, tx, written, "done", "Legion (at its merge)")
+		return e.leaveAtItsClose(ctx, tx, written, "Legion (at its merge)")
 	}
 	if w.State.StepsPassed() {
 		return e.startReady(ctx, tx, written, s.plan, trigger, fmt.Sprintf("task %s passed its last step", w.Task))
@@ -433,10 +446,10 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	// This is the one write that moves an issue into a phase of its own, so it is where the issue's
 	// run earns record.Issue.TakenBack: it has stood in a phase. The mark is a fact about that run,
 	// not about the issue's history. It lasts as long as the run's record does — through the phase's
-	// end and its root's leave into a linger, and into the generation re-admission opens when Legion
-	// takes that same tree back, which is the work the mark was earned by and so starts again whatever
-	// its links say. Every other path that opens a run starts it clean: a child's re-entry into its
-	// tree (enterChild) and a child handed over as a root of its own without its run
+	// end and its root's leave from the workflow, and into the generation re-admission opens when
+	// Legion takes that same tree back, which is the work the mark was earned by and so starts again
+	// whatever its links say. Every other path that opens a run starts it clean: a child's re-entry
+	// into its tree (enterChild) and an orphan admitted as a root of its own without its run
 	// (admit.Admission.readmit). The invariant: no issue is exempt from the blocker check unless the
 	// run it is exempt for is the run it arrived with. The phase that carries a run is the one the
 	// moved task stands in now (TaskScope.at), held where the move holds it.

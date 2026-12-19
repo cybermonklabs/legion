@@ -262,7 +262,8 @@ func TestARunWithNoPlanRowsTakesItsLinkedOwnPullRequestAsItsOwn(t *testing.T) {
 //   - the boot's sweep (sweepMerged);
 //   - the merge of a linked pull request into another issue's branch that ends the hold: that merge
 //     opens no check of its own, though GitHub made it last;
-//   - the close at its own merge of a member of a lingering tree (closeMerged's lingering branch);
+//   - the close at its own merge of a member of a parked tree (takeMerge's branch for a tree that
+//     left the workflow);
 //   - a person's done, after the issue's own merge in reviewing, which opens no check.
 //
 // The faults it catches: a snapshot that ranks the merge the daemon applied last first, a link read
@@ -370,7 +371,7 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 			},
 		},
 		{
-			name: "the close at its own merge of a member of a lingering tree", key: "LEGION-209", number: deployLink.Number, merges: []int{43, deployLink.Number},
+			name: "the close at its own merge of a member of a parked tree", key: "LEGION-209", number: deployLink.Number, merges: []int{43, deployLink.Number},
 			drive: func(t *testing.T, r rig) {
 				root := stepRoot(t, r.pool, phase.Implementing)
 				child := stepChild(t, r.pool, "LEGION-209", phase.Merging, nil)
@@ -383,7 +384,7 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 					t.Fatalf("premise: before its merge %s's check = %+v, want none while it is in the workflow", child.Key, check)
 				}
 				mustSpend(t, "the merge of #43 at 09:00", r.apply("merged-43", own(43, nine)))
-				closedDone(t, r.pool, child.Key, "the merge of #43 in the lingering tree")
+				closedDone(t, r.pool, child.Key, "the merge of #43 in the parked tree")
 				readTheChecks(t, r.pool, r.apply, child.Key)
 			},
 		},

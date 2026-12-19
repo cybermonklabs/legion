@@ -232,11 +232,6 @@ type workflowRuntime struct {
 	// entrySweep is tickEntrySweep's period, zero being entrySweepInterval; a test shortens it
 	// so it waits out its own period rather than the daemon's minute.
 	entrySweep time.Duration
-	// lingerWake carries the deadline each admission pass that judges the block reports (admit's
-	// block rule, Admission.Apply), the next moment that block can change with no write, to the
-	// daemon's one timer for it (wakeAtLingerDeadlines); openWorkflow registers it with the
-	// admission pass.
-	lingerWake *lingerWake
 	rankWake   chan struct{}
 	// rankClock is the rank reader's clock (rankReadClock): the request stamp of each decision, and
 	// the waits for a retry and for a decision's expiry. nil means real; a test supplies a
@@ -289,30 +284,20 @@ type workflowRuntime struct {
 	// (readAnswered, deferUnreadIssues), under recoveringMu. silenced is, by the same
 	// repository, each issue whose apply said nothing because the repository was unread
 	// (noteUnread), which the repository's recovery takes into its scope whatever the issue
-	// resolves to by then; releaseWaits is, by repository, each child a release_children left
-	// unrecorded on it (awaitRecovery), whose architect the recovery tells of each it did not
-	// record (tellReleaseWaits), and which leave with the repository's own marker where a pass
-	// stops reading GitHub for it (settleRecovery, tellLetGoWaits); recoveryHeldSince is when a
-	// recovery's listing was first found held with waits to tell (zero for none), so a hold past
-	// the read bounds' holdBound (repositoryReadBounds) tells them, and recoveryBoundChecked
-	// whether a run of the recovery has begun with that bound passed (recoverRepositories), after
-	// which the refresher no longer cuts its wait to it.
+	// resolves to by then.
 	// recheckAfter is the refresher's wait before it runs a job of its own (refreshRepositories),
 	// time.After when nil; a test sees each wait through it.
-	repositories         *repositories
-	installs             appauth.Installations
-	followMu             sync.Mutex
-	followRequested      atomic.Uint64
-	followApplied        atomic.Uint64
-	followEvery          bool
-	followOwed           map[string]bool
-	recoveringMu         sync.Mutex
-	recovering           map[string]bool
-	silenced             map[string]map[string]bool
-	releaseWaits         map[string]map[string]releaseWait
-	recoveryHeldSince    time.Time
-	recoveryBoundChecked bool
-	recheckAfter         func(time.Duration) <-chan time.Time
+	repositories    *repositories
+	installs        appauth.Installations
+	followMu        sync.Mutex
+	followRequested atomic.Uint64
+	followApplied   atomic.Uint64
+	followEvery     bool
+	followOwed      map[string]bool
+	recoveringMu    sync.Mutex
+	recovering      map[string]bool
+	silenced        map[string]map[string]bool
+	recheckAfter    func(time.Duration) <-chan time.Time
 	// listedWritesOwed is each recorded issue a listing left out of admission because the read of
 	// its event log for the write of its listed status failed on Dispatch's side
 	// (listedWriteLeftOut), with what the retry after the boot owes it (listedWriteOwed), under
@@ -651,7 +636,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	}
 	engineCfg.Repositories, engineCfg.NoteUnread = w, w.noteUnread
 	engineCfg.ReadMergeState, engineCfg.HearRepository, engineCfg.LinksTaken = w.queueMergeStateOf, w.hearRecorded, w.linksTaken
-	engineCfg.FollowIssue = w.requestFollowOf
+	engineCfg.FollowIssue, engineCfg.ReadWaitingChildren = w.requestFollowOf, w.readWaitingChildren
 	engineCfg.ReadBaseMergeStates, engineCfg.BasePushed = w.queueBaseMergeStates, w.roleFiles.pushed
 	w.keptFactsConfig(&engineCfg)
 	engineCfg.StepAgent = w.stepAgent
@@ -686,11 +671,6 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	w.admission.UseReleasedWakes(func(ctx context.Context, tx pgx.Tx, claims []supervise.Claim) ([]workflow.ReleasedWake, error) {
 		return strandedReleaseWakes(ctx, st, tx, releaseToken, claims, clock().UTC())
 	})
-	// Every admission pass that judges the block reports the next linger deadline it reads, and
-	// the daemon's one timer for it runs a pass then (wakeAtLingerDeadlines, which run starts). A
-	// pass reports only with the state events on, which the boot turns on after this.
-	w.lingerWake = newLingerWake()
-	w.admission.UseLingerWake(w.lingerWake.arm)
 	// Every fact that owes an admission pass, every catch-up release and every committed pass tell
 	// the daemon's one timer for the owed pass, which applies it once the rest after the last pass
 	// has passed (wakeForOwedPasses, which run starts). It is registered before any fact applies,
@@ -930,13 +910,22 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			// A session's change other than the daemon's own names that session
 			// (intake.DispatchIssue.ActorSession), by the rule the decoder names an event's session by,
 			// so the engine sets its lifecycle status back as it sets back that change's own event
-			// (workflow's sessionStatusWrite), rather than taking it as a person's move.
+			// (workflow's sessionStatusWrite), rather than taking it as a person's move, and the
+			// change's status_rights says whether Dispatch judged its writer
+			// (intake.DispatchIssue.StatusRights).
 			// A read that failed on Dispatch's side leaves the issue out of admission's decision,
 			// its record and identity as they stand, and owes it to the caller that reads it again,
 			// the retry after the boot or the issue reconcile; every other failed read fails the
 			// listing (listedWriteLeftOut says which is which).
+			//
+			// An unrecorded todo child is the engine's to record, as its todo's own event would be
+			// (workflow's recordChildUnderLiveTree), and the engine records it only from a writer that
+			// sets a child todo, so its fact takes the writer of the status change that made it todo,
+			// read from the start of its log (listedTodo), as a labelled triage root's takes its
+			// label's setter, and a log the daemon cannot read leaves it out the same way.
+			var change *intake.StatusChange
 			if recorded := records[summary.Key]; recorded != nil {
-				change, err := w.listedWrite(ctx, *recorded, fact, decides[summary.Key])
+				change, err = w.listedWrite(ctx, *recorded, fact, decides[summary.Key])
 				if w.listedWriteLeftOut(summary.Key, err, reconcile, reconcile && !issueStale(*recorded, summary)) {
 					leftOut[summary.Key] = listedWriteOwed{seq: summary.LastSeq, inWorkflow: record.InWorkflow(*recorded)}
 					continue
@@ -944,17 +933,23 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 				if err != nil {
 					return nil, nil, fmt.Errorf("prepare the write of the status the listing shows of %s for admission: %w", summary.Key, err)
 				}
-				if change != nil {
-					fact.DaemonActor = change.DaemonActor
-					if change.Actor.Person() {
-						fact.StatusMoveSeq, fact.PersonActor = change.Seq, change.Person()
-					}
-					if change.Actor.Kind == "session" && !change.DaemonActor {
-						fact.ActorSession = change.Actor.ID
-					}
-					if change.WriteID != "" {
-						fact.WriteID, fact.WriteSeq = change.WriteID, change.Seq
-					}
+			} else if fact.Parent != "" {
+				change, fact.StatusBefore, err = w.listedTodo(ctx, fact)
+				if w.leftOutOfListing(summary.Key, err) {
+					continue
+				}
+				if err != nil {
+					return nil, nil, fmt.Errorf("prepare who set %s todo for admission: %w", summary.Key, err)
+				}
+			}
+			if change != nil {
+				fact.DaemonActor = change.DaemonActor
+				if person := change.Person(); person != "" {
+					fact.StatusMoveSeq, fact.PersonActor = change.Seq, person
+				}
+				fact.ActorSession, fact.StatusRights = change.Session(), change.StatusRights
+				if change.WriteID != "" {
+					fact.WriteID, fact.WriteSeq = change.WriteID, change.Seq
 				}
 			}
 		case labelledTriageRoot:

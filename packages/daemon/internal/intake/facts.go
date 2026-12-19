@@ -68,7 +68,9 @@ type DispatchIssue struct {
 	Status       string
 	Title        string
 	Parent       string
-	Rank         string
+	// ParentMissing distinguishes an omitted parent field from an explicit null parent.
+	ParentMissing bool
+	Rank          string
 	// HandedOver is whether the event's own labels carried dispatch.LegionLabel.
 	HandedOver bool
 	// Priority is the issue's own Dispatch priority as the observation showed it: an event's
@@ -91,23 +93,38 @@ type DispatchIssue struct {
 	// ActorSession is the id of a non-daemon session that wrote a delivered event, or, for a
 	// listing, the session that made the status change the listing's preparation read from the
 	// issue's log (the daemon's listedWrite), so the engine sets that change back as it sets back
-	// the change's own event.
+	// the change's own event. A session that acts for its person (dispatch.Actor.ActsFor) is that
+	// person, named in PersonActor, and no ActorSession.
 	ActorSession string
+	// ActorMissing means a delivered event did not identify its writer.
+	ActorMissing bool
+	// StatusRights is Dispatch's word that it judged the writer of this status write on a child by
+	// its rights on a child's status (the event's `status_rights`), or, for a listing, the word on
+	// the status change its preparation read: the writer had the right to the status it wrote, so
+	// the engine takes the write as written. A write whose event carries none, every write of a
+	// Dispatch before the rights and every write where the parent-status rule does not hold, the
+	// engine judges by its own copy of the rights (workflow's childWriteTaken).
+	StatusRights bool
+	// StatusBefore is the status a child the daemon holds no record of stood at before this
+	// status write, read from its Dispatch event log, where the writer is a session Dispatch did
+	// not judge (StatusRights): the daemon takes such a session's todo only from triage, as Dispatch
+	// does where it judges (workflow's childWriteTaken). It is "" wherever nothing read it.
+	StatusBefore string
 	// DaemonActor classifies the status source: a decoded event's delivered actor at its own Seq,
 	// or a listing's recovered status-change actor. The status change's sequence is at or below
 	// the listing's Seq; a later title edit by another author can advance that Seq without changing
 	// the status source. True means the source is the issue's daemon session, which tells the
-	// daemon's own status write from a user's or an untyped actor's: a pending hand-over fence is
-	// consumed only by its daemon-authored todo event. It supplies neither PersonActor nor
-	// authority to confirm never-merged work.
+	// daemon's own status write from a user's or an untyped actor's. It supplies neither
+	// PersonActor nor authority to confirm never-merged work.
 	DaemonActor bool
 	// PersonActor is the person who asked for the state the event shows: a Dispatch user actor's
-	// nonempty id as decoded, or the name a route's own write through the operator's grant gives
-	// (api's recordOwnStatusWrite). A later request of either takes over a request that waits for
-	// its merge read (workflow's pendingRequestEvent). It is empty for a session, for Dispatch's own
-	// system actor, for an event naming no actor, for a view, and for a listing whose issue's event
-	// log shows no person's status change; a listing whose log shows a person's newest status change
-	// carries that person (the daemon's reconcileListing). A Dispatch user's own event is
+	// nonempty id as decoded, the person a session acts for (dispatch.Actor.ActsFor), or the name a
+	// route's own write through the operator's grant gives (api's recordOwnStatusWrite). A later
+	// request of either takes over a request that waits for its merge read (workflow's
+	// pendingRequestEvent). It is empty for an agent session, for Dispatch's own system actor, for
+	// an event naming no actor, for a view, and for a listing whose issue's event log shows no
+	// person's status change; a listing whose log shows a person's newest status change carries
+	// that person (the daemon's reconcileListing). A Dispatch user's own event is
 	// DispatchUser: a confirmation that work never merged and the asker of a request need that,
 	// never PersonActor alone.
 	PersonActor string
@@ -184,7 +201,7 @@ type DispatchIssue struct {
 	// (ApplyRepositoryChange says why).
 	PreparedAgainst string
 	// Ancestry is the keys of the issue's Dispatch parent chain, from its parent upward to the top,
-	// stopping only at a repeated key or back at the issue: the chain release_children's own walk
+	// stopping only at a repeated key or back at the issue: the chain record.Waiting's ancestry
 	// reads. It is read from Dispatch when the fact is prepared, outside the fact lock, for a
 	// labelled todo of an unrecorded issue or a recorded root under a parent, recorded or not;
 	// empty for any other fact. Admission records it, and keeps such a root out of its waiting line
@@ -216,18 +233,18 @@ type DispatchIssue struct {
 	Links      []PullRequestLink
 	LinksKnown bool
 	// Observed is a fact made from Dispatch's view of an issue the workflow did not record when the
-	// fact was prepared (ObservedIssue), not from one event, so no actor is known to have written
-	// its state. It reaches only an issue still unrecorded when it applies, and only while no later
+	// fact was prepared (ObservedIssue). A delivered person's status event supplies its actor when
+	// the view is at that event or its history proves no later status change. It reaches only an
+	// issue still unrecorded when it applies, and only while no later
 	// issue fact of the issue has applied (the copy's applied sequence,
 	// record.Store.DispatchIssueApplied): ApplyFact,
 	// under the fact lock, applies Delivered in its place once the issue is recorded
-	// (release_children, or another delivery, recording it meanwhile), or nothing when Delivered is
-	// nil, so a state the view shows never reaches a record without the actor of the event that
-	// wrote it.
+	// (another delivery recording it meanwhile), or nothing when Delivered is nil, so a state the
+	// view shows never reaches a record without the actor of the event that wrote it.
 	Observed bool
 	// Delivered is the event an Observed fact was prepared in place of, as it was delivered, or the
 	// event a route's own status write made (api's recordOwnStatusWrite); nil for a view prepared in
-	// place of no event (release_children's view of a child Dispatch already showed todo).
+	// place of no event.
 	Delivered *DispatchIssue
 	// StatusMoveSeq is the sequence of the actual status change that proves the fact a move of the
 	// issue's status, 0 for none. A route's own write (OwnStatusWrite) is its own status event, so
@@ -372,9 +389,9 @@ func (i DispatchIssue) DispatchUser() string {
 
 // ObservedIssue is issue as Dispatch's row of it shows it now (dispatch.Client.IssueRow), as an
 // Observed fact at the sequence Dispatch has run to: its status, title, parent, rank, priority,
-// labels, hand-over, blockers, repository and links to pull requests (DetailLinks), with no
-// event's type or actor, since no one event wrote that state. release_children's todo child and
-// an unrecorded issue's admission event are applied from it.
+// labels, blockers, repository and links to pull requests (DetailLinks), with no
+// event's type or actor, since no one event wrote that state. An unrecorded issue's admission
+// event and a route's own status write are applied from it.
 func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 	parent := ""
 	if issue.Parent != nil {
@@ -456,78 +473,12 @@ func dispatchResolved(resolved *dispatch.ResolvedPriority) record.Resolved {
 	return record.Resolved{Priority: dispatchPriority(resolved.Priority), From: resolved.From, Known: true}
 }
 
-// Handover is the outbox's direct completion of a hand-over whose Dispatch state is already todo
-// with the legion label, so PATCH would make no event. Admission validates the durable fence.
-type Handover struct {
-	Issue      string
-	Tree       string
-	Generation uint64
-	// ResolvedRepo is the repository (owner/name) Dispatch resolved the issue to at the read the
-	// outbox made of it just before it applied this fact (its status executor), carried here so
-	// that this door follows Dispatch's resolution as every other one does (the engine's
-	// ApplyRepositoryChange): it raises a generation with no Dispatch event and no PATCH, so a
-	// root handed over while its repository changed in Dispatch would otherwise come back on the
-	// repository the record holds. It is empty where that read answered no repository and where
-	// nothing read one: the absence of a resolution is no statement by Dispatch about which
-	// repository the issue is on, so admission corrects nothing and the record stands, as a
-	// retained event's missing repository leaves it (workflow.SettleRetainedRepository).
-	ResolvedRepo string
-	// Seq is the sequence Dispatch had run to at that read (dispatch.Issue.LastSeq), zero where
-	// nothing read one. A record that took a later event (record.Issue.LastDispatchSeq above it)
-	// holds a newer statement by Dispatch of the issue's repository than this read, so admission
-	// corrects nothing from it, as the daemon's follow pass leaves a record a later event carried
-	// past its listing: the outbox reads GitHub between its Dispatch read and this fact's apply,
-	// and a person's change of the repository applied in that time would otherwise be undone.
-	Seq int64
-	// RepositoryRead, RepositoryRefusal and RepositoryRefusalKind are what the outbox's
-	// preparation of the fact read of GitHub for ResolvedRepo where it names another repository
-	// than the record holds (the daemon's prepareHandover), as an event's preparation carries them
-	// (DispatchIssue.RepositoryRead, RepositoryRefusal, RepositoryRefusalKind): the read the
-	// correction is written from, or GitHub's refusal it waits with. All empty where nothing was
-	// read, and the correction then writes nothing.
-	RepositoryRead        *ghbranch.Repository
-	RepositoryRefusal     string
-	RepositoryRefusalKind RepositoryRefusalKind
-	// PreparedAgainst is the repository the issue's record held at the outbox's preparation of
-	// the fact (the daemon's prepareHandover), as an event's preparation carries it
-	// (DispatchIssue.PreparedAgainst), kept in memory and never stored: admission's correction is
-	// written only while the record still holds it. Empty where nothing prepared the fact.
-	PreparedAgainst string
-}
-
-func (f Handover) namedIssue() (string, bool) { return f.Issue, true }
-
-// ChildAdoption is an architect's release of children recorded outside its tree Tree, the root
-// key its grant names, under the Dispatch parent the release read: each a root that queued in
-// admission before a person made it a child of Tree, or a member of a closed or a parked tree,
-// which a parked tree gives up with every record of it beneath that member. Admission adopts every
-// one into Tree or, when any cannot join it (workflow's AdoptionRefusal, or Tree is not live),
-// refuses the whole fact and writes nothing.
-type ChildAdoption struct {
-	Tree     string
-	Children []AdoptedChild
-}
-
-// AdoptedChild is one child a ChildAdoption moves into its tree, as the release's own Dispatch
-// read showed it: its Dispatch parent, the status and the keys it waits on, and the sequence
-// Dispatch had run to at that read. The daemon's copy of those links can be older than the read
-// — a person's re-parent and link are one edit of Dispatch, whose event the consumer may not have
-// delivered — and an adopted root is already recorded, so no observation of it applies to correct
-// the copy (settleObserved). The read therefore travels with the fact: the mirror takes it
-// (blockers.Mirror) before the adoption judges the child, as a reading of the parent, the status
-// and the blockers at Seq, each of which it changes only where the copy holds it from an older
-// reading or from none, leaving the labels and the rank, which the read does not carry, as the
-// copy holds them; and the workflow holds the child on it as well as on the copy's row (workflow's
-// enterChild).
+// AdoptedChild is the issue an adoption moves into a tree (workflow's Engine.Adopt), with the
+// Dispatch parent it is recorded under.
 type AdoptedChild struct {
-	Issue     string
-	Parent    string
-	Status    string
-	BlockedBy []string
-	Seq       int64
+	Issue  string
+	Parent string
 }
-
-func (ChildAdoption) namedIssue() (string, bool) { return "", false }
 
 func (f DispatchIssue) namedIssue() (string, bool) { return f.Key, true }
 
@@ -1258,18 +1209,6 @@ func (ControllerTick) namedIssue() (string, bool) { return "", false }
 type EntrySweep struct{}
 
 func (EntrySweep) namedIssue() (string, bool) { return "", false }
-
-// LingerDeadline is the moment a root's linger the admission block reads runs out, applied as a
-// synthetic fact by the daemon's one timer for it (internal/daemon's wakeAtLingerDeadlines) and
-// never decoded from an event: the block changes at that deadline with no write at all (admit's
-// queueAdmissionBlock), and an admission pass runs only on a fact, so this is the fact that runs
-// one there. Admission is the only handler that acts on it, and does nothing but end its pass with
-// the block judged, which admit's block rule (Admission.Apply) always does for this fact, and
-// written where it moved, which queues that change's state event. It carries nothing: the pass
-// reads the whole project and the clock.
-type LingerDeadline struct{}
-
-func (LingerDeadline) namedIssue() (string, bool) { return "", false }
 
 // OwedPass is the timer's synthetic fact that runs the owed admission pass: a fact the pass rule
 // (admit's Admission.Apply) gives a pass for only because it wrote records, or because a catch-up
@@ -2412,7 +2351,7 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // PLAN_VERSION_OLD, PLAN_DOCUMENT_CHANGED, TASK_DONE (FinishedTask, ChangeOfTask),
 // PLAN_STALE_GENERATION, ISSUE_OUTSIDE_TREE, PLAN_NOT_TAKEN (a plan of an issue whose experiment's
 // group runs the project's default steps, but a version that changes nothing but the text of its
-// running task default) and TREE_LINGERING, and it leaves each of those refusals unspent
+// running task default) and TREE_LEFT_WORKFLOW, and it leaves each of those refusals unspent
 // (Result.Unspent) and writes nothing. The route names one registration by the issue, the
 // generation, the document and the version, and no id decides whether a give is one already taken
 // (ApplyFact runs the handlers for every PlanGiven, factApplies): the workflow decides it against
@@ -3006,17 +2945,17 @@ type CatchUpApplied struct {
 
 func (f CatchUpApplied) namedIssue() (string, bool) { return f.Issue, true }
 
-// LingerExpired records the generation whose post-close linger elapsed. RetrosEnded, set, is
-// instead the hour after the last retro after a close of the tree ended (at RetrosEnded) having
-// passed (record.LingerClose.RetrosEnded): while the linger runs, the stop of the root architect a
-// retro's wake brought back, and past it, the close of what the linger's end left to those retros.
-type LingerExpired struct {
+// CloseTree is the close of the tree of the root Issue, which left the workflow at done at
+// Generation (record.CloseTree). RetrosEnded, set, is instead the hour after the last retro after
+// a close of the tree ended (at RetrosEnded) having passed: a closed tree's close again, or the
+// stop of a parked tree's root architect.
+type CloseTree struct {
 	Issue       string
 	Generation  uint64
 	RetrosEnded *time.Time
 }
 
-func (f LingerExpired) namedIssue() (string, bool) { return f.Issue, true }
+func (f CloseTree) namedIssue() (string, bool) { return f.Issue, true }
 
 // DaemonBooted records a boot of the daemon: every stored claim has its machine again, and the
 // boot replayed what its claims' terminal states owe the workflow. Boot is the boot's record id
@@ -3349,25 +3288,25 @@ func PlanRefused(reasons []plan.Refusal) *Refusal {
 }
 
 // MergeMovedFromRunningTask is the reason a later version of the plan is refused when it moves the
-// merge away from task, the task that merges (the one task no task needs), while task runs or is
-// held: needers, in id order, are the tasks the version makes need it, so it would merge no more.
-// It started as the task that merges, and its line ends at its retro and its merge; its owner stops
-// it first, so it starts again on the plan that version gives.
+// merge away from task, a task whose work merges by itself (no task needs it), while task runs or
+// is held: needers, in id order, are the tasks the version makes need it, so it would merge no
+// more. It started as a task that merges, and its line ends at its retro and its merge; its owner
+// stops it first, so it starts again on the plan that version gives.
 func MergeMovedFromRunningTask(task string, needers []string) plan.Refusal {
 	named := "task " + needers[0]
 	if len(needers) > 1 {
 		named = "tasks " + strings.Join(needers, ", ")
 	}
-	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s is running and is the task that merges, and this version makes %s need it, "+
-		"which moves the merge away from it. Stop it with stop_task before you give it a task that needs it.", task, named)}
+	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s is running and merges by itself, since no task needs it, and this version makes %s need it, "+
+		"so it would merge no more. Stop it with stop_task before you give it a task that needs it.", task, named)}
 }
 
 // MergeMovedToPassedTask is the reason a later version of the plan is refused when it makes task,
-// a task that does not merge and whose own steps passed, the task that merges: no task of the
-// version needs it. Its line ended at its last step, which it passed, so nothing would take its
-// work to a merge; a task of the version that needs it keeps the merge where it is.
+// a task that does not merge and whose own steps passed, a task that merges by itself: no task of
+// the version needs it. Its line ended at its last step, which it passed, so nothing would take
+// its work to a merge; a task of the version that needs it keeps the merge where it is.
 func MergeMovedToPassedTask(task string) plan.Refusal {
-	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s passed its own steps as a task that does not merge, and this version makes it the task that merges, "+
+	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s passed its own steps as a task that does not merge, and this version makes it merge by itself, "+
 		"since no task needs it, so its work would never merge. Keep a task that needs it.", task)}
 }
 
@@ -3666,20 +3605,20 @@ const HeldParentRetroStarts = "Legion starts its merger and its retro together, 
 // RetryOfHeldParentUntilTreeRuns is the 409 HELD_FOR_CHILDREN refusal of a release of issue's hold
 // where issue, a parent held before its retro (record.HoldForChildren), has no issue holding it any
 // longer, so its retro waits only for its tree to run (HeldParentWaitsForTree).
-func RetryOfHeldParentUntilTreeRuns(issue string, from phase.Phase, tree string, lingers bool) *Refusal {
-	return &Refusal{Status: 409, Code: "HELD_FOR_CHILDREN", Message: HeldParentWaitsForTree(issue, from, tree, lingers) + " This retry changed nothing."}
+func RetryOfHeldParentUntilTreeRuns(issue string, from phase.Phase, tree string, left bool) *Refusal {
+	return &Refusal{Status: 409, Code: "HELD_FOR_CHILDREN", Message: HeldParentWaitsForTree(issue, from, tree, left) + " This retry changed nothing."}
 }
 
 // HeldParentWaitsForTree says why issue, a parent held before its retro that no issue holds any
 // longer, still waits: what it waits before (HeldParentWaitsBefore, by from, the phase its hold is
-// from) waits only for its tree, tree, to run. The tree lingers after its root left the workflow,
-// where lingers says so, and otherwise its root waits in the line for the tree to be opened. The
-// reopen or the promotion that runs the tree starts what the hold holds.
-func HeldParentWaitsForTree(issue string, from phase.Phase, tree string, lingers bool) string {
+// from) waits only for its tree, tree, to run. The tree left the workflow with its root, where left
+// says so, and otherwise its root waits in the line for the tree to be opened. The reopen or the
+// promotion that runs the tree starts what the hold holds.
+func HeldParentWaitsForTree(issue string, from phase.Phase, tree string, left bool) string {
 	before := HeldParentWaitsBefore(from)
 	waits := fmt.Sprintf("its tree %s waits in the line to be opened, and Legion starts %s once the tree runs", tree, before)
-	if lingers {
-		waits = fmt.Sprintf("its tree %s lingers after its root left the workflow, and Legion starts %s once the tree runs again", tree, before)
+	if left {
+		waits = fmt.Sprintf("its tree %s left the workflow with its root, and Legion starts %s once the tree runs again", tree, before)
 	}
 	return fmt.Sprintf("%s waits before %s, and no issue holds it any longer: %s.", issue, before, waits)
 }
@@ -4545,17 +4484,41 @@ func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, int6
 	}
 	issue.OutdatedBy = 0
 	fact = issue
+	store := record.NewStore()
+	if issue.ParentMissing {
+		recorded, err := store.Issue(ctx, tx, issue.Key)
+		if err != nil {
+			return nil, false, 0, err
+		}
+		if recorded != nil && recorded.Outdates(record.EventSeq, issue.Seq) {
+			return nil, false, recorded.LastDispatchSeq, nil
+		}
+		applied, err := store.DispatchIssueApplied(ctx, tx, issue.Key)
+		if err != nil {
+			return nil, false, 0, err
+		}
+		if record.Outdated(record.EventSeq, applied, issue.Seq) {
+			return nil, false, applied, nil
+		}
+		return nil, false, 0, fmt.Errorf("cannot apply issue %s: its event omitted the parent", issue.Key)
+	}
 	if !issue.Observed && issue.Seq == 0 {
 		return fact, true, 0, nil
 	}
-	store := record.NewStore()
 	if issue.Observed {
 		recorded, err := store.Issue(ctx, tx, issue.Key)
 		if err != nil {
 			return nil, false, 0, fmt.Errorf("read the record of %s before applying Dispatch's view of it: %w", issue.Key, err)
 		}
 		if recorded != nil {
-			return deliveredInPlace(issue)
+			delivered, apply, outdated, err := deliveredInPlace(issue)
+			if err != nil || !apply {
+				return delivered, apply, outdated, err
+			}
+			if event, ok := delivered.(DispatchIssue); ok && event.ParentMissing {
+				return settleObserved(ctx, tx, event)
+			}
+			return delivered, apply, outdated, nil
 		}
 	}
 	applied, err := store.DispatchIssueApplied(ctx, tx, issue.Key)

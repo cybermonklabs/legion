@@ -79,11 +79,10 @@ func TestEachIssuesActionsActOnTheRepositoryItsRecordNames(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	github := newTwoOwnersGitHub(t)
-	until := time.Now().Add(time.Hour)
 	widgets := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Widgets",
-		Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until}
+		Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"}
 	tools := record.Issue{Key: "LEGION-209", Repo: "zeta/tools", DefaultBranch: "release/v7.1", GitHubRepo: "zeta/tools", Project: "LEGION", Tree: "LEGION-209", Title: "Tools",
-		Phase: phase.Done, Generation: 1, Status: "done", Rank: "V", LingerUntil: &until}
+		Phase: phase.Done, Generation: 1, Status: "done", Rank: "V"}
 	putOutboxIssue(t, pool, records, widgets)
 	putOutboxIssue(t, pool, records, tools)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -111,8 +110,8 @@ func TestEachIssuesActionsActOnTheRepositoryItsRecordNames(t *testing.T) {
 		if err := runner.provisionWorkspace(context.Background(), issue); err != nil {
 			t.Fatalf("provision the workspace of %s: %v", issue.Key, err)
 		}
-		row := mustOutboxRow(t, issue.Key, record.WorkspaceRemove{Linger: 1}, time.Now())
-		if err := runner.removeWorkspace(context.Background(), row, record.WorkspaceRemove{Linger: 1}); err != nil {
+		row := mustOutboxRow(t, issue.Key, record.WorkspaceRemove{TreeClose: 1}, time.Now())
+		if err := runner.removeWorkspace(context.Background(), row, record.WorkspaceRemove{TreeClose: 1}); err != nil {
 			t.Fatalf("remove the workspace of %s: %v", issue.Key, err)
 		}
 	}

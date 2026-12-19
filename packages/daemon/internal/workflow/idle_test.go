@@ -75,7 +75,7 @@ func idleRoot() pods.IdleView {
 // retro's agent, and its tester, the production check's role, are both live and idle, each
 // reported no background work after its last turn, and the pod has been quiet past the idle
 // period. Only the retro's hold keeps the pod live: the ordinary rule
-// (pods.InWorkflowNotLingering with RetroHolds false) is false for it.
+// (pods.InWorkflowWithRoot with RetroHolds false) is false for it.
 func idleRetroChild() pods.IdleView {
 	view := idleChild()
 	view.Phase, view.Status, view.RetroHolds = phase.Done, "done", true
@@ -84,10 +84,10 @@ func idleRetroChild() pods.IdleView {
 	return view
 }
 
-// idleRetroRoot is a root closed as done that does not linger, whose tree takes the wake of a
-// retro's finding (pods.IdleView.RetroHolds: a retro after a close in its tree is open, or the
-// last one ended within the hour), with its architect and its tester live and idle as
-// idleRetroChild's roles are. Only the retro's hold keeps it live as well.
+// idleRetroRoot is a root closed as done, whose tree takes the wake of a retro's finding
+// (pods.IdleView.RetroHolds: a retro after a close in its tree is open, or the last one ended
+// within the hour), with its architect and its tester live and idle as idleRetroChild's roles
+// are. Only the retro's hold keeps it live as well.
 func idleRetroRoot() pods.IdleView {
 	view := idleRoot()
 	view.Phase, view.Status, view.RetroHolds = phase.Done, "done", true
@@ -178,8 +178,8 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldTreeNotLive,
 		},
 		{
-			name:  "the tree root lingers",
-			view:  func() pods.IdleView { v := idleChild(); v.Root.LingerUntil = &idleNow; return v }(),
+			name:  "the tree root has left the workflow",
+			view:  func() pods.IdleView { v := idleChild(); v.Root.Phase, v.Root.Status = phase.Done, "done"; return v }(),
 			image: runtime.PodImageConfigured, want: IdleHoldTreeNotLive,
 		},
 		{

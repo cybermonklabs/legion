@@ -418,7 +418,7 @@ func TestTheReadyOfAClaimOfAnotherProjectsIssueQueuesNoRolePublication(t *testin
 }
 
 // The boot publishes role-holding live claims and recent retired claims whose trees remain shown.
-// A recent retired claim without an issue record is excluded; a lingering tree remains included.
+// A recent retired claim without an issue record is excluded; one of an open tree remains included.
 func TestBootQueuesEveryRecentIssue(t *testing.T) {
 	t.Parallel()
 	r := newRoleHoldersRig(t)
@@ -426,9 +426,9 @@ func TestBootQueuesEveryRecentIssue(t *testing.T) {
 	r.seedClaim("LEGION-2", claim.RoleTester, "ses-2", supervise.StateRetired, 24*time.Hour)
 	r.seedClaim("LEGION-6", claim.RoleTester, "ses-6", supervise.StateRetired, 24*time.Hour)
 	if _, err := r.pool.Exec(r.ctx, `insert into issues
-		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until)
-		values ('LEGION-6', 'LEGION-6', $1, 'lingering', 'done', 0, 'done', '6', 0, $2)`,
-		gatePublishProject, r.clock().Add(time.Hour)); err != nil {
+		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-6', 'LEGION-6', $1, 'open', 'implementing', 0, 'in_progress', '6', 0)`,
+		gatePublishProject); err != nil {
 		t.Fatal(err)
 	}
 	r.seedClaim("LEGION-3", claim.RoleTester, "ses-3", supervise.StateRetired, 10*24*time.Hour)
@@ -596,7 +596,7 @@ func TestASuspensionKeepsItsClaimsRoleOnlyWhereItsSourceDoes(t *testing.T) {
 // A claim the idle release suspended holds its role until the claim ends or its role moves to
 // another session, and each of those changes queues its publication: a failure and a retirement
 // send the set without the session; a suspension by any other source over the released claim,
-// which changes its source alone (supervise's suspendedAgain: a linger, a leave, a park, an
+// which changes its source alone (supervise's suspendedAgain: a tree's leave, a leave, a park, an
 // operator's or the controller's suspend), sends the set without it too, one row for each such
 // source (suspensionsKeepTheirRole); a session the claim forgot, as a fresh start forgets it,
 // sends the set without it; and a resume whose agent registers under another session sends the

@@ -1,11 +1,14 @@
-/** `bun writer-refusals-broker.ts KEY PROJECT PERSON`: mints the broker token a Legion daemon
- *  writes its project's issues with, for the harness's fake broker (e2e/fake-broker.ts), as
+/** `bun writer-refusals-broker.ts KEY PROJECT PERSON [SESSION]`: mints the broker token a Legion
+ *  daemon writes its project's issues with, for the harness's fake broker (e2e/fake-broker.ts), as
  *  e2e/fake-broker-token.ts mints one: issued to the exchange, scoped by an operator's entry to
  *  the one project PROJECT (the project scope named), naming PERSON as that entry's person, proving
  *  session legion-daemon:PROJECT and holding the scope legion-status, which Dispatch reads as a
  *  daemon's own token (isIssueDaemon, packages/envoy/internal/dispatch/api/issue_role_holders.go).
- *  `broker-session.ts mint` cannot make it: it mints a token acting as its person, the project
- *  scope person, with no scope.
+ *  With SESSION it mints the token a Legion agent session of PROJECT writes with instead, an
+ *  architect's claim's once it is ready: the same entry, proving SESSION and holding no scope, so
+ *  Dispatch reads it as an agent session its credential proves and that acts for no person.
+ *  `broker-session.ts mint` cannot make either: it mints a token acting as its person, the project
+ *  scope person, which holds the person scope.
  *
  *  It makes a P-256 key, writes it to the file KEY as `broker-session.ts mint` writes its own,
  *  readable by its owner alone, and prints the token bound to that key, so `broker-session.ts send
@@ -38,8 +41,9 @@ async function thumbprint(jwk: JsonWebKey): Promise<string> {
   return Buffer.from(new Uint8Array(digest)).toString("base64url");
 }
 
-/** Writes a fresh key to keyFile and prints the daemon token of project, bound to that key. */
-async function mint(keyFile: string, project: string, person: string) {
+/** Writes a fresh key to keyFile and prints the token of project, bound to that key: the daemon's,
+ *  or session's where one is given. */
+async function mint(keyFile: string, project: string, person: string, session: string | undefined) {
   const { privateKey } = await crypto.subtle.generateKey(curve, true, ["sign", "verify"]);
   const key = await crypto.subtle.exportKey("jwk", privateKey);
   writeFileSync(keyFile, JSON.stringify(key), { mode: 0o600 });
@@ -52,18 +56,24 @@ async function mint(keyFile: string, project: string, person: string) {
       person,
       project_scope: "named",
       projects: [project],
-      scope: daemonTokenScope,
-      session: `${legionDaemonSessionPrefix}${project}`,
+      ...(session === undefined ? { scope: daemonTokenScope } : {}),
+      session: session ?? `${legionDaemonSessionPrefix}${project}`,
     })
   );
 }
 
-const [keyFile, project, person, ...rest] = Bun.argv.slice(2);
-if (keyFile === undefined || project === undefined || person === undefined || rest.length > 0) {
-  console.error("usage: bun writer-refusals-broker.ts KEY PROJECT PERSON");
+const [keyFile, project, person, session, ...rest] = Bun.argv.slice(2);
+if (
+  keyFile === undefined ||
+  project === undefined ||
+  person === undefined ||
+  session === "" ||
+  rest.length > 0
+) {
+  console.error("usage: bun writer-refusals-broker.ts KEY PROJECT PERSON [SESSION]");
   process.exit(2);
 }
-mint(keyFile, project, person).catch((error: unknown) => {
+mint(keyFile, project, person, session).catch((error: unknown) => {
   console.error(error);
   process.exit(1);
 });

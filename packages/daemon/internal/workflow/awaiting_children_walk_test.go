@@ -177,7 +177,7 @@ func TestAStopOfAWaitingParentsTaskIsRefused(t *testing.T) {
 	for _, want := range []string{
 		"It stands in no phase that stop_task acts on, so this stop_task changed nothing",
 		"goes back to testing, the start it holds, by itself",
-		record.StatusNotTakenYet + " " + record.EndChildRule,
+		record.EndChildRule,
 	} {
 		if !strings.Contains(message, want) {
 			t.Fatalf("the refusal %q does not say %q", message, want)

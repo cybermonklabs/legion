@@ -20,7 +20,6 @@ import {
   LegionActivityRequest,
   LegionAgentActionResponse,
   LegionCapabilityReport,
-  LegionChildRequest,
   LegionClaimRequest,
   LegionCompactResponse,
   LegionControllerCredentialResponse,
@@ -89,8 +88,6 @@ import {
   LegionTurnOutcomeResponse,
   LegionWaitNewsResponse,
   LegionWaitResponse,
-  LegionWaveReleaseRequest,
-  LegionWaveReleaseResponse,
   legionStateMessage,
 } from "./legion-api";
 import { DISPATCH_KEY_PATTERN, isStepRole, LEGION_ROLES, roleToken } from "./legion-roles";
@@ -295,12 +292,10 @@ const schemas: Record<string, z.ZodType> = {
   "agent-resume.json": LegionAgentActionResponse,
   "issue-pod-update.json": LegionPodUpdateResponse,
   "gate-register.json": LegionEmptyResponse,
-  "wave-release.json": LegionWaveReleaseResponse,
   "phase-backward.json": LegionEmptyResponse,
   "phase-retry.json": LegionEmptyResponse,
   "signoff.json": LegionEmptyResponse,
   "root-close.json": LegionEmptyResponse,
-  "child-rerun.json": LegionEmptyResponse,
   "review-assign.json": LegionEmptyResponse,
   // The owner's plan (contract 219): what register_plan took, and stop_task's empty answer.
   "plan-register.json": LegionPlanRegisterResponse,
@@ -460,15 +455,13 @@ const schemas: Record<string, z.ZodType> = {
     code: z.literal("HANDOFF_STALE_ENTRY"),
     instruction: z.string().min(1),
   }),
-  // Nor this one: the rules for ending a child (`record.EndChildRule` in
-  // `internal/record/project.go`) and the sentence on a status the daemon has not taken yet
-  // (`record.StatusNotTakenYet`), which the daemon's refusals and notices over children carry,
+  // Nor this one: the rule for ending a child (`record.EndChildRule` in
+  // `internal/record/project.go`), which the daemon's refusals and notices over children carry,
   // written by `internal/api`'s TestTheEndChildRuleGolden so that
   // `packages/pi-legion/src/tools.test.ts` can hold the `legion` tool's description to the
   // daemon's own text, word for word.
   "end-child-rule.json": z.strictObject({
     rule: z.string().min(1),
-    notTakenYet: z.string().min(1),
   }),
   // `api.HandoffCompleteRequest` as the completion that ends the retro sends it, rated: the one
   // request of the route a plugin at contract 168 must send, written by `internal/api`'s
@@ -756,7 +749,6 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "fresh-session": [LegionFreshSessionResponse],
   compact: [LegionCompactResponse],
   "turn-outcome": [LegionTurnOutcomeResponse],
-  "wave-release": [LegionWaveReleaseResponse],
   refusal: [LegionErrorResponse, LegionPauseFailureResponse],
   "project-pause": [LegionProjectPauseResponse],
   "project-resume": [LegionProjectResumeResponse],
@@ -1605,7 +1597,7 @@ test("the state golden carries each issue's tree memory draw", () => {
 // Contract 141: the state golden carries LEGION-208, a root, and LEGION-209, a child of its
 // tree, each under two experiments — the tree experiment `memory`, whose answer every issue of
 // the tree shows, and the issue experiment `plan-length`, drawn for each issue on its own, so
-// the two stand in different arms of it — and LEGION-210, whose hand-over settled it at no arm:
+// the two stand in different arms of it — and LEGION-210, whose orphan's carry settled it at no arm:
 // an empty variant, an empty mode and no instant. An issue no experiment holds an answer for
 // carries no key at all, as does every issue of the body served a caller before 141, so the
 // field is optional; a daemon before this contract sent none, and its state must still parse.
@@ -1637,7 +1629,7 @@ test("the state golden carries the experiments each issue was drawn for", () => 
   ]);
   // The issue experiment's arm is the issue's own: the child of that tree stands in the other.
   expect((issueOf("LEGION-209").assignments as Record<string, unknown>[])[1]?.variant).toBe("long");
-  // The hand-over's answer: an arm and a mode, both empty, and no instant at all.
+  // The orphan's carry's answer: an arm and a mode, both empty, and no instant at all.
   expect(issueOf("LEGION-210").assignments).toEqual([
     { experiment: "plan-length", variant: "", mode: "" },
   ]);
@@ -2348,12 +2340,12 @@ test("the cause set is the daemon's, word for word", () => {
 });
 
 // The rest of contract 75: every field of the claim record and of the issue record is served or
-// withheld by a decision (the daemon's `internal/api/recordfields.go`), and these are the seven
-// keys that decision added beside `failure` and `heldFrom`. The schema must name each, since a
-// key it does not name is stripped from the body and the seat never sees it: the state golden
-// carries all seven, and this reads them before the parse and after it. The task's own text is
-// in none of them — `pendingTask` is five facts, and the operator routes serve the text whole —
-// so a `task` key under it would be a leak this catches.
+// withheld by a decision (the daemon's `internal/api/recordfields.go`), and these are the six
+// keys that decision added beside `failure` and `heldFrom` that the daemon still serves. The schema
+// must name each, since a key it does not name is stripped from the body and the seat never sees
+// it: the state golden carries all six, and this reads them before the parse and after it. The
+// task's own text is in none of them — `pendingTask` is five facts, and the operator routes serve
+// the text whole — so a `task` key under it would be a leak this catches.
 test("a claim and an issue carry the fields the record decides they serve", () => {
   type claimView = {
     servingGeneration?: number;
@@ -2363,10 +2355,7 @@ test("a claim and an issue carry the fields the record decides they serve", () =
     pendingCause?: string;
   };
   const state = fixture("state.json") as {
-    issues: Record<
-      string,
-      { lingerUntil?: string; ancestry?: string[]; workers: Record<string, { claim: claimView }> }
-    >;
+    issues: Record<string, { ancestry?: string[]; workers: Record<string, { claim: claimView }> }>;
   };
   const working = state.issues["LEGION-208"]?.workers.implementer?.claim;
   const failed = state.issues["LEGION-210"]?.workers.implementer?.claim;
@@ -2396,10 +2385,9 @@ test("a claim and an issue carry the fields the record decides they serve", () =
   });
   // The cause of the death whose relaunch the runtime refused, which stands beside `failure`.
   expect(failed.pendingCause).toBe("died");
-  expect(state.issues["LEGION-207"]?.lingerUntil).toBe("2126-09-22T10:10:12Z");
   expect(state.issues["LEGION-215"]?.ancestry).toEqual(["LEGION-217", "LEGION-208"]);
 
-  // All seven survive the parse: the answer side strips what it does not name.
+  // All six survive the parse: the answer side strips what it does not name.
   const parsed = LegionStateResponse.parse(state);
   const parsedWorking = parsed.issues["LEGION-208"]?.workers?.implementer?.claim;
   expect({
@@ -2414,7 +2402,6 @@ test("a claim and an issue carry the fields the record decides they serve", () =
     pendingTask: { phase: "implementing", queuedAt: "2126-09-22T09:16:58Z" },
   });
   expect(parsed.issues["LEGION-210"]?.workers?.implementer?.claim?.pendingCause).toBe("died");
-  expect(parsed.issues["LEGION-207"]?.lingerUntil).toBe("2126-09-22T10:10:12Z");
   expect(parsed.issues["LEGION-215"]?.ancestry).toEqual(["LEGION-217", "LEGION-208"]);
   // The pending task is the five facts and the text is not one of them, here or anywhere in the
   // body: the operator routes are the only surface that serves it. Each issue's `pullRequests` are
@@ -2429,18 +2416,11 @@ test("a claim and an issue carry the fields the record decides they serve", () =
     )
   ).not.toContain('"task"');
 
-  // A cause outside the seven words, a linger that is no instant and an empty key in the chain
-  // are each refused rather than read.
+  // A cause outside the seven words and an empty key in the chain are each refused rather than
+  // read.
   failed.pendingCause = "exploded";
   expect(LegionStateResponse.safeParse(state).success).toBeFalse();
   failed.pendingCause = undefined;
-  const lingering = state.issues["LEGION-207"];
-  if (lingering === undefined) {
-    throw new Error("state fixture lacks LEGION-207");
-  }
-  lingering.lingerUntil = "2026-09-22";
-  expect(LegionStateResponse.safeParse(state).success).toBeFalse();
-  lingering.lingerUntil = undefined;
   const root = state.issues["LEGION-215"];
   if (root === undefined) {
     throw new Error("state fixture lacks LEGION-215");
@@ -2695,7 +2675,6 @@ test("every request the plugin sends parses and names its required fields", () =
         version: 7,
       },
     ],
-    ["wave release", LegionWaveReleaseRequest, { grantId: "grant-208", issues: ["LEGION-209"] }],
     [
       "phase backward",
       LegionPhaseBackwardRequest,
@@ -2726,7 +2705,6 @@ test("every request the plugin sends parses and names its required fields", () =
       LegionRootCloseRequest,
       { grantId: "grant-208", issue: "LEGION-208", reason: "no change" },
     ],
-    ["child", LegionChildRequest, { grantId: "grant-208", issue: "LEGION-209" }],
     [
       "review assignment",
       LegionReviewAssignRequest,
@@ -3374,27 +3352,6 @@ test("the state names the live trees and each issue's own tree", () => {
   }
   issue.tree = "not an issue key";
   expect(LegionStateResponse.safeParse(malformed).success).toBeFalse();
-});
-
-// Contract 38: a release is accepted whatever its children's links say, so the answer says which
-// of them it started and which it left held, with what each held child waits on. No plugin code
-// reads the answer — the `legion` tool hands it to the agent whole — so a body with `released`
-// alone is read, and `held` carries the same `{issue, blockedBy}` row the state's `blocked` does.
-test("a wave release answers what it started and what it held", () => {
-  expect(LegionWaveReleaseResponse.parse(fixture("wave-release.json"))).toEqual({
-    released: ["LEGION-209"],
-    started: [],
-    held: [],
-  });
-  expect(
-    LegionWaveReleaseResponse.safeParse({
-      released: ["LEGION-209", "LEGION-210"],
-      started: ["LEGION-210"],
-      held: [{ issue: "LEGION-209", blockedBy: ["LEGION-300"] }],
-    }).success
-  ).toBeTrue();
-  expect(LegionWaveReleaseResponse.safeParse({ released: ["LEGION-209"] }).success).toBeTrue();
-  expect(LegionWaveReleaseResponse.safeParse({ released: "LEGION-209" }).success).toBeFalse();
 });
 
 test("the Stage 3 state golden carries the record status and pending Dispatch status write", () => {
@@ -4345,6 +4302,11 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         ...kept
       } = issue;
       const narrowed: Record<string, unknown> = { ...kept };
+      // A caller below the linger-and-promotion-deleted entry is served `lingerUntil` as the Unix
+      // epoch on each root at phase done (the daemon's `withLingerUntil`).
+      if (kept.tree === key && kept.phase === "done") {
+        narrowed.lingerUntil = "1970-01-01T00:00:00Z";
+      }
       const line = kept.waitingLine;
       if (isJsonObject(line)) {
         const { priority: _placed, ...placed } = line;

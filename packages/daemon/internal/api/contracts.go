@@ -87,6 +87,10 @@ type contractEntry struct {
 	typedSettings  []TypedSetting
 	removedRoutes  map[string]int
 	acceptedByName []AcceptedField
+	// retiredAnswers are answers the entry retires, each one whose every route an entry removes
+	// (removedRoutes): from the entry on no route writes it, so Answers() holds no row of it, while
+	// its rows stay in answerRows() and its records at earlier contracts stay as they were written.
+	retiredAnswers []AnswerID
 }
 
 // answerRoutes is the routes an entry adds to answer, a row of Answers older than the entry: one
@@ -180,6 +184,8 @@ type contractRegistry struct {
 	typedSettings    []TypedSetting
 	removedRoutes    map[string]int
 	acceptedByName   []AcceptedField
+	// live is answers less each answer an entry retired (contractEntry.retiredAnswers).
+	live []Answer
 }
 
 // NumberedEntry is one entry as this build numbers it: its id, its number and its slug, one line
@@ -345,6 +351,24 @@ func (r *contractRegistry) deriveTables(ordered []contractEntry) error {
 			}
 		}
 	}
+	retired := map[AnswerID]bool{}
+	for _, entry := range ordered {
+		for _, id := range entry.retiredAnswers {
+			at := slices.IndexFunc(r.answers, func(answer Answer) bool { return answer.ID == id })
+			if at < 0 {
+				return fmt.Errorf("%s retires the %s answer, which Answers has no row for", entry.fileName(), id)
+			}
+			if retired[id] {
+				return fmt.Errorf("%s retires the %s answer, which an entry before it retired", entry.fileName(), id)
+			}
+			for _, route := range r.answers[at].Routes {
+				if _, removed := r.removedRoutes[route]; !removed {
+					return fmt.Errorf("%s retires the %s answer and removes no route %s, which would still write it", entry.fileName(), id, route)
+				}
+			}
+			retired[id] = true
+		}
+	}
 
 	resolved := func(contract int) int {
 		if number, ofAnEntry := r.numbers[contract]; ofAnEntry {
@@ -381,6 +405,15 @@ func (r *contractRegistry) deriveTables(ordered []contractEntry) error {
 		if r.answers[place].ID == AnswerState {
 			r.answers[place].TypedSettings = r.typedSettings
 		}
+	}
+	// A route an entry removed answers every call with its refusal (RemovedRoutes), so the table a
+	// caller is served names it on no row, while the rows, which only gain, keep it (answerRows).
+	r.live = slices.DeleteFunc(slices.Clone(r.answers), func(answer Answer) bool { return retired[answer.ID] })
+	for place, answer := range r.live {
+		r.live[place].Routes = slices.DeleteFunc(slices.Clone(answer.Routes), func(route string) bool {
+			_, removed := r.removedRoutes[route]
+			return removed
+		})
 	}
 
 	r.enumeratedFields = fields

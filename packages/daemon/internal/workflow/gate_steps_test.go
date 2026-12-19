@@ -38,7 +38,7 @@ const gatedRoot = "LEGION-208"
 // is what every reader of the step set takes.
 func stepsEngine(steps []record.DesignStep, log *slog.Logger) *Engine {
 	return New(record.NewStore(), Config{
-		Project: "LEGION", Steps: steps, ReviewRoundCap: 3, Linger: time.Hour, ReviewAppLogin: testReviewApp,
+		Project: "LEGION", Steps: steps, ReviewRoundCap: 3, ReviewAppLogin: testReviewApp,
 		Repositories: testRepositories, Clock: func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) },
 	}, log)
 }
@@ -692,12 +692,13 @@ func gatesOf(t *testing.T, pool *pgxpool.Pool, issue string) map[record.DesignSt
 	return gates
 }
 
-// A hand-over carries a copy of every step of its old root's gate, and each copy holds the new
-// root's work until it is open. The carry itself is admission's (internal/admit's test of this
-// name drives it); here the new root holds the two copies the carry left, its architect's
-// catch-up says the gate was carried and names both steps, and the approval of the old root's
-// Verification document opens the copy that was closed, which starts the new root's first phase.
-func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
+// An orphan's carry (a member Dispatch shows todo, labelled and with no parent, admitted as a root
+// of its own with the run it was in) carries a copy of every step of its old root's gate, and each
+// copy holds the new root's work until it is open. The carry itself is admission's (internal/admit's
+// readmit); here the new root holds the two copies the carry left, its architect's catch-up says
+// the gate was carried and names both steps, and the approval of the old root's Verification
+// document opens the copy that was closed, which starts the new root's first phase.
+func TestGatedStepsCarryEveryStepToACarriedOrphan(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := stepsEngine(twoSteps(), nil)
@@ -705,12 +706,12 @@ func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 	seedAt(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: gatedRoot, Project: "LEGION", Title: "the old root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"}, phase.Done)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: "LEGION-209", Project: "LEGION", Title: "the carried root", Parent: new(gatedRoot), Phase: phase.Admitted, Generation: 2,
+		Tree: "LEGION-209", Project: "LEGION", Title: "the carried root", Phase: phase.Admitted, Generation: 2,
 		Status: "in_progress", Rank: "V", HandedOver: true, HandedOverFrom: gatedRoot, LastDispatchSeq: 1})
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 	seedTreeLifecycle(t, pool, "LEGION-209")
-	// The old root's own rows, and the copies the hand-over left on the new root: the Verification
-	// document took a new version while the old tree lingered, so that step's copy is closed.
+	// The old root's own rows, and the copies the carry left on the new root: the Verification
+	// document took a version after the one the old root approved, so that step's copy is closed.
 	for _, issue := range []string{gatedRoot, "LEGION-209"} {
 		seedGate(t, pool, record.DesignGate{Issue: issue, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, LatestVersion: 2, ApprovedVersion: new(1)})
 		seedGate(t, pool, record.DesignGate{Issue: issue, Step: record.DesignStepSpec, ArtifactID: gateDoc, LatestVersion: 4, ApprovedVersion: new(4)})
@@ -986,7 +987,7 @@ func TestLegacyPolicyRootIssuesBehavesAsItDoesToday(t *testing.T) {
 		seedAt(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: gatedRoot, Project: "LEGION", Title: "the old root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"}, phase.Done)
 		seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-			Tree: "LEGION-209", Project: "LEGION", Title: "the carried root", Parent: new(gatedRoot), Phase: phase.Admitted,
+			Tree: "LEGION-209", Project: "LEGION", Title: "the carried root", Phase: phase.Admitted,
 			Generation: 2, Status: "in_progress", Rank: "V", HandedOver: true, HandedOverFrom: gatedRoot, LastDispatchSeq: 1})
 		seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 		seedTreeLifecycle(t, pool, "LEGION-209")

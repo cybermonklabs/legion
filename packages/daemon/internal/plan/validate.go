@@ -29,6 +29,13 @@ func Refusals(p Plan, d Deployment) []Refusal {
 	return append(Supported(p, d), Validate(p, d)...)
 }
 
+// RefusalsWithDefaults is Refusals with each task that names no steps judged by defaults, the
+// steps its project runs (StepsOf): register_plan's check, since a task's pull request, and so
+// whether a task that needs it has work of it to join, comes from the steps it runs.
+func RefusalsWithDefaults(p Plan, d Deployment, defaults []Step) []Refusal {
+	return append(supportedWithDefaults(p, d, defaults), Validate(p, d)...)
+}
+
 // MostReasons is the most causes of one kind that one refusal of a plan names; one more reason
 // counts the rest of that kind (reasons). It bounds a list and a chain as well: a reason lists at
 // most MostReasons task ids and counts the rest (listed), and a cycle's chain names at most
@@ -109,6 +116,8 @@ const (
 	stepKey
 	roleTwice
 	noImplementer
+	readsNoPullRequest
+	neededNoPullRequest
 	readsBeforeImplementer
 	implementationAfter
 	joinOff
@@ -145,7 +154,9 @@ var causeWords = [causes]string{
 	acceptanceNoKey:        "steps that name acceptance with no key",
 	stepKey:                "steps that name a key this release does not take",
 	roleTwice:              "roles a task names at two steps",
-	noImplementer:          "tasks with no step implementer that need no task or have a step of the type implementation",
+	noImplementer:          "tasks with no step implementer that have a step of the type implementation",
+	readsNoPullRequest:     "steps that read a pull request in a task with no step implementer that needs no task",
+	neededNoPullRequest:    "tasks with no pull request that another task needs",
 	readsBeforeImplementer: "steps that read a pull request before their task's step implementer",
 	implementationAfter:    "steps of the type implementation after the step implementer",
 	joinOff:                "joins of steps",
@@ -812,21 +823,27 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 
 // Supported refuses multiple sinks (Sinks), multiple merging tasks (Merging), task owners, parts
 // and bindings to another issue's workflow (Task.IssueRef), invalid owner keys, repeated roles
-// within a task, missing implementers and steps that read a pull request before their
-// implementer. It also refuses an implementation-type step after the implementer, whose agent
-// does that task's retro, and every public join of steps (Step.Together), with another reason for
-// a join that holds a role outside runsTogether. Types come from RolesOf, including roles the
-// plan defines.
+// within a task, missing implementers where a step has the type implementation, steps that read a
+// pull request in a task that has none, a task with none that another task needs, and steps that
+// read a pull request before their implementer. It also refuses an implementation-type step after
+// the implementer, whose agent does that task's retro, and every public join of steps
+// (Step.Together), with another reason for a join that holds a role outside runsTogether. Types
+// come from RolesOf, including roles the plan defines.
 //
 // Several tasks and their needs are supported: independent tasks run concurrently, and dependent
-// tasks start after their inputs pass their own steps, before attestation. A dependent task with
-// no implementation-type step may omit the implementer: Legion opens its pull request and its
-// owner does its retro. The one sink's work merges as the issue's.
+// tasks start after their inputs pass their own steps, before attestation. A task with no
+// implementation-type step may omit the implementer, and its owner does its retro: Legion opens
+// the pull request of one that needs another, and one that needs none has no pull request, so it
+// pushes nothing a task that needs it could join. The one sink's work merges as the issue's.
 //
 // Other keys name the agents of their steps (AgentOf). Unjoined steps may otherwise appear in any
-// order. A task with no steps uses the project's defaults, which pass these same checks.
-// Each kind of refusal is bounded by reasons.
+// order. A task with no steps runs Legion's default steps here (DefaultSteps), and the project's
+// under RefusalsWithDefaults. Each kind of refusal is bounded by reasons.
 func Supported(p Plan, d Deployment) []Refusal {
+	return supportedWithDefaults(p, d, DefaultSteps())
+}
+
+func supportedWithDefaults(p Plan, d Deployment, defaults []Step) []Refusal {
 	var found reasons
 	if sinks := Sinks(p.Tasks); len(sinks) > 1 {
 		found.yet(manySinks, "", func() string {
@@ -838,9 +855,22 @@ func Supported(p Plan, d Deployment) []Refusal {
 			return fmt.Sprintf("the plan has %d tasks that merge (%s), and this release merges one task of an issue.", len(merging), listed(merging))
 		})
 	}
+	neededBy := map[string][]string{}
+	for _, task := range p.Tasks {
+		for _, need := range task.Needs {
+			neededBy[need] = append(neededBy[need], task.ID)
+		}
+	}
 	roles := RolesOf(p, d)
 	for _, task := range p.Tasks {
 		taskReasons(task, roles, &found)
+		// A task that names owner runs no steps of its own (StepsOf) and is refused for its owner
+		// alone (taskOwner).
+		if task.Owner == "" && len(neededBy[task.ID]) > 0 && len(task.Needs) == 0 && !slices.ContainsFunc(StepsOf(task, defaults), func(step Step) bool { return step.Role == "implementer" }) {
+			found.yet(neededNoPullRequest, task.ID, func() string {
+				return fmt.Sprintf("task %s has no step implementer and needs no task, so it has no pull request, and a task that needs it has no work of it to join.", task.ID)
+			})
+		}
 	}
 	return found.refusals()
 }

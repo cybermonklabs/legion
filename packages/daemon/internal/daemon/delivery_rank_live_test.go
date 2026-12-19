@@ -138,8 +138,10 @@ func TestDeliveryRankLive(t *testing.T) {
 
 type rankBoardRig struct {
 	*deliveryRankProof
-	server *scratchDispatch
-	pool   *pgxpool.Pool
+	server      *scratchDispatch
+	pool        *pgxpool.Pool
+	stateTokens string
+	stateURLs   map[string]string
 }
 
 func (p *deliveryRankProof) board(env ...string) *rankBoardRig {
@@ -152,7 +154,7 @@ func (p *deliveryRankProof) withBoard(server *scratchDispatch) *rankBoardRig {
 		p.t.Fatal(err)
 	}
 	p.t.Cleanup(pool.Close)
-	return &rankBoardRig{p, server, pool}
+	return &rankBoardRig{deliveryRankProof: p, server: server, pool: pool, stateTokens: p.t.TempDir(), stateURLs: make(map[string]string)}
 }
 
 // rankProject uses the handover rig's API calls, on this step's shared Dispatch and its own daemon database.
@@ -167,6 +169,7 @@ func (b *rankBoardRig) project(letter, setting string, cap int) *rankProject {
 	cfg.Project = letter + randomSuffix(t)[:8]
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
 	cfg.AdmissionCap = cap
+	cfg.StateTokenFile = rankWriteFile(t, "state-reader", "delivery-rank-read-only-fixture\n")
 	cfg.ControllerWakeInterval = time.Hour
 	p0Bound := 1
 	cfg.AdmissionP0Bound = &p0Bound
@@ -567,27 +570,32 @@ func (p *deliveryRankProof) checkUncountedSlots(r *rankProject) {
 	p.t.Fatalf("legion state printed no slots line:\n%s", text)
 }
 
+// A released child competes at its own delivery rank, not its parent's board place.
 func (p *deliveryRankProof) ownPlace(setting string) {
 	r := p.board().project("A", setting, 1)
 	parent := r.file("Parent tree", 2, nil)
 	child := r.file("Released child", 2, map[string]any{"parent": parent.Key})
-	r.setStatus(child.Key, "backlog")
 	r.seedTree(parent, phase.Admitted)
 	r.boot()
 	holder := r.putHolder("Filling capacity")
 	other := r.file("Middle root", 2, nil)
 	r.before(other.Key, child.Key)
-	session, secret := r.launch(parent.Key, claim.RoleArchitect)
-	grant := sessionGrants(r.t, r.d, session, secret, parent.Key)
-	code, body := r.d.request(http.MethodPost, "/legion/v1/waves/release", api.WaveReleaseRequest{GrantID: grant(), Issues: []string{child.Key}}, false)
+	session, _ := r.launch(parent.Key, claim.RoleArchitect)
+	// The write `dispatch issue-update --status todo` makes on the architect's session: Dispatch
+	// takes the managing architect's todo while the child is still in triage.
+	code, body := dispatchAnswerWith(r.t, r.baseURL, http.MethodPatch, "/api/v1/issues/"+child.Key,
+		map[string]any{"status": "todo", "actor": map[string]string{"kind": "session", "id": session}}, bearing(scratchAgentToken))
 	if code != http.StatusOK {
-		r.t.Fatalf("release %s: %d %s", child.Key, code, body)
+		r.t.Fatalf("the architect's todo of %s in Dispatch: %d %s", child.Key, code, body)
 	}
-	p.note("architect of %s released %s: HTTP %d", parent.Key, child.Key, code)
+	p.note("architect of %s set %s todo in Dispatch from triage: HTTP %d", parent.Key, child.Key, code)
 	r.todo(other)
 	r.wait("both starts waiting", func(s api.State) bool {
 		return slices.Contains(s.Admission.Waiting, child.Key) && slices.Contains(s.Admission.Waiting, other.Key)
 	})
+	// A newly visible waiter follows the last decision's ranked issues until the next
+	// decision ranks it. Compare both contenders only once that decision has arrived.
+	r.line(setting, other, child)
 	r.free(holder, "backlog")
 	state := r.slot(other)
 	awaitDispatchStatus(r.t, r.baseURL, other.Key, "in_progress")

@@ -3,8 +3,6 @@ package admit
 import (
 	"context"
 	"fmt"
-	"io"
-	"log/slog"
 	"maps"
 	"reflect"
 	"slices"
@@ -23,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -107,14 +104,6 @@ func pnAdmission(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {
 	admission.engine = workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }, Pods: pods}, nil)
 	return admission
-}
-
-// pnLingering is a workflow engine of the test project under a one-hour linger, as the daemon's
-// engine applies a person's or a hand-over's Dispatch event to a tree that lingers.
-func pnLingering() *workflow.Engine {
-	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }},
-		slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
 // pnArmBackstop arms the backstop an earlier release of key's pod armed for role, due at due.
@@ -583,7 +572,7 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 					Status: "todo", Title: "root", Rank: "A", HandedOver: handed},
-					workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour,
+					workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 						Clock: func() time.Time { return fixedNow }}, nil))
 			}},
 		{name: "the pass's send of an entry whose run names no task", key: spParent, child: spChild, resume: true,
@@ -630,7 +619,7 @@ func pnAsksTheBaseMergeRun(t *testing.T, path pnTestingPath, kind pnParentKind) 
 // children that merged named (dispatch://INFRA-3320 R11, R12, R13, and its check
 // dispatch://INFRA-3320/artifact/verification-md#b-k13, of which this package proves the wait, the
 // returns, the tester's rule for every round of a parent, the blocked_by order, the grandparent,
-// the hand-over, the held list and the stalled measure). Every case runs through the workflow
+// the orphan's carry, the held list and the stalled measure). Every case runs through the workflow
 // engine and the admission pass as the daemon runs them.
 func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	t.Parallel()
@@ -1255,18 +1244,23 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pnAdmission(t, pool, 3)
 		spSeedParent(t, pool, grandparent, phase.Implementing, true, nil)
+		// The child waits on its own open child, holding implementing, as its own move into
+		// awaiting_children leaves it.
+		waited := fixedNow.Add(-2 * time.Hour)
 		putIssue(t, pool, record.Issue{Key: parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Project: testProject, Title: parent, Tree: grandparent, Parent: record.ParentOf(grandparent), Phase: phase.Implementing,
-			Generation: 1, Status: "in_progress", Rank: parent})
-		takeSlot(t, pool, parent)
+			Project: testProject, Title: parent, Tree: grandparent, Parent: record.ParentOf(grandparent), Phase: phase.AwaitingChildren,
+			Generation: 1, Status: "in_progress", Rank: parent,
+			ChildrenWait: &record.ChildrenWait{Start: phase.Implementing, Task: pwTask(parent, phase.Implementing),
+				Reason: "a review asked for changes, while these Dispatch children of " + parent + " were open: " + grandchild + " (todo)",
+				Since:  waited, Children: []string{grandchild}},
+			ChildrenWaitedAt: &waited})
 		seedPullRequest(t, pool, grandparent, 43, record.PullRequestOpen)
 		seedMirrorChild(t, pool, parent, "in_progress", grandparent)
 		seedMirrorChild(t, pool, grandchild, "todo", parent)
 		seedStandingEntry(t, pool, record.PhaseRow{Issue: parent, Role: claim.RoleImplementer, Claim: pwRoleToken(t, parent, claim.RoleImplementer)},
-			1, pwTask(parent, phase.Implementing), fixedNow.Add(-time.Hour))
+			1, pwTask(parent, phase.Implementing), waited.Add(-time.Hour))
 
-		// The grandparent's implementer completes while its child is open; the pass that fact runs
-		// stops the child's own implementing, since a child of it is open too.
+		// The grandparent's implementer completes while its child is open.
 		pwApplied(t, pool, admission, "api", "implemented", intake.HandoffComplete{Generation: 1, Issue: grandparent, Role: claim.RoleImplementer,
 			Claim: pwRoleToken(t, grandparent, claim.RoleImplementer), Summary: "implemented", Commit: "head-43", HandoffRecord: "implement-1", HandoffVersion: 1})
 		for key, start := range map[string]phase.Phase{grandparent: phase.Testing, parent: phase.Implementing} {
@@ -1347,80 +1341,9 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		assertStepWrites(t, pool, parent, start("step", 5, 1, 1), end("passed", "step", 5, 1, 1), start("retro", 0, 1, 1))
 	})
 
-	// A reviewer the admission pass stops in the middle of reviewing, whose pull request then
-	// merges during the wait, goes back to reviewing on the task it was given, and that task is
-	// named its round once, by the raise of the return's own entry (dispatch://INFRA-3320 R12,
-	// workflow's namingTheReviewRound): the return's task names one commit and one entry, the
-	// return's. The hold keeps the task as it was composed, with none of the round's sentences.
-	// Two entries are read: one this release raised, at the tester's pass, whose run keeps
-	// the task the reviewer was given as it was composed, and one the release before raised, whose
-	// stored task carries the round's sentences and which is held as the reviewer's resume work.
-	t.Run("a reviewer stopped in the middle of reviewing whose pull request merged during the wait comes back naming one commit and one entry", func(t *testing.T) {
-		for _, tc := range []struct {
-			name string
-			// stop records the parent with its reviewer in the middle of reviewing, its pull
-			// request #42 open, and answers the task the hold is to keep.
-			stop func(*testing.T, *pgxpool.Pool, *Admission) string
-		}{
-			{name: "on an entry this release raised", stop: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) string {
-				spSeedParent(t, pool, spParent, phase.Testing, true, nil)
-				pwPullRequest(t, pool, spParent, record.PullRequestOpen)
-				pwApplied(t, pool, admission, "api", "tested", intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester,
-					Claim: pwRoleToken(t, spParent, claim.RoleTester), Summary: "every check passed", Verdict: "pass", Commit: "head-42", HandoffRecord: "test-1", HandoffVersion: 1})
-				reviewing := pnWorkerStart(t, pool, spParent, claim.RoleReviewer)
-				named := reviewround.Sentences("", reviewing.Entry)
-				if !strings.HasSuffix(reviewing.Task, named) {
-					t.Fatalf("the reviewer's start after the tester's pass = %+v, want its task ending with its round's sentences %q", reviewing, named)
-				}
-				putWorkerClaim(t, pool, spParent, spParent, claim.RoleReviewer, 1, supervise.StateWorking, "")
-				pwDeliver(t, pool, spParent, pwRoleToken(t, spParent, claim.RoleReviewer), reviewing)
-				return strings.TrimSuffix(reviewing.Task, named)
-			}},
-			{name: "on an entry the release before raised", stop: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) string {
-				pwMidPhaseOn(t, pool, spParent, phase.Reviewing, supervise.StateWorking, "",
-					record.RunEntry{Entry: 3, Task: pwTask(spParent, phase.Reviewing) + reviewround.Sentences("", 3)})
-				return resumeTaskOf(t, pool, admission.engine, spParent)
-			}},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				pool := migratedPool(t)
-				admission := pnAdmission(t, pool, 2)
-				composed := tc.stop(t, pool, admission)
-				seedMirrorChild(t, pool, spChild, "todo", spParent)
-
-				spPass(t, pool, admission)
-
-				wait := pwHeld(t, pool, spParent, phase.Reviewing, "the admission pass stopped the reviewer's reviewing phase", spChild+" (todo)")
-				pwApplied(t, pool, admission, "github", "merged", intake.PullRequestMerged{Repo: "acme/widgets", Number: 42, MergeSHA: "merge-42"})
-				stopped := entryRun(t, pool, spParent, claim.RoleReviewer)
-				if back := pnChildDone(t, pool, admission); back.Phase != phase.Reviewing || back.ChildrenWait != nil {
-					t.Fatalf("the parent after its child is done = phase %s, held start %+v; want reviewing, the start it held", back.Phase, back.ChildrenWait)
-				}
-
-				work := pnWorkerStart(t, pool, spParent, claim.RoleReviewer).Task
-				for _, label := range []string{reviewround.CommitLabel + ":", reviewround.EntryLabel + ":"} {
-					if got := strings.Count(work, label); got != 1 {
-						t.Fatalf("the reviewer's task after the return = %q, which says %q %d times; want once", work, label, got)
-					}
-				}
-				run := entryRun(t, pool, spParent, claim.RoleReviewer)
-				if entry := fmt.Sprintf(" %s: %d.", reviewround.EntryLabel, run.Entry.Entry); run.Entry.Entry != stopped.Entry.Entry+1 || !strings.HasSuffix(work, entry) {
-					t.Fatalf("the reviewer's task after the return = %q on its run's entry %d; want it to end with the return's entry %d, above the stopped %d: %q",
-						work, run.Entry.Entry, stopped.Entry.Entry+1, stopped.Entry.Entry, entry)
-				}
-				if named := pnMergedChildren(spParent, pnMerged(spChild, 51)); !strings.HasPrefix(work, wait.Task) || !strings.Contains(work, named) {
-					t.Fatalf("the reviewer's task after the return = %q, want the held task %q followed by %q", work, wait.Task, named)
-				}
-				if wait.Task != composed {
-					t.Fatalf("the held task = %q, want the task the reviewer was given as it was composed, %q, with none of its round's sentences", wait.Task, composed)
-				}
-			})
-		}
-	})
-
-	// The hand-over ends the old generation's wait and applies the admission guard again.
+	// An orphan's carry ends the old generation's wait and applies the admission guard again.
 	// Its fresh wait keeps the carried task slotless until its last open child is done.
-	t.Run("a linger's hand-over carries a waiting child whole, which is promoted holding no slot and comes back as above", func(t *testing.T) {
+	t.Run("an orphan carries a waiting child whole, which is promoted holding no slot and comes back as above", func(t *testing.T) {
 		const (
 			root       = "LEGION-208"
 			child      = "LEGION-209"
@@ -1432,14 +1355,14 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pnAdmission(t, pool, 1)
 		seedStarted(t, pool, spFiller, phase.Implementing, nil)
-		until, waited := fixedNow.Add(time.Hour), fixedNow.Add(-2*time.Hour)
+		waited := fixedNow.Add(-2 * time.Hour)
 		held := record.ChildrenWait{Start: phase.Implementing, Task: task, Reason: reason, Since: waited}
 		parent := root
 		inTx(t, pool, func(tx pgx.Tx) {
 			records, ctx := record.NewStore(), context.Background()
 			for _, put := range []error{
 				seedPut(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
-					Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
+					Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done"}),
 				seedPut(ctx, tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 					Project: testProject, Title: child, Parent: &parent, Phase: phase.AwaitingChildren, Generation: 1, Status: "in_progress", Rank: "B",
 					LastDispatchSeq: 1, ChildrenWait: &held, ChildrenWaitedAt: &waited}),
@@ -1447,7 +1370,6 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				records.PutPullRequest(ctx, tx, record.PullRequest{Issue: child, Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-209",
 					HeadSHA: "head-42", Generation: 1, State: record.PullRequestOpen}),
 				records.PutPhase(ctx, tx, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: pwRoleToken(t, child, claim.RoleImplementer)}),
-				records.PutHandover(ctx, tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
 			} {
 				if put != nil {
 					t.Fatalf("seed: %v", put)
@@ -1461,8 +1383,9 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			t.Fatalf("the old child wait = %+v, want its generation-1 owner", oldWait)
 		}
 
-		apply(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-			Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true}, pnLingering())
+		// A person takes the child out from under its closed root and hands it to Legion in todo.
+		apply(t, pool, admission, "orphan", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+			Status: "todo", Title: child, Rank: "B", HandedOver: true, PersonActor: "a-person"}, admission.engine)
 
 		got := issue(t, pool, child)
 		if got.Tree != child || got.Generation != 2 || got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil ||
@@ -1470,10 +1393,10 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			got.ChildrenWait.Owner.String() != oldWait.Owner.String() || got.ChildrenWait.Owner == oldWait.Owner ||
 			got.ChildrenWait.Start != phase.Implementing || got.ChildrenWait.Task != task || !got.ChildrenWait.Since.Equal(fixedNow) ||
 			got.ChildrenWaitedAt == nil || !got.ChildrenWaitedAt.Equal(fixedNow) {
-			t.Fatalf("the handed-over child = %+v; want its own tree at generation 2, with a fresh wait of its carried task at the hand-over, not %+v", got, oldWait)
+			t.Fatalf("the orphan = %+v; want its own tree at generation 2, with a fresh wait of its carried task at its carry, not %+v", got, oldWait)
 		}
 		if got.Status != "in_progress" || got.HandedOverFrom != "" || holdsSlot(t, pool, child) {
-			t.Fatalf("the handed-over child = status %s, handed over from %q, slots %v; want it promoted in_progress holding no slot",
+			t.Fatalf("the orphan = status %s, arrived from %q, slots %v; want it promoted in_progress holding no slot",
 				got.Status, got.HandedOverFrom, pnSlotted(t, pool))
 		}
 		written := false
@@ -1485,12 +1408,6 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 		if writes := writesOf(t, pool, child); !reflect.DeepEqual(writes, []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", "")}) {
 			t.Fatalf("status writes of %s = %+v, want exactly one in_progress over todo from its promotion", child, writes)
-		}
-		if retired := spRetired(t, pool, child); len(retired) != 0 {
-			t.Fatalf("task retirements of %s = %+v, want none: its worker was already stopped before the hand-over", child, retired)
-		}
-		if ended := pwPayloads[record.PhaseEnded](t, pool, child); len(ended) != 0 {
-			t.Fatalf("phase-ended messages of %s = %+v, want none: no worker took the phase at the hand-over", child, ended)
 		}
 		if starts := pwWorkerStarts(t, pool, child); len(starts) != 0 || architectStarts(t, pool, child) != 1 {
 			t.Fatalf("starts of %s = %+v, want its architect's alone", child, startsOf(t, pool, child))
@@ -1551,7 +1468,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		confirmNeverMerged(t, pool, root)
 
 		apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-			Status: "todo", Title: "root", Rank: "A", HandedOver: true}, pnLingering())
+			Status: "todo", Title: "root", Rank: "A", HandedOver: true}, admission.engine)
 
 		runBranchRows(t, pool, member)
 		if starts := startsOf(t, pool, member); len(starts) != 0 {

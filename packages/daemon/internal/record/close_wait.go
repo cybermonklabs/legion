@@ -27,6 +27,17 @@ type CloseFacts struct {
 	// Merge is the issue's newest merge, from its own row (Issue.Merge); zero before its first
 	// merge. Unscoped checks retain this snapshot; scoped checks select from Merges.
 	Merge Merge
+	// Stacked says the pull request Merge names went into another issue's branch
+	// (PullRequest.MergedIntoIssueBase), as a task's own merge into the branch of an issue above it
+	// does, so its change reaches the default branch only through a later merge. Carried is a merge
+	// into a base that is no issue's branch that the newest read proved holds Merge's commit
+	// (CheckReadAnswer.Carriers), zero while none is proved: the close is Unread until one is,
+	// whether or not the project runs a production check, and the production term counts its check
+	// in place of Merge's.
+	Stacked bool
+	Carried Merge
+	// Uncarried lists merges in this run that have no proven route to the default branch.
+	Uncarried []string
 	// Merges are the merged pull requests of this issue's actual set, not another issue's.
 	// Scoped checks select their repository's newest merge independently of Merge.
 	Merges  []Merge
@@ -58,6 +69,10 @@ type CloseFacts struct {
 	// OpenChange says that a next change of the issue has started and has neither merged nor
 	// ended.
 	OpenChange bool
+	// Unmerged says that the issue never merged and its task that merges has no pull request:
+	// its work landed beneath it (workflow's enterUnmerged), so no merge binds a check's basis and
+	// no production check is of it.
+	Unmerged bool
 }
 
 // CloseCheckFacts reads the repository-specific merges used by close and look decisions.
@@ -139,8 +154,10 @@ type CloseWait struct {
 	// approval. Its text, other attributes and each mark held at approval must stay unchanged.
 	Unapproved bool
 	// Unread says that the close has no usable answer: no read, a failed or undecodable answer,
-	// a read before the newest entry into verifying, or a check whose basis does not count for
-	// the recorded merge (checkAtNewestMerge).
+	// a read before the newest entry into verifying, a check whose basis does not count for the
+	// recorded merge (checkAtNewestMerge), or a merge of the issue into another issue's branch that
+	// no read has proved a later merge carries to the default branch (CloseFacts.Stacked without a
+	// Carried merge).
 	Unread bool
 	// Production is the first reason the production term holds, or "" when it does not hold.
 	Production string
@@ -239,6 +256,25 @@ type CheckReadAnswer struct {
 	Children      []dispatch.IssueChild  `json:"children,omitempty"`
 	Approval      *CheckApproval         `json:"approval,omitempty"`
 	MergeAncestry []MergeAncestry        `json:"merge_ancestry,omitempty"`
+	Carriers      []CarrierProof         `json:"carriers,omitempty"`
+}
+
+// CarrierProof proves that Carrier, the merge commit of pull request Number of Repo into a base
+// that is no issue's branch, holds Merge, the merge commit of the issue's own merge into another
+// issue's branch: GitHub's directed comparison of the two answered ahead or identical, which the
+// daemon's close read collected (readCarriers). A later merge time, or a pull request recorded on
+// the branch, proves nothing (R12, R28).
+type CarrierProof struct {
+	Repo    string `json:"repo"`
+	Merge   string `json:"merge"`
+	Number  int    `json:"number"`
+	Carrier string `json:"carrier"`
+}
+
+// Proves says whether p shows that carrier, a merged pull request, holds the merge commit merge.
+func (p CarrierProof) Proves(renames ghrepo.Renames, merge string, carrier PullRequest) bool {
+	return renames.Same(p.Repo, carrier.Repo) && p.Number == carrier.Number &&
+		sameCommit(p.Merge, merge) && sameCommit(p.Carrier, carrier.MergeSHA)
 }
 
 // MergeAncestry proves that BasisMerge contains RecordedMerge in Repo on the recorded Base.
@@ -279,17 +315,19 @@ const (
 //   - Beneath, OpenChildren and PullRequests are taken as the facts give them.
 //   - The read counts only where it answered and began after the issue's newest entry into
 //     verifying. Each check's basis must count for the recorded merge under its class's rule
-//     (checkAtNewestMerge). A before_merge check that names branches and has no subject at the
-//     final head of the merge it proves (CheckMerge) counts by its state at the final head of the
-//     pull request on its branches that merged last, once every pull request on its branches has
-//     merged, and where it carries ci_repo only if that head is in the merge's repository
-//     (checkAtMergeHead). A check that does not count makes the read Unread and is not
-//     listed, since its state is of another merge, or work on its branches is still open.
-//     Each check that counts and does not pass is listed with its state (CloseCheckOf).
+//     (checkAtNewestMerge), and an Unmerged issue's checks count as Dispatch computes them. A
+//     before_merge check that names branches and has no subject at the final head of the merge it
+//     proves (CheckMerge) counts by its state at the final head of the pull request on its
+//     branches that merged last, once every pull request on its branches has merged, and where it
+//     carries ci_repo only if that head is in the merge's repository (checkAtMergeHead). A check
+//     that does not count makes the read Unread and is not listed, since its state is of another
+//     merge, or work on its branches is still open. Each check that counts and does not pass is
+//     listed with its state (CloseCheckOf).
 //   - Unapproved compares the approved version's check blocks with the current ones
 //     (unapprovedSince).
 //   - The production term reads every check of the issue's generation (productionTerm).
-//     It waits for a check of the newest merge to open and for each check to close as recorded.
+//     It waits for a check of the newest merge to open and for each check to close as recorded,
+//     and holds nothing for an Unmerged issue.
 //   - Defects is each open defect that is no check's reason, no production check's reason and no
 //     request: the read answers a check's reason, and the production term a production reason, so
 //     neither holds the close as a defect. Requests is each open request for new work, listed
@@ -314,6 +352,9 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 		default:
 			wait.Defects = append(wait.Defects, strconv.FormatInt(defect.ID, 10))
 		}
+	}
+	if f.Stacked && !f.Carried.Merged() || len(f.Uncarried) > 0 {
+		wait.Unread = true
 	}
 	answer, counts := f.freshAnswer()
 	if !counts {
@@ -421,8 +462,12 @@ func (f CloseFacts) freshAnswer() (CheckReadAnswer, bool) {
 //     repository, else, for the recorded merge alone, the check in atMergeHead, whose named basis
 //     must hold that head (checkAtMergeHead).
 //
-// A check of another class is not fresh.
+// A check of another class is not fresh. An Unmerged issue has no merge to hold, so each check of
+// it is read as Dispatch computes it.
 func (f CloseFacts) checkAtNewestMerge(check dispatch.CheckBlock, answer CheckReadAnswer) (CheckWait, bool) {
+	if f.Unmerged {
+		return CloseCheckOf(check), true
+	}
 	switch check.When {
 	case dispatch.CheckAfterMerge:
 		_, counts := f.AfterMergeBasis(check, answer.MergeAncestry)
@@ -618,9 +663,10 @@ func (f CloseFacts) subjectAtHead(check dispatch.CheckBlock, merge Merge) (dispa
 // otherwise. Once it opens, an open check, a not_run and a defect each still hold the close.
 // The check of the newest merge is the one ProductionCheck.CountsFor reads, which the workflow's
 // opening of a check in verifying reads too, so the term never waits for an opening that passes
-// over it.
+// over it. For a stacked Merge the check is Carried's (CheckedMerge). An Unmerged issue deployed
+// nothing of its own, so the term holds nothing for it.
 func productionTerm(f CloseFacts) string {
-	if !f.ProductionOn {
+	if !f.ProductionOn || f.Unmerged {
 		return ""
 	}
 	var holds string
@@ -629,7 +675,7 @@ func productionTerm(f CloseFacts) string {
 		if check.Generation == 0 || check.Generation != f.Generation {
 			continue
 		}
-		newest = newest || check.CountsFor(f.Generation, f.Merge)
+		newest = newest || check.CountsFor(f.Generation, f.CheckedMerge())
 		if holds == "" {
 			holds = ProductionCheckState(check)
 		}
@@ -641,6 +687,15 @@ func productionTerm(f CloseFacts) string {
 		return ProductionOpening
 	}
 	return holds
+}
+
+// CheckedMerge is the merge whose production check the close counts: Carried for a stacked Merge,
+// and Merge otherwise.
+func (f CloseFacts) CheckedMerge() Merge {
+	if f.Stacked {
+		return f.Carried
+	}
+	return f.Merge
 }
 
 // ProductionCheckState is how a check holds the close, or "" once it passes.

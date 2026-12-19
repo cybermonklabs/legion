@@ -44,8 +44,8 @@ func (s routeRecords) Issues(ctx context.Context, tx pgx.Tx) ([]record.Issue, er
 // full state serves and no event carries, to the judgement's block as the event carries it
 // (record.AdmissionBlock), over the store TestTheControllersClaimIsOnNoIssue projects and over one
 // holding what the two reads part on: done issues — a child, a child holding a slot still, a
-// parent on a member's chain, a root whose linger ran out — another project's slot, and a
-// lingering tree with a member still in the workflow.
+// parent on a member's chain, a root alone in its closed tree — another project's slot, and a
+// closed tree with a member still in the workflow.
 func TestTheJudgedAdmissionBlockIsTheBlockTheStateServes(t *testing.T) {
 	architect, err := claim.NewToken("legion", "LEGION-208", claim.RoleArchitect)
 	if err != nil {
@@ -58,7 +58,7 @@ func TestTheJudgedAdmissionBlockIsTheBlockTheStateServes(t *testing.T) {
 		filled bool
 	}{
 		{name: "the store of the controller's claim on no issue", store: controllerClaimStore(architect, time.Date(2026, 10, 6, 18, 2, 11, 0, time.UTC)), cap: 2},
-		{name: "done issues, another project's slot and a lingering tree", store: partingStore(), cap: 3, filled: true},
+		{name: "done issues, another project's slot and a closed tree", store: partingStore(), cap: 3, filled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -103,13 +103,12 @@ func TestTheJudgedAdmissionBlockIsTheBlockTheStateServes(t *testing.T) {
 // runs: the root holds slot 0, its child LEGION-403 slot 1, and LEGION-410, a child already done,
 // still holds slot 2, which the next release frees. LEGION-401 is a done child, and the parent of
 // LEGION-402, which the workflow holds at admitted behind an issue in progress, so the live records
-// reach 402's chain only through the done parent's own record. LEGION-420's tree lingers with a
-// member still in the workflow, and a done member beside it. LEGION-450 is a root whose linger ran
-// out. LEGION-430 and LEGION-431 wait in the line, 431 behind an issue nobody has finished.
-// LEGION-440 is a root a person parked in backlog. OTHER-1 is another project's issue holding the
-// shared table's slot 3.
+// reach 402's chain only through the done parent's own record. LEGION-420's tree is closed, its
+// root done, with a member still in the workflow and a done member beside it. LEGION-450 is a done
+// root with nothing of its tree left. LEGION-430 and LEGION-431 wait in the line, 431 behind an
+// issue nobody has finished. LEGION-440 is a root a person parked in backlog. OTHER-1 is another
+// project's issue holding the shared table's slot 3.
 func partingStore() projectionStore {
-	lingers, lingered := projectedAt.Add(time.Hour), projectedAt.Add(-time.Hour)
 	parent := func(key string) *string { return &key }
 	issue := func(key, tree, status string, at phase.Phase, shape func(*record.Issue)) record.Issue {
 		issue := record.Issue{Key: key, Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -126,13 +125,13 @@ func partingStore() projectionStore {
 			issue("LEGION-402", "LEGION-400", "todo", phase.Admitted, func(i *record.Issue) { i.Parent = parent("LEGION-401") }),
 			issue("LEGION-403", "LEGION-400", "in_progress", phase.Planning, func(i *record.Issue) { i.Parent = parent("LEGION-400") }),
 			issue("LEGION-410", "LEGION-400", "done", phase.Done, func(i *record.Issue) { i.Parent = parent("LEGION-400") }),
-			issue("LEGION-420", "LEGION-420", "done", phase.Done, func(i *record.Issue) { i.HandedOver, i.Rank, i.LingerUntil = true, "a3", &lingers }),
+			issue("LEGION-420", "LEGION-420", "done", phase.Done, func(i *record.Issue) { i.HandedOver, i.Rank = true, "a3" }),
 			issue("LEGION-421", "LEGION-420", "in_progress", phase.Implementing, func(i *record.Issue) { i.Parent = parent("LEGION-420") }),
 			issue("LEGION-422", "LEGION-420", "done", phase.Done, func(i *record.Issue) { i.Parent = parent("LEGION-420") }),
 			issue("LEGION-430", "LEGION-430", "todo", phase.Admitted, func(i *record.Issue) { i.HandedOver, i.Rank = true, "a1" }),
 			issue("LEGION-431", "LEGION-431", "todo", phase.Admitted, func(i *record.Issue) { i.HandedOver, i.Rank = true, "a2" }),
 			issue("LEGION-440", "LEGION-440", "backlog", phase.Admitted, func(i *record.Issue) { i.HandedOver, i.Rank = true, "a4" }),
-			issue("LEGION-450", "LEGION-450", "done", phase.Done, func(i *record.Issue) { i.HandedOver, i.Rank, i.LingerUntil = true, "a5", &lingered }),
+			issue("LEGION-450", "LEGION-450", "done", phase.Done, func(i *record.Issue) { i.HandedOver, i.Rank = true, "a5" }),
 			{Key: "OTHER-1", Project: "OTHER", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Tree: "OTHER-1", Status: "in_progress", Phase: phase.Implementing, Generation: 1, HandedOver: true},
 		},

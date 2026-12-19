@@ -84,8 +84,8 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 		standInFinishingTree(t, pool, atStep, false)
 		reopenFinishingTree(t, pool, admission, engine)
 
-		if root := issue(t, pool, finishedRoot); root.Generation != 2 || root.Lingers() {
-			t.Fatalf("the reopened root = %#v, want generation 2, no longer lingering: the promotion this case reads did not run", root)
+		if root := issue(t, pool, finishedRoot); root.Generation != 2 || root.Left() {
+			t.Fatalf("the reopened root = %#v, want generation 2, back in the workflow: the promotion this case reads did not run", root)
 		}
 		got := issue(t, pool, atStep)
 		var runs []record.Run

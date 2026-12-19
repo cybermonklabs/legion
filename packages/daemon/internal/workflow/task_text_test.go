@@ -324,7 +324,7 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 	}
 	t.Run("a kept task on the own branch of a key that names no claim", func(t *testing.T) {
 		engine := textEngine()
-		root := record.Issue{Key: "LEGION-LINGER", Title: "root", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion"}
+		root := record.Issue{Key: "LEGION-KEPT", Title: "root", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion"}
 		// Compose and send the kept task without starting a worker: no claim can run a step of
 		// this key, but the working-copy reader must still accept its own branch.
 		at, err := taskWorkingCopy(root, phase.Planning, claim.IssueBranch(root.Key), engine.cfg.WorkspaceDir)
@@ -333,7 +333,7 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 		}
 		kept := task(root, at, record.PhaseRow{}, "")
 		sent := engine.WorkingCopyAtSend(kept, root.Key, ghrepo.MustParse(root.Repo))
-		hasPrefix(t, "the kept planner task", sent, "Working copy: branch legion/LEGION-LINGER, directory /work/LEGION-LINGER.\nContinue root. Issue: LEGION-LINGER. Phase: planning.")
+		hasPrefix(t, "the kept planner task", sent, "Working copy: branch legion/LEGION-KEPT, directory /work/LEGION-KEPT.\nContinue root. Issue: LEGION-KEPT. Phase: planning.")
 		if sent != kept {
 			t.Fatalf("the kept task sent = %q, want it unchanged, %q", sent, kept)
 		}
@@ -504,7 +504,7 @@ func wordsPlan(t *testing.T, words map[string]string, tasks ...textTask) *record
 // exampleTextPlan is a plan of five tasks as the store holds it (wordsPlan): a and b need
 // nothing and run `implementer reviewer`, c needs b, d needs a and c, c and d run `implementer:cd
 // reviewer:r`, and e, which needs d, runs `tester` alone, so e is the one task no task needs, the
-// task that merges (record.StoredPlan.MergingTask).
+// task that merges (record.StoredPlan.Merges).
 func exampleTextPlan(t *testing.T) *record.StoredPlan {
 	t.Helper()
 	return wordsPlan(t, map[string]string{"a": "implementer reviewer", "b": "implementer reviewer", "c": "implementer:cd reviewer:r",
@@ -959,10 +959,10 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 						return err
 					}
 					// The hold keeps the task the tester was given for its entry, before decorations
-					// (entryWork, record.Run.GivenFor), not the task sent to the tester with its
-					// base-merge sentence.
-					start, ok := run.GivenFor(issue.Generation)
-					if !ok {
+					// (record.RunEntry.Given), not the task sent to the tester with its base-merge
+					// sentence.
+					start := run.Entry.Given
+					if start == "" {
 						return fmt.Errorf("%s has no composed testing task for entry %d", issue.Key, run.Entry.Entry)
 					}
 					held := record.ChildrenWait{Start: phase.Testing, Task: start, Children: []string{cwChild}}

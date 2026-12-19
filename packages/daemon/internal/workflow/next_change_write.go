@@ -14,12 +14,11 @@ import (
 // and answers whether it consumed it, so dispatchIssue does nothing more with it. The outbox
 // commits the write's UUID before it sends the write (record.StatusWriteID), and Dispatch stores
 // it on the write's own event and on no other (intake.DispatchIssue.WriteID), so the event is
-// known by the write that made it, never by its fields: a route's todo, a hand-over's todo and a
-// person's todo carry no UUID, and take dispatchIssue's path. By the time the event comes back, the
-// record may have moved on from the todo the change started at: admission promoted the issue, a
-// read of its checks ended the change, a stop held the root, or a later change started. Matched, its
-// status moves nothing, and the links it names are taken as those of any newer observation are
-// (recordOwnWrite).
+// known by the write that made it, never by its fields: a route's todo and a person's todo carry no
+// UUID, and take dispatchIssue's path. By the time the event comes back, the record may have moved
+// on from the todo the change started at: admission promoted the issue, a read of its checks ended
+// the change, a stop held the root, or a later change started. Matched, its status moves nothing,
+// and the links it names are taken as those of any newer observation are (recordOwnWrite).
 //
 // A fact carries two sequences: Seq, the observation's, which the record's sequence is compared
 // with, and WriteSeq, the sequence of the status event that held the UUID, which the identity is
@@ -35,13 +34,12 @@ import (
 // record past it.
 //
 // It runs after the repository's follow and the telling of a reparented root, which act on any
-// event of the issue whatever wrote it, and before rejectStaleHandover and the sequence fence. Of
-// the facts the record has already applied, only a redelivery of the matched event (row 3) and an
-// event whose identity the sweep retired (row 4) are consumed before that fence, so they delete no
-// hand-over fence and queue no re-assert; where the identity is not matched yet and the record has
-// already passed the write's own event, that event takes row 5 and dispatchIssue's path, as a fact
-// with no write id does. Its table, by the fact's write id, the identity that UUID names and the
-// record:
+// event of the issue whatever wrote it, and before the sequence fence. Of the facts the record has
+// already applied, only a redelivery of the matched event (row 3) and an event whose identity the
+// sweep retired (row 4) are consumed before that fence, so they queue no re-assert; where the
+// identity is not matched yet and the record has already passed the write's own event, that event
+// takes row 5 and dispatchIssue's path, as a fact with no write id does. Its table, by the fact's
+// write id, the identity that UUID names and the record:
 //
 //  1. no write id: not matched, the fact takes dispatchIssue's path;
 //  2. the identity of this issue, not yet matched, and an observation the record has not applied:

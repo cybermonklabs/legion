@@ -110,9 +110,16 @@ func rowsAsText(t *testing.T, store *Store, query string, args ...any) []string 
 	return all
 }
 
-// rollBackStore is a store migrated to this release, on which a test seeds issues and their
-// step_starts rows as this release leaves them, runs the way back, makes the earlier release's
-// writes by hand, and rolls forward.
+// lingerAndPromotionDeletedVersion is 20261214080226, which drops issues.linger_until and the
+// handovers table, and whose way back puts both back. The roll forward (20261117064152) and the
+// legacy reviewer runs (20261210084214) read them, so a rollback that re-arms the two runs that way
+// back first; each fixture of such a rollback starts below it instead: it migrates through the
+// version before it.
+const lingerAndPromotionDeletedVersion = 20261214080226
+
+// rollBackStore is a store migrated through every migration below lingerAndPromotionDeletedVersion,
+// on which a test seeds issues and their step_starts rows as that release leaves them, runs the
+// way back, makes the earlier release's writes by hand, and rolls forward.
 type rollBackStore struct {
 	t     *testing.T
 	store *Store
@@ -121,9 +128,7 @@ type rollBackStore struct {
 func newRollBackStore(t *testing.T) rollBackStore {
 	t.Helper()
 	store := emptyStore(t)
-	if _, err := store.Migrate(t.Context()); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateThrough(t, store, lingerAndPromotionDeletedVersion-1)
 	return rollBackStore{t: t, store: store}
 }
 
@@ -207,29 +212,27 @@ func (s rollBackStore) recordID(place string) string {
 // wayBack runs the way back an operator runs with the daemon stopped. A rollback past the release
 // that records each step first undoes the later run-row conversion, which folds runs to each
 // place's latest row, and the phase step key, which restores the earlier (issue, role) key. This
-// fixture selects only the generation bounds, legacy reviewer runs, step runs, phase step key and
-// step-record roll-forward ways back, newest first: the generation bounds' puts back the check the
-// step runs wrote on step_starts, so the roll forward that writes that check again applies the
-// bounds again too. Its consumers read issues, phases, step_starts, step_starts_rollback and
-// queued step records; it does not model a full deployment rollback. The roll forward re-applies
-// those five migrations. The tree-run way back is not selected, so the witness kept here and the
-// witness the roll forward reads both use the tree-run definition.
+// fixture selects only the legacy reviewer runs, step runs, phase step key and step-record
+// roll-forward ways back. Its consumers read issues, phases, step_starts, step_starts_rollback
+// and queued step records; it does not model a full deployment rollback. The roll forward
+// re-applies those four migrations. The tree-run way back is not selected, so the witness kept
+// here and the witness the roll forward reads both use the tree-run definition.
 func (s rollBackStore) wayBack() {
 	s.t.Helper()
-	s.exec(wayBackOf(s.t, generationBoundsVersion, generationBoundsRelease))
 	s.exec(wayBackOf(s.t, legacyReviewerRunsVersion, legacyReviewerRunsRelease))
 	s.exec(wayBackOf(s.t, stepRunsVersion, stepRunsRelease))
 	s.exec(wayBackOf(s.t, phaseStepKeyVersion, phaseStepKeyRelease))
 	s.exec(wayBackOf(s.t, migrations.StepRecordsRollForward, stepRecordsRelease))
 }
 
-// rollForward is the newer image's Migrate, which applies the five migrations the way back
-// re-armed: the roll forward, the key of a phases row by its step, one row for each run of a step,
-// the ended run of an earlier reviewer's decision and the generation bounds.
+// rollForward is the Migrate of the release the rollback started from, the last below
+// lingerAndPromotionDeletedVersion, which applies the four migrations the way back re-armed: the
+// roll forward, the key of a phases row by its step, one row for each run of a step, and the ended
+// run of an earlier reviewer's decision.
 func (s rollBackStore) rollForward() {
 	s.t.Helper()
-	if applied, err := s.store.Migrate(s.t.Context()); err != nil || applied != 5 {
-		s.t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the five the way back re-armed", applied, err)
+	if applied := migrateThrough(s.t, s.store, lingerAndPromotionDeletedVersion-1); applied != 4 {
+		s.t.Fatalf("the roll forward applied %d migrations; want the four the way back re-armed", applied)
 	}
 }
 
@@ -402,13 +405,13 @@ func TestTheRollForwardMarksUncountedEachIssueTheEarlierReleaseMoved(t *testing.
 }
 
 // A root's re-admission is not its members' runs ending: a member awaiting its merge keeps its
-// merge step open through the linger (workflow's beginLinger) and the root's readmit, and only the
-// promotion that starts its merger again ends that run (admit's startMidPhaseMembers), which raises
-// the merger's entry. So where the earlier release re-admits the root and starts no merger, the
-// member's run stands open at the roll forward, with its count and its record, for its next end
-// to end: a merger the promotion does not start, and a held merger, whose hold starts none. Where
-// the promotion started the merger again, the run the row held is over, and its record gets its
-// end.
+// merge step open through the earlier release's linger (its workflow's beginLinger) and the root's
+// readmit, and only the promotion that starts its merger again ends that run (admit's
+// startMidPhaseMembers), which raises the merger's entry. So where the earlier release re-admits
+// the root and starts no merger, the member's run stands open at the roll forward, with its count
+// and its record, for its next end to end: a merger the promotion does not start, and a held
+// merger, whose hold starts none. Where the promotion started the merger again, the run the row
+// held is over, and its record gets its end.
 func TestTheRollForwardKeepsAMembersMergeOpenUntilItsMergerStartsAgain(t *testing.T) {
 	t.Parallel()
 	s := newRollBackStore(t)
@@ -516,24 +519,26 @@ func TestTheRollForwardUncountsOnlyThePlacesTheEarlierReleaseMayHaveStarted(t *t
 	}
 }
 
-// The close of a parked tree's linger ends the merge of a member it does not hand over whose pull
-// request can no longer land, and the unmerged close of that pull request after it ends one the
-// close left open (workflow's lingerExpired and closed). An earlier release makes the close and
-// writes no end, and nothing of the member's witness moves, so the roll forward reads the close
-// where it is durable: the processed fact of the linger's expiry at the root's generation, no
-// hand-over of the member by that close, and a pull request that is not open. It ends that run
-// once, stopped, at the moment of the rollback: a held merger's and an unheld one's whose pull
-// request closed, and a held merger's the close left open before the rollback, whose pull request
-// closed under the earlier release. The controls stay open: a linger whose deadline passed with no
-// close applied, a linger still running, a member the close handed over, and a held merger whose
-// pull request is open, which the close leaves open for its merge. A second rollback and roll
-// forward write no second end.
+// Under the earlier release the close of a parked tree's linger ends the merge of a member it does
+// not hand over whose pull request can no longer land, and the unmerged close of that pull request
+// after it ends one the close left open (its workflow's lingerExpired and closed). An earlier
+// release makes the close and writes no end, and nothing of the member's witness moves, so the roll
+// forward reads the close where it is durable: the processed fact of the linger's expiry at the
+// root's generation, no hand-over of the member by that close, and a pull request that is not
+// open. It ends that run once, stopped, at the moment of the rollback: a held merger's and an
+// unheld one's whose pull request closed, and a held merger's the close left open before the
+// rollback, whose pull request closed under the earlier release. The controls stay open: a linger
+// whose deadline passed with no close applied, a linger still running, a member the close handed
+// over, and a held merger whose pull request is open, which the close leaves open for its merge. A
+// second rollback and roll forward write no second end.
 func TestTheRollForwardEndsTheMergeALingersCloseRetired(t *testing.T) {
 	t.Parallel()
 	s := newRollBackStore(t)
 	// lingerAt is where a tree's linger stands: due, its deadline passed and no close applied;
 	// running, its deadline not passed; closedEarlier, its close applied by the earlier release
-	// after the rollback; closedBefore, its close applied by this release before the rollback.
+	// after the rollback; closedBefore, its close applied before the rollback by the release the
+	// rollback starts from, below lingerAndPromotionDeletedVersion, which names its fact
+	// linger:<root>:<generation>.
 	type lingerAt int
 	const (
 		lingerDue lingerAt = iota

@@ -14,7 +14,7 @@ import (
 
 // The reviewer's probe of round 4, driven through a real admission pass rather than through
 // decideAwait alone: a root re-admitted and never promoted holds no slot, and the architect of
-// the generation before it handed a question back in is still on the record until the linger's
+// the generation before it handed a question back in is still on the record until its tree's
 // suspend runs, so the hand-back makes the mark non-zero again. Such a root must not enter
 // awaiting_person — only a root that holds its slot waits on a person (record.CanWaitOnPerson),
 // and this root holds none — and it must

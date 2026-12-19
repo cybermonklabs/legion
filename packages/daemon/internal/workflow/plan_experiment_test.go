@@ -145,8 +145,8 @@ func TestAnEarlierOwnersPlanIsToldWithTheGroup(t *testing.T) {
 // of the column `plan` describes: this release answers PLAN_NOT_TAKEN to the same registration, so
 // the test gives the plan before it writes the group's row. That plan is deleted, the run takes the
 // default steps, and the one notice of the group names it. The control is a plan of that
-// generation that no owner gave, the default a hand-over carried: it stands as it was, and nothing
-// is told.
+// generation that no owner gave, the default an orphan's carry wrote: it stands as it was, and
+// nothing is told.
 func TestTheGroupDefaultPassesOverOnlyAnOwnersPlanOfTheRunsGeneration(t *testing.T) {
 	t.Parallel()
 	t.Run("an owner's plan of the run's generation is passed over and told", func(t *testing.T) {

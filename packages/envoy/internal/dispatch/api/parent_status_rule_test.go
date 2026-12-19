@@ -130,8 +130,18 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 			return breakingWrite{http.MethodPatch, "/api/v1/issues/" + parent, map[string]any{"status": "done"}, child}
 		}},
 		{"PATCH with a parent: a child in todo under a done parent", func(t *testing.T, label string) breakingWrite {
-			parent := seed(t, label+" done parent", "done", "")
+			// The broker token's session takes the child in as the architect of the parent, a Legion
+			// root, since an agent session that holds no person scope moves work only into its own
+			// Legion tree (refuseReparentGiveAway, managingArchitectSQL). A closed issue takes no
+			// label, so the parent is labelled before its done.
+			parent := seed(t, label+" done parent", model.IssueStatusTriage, "")
 			child := seed(t, label+" child", "todo", "")
+			requireTaken(t, "label the parent a Legion root", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+parent,
+				map[string]any{"labels": []string{"legion"}}), http.StatusOK)
+			requireTaken(t, "close the parent", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+parent,
+				map[string]any{"status": "done"}), http.StatusOK)
+			requireTaken(t, "publish the broker token's session as the parent's architect", putRoleHoldersAs(t, rig.handler, parent,
+				map[string]any{"holders": []issueRoleHolder{architectOf(brokerTestSession)}, "actor": daemonSessionOf(brokerTestProject)}), http.StatusOK)
 			return breakingWrite{http.MethodPatch, "/api/v1/issues/" + child, map[string]any{"parent": parent}, parent}
 		}},
 		{"create with a parent: an issue filed under a done parent", func(t *testing.T, label string) breakingWrite {

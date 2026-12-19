@@ -413,12 +413,12 @@ func TestAChildMovedBackToTodoResetsItsClaims(t *testing.T) {
 	wantLaunchedAfresh(t, planner)
 }
 
-// A person's move back to todo of a held root whose tree does not linger releases the hold in the
-// root's own generation (workflow's releaseHeldRoot): the held phase's worker is started again, and
-// no new generation opens. The move is a re-admission all the same, and its own: the planner whose
-// failed launches held the root is launched at once. Its launches fail again and hold the root
-// again, and a second move back to todo, in the same generation and within the same hour, launches
-// it at once again.
+// A person's move back to todo of a held root whose tree has not left the workflow releases the
+// hold in the root's own generation (workflow's releaseHeldRoot): the held phase's worker is
+// started again, and no new generation opens. The move is a re-admission all the same, and its own:
+// the planner whose failed launches held the root is launched at once. Its launches fail again and
+// hold the root again, and a second move back to todo, in the same generation and within the same
+// hour, launches it at once again.
 func TestAHeldRootMovedBackToTodoLaunchesItsHeldWorkerEachTime(t *testing.T) {
 	t.Parallel()
 	root := heldRoot()
@@ -482,41 +482,6 @@ func TestAHeldRootMovedBackToTodoUnderOpenChildrenLaunchesItsWorkerAtTheReturn(t
 		t.Fatalf("the root after its last child closed stands %s, want planning, back from awaiting_children", back.Phase)
 	}
 	r.run(r.startRow(r.root.Key, claim.RolePlanner), 0, machine)
-
-	if got := len(r.rt.CallsOf("Spawn")); got != 3 {
-		t.Fatalf("the planner was launched %d times in all, want 3: the 2 that filled the hour and the 1 the return of the todo's start made at once", got)
-	}
-	wantLaunchedAfresh(t, machine)
-}
-
-// A held root moved back to todo with no open child releases its hold and queues its held phase's
-// start, and a Dispatch child that opens under it before the outbox runs that start has admission's
-// pass hold the start for the child (workflow's StopForChildren). The return out of
-// awaiting_children, once the child closes, writes the start in its place, and that start is the
-// todo's own: the planner whose failed launches held the root is launched at once.
-func TestAHeldRootMovedBackToTodoWhoseChildOpensBeforeItsStartRunsLaunchesItAtTheReturn(t *testing.T) {
-	t.Parallel()
-	const child = "LEGION-209"
-	root := heldRoot()
-	root.Phase, root.Hold, root.HandedOver, root.DispatchStatus = phase.Planning, nil, true, "in_progress"
-	r := newTodoMoveRig(t, root)
-	_, machine := r.failedWithinTheHour(r.root.Key, claim.RolePlanner)
-	r.failed(machine)
-	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
-
-	r.moved(r.root.Key, "", "todo")
-	released := r.startRow(r.root.Key, claim.RolePlanner)
-	r.mirrored(child, r.root.Key, "backlog")
-	if waiting := readIssue(t, r.pool, r.root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil ||
-		waiting.ChildrenWait.Start != phase.Planning {
-		t.Fatalf("the root after its child opened stands %s holding %+v, want awaiting_children holding planning", waiting.Phase, waiting.ChildrenWait)
-	}
-	r.mirrored(child, r.root.Key, "done")
-	returned := r.startRow(r.root.Key, claim.RolePlanner)
-	if returned.ID == released.ID {
-		t.Fatalf("the root's return out of awaiting_children queued no start of its planner, want one")
-	}
-	r.run(returned, 0, machine)
 
 	if got := len(r.rt.CallsOf("Spawn")); got != 3 {
 		t.Fatalf("the planner was launched %d times in all, want 3: the 2 that filled the hour and the 1 the return of the todo's start made at once", got)
@@ -612,7 +577,7 @@ func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothin
 	t.Parallel()
 	rig := newChildArchitectRig(t)
 	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-	rig.written("release", childAt("todo", 2))
+	rig.architectTodo("release", childAt("todo", 2))
 	rig.drain()
 	architect := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
 	rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")

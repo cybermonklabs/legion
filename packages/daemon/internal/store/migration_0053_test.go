@@ -5,12 +5,12 @@ import (
 	"testing"
 )
 
-// A tree that ran, taken back after it has finished and lingered, starts again whatever Dispatch
-// says it waits on, while a root that only waited and a child handed over from a finished tree as a
-// root of its own without its run are checked like any other root. Re-admission leaves the three
-// records the same shape, so 0053 gives the issue the mark that tells them apart, durably: whether
-// it has stood in a phase of its own under the tree it now roots. A returning root whose project
-// has no free slot is judged again by a later pass, long after the run it is judged on.
+// A tree that ran, taken back after it has finished, starts again whatever Dispatch says it waits
+// on, while a root that only waited and an orphan admitted as a root of its own without its run are
+// checked like any other root. Re-admission leaves the three records the same shape, so 0053 gives
+// the issue the mark that tells them apart, durably: whether it has stood in a phase of its own
+// under the tree it now roots. A returning root whose project has no free slot is judged again by a
+// later pass, long after the run it is judged on.
 //
 // The rows an older daemon recorded are marked from what they still show of a run under their
 // present tree — a phase that carries one, or a phase worker's row whose claim ran under that tree
@@ -39,15 +39,15 @@ func TestTheTakenBackMarkArrivesWith0053(t *testing.T) {
 		// A root running when the daemon was upgraded.
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, handed_over)
 			values ('LEGION-913', 'LEGION-913', 'LEGION', 'a running root', 'implementing', 1, 'in_progress', 'D', 6, true)`,
-		// A root whose tree ran and finished, lingering when the daemon was upgraded.
-		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, handed_over, linger_until)
-			values ('LEGION-914', 'LEGION-914', 'LEGION', 'a finished tree', 'done', 1, 'done', 'E', 7, true, now() + interval '1 hour')`,
+		// A root whose tree ran and finished.
+		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, handed_over)
+			values ('LEGION-914', 'LEGION-914', 'LEGION', 'a finished tree', 'done', 1, 'done', 'E', 7, true)`,
 		`insert into phases (issue, role, claim, handoff_commit, rounds, verdict)
 			values ('LEGION-914', 'planner', 'planner-claim', 'plan-1', 0, '')`,
 		// A root a person moved out of the waiting line, closed without ever running a phase: its
 		// architect, which admission starts, is no phase of its own.
-		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, handed_over, linger_until)
-			values ('LEGION-915', 'LEGION-915', 'LEGION', 'a root that only waited', 'done', 1, 'backlog', 'F', 8, true, now() + interval '1 hour')`,
+		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, handed_over)
+			values ('LEGION-915', 'LEGION-915', 'LEGION', 'a root that only waited', 'done', 1, 'backlog', 'F', 8, true)`,
 		`insert into phases (issue, role, claim, handoff_commit, rounds, verdict)
 			values ('LEGION-915', 'architect', 'architect-claim', '', 0, '')`,
 		// A child that ran a phase under LEGION-914's tree and was handed over without its run, now
@@ -83,8 +83,8 @@ func TestTheTakenBackMarkArrivesWith0053(t *testing.T) {
 		t.Fatalf("record a taken-back root: %v", err)
 	}
 	if _, err := store.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, handed_over)
-		values ('LEGION-912', 'LEGION-912', 'LEGION', 'a handed-over child', 'admitted', 2, 'todo', 'C', 5, true)`); err != nil {
-		t.Fatalf("record a handed-over child: %v", err)
+		values ('LEGION-912', 'LEGION-912', 'LEGION', 'an orphan admitted without its run', 'admitted', 2, 'todo', 'C', 5, true)`); err != nil {
+		t.Fatalf("record an orphan admitted without its run: %v", err)
 	}
 	for key, want := range map[string]bool{
 		"LEGION-910": false, "LEGION-911": true, "LEGION-912": false,

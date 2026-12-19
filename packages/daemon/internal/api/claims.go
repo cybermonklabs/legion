@@ -38,7 +38,7 @@ type Supervisor interface {
 	// reporting true. A claim the daemon already supervises is returned as it is, with false:
 	// what may happen to it is its machine's to decide, and its role prompt is not replaced.
 	Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, bool, error)
-	// ShownClaims is the live claims and retired claims of open or lingering trees.
+	// ShownClaims is the live claims and retired claims of open trees.
 	ShownClaims(ctx context.Context) ([]supervise.Claim, error)
 	// ShownClaimsPage is a keyset page of the same claims.
 	ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error)

@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"testing"
 
@@ -135,10 +134,6 @@ func (m mergingIssue) assertVerifyingOnB(t *testing.T) {
 //   - closeAwaitingMerge, the take of a merge in hand whose wait on the issue's set is judged again
 //     (judgeMergeWait): it takes no merge while #45 is open, and once #45 merges it takes b's merge
 //     as the issue's, as the boot's sweep does.
-//   - unfinishedHandOvers: under a root a person parked, the issue is handed over as one holding an
-//     open pull request, and is not once #45 merges.
-//   - mergeCanLand: after its tree's linger closed, the merge can still land, and cannot once #45
-//     merges.
 //   - MergingAt: the workflow works merging at #45's head, and does not once #45 merges.
 //   - closeCheckOfARunThatLeft: a done with no merge closes the open check of an earlier run as not
 //     run.
@@ -157,7 +152,7 @@ func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 		open, merged func(t *testing.T, m mergingIssue)
 	}{
 		{
-			reader: "PhaseFinished",
+			reader: "StepFinished",
 			open: func(t *testing.T, m mergingIssue) {
 				if mergingFinished(t, m) {
 					t.Fatal("LEGION-209's merging is finished while b's pull request #45 is open, want it not: a's #43 is the work of a task that does not merge")
@@ -246,32 +241,6 @@ func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 			},
 		},
 		{
-			reader: "unfinishedHandOvers",
-			open: func(t *testing.T, m mergingIssue) {
-				if handed := handedOver(t, m); !slices.Equal(handed, []string{"LEGION-209"}) {
-					t.Fatalf("a parked LEGION-208 hands over %v while #45 is open, want LEGION-209, whose open pull request nothing would merge", handed)
-				}
-			},
-			merged: func(t *testing.T, m mergingIssue) {
-				if handed := handedOver(t, m); len(handed) != 0 {
-					t.Fatalf("a parked LEGION-208 hands over %v once #45 merged, want none", handed)
-				}
-			},
-		},
-		{
-			reader: "mergeCanLand",
-			open: func(t *testing.T, m mergingIssue) {
-				if !mergeLands(t, m) {
-					t.Fatal("LEGION-209's merge cannot land after its tree's linger closed while #45 is open, want it can")
-				}
-			},
-			merged: func(t *testing.T, m mergingIssue) {
-				if mergeLands(t, m) {
-					t.Fatal("LEGION-209's merge can still land after its tree's linger closed once #45 merged, want it cannot")
-				}
-			},
-		},
-		{
 			reader: "MergingAt",
 			open: func(t *testing.T, m mergingIssue) {
 				if pr, why := mergingAt(t, m); pr == nil || pr.Number != 45 || why != "" {
@@ -331,12 +300,20 @@ func openCheckOfMerge(ctx context.Context, tx pgx.Tx, e *Engine, child record.Is
 	return e.openChecksIfMerged(ctx, tx, child, merges, paths, false)
 }
 
-// mergingFinished is whether LEGION-209's merging is finished (PhaseFinished).
+// mergingFinished is whether the merge step of LEGION-209's task b is finished (StepFinished).
 func mergingFinished(t *testing.T, m mergingIssue) bool {
 	t.Helper()
 	var finished bool
-	m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) (err error) {
-		finished, err = PhaseFinished(ctx, m.engine.store, m.engine.RepositoryRenames(), tx, child)
+	m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
+		step, open := readyStep(child, claim.RoleMerger)
+		if !open || step.Task != "b" {
+			t.Fatalf("premise: LEGION-209's merger step is %+v (open %t), want b's merge", step, open)
+		}
+		stored, err := m.engine.store.Plan(ctx, tx, child.Key, child.Generation)
+		if err != nil {
+			return err
+		}
+		finished, err = StepFinished(ctx, m.engine.store, m.engine.RepositoryRenames(), tx, child, stored, step)
 		return err
 	})
 	return finished
@@ -360,32 +337,52 @@ func cutoverStopped(t *testing.T, m mergingIssue) bool {
 	return stopped
 }
 
-// handedOver is the keys of the members of LEGION-208's tree that the close of its linger hands
-// over (unfinishedHandOvers) under the root parked in the backlog.
-func handedOver(t *testing.T, m mergingIssue) []string {
-	t.Helper()
-	var keys []string
-	m.on(t, func(ctx context.Context, tx pgx.Tx, root, child record.Issue) error {
-		root.Status = "backlog"
-		handed, err := m.engine.unfinishedHandOvers(ctx, tx, root, []record.Issue{root, child})
-		for _, member := range handed {
-			keys = append(keys, member.Key)
-		}
-		return err
-	})
-	return keys
-}
-
-// mergeLands is whether LEGION-209's merge can still land in LEGION-208's tree once a fact closed
-// its linger (mergeCanLand).
-func mergeLands(t *testing.T, m mergingIssue) bool {
-	t.Helper()
-	var lands bool
-	m.on(t, func(ctx context.Context, tx pgx.Tx, root, child record.Issue) (err error) {
-		lands, err = m.engine.mergeCanLand(ctx, tx, &factRuns{closed: map[string]bool{root.Tree: true}}, child, root)
-		return err
-	})
-	return lands
+func TestCutoverMergerRepairReadsEachTopLevelTasksOwnPullRequest(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	pool := migratedPool(t)
+	engine := returnEngine()
+	engine.cfg.Pods = wakePods(t, pool)
+	root := stepRoot(t, pool, phase.Retro)
+	merge := record.TaskPlace{Kind: record.PlaceMerge}
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: merge},
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskRunning, place: merge})
+	seedTaskBranch(t, pool, key, "a", claim.IssueBranch(key))
+	seedTaskBranch(t, pool, key, "b", "legion/LEGION-208.b")
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: key, Repo: "sjawhar/legion", Number: 42,
+		Branch: claim.IssueBranch(key), HeadSHA: "head", MergeSHA: "merge-a", MergedAt: stepClock, Failing: []string{}})
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 45,
+		Branch: "legion/LEGION-208.b", HeadSHA: "head-b", Failing: []string{}})
+	token := wakeTokenOf(t, key, claim.RoleMerger)
+	for _, task := range []string{"a", "b"} {
+		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleMerger, Claim: token, StepTask: task, HandoffCommit: "head-" + task})
+	}
+	stopped := func(task string) bool {
+		t.Helper()
+		var got bool
+		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+			issue, err := engine.store.Issue(ctx, tx, key)
+			if err != nil {
+				return err
+			}
+			s, err := engine.scopeOf(ctx, tx, *issue, task)
+			if err != nil {
+				return err
+			}
+			owner := suspendedOwner{scope: s, root: *issue, role: claim.RoleMerger, token: token,
+				run: record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased, Tree: key}}}
+			got, err = engine.cutoverStoppedMerger(ctx, tx, owner)
+			return err
+		})
+		return got
+	}
+	if stopped("a") {
+		t.Fatal("task a's released merger is selected as stopped through task b's open #45, want a's own merged #42 to end it")
+	}
+	if !stopped("b") {
+		t.Fatal("task b's released merger on its own open #45 is not selected as stopped")
+	}
 }
 
 // mergingAt is the pull request MergingAt reads for LEGION-209 at #45's head, and why the workflow

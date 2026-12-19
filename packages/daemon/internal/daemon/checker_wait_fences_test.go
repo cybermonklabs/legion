@@ -20,10 +20,17 @@ func TestAnOpenCheckWakesOnlyItsWaitingClaimWithoutBypassingIndependentHolds(t *
 	for _, name := range []string{"eligible", "active-look", "closed-check", "other-role", "running-again", "operator", "controller", "failed", "retired", "no-open-check", "paused", "retro"} {
 		t.Run(name, func(t *testing.T) {
 			root := checkRoot()
+			issue, issues, run := root, []record.Issue{root}, root.Generation
 			if name == "running-again" {
-				root.Phase, root.Status = phase.Implementing, "in_progress"
+				// A child set back to todo after its check opened runs again at a later
+				// generation, under a root that has since left the workflow at done. The check
+				// and the released claim are the earlier run's.
+				parent := root.Key
+				issue = record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Tree,
+					Parent: &parent, Title: "child", Phase: phase.Implementing, Generation: run + 1, Status: "in_progress", Rank: "V"}
+				issues = append(issues, issue)
 			}
-			r := newRetroOutboxRig(t, []record.Issue{root})
+			r := newRetroOutboxRig(t, issues)
 			state, by, role := supervise.StateSuspended, supervise.SuspendedByReleased, claim.RoleImplementer
 			switch name {
 			case "operator":
@@ -37,9 +44,9 @@ func TestAnOpenCheckWakesOnlyItsWaitingClaimWithoutBypassingIndependentHolds(t *
 			case "other-role":
 				role = claim.RoleTester
 			}
-			machine, token := r.claimOf(root, role, state, by)
-			check := openCheck(root, "a-merged-commit")
-			check.Generation, check.OpenedGeneration, check.LookOpen = root.Generation, root.Generation, false
+			machine, token := r.claimOf(issue, role, state, by)
+			check := openCheck(issue, "a-merged-commit")
+			check.Generation, check.OpenedGeneration, check.LookOpen = run, run, false
 			wake := time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
 			check.WakeAt = &wake
 			if name == "active-look" {
@@ -53,7 +60,7 @@ func TestAnOpenCheckWakesOnlyItsWaitingClaimWithoutBypassingIndependentHolds(t *
 				putProductionCheck(t, r.pool, r.records, check)
 			}
 			if name == "retro" {
-				r.openRetroAfterClose(root, token)
+				r.openRetroAfterClose(issue, token)
 			}
 			if name == "paused" {
 				if _, err := r.pool.Exec(t.Context(), `insert into project_pauses (project, began_at, by_kind, reason)
@@ -63,7 +70,7 @@ func TestAnOpenCheckWakesOnlyItsWaitingClaimWithoutBypassingIndependentHolds(t *
 			}
 			engine := r.wakeEngine()
 			before := machine.Claim()
-			beforeIssue := readIssue(t, r.pool, root.Key)
+			beforeIssue := readIssue(t, r.pool, issue.Key)
 			var beforeCheck record.ProductionCheck
 			if name != "no-open-check" {
 				beforeCheck = readCheckOpenedAt(t, r.pool, r.records, check)
@@ -87,7 +94,7 @@ func TestAnOpenCheckWakesOnlyItsWaitingClaimWithoutBypassingIndependentHolds(t *
 					t.Fatalf("a message bypassed %s: %+v -> %+v", name, before, after)
 				}
 			}
-			if got := readIssue(t, r.pool, root.Key); !checkerWaitSameLifecycle(got, beforeIssue) {
+			if got := readIssue(t, r.pool, issue.Key); !checkerWaitSameLifecycle(got, beforeIssue) {
 				t.Fatalf("message changed the issue's lifecycle: %+v -> %+v", beforeIssue, got)
 			}
 			if name != "no-open-check" {
@@ -96,7 +103,7 @@ func TestAnOpenCheckWakesOnlyItsWaitingClaimWithoutBypassingIndependentHolds(t *
 				}
 			}
 			if name == "paused" {
-				if got := outboxRowsOfKind(t, r.pool, root.Key, record.OutboxKindSupervise); got != 1 {
+				if got := outboxRowsOfKind(t, r.pool, issue.Key, record.OutboxKindSupervise); got != 1 {
 					t.Fatalf("paused checker has %d start rows, want its one held wake", got)
 				}
 			}

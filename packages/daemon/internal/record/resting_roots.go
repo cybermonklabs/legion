@@ -22,16 +22,17 @@ type RestingRoot struct {
 
 // RestingRoots is each root of every tree whose step rests on ancestor's approval in its
 // generation (Store.GatesRestingOn: a basis on ancestor opened the step, or the step's basis names
-// ancestor now, standing or pending, on the root's own row or on the row a hand-over carried to a
-// child) and that is still in the workflow, by the predicate the sign-off's hold on the issues
-// beneath it reads of each of them (InWorkflow), in key order. A root that is done, on the
-// backlog, in icebox or triage, or lingering holds nothing. Its record is read by key, whatever
-// project or tree it is in (RestingRootsOn, through Store.IssuesByKey): on the database every
-// project's daemon shares, a root of another project that rests on ancestor holds ancestor's
-// sign-off and close as a root of ancestor's own project does, also where it is no Dispatch child
-// of ancestor, which Dispatch's own refusal of an acceptance over an open child of another project
-// does not see. The one lock every fact takes orders that hold and the root's registration
-// (workflow's acceptedBasis), so one of the two is refused.
+// ancestor now, standing or pending, on the root's own row or on the copy of its old root's row an
+// orphan's carry brought) and that is still in the workflow, by the predicate the sign-off's hold
+// on the issues beneath it reads of each of them (InWorkflow), in key order. A root that is done,
+// on the backlog, in icebox or triage, or whose tree has left the workflow holds nothing. Its
+// record is read by key, whatever project or tree it is in (RestingRootsOn, through
+// Store.IssuesByKey): on the database every project's daemon shares, a root of another project
+// that rests on ancestor holds ancestor's sign-off and close as a root of ancestor's own project
+// does, also where it is no Dispatch child of ancestor, which Dispatch's own refusal of an
+// acceptance over an open child of another project does not see. The one lock every fact takes
+// orders that hold and the root's registration (workflow's acceptedBasis), so one of the two is
+// refused.
 func RestingRoots(ctx context.Context, tx pgx.Tx, store Store, ancestor string) ([]RestingRoot, error) {
 	resting, err := RestingRootsOn(ctx, tx, store, []string{ancestor})
 	return resting[ancestor], err

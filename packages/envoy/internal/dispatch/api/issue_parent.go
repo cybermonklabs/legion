@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -358,6 +359,170 @@ func readDependencyKeys(ctx context.Context, q queryer, keys []string) ([]depend
 // its parent), so the two answers cannot drift.
 func parentNotFound(parent string) error {
 	return errorf(apicode.ParentInput, "parent issue %s not found", parent)
+}
+
+// personOrControllerClause ends every DETACH_NOT_PERMITTED, STATUS_WRITE_NOT_PERMITTED and
+// LEGION_LABEL_NOT_PERMITTED message: the command prints the message as it is, so it says who can
+// make the write and how to have it made. whose is the issue whose project's controller makes it:
+// the child, or the issue.
+func personOrControllerClause(whose string) string {
+	return " A person makes this write, at a browser or with a credential that holds the person scope, " +
+		"and so does the " + whose + "'s project controller with its own broker credential. To have it made, " +
+		"ask a person with an ask on the issue, or ask the " + whose + "'s project controller."
+}
+
+// detachNeedsController reports whether writer may detach work only as the project's controller.
+// A browser's person and Dispatch's own fix write as no session, and a credential that holds person
+// acts for a person, who keeps the right to give work away.
+func detachNeedsController(writer issueWriter) bool {
+	return writer.actor.Kind == "session" && !writer.credential.Holds(model.ScopePerson)
+}
+
+// detachAuthorized reports whether writer is the controller of each of projects as
+// controllerP0Role proves one, statement reading the binding.
+func detachAuthorized(ctx context.Context, q queryer, writer issueWriter, statement string, projects ...string) (bool, error) {
+	for _, project := range projects {
+		if !canUseControllerRole(writer, project) {
+			return false, nil
+		}
+		role, err := queryControllerP0Role(ctx, q, statement, project, writer.actor.ID)
+		if err != nil {
+			return false, fmt.Errorf("read the controller of %s: %w", project, err)
+		}
+		if role == "" {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// controllerHolds is detachAuthorized reading the binding by controllerP0Select, with a share lock
+// that holds the binding through the write that holds q when lock is set. Each statement is a
+// constant, which the keyed-write guard reads.
+func controllerHolds(ctx context.Context, q queryer, writer issueWriter, lock bool, projects ...string) (bool, error) {
+	if lock {
+		return detachAuthorized(ctx, q, writer, controllerP0Select+` for share`, projects...)
+	}
+	return detachAuthorized(ctx, q, writer, controllerP0Select, projects...)
+}
+
+// detachRefusal is the 403 DETACH_NOT_PERMITTED of the detach refused names, under a challenge for
+// person, the scope that would make the write.
+func detachRefusal(refused string) error {
+	refusal := missingScopeError(model.ScopePerson, refused+": an agent session does not detach work from its parent."+personOrControllerClause("child"))
+	refusal.code = apicode.DetachNotPermitted
+	return refusal
+}
+
+// refuseReparentGiveAway permits the child's controller and a proven architect taking work into
+// its scope. A body-supplied session cannot establish that scope.
+func refuseReparentGiveAway(ctx context.Context, q queryer, writer issueWriter, childProject, key string, oldParent *string, newParent string, lock bool) error {
+	if !detachNeedsController(writer) {
+		return nil
+	}
+	controller, err := controllerHolds(ctx, q, writer, lock, childProject)
+	if err != nil || controller {
+		return err
+	}
+	takesIn, err := provenArchitectOver(ctx, q, writer, childProject, newParent, lock)
+	if err != nil || takesIn {
+		return err
+	}
+	if oldParent == nil {
+		return detachRefusal(fmt.Sprintf("%s stays a root", key))
+	}
+	return detachRefusal(fmt.Sprintf("%s stays under %s", key, *oldParent))
+}
+
+// managingArchitectSQL answers whether the session $3 holds the architect role on an issue of the
+// Legion tree above a child of the project $2 under the parent $1: the child's ancestors of its own
+// project (issueChainSQL, which stops at the first ancestor of another project as at a root), from
+// the parent up to the highest that carries the legion label, the tree's Legion root. An ancestor
+// above that root, and every ancestor of another project, is no issue of the child's tree, and a
+// chain that carries no legion label holds no tree. managingArchitectShareSQL is the same read with
+// a share lock on the role rows it finds.
+var (
+	managingArchitectSQL      = managingArchitectRead(``)
+	managingArchitectShareSQL = managingArchitectRead(` for share`)
+)
+
+func managingArchitectRead(lock string) string {
+	return `with recursive ` + issueChainSQL(`select null::text as key, $1::text as parent_key, '{}'::text[] as labels, $2::text as project_key, 0 as depth`) + `,
+	tree as (
+		select c.key from chain c
+		where c.depth > 0 and c.depth <= (select max(l.depth) from chain l, unnest(l.labels) as label where ` + legion.LabelSQL + `)
+	)
+	select exists(select 1 from issue_role_session_holders where issue_key in (select key from tree) and session = $3 and role = 'architect'` + lock + `)`
+}
+
+// provenArchitectOver reports whether writer, a session its own broker credential proves, holds the
+// architect role on parent or an issue above it in the Legion tree of a child of project under
+// parent (managingArchitectSQL): R35's managing architect, as the daemon walks its tree. lock holds
+// the published role row through the write.
+func provenArchitectOver(ctx context.Context, q queryer, writer issueWriter, project, parent string, lock bool) (bool, error) {
+	if !writer.actor.Proven || !credentialProvesSession(writer.actor) {
+		return false, nil
+	}
+	query := managingArchitectSQL
+	if lock {
+		query = managingArchitectShareSQL
+	}
+	var found bool
+	if err := q.QueryRow(ctx, query, parent, project, writer.actor.ID).Scan(&found); err != nil {
+		return false, fmt.Errorf("read whether %s is the architect over %s: %w", writer.actor.ID, parent, err)
+	}
+	return found, nil
+}
+
+// refuseReparentBeforeSettlement prevents an already-refused close from settling its documents. The
+// read runs in a read-only transaction of its own: the managing architect's walk
+// (managingArchitectSQL) is built, so the keyed-write guard cannot read it where it is sent;
+// Postgres refuses any write in this transaction instead, as refuseStatusWriteBeforeSettlement's
+// does.
+func (s *server) refuseReparentBeforeSettlement(ctx context.Context, writer issueWriter, key, newParent string) error {
+	pool, err := s.readyPool()
+	if err != nil {
+		return err
+	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	var project string
+	var oldParent *string
+	err = tx.QueryRow(ctx, `select project_key, parent_key from issues where key = $1`, key).Scan(&project, &oldParent)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && oldParent != nil && *oldParent == newParent) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return refuseReparentGiveAway(ctx, tx, writer, project, key, oldParent, newParent, false)
+}
+
+// refuseDetachBeforeSettlement is the detach rule of a close that names no parent, read on the
+// pool before the close settles the issue's documents, so a refused close settles nothing. The
+// check under the owner lock decides each close this read lets through.
+func (s *server) refuseDetachBeforeSettlement(ctx context.Context, writer issueWriter, key string) error {
+	pool, err := s.readyPool()
+	if err != nil {
+		return err
+	}
+	var project string
+	var parent *string
+	err = pool.QueryRow(ctx, `select project_key, parent_key from issues where key = $1`, key).Scan(&project, &parent)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && parent == nil) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	authorized, err := detachAuthorized(ctx, pool, writer, controllerP0Select, project)
+	if err != nil || authorized {
+		return err
+	}
+	return detachRefusal(fmt.Sprintf("%s stays under %s", key, *parent))
 }
 
 // lockIssueOwners takes the owner locks of key and of the issues in others in one statement, in the

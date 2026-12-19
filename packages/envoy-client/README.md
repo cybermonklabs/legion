@@ -2751,7 +2751,11 @@ command's refusal says the reason landed.
 `--include-children` with `--status done` closes the open issues under the issue together with
 it, from any credential that may write the project. A Dispatch from before that refuses it to a
 token (`403 BROWSER_SIGN_IN_REQUIRED`) and refuses its dry run the same way, so the command exits
-1 and posts no reason. The answer names each issue
+1 and posts no reason. `--unlink-children`, and `--clear-parent` on an issue that has a parent,
+give work away: Dispatch takes them only from a credential that holds `person` or from the
+project's controller on its own broker credential, and refuses any other agent session with
+`403 DETACH_NOT_PERMITTED`, which the command prints as Dispatch wrote it, with who can make the
+change and how to ask. The answer names each issue
 the call changed with its status after the call, so the command reads before it writes: the
 issue's own read names its children, with `--include-children` it reads the project's issues too,
 and with `--include-parent` alone it reads each issue above the issue, one parent at a time. It

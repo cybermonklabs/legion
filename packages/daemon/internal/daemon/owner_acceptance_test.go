@@ -693,11 +693,13 @@ const generationBoundsMigration = 20261215102522
 // A database the release before wrote, filled by plain SQL in the columns of that release, holds
 // one issue at accepting on the default steps and another at retro, each with its open run that
 // an earlier release started with no agent. It boots on this release (Store.Migrate applies the
-// told migration, the step runs' migration, 20261207052831, which names each run's claim, and
-// 20261210084214 and 20261215102522 after it), and each issue goes on: the silent pass queues the accepting issue's owner-step;
-// the test then marks it told on the new columns, as the outbox does at a publish
-// (record.Store.MarkOwnerStepTold), and the root architect's sign_off takes the accepting issue to its retro;
-// the other issue's implementer moves it back to implementing, a new start that resets the told columns.
+// told migration, the step runs' migration, 20261207052831, which names each run's claim,
+// 20261210084214 and 20261215102522 after it, and lingerAndPromotionDeletedMigration, which drops
+// the issues.linger_until 20261210084214 reads), and each issue goes on: the silent pass queues the
+// accepting issue's owner-step; the test then marks it told on the new columns, as the outbox does
+// at a publish (record.Store.MarkOwnerStepTold), and the root architect's sign_off takes the
+// accepting issue to its retro; the other issue's implementer moves it back to implementing, a new
+// start that resets the told columns.
 // The control: the same database booted with no told migration fails the mark, whose columns it
 // lacks.
 func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
@@ -714,7 +716,8 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	}
 	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
 		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
-			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration
+			migration.Version == legacyReviewerRunsMigration || migration.Version == lingerAndPromotionDeletedMigration ||
+			migration.Version == generationBoundsMigration
 	}))
 	pool := st.Pool()
 	records := record.NewStore()

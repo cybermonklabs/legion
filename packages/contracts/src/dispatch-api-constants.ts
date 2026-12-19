@@ -46,7 +46,9 @@ import { outage } from "./http-status";
  *  under a parent that reads P0. The parent's own architect can file that child without `p0`.
  *  The project's registered Legion controller can make all four writes in its own project
  *  without `p0` when its broker credential proves the registered session.
- *  A move that sets no parent, and a status change's `unlink_children`, need no `p0`.
+ *  A move that sets no parent, and a status change's `unlink_children`, need no `p0`. Each detaches
+ *  work, so from an agent session it needs `person` or the project's controller (403
+ *  `DETACH_NOT_PERMITTED`); `issue-create` grants it nothing.
  *  `issue-create` permits issue creation when `DISPATCH_ISSUE_CREATE_SCOPE` is on; `person` also
  *  permits it, and every existing access, P0 and parent rule still applies.
  *  A browser sign-in holds them all. A personal token holds `p0` or `issue-create` only where its

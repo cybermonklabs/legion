@@ -15,7 +15,7 @@ import (
 )
 
 // completionPosition is where issue key stands as the completion route reads it, in one repeatable-read
-// snapshot: the issue record, its tree's generation (the root's) and whether the tree lingers, the
+// snapshot: the issue record, its tree's generation (the root's) and whether the tree left the workflow, the
 // task of its plan whose step completes (completingTask; "" for an issue with no plan rows at its
 // generation, which walks today's line), its pass — that task's count of returns to an earlier
 // step, which an issue with no plan rows keeps on its implementer's phases row
@@ -70,7 +70,7 @@ type completionPosition struct {
 	taskID          record.TaskID
 	taskState       record.TaskState
 	treeGeneration  uint64
-	lingers         bool
+	treeLeft        bool
 	task            string
 	noStep          bool
 	branch          string
@@ -177,7 +177,7 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 		if err != nil {
 			return err
 		}
-		pos.treeGeneration, pos.lingers = root.TreeRun(), root.Lingers()
+		pos.treeGeneration, pos.treeLeft = root.TreeRun(), root.Left()
 		if pos.entries, err = s.records.EntryRuns(ctx, tx, []string{key}); err != nil {
 			return err
 		}
@@ -298,9 +298,8 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 		if task, ok := completingTask(stored, run, ran); !ok {
 			pos.noStep = true
 		} else {
-			merging, merges := stored.MergingTask()
 			pos.task, pos.taskID, pos.taskState, pos.branch, counts = task.Task, task.ID, task.State, task.BranchOf(key), task.Counts
-			pos.at, pos.steps, pos.merges = task.Place, stored.Steps[task.Task], merges && task.Task == merging
+			pos.at, pos.steps, pos.merges = task.Place, stored.Steps[task.Task], stored.Merges(task.Task)
 			// A completion is keyed and judged where its task stands, whatever the plan's
 			// count of tasks, by the rule the workflow reads its task's standing with
 			// (workflow's TaskScope.standing, over record.StandingOfTask), on the line that
@@ -327,13 +326,13 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 // completingTask is the task of stored whose step a completion is of. Where ran is true, it is the
 // task of run, the run the caller read for the completing claim (record.Store.RunOfClaim): that
 // claim's open run at the issue's generation, else its latest run there, which a completion reports
-// that arrives after its run ended or its task was stopped. Where ran is false, it is the task that
-// merges (record.StoredPlan.MergingTask). ok is false where that task is not a task of stored: the
-// completion is of no step of the plan.
+// that arrives after its run ended or its task was stopped. Where ran is false, it is the plan's
+// one task that merges (record.StoredPlan.SoleMerge). ok is false where that task is not a task of
+// stored: the completion is of no step of the plan.
 func completingTask(stored *record.StoredPlan, run record.Run, ran bool) (record.PlanTask, bool) {
 	id := run.Ref.Task().String()
 	if !ran {
-		id, _ = stored.MergingTask()
+		id, _ = stored.SoleMerge()
 	}
 	return stored.TaskOf(id)
 }

@@ -105,9 +105,9 @@ func ResetGatesAfterEarlierRelease(ctx context.Context, tx pgx.Tx, store Store, 
 }
 
 // carriedCopies is the statement of migration 20261127204213_design_gate_verdict that marks each
-// copy of a gate a hand-over carried, restricted to the rows of the issues of the project $1: a
-// row whose issue holds a hand-over (handed_over_roots) that carried a gate at the issue's current
-// generation, on a document a row of another issue names.
+// copy of a gate an orphan's carry brought, restricted to the rows of the issues of the project $1:
+// a row whose issue is a root an orphan's carry created (handed_over_roots) with a gate carried at
+// the issue's current generation, on a document a row of another issue names.
 const carriedCopies = `update design_gates set carried = true
 	from handed_over_roots, issues
 	where handed_over_roots.issue = design_gates.issue

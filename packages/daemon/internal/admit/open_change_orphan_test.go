@@ -25,27 +25,27 @@ import (
 // the workflow and then admission, as the daemon applies a Dispatch event. Under a live tree the
 // workflow keeps that change: the child keeps its generation, its change markers and its tree,
 // takes the observation and is set back to in_progress, and admission stops at the sequence fence
-// the kept observation wrote. Under a tree whose root closed and lingers, the workflow writes
-// nothing, so admission's orphan door still takes the child as a root of its own
-// (readmitOrphan), as before: it carries its run's phase and takes the slot the closed root
-// released. A kept observation there would have stopped admission as outdated and stranded the
-// child in a tree that runs nothing.
-func TestATodoOnARunningNextChangeIsKeptInALiveTreeAndIsAnOrphanOfALingeringOne(t *testing.T) {
+// the kept observation wrote. Under a tree whose root closed, the controller's todo shows the child
+// unlinked from its root, and the workflow writes nothing, so admission's orphan door takes the
+// child as a root of its own (readmitOrphan): it carries its run's phase and takes the slot the
+// closed root released. A kept observation there would have stopped admission as outdated and
+// stranded the child in a tree that runs nothing.
+func TestATodoOnARunningNextChangeIsKeptInALiveTreeAndIsAnOrphanOfAClosedOne(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		lingering bool
-		listing   bool
+		name    string
+		closed  bool
+		listing bool
 	}{
 		{name: "live tree"},
-		{name: "lingering tree", lingering: true},
+		{name: "closed tree, the child unlinked", closed: true},
 		{name: "listing recovery", listing: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-				Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+				Clock: func() time.Time { return fixedNow }}, nil)
 			const root, child, artifact = "LEGION-1", "LEGION-2", "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26"
 			approved := 1
 			seedSlotted(t, pool, root, "A")
@@ -57,9 +57,8 @@ func TestATodoOnARunningNextChangeIsKeptInALiveTreeAndIsAnOrphanOfALingeringOne(
 					t.Fatalf("read root: %v", err)
 				}
 				rootIssue.Phase = phase.Implementing
-				if tc.lingering {
-					until := fixedNow.Add(time.Hour)
-					rootIssue.Phase, rootIssue.Status, rootIssue.LingerUntil = phase.Done, "done", &until
+				if tc.closed {
+					rootIssue.Phase, rootIssue.Status = phase.Done, "done"
 					if err := records.ReleaseSlot(ctx, tx, root); err != nil {
 						t.Fatalf("release root slot: %v", err)
 					}
@@ -136,9 +135,13 @@ func TestATodoOnARunningNextChangeIsKeptInALiveTreeAndIsAnOrphanOfALingeringOne(
 						got, afterPlan, afterGates, afterPhases, afterRuns)
 				}
 			} else {
-				apply(t, pool, admission, "controller-todo", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
+				todo := intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
 					Status: "todo", Title: "child", Parent: root, Rank: "B", HandedOver: handed, DaemonActor: true, StatusMoveSeq: 3,
-					Requester: claim.RoleController}, engine)
+					Requester: claim.RoleController}
+				if tc.closed {
+					todo.Parent = ""
+				}
+				apply(t, pool, admission, "controller-todo", todo, engine)
 			}
 			got := issue(t, pool, child)
 			reasserts := 0
@@ -147,7 +150,7 @@ func TestATodoOnARunningNextChangeIsKeptInALiveTreeAndIsAnOrphanOfALingeringOne(
 					reasserts++
 				}
 			}
-			if !tc.lingering {
+			if !tc.closed {
 				if got.Tree != root || got.Generation != 2 || got.NextChange != 2 || got.NextChanges != 1 || got.Phase != phase.Implementing ||
 					got.Status != "in_progress" || got.DispatchStatus != "todo" || got.LastDispatchSeq != 3 || reasserts != 1 {
 					t.Fatalf("the child under its live tree = %#v with %d re-assertions, want it in tree %s at generation 2 on its first next change 2, "+
@@ -156,7 +159,7 @@ func TestATodoOnARunningNextChangeIsKeptInALiveTreeAndIsAnOrphanOfALingeringOne(
 				return
 			}
 			if got.Tree != child || got.Phase != phase.Implementing || reasserts != 0 {
-				t.Fatalf("the child under its lingering tree = %#v with %d re-assertions, want admission's orphan door to make it a root of its own "+
+				t.Fatalf("the child under its closed tree = %#v with %d re-assertions, want admission's orphan door to make it a root of its own "+
 					"that carries its run in implementing, with no re-assertion", got, reasserts)
 			}
 			assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})

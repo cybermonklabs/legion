@@ -32,7 +32,7 @@ const (
 	// RelayNoPersonWaiting is a decision no person made on a tree whose root waits for its slot:
 	// nothing is kept, since only a person decides, and nobody is told.
 	RelayNoPersonWaiting
-	// RelayNotParked is a decision on a lingering root someone has since moved to a status of the
+	// RelayNotParked is a decision on a root that left the workflow someone has since moved to a status of the
 	// workflow (admission's releaseUnslotted leaves one at in_progress): it is nobody's parked
 	// tree, so nothing is kept and nobody is told.
 	RelayNotParked
@@ -40,12 +40,12 @@ const (
 
 // WaitsForSlot says whether root is a root handed to Legion that waits in the line for its tree
 // to be opened, with no architect running for it yet: the one queued-root rule (QueuedRoot),
-// read with the root's own design gate and its tree's lifecycle (RootFacts), not lingering, and
+// read with the root's own design gate and its tree's lifecycle (RootFacts), not left the workflow, and
 // holding no slot of its own. steps are the design-gate steps the deployment gates.
 //
 // It is that rule and no other reading of it. "Status todo and no slot" used to say the same
 // thing and no longer does: a running root can hold no row while it waits on another issue, and a
-// root handed over in accepting carries the row it held in the tree it left (Waiting's
+// root carried in accepting carries the row it held in the tree it left (Waiting's
 // queued-root loop states why), so a person's todo on such a root read here as a root with no
 // architect, and every decision a person made on its tree was kept for a start that is never
 // queued instead of reaching the architect that is running (RelayParkedDecision, workflow's
@@ -53,7 +53,7 @@ const (
 // root at admitted whose gate has never opened is a queued root by its record and holds the
 // slot its architect is writing the design in, and that architect hears a decision itself.
 func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps []DesignStep) (bool, error) {
-	if root.Lingers() || !claim.IsTreeRoot(root.Key, root.Tree) {
+	if root.Left() || !claim.IsTreeRoot(root.Key, root.Tree) {
 		return false, nil
 	}
 	lifecycle, gate, err := RootFacts(ctx, store, tx, root, steps)
@@ -70,15 +70,15 @@ func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps
 	return !slices.ContainsFunc(slots, func(slot Slot) bool { return slot.Issue == root.Key }), nil
 }
 
-// ParkedTree says whether root is a tree Legion is not running that a person parked: it lingers
-// past the close of its generation and its status has left the workflow (OutOfWorkflow). It is
-// the one predicate that says a person's decision on an ask of that tree is the parked-decision
-// relay's to send to the project's controller (RelayParkedDecision answers RelaySent for it,
-// workflow's dispatchAskReply and dispatchAskClosed), and so the one the answer loop reads to send
-// no second notice of its own for the same decision.
-// A lingering root someone has moved back into the workflow is no parked tree, and the relay
+// ParkedTree says whether root is a tree Legion is not running that a person parked: it left the
+// workflow and its status is out of it (OutOfWorkflow). It is the one predicate that says a
+// person's decision on an ask of that tree is the parked-decision relay's to send to the project's
+// controller (RelayParkedDecision answers RelaySent for it, workflow's dispatchAskReply and
+// dispatchAskClosed), and so the one the answer loop reads to send no second notice of its own for
+// the same decision.
+// A root that left the workflow someone has moved back into it is no parked tree, and the relay
 // sends nothing for it (RelayNotParked).
-func ParkedTree(root Issue) bool { return root.Lingers() && OutOfWorkflow(root.Status) }
+func ParkedTree(root Issue) bool { return root.Left() && OutOfWorkflow(root.Status) }
 
 // RelaysAskAnswer says whether the parked-decision relay sends a person's answer or resolution of
 // an ask of kind, as the ask's own event names that kind: an ordinary question's and no other
@@ -99,13 +99,13 @@ func RelaysAskAnswer(kind string) bool { return kind == AskQuestion }
 //
 //   - A root that waits for its slot (WaitsForSlot) keeps a person's decision for the start its
 //     admission will queue, and the controller is told nothing: the tree already runs again.
-//   - A tree that runs hears the decision itself (RelayNone), and a lingering root someone has
-//     moved back into the workflow is nobody's parked tree (RelayNotParked): either keeps nothing.
+//   - A tree that runs hears the decision itself (RelayNone), and a root that left the workflow
+//     someone has moved back into it is nobody's parked tree (RelayNotParked): either keeps nothing.
 //   - Only a person decides (PersonActor): a session's write, the daemon's own included, is no
 //     decision to relay (RelayNoPerson).
 //   - What is kept is kept under issue, the issue it was decided on, never under a root: the tree
 //     that owes the person an answer is the tree that issue stands in whenever a start or a
-//     catch-up names it, so a child handed over into a tree of its own, a parked child a person
+//     catch-up names it, so an orphan admitted into a tree of its own, a parked child a person
 //     orphans and a queued root adopted into a live tree take what was decided on them with them,
 //     with nothing to move. It is kept until the start or catch-up that named it reached an
 //     architect of that tree (Store.ForgetKeptDecisions, or the confirmation of the delivery
@@ -171,7 +171,7 @@ func RelayDecisionOutcome(ctx context.Context, tx pgx.Tx, store Store, root Issu
 		if !nobodyHears {
 			return RelayNone, nil
 		}
-		if root.Lingers() && !ParkedTree(root) {
+		if root.Left() && !ParkedTree(root) {
 			return RelayNotParked, nil
 		}
 	}

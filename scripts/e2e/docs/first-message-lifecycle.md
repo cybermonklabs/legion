@@ -1,7 +1,7 @@
 # first-message-lifecycle.sh
 
 This proof runs the whole daemon with Kubernetes pause configuration, local Oh My Pi workers, a real listener, scratch Dispatch, PostgreSQL and NATS.
-It marks one tree closed or gives an in-workflow tree a lingering deadline, publishes a kept message and checks that the acknowledged wake produced no start.
+It marks one tree closed or parked, publishes a kept message and checks that the acknowledged wake produced no start.
 A live tree must still receive its message after the pause ends.
 
 ```sh
@@ -10,7 +10,7 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
   bash scripts/e2e/first-message-lifecycle.sh
 ```
 
-Pass `closed` or `lingering` to run one case.
+Pass `closed` or `parked` to run one case.
 The workers run locally, not in Kubernetes.
 Set `FIRST_MESSAGE_LIFECYCLE_EVIDENCE_DIR` to keep the transcript.
 For inputs and teardown see [lib/live-rig.sh](lib/live-rig.md).

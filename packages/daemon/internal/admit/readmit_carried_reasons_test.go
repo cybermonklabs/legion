@@ -18,12 +18,12 @@ import (
 
 // The tests of a reason that a re-admission left carried (record.CarriedNow), each reached through
 // the doors that re-admit an issue, so admission's readmit runs: a person's backlog and todo of a
-// root whose work never merged, and the hand-over of a child whose tree closed while its next change
-// was open. Each re-admission raises the issue's generation past the change that carried the reason,
-// and that change never merged it.
+// root whose work never merged, and the orphan's todo of a child whose tree closed while its next
+// change was open. Each re-admission raises the issue's generation past the change that carried the
+// reason, and that change never merged it.
 
 const (
-	// rcRoot is the root of each case, and rcChild the child the check's case hands over.
+	// rcRoot is the root of each case, and rcChild the child the check's case takes out of its tree.
 	rcRoot  = "LEGION-880"
 	rcChild = "LEGION-881"
 	// rcDefect is the defect the implementer reports in the root's retro.
@@ -62,12 +62,13 @@ func rcPullRequest(t *testing.T, pool *pgxpool.Pool, key string, number int) {
 
 // rcMerging stands key's record in merging at the generation it holds, on its open pull request
 // number: the re-run of a re-admission reaching its merge, which these tests do not walk step by
-// step. Where that generation has plan rows, its task that merges stands running at its merge, as
-// the retro's completion leaves it: a fact of the pull request reads where that task stands
-// (workflow's pullRequestScope), not the issue's phase. A run with no plan rows is its issue. The
-// earlier run's pull request on the branch, which the re-admission's clear kept open, is closed
-// first: a second pull request from one branch replaces none, and the re-run's own pull request is
-// its open one.
+// step. Where that generation has plan rows, the task whose merge an issue-wide read takes as the
+// issue's (record.StoredPlan.LastMerge) stands running at its merge, as the retro's completion
+// leaves it: a fact of the pull request on the issue's branch reads where that task stands
+// (workflow's pullRequestScope, mergingScopeOn), not the issue's phase. A run with no plan rows is
+// its issue. The earlier run's pull request on the branch, which the re-admission's clear kept
+// open, is closed first: a second pull request from one branch replaces none, and the re-run's own
+// pull request is its open one.
 func rcMerging(t *testing.T, pool *pgxpool.Pool, key string, number int) {
 	t.Helper()
 	merging := issue(t, pool, key)
@@ -82,9 +83,9 @@ func rcMerging(t *testing.T, pool *pgxpool.Pool, key string, number int) {
 		if stored == nil {
 			return
 		}
-		task, ok := stored.MergingTask()
+		task, ok := stored.LastMerge()
 		if !ok {
-			t.Fatalf("the plan of %s at generation %d holds no one task that merges", key, merging.Generation)
+			t.Fatalf("the plan of %s at generation %d holds no task that merges", key, merging.Generation)
 		}
 		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, merging.Generation, task), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {
 			t.Fatalf("stand task %s of %s at its merge: %v", task, key, err)
@@ -206,9 +207,9 @@ func TestADefectAReadmissionLeftCarriedStartsTheNextChange(t *testing.T) {
 	}
 
 	apply(t, pool, admission, "rc-backlog", mnwMove(rcRoot, "", "backlog", 2, "person"), admission.engine)
-	if got := issue(t, pool, rcRoot); !got.Lingers() || got.Status != "backlog" {
-		t.Fatalf("%s after a person's backlog stands in %s with status %s, lingering %t; want it lingering in backlog", rcRoot, got.Phase, got.Status,
-			got.Lingers())
+	if got := issue(t, pool, rcRoot); !got.Left() || got.Status != "backlog" {
+		t.Fatalf("%s after a person's backlog stands in %s with status %s, left %t; want it parked in backlog", rcRoot, got.Phase, got.Status,
+			got.Left())
 	}
 	apply(t, pool, admission, "rc-todo", mnwMove(rcRoot, "", "todo", 3, "person"), admission.engine)
 	if got := issue(t, pool, rcRoot); got.Generation != 2 || got.Phase != phase.Admitted || got.NextChange != 0 || got.NextChanges != 0 {
@@ -242,13 +243,14 @@ func TestADefectAReadmissionLeftCarriedStartsTheNextChange(t *testing.T) {
 // A check's reason that a re-admission left carried is no reason again, and a fail of its check
 // after the re-run's merge, by a new deciding result, is one new reason. The child of a running
 // root merges and its check fails, which starts the child's next change carrying that fail. A
-// person then parks and closes the root, and the end of the root's linger hands the child, its
-// change still open, to Legion as a root of its own: the hand-over's todo re-admits it at the next
-// generation. The re-run merges and the check fails again: the fail is recorded once, and the next
-// change carries it alone, while the old reason stays with the change that carried it. Read as a
-// reason again once its carrying generation was left behind, the old fail stood for the new one
-// (recordCheckReasons took the check as already a reason, so nothing was recorded) and the next
-// change carried the old fail, whose deciding result decides nothing any more.
+// person then parks and closes the root, and the tree's close runs. A person takes the child, its
+// change still open, out from under the root and hands it to Legion in todo: that todo admits the
+// orphan as a root of its own at the next generation, carrying its run. The re-run merges and the
+// check fails again: the fail is recorded once, and the next change carries it alone, while the old
+// reason stays with the change that carried it. Read as a reason again once its carrying generation
+// was left behind, the old fail would stand for the new one (recordCheckReasons would take the check
+// as already a reason, so nothing would be recorded) and the next change would carry the old fail,
+// whose deciding result decides nothing any more.
 func TestACheckReasonAReadmissionLeftCarriedIsNoReasonAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -270,12 +272,10 @@ func TestACheckReasonAReadmissionLeftCarriedIsNoReasonAgain(t *testing.T) {
 
 	apply(t, pool, admission, "rc-root-backlog", mnwMove(rcRoot, "", "backlog", 2, "person"), admission.engine)
 	apply(t, pool, admission, "rc-root-done", mnwMove(rcRoot, "", record.DoneStatus, 3, "person"), admission.engine)
-	rcApply(t, pool, admission, "rc-linger", intake.LingerExpired{Issue: rcRoot, Generation: 1})
-	handover := mnwMove(rcChild, rcRoot, "todo", 10, "")
-	handover.DaemonActor = true
-	apply(t, pool, admission, "rc-child-handed-over", handover, admission.engine)
+	rcApply(t, pool, admission, "rc-close-tree", intake.CloseTree{Issue: rcRoot, Generation: 1})
+	apply(t, pool, admission, "rc-child-orphaned", mnwMove(rcChild, "", "todo", 10, "person"), admission.engine)
 	if got := issue(t, pool, rcChild); got.Tree != rcChild || got.Generation != 3 || got.NextChange != 0 {
-		t.Fatalf("%s after its hand-over = tree %s at generation %d with change %d open; want its own tree at generation 3 with no change",
+		t.Fatalf("%s after its todo as an orphan = tree %s at generation %d with change %d open; want its own tree at generation 3 with no change",
 			rcChild, got.Tree, got.Generation, got.NextChange)
 	}
 

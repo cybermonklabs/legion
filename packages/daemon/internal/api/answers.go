@@ -86,7 +86,6 @@ const (
 	AnswerFreshSession       AnswerID = "fresh-session"
 	AnswerCompact            AnswerID = "compact"
 	AnswerTurnOutcome        AnswerID = "turn-outcome"
-	AnswerWaveRelease        AnswerID = "wave-release"
 	AnswerRefusal            AnswerID = "refusal"
 	AnswerProjectPause       AnswerID = "project-pause"
 	AnswerProjectResume      AnswerID = "project-resume"
@@ -153,13 +152,20 @@ var frozenTypedSettings = []TypedSetting{
 	{Key: "review_round_cap", Since: stateMachineContract},
 }
 
-// Answers is one row per answer a plugin parses: the rows of the numbered entries
+// Answers is one row per answer a plugin parses from this daemon: the rows of the numbered entries
 // (frozenAnswers) and then each entry's, in number order, with the routes an entry adds to an
-// older answer and the state's row typing typedSettings (contracts.go). The operator's claim
-// answers, the operator's pause and resume answers (`legion project pause|resume`), the
-// operator's replay and discard of the intake's give-ups (`legion intake replay|discard`) and the
-// controller's secret and credential answers are no rows: no plugin parses them.
-func Answers() []Answer { return registry().answers }
+// older answer and the state's row typing typedSettings (contracts.go), less each answer an entry
+// retired (contractEntry.retiredAnswers), which no route writes, and with each route an entry
+// removed (RemovedRoutes) taken off its row, since that route answers every call with its refusal.
+// The operator's claim answers, the operator's pause and resume answers (`legion project
+// pause|resume`), the operator's replay and discard of the intake's give-ups (`legion intake
+// replay|discard`) and the controller's secret and credential answers are no rows: no plugin
+// parses them.
+func Answers() []Answer { return registry().live }
+
+// answerRows is Answers with the rows of each retired answer and the routes of each removed route
+// kept: the rows answers.json and the entry fixtures' answerRows compose, which only ever gain.
+func answerRows() []Answer { return registry().answers }
 
 // frozenAnswers is the rows of Answers that the numbered entries wrote. Its state's row types the
 // numbered entries' settings alone (frozenTypedSettings), which the registry's copy replaces with
@@ -199,7 +205,10 @@ var frozenAnswers = []Answer{
 	// OwnerPlanContract's, and the answer it shares is older than it, as the no-content answer is
 	// older than two of its routes. The child route that childRouteRemovedContract removed
 	// answered it too: that route now answers every call with the refusal (removedChildRoute), and
-	// no plugin at that contract calls it.
+	// no plugin at that contract calls it. `children/rerun` answered it until the
+	// child-routes-removed entry removed that route, which now answers every call with its refusal
+	// (removedRerunRoute): its route stays in this row, since an entry adds routes to a row and
+	// edits none it holds, and Answers() names it on no row (RemovedRoutes).
 	{ID: AnswerEmptyObject, Routes: []string{
 		"POST /legion/v1/issues/status",
 		"POST /legion/v1/gates/register",
@@ -219,9 +228,10 @@ var frozenAnswers = []Answer{
 	// (`claim.TurnOutcomeResponse`). The route arrives with the answer, so no contract below 86
 	// records either.
 	{ID: AnswerTurnOutcome, Routes: []string{"POST /legion/v1/claims/turn-outcome"}, Since: stateMachineContract},
-	// Older than the floor: the wave release's answer, which version.go's 38 gave its `started`
-	// and `held` and which 46 is the floor for here.
-	{ID: AnswerWaveRelease, Routes: []string{"POST /legion/v1/waves/release"}, Since: ServingFloor},
+	// Older than the floor: release_children's answer, which version.go's 38 gave its `started`
+	// and `held` and which 46 is the floor for here. The child-routes-removed entry retired it with
+	// its route.
+	{ID: "wave-release", Routes: []string{"POST /legion/v1/waves/release"}, Since: ServingFloor},
 	// Older than the floor: one sentence under `error`, which every route refuses with and which
 	// a client parses on every answer that is not a success. It has no route of its own.
 	{ID: AnswerRefusal, Routes: []string{}, Since: ServingFloor},
@@ -581,14 +591,17 @@ var strandedStates = []EnumeratedValue{
 // issue at step is served as implementing (shaping.go's withoutDeploymentRoles). The list is
 // written out value by value, sorted by value, as waitAnswers is.
 //
-// A removed value needs no serving-down, which is why no row below records `awaiting_merge` at
-// any contract. This table records each value's arrival (`Since`) and nothing else, and the one
-// question it answers is whether this daemon emits a value an older reader's enumeration does
-// not carry. A value's absence from a body is not observable: a reader below 86 whose own enum
-// still names `awaiting_merge` refuses nothing for never meeting it, as it refuses nothing for
-// an `omitempty` key no issue carries. So a value leaves this list the day the enumeration of
-// this daemon's own contract drops it, and every other value's row stays where it is. The list
-// stays literal for that reason: `integrating` and `unrecorded` are no phase.Phase constant.
+// A value removed before the frozen records began (contract-shapes.json, written first at contract
+// 193) needs no serving-down, which is why no row below records `awaiting_merge` at any contract.
+// This table records each value's arrival (`Since`) and nothing else, and the one question it
+// answers is whether this daemon emits a value an older reader's enumeration does not carry. A
+// value's absence from a body is not observable: a reader below 86 whose own enum still names
+// `awaiting_merge` refuses nothing for never meeting it, as it refuses nothing for an `omitempty`
+// key no issue carries. A value removed since stays in its list: each contract's record holds it,
+// TestTheRecordSetIsOneRecordPerAnswerPerContract holds this table to those records, and a frozen
+// record changes only with a `Correction:` paragraph (.github/scripts/check-daemon-api-contract.sh,
+// rule 6), as `decisions` stays in designSteps and `accepted_ancestor` in heldReasons. The list
+// stays literal: `integrating` and `unrecorded` are no phase.Phase constant.
 var phases = []EnumeratedValue{
 	{Value: "accepting", Since: ServingFloor},
 	{Value: "admitted", Since: ServingFloor},
@@ -675,7 +688,10 @@ var lineKinds = []EnumeratedValue{
 // reading record.HeldReasons, because a word added to the ladder later arrives at its own
 // contract.
 var heldReasons = []EnumeratedValue{
-	{Value: string(record.HeldAcceptedAncestor), Since: heldContract},
+	// The daemon writes `accepted_ancestor` no longer: the hold it named is deleted. It stays for
+	// the reason a value removed since the frozen records began stays (phases says why): 31 of
+	// those records hold it, and LEGION_HELD_REASONS still parses it.
+	{Value: "accepted_ancestor", Since: heldContract},
 	{Value: string(record.HeldAncestry), Since: heldContract},
 	{Value: string(record.HeldAtWork), Since: heldContract},
 	{Value: string(record.HeldChildrenBeforeRetro), Since: OwnerPlanContract},

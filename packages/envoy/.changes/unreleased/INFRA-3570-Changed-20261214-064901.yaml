@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  Only a person or the project's controller detaches work. A status change with
+  `unlink_children` (`POST /api/v1/issues/{key}/status-change`, and `PATCH /api/v2/issues/{key}`
+  with the option), its dry run included, and a `parent` of `null` on an issue that has a parent
+  (`PATCH /api/v1/issues/{key}` and `PATCH /api/v2/issues/{key}`) are refused with
+  `403 DETACH_NOT_PERMITTED`, under a challenge for the `person` scope, to an agent session that is
+  neither the registered controller of the project of each issue the write detaches, on its own
+  broker credential, nor a credential that holds `person`. An issue's architect, the shared token
+  and a credential that holds `issue-create` alone are such sessions, whatever
+  `DISPATCH_ISSUE_CREATE_SCOPE` says. Nothing is written: a refused close settles none of the
+  issue's documents. The message says who can make the write and how to ask. A browser, a
+  credential that holds `person` and the controller detach as they did, and `include_children` is
+  taken from every credential that may write the project.
+time: 2026-12-14T06:49:01Z
+custom:
+    Issue: INFRA-3570

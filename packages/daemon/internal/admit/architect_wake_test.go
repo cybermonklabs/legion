@@ -47,8 +47,8 @@ type architectWakeFixture struct {
 	status string
 	// awaiting is the wait of a root that stands in awaiting_person, nil for every other.
 	awaiting *record.Awaiting
-	// carried records a hand-over row at the root's generation, which is what says the root
-	// stands in the run a hand-over carried it into (record.Store.HandedOverRoot).
+	// carried records a carried root's row at the root's generation, which is what says the root
+	// stands in the run an orphan's carry created (record.Store.HandedOverRoot).
 	carried bool
 	// registered gives the root a design-gate row its architect registered, which is what the
 	// gate arm reads the absence of.
@@ -89,8 +89,8 @@ func architectWakeRoot(key string) architectWakeFixture {
 }
 
 // seedArchitectWakeRoot records one fixture: the issue, its tree lifecycle, its slot, its
-// hand-over row, its design gate, the architect's phases row, and the architect's claim with the
-// task it holds.
+// carried root's row, its design gate, the architect's phases row, and the architect's claim with
+// the task it holds.
 func seedArchitectWakeRoot(t *testing.T, pool *pgxpool.Pool, f architectWakeFixture) {
 	t.Helper()
 	ctx := context.Background()
@@ -103,7 +103,7 @@ func seedArchitectWakeRoot(t *testing.T, pool *pgxpool.Pool, f architectWakeFixt
 		records := record.NewStore()
 		if f.carried {
 			if err := records.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: f.key, Generation: f.generation}); err != nil {
-				t.Fatalf("record %s as a root a hand-over created: %v", f.key, err)
+				t.Fatalf("record %s as a root an orphan's carry created: %v", f.key, err)
 			}
 		}
 		if f.registered {
@@ -702,7 +702,7 @@ func TestTheTookNothingArchitectWakeCountsFromTheEntrysFirstQueueing(t *testing.
 // relaunches it, on its kept session, or a new one once supervise's Machine.forgetSession has
 // dropped that (an architect's start asks for no new session), and a controller woken now would
 // take `fresh_session`, which discards that session. Every re-admission of a closed tree makes this
-// shape: the linger's end retires the architect's claim, and the promotion queues the architect's
+// shape: the tree's close retires the architect's claim, and the promotion queues the architect's
 // start in the same pass that reads the arms. A start in its run against the claim is still the
 // next move: the outbox records the start on the claim (claims.last_start_row) before it
 // relaunches the claim, so a pass that reads the record in that moment reads the claim failed or
@@ -995,11 +995,11 @@ func TestTheArchitectWakeBoundStartsAgainWhenARootIsReadmitted(t *testing.T) {
 	}
 }
 
-// A root a hand-over carried in raises the gate arm not at all. It stands in a phase of the run
+// A root an orphan's carry created raises the gate arm not at all. It stands in a phase of the run
 // that carried it, where its tree's work already runs under a phase worker, and that arm reads a
 // root standing at admitted. The sweep's architect reach does serve such a root, so the quiet is
 // the arm's own reading and not a root the pass never looked at.
-func TestTheGateArchitectWakeIsNotRaisedForARootAHandoverCarriedIn(t *testing.T) {
+func TestTheGateArchitectWakeIsNotRaisedForACarriedRoot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	registerController(t, pool)
@@ -1010,8 +1010,8 @@ func TestTheGateArchitectWakeIsNotRaisedForARootAHandoverCarriedIn(t *testing.T)
 	fixture.admittedAt, fixture.raisedAt, fixture.queuedAt = fixedNow.Add(-pastTheGate), fixedNow.Add(-pastTheGate), fixedNow.Add(-pastTheGate)
 	seedArchitectWakeRoot(t, pool, fixture)
 
-	applySweep(t, pool, admission, "handover-1")
-	applySweep(t, pool, admission, "handover-2")
+	applySweep(t, pool, admission, "carried-1")
+	applySweep(t, pool, admission, "carried-2")
 
 	if reasons := architectWakes(t, pool, root); len(reasons) != 0 {
 		t.Fatalf("the architect wakes of the carried root = %q, want none: the gate arm reads a root standing at admitted", reasons)

@@ -284,7 +284,7 @@ func TestJoinedAttestationUsesEachReportingStepsPosition(t *testing.T) {
 				"c": steps,
 			}}
 			issue := record.Issue{Key: "LEGION-208", Generation: 1}
-			s := scopeOfTask(issue, stored, task, "c")
+			s := scopeOfTask(issue, stored, task, map[string]bool{"c": true})
 			reportedPlan := *stored
 			reportedPlan.Tasks = slices.Clone(stored.Tasks)
 			reportedPlan.Tasks[1].JoinReported = []int{1}

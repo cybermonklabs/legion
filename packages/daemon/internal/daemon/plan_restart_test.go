@@ -686,8 +686,11 @@ func TestARunningChildsNextChangeSurvivesTodoAndBootBeforeWithdrawal(t *testing.
 			r.openGate(phase.Implementing)
 			if held {
 				root := r.key
-				r.restartChild("An open sibling holding the parent's implementation")
-				r.waitPhaseOf(root, phase.AwaitingChildren)
+				// An open child holds the root's next start, not the implementer's phase under way: the
+				// root gives its slot up to the second issue only once the implementer's completion holds
+				// its review on the child (awaiting_children keeps no slot).
+				r.restartChild("An open sibling holding the parent's review")
+				r.runStep("implementer", answerPass, phase.AwaitingChildren)
 				r.on(r.issues[1].key)
 				r.givePlan("implementer", "reviewer")
 				r.openGate(phase.Implementing)

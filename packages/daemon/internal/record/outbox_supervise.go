@@ -23,12 +23,9 @@ import (
 // close — the request that ends the claim, the tree's root claim included; "issue_close" is a
 // child issue's close as done, which ends the claim as a tree close does and keeps its session, so
 // the issue's next run, should a person set it todo again, resumes each claim's session rather
-// than starting fresh (supervise's RequestIssueClose); "retire_task" takes back the task the
-// role's claim holds for a phase the workflow stopped under its worker (Phase, at the generation
-// and no later than Entry), and stops nothing: the worker keeps its process, its turn and its
-// session (workflow's StopForChildren, supervise.Machine.RetireStoppedTask); "retire_look" takes
+// than starting fresh (supervise's RequestIssueClose); "retire_look" takes
 // back the task of one look of the issue's production check (CheckLook, CheckOpenedAt) once that
-// look has ended, and stops nothing either: the checking role keeps its process, its turn and its
+// look has ended, and stops nothing: the checking role keeps its process, its turn and its
 // session, and Reported says the look ended with the role's report; "pause_stop" is a
 // project pause's stop of one live role (store's Pause), which stops its process and keeps its
 // session, phase and task as an idle release's stop does, and is its own op because it is bound to
@@ -257,10 +254,10 @@ type SuperviseRequest struct {
 	// (DisallowUnknownFields), so the way back of 20261203110224_claim_session_agent takes the key
 	// off each queued supervise row.
 	Agent plan.AgentID `json:"agent,omitempty"`
-	// Linger is the root generation whose linger a tree close expires. A member keeps its
-	// generation across re-admission, so the close acts only while its tree lingers at that root
-	// generation: never in the tree's next run, nor in a later linger of it.
-	Linger uint64 `json:"linger,omitempty"`
+	// TreeClose is the root generation whose tree's close a tree close is part of. A member keeps
+	// its generation across re-admission, so the close acts only while its tree has left the
+	// workflow at that root generation: never in the tree's next run, nor in a later close of it.
+	TreeClose uint64 `json:"treeClose,omitempty"`
 	// Reason is why a suspend stops the claim, for the line the suspended claim logs.
 	Reason string `json:"reason,omitempty"`
 	// TurnStart fences the `suspend` of a left pod's close on a turn: it is the newest turn start
@@ -277,9 +274,9 @@ type SuperviseRequest struct {
 	// run (docs/kubernetes.md, "Rolling back the release that keeps no saved workspace").
 	TurnStart *time.Time `json:"turnStart,omitempty"`
 	// CheckLook is the look of the issue's production check a start starts, 0 for a phase start.
-	// A check start runs after the close, where the issue has no phase and its tree may linger, so
-	// the outbox fences it on the open check and its look (the row acts only while the check is
-	// open at that look with the look open) instead of on the generation and the lingering tree.
+	// A check start runs after the close, where the issue has no phase and its tree may have left
+	// the workflow, so the outbox fences it on the open check and its look (the row acts only while
+	// the check is open at that look with the look open) instead of on the generation and the tree.
 	CheckLook int `json:"checkLook,omitempty"`
 	// CheckOpenedAt identifies the check the look belongs to (ProductionCheck.OpenedAt).
 	// A wake or cancelled release's resume with CheckLook zero also names the open check whose
@@ -308,9 +305,9 @@ type SuperviseRequest struct {
 	Reported bool `json:"reported,omitempty"`
 	// RetroRun is the run (the issue's generation) of the retro Legion runs after the issue's
 	// close that a start delivers, 0 for every other start. Like a look's start it runs after the
-	// close, where the issue stands in no phase and its tree may linger, so the outbox fences it
-	// on the run's open retro and its agent (RunRetro) instead of on the generation and the
-	// lingering tree. It names a role of the issue, no phase, no entry and no look, and it is no
+	// close, where the issue stands in no phase and its tree may have left the workflow, so the
+	// outbox fences it on the run's open retro and its agent (RunRetro) instead of on the
+	// generation and the tree. It names a role of the issue, no phase, no entry and no look, and it is no
 	// start for news, for a slot or for the wake of a root architect (RetroWake): the validation
 	// refuses any other row that carries it. A release before this field refuses a row that
 	// carries it (DisallowUnknownFields), and the way back of migration 20261126164240_run_retros

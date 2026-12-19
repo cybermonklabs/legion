@@ -95,16 +95,8 @@ func Judged(issues, waiting []record.Issue) []string {
 // arrives with the next event, the periodic turn or the next boot, and the wait ends then. A key
 // with no row of its own, on the other hand, names no blockers at all and so waits on nothing.
 func Unfinished(rows map[string]Row, key string) []string {
-	return UnfinishedOf(rows, rows[key].Blockers)
-}
-
-// UnfinishedOf is the keys of blockedBy that are not done, in its order, judged as Unfinished
-// judges a mirrored issue's own list. It takes the list from the caller for an issue whose own
-// row may not exist yet: release_children answers for a child it has only just written todo,
-// whose row arrives with that write's event, from the blockers Dispatch just showed it.
-func UnfinishedOf(rows map[string]Row, blockedBy []string) []string {
 	unfinished := []string{}
-	for _, blocker := range blockedBy {
+	for _, blocker := range rows[key].Blockers {
 		if row, ok := rows[blocker]; !ok || row.Status != doneStatus {
 			unfinished = append(unfinished, blocker)
 		}
@@ -229,22 +221,23 @@ func ChildRows(issues []record.Issue, facts record.LineFacts) []record.BlockedIs
 // state's reading of waiting roots share, so a root one of them exempts can never be reported
 // blocked by the other.
 //
-// Two kinds of issue are exempt. One that carries a run into a tree of its own — a handed-over
-// child, a re-admitted tree — is work already under way, which the promotion never holds by its
-// links (record.Issue.CarriesRun), by whichever door it arrives. Once it holds a slot, the rule
-// for a started issue (waitsOf) reads its links like any other. And a tree Legion takes back
-// after it has finished and lingered starts again at its person's word, though re-admission leaves
-// it carrying no run: that is both halves at once, that it ran and that the tree coming back is its
-// own, which record.Issue.TakenBack holds. The mark is a fact about a run: the workflow writes it
-// as a phase of that run begins, re-admission keeps it when the root's own tree comes back, and
-// every other path that opens a run starts it clean — a child's re-entry into its tree, and a
-// child's hand-over to a root of its own without its run. So no issue is exempt unless the run it
-// is exempt for is the run it arrived with. A root waiting on a person (awaiting_person, answered or
-// not) carries its run (record.Issue.CarriesRun): its links were read when it was first admitted,
-// and it resumes on the slot it holds whatever they say now (waitsOf). Everything else is checked like
+// Two kinds of issue are exempt. One that carries a run into a tree of its own — an orphan
+// admitted as a root of its own, a re-admitted tree — is work already under way, which the
+// promotion never holds by its links (record.Issue.CarriesRun), by whichever door it arrives. Once
+// it holds a slot, the rule for a started issue (waitsOf) reads its links like any other. And a
+// tree Legion takes back after it has finished and left the workflow starts again at its person's
+// word, though re-admission leaves it carrying no run: that is both halves at once, that it ran
+// and that the tree coming back is its own, which record.Issue.TakenBack holds. The mark is a fact
+// about a run: the workflow writes it as a phase of that run begins, re-admission keeps it when
+// the root's own tree comes back, and every other path that opens a run starts it clean — a
+// child's re-entry into its tree, and an orphan's admission as a root of its own without its run.
+// So no issue is exempt unless the run it is exempt for is the run it arrived with. A root waiting
+// on a person (awaiting_person, answered or not) carries its run (record.Issue.CarriesRun): its
+// links were read when it was first admitted, and it resumes on the slot it holds whatever they
+// say now (waitsOf). Everything else is checked like
 // any other issue: a child that has been released but never started, a waiting root that only left
-// the line and came back, and a child handed over from a finished tree as a root of its own without
-// its run, whether or not it ran there, a done child a person labels as an orphan root among them. A
+// the line and came back, and an orphan admitted as a root of its own without its run, whether or
+// not it ran in its old tree, a done child a person labels as an orphan root among them. A
 // child held at phase.Admitted in its own tree is no candidate here at all: the workflow holds it,
 // and Blocked reports it, by Holds, whatever its mark — and a re-entered child carries none.
 func Exempt(issue record.Issue) bool { return issue.CarriesRun() || issue.TakenBack }
@@ -346,9 +339,11 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 // SlotRule.KeepsSlotAt) has no row to give back for a wait, whatever its links say. In accepting,
 // retro and merging, a rule with BindsPastReview keeps a slot only with a live binding of the
 // effective review approval; even a bound issue there gives no row back for a wait on another
-// issue. In either case, admit's releaseSlotsForWaits frees no row and marks no release, and the
-// line places the issue in no entry of record.LineWaitingOnIssue. None of that rests on the order
-// the admission pass runs its releases in.
+// issue, save a parent in accepting whose sign-off its open children hold
+// (record.LineFacts.AcceptanceWaits): it has no work under way, and the child it waits for may need
+// that row to start. In either case, admit's releaseSlotsForWaits frees no row and marks no
+// release, and the line places the issue in no entry of record.LineWaitingOnIssue. None of that
+// rests on the order the admission pass runs its releases in.
 //
 // Three started issues wait on neither, though a rule names them. A root waiting on a person
 // (awaiting_person, answered or not) is waiting on that person and nothing else, and the slot it
@@ -366,7 +361,17 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 // carrying a run gives its row back like any other.
 func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) []string {
 	rule := facts.Rule.OrMain()
-	if !facts.KeepsSlot(issue) || (rule.BindsPastReview && record.PastReviewSlotPhase(record.StandsAt(issue))) {
+	if !facts.KeepsSlot(issue) {
+		return nil
+	}
+	if held, ok := facts.AcceptanceWaits[issue.Key]; ok {
+		waits := make([]string, 0, len(held.Open))
+		for _, child := range held.Open {
+			waits = append(waits, child.Key)
+		}
+		return waits
+	}
+	if rule.BindsPastReview && record.PastReviewSlotPhase(record.StandsAt(issue)) {
 		return nil
 	}
 	if issue.AwaitingPerson() {
@@ -440,9 +445,9 @@ func startedWaits(rows map[string]Row, issues []record.Issue, started map[string
 // drop sites on every judgement, whoever asked for the line: the state and the controller's
 // tick read them, and so does the admission pass's stalled-tree measure (admit's
 // tellStalledTrees), which takes the words of this judgement rather than walking the project's
-// issues again. The caller's clock decides whether a root still lingers and whether a decision
-// with hidden inputs has expired. The last decision Dispatch answered orders the line whether or not
-// it is current (record.RankLine): each entry it ranks stands first, in its order, and the facts
+// issues again. The caller's clock decides whether a decision with hidden inputs has expired. The
+// last decision Dispatch answered orders the line whether or not it is current (record.RankLine):
+// each entry it ranks stands first, in its order, and the facts
 // say how many (record.LineFacts.RankRanked); an entry it does not rank, which joined the line or
 // changed part since, stands behind them and waits for a fresh read. Where Dispatch answered that
 // it serves no delivery-rank route (record.RankReasonNoRoute), the line takes the order the daemon

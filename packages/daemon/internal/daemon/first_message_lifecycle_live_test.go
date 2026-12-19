@@ -6,22 +6,20 @@ import (
 	"context"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestAClosedOrLingeringTreeCannotTakeAFirstMessage checks both states on a held outbox.
-func TestAClosedOrLingeringTreeCannotTakeAFirstMessage(t *testing.T) {
+// TestAClosedOrParkedTreeCannotTakeAFirstMessage checks both states on a held outbox.
+func TestAClosedOrParkedTreeCannotTakeAFirstMessage(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
-	for _, state := range []string{"closed", "lingering"} {
+	for _, state := range []string{"closed", "parked"} {
 		t.Run(state, func(t *testing.T) {
 			r := startFirstMessageRig(t, "scripts/e2e/first-message-lifecycle.sh", "First-message lifecycle proof", nil)
 			firstMessagePauseRuntime(t, r)
@@ -41,9 +39,11 @@ func TestAClosedOrLingeringTreeCannotTakeAFirstMessage(t *testing.T) {
 			if status != http.StatusOK {
 				t.Fatalf("pause = %d %s", status, body)
 			}
+			moved := "backlog"
 			if state == "closed" {
-				r.board.show(target, "done")
+				moved = "done"
 			}
+			r.board.show(target, moved)
 			if err := store.Transact(testwait.Context(t), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				issue, err := r.records.Issue(ctx, tx, target)
 				if err != nil {
@@ -52,14 +52,9 @@ func TestAClosedOrLingeringTreeCannotTakeAFirstMessage(t *testing.T) {
 				if issue == nil {
 					t.Fatalf("target %s disappeared", target)
 				}
-				if state == "closed" {
-					issue.Status, issue.Phase = "done", phase.Done
-					_, err := seedIssueAt(ctx, tx, r.records, *issue, phase.Done)
-					return err
-				}
-				until := time.Now().Add(time.Hour)
-				issue.LingerUntil = &until
-				return recordtest.WriteIssue(ctx, tx, r.records, *issue)
+				issue.Status, issue.Phase = moved, phase.Done
+				_, err = seedIssueAt(ctx, tx, r.records, *issue, phase.Done)
+				return err
 			}); err != nil {
 				t.Fatal(err)
 			}

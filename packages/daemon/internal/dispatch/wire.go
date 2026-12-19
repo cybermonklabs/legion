@@ -329,10 +329,13 @@ type actor struct {
 	ID   string `json:"id"`
 }
 
+// actor is a as the client's readers take it: its kind and id. A review, an approval and an ask's
+// resolution name a person or a session by these alone.
+func (a actor) actor() Actor { return Actor{Kind: a.Kind, ID: a.ID} }
+
 type daemonWrite struct {
 	Status                    string   `json:"status,omitempty"`
 	Labels                    []string `json:"labels,omitempty"`
-	LabelsAdd                 []string `json:"labels_add,omitempty"`
 	ExpectedSequence          int64    `json:"expected_sequence,omitempty"`
 	RefuseOpenForeignChildren bool     `json:"refuse_open_foreign_children,omitempty"`
 	Body                      string   `json:"body,omitempty"`

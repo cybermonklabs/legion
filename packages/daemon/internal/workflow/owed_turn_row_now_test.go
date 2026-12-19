@@ -88,7 +88,7 @@ func TestThePhaseWorkerOwedTurnIsReadOffTheRolesRowNow(t *testing.T) {
 				row.Issue, row.Role = root.Key, role
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					ctx, records := t.Context(), record.NewStore()
-					owed, err := PhaseWorkerOwedTurn(ctx, records, ghrepo.Renames{}, tx, root, plan.RunsAs(string(role)), row)
+					owed, err := PhaseWorkerOwedTurn(ctx, records, ghrepo.Renames{}, tx, root, row.StepTask, plan.RunsAs(string(role)), row)
 					if err != nil {
 						t.Fatalf("PhaseWorkerOwedTurn(%s): %v", role, err)
 					}

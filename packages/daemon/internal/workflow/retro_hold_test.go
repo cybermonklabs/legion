@@ -24,8 +24,8 @@ const heldParentChild = "LEGION-209"
 // rules for ending a child, as the pr-merged notice does. retroHeldStarts is the sentence every
 // retro-held notice ends its own words with.
 const heldParentReason = "LEGION-208 passed its last step, and Legion holds it before its retro while these issues beneath it are still in the workflow: LEGION-209. " +
-	"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it. " + retroHeldStarts + " " +
-	record.StatusNotTakenYet + " " + record.EndChildRule
+	"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done. " + retroHeldStarts + " " +
+	record.EndChildRule
 
 // approveReview settles LEGION-208's review round as approved (approvesReviewOf).
 func approveReview(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
@@ -247,10 +247,9 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		}
 	})
 
-	// A child released and not started yet stands at admitted. The held parent is no accepted
-	// ancestor of it (record.Accepted), so nothing holds it there and the hold waits for it: read
-	// as accepted, the parent would keep it at admitted until the parent closed, leave it out of the
-	// wait, and start its retro without it.
+	// A child released and not started yet stands at admitted, and the held parent's hold waits for
+	// it as for a child at work (record.OpenBeneath): the hold names it, and its leave starts the
+	// parent's retro. Left out of the wait, the parent would start its retro without it.
 	t.Run("a child at admitted beneath the held parent is not held under it, and the hold waits for it", func(t *testing.T) {
 		pool, engine, _ := parent(t, false)
 		stepChild(t, pool, heldParentChild, phase.Admitted, nil)
@@ -259,9 +258,6 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 
 		if held := issueOf(t, pool, engine, "LEGION-208"); !record.HeldForChildren(held) {
 			t.Fatalf("LEGION-208 after the approval stands in %s with hold %+v, want held from retro for its children", held.Phase, held.Hold)
-		}
-		if ancestor := record.AcceptedAncestor(*issueRecord(t, pool, heldParentChild), treeByKey(t, pool, "LEGION-208")); ancestor != "" {
-			t.Fatalf("the accepted ancestor of %s = %q, want none: nothing of the held parent is accepted", heldParentChild, ancestor)
 		}
 		if got := noticesOf(t, pool, "LEGION-208", "retro-held"); len(got) != 1 || got[0].Reason != heldParentReason {
 			t.Fatalf("the retro-held notices = %+v, want the one naming %s", got, heldParentChild)
@@ -346,8 +342,8 @@ func TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt(t *testing.T) {
 	const movedBack = "LEGION-208 moved back from merging, and Legion holds it before its retro while "
 	beneath := record.Notice{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: movedBack +
 		"these issues beneath it are still in the workflow: LEGION-209. " +
-		"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it. " + retroHeldStarts + " " +
-		record.StatusNotTakenYet + " " + record.EndChildRule}
+		"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done. " + retroHeldStarts + " " +
+		record.EndChildRule}
 	if got := noticesOf(t, pool, root.Key, "retro-held"); !reflect.DeepEqual(got, []record.Notice{beneath}) {
 		t.Fatalf("the retro-held notices after the move back = %+v, want %+v", got, []record.Notice{beneath})
 	}
@@ -360,11 +356,11 @@ func TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt(t *testing.T) {
 	}
 	open := record.Notice{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: movedBack +
 		"these Dispatch children of it are open: LEGION-211 (backlog). " +
-		"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " +
-		"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
+		"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, setting todo in Dispatch one that never ran. " +
+		"A child of another project is not yours to set todo or end: it runs as the top of a tree of its own, in its own project, " +
 		"once it has the legion label, and its own architect or a person moves it. " +
 		"A child that runs as a tree of its own is moved by its own architect or a person. " + retroHeldStarts + " " +
-		record.StatusNotTakenYet + " " + record.EndChildRule}
+		record.EndChildRule}
 	if got := noticesOf(t, pool, root.Key, "retro-held"); !reflect.DeepEqual(got, []record.Notice{beneath, open}) {
 		t.Fatalf("the retro-held notices after the child's leave = %+v, want %+v", got, []record.Notice{beneath, open})
 	}
@@ -703,4 +699,15 @@ func TestAHeldMergeNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
 	if retro.Task != controlRetro.Task {
 		t.Fatalf("the held parent's retro's task = %q, want the task the pass into merging gives it: %q", retro.Task, controlRetro.Task)
 	}
+}
+
+// seedMirrorChild writes what Dispatch says of a child filed under parent: its status and the
+// parent that makes it one of parent's open children (record.ChildWaitsOf's judgement reads the
+// pair).
+func seedMirrorChild(t *testing.T, pool *pgxpool.Pool, key, status, parent string) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: key, Project: "LEGION", Seq: 1,
+			Status: record.Carry(status), Parent: record.Carry(parent), Blockers: record.Carry[[]string](nil)})
+	})
 }

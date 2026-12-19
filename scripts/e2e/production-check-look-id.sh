@@ -50,8 +50,9 @@
 #                                  starts, whose next merge opens a check of its own (parts 1 to 5) —
 #                                  and the next look's task takes its place, also behind an
 #                                  acknowledged prompt whose turn starts late (part 6); a todo on a
-#                                  merged root inside its linger (part 7) and on a merged child under
-#                                  its live tree (part 8) starts the issue's next change, which closes
+#                                  merged root while its tree's close waits on that check (part 7)
+#                                  and on a merged child under its live tree (part 8) starts the
+#                                  issue's next change, which closes
 #                                  the open check not_run (D17 and D6 of
 #                                  the done-by-checks plan), so the report of the look
 #                                  from the session of its turn, after that turn, is refused

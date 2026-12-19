@@ -559,6 +559,9 @@ func (s *server) planStatusChangeUnderLocks(
 		writes.steps = append(writes.steps, step.issueWriteStep)
 	}
 	steps = planned
+	if err := s.refuseStatusChangeWithoutRight(ctx, tx, writer, key, named.Project, change.unlinkChildren, writes); err != nil {
+		return statusChangePlan{}, nil, err
+	}
 	conflict, err := parentStatusConflictOf(ctx, tx, writes, writer.callerProject)
 	if err != nil {
 		return statusChangePlan{}, nil, err

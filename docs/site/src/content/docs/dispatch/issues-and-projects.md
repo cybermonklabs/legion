@@ -86,6 +86,22 @@ Each choice lists the changes it makes before you choose it. Dispatch leaves a c
 other issue a choice changes. When a choice changed at least one other issue, the issue you moved
 gets one more comment that lists those changes.
 
+**Unlink them**, and a move of an issue to no parent, give work away. You make either in the
+browser, and so does an agent that acts for you with the person scope, or the project's Legion
+controller. Dispatch refuses any other agent, an issue's architect among them, with
+`403 DETACH_NOT_PERMITTED` and changes nothing; such an agent asks you, or the controller, to make
+the change. **Move them with it** detaches nothing, and any agent that may write the project makes
+it, though each status it writes on a child Legion runs is judged as below.
+
+On a child Legion runs, one that carries the `legion` label or has an issue of its own project above
+it that does, in a project where Dispatch keeps the rule, you, the project's controller and the
+Legion daemon set the child's status. The architect of an issue above it sets it to todo while it
+is in triage, neither started nor parked. Dispatch refuses every other status write of an agent on
+such a child, a status of work and the reopen of a closed child included, with
+`403 STATUS_WRITE_NOT_PERMITTED` and changes nothing. Only you and the controller take the
+`legion` label off an issue: Dispatch refuses any other agent, the daemon among them, with
+`403 LEGION_LABEL_NOT_PERMITTED`.
+
 ## The List and the Board
 
 The **List** and **Board** buttons switch between two views of the same issues. Press `v` to

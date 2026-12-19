@@ -113,7 +113,6 @@ github_apps:
       fixture
       -----END PRIVATE KEY-----
     installations: {sjawhar: "2003"}
-linger_hours: 1.5
 production_check_hours: 240
 worker_silence_minutes: 45
 worker_background_hours: 6
@@ -911,12 +910,10 @@ func TestTask310RouteGoldens(t *testing.T) {
 	})
 	golden(t, "agent-resume.json", AgentActionResponse{State: string(supervise.StateLaunching)})
 	golden(t, "gate-register.json", GateRegisterResponse{})
-	golden(t, "wave-release.json", WaveReleaseResponse{Released: []string{"LEGION-209"}})
 	golden(t, "phase-backward.json", PhaseBackwardResponse{})
 	golden(t, "phase-retry.json", PhaseRetryResponse{})
 	golden(t, "signoff.json", SignOffResponse{})
 	golden(t, "root-close.json", EmptyResponse{})
-	golden(t, "child-rerun.json", EmptyResponse{})
 	golden(t, "review-assign.json", EmptyResponse{})
 }
 

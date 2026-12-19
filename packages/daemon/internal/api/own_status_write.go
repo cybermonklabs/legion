@@ -19,15 +19,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// issueOfOwnProject is the project step of every route that writes an issue's status for its
-// caller (set_status, release_children, rerun_child). Each route takes it before it reads or writes
-// anything of the issue, and the step makes no Dispatch call of its own. A key that is no issue key
-// is refused 400 INVALID_ISSUE. An issue of another Dispatch project than the daemon's is refused
-// 403 ISSUE_OF_ANOTHER_PROJECT, and the refusal names the issue, its project and the daemon's
-// project. This is the rule the Dispatch consumer reads an event's key with (intake's
-// projectIssueKey): the consumer drops every event of another project, so no record of this daemon
-// follows such an issue, and its status is not this daemon's to write. A server given no Dispatch
-// project (a test's) takes every issue key as its own (ownDispatchIssue).
+// issueOfOwnProject is the project step of set_status, the route that writes an issue's status for
+// its caller. The route takes it before it reads or writes anything of the issue, and the step
+// makes no Dispatch call of its own. A key that is no issue key is refused 400 INVALID_ISSUE. An
+// issue of another Dispatch project than the daemon's is refused 403 ISSUE_OF_ANOTHER_PROJECT, and
+// the refusal names the issue, its project and the daemon's project. This is the rule the Dispatch
+// consumer reads an event's key with (intake's projectIssueKey): the consumer drops every event of
+// another project, so no record of this daemon follows such an issue, and its status is not this
+// daemon's to write. A server given no Dispatch project (a test's) takes every issue key as its own
+// (ownDispatchIssue).
 func (s *server) issueOfOwnProject(w http.ResponseWriter, r *http.Request, key string) bool {
 	if !claim.IsIssueKey(key) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", fmt.Sprintf("%q is not a Dispatch issue key", key))
@@ -58,53 +58,25 @@ const (
 	statusWriteUnsettled = "api: a route cannot tell whether an issue status it asked Dispatch to write for its caller was written"
 )
 
-// statusWriteRoute is a route that writes an issue's status in Dispatch for its caller
-// (setDispatchStatus): its name, which the write's log line and its key name, its answer texts,
-// which say what its caller does next, and whether its reading is the caller's sequence alone.
-type statusWriteRoute struct {
-	// name is the route's operation: set_status, release_children or rerun_child.
-	name string
-	// changed is the text of the route's 409 ISSUE_CHANGED for the write at reading, whose sequence
-	// is not the issue's last_seq: Dispatch refused the write, settling it, or, for a route whose
-	// reading is its caller's (callersReading), the route's read of Dispatch showed another sequence
-	// and no write was sent.
-	changed func(reading dispatch.Issue) string
-	// held is the route's 409 ISSUE_CHANGED text when another write's row holds the reading,
-	// rather than Dispatch refusing a status request. A route with partial writes uses it to
-	// disclose those writes; nil takes heldStatusWriteRefusal and the route's retry guidance.
-	held func(reading dispatch.Issue) string
-	// unsettled is the route's text for the write at reading whose answer left it unsettled
-	// (ownWriteUnsettled): why says what Dispatch answered and that the write may have landed. A
-	// route with partial writes uses it to disclose those writes; nil takes why and the route's
-	// retry guidance (unsettledStatusWriteRetry).
-	unsettled func(reading dispatch.Issue, why string) string
-	// callersReading is a route whose reading is a sequence its caller gave and no read of
-	// Dispatch's: setDispatchStatus reads the issue first, and writes only at a sequence Dispatch
-	// shows (set_status).
-	callersReading bool
-}
+// setStatusOperation is set_status, the controller's and the operator's status write, the one
+// route that writes an issue's status in Dispatch for its caller (setDispatchStatus): the write's
+// log line and its key name it.
+const setStatusOperation = "set_status"
 
-// setStatusRoute is set_status, the controller's and the operator's status write. Its reading is
-// the caller's expectedSequence alone, and one that is not the issue's last_seq is answered
-// ISSUE_CHANGED: the route's read of Dispatch shows another sequence and no write is sent, or
-// Dispatch refuses the write. The issue changed after the caller's reading at it, or the reading is
-// no sequence of the issue, one above the last_seq among them. Its text names both causes.
-var setStatusRoute = statusWriteRoute{name: "set_status", callersReading: true, changed: func(reading dispatch.Issue) string {
+// issueChangedSince is the text of set_status's 409 ISSUE_CHANGED for the write at reading, the
+// caller's expectedSequence, which is not the issue's last_seq: the route's read of Dispatch shows
+// another sequence and no write is sent, or Dispatch refuses the write. The issue changed after the
+// caller's reading at it, or the reading is no sequence of the issue, one above the last_seq among
+// them, so the text names both causes.
+func issueChangedSince(reading dispatch.Issue) string {
 	return fmt.Sprintf("The status write of %[1]s at sequence %[2]d did not land: %[2]d is not %[1]s's last_seq in Dispatch, "+
 		"because %[1]s changed after the reading at that sequence or %[2]d is not a sequence of %[1]s. "+
 		"Dispatch showed another sequence before the write, or refused the write, so nothing was written. "+
 		"Read %[1]s again (dispatch api --path /api/v1/issues/%[1]s), decide again, and call with its last_seq.", reading.Key, reading.LastSeq)
-}}
-
-// rerunChildRoute is rerun_child, whose reading is its own read of the child in the request.
-var rerunChildRoute = statusWriteRoute{name: "rerun_child", changed: func(reading dispatch.Issue) string {
-	return fmt.Sprintf("%s changed in Dispatch after this rerun read it at sequence %d, so nothing was written. Read it again and call rerun_child again.",
-		reading.Key, reading.LastSeq)
-}}
+}
 
 // heldStatusWriteRefusal is why an issue's status write was not sent when another write's row
-// holds its reading. It speaks only of that issue: a release may already have written another
-// child. The route adds its own accounting and retry guidance.
+// holds its reading. setDispatchStatus adds the route's retry guidance.
 func heldStatusWriteRefusal(reading dispatch.Issue) string {
 	return fmt.Sprintf("Another status write holds %s at sequence %d. No status request was sent and no new write intent was recorded for %s at that reading. "+
 		"The daemon may post a fence message so a later reading can advance; a writer still in flight is left alone.",
@@ -113,9 +85,8 @@ func heldStatusWriteRefusal(reading dispatch.Issue) string {
 
 // unsettledStatusWriteWhy is why a status write of reading's issue to status, whose answer cause left
 // it unsettled (ownWriteUnsettled), is answered as it is: the write may have landed, so the text
-// claims neither that Dispatch refused it nor that nothing was written. It speaks only of that
-// issue: a release may already have written another child. The route adds its own accounting and
-// retry guidance.
+// claims neither that Dispatch refused it nor that nothing was written. setDispatchStatus adds the
+// route's retry guidance (unsettledStatusWriteRetry).
 func unsettledStatusWriteWhy(reading dispatch.Issue, status string, cause error) string {
 	return fmt.Sprintf("Dispatch's answer to the status write of %s to %s at sequence %d leaves it unsettled (%v), so the write may have landed.",
 		reading.Key, status, reading.LastSeq, cause)
@@ -140,8 +111,7 @@ type statusWriteCaller struct{ name string }
 
 // callerOf is the caller a grant names: `operator` for a controller grant the operator's bearer
 // minted, `controller session <session>` for one a controller session minted (as controllerActor
-// tells the two apart), and `<role> claim <token>` for a claim's grant, `architect claim <token>`
-// on the architect routes.
+// tells the two apart), and `<role> claim <token>` for a claim's grant.
 func callerOf(grant credential.Grant) statusWriteCaller {
 	switch {
 	case grant.Operator:
@@ -153,21 +123,20 @@ func callerOf(grant credential.Grant) statusWriteCaller {
 	}
 }
 
-// setDispatchStatus is the one status write of the routes that write an issue's status in Dispatch
-// for a caller (set_status, release_children, rerun_child). It writes as the daemon, fenced on
-// reading, the issue as the caller decided the status on it (dispatch.Client.SetStatusAtKeyed), so
-// a change Dispatch recorded after that reading, a person's move among them, is refused rather than
-// written over. It returns the issue as Dispatch answered the write, which applyOwnStatusWrite
-// applies to the record. requester and person are who asked the route for the write
-// (ownWriteAsker for set_status, the architect with no person for the architect routes).
+// setDispatchStatus is the one status write of a route that writes an issue's status in Dispatch
+// for a caller: set_status. It writes as the daemon, fenced on reading, the issue as the caller
+// decided the status on it (dispatch.Client.SetStatusAtKeyed), so a change Dispatch recorded after
+// that reading, a person's move among them, is refused rather than written over. It returns the
+// issue as Dispatch answered the write, which applyOwnStatusWrite applies to the record. requester
+// and person are who asked the route for the write (ownWriteAsker).
 //
 // Dispatch records the write as the daemon's, so before the write the route records it with who
 // asked (record.Store.RecordOwnWriteAsker) at the reading's sequence, under a fresh Idempotency-Key
 // (ownWriteKey), in a transaction of its own that commits before the write goes, and sends the
-// write under that key. A route whose reading is its caller's number (statusWriteRoute's
-// callersReading) first reads the issue, and records and writes nothing unless Dispatch shows it
-// at that sequence: so every row stands at a sequence Dispatch showed, which no write's events
-// straddle, and a read that names no sequence proves nothing and is answered as another sequence.
+// write under that key. The reading is its caller's number, so the route first reads the issue,
+// and records and writes nothing unless Dispatch shows it at that sequence: so every row stands at
+// a sequence Dispatch showed, which no write's events straddle, and a read that names no sequence
+// proves nothing and is answered as another sequence.
 // The issue's first real event past the reading takes the row (intake's
 // takeOwnWriteAsker): the route's own fact, which says who asked already, or the write's event as
 // the Dispatch consumer delivers it, which then takes the row's asker. So the record names the
@@ -215,9 +184,9 @@ func callerOf(grant credential.Grant) statusWriteCaller {
 // for a write whose answer left it unsettled, and statusWriteNotLanded with the code and the error
 // for a write that never lands or was never sent. A test's seam (Options.StatusWriteRead) is told
 // of the write between the reading and the record of its asker.
-func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route statusWriteRoute, caller statusWriteCaller, reading dispatch.Issue, status string,
+func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, caller statusWriteCaller, reading dispatch.Issue, status string,
 	requester claim.Role, person string) (dispatch.Issue, bool) {
-	named := []any{"route", route.name, "issue", reading.Key, "status", status, "caller", caller.name, "sequence", reading.LastSeq}
+	named := []any{"route", setStatusOperation, "issue", reading.Key, "status", status, "caller", caller.name, "sequence", reading.LastSeq}
 	answerFailure := func(httpStatus int, code, message string) (dispatch.Issue, bool) {
 		s.writeFailure(w, r, httpStatus, code, message)
 		return dispatch.Issue{}, false
@@ -238,8 +207,8 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route
 	// answerUnsettled answers err, Dispatch's answer that left the write unsettled
 	// (ownWriteUnsettled): the write may have landed and its row stands, so neither its line nor
 	// its answer says that Dispatch refused it or that nothing was written. KEY_COMMITTED says what
-	// it alone shows in a sentence of its own; every unsettled answer then takes the route's
-	// accounting and retry guidance.
+	// it alone shows in a sentence of its own; every unsettled answer then takes the route's retry
+	// guidance.
 	answerUnsettled := func(err error) (dispatch.Issue, bool) {
 		code, answer := logged(statusWriteUnsettled, err)
 		httpStatus := http.StatusBadGateway
@@ -251,17 +220,14 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route
 		case "ISSUE_CHANGED":
 			httpStatus = http.StatusConflict
 		}
-		if route.unsettled != nil {
-			return answerFailure(httpStatus, code, route.unsettled(reading, why))
-		}
-		return answerFailure(httpStatus, code, why+unsettledStatusWriteRetry(reading, route.name))
+		return answerFailure(httpStatus, code, why+unsettledStatusWriteRetry(reading, setStatusOperation))
 	}
 	// answerRefused answers refusal, Dispatch's refusal that settles the write (sendOwnWrite dropped
 	// its row): the write never lands, so nothing was written.
 	answerRefused := func(refusal *dispatch.Error) (dispatch.Issue, bool) {
 		s.log.Warn(statusWriteNotLanded, append(named, "code", refusal.Code, "error", refusal.Message)...)
 		if refusal.Code == "ISSUE_CHANGED" {
-			return answerFailure(http.StatusConflict, "ISSUE_CHANGED", route.changed(reading))
+			return answerFailure(http.StatusConflict, "ISSUE_CHANGED", issueChangedSince(reading))
 		}
 		return answerFailure(http.StatusBadGateway, cmp.Or(refusal.Code, "DISPATCH_FAILED"),
 			fmt.Sprintf("Dispatch refused the status write of %s to %s: %s", reading.Key, status, refusal.Message))
@@ -275,27 +241,25 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route
 		s.logFailure(statusWriteNotLanded, append(named, "code", "DISPATCH_UNAVAILABLE", "error", "Dispatch is unavailable")...)
 		return answerFailure(http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
 	}
-	if route.callersReading {
-		shown, err := s.dispatch.IssueRow(r.Context(), reading.Key)
-		switch {
-		case err != nil:
-			// The read failed, so no status write was sent.
-			code, _ := logged(statusWriteNotLanded, err)
-			return answerFailure(http.StatusBadGateway, code,
-				fmt.Sprintf("the Dispatch read of %s before its status write to %s failed, so nothing was written: %v", reading.Key, status, err))
-		case shown.LastSeq != reading.LastSeq:
-			s.log.Warn(statusWriteNotLanded, append(named, "code", "ISSUE_CHANGED", "error", fmt.Sprintf("Dispatch shows %s at sequence %d", reading.Key, shown.LastSeq))...)
-			return answerFailure(http.StatusConflict, "ISSUE_CHANGED", route.changed(reading))
-		}
+	shown, err := s.dispatch.IssueRow(r.Context(), reading.Key)
+	switch {
+	case err != nil:
+		// The read failed, so no status write was sent.
+		code, _ := logged(statusWriteNotLanded, err)
+		return answerFailure(http.StatusBadGateway, code,
+			fmt.Sprintf("the Dispatch read of %s before its status write to %s failed, so nothing was written: %v", reading.Key, status, err))
+	case shown.LastSeq != reading.LastSeq:
+		s.log.Warn(statusWriteNotLanded, append(named, "code", "ISSUE_CHANGED", "error", fmt.Sprintf("Dispatch shows %s at sequence %d", reading.Key, shown.LastSeq))...)
+		return answerFailure(http.StatusConflict, "ISSUE_CHANGED", issueChangedSince(reading))
 	}
 	if s.statusWriteRead != nil {
-		s.statusWriteRead(r.Context(), route.name, reading.Key)
+		s.statusWriteRead(r.Context(), setStatusOperation, reading.Key)
 	}
 	var held *intake.OwnWriteHeld
 	var unsettled *ownWriteUnsettled
 	var refusal *dispatch.Error
 	written, err := s.sendOwnWrite(r.Context(), reading, record.OwnWriteAsker{Issue: reading.Key, ReadingSeq: reading.LastSeq, Status: status,
-		Requester: requester, Person: person, Operation: ownWriteKey(route.name, reading.Key)})
+		Requester: requester, Person: person, Operation: ownWriteKey(setStatusOperation, reading.Key)})
 	switch {
 	case err == nil:
 		s.log.Info(statusWriteLanded, named...)
@@ -307,13 +271,8 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route
 	case errors.As(err, &held):
 		s.fenceHeldWrite(r.Context(), held.Held, named)
 		s.log.Warn(statusWriteNotLanded, append(named, "code", "ISSUE_CHANGED", "error", err.Error())...)
-		var message string
-		if route.held != nil {
-			message = route.held(reading)
-		} else {
-			message = heldStatusWriteRefusal(reading) + fmt.Sprintf(" Read %s again, decide again, and call %s again.", reading.Key, route.name)
-		}
-		return answerFailure(http.StatusConflict, "ISSUE_CHANGED", message)
+		return answerFailure(http.StatusConflict, "ISSUE_CHANGED",
+			heldStatusWriteRefusal(reading)+fmt.Sprintf(" Read %s again, decide again, and call %s again.", reading.Key, setStatusOperation))
 	// Every error of sendOwnWrite that is not Dispatch's settling refusal leaves the write
 	// unsettled: an error that carries no answer of Dispatch's says nothing of the write either.
 	case errors.As(err, &unsettled) || !errors.As(err, &refusal):
@@ -448,10 +407,10 @@ func (s *server) ownWriteDropFailed(write record.OwnWriteAsker, err error) {
 // delivered, so the workflow takes its status even where the record last saw Dispatch at it. A
 // Dispatch that answered no sequence gives the event no fence to find, so nothing applies here and
 // the event applies the write when the consumer delivers it. No route writes an issue of another
-// Dispatch project, since each refuses one before it writes (issueOfOwnProject), and the record
-// would not take one either: the consumer records no event of another project, which it decodes to
-// no fact, or to a rank input that names no issue (intake's decodeMessage, intake.ForeignIssue), so
-// recordOwnStatusWrite keeps its own check of the project.
+// Dispatch project, since set_status refuses one before it writes (issueOfOwnProject), and the
+// record would not take one either: the consumer records no event of another project, which it
+// decodes to no fact, or to a rank input that names no issue (intake's decodeMessage,
+// intake.ForeignIssue), so recordOwnStatusWrite keeps its own check of the project.
 //
 // Once the write has landed, a failure here leaves the record to the event, and the caller is
 // answered so (recordOwnStatusWrite says which failure). A route that writes the status again on
@@ -490,16 +449,16 @@ type ownWriteFailure struct {
 	code, message string
 }
 
-// recordOwnStatusWrite is applyOwnStatusWrite's work, answering nothing, for a route that does not
-// fail its call when the record does not take a write that landed: release_children, whose write's
-// event records the child when the consumer delivers it. It reports why the record did not take the
-// write, or nil when it did or when there was nothing to apply. The write's event says who asked
-// (intake.OwnStatusWrite): requester, and person where a person asked through the operator's grant.
-// The fact is prepared first (Options.PrepareRepository), which reads the issue's repository and
-// applies first, from the issue's Dispatch event log, the events of an earlier status write a
-// caller asked for that the fact would pass over. A preparation that asks to be retried later
-// (intake.RetryLater) is reported 409 STATUS_APPLY_BACKOFF, and every other failed preparation 502
-// DISPATCH_FAILED, whichever of its reads failed.
+// recordOwnStatusWrite is applyOwnStatusWrite's work, answering nothing, for a caller that does
+// not fail its call when the record does not take a write that landed: an acceptance's write back
+// (writeBack), whose act's set-back stands for the outbox. It reports why the record did not take
+// the write, or nil when it did or when there was nothing to apply. The write's event says who
+// asked (intake.OwnStatusWrite): requester, and person where a person asked through the operator's
+// grant. The fact is prepared first (Options.PrepareRepository), which reads the issue's
+// repository and applies first, from the issue's Dispatch event log, the events of an earlier
+// status write a caller asked for that the fact would pass over. A preparation that asks to be
+// retried later (intake.RetryLater) is reported 409 STATUS_APPLY_BACKOFF, and every other failed
+// preparation 502 DISPATCH_FAILED, whichever of its reads failed.
 func (s *server) recordOwnStatusWrite(ctx context.Context, written dispatch.Issue, requester claim.Role, person string) *ownWriteFailure {
 	if written.LastSeq <= 0 || !s.ownDispatchIssue(written.Key) {
 		return nil

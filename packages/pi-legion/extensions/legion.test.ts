@@ -4079,17 +4079,15 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const worker = await bootStalling({});
       await expect(
         worker.legionTool.execute(
-          "call-release",
-          { op: "release_children", issues: ["REPO-44"] },
+          "call-sign-off",
+          { op: "sign_off", issue: "REPO-44" },
           undefined,
           undefined,
           worker.context
         )
       ).resolves.toMatchObject({
         isError: true,
-        content: [
-          { type: "text", text: "release_children is not available to a phase-worker session" },
-        ],
+        content: [{ type: "text", text: "sign_off is not available to a phase-worker session" }],
       });
     });
 

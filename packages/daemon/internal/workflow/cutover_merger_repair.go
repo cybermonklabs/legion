@@ -49,14 +49,15 @@ const cutoverMergerTold = "The cutover from a Legion build with the phase `await
 // It reads its mergers from the suspended owners of the project's unfinished phases in running
 // trees (suspendedPhaseOwners), the read booted starts its owners from, so the repair and the
 // boot's resume by rule pick an owner by one rule. By that rule the issue is in the workflow; its
-// tree runs (record.RunningRoots), since a lingering tree's claims wait for its re-admission and
-// a queued root's members for its promotion, each of which starts every mid-phase member (admit's
-// startMidPhaseMembers); its phase is not finished (PhaseFinished), since a merged pull request's
-// merge takes the issue out of merging — into `verifying`, where its close waits for its checks,
-// or into `done` where nothing holds that close — and leaves the merger nothing to do, as a merge
-// into another issue's branch (record.PullRequest.MergedIntoIssueBase) does too, though it moves
-// nothing; and the owner's claim at the issue's generation stands suspended. Of those owners it
-// selects each merger the old build left so, by all of these:
+// tree runs (record.RunningRoots), since the claims of a tree that left the workflow wait for its
+// re-admission and a queued root's members for its promotion, each of which starts every
+// mid-phase member (admit's startMidPhaseMembers); its phase is not finished (StepFinished),
+// since a merged pull request's merge takes the issue out of merging — into `verifying`, where its
+// close waits for its checks, or into `done` where nothing holds that close — and leaves the
+// merger nothing to do, as a merge into another issue's branch that is no merge of the issue
+// (record.MergedIntoIssueBranch) does too, though it moves nothing; and the owner's claim at the
+// issue's generation stands suspended. Of those owners it selects each merger the old build left
+// so, by all of these:
 //   - the issue stands in merging, whose owner is the merger. The migration put every
 //     awaiting_merge issue there, and a hold from merging is the architect's to retry, which
 //     starts the merger (restart).
@@ -152,10 +153,11 @@ func (e *Engine) cutoverStoppedMerger(ctx context.Context, tx pgx.Tx, owner susp
 	if owner.scope.at() != phase.Merging || owner.run.Claim.SuspendedBy != supervise.SuspendedByReleased {
 		return false, nil
 	}
-	pr, ran, err := runPullRequestRow(ctx, e.store, tx, owner.scope)
-	if err == nil && !ran {
-		pr, err = e.store.MergePullRequestRow(ctx, tx, issue.Key)
-	}
+	// The merger's pull request is its own task's, read by the scope's run or, before its run, its
+	// task's own row (scopePullRequestRowIn), not the issue's last merge: a plan of several
+	// top-level tasks that each merge by themselves has one merger per task, and the cutover left
+	// each stopped on its own open pull request.
+	pr, err := scopePullRequestRowIn(ctx, e.store, tx, owner.scope)
 	if err != nil || pr == nil || pr.State != record.PullRequestOpen {
 		return false, err
 	}

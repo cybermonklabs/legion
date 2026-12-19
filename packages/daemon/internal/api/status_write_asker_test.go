@@ -88,24 +88,19 @@ func setStatusOfChild(h *harness, grant, status string, sequence int64) *httptes
 
 // Each route that writes an issue's status for its caller records who asked in own_write_askers
 // before its write goes to Dispatch, at the reading the write is fenced on: the controller for a
-// controller session's grant, a person named operator for the operator's grant, and an architect
-// for release_children and rerun_child. The fact the route applies once the write landed, at the
-// write's sequence, is the issue's first fact past that reading, and takes the row.
+// controller session's grant, and a person named operator for the operator's grant. The fact the
+// route applies once the write landed, at the write's sequence, is the issue's first fact past that
+// reading, and takes the row.
 func TestARoutesOwnStatusWriteRecordsWhoAskedBeforeItsWrite(t *testing.T) {
 	asked := map[string]string{
 		"set_status under a controller session's grant": `controller,""`,
 		"set_status under the operator's grant":         "person,operator",
-		"release_children":                              `architect,""`,
-		"rerun_child":                                   `architect,""`,
 	}
 	for _, row := range statusRoutes {
 		t.Run(row.name, func(t *testing.T) {
 			h, handlers, statuses := statusHarness(t)
 			during := map[string][]string{}
-			statuses.before = map[string]func(){}
-			for _, key := range []string{statusChild, firstReleased} {
-				statuses.before[key] = func() { during[key] = askerRows(t, h, key) }
-			}
+			statuses.before = map[string]func(){statusChild: func() { during[statusChild] = askerRows(t, h, statusChild) }}
 			call := row.call(t, h, handlers, statuses)
 			if call.answer.Code != http.StatusOK {
 				t.Fatalf("%s = %d %s, want 200", call.route, call.answer.Code, call.answer.Body)
@@ -136,7 +131,7 @@ func TestARefusedOwnStatusWriteLeavesNoAsker(t *testing.T) {
 		cause  string
 	}{
 		{name: "ISSUE_CHANGED", refuse: func(statuses *statusRecorder) { statuses.moved(statusChild, "backlog") },
-			status: http.StatusConflict, code: "ISSUE_CHANGED", cause: setStatusRoute.changed(reading)},
+			status: http.StatusConflict, code: "ISSUE_CHANGED", cause: issueChangedSince(reading)},
 		{name: "NOT_FOUND", refuse: func(statuses *statusRecorder) {
 			statuses.err = &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "issue not found"}
 		}, status: http.StatusBadGateway, code: "NOT_FOUND", cause: "Dispatch refused the status write of " + statusChild + " to todo: issue not found"},
@@ -178,7 +173,7 @@ func TestARefusedOwnStatusWriteLeavesNoAsker(t *testing.T) {
 // takes no asker.
 func TestAnAskerStandingAtTheReadingHoldsASecondRoutesWrite(t *testing.T) {
 	standing := record.OwnWriteAsker{Issue: statusChild, ReadingSeq: 4, Status: "icebox", Requester: claim.RoleArchitect,
-		Operation: "legion:rerun_child:" + statusChild + ":standing"}
+		Operation: "legion:write_back:" + statusChild + ":standing"}
 
 	t.Run("another write's asker at the reading refuses the write", func(t *testing.T) {
 		h, _, statuses := statusHarness(t)
@@ -516,7 +511,7 @@ func TestAnAcceptanceRecordsItsRequestWithNoAsker(t *testing.T) {
 func TestARefusedRouteLeavesAnInFlightWriteUnfenced(t *testing.T) {
 	h, _, statuses := statusHarness(t)
 	standing := record.OwnWriteAsker{Issue: statusChild, ReadingSeq: 4, Status: "icebox", Requester: claim.RoleArchitect,
-		Operation: "legion:rerun_child:" + statusChild}
+		Operation: "legion:write_back:" + statusChild}
 	done := h.store.Pool().InFlight().Begin(standing.Operation)
 	t.Cleanup(done)
 	standingAsker(t, h, standing)
@@ -565,7 +560,7 @@ func TestARefusedRouteRetriesAFailedFenceWithoutLosingTheHeldAsker(t *testing.T)
 		return remote
 	})
 	standing := record.OwnWriteAsker{Issue: statusChild, ReadingSeq: 4, Status: "icebox", Requester: claim.RoleArchitect,
-		Operation: "legion:rerun_child:" + statusChild}
+		Operation: "legion:write_back:" + statusChild}
 	standingAsker(t, h, standing)
 	before := askerRowsWhole(t, h, statusChild)
 	grant := h.controllerSession()

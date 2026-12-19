@@ -40,8 +40,9 @@ const stopsBy = "task a of LEGION-208 was stopped by its owner"
 // stopped at its merge puts the issue in `verifying`, where its close waits for its checks, as it
 // does an upgraded default task held from merging. A stopped task whose issue then leaves the
 // workflow is left, and keeps why it was stopped. An upgraded issue whose owner gave no plan has
-// only the default task, so a stop of another task changes nothing. A stop of a member of a
-// lingering tree, whose phase and running task the linger keeps, also changes nothing.
+// only the default task, so a stop of another task changes nothing. A stop of a member of a tree
+// that left the workflow, whose phase and running task the root's leave keeps, also changes
+// nothing.
 func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 	t.Parallel()
 	t.Run("at testing", func(t *testing.T) {
@@ -278,21 +279,21 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		}
 	})
 
-	t.Run("a stop of a member of a lingering tree changes nothing", func(t *testing.T) {
+	t.Run("a stop of a member of a tree that left the workflow changes nothing", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Implementing)
 		member := stepChild(t, pool, "LEGION-209", phase.Admitted, nil)
 		seedStepsPlan(t, pool, member.Key, member.Generation, "implementer", "tester")
 		firstStep(t, pool, engine, member.Key)
-		// The root's leave as done begins the tree's linger (beginLinger), which writes the root
-		// done and keeps the member's phase and its running task.
+		// The root's leave as done suspends its tree (suspendTree), which writes the root done
+		// and keeps the member's phase and its running task.
 		leaveAs(t, pool, engine, root.Key, "done")
 		before := standingOf(t, pool, engine, member.Key, true)
 		result := applyFacts(t, pool, engine)("stop", ownersStop(t, member, "a"))
-		want := "the tree LEGION-208 is lingering after it left the workflow, so the owner's stop of task a of LEGION-209 changed nothing"
-		if result.Refusal == nil || result.Refusal.Code != "TREE_LINGERING" || result.Refusal.Message != want {
-			t.Fatalf("the stop in a lingering tree = %+v, want TREE_LINGERING %q", result.Refusal, want)
+		want := "the tree LEGION-208 left the workflow, so the owner's stop of task a of LEGION-209 changed nothing"
+		if result.Refusal == nil || result.Refusal.Code != "TREE_LEFT_WORKFLOW" || result.Refusal.Message != want {
+			t.Fatalf("the stop in a tree that left the workflow = %+v, want TREE_LEFT_WORKFLOW %q", result.Refusal, want)
 		}
 		if after := standingOf(t, pool, engine, member.Key, true); after.outbox != before.outbox || after.issue.Phase != before.issue.Phase || !reflect.DeepEqual(after.task, before.task) {
 			t.Fatalf("the refused stop changed %s:\n before %+v\n after  %+v", member.Key, before, after)
@@ -340,16 +341,17 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 			return err
 		})
 
-		if issue := issueOf(t, unplanned, engine, bare.Key); issue.Phase != phase.Done || issue.LingerUntil == nil {
-			t.Fatalf("%s on the upgraded default plan stands in %s (linger %v) after it left, want done and lingering", bare.Key, issue.Phase, issue.LingerUntil)
+		if issue := issueOf(t, unplanned, engine, bare.Key); !issue.Left() {
+			t.Fatalf("%s on the upgraded default plan stands in %s after it left, want done, its tree out of the workflow", bare.Key, issue.Phase)
 		}
 	})
 
 	// A task that is done, or that left the workflow with its issue before it was done, has
 	// nothing left to stop: each stop is refused with its own text before the store's stop, which
 	// refuses both states itself and would fail the whole fact, and changes nothing. A child's
-	// leave lingers no tree, so its stop would reach the store's stop; a root's leave lingers its
-	// tree, and the task's own state is still what the refusal says, not the linger.
+	// leave takes no tree out of the workflow, so its stop would reach the store's stop; a root's
+	// leave takes its tree out, and the task's own state is still what the refusal says, not the
+	// tree's leave.
 	t.Run("a task that is done and a task that left are refused and change nothing", func(t *testing.T) {
 		leave := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, status string) {
 			t.Helper()

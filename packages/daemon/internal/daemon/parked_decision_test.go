@@ -32,19 +32,19 @@ import (
 // parked-decision notice however often the undelivered row runs (its finish not committing),
 // nothing to the architect, and the decision kept for the root's next admission. The three cases
 // reach both undelivered branches: a stopped tree's suspended architect (the first), and a role
-// publish refused for an architect nobody will hold (the second, a lingering tree; the third, a
-// failed claim on a running tree).
+// publish refused for an architect nobody will hold (the second, a tree that left the workflow;
+// the third, a failed claim on a running tree).
 func TestASpecDecisionNobodyInItsTreeHearsGoesToTheController(t *testing.T) {
 	t.Parallel()
 	carried := "a human approved LEGION-9's spec document at version 3, which opens the gate LEGION-1 carried; any READY it refused is released and any child waiting on it starts"
 	for _, tc := range []struct {
-		name    string
-		state   supervise.ClaimState
-		lingers bool
-		absent  bool
+		name   string
+		state  supervise.ClaimState
+		left   bool
+		absent bool
 	}{
 		{"the close suspended the architect", supervise.StateSuspended, true, false},
-		{"the tree lingers before its architect's suspend ran", supervise.StateWorking, true, true},
+		{"the tree left the workflow before its architect's suspend ran", supervise.StateWorking, true, true},
 		{"the architect's claim failed on a running tree", supervise.StateFailed, false, true},
 	} {
 		// The review's place in Dispatch's log and the document reviewed travel with a design
@@ -64,7 +64,7 @@ func TestASpecDecisionNobodyInItsTreeHearsGoesToTheController(t *testing.T) {
 				ctx := context.Background()
 				pool := isolatedOutboxPool(t)
 				records := record.NewStore()
-				noticeTree(t, pool, records, tc.lingers)
+				noticeTree(t, pool, records, tc.left)
 				sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 				architectClaim(t, sup, "LEGION-1", tc.state)
 				publisher := &holderPublisher{}
@@ -758,8 +758,9 @@ func TestOnlyADeliveredCatchUpForgetsTheDecisionsItNamed(t *testing.T) {
 }
 
 // A re-admission's start that finds the root's architect still running (its claim was mid-launch
-// when the linger's suspend ran) both delivers its task, which names the decisions kept for the
-// root, and tells the running architect its tree as a ready would (the start-running catch-up).
+// when the suspension of its tree's leave ran) both delivers its task, which names the decisions
+// kept for the root, and tells the running architect its tree as a ready would (the start-running
+// catch-up).
 // The architect is told each kept decision once: the catch-up does not name again what the task it
 // rides beside already names, or the architect reads one person's decision as two and may act on
 // it twice.
@@ -893,25 +894,25 @@ func keptDecisions(t *testing.T, pool *store.Pool, records record.Store, root st
 	return kept
 }
 
-// A tree closes for good when its linger expires, and a person's decision kept while nobody in it
-// could hear it can still be standing then: kept for the root and unclaimed, kept and claimed by a
-// start or catch-up row that will never reach an architect, or held by the unconfirmed task of the
-// root architect's claim, which the claim's queueing of that task left as the only record of it.
+// A tree closes for good when its root's done queues its close, and a person's decision kept while
+// nobody in it could hear it can still be standing then: kept for the root and unclaimed, kept and
+// claimed by a start or catch-up row that will never reach an architect, or held by the unconfirmed
+// task of the root architect's claim, which the claim's queueing of that task left as the only
+// record of it.
 // Nothing of a closed tree names any of them to an architect again, so the close says each one:
 // one Warn line, with the decision's reference, its root and the issue a person decided on. The
 // controller has each as a parked-decision notice, written when the decision was kept
 // (record.RelayParkedDecision), which is where a person's decision on a tree nobody in it hears
-// goes. The lines are written once the close has committed, so the linger row run again — a lost
+// goes. The lines are written once the close has committed, so the close row run again — a lost
 // finish, a daemon that died before it — writes none of them twice.
 func TestAClosingTreeNamesEveryDecisionStillOwedToItsArchitect(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	until := time.Now().Add(-time.Minute)
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: "LEGION-208", Title: "Root", Phase: phase.Done, Generation: 3, Status: "done",
-		Rank: "U", LastDispatchSeq: 5, LingerUntil: &until}
+		Rank: "U", LastDispatchSeq: 5}
 	parent := root.Key
 	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: root.Tree, Parent: &parent, Title: "Child", Phase: phase.Done, Generation: 1,
@@ -954,9 +955,9 @@ func TestAClosingTreeNamesEveryDecisionStillOwedToItsArchitect(t *testing.T) {
 		slog.New(slog.NewJSONHandler(&logged, nil)))
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
 		handlers: []intake.Handler{engine}, now: time.Now}
-	row := mustOutboxRow(t, root.Key, record.LingerClose{Generation: root.Generation}, time.Now())
+	row := mustOutboxRow(t, root.Key, record.CloseTree{Generation: root.Generation}, time.Now())
 	if err := runner.execute(ctx, row); err != nil {
-		t.Fatalf("close the tree at its linger's end: %v", err)
+		t.Fatalf("close the tree: %v", err)
 	}
 
 	want := []string{
@@ -971,152 +972,11 @@ func TestAClosingTreeNamesEveryDecisionStillOwedToItsArchitect(t *testing.T) {
 	// nothing a second time.
 	logged.Reset()
 	if err := runner.execute(ctx, row); err != nil {
-		t.Fatalf("run the linger close again: %v", err)
+		t.Fatalf("run the tree close again: %v", err)
 	}
 	if got := owedDecisionsLogged(t, logged.Bytes()); len(got) != 0 {
-		t.Fatalf("the linger row run again logged %q, want nothing: the close committed once", got)
+		t.Fatalf("the close row run again logged %q, want nothing: the close committed once", got)
 	}
-}
-
-// A tree whose linger expires hands each member it leaves in the workflow to Legion, and that
-// member takes what a person decided on it into the tree of its own with nothing to move: the row
-// stands under its own issue, and a claim or a hold of the tree it left counts for nothing there.
-// Such a decision is not one the close leaves behind, so the close must not warn that it still
-// owes it: the member's own architect is told it at its start. The close says so in one Info line
-// each, and its Warn lines name only what really stands where it is — what was decided on the
-// root itself, and on a member the close hands to nobody, below a handed child or not.
-func TestAClosingTreeDoesNotWarnAboutTheDecisionsItHandsToAChild(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	until := time.Now().Add(-time.Minute)
-	root := record.Issue{Key: "LEGION-218", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: "LEGION", Tree: "LEGION-218", Title: "Root", Phase: phase.Done, Generation: 3, Status: "done",
-		Rank: "U", LastDispatchSeq: 5, LingerUntil: &until}
-	rootKey, childKey := root.Key, "LEGION-219"
-	// The child is still working when the linger ends, so the close hands it to Legion with its
-	// run. The grandchild below it has finished, so the close hands it to nobody: it stays a
-	// member of the closing tree, and what was decided on it is that tree's to answer, as is what
-	// was decided on the parked member under the root.
-	child := record.Issue{Key: childKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: "LEGION", Tree: root.Tree, Parent: &rootKey, Title: "Child", Phase: phase.Planning, Generation: 1,
-		Status: "in_progress", Rank: "B", LastDispatchSeq: 2}
-	grandchild := record.Issue{Key: "LEGION-220", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: "LEGION", Tree: root.Tree, Parent: &childKey, Title: "Grandchild", Phase: phase.Done,
-		Generation: 1, Status: "done", Rank: "C", LastDispatchSeq: 2}
-	parked := record.Issue{Key: "LEGION-221", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: "LEGION", Tree: root.Tree, Parent: &rootKey, Title: "Parked", Phase: phase.Done, Generation: 1,
-		Status: "backlog", Rank: "D", LastDispatchSeq: 2}
-	for _, issue := range []record.Issue{root, child, grandchild, parked} {
-		putOutboxIssue(t, pool, records, issue)
-	}
-
-	at := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
-	onTheRoot, onTheChild := "dispatch://LEGION-218/ask/ask-1", "dispatch://LEGION-219/ask/ask-2"
-	onTheGrandchild, onTheParked := "dispatch://LEGION-220/ask/ask-3", "dispatch://LEGION-221/ask/ask-4"
-	for _, kept := range []record.ParkedDecision{
-		{Ref: onTheRoot, Issue: rootKey, Decision: record.DecisionAskAnswered, Actor: "user:alice", At: at},
-		{Ref: onTheChild, Issue: childKey, Decision: record.DecisionAskResolved, Actor: "user:bob", At: at},
-		{Ref: onTheGrandchild, Issue: grandchild.Key, Decision: record.DecisionAskAnswered, Actor: "user:bob", At: at},
-		{Ref: onTheParked, Issue: parked.Key, Decision: record.DecisionAskResolved, Actor: "user:alice", At: at},
-	} {
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error { return records.AddParkedDecision(ctx, tx, kept) }); err != nil {
-			t.Fatalf("keep the decision %s: %v", kept.Ref, err)
-		}
-	}
-	// The root architect's claim holds a start task nobody sent and nobody confirmed, naming one
-	// decision of the root and one of the child: those rows stand held by that delivery, and the
-	// child's goes with the child, whose own tree the hold counts for nothing in.
-	heldOnTheRoot, heldOnTheChild := "dispatch://LEGION-218/ask/ask-5", "dispatch://LEGION-219/ask/ask-6"
-	seedHeldArchitectTask(t, pool, rootKey, record.KeptDecisions{Decisions: []record.DecisionMark{
-		{Ref: heldOnTheRoot, At: at, Issue: rootKey, Decision: record.DecisionAskAnswered, Actor: "user:alice"},
-		{Ref: heldOnTheChild, At: at, Issue: childKey, Decision: record.DecisionAskResolved, Actor: "user:bob"}}})
-
-	var logged bytes.Buffer
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()},
-		slog.New(slog.NewJSONHandler(&logged, nil)))
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
-		handlers: []intake.Handler{engine}, now: time.Now}
-	row := mustOutboxRow(t, rootKey, record.LingerClose{Generation: root.Generation}, time.Now())
-	if err := runner.execute(ctx, row); err != nil {
-		t.Fatalf("close the tree at its linger's end: %v", err)
-	}
-
-	want := []string{
-		"WARN " + onTheRoot + " root=LEGION-218 issue=LEGION-218 where=kept for its issue's tree",
-		"WARN " + heldOnTheRoot + " root=LEGION-218 issue=LEGION-218 where=held by its architect's unconfirmed task",
-		"WARN " + onTheGrandchild + " root=LEGION-218 issue=LEGION-220 where=kept for its issue's tree",
-		"WARN " + onTheParked + " root=LEGION-218 issue=LEGION-221 where=kept for its issue's tree",
-	}
-	if got := owedDecisionsLogged(t, logged.Bytes()); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the close warned about %q, want only what it leaves standing: %q", got, want)
-	}
-	wantHanded := []string{
-		"INFO " + onTheChild + " root=LEGION-218 issue=LEGION-219 where=kept for its issue's tree",
-		"INFO " + heldOnTheChild + " root=LEGION-218 issue=LEGION-219 where=held by its architect's unconfirmed task",
-	}
-	if got := handedDecisionsLogged(t, logged.Bytes()); !reflect.DeepEqual(got, wantHanded) {
-		t.Fatalf("the close logged %q as handed over, want %q", got, wantHanded)
-	}
-	// The close really did hand the child over: its status write is queued, which is what
-	// re-admits it into a tree of its own and tells its architect what this close did not warn
-	// about.
-	if handed := handOverRows(t, pool); !reflect.DeepEqual(handed, []string{childKey}) {
-		t.Fatalf("the close queued hand-overs for %q, want the one child still in the workflow", handed)
-	}
-}
-
-// handedDecisionsLogged is every line the close wrote for a decision that goes with a child it
-// handed to Legion, in the order it wrote them, in the shape owedDecisionsLogged reads.
-func handedDecisionsLogged(t *testing.T, logged []byte) []string {
-	t.Helper()
-	var lines []string
-	for _, line := range bytes.Split(bytes.TrimSpace(logged), []byte("\n")) {
-		if len(line) == 0 {
-			continue
-		}
-		var entry struct {
-			Level string `json:"level"`
-			Msg   string `json:"msg"`
-			Ref   string `json:"ref"`
-			Root  string `json:"root"`
-			Issue string `json:"issue"`
-			Where string `json:"where"`
-		}
-		if err := json.Unmarshal(line, &entry); err != nil {
-			t.Fatalf("decode the log line %q: %v", line, err)
-		}
-		if !strings.Contains(entry.Msg, "goes to the architect of the child this close handed to Legion") {
-			continue
-		}
-		lines = append(lines, fmt.Sprintf("%s %s root=%s issue=%s where=%s", entry.Level, entry.Ref, entry.Root, entry.Issue, entry.Where))
-	}
-	return lines
-}
-
-// handOverRows is every issue the outbox holds a hand-over status write for, in row order: what
-// the close handed to Legion.
-func handOverRows(t *testing.T, pool *store.Pool) []string {
-	t.Helper()
-	rows, err := pool.Query(context.Background(), `select issue from outbox
-		where kind = 'dispatch_status' and payload->>'kind' = 'hand-over' order by id`)
-	if err != nil {
-		t.Fatalf("read the hand-over rows: %v", err)
-	}
-	defer rows.Close()
-	var handed []string
-	for rows.Next() {
-		var issue string
-		if err := rows.Scan(&issue); err != nil {
-			t.Fatalf("scan a hand-over row: %v", err)
-		}
-		handed = append(handed, issue)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the hand-over rows: %v", err)
-	}
-	return handed
 }
 
 // seedHeldArchitectTask records root's architect ready with a start task it has been given and

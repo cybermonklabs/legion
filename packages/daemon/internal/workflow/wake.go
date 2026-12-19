@@ -397,18 +397,19 @@ func ReleasedWakeTask(kind, detail, task string) string {
 
 // TakenOverWakeTask is the task of a wake's start that a cancel of an idle release keeps, paused
 // or not, for a role that release stopped and no cancel resumes (store.CancelIssueRelease,
-// store.ReleaseCancelPause.TakenOverWakeTask): a role whose claim a close, a linger or an operator
-// took over after the wake, and a role whose stop suspended its claim as `released` without the
-// record of that on the release's mark. kind and detail are the wake's, as its start records them,
-// and task is the task the start carries. That start brings the role back: it finishes without
-// acting under a close or a linger, it runs when an operator resumes the claim, and it resumes a
-// claim that is still `released` in the pod that stayed. WakeTask wrote its task for a session an
-// idle release stopped (StoppedByRelease), and it says that the pod was released. The cancel made
-// that false: the release did not finish, and the pod never went away. So the answer is the same
-// wake and detail in the words of a release that did not finish (stoppedByCancelledRelease). The
-// wake's own sentences stay, a message wake's among them, because the role reads this start's task
-// when it comes back. The review round's sentences that the queue appended stay too. A task that
-// does not begin with WakeTask of the wake for a session a release stopped is answered as it is.
+// store.ReleaseCancelPause.TakenOverWakeTask): a role whose claim a close, a tree's suspension
+// (suspendTree) or an operator took over after the wake, and a role whose stop suspended its claim
+// as `released` without the record of that on the release's mark. kind and detail are the wake's,
+// as its start records them, and task is the task the start carries. That start brings the role
+// back: it finishes without acting under a close or a tree's suspension, it runs when an operator
+// resumes the claim, and it resumes a claim that is still `released` in the pod that stayed.
+// WakeTask wrote its task for a session an idle release stopped (StoppedByRelease), and it says
+// that the pod was released. The cancel made that false: the release did not finish, and the pod
+// never went away. So the answer is the same wake and detail in the words of a release that did not
+// finish (stoppedByCancelledRelease). The wake's own sentences stay, a message wake's among them,
+// because the role reads this start's task when it comes back. The review round's sentences that
+// the queue appended stay too. A task that does not begin with WakeTask of the wake for a session a
+// release stopped is answered as it is.
 //
 // The cancel's resume of a tree root's architect that a retro's finding woke (the daemon's
 // releaseResume, record.SuperviseRequest.RetroWake) carries the task of the wake's start it
@@ -539,7 +540,7 @@ func (e *Engine) listenerWakeReleased(ctx context.Context, tx pgx.Tx, released s
 // suspended: a tree root's architect, the one role an exit suspends rather than retires
 // (supervise's exit). It is woken as a released claim is (wakeReleased), on the report kinds that
 // wake one and through the same gate, but for the release it pairs with none of: its issue is in
-// the workflow and its tree does not linger (pods.InWorkflowNotLingering), the pause that holds the
+// the workflow and so is its tree's root (pods.InWorkflowWithRoot), the pause that holds the
 // wake is read (Pods.PauseOfWake) and carried on the start, a start already queued for the role
 // takes the wake (Pods.StartQueued), and the one start row the wake queues names the exit as what
 // stopped the session (WakeTask, StoppedByExit) and is marked as an exit's wake
@@ -549,7 +550,7 @@ func (e *Engine) listenerWakeReleased(ctx context.Context, tx pgx.Tx, released s
 // resumes the claim, since an exit's suspension is one the daemon's rules may lift
 // (supervise.Claim.RuleMayResume) and the outbox's start passes over only the daemon's own.
 //
-// A claim of a tree that has left the workflow or lingers takes this wake only as the wake of a
+// A claim of a tree whose root has left the workflow takes this wake only as the wake of a
 // retro's finding, which a role report brings to the tree root's architect while the tree takes it
 // (retroWake); every other report wakes nothing then, since such a tree's close is what stopped it.
 // The daemon's own suspension of the issue or the tree does not replace an exit's (supervise's
@@ -567,7 +568,7 @@ func (e *Engine) listenerWakeExited(ctx context.Context, tx pgx.Tx, exited super
 			return err
 		}
 	}
-	if !pods.InWorkflowNotLingering(issue.Standing(), root.Standing(), record.OutOfWorkflow) {
+	if !pods.InWorkflowWithRoot(issue.Standing(), root.Standing(), record.OutOfWorkflow) {
 		if reportKind == intake.ListenerWakeRole {
 			return e.retroWake(ctx, tx, exited)
 		}
@@ -1230,11 +1231,11 @@ func (e *Engine) backstopWaits(ctx context.Context, tx pgx.Tx, fact intake.PodBa
 // gate of a wake, on that one issue: the claim
 // the caller read is released, its issue is one this daemon records (the caller reads no record of
 // another project's issue, and then does not call this), its tree is live — neither the issue nor
-// its root has left the workflow and neither lingers (pods.InWorkflowNotLingering) — and the role
-// is not already coming back on a start the outbox holds (Pods.StartQueued). A pod in any other
-// state is a close's to stop or an operator's to resume, except a waiting production check's
-// worker (CheckWakeOf) or a claim an eligible retro uses (RetroWakeOf). A checker's start carries
-// CheckOpenedAt with no CheckLook, so it resumes the saved session without opening a look.
+// its root has left the workflow (pods.InWorkflowWithRoot) — and the role is not already coming
+// back on a start the outbox holds (Pods.StartQueued). A pod in any other state is a close's to
+// stop or an operator's to resume, except a waiting production check's worker (CheckWakeOf) or a
+// claim an eligible retro uses (RetroWakeOf). A checker's start carries CheckOpenedAt with no
+// CheckLook, so it resumes the saved session without opening a look.
 // A retro's start keeps its RetroRun or RetroWake mark. The outbox rechecks each exception
 // against its own record, rather than reopening the issue or bypassing its lifecycle fences.
 // Every wake's start names the released claim where it is not its role's own token
@@ -1323,7 +1324,7 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 	var retroRun uint64
 	var retroWake bool
 	var check *record.ProductionCheck
-	if !pods.InWorkflowNotLingering(issue.Standing(), root.Standing(), record.OutOfWorkflow) {
+	if !pods.InWorkflowWithRoot(issue.Standing(), root.Standing(), record.OutOfWorkflow) {
 		retroRun, retroWake, err = RetroWakeOf(ctx, e.store, tx, *issue, released.Token, e.now())
 		if err != nil {
 			return false, err

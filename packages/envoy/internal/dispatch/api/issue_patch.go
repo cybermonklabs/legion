@@ -444,6 +444,21 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		if err := s.refuseP0BeforeSettlement(ctx, call.writer, key, p0); err != nil {
 			return issueWriteResult{}, err
 		}
+		if parentProvided && parent == nil && detachNeedsController(call.writer) {
+			if err := s.refuseDetachBeforeSettlement(ctx, call.writer, key); err != nil {
+				return issueWriteResult{}, err
+			}
+		}
+		if parentProvided && parent != nil && detachNeedsController(call.writer) {
+			if err := s.refuseReparentBeforeSettlement(ctx, call.writer, key, *parent); err != nil {
+				return issueWriteResult{}, err
+			}
+		}
+		if detachNeedsController(call.writer) {
+			if err := s.refuseStatusWriteBeforeSettlement(ctx, call.writer, key, status, parentProvided, parent); err != nil {
+				return issueWriteResult{}, err
+			}
+		}
 		// Before the transaction, which settlement's own would queue behind on the issue's owner
 		// lock.
 		s.settleIssueBeforeClose(call.outliving, key)
@@ -661,6 +676,15 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, errorf(apicode.IssueClosed, "issue is closed")
 		}
 	}
+	var statusWritten *string
+	if input.Status != nil {
+		statusWritten = &status
+	}
+	// The read phase judges the writer's rights without locks, as decidePatchP0 judges P0; the write
+	// phase judges them again under share locks (refuseWriteWithoutRight below).
+	if err := s.refuseWriteWithoutRight(ctx, tx, call.writer, key, before, statusWritten, parentProvided, parent, nil, false); err != nil {
+		return issueWriteResult{}, err
+	}
 	// needs_add and needs_remove merge into the links the issue holds as this write read them
 	// (before), under the dependency locks and its owner lock. Every write of an issue's links
 	// holds both, so the merge starts from the links the last such write committed, never from a
@@ -683,6 +707,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if input.Labels != nil {
 		labels, err = normalizeLabels(*input.Labels, replacementLabelLimit(ownRepoLabel(before.Labels, before.ExternalLinks)))
 		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if err := refuseLegionLabelRemoval(ctx, tx, call.writer, before, labels, false); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -884,6 +911,19 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err != nil {
 		return issueWriteResult{}, err
 	}
+	var labelsWritten *[]string
+	if input.Labels != nil {
+		labelsWritten = &labels
+	}
+	if err := s.refuseWriteWithoutRight(ctx, tx, call.writer, key, before, statusWritten, parentProvided, parent, labelsWritten, true); err != nil {
+		return issueWriteResult{}, err
+	}
+	statusRights := false
+	if statusWritten != nil {
+		if statusRights, err = s.childStatusRights(ctx, tx, issueWriteStepOfPatch(before, statusWritten, parentProvided, parent)); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	// A move between equal neighbours writes its run's new ranks first, with the issue's own update
 	// after them: the transaction takes its id here, in the write phase, and holds none through the
 	// document work, the advice and the link read above.
@@ -1028,6 +1068,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	payload.P0Role = p0Role
+	payload.StatusRights = statusRights
 	// The marked status write's UUID goes on this payload alone, which only the write's own issue
 	// event below carries: every other event the write appends builds a payload of its own.
 	payload.WriteID = call.writeID

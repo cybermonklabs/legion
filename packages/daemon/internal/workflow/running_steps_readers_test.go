@@ -302,7 +302,7 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			owners, err = OpenStepWorkers(stored, plans[key], rows[key], runs)
+			owners, err = OpenStepWorkers(stored, OpenStepsOf(stored), plans[key], rows[key], runs)
 			return err
 		}); err != nil {
 			t.Fatalf("read the promotion's workers of %s: %v", key, err)

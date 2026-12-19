@@ -191,8 +191,8 @@ type PhaseRow struct {
 	// (Store.ClearGeneration), and empties the entry's task on the runs until the next start.
 	// Thus the first review of a re-admitted root, rerun child or adopted member reads the whole
 	// change, and an old entry's review moves nothing, however late it is applied.
-	// A carried hand-over keeps its rows, commits and history. Empty until such a review, and on
-	// every row written before the column existed.
+	// An orphan's carry of its run keeps its rows, commits and history. Empty until such a review,
+	// and on every row written before the column existed.
 	ReviewedHead string
 	// Reviews keeps the heads each explicit stored worker claim reviewed at this place, with
 	// each review's original entry (ReviewRead). Treat the map as immutable: ReviewHistory and
@@ -266,8 +266,8 @@ type PhaseRow struct {
 	// and 0, one row for each role, and so does every row the release before the column wrote, and
 	// the architect's, which runs no step. A new generation folds the rows of each role into its
 	// row now (RoleRowNowRun) and clears both fields with the entry's task (ClearGeneration), since the
-	// task ids belong to one generation's plan; a carried hand-over keeps its rows, and the step with
-	// them.
+	// task ids belong to one generation's plan; an orphan's carry of its run keeps its rows, and the
+	// step with them.
 	StepTask  string
 	StepPlace int
 }

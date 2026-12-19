@@ -3,7 +3,6 @@ package admit
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -15,26 +14,26 @@ import (
 // A start owed to a worker whose tree is then parked is finished by the repair pass, not carried
 // across the park.
 //
-// The repair reads the row's tree through the project's live records, which leave out a
-// lingering root: its phase is done and its status is not todo, and it holds no slot under this
-// release, so nothing of it is in that read. Reading the linger off the zero record answered
-// false, and every other fence passed — the members of a parked tree keep their phase and their
-// generation — so the row survived the park. At the tree's re-admission its issue stood in the
-// line's first part with the old row's created_at, ahead of its own root in the second part, and
-// took the first free slot before the tree was opened or its architect started.
+// The repair reads the row's tree through the project's live records, which leave out a root
+// that left the workflow: its phase is done and its status is not todo, and it holds no slot under
+// this release, so nothing of it is in that read. Read off the zero record, whether the tree left
+// is false, and every other fence passes — the members of a parked tree keep their phase and their
+// generation — so a repair that read it so would keep the row across the park. At the tree's
+// re-admission its issue would stand in the line's first part with the old row's created_at, ahead
+// of its own root in the second part, and take the first free slot before the tree was opened or
+// its architect started.
 func TestAStartOwedBeforeAParkIsFinishedRatherThanCarriedAcrossIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
 	const root, member = "LEGION-400", "LEGION-401"
 	parent := root
-	until := fixedNow.Add(time.Hour)
 
-	// The tree as its park left it: the root lingering at done, the member keeping the phase and
-	// the generation it was working, and the start its worker is owed still pending.
+	// The tree as its park left it: the root out of the workflow at done, the member keeping the
+	// phase and the generation it was working, and the start its worker is owed still pending.
 	putIssue(t, pool, record.Issue{Key: root, Tree: root, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: testProject, Title: "a parked root", Phase: phase.Done, Generation: 1,
-		Status: "in_progress", Rank: "A", HandedOver: true, LingerUntil: &until})
+		Status: "in_progress", Rank: "A", HandedOver: true})
 	putIssue(t, pool, record.Issue{Key: member, Tree: root, Parent: &parent, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: testProject, Title: "a member mid-phase", Phase: phase.Implementing,
 		Generation: 1, Status: "in_progress", Rank: "A1"})
@@ -70,7 +69,7 @@ func TestAStartOwedBeforeAParkIsFinishedRatherThanCarriedAcrossIt(t *testing.T) 
 		line, _ := record.Waiting(issues, nil, facts)
 		for _, entry := range line {
 			if entry.Issue.Key == member {
-				t.Fatalf("%s stands in the waiting line though its tree lingers", member)
+				t.Fatalf("%s stands in the waiting line though its tree left the workflow", member)
 			}
 		}
 	})

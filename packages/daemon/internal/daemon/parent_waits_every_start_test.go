@@ -12,12 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// droppedForward is the merge forward of main onto c0de, asked of the implementer, that a move of
-// LEGION-208 into awaiting_children dropped before it landed (record.PhaseEnded.MergeForward).
-var droppedForward = record.DroppedMergeForward{Head: "c0de", Base: "main", Role: claim.RoleImplementer}
-
 // droppedForwardBody is the body of the role message the implementer of LEGION-208 is sent when a
-// move into awaiting_children that stops no phase of its own drops droppedForward
+// move into awaiting_children drops the merge forward of main onto c0de that the daemon asked of it
 // (dispatch://INFRA-3320 R10): the merge forward named, the begun and not-begun rule, when a merge
 // forward is its to make again, and when the issue's next task comes. internal/admit's
 // TestParentWaitsHoldsEveryPhaseStart asserts the same words (pwDroppedBody).
@@ -26,33 +22,19 @@ const droppedForwardBody = "LEGION-208: the issue moved into awaiting_children, 
 	" The daemon does not ask for that merge forward again: in a later task of the issue, merge main forward only once GitHub reads its pull request CONFLICTING." +
 	" The daemon gives the issue its next task once its children are finished."
 
-// endedDroppingTheForward is the phase-ended message the admission pass queues when it stops the
-// tester of LEGION-208 in the middle of testing and drops droppedForward: the form for a worker
-// other than the implementer, which writes and pushes nothing more. internal/record's
-// TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords reads that form word for word,
-// so the text published here is the one its Message gives.
-var endedDroppingTheForward = record.PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren,
-	Reason: endedByTheWait.Reason, MergeForward: &droppedForward}
-
-// endedTheImplementersPhase is the phase-ended message the admission pass queues when it stops the
-// implementer of LEGION-208 in the middle of implementing and drops no merge forward: the plain
-// form, which tells it to commit and push what it has (record.PhaseEnded.Message).
-var endedTheImplementersPhase = record.PhaseEnded{Role: claim.RoleImplementer, From: phase.Implementing, To: phase.AwaitingChildren,
-	Reason: "the admission pass stopped the implementer's implementing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"}
-
 // waitingParentsAsk is the ask an older daemon queued for the implementer of LEGION-208 when it
-// confirmed a conflict in testing, before the admission pass stopped its tester into
-// awaiting_children: the merge forward of main onto sha-1, asked because the base's rules were
-// unread. The daemon asks no merge forward during a tester's round now, but a row that daemon
-// queued is still delivered by this one.
+// confirmed a conflict in testing, before a move of the issue into awaiting_children dropped the
+// merge forward: the merge forward of main onto sha-1, asked because the base's rules were unread.
+// The daemon asks no merge forward during a tester's round now, but a row that daemon queued is
+// still delivered by this one.
 var waitingParentsAsk = record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: "sha-1",
 	Base: "main", Phase: phase.Testing, PullRequest: 86, Why: record.ConflictRulesUnread}
 
-// waitingParentRunner is an outbox runner over LEGION-208 as the admission pass leaves it once it
-// stopped the tester into awaiting_children: the record in awaiting_children holding the start of
-// testing, and its pull request #86 open at head sha-1 with no merge forward, since the move
-// dropped the one the older daemon asked for (workflow's clearMergeForward). It drains on the
-// caller's goroutine and logs to the buffer it answers, as mergeForwardRunner's does.
+// waitingParentRunner is an outbox runner over LEGION-208 as a move into awaiting_children holding
+// the start of testing leaves it: the record in awaiting_children, and its pull request #86 open at
+// head sha-1 with no merge forward, since the move dropped the one the older daemon asked for
+// (workflow's clearMergeForward). It drains on the caller's goroutine and logs to the buffer it
+// answers, as mergeForwardRunner's does.
 func waitingParentRunner(t *testing.T, publisher outboxNotices) (*outbox, *supervisor, *store.Pool, *syncBuffer) {
 	t.Helper()
 	runner, sup, pool, logs := mergeForwardRunner(t, publisher, nil)
@@ -61,7 +43,7 @@ func waitingParentRunner(t *testing.T, publisher outboxNotices) (*outbox, *super
 		GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.AwaitingChildren,
 		Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5, ChildrenWaitedAt: &waited,
 		ChildrenWait: &record.ChildrenWait{Start: phase.Testing, Task: "Continue Workflow. Issue: LEGION-208. Phase: testing.",
-			Reason: endedByTheWait.Reason, Since: waited}})
+			Reason: "the implementer completed implementing, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)", Since: waited}})
 	return runner, sup, pool, logs
 }
 
@@ -72,13 +54,10 @@ func waitingParentRunner(t *testing.T, publisher outboxNotices) (*outbox, *super
 // The implementer's role message is a role message as the outbox delivers every one
 // (outbox.roleMessage): to a released implementer it ends with no publish and no wake, as
 // TestOutboxRoleMessageToAReleasedRoleEndsWithoutAWake reads of any role message, and to a claim
-// not released it is published to the implementer's role topic with its body whole. The
-// phase-ended message to a released role takes its delivery wake as the plain one does
-// (TestAPhaseEndedMessageForAReleasedPodIsKeptForItsWokenSession): the implementer's plain form,
-// and the tester's words for a worker other than the implementer. The ask an older daemon queued
-// for the implementer when it confirmed a conflict in testing, which the pass's move left in the
-// outbox, finishes undelivered at its attempt, since the record holds no merge forward any more
-// (workflow.MergeForwardAt), with no publish and no wake of the released implementer.
+// not released it is published to the implementer's role topic with its body whole. The ask an
+// older daemon queued for the implementer when it confirmed a conflict in testing, which the move
+// left in the outbox, finishes undelivered at its attempt, since the record holds no merge forward
+// any more (workflow.MergeForwardAt), with no publish and no wake of the released implementer.
 func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	t.Parallel()
 	t.Run("the implementer's role message naming the dropped merge forward ends at a released implementer with no publish and no wake", func(t *testing.T) {
@@ -130,15 +109,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		}
 	})
 
-	t.Run("the phase-ended message naming the dropped merge forward wakes the released tester and tells it to write and push nothing more", func(t *testing.T) {
-		keptAcrossTheWake(t, endedDroppingTheForward, claim.RoleTester, endedDroppingTheForward.Message("LEGION-208"))
-	})
-
-	t.Run("the plain phase-ended message wakes the released implementer's pod and reaches its woken session", func(t *testing.T) {
-		keptAcrossTheWake(t, endedTheImplementersPhase, claim.RoleImplementer, endedTheImplementersPhase.Message("LEGION-208"))
-	})
-
-	t.Run("the implementer's merge-forward ask still queued once the pass dropped the merge forward finishes undelivered, waking no role", func(t *testing.T) {
+	t.Run("the implementer's merge-forward ask still queued once the move dropped the merge forward finishes undelivered, waking no role", func(t *testing.T) {
 		publisher := &holderPublisher{}
 		runner, sup, pool, logs := waitingParentRunner(t, publisher)
 		implementer := releasedClaim(t, sup, claim.RoleImplementer)

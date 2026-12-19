@@ -39,7 +39,7 @@ func slotBaseContract() int { return entryNumber(claimStartContract) - 1 }
 func slotNewContract() int { return entryNumber(claimStartContract) }
 
 // waitingTree records LEGION-208, the root, standing in planning, so the workflow's restart of a
-// worker on its child LEGION-209 is not refused for a tree that lingers.
+// worker on its child LEGION-209 is not refused for a tree that left the workflow.
 func waitingTree(t *testing.T, h *harness) {
 	t.Helper()
 	root := "LEGION-208"
@@ -307,7 +307,7 @@ func refusedAfterTheForget(token claim.Token, session, refusal string, state sup
 func TestARestartRefusedAfterTheForgetAnswersTheRefusal(t *testing.T) {
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
-			facts := &heldRetrier{lingers: true}
+			facts := &heldRetrier{treeLeft: true}
 			h, token := stoppedImplementer(t, facts)
 			heldIssue(t, h, phase.Implementing)
 
@@ -317,7 +317,7 @@ func TestARestartRefusedAfterTheForgetAnswersTheRefusal(t *testing.T) {
 				t.Fatalf("the fresh session = %d, want 200: the forget changed the claim; body %s", recorder.Code, recorder.Body)
 			}
 			want := refusedAfterTheForget(token, "ses_implementer", "LEGION-209 is still held after the retry of its phase implementing, so nothing relaunched "+
-				string(token)+": its tree lingers, and a lingering tree's members stay where they stood", supervise.StateRetired)
+				string(token)+": its tree left the workflow, and its members stay where they stood", supervise.StateRetired)
 			if got := freshSessionNote(t, recorder); got != want {
 				t.Errorf("the answer says %q, want %q", got, want)
 			}
@@ -474,14 +474,14 @@ func TestACallerBelowTheNewContractIsAnsweredAsBefore(t *testing.T) {
 				}
 			})
 			t.Run(door.name+": a restart refused after the forget, stating "+strconv.Itoa(contract), func(t *testing.T) {
-				facts := &heldRetrier{lingers: true}
+				facts := &heldRetrier{treeLeft: true}
 				h, token := stoppedImplementer(t, facts)
 				heldIssue(t, h, phase.Implementing)
 
 				recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, stating(contract))
 
 				refusal := "LEGION-209 is still held after the retry of its phase implementing, so nothing relaunched " + string(token) +
-					": its tree lingers, and a lingering tree's members stay where they stood"
+					": its tree left the workflow, and its members stay where they stood"
 				if contract == slotBaseContract() {
 					wantRefusal(t, recorder, http.StatusConflict, refusal)
 					return

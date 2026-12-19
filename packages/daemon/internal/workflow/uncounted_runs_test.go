@@ -17,44 +17,42 @@ import (
 // A run no start of this release counted is open only where this release's own end rule holds it
 // open (runOver) and its generation started a run (generationStarted): the boot gives no row to
 // any other, and the settle of a fact records none. Three runs that are not open:
-//   - a member of a lingering tree that awaits no merge: the root's linger is over it. The control
-//     is the same member under a running root, whose run the boot opens;
-//   - a root a hand-over carried in, waiting for the promotion that opens its tree, with no slot
-//     or with the row it carried from the tree it left: its carried phase starts its run at its
-//     promotion, so its generation started none. The control is the same root promoted, holding
-//     the slot its own tree granted it, whose run the boot opens;
+//   - a member of a tree that left the workflow that awaits no merge: the root's leave is over it.
+//     The control is the same member under a running root, whose run the boot opens;
+//   - a root an orphan's admission carried in, waiting for the promotion that opens its tree, with
+//     no slot or with the row it carried from the tree it left: its carried phase starts its run at
+//     its promotion, so its generation started none. The control is the same root promoted,
+//     holding the slot its own tree granted it, whose run the boot opens;
 //   - a member of a tree admitted again, whose root waits for the promotion that opens the tree
-//     again: the re-admission cleared the linger that ended the member's run, and the promotion
-//     starts the member again. The control is the same root holding its slot, whose member's run
-//     the boot opens.
+//     again: the root's leave ended the member's run, and the promotion starts the member again.
+//     The control is the same root holding its slot, whose member's run the boot opens.
 //
 // A fact that writes the issue — the member's rank, the person's park of the root or of the
 // member — writes no record of the run that was not open.
 func TestNoRunTheEndRuleHoldsOverOrNoStartBeganIsOpenedOrRecorded(t *testing.T) {
 	t.Parallel()
-	t.Run("a member of a lingering tree", func(t *testing.T) {
-		for _, lingers := range []bool{true, false} {
+	t.Run("a member of a tree that left the workflow", func(t *testing.T) {
+		for _, left := range []bool{true, false} {
 			pool := migratedPool(t)
 			root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 				Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
-			if lingers {
-				until := stepClock.Add(time.Hour)
-				root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &until
+			if left {
+				root.Phase, root.Status = phase.Done, "done"
 			}
 			seedAt(t, pool, root, root.Phase)
 			seedTreeLifecycle(t, pool, root.Key)
 			stepChild(t, pool, "LEGION-209", phase.Testing, nil)
 			countedNone(t, pool, "LEGION-208", "LEGION-209")
 			engine := stepEngine(nil)
-			// The running root's own run of implementing is open too; the lingering root runs none.
+			// The running root's own run of implementing is open too; the root that left runs none.
 			want, member := 2, 1
-			if lingers {
+			if left {
 				want, member = 0, 0
 			}
 			if opened := openUncountedRuns(t, pool, engine); opened != want || countStepStarts(t, pool, "LEGION-209") != member {
-				t.Fatalf("lingering root %t: the boot opened %d runs, %d of the member; want %d, %d of the member", lingers, opened, countStepStarts(t, pool, "LEGION-209"), want, member)
+				t.Fatalf("root left %t: the boot opened %d runs, %d of the member; want %d, %d of the member", left, opened, countStepStarts(t, pool, "LEGION-209"), want, member)
 			}
-			if !lingers {
+			if !left {
 				continue
 			}
 			onStored(t, pool, engine, "LEGION-209", func(ctx context.Context, tx pgx.Tx, member record.Issue) error {
@@ -62,7 +60,7 @@ func TestNoRunTheEndRuleHoldsOverOrNoStartBeganIsOpenedOrRecorded(t *testing.T) 
 				return recordtest.WriteIssue(ctx, tx, engine.store, member)
 			})
 			if writes := stepWrites(t, pool, "LEGION-209"); len(writes) != 0 || countStepStarts(t, pool, "LEGION-209") != 0 {
-				t.Fatalf("a fact that wrote the lingering tree's member left step rows %+v and %d step_starts rows, want none: its run was over before it began",
+				t.Fatalf("a fact that wrote the member of the tree that left the workflow wrote step rows %+v and %d step_starts rows, want none: its run was over before it began",
 					writes, countStepStarts(t, pool, "LEGION-209"))
 			}
 		}
@@ -71,7 +69,7 @@ func TestNoRunTheEndRuleHoldsOverOrNoStartBeganIsOpenedOrRecorded(t *testing.T) 
 		for _, tc := range []struct {
 			name string
 			// slotted gives the root a slot row; promoted is the promotion's write of the root: its
-			// status in_progress and the hand-over's mark gone.
+			// status in_progress and the mark of the tree it left gone.
 			slotted, promoted bool
 			want              int
 		}{
@@ -119,8 +117,8 @@ func TestNoRunTheEndRuleHoldsOverOrNoStartBeganIsOpenedOrRecorded(t *testing.T) 
 	t.Run("a member of a tree admitted again, waiting for its promotion", func(t *testing.T) {
 		for _, slotted := range []bool{false, true} {
 			pool := migratedPool(t)
-			// The re-admission put the root back at admitted in todo at its next generation, with
-			// its linger cleared, and left the lifecycle of the run that ended standing.
+			// The re-admission put the root back at admitted in todo at its next generation, and
+			// left the lifecycle of the run that ended standing.
 			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 				Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 2, Status: "todo", Rank: "U", LastDispatchSeq: 1, HandedOver: true}, phase.Admitted)
 			seedTreeLifecycle(t, pool, "LEGION-208")
@@ -148,7 +146,7 @@ func TestNoRunTheEndRuleHoldsOverOrNoStartBeganIsOpenedOrRecorded(t *testing.T) 
 				t.Fatalf("the park left LEGION-209 at %s, want it out of testing", got)
 			}
 			if writes := stepWrites(t, pool, "LEGION-209"); len(writes) != 0 || countStepStarts(t, pool, "LEGION-209") != 0 {
-				t.Fatalf("the park of the member before its promotion left step rows %+v and %d step_starts rows, want none: its run ended with the linger",
+				t.Fatalf("the park of the member before its promotion left step rows %+v and %d step_starts rows, want none: its run ended with its root's leave",
 					writes, countStepStarts(t, pool, "LEGION-209"))
 			}
 		}

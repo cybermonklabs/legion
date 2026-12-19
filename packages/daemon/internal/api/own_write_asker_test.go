@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -44,10 +43,9 @@ func (p *preparedWrites) of(t *testing.T, key string) intake.DispatchIssue {
 }
 
 // A route's own status write says who asked for it on the fact it gives the write
-// (intake.DispatchIssue.Requester): the controller's set_status is the controller's, the same
-// route with the operator's grant (`legion issue status`) is a person's, and rerun_child and
-// release_children are an architect's. Only the operator's names the person who asked
-// (PersonActor): Dispatch records every such write as the daemon's own.
+// (intake.DispatchIssue.Requester): the controller's set_status is the controller's, and the same
+// route with the operator's grant (`legion issue status`) is a person's. Only the operator's names
+// the person who asked (PersonActor): Dispatch records every such write as the daemon's own.
 func TestTheRoutesOwnWriteSaysWhoAsked(t *testing.T) {
 	t.Parallel()
 	harnessWith := func(t *testing.T) (*harness, []intake.Handler, *statusRecorder, *preparedWrites) {
@@ -90,29 +88,5 @@ func TestTheRoutesOwnWriteSaysWhoAsked(t *testing.T) {
 			t.Fatalf("set_status = %d %s, want 200", status.Code, status.Body)
 		}
 		asked(t, writes.of(t, statusChild), record.RequesterPerson, "operator")
-	})
-
-	t.Run("rerun_child is an architect's", func(t *testing.T) {
-		t.Parallel()
-		h, handlers, statuses, writes := harnessWith(t)
-		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-		ownersBacklog(t, h, handlers, statuses, architect, statusChild)
-		if recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil); recorder.Code != http.StatusOK {
-			t.Fatalf("rerun = %d %s, want 200", recorder.Code, recorder.Body)
-		}
-		asked(t, writes.of(t, statusChild), claim.RoleArchitect, "")
-	})
-
-	t.Run("release_children is an architect's", func(t *testing.T) {
-		t.Parallel()
-		h, _, statuses, writes := harnessWith(t)
-		const released = "LEGION-210"
-		root := statusRoot
-		statuses.issues[released] = dispatch.Issue{Key: released, ResolvedRepo: "acme/widgets", Title: "a released child", Status: "backlog", Parent: &root, Rank: "C", LastSeq: 2}
-		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-		if recorder := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": architect.grant(t), "issues": []string{released}}, nil); recorder.Code != http.StatusOK {
-			t.Fatalf("wave release = %d %s, want 200", recorder.Code, recorder.Body)
-		}
-		asked(t, writes.of(t, released), claim.RoleArchitect, "")
 	})
 }

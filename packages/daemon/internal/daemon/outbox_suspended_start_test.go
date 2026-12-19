@@ -17,13 +17,14 @@ import (
 // issue's slot comes, and then that row does the whole start.
 //
 // A member's start is delivered while its Sandbox launches, and the task is still unconfirmed
-// when the tree stops: a person parks it, and the claim is suspended holding that generation and
-// phase's task, or the linger closes the tree and retires the claim, which keeps what it held
-// (supervise's retire). The person reopens the root — inside the linger, or after the close — and
-// re-admission starts the member again (admit's startMidPhaseMembers). Bringing such a claim
-// back sends the task it kept as soon as its agent is ready (supervise's sendPending), so the
-// one thing that may do it is the row the cap holds: the member works its phase exactly when the
-// cap says it may, and there is no second row behind this one to prompt the same phase again.
+// when the tree stops: a person parks the root, and the claim is suspended holding that
+// generation and phase's task, or a person closes the root and the tree's close retires the
+// claim, which keeps what it held (supervise's retire). The person reopens the root — from the
+// park, or after the close — and re-admission starts the member again (admit's
+// startMidPhaseMembers). Bringing such a claim back sends the task it kept as soon as its agent is
+// ready (supervise's sendPending), so the one thing that may do it is the row the cap holds: the
+// member works its phase exactly when the cap says it may, and there is no second row behind this
+// one to prompt the same phase again.
 //
 // Which of the two tasks the worker then gets is the machine's own rule, and either way it is one
 // task and it arrives with the slot: a daemon suspension ends the claim's phase, so the task
@@ -39,7 +40,7 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 		// works is the one task the worker is left with once the slot has come.
 		works string
 	}{
-		{"suspended by the linger", supervise.StateSuspended, owedTask},
+		{"suspended by the root's park", supervise.StateSuspended, owedTask},
 		{"retired by the tree's close", supervise.StateRetired, kept},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

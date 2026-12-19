@@ -381,10 +381,9 @@ func TestAMergeReadAnswerKeepsTheNewerSnapshot(t *testing.T) {
 // the issue, ends the change, so the record names no change open, and marks the request
 // closed_by_person. A request of the controller, withdrawn with its evidence, ends the change with
 // no pull request: the issue stands in verifying again. So does the request of the controller's
-// set_status or of an architect's rerun_child whose write's echo, the daemon's own event naming no
-// asker, applies before the route's own fact: the route recorded who asked before its write, and
-// the echo takes that asker, whether the change starts at once or the request waits for its merge
-// read.
+// set_status whose write's echo, the daemon's own event naming no asker, applies before the
+// route's own fact: the route recorded who asked before its write, and the echo takes that asker,
+// whether the change starts at once or the request waits for its merge read.
 //
 // The request's row keeps who asked (record.Defect.Person), and only that person's own done ends
 // it. Another person's done, and a session's done the daemon takes as a person's move, close the
@@ -406,9 +405,7 @@ func TestAMergeReadAnswerKeepsTheNewerSnapshot(t *testing.T) {
 // A person's request its asker's backlog kept, with that person's confirmation that the work never
 // merged, rides the rerun the asker's todo then takes as today (ReenterChild): the rerun carries it
 // at its own generation, so the rerun's merge ends it and the judge of the close starts no change
-// for it. A done of an agent of the running tree on a closed child the record holds closed, while
-// Dispatch shows the controller's backlog, is set back as any such session's done
-// (sessionStatusWrite): it ends nothing and posts no message of a close.
+// for it.
 func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 	t.Parallel()
 
@@ -465,18 +462,16 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 	// the reading the write is fenced on, the child's sequence 1. Dispatch's echo of the write, the
 	// daemon's own event naming no asker, applies first, at the write's sequence 2, and takes the
 	// row (intake's ApplyFact); the route's own fact then comes at that same sequence and changes
-	// nothing. The request keeps its asker, the controller's set_status or an architect's
-	// rerun_child, whether the change starts at once or the request waits for its merge read, and
-	// the owner's withdrawal with evidence ends it.
+	// nothing. The request keeps its asker, the controller's set_status, whether the change starts
+	// at once or the request waits for its merge read, and the owner's withdrawal with evidence
+	// ends it.
 	for _, tc := range []struct {
 		name, asker string
 		role        claim.Role
 		merged      bool
 	}{
 		{name: "the controller's request whose echo applies first starts the change", asker: "controller", role: claim.RoleController, merged: true},
-		{name: "an architect's rerun_child whose echo applies first starts the change", asker: "architect", role: claim.RoleArchitect, merged: true},
 		{name: "the controller's request whose echo applies first waits for its merge read", asker: "controller", role: claim.RoleController},
-		{name: "an architect's rerun_child whose echo applies first waits for its merge read", asker: "architect", role: claim.RoleArchitect},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -730,34 +725,6 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		}
 	})
 
-	t.Run("an agent's done on a closed child of a running tree is set back and ends nothing", func(t *testing.T) {
-		t.Parallel()
-		rig := newWaitRig(t, "")
-		closedChild(t, rig, false)
-		seedClaimSession(t, rig.pool, reviewClaim, "ses-reviewer")
-		rig.fact(todoBy("person", 2))
-		rig.waitsOn(waitChild, record.RequesterPerson)
-		backlog := todoBy("controller", 3)
-		backlog.Status = "backlog"
-		rig.observe(backlog)
-		done := closedBy("", 4)
-		done.ActorSession = "ses-reviewer"
-		rig.observe(done)
-		if got := rig.requests(waitChild); len(got) != 1 || got[0].person != "a-person" || got[0].withdrawn != "" {
-			t.Errorf("the requests of %s after the agent's done = %+v, want a-person's open", waitChild, got)
-		}
-		if found := closeMessages(t, rig, waitChild); len(found) != 0 {
-			t.Errorf("the messages of the close of %s = %q, want none: an agent's done on a running tree is set back", waitChild, found)
-		}
-		if rig.firstID(waitChild, "dispatch_status", "kind", string(record.ReassertStatusRow)) == 0 {
-			t.Errorf("%s holds no status write that sets the agent's done back, want one", waitChild)
-		}
-		iceboxThenDone(t, rig, "a-person", 4)
-		if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != record.DefectClosedByPerson {
-			t.Fatalf("the request after a-person's icebox and done = %+v, want it ended %s", got, record.DefectClosedByPerson)
-		}
-	})
-
 	t.Run("another person's done ends the controller's request that waits for its merge read", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, "")
@@ -777,7 +744,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 	})
 
 	// keptBy stands the child todo where it stands and keeps the request of todo, a-person's, as
-	// admission's door of a child its lingering tree cannot place does (admit's strandedRequest,
+	// admission's door of a child whose tree left the workflow does (admit's strandedRequest,
 	// KeepRequest), and answers that request.
 	keptBy := func(t *testing.T, rig *waitRig, todo intake.DispatchIssue) requestSeen {
 		t.Helper()
@@ -801,13 +768,12 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		}
 		return request[0]
 	}
-	// lingeringRoot seeds the root at done, its tree lingering, so no request of its child starts a
-	// change in place (RequestInPlace).
-	lingeringRoot := func(t *testing.T, rig *waitRig) {
+	// closedRoot seeds the root closed at done, its tree out of the workflow (record.Issue.Left), so
+	// no request of its child starts a change in place (RequestInPlace).
+	closedRoot := func(t *testing.T, rig *waitRig) {
 		t.Helper()
-		until := rig.now.Add(time.Hour)
 		seedIssue(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
-			Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1})
+			Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LastDispatchSeq: 1})
 	}
 
 	// A request a door kept on a stranded child at done ends on its asker's own done, which reaches
@@ -822,7 +788,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWaitRig(t, "")
-			lingeringRoot(t, rig)
+			closedRoot(t, rig)
 			rig.seedChild(waitChild, phase.Done, "done")
 			approvedGate(t, rig, waitChild)
 			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
@@ -851,7 +817,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 	t.Run("after another person's done the asker's icebox, then done ends the request and starts no change", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, claim.RoleTester)
-		lingeringRoot(t, rig)
+		closedRoot(t, rig)
 		rig.seedChild(waitChild, phase.Merging, "retro")
 		rig.mergeChild()
 		rig.stands(waitChild, phase.Verifying, "testing")
@@ -901,26 +867,26 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 	// verifying as at done (leave): the look finishes in the kept pod, and the check's close then
 	// retires the claim and frees the pod. The other claims are suspended as at any park. A park
 	// reads no path the check takes (checkPathsAtClose), so a merge recorded into another issue's
-	// branch with no merge time, whose stacked merges the close could not follow
-	// (stackedMergePath), keeps the running check the same way.
+	// branch, for which no read has proved a carrier (provenCarrier) and whose close path waits for
+	// that branch to merge, keeps the running check the same way.
 	for _, tc := range []struct {
 		name string
-		// unfollowable rewrites the child's merged row as a merge into the root's branch whose
-		// merge time was not recorded.
-		unfollowable bool
+		// uncarried rewrites the child's merged row as a merge into the root's branch whose merge
+		// time was not recorded, with no carrier proof read for it.
+		uncarried bool
 	}{
 		{name: "a merged child parked in verifying while its check runs keeps its checking role and its pod"},
-		{name: "a merged child parked in verifying while its check runs keeps them where its stacked merge cannot be followed", unfollowable: true},
+		{name: "a merged child parked in verifying while its check runs keeps them where no read proved its stacked merge's carrier", uncarried: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWaitRig(t, claim.RoleTester)
-			lingeringRoot(t, rig)
+			closedRoot(t, rig)
 			rig.seedChild(waitChild, phase.Merging, "retro")
 			rig.mergeChild()
 			rig.stands(waitChild, phase.Verifying, "testing")
 			rig.seedCheck(waitChild, waitGeneration, waitChildMerge, "")
-			if tc.unfollowable {
+			if tc.uncarried {
 				stacked := recordedPR(t, rig.pool, waitChild)
 				stacked.Base, stacked.MergedIntoIssueBase, stacked.MergedAt = "legion/"+waitRoot, true, time.Time{}
 				seedPR(t, rig.pool, stacked)
@@ -939,9 +905,9 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 					path = paths[0]
 					return nil
 				})
-				if merged == nil || merged.State != record.PullRequestMerged || !merged.MergedIntoIssueBase || path.carrier != nil || path.waitFor != "" {
-					t.Fatalf("%s's merge pull request = %+v with the close's path %+v, want a merge into another issue's branch whose recorded merges cannot be followed",
-						waitChild, merged, path)
+				if merged == nil || merged.State != record.PullRequestMerged || !merged.MergedIntoIssueBase || path.carrier != nil || path.waitFor != stacked.Base {
+					t.Fatalf("%s's merge pull request = %+v with the close's path %+v, want a merge into another issue's branch that waits for %s with no proven carrier",
+						waitChild, merged, path, stacked.Base)
 				}
 			}
 			// suspends is the number of suspends queued on the child, of the checking role or of the rest.

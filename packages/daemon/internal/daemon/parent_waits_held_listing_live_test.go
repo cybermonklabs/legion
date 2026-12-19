@@ -44,6 +44,10 @@ func TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive(t *testi
 		return child != nil && child.LastDispatchSeq == r.seq
 	})
 	r.parentKeeps(before, mark, "the done echo after the held boot listing interrupted the parent")
+	// parentKeeps reads the parent's phase, which an admission pass never moves for a running
+	// parent; its worker's completion is what reads the child. With the child closed, the next
+	// start must run, so a listing that left the child falsely open would hold it instead.
+	r.nextStartRuns("the parent's next start, implementing, running after the held boot listing and its done echo")
 }
 
 func TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive(t *testing.T) {
@@ -66,6 +70,9 @@ func TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive(t *testing.
 		return child != nil && child.LastDispatchSeq == r.seq
 	})
 	r.parentKeeps(before, mark, "the done echo after the held retry listing interrupted the parent")
+	// With the child closed, the parent's next start must run (see the boot-listing test): a retry
+	// listing that left the child falsely open would hold it in awaiting_children instead.
+	r.nextStartRuns("the parent's next start, implementing, running after the held retry listing and its done echo")
 }
 
 func TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive(t *testing.T) {
@@ -77,7 +84,7 @@ func TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive(t *test
 		t.Fatalf("the held listing hid the person's fresh testing round trip behind the checks close: child %+v, mirror %+v", child, mirror)
 	}
 	r.tick()
-	r.heldOn(r.child, "the person's move from the original held listing holds the parent")
+	r.nextStartHeld(r.child, "the person's move from the original held listing holds the parent")
 }
 
 func TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive(t *testing.T) {
@@ -88,7 +95,7 @@ func TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive(t *testi
 		t.Fatalf("the retry after the checks close did not apply the person's testing round trip the boot left out: child %+v, mirror %+v", child, mirror)
 	}
 	r.tick()
-	r.heldOn(r.child, "the person's move the retry applied after the checks close holds the parent")
+	r.nextStartHeld(r.child, "the person's move the retry applied after the checks close holds the parent")
 }
 
 func TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive(t *testing.T) {
@@ -101,6 +108,9 @@ func TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutL
 		t.Errorf("the retry after the checks close did not keep the close over the daemon's testing the boot left out: child %+v, mirror %+v", child, mirror)
 	}
 	r.parentKeeps(before, mark, "the retry after the checks close interrupted the parent's confirmed work")
+	// The child's record is done (its DispatchStatus testing is the daemon's own echo), so the
+	// parent's next start must run: a retry that read the daemon's echo as a reopen would hold it.
+	r.nextStartRuns("the parent's next start, implementing, running after the retry kept the close over the daemon's echo")
 }
 
 // closeWithVerifyingListingHeld shares only the ordering setup. The close is real, and the
@@ -146,11 +156,13 @@ func closeWithVerifyingListingHeld(t *testing.T, retry, personRoundTrip bool) (*
 		r.listVerifyingChild(personRoundTrip, server.URL)
 		// This is a different root, absent from the project listing. Its real envelope keeps
 		// the consumer behind the target without delivering the child's history-only change.
+		// Dispatch's issue event carries parent on every issue, null on a root, and the daemon
+		// looks up the parent of an event that leaves it out (prepareIssueOn).
 		subject := "notifications.dispatch.issue." + blocker + ".issue.updated"
 		r.publishDispatch(subject, map[string]any{
 			"issue_key": blocker, "project": r.cfg.Project, "seq": 1, "type": "issue.updated",
 			"actor": map[string]string{"kind": "session", "id": "unrelated-session"}, "notify": true,
-			"payload": map[string]any{"key": blocker, "status": "triage", "title": blocker, "rank": "Z",
+			"payload": map[string]any{"key": blocker, "status": "triage", "title": blocker, "rank": "Z", "parent": nil,
 				"labels": []string{"legion"}, "resolved_repo": liveRepo, "changed": []string{"labels"}},
 		})
 		stream, err := r.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
@@ -215,24 +227,16 @@ func closeWithVerifyingListingHeld(t *testing.T, retry, personRoundTrip bool) (*
 
 // verifyingChildWithConfirmedParent is the start every ordering of this file shares: C's real
 // merge has taken it to verifying, the daemon's real testing write of C has reached Dispatch at 2
-// but its event never reaches NATS or the record, and R works its confirmed returned task. It
-// answers R's work then and the mark of the durable outbox history the parent checks read after.
+// but its event never reaches NATS or the record, and R's tester works its confirmed returned
+// task. It answers R's work then and the mark of the durable outbox history the parent checks read
+// after.
 func verifyingChildWithConfirmedParent(t *testing.T) (*parentWaitsCloseLive, parentWaitsWork, int64) {
 	t.Helper()
 	r := newParentWaitsCloseLive(t)
 	r.mergeChildToVerifying()
 	// The real testing write reached Dispatch, but its event never reaches NATS or the record.
 	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "testing", Seq: 2})
-	returned := r.imp.takeTask("")
-	before := r.parentWork()
-	if before.phase != phase.Implementing || before.slot < 0 || before.deliveryID != returned.DeliveryID ||
-		before.deliveryEntry != before.entry || before.confirmed == 0 {
-		t.Fatalf("the parent has no confirmed returned task to preserve: %+v", before)
-	}
-	var mark int64
-	if err := r.st.Pool().QueryRow(t.Context(), "select coalesce(max(id), 0) from outbox_written").Scan(&mark); err != nil {
-		t.Fatal(err)
-	}
+	before, mark := r.workNextTask()
 	return r, before, mark
 }
 

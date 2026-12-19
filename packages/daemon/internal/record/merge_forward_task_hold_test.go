@@ -180,7 +180,7 @@ func TestTheIdleHoldOfAMergeForwardReadsEachClaimsOwnTask(t *testing.T) {
 // A merged pull request that ranks first on the merging task's branch does not finish its merge
 // while the applicable run still names an open pull request. The merger's run names #41, onto a
 // non-default base, then ends; #42 merges onto the default base and wins the branch ranking.
-// FillIdleClaimsAt must leave the merger owed its turn, as workflow.PhaseFinished does, and read
+// FillIdleClaimsAt must leave the merger owed its turn, as workflow.StepFinished does, and read
 // the merge as finished only once #41 itself merges. Before the task has any run, the same branch
 // rows keep the pre-run lookup and #42 finishes merging.
 func TestTheIdleMergeGateReadsThePullRequestItsEndedMergerRunNames(t *testing.T) {
@@ -248,5 +248,115 @@ func TestTheIdleMergeGateReadsThePullRequestItsEndedMergerRunNames(t *testing.T)
 				t.Fatal("the merger is still owed merging after its own pull request merged")
 			}
 		})
+	}
+}
+
+// A merger of one task that merges by itself is owed its merge while its own pull request is open,
+// whatever another task that merges by itself holds. LEGION-208's plan holds tasks a and b, which
+// need nothing, so each merges by itself. a stands at its merge, its merger's run open on a's #41;
+// b stands at its retro, and a person merged b's #42 there, so b, the last unfinished task in id
+// order, is the task the issue-wide merge row names. The merger's idle view reads not merged in
+// merging until #41 itself merges.
+//
+// The fault it catches is the merger's merge judged on the issue-wide merge row (its control:
+// FillIdleClaimsAt reading MergeRunPullRequestRow for every claim, under which b's merged #42
+// marks a's merger as owing nothing while #41 is open).
+func TestTheIdleMergeGateOfOneTaskReadsItsOwnPullRequestBesideAnotherThatMerges(t *testing.T) {
+	t.Parallel()
+	ctx, tx, records := t.Context(), runFixtureTx(t), NewStore()
+	issue := issueFixture(planIssue)
+	issue.Phase = phase.Merging
+	must(t, writeIssue(ctx, tx, records, issue))
+	merge, retro := TaskPlace{Kind: PlaceMerge}, TaskPlace{Kind: PlaceRetro}
+	putPlan(t, tx, PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1,
+		ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt},
+		[]PlanTask{
+			{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", Merges: true,
+				State: TaskRunning, Place: merge},
+			{Issue: issue.Key, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Build the gadget.", Merges: true,
+				State: TaskRunning, Place: retro},
+		}, nil)
+	a := taskOf(t, tx, issue.Key, issue.Generation, "a").ID
+	b := taskOf(t, tx, issue.Key, issue.Generation, "b").ID
+	branchA, err := records.AssignTaskBranch(ctx, tx, a)
+	must(t, err)
+	branchB, err := records.AssignTaskBranch(ctx, tx, b)
+	must(t, err)
+	ofA := PullRequest{Issue: issue.Key, Repo: issue.Repo, Branch: branchA, Number: 41, Base: issue.DefaultBranch,
+		HeadSHA: "head-41", State: PullRequestOpen, Failing: []string{}}
+	must(t, records.PutPullRequest(ctx, tx, ofA))
+	must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: issue.Repo, Branch: branchB, Number: 42,
+		Base: issue.DefaultBranch, HeadSHA: "head-42", MergeSHA: "merge-42", State: PullRequestMerged, MergedAt: planGivenAt,
+		Failing: []string{}}))
+	const token claim.Token = "legion-legion-legion-208-merger"
+	start := runStart(merge.StepPlace("a"), token, planGivenAt)
+	start.Entry = RunEntry{Entry: 1}
+	_, err = records.StartRun(ctx, tx, a, merge, start)
+	must(t, err)
+
+	claims := []pods.IdleClaim{{Token: token, Role: claim.RoleMerger}}
+	must(t, FillIdleClaimsAt(ctx, records, tx, issue, phase.Merging, claims))
+	if claims[0].MergedInMerging {
+		t.Fatalf("a's merger reads merged in merging while a's #%d is open, want not: b's merged #42 is another task's merge", ofA.Number)
+	}
+	ofA.State, ofA.MergeSHA, ofA.MergedAt = PullRequestMerged, "merge-41", planGivenAt
+	must(t, records.PutPullRequest(ctx, tx, ofA))
+	must(t, FillIdleClaimsAt(ctx, records, tx, issue, phase.Merging, claims))
+	if !claims[0].MergedInMerging {
+		t.Fatalf("a's merger reads not merged in merging once a's #%d merged, want merged", ofA.Number)
+	}
+}
+
+// A merger reads its merge finished at the phase its open run works, whatever phase the issue's
+// tasks derive. LEGION-208's plan holds task a, at its merge with its merger's run open on a's
+// #41, and task b, implementing at its step 1, so the issue stands in implementing. a's #41 then
+// merges into another issue's branch, which moves nothing, so a stays at its merge with nothing
+// left to merge: the merger's idle view reads merged in merging, so an overdue reminder holds no
+// pod for it.
+//
+// The fault it catches is the merged state read at the issue's phase (its control:
+// FillIdleClaimsAt passing the issue's phase to MergedInMerging for a claim whose run is open,
+// under which a's merged #41 reads not merged beside b's implementing).
+func TestTheIdleMergeGateReadsTheMergersOwnPhaseWhileAnotherTaskImplements(t *testing.T) {
+	t.Parallel()
+	ctx, tx, records := t.Context(), runFixtureTx(t), NewStore()
+	issue := issueFixture(planIssue)
+	issue.Phase = phase.Implementing
+	must(t, writeIssue(ctx, tx, records, issue))
+	merge := TaskPlace{Kind: PlaceMerge}
+	putPlan(t, tx, PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1,
+		ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt},
+		[]PlanTask{
+			{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", Merges: true,
+				State: TaskRunning, Place: merge},
+			{Issue: issue.Key, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Build the gadget.", Merges: true,
+				State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}},
+		}, nil)
+	a := taskOf(t, tx, issue.Key, issue.Generation, "a").ID
+	branch, err := records.AssignTaskBranch(ctx, tx, a)
+	must(t, err)
+	ofA := PullRequest{Issue: issue.Key, Repo: issue.Repo, Branch: branch, Number: 41, Base: "legion/LEGION-999",
+		HeadSHA: "head-41", State: PullRequestOpen, Failing: []string{}}
+	must(t, records.PutPullRequest(ctx, tx, ofA))
+	const token claim.Token = "legion-legion-legion-208-merger"
+	start := runStart(merge.StepPlace("a"), token, planGivenAt)
+	start.Entry = RunEntry{Entry: 1}
+	_, err = records.StartRun(ctx, tx, a, merge, start)
+	must(t, err)
+
+	claims := []pods.IdleClaim{{Token: token, Role: claim.RoleMerger}}
+	must(t, FillIdleClaimsAt(ctx, records, tx, issue, phase.Implementing, claims))
+	if claims[0].WorkTask != "a" || claims[0].WorkPhase != phase.Merging {
+		t.Fatalf("premise: the merger's claim reads %+v, want the work of a's merge", claims[0])
+	}
+	if claims[0].MergedInMerging {
+		t.Fatalf("a's merger reads merged in merging while a's #%d is open, want not", ofA.Number)
+	}
+	ofA.State, ofA.MergeSHA, ofA.MergedAt, ofA.MergedIntoIssueBase = PullRequestMerged, "merge-41", planGivenAt, true
+	must(t, records.PutPullRequest(ctx, tx, ofA))
+	must(t, FillIdleClaimsAt(ctx, records, tx, issue, phase.Implementing, claims))
+	if !claims[0].MergedInMerging {
+		t.Fatalf("a's merger reads not merged in merging once a's #%d merged into another issue's branch, want merged: its run works a's merge, whatever b implements",
+			ofA.Number)
 	}
 }

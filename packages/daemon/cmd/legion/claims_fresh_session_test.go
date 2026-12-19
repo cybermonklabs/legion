@@ -81,7 +81,7 @@ func TestARetryWhosePhaseRestartWasRefusedPrintsTheRefusalUnderTheClaim(t *testi
 		Role: "implementer", Generation: 3, State: "launching", PluginContract: api.DaemonAPIVersion()}
 	line := string(implementerClaim) + " implementer LEGION-209 launching - 3 " + thisBinarysContract + " - - - -\n"
 	refusal := "LEGION-209 is still held after the retry of its phase implementing, so nothing relaunched " +
-		string(implementerClaim) + ": its tree lingers, and a lingering tree's members stay where they stood"
+		string(implementerClaim) + ": its tree left the workflow, and its members stay where they stood"
 	for _, tc := range []struct {
 		name  string
 		claim api.OperatorClaim

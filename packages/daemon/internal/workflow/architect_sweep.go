@@ -22,13 +22,13 @@ import (
 //     for such a root once its gate has opened, because no phase worker of it works there; its
 //     own architect still does, since it is the only role at work on the root itself, and the
 //     measured defect is a relaunched architect of such a root (dispatch://INFRA-2614).
-//   - a root a hand-over carried in, in every phase that carries a run (record.Issue.CarriesRun)
-//     at the generation the hand-over opened, which the record states as the hand-over row of
-//     this generation (ArchitectCarried, the reading the catch-up makes). R5 names a root a
-//     hand-over carried in while it stands in the phase that came with it, and this reach is
-//     wider than that because the record holds no fact that says the root still stands in that
-//     phase. The hand-over row names the issue, its generation and whether a gate came with it,
-//     and no phase. The promotion that opens the tree raises the carried phase role's entry and
+//   - a root an orphan's carry created, in every phase that carries a run
+//     (record.Issue.CarriesRun) at the generation the carry opened, which the record states as
+//     the carry's row of this generation (ArchitectCarried, the reading the catch-up makes). R5
+//     names a root a carry brought in while it stands in the phase that came with it, and this
+//     reach is wider than that because the record holds no fact that says the root still stands
+//     in that phase. The carry's row names the issue, its generation and whether a gate came with
+//     it, and no phase. The promotion that opens the tree raises the carried phase role's entry and
 //     the architect's in one transaction, each at the engine's own clock, and a later transition
 //     raises the next role's entry at a later moment, so no comparison of those moments is exact,
 //     and the architect's own entry moves again with each resume. The issue's movement mark moves
@@ -54,7 +54,7 @@ import (
 //     after that resume, and the answer to the new wait raises an entry of its own and queues the
 //     next start of its architect, which admit's architectClaimUnreachable tells the controller.
 //
-// It reaches no wider. Any other root past phase.Admitted holds no hand-over row of its
+// It reaches no wider. Any other root past phase.Admitted holds no carry's row of its
 // generation and stands there under its own power, with a phase role that owns its work; a root
 // in accepting is told by the notice that moved it there, and a root waiting on a person by the
 // resume the daemon composes when the answer lands. A child at phase.Admitted is not its tree's
@@ -105,16 +105,16 @@ func resumeOwed(root record.Issue, entry record.PhaseEntry, run record.RoleRun) 
 	return GivenEntry(run, claim.RoleArchitect) < entry.Entry
 }
 
-// ArchitectCarried is the record of a hand-over that created root at the generation it stands at
-// (record.Store.HandedOverRoot), nil where none did: the run of that generation is the one the
-// hand-over carried the root into, with the phase records and the pull request it brought and,
-// where the row says so, its design gate (record.HandedOverRoot.GateCarried). A row of an earlier
-// generation belongs to a run that has ended, so it says nothing of this one. The row names no
-// phase, so it does not say the root still stands in the phase that came with it, only that it
-// stands in that run (ArchitectAtWork says why no other fact says more). It is the one reading
-// of that question: the sweep's reach (ArchitectAtWork) and the reader of what a root
-// architect's task is derived from (ArchitectStartOf) both make it, which is every start of a
-// root architect and the daemon's narrowing of a held task. The mark on the issue
+// ArchitectCarried is the record of an orphan's carry that created root at the generation it
+// stands at (record.Store.HandedOverRoot), nil where none did: the run of that generation is the
+// one the carry brought from the tree the root left, with the phase records and the pull request
+// it brought and, where the row says so, its design gate (record.HandedOverRoot.GateCarried). A
+// row of an earlier generation belongs to a run that has ended, so it says nothing of this one.
+// The row names no phase, so it does not say the root still stands in the phase that came with
+// it, only that it stands in that run (ArchitectAtWork says why no other fact says more). It is
+// the one reading of that question: the sweep's reach (ArchitectAtWork) and the reader of what a
+// root architect's task is derived from (ArchitectStartOf) both make it, which is every start of
+// a root architect and the daemon's narrowing of a held task. The mark on the issue
 // (record.Issue.HandedOverFrom) is no such reading: the promotion that opens the root's tree
 // clears it.
 func ArchitectCarried(ctx context.Context, tx pgx.Tx, store record.Store, root record.Issue) (*record.HandedOverRoot, error) {

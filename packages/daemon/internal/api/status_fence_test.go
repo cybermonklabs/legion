@@ -12,17 +12,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // fencedIssue is the issue the controller's fenced writes name: a child of statusRoot the record
@@ -229,8 +223,7 @@ func TestASetStatusWithNoSequenceWritesNothing(t *testing.T) {
 // Dispatch takes a write with no expected_sequence as unfenced, and would write it over a person's
 // move. Its one line names the route, the issue, the caller and the sequence it had. set_status
 // refuses such a request before the writer (TestASetStatusWithNoSequenceWritesNothing), so the
-// writer is called directly for it and for rerun_child; release_children reaches the writer with
-// the reading its own Dispatch read answered, which here carries no sequence.
+// writer is called directly.
 func TestAStatusWriteWithNoSequenceIsRefusedUnfenced(t *testing.T) {
 	// unfenced holds the answer, Dispatch and the log to a write the writer refused unfenced.
 	unfenced := func(t *testing.T, h *harness, statuses *statusRecorder, answer *httptest.ResponseRecorder, want statusCall, shown dispatch.Issue) {
@@ -253,16 +246,15 @@ func TestAStatusWriteWithNoSequenceIsRefusedUnfenced(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name     string
-		route    statusWriteRoute
 		grant    credential.Grant
 		asker    claim.Role
 		sequence int64
 		want     statusCall
 	}{
-		{name: "set_status's write at sequence 0", route: setStatusRoute, grant: credential.Grant{Controller: true, Session: controllerSession}, asker: claim.RoleController,
+		{name: "set_status's write at sequence 0", grant: credential.Grant{Controller: true, Session: controllerSession}, asker: claim.RoleController,
 			want: statusCall{route: "set_status", issue: statusChild, status: "backlog", caller: "controller session " + controllerSession}},
-		{name: "rerun_child's write at sequence -2", route: rerunChildRoute, grant: credential.Grant{Role: claim.RoleArchitect, Claim: "architect-token"}, asker: claim.RoleArchitect,
-			sequence: -2, want: statusCall{route: "rerun_child", issue: statusChild, status: "todo", caller: "architect claim architect-token", sequence: -2}},
+		{name: "set_status's write at sequence -2", grant: credential.Grant{Operator: true}, asker: record.RequesterPerson,
+			sequence: -2, want: statusCall{route: "set_status", issue: statusChild, status: "todo", caller: operatorCaller, sequence: -2}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			h, _, statuses := statusHarness(t)
@@ -270,290 +262,11 @@ func TestAStatusWriteWithNoSequenceIsRefusedUnfenced(t *testing.T) {
 			shown := statuses.issues[row.want.issue]
 			answer := httptest.NewRecorder()
 			reading := dispatch.Issue{Key: row.want.issue, Status: shown.Status, LastSeq: row.sequence}
-			if _, ok := s.setDispatchStatus(answer, httptest.NewRequest(http.MethodPost, "/", nil), row.route, callerOf(row.grant), reading, row.want.status, row.asker, ""); ok {
+			if _, ok := s.setDispatchStatus(answer, httptest.NewRequest(http.MethodPost, "/", nil), callerOf(row.grant), reading, row.want.status, row.asker, ""); ok {
 				t.Fatalf("the writer took the write at sequence %d, want it refused", row.sequence)
 			}
 			unfenced(t, h, statuses, answer, row.want, shown)
 		})
-	}
-	t.Run("release_children of a child Dispatch read at no sequence", func(t *testing.T) {
-		h, _, statuses := statusHarness(t)
-		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-		shown := childOfStatusRoot(firstReleased, "backlog", 0)
-		statuses.issues[firstReleased] = shown
-		answer := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": architect.grant(t), "issues": []string{firstReleased}}, nil)
-		unfenced(t, h, statuses, answer, statusCall{route: "release_children", issue: firstReleased, status: "todo", caller: "architect claim " + string(architect.token)}, shown)
-		if got := recordedChild(t, h, firstReleased); got != nil {
-			t.Errorf("the record of %s = %#v, want none: nothing was written", firstReleased, got)
-		}
-	})
-}
-
-// The first and second children of the release rows, under statusRoot: Dispatch shows the first at
-// sequence 6 and the second at 8.
-const (
-	firstReleased  = "LEGION-301"
-	secondReleased = "LEGION-302"
-)
-
-// release_children writes each child at the sequence of its own reading in the request, the one it
-// judged the child on. A person's icebox that lands on the second child of a wave after the release
-// read it is kept: the release answers 409 ISSUE_CHANGED naming that child and the child written
-// before it, and what the request did before the refused write stands, which the architect's call
-// of the same wave again finishes: the first child's write, the record of a child that was already
-// todo, and an adoption. The record takes nothing from the refused write. The same wave with no
-// move writes both children at their own readings.
-func TestReleaseChildrenOverAMoveAfterItsReadIsRefusedIssueChanged(t *testing.T) {
-	// refusedSecond releases the wave of the two children, whose second a person moves to icebox
-	// as its write begins, and holds the release to the refusal of that write, answering its text.
-	refusedSecond := func(t *testing.T, h *harness, statuses *statusRecorder, architect liveClaim) string {
-		t.Helper()
-		statuses.before = map[string]func(){secondReleased: func() { statuses.moved(secondReleased, "icebox") }}
-		recorder := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{
-			"grantId": architect.grant(t), "issues": []string{firstReleased, secondReleased},
-		}, nil)
-		text := refused(t, recorder, http.StatusConflict, "ISSUE_CHANGED")
-		if !strings.Contains(text, secondReleased) {
-			t.Fatalf("the ISSUE_CHANGED answer says %q, want it to name %s, whose write was refused", text, secondReleased)
-		}
-		if got := statuses.issues[secondReleased]; got.Status != "icebox" || got.LastSeq != 9 {
-			t.Errorf("Dispatch shows %s %s at %d, want the person's icebox at 9 kept", secondReleased, got.Status, got.LastSeq)
-		}
-		if got := recordedChild(t, h, secondReleased); got != nil {
-			t.Errorf("the record of %s = %#v, want none: the record takes nothing from a refused write", secondReleased, got)
-		}
-		return text
-	}
-
-	t.Run("the second child's write is refused and the first's stands", func(t *testing.T) {
-		h, _, statuses := statusHarness(t)
-		statuses.issues[firstReleased] = childOfStatusRoot(firstReleased, "backlog", 6)
-		statuses.issues[secondReleased] = childOfStatusRoot(secondReleased, "backlog", 8)
-		if text := refusedSecond(t, h, statuses, newLiveClaim(t, h, statusRoot, claim.RoleArchitect)); !strings.Contains(text, firstReleased) {
-			t.Errorf("the ISSUE_CHANGED answer says %q, want it to name %s, the child the request wrote before the refused write", text, firstReleased)
-		}
-		if got := statuses.issues[firstReleased]; got.Status != "todo" || got.LastSeq != 7 {
-			t.Errorf("Dispatch shows %s %s at %d, want the release's todo written at 7 standing", firstReleased, got.Status, got.LastSeq)
-		}
-		if want := []statusWrite{{issue: firstReleased, status: "todo", seq: 6}}; !reflect.DeepEqual(statuses.writes, want) {
-			t.Errorf("Dispatch took the writes %#v, want only %#v", statuses.writes, want)
-		}
-	})
-
-	t.Run("the record of a child already todo stands", func(t *testing.T) {
-		h, _, statuses := statusHarness(t)
-		statuses.issues[firstReleased] = childOfStatusRoot(firstReleased, "todo", 6)
-		under := childOfStatusRoot(secondReleased, "backlog", 8)
-		parent := firstReleased
-		under.Parent = &parent
-		statuses.issues[secondReleased] = under
-		refusedSecond(t, h, statuses, newLiveClaim(t, h, statusRoot, claim.RoleArchitect))
-		if got := recordedChild(t, h, firstReleased); got == nil || got.Tree != statusRoot {
-			t.Errorf("the record of %s = %#v, want it recorded in %s's tree by the release before the refused write", firstReleased, got, statusRoot)
-		}
-		if len(statuses.writes) != 0 {
-			t.Errorf("Dispatch took the writes %#v, want none", statuses.writes)
-		}
-	})
-
-	t.Run("an adoption stands", func(t *testing.T) {
-		h, handlers, statuses := statusHarness(t)
-		queuedRoot(t, h, handlers, firstReleased)
-		adopted := childOfStatusRoot(firstReleased, "todo", 2)
-		adopted.HandedOver, adopted.Labels = true, []string{"legion"}
-		statuses.issues[firstReleased] = adopted
-		statuses.issues[secondReleased] = childOfStatusRoot(secondReleased, "backlog", 8)
-		refusedSecond(t, h, statuses, newLiveClaim(t, h, statusRoot, claim.RoleArchitect))
-		if got := recordedChild(t, h, firstReleased); got == nil || got.Tree != statusRoot {
-			t.Errorf("the record of %s = %#v, want it adopted into %s's tree by the release before the refused write", firstReleased, got, statusRoot)
-		}
-		if len(statuses.writes) != 0 {
-			t.Errorf("Dispatch took the writes %#v, want none", statuses.writes)
-		}
-	})
-
-	t.Run("with no move both children are written at their own readings", func(t *testing.T) {
-		h, _, statuses := statusHarness(t)
-		statuses.issues[firstReleased] = childOfStatusRoot(firstReleased, "backlog", 6)
-		statuses.issues[secondReleased] = childOfStatusRoot(secondReleased, "backlog", 8)
-		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-		recorder := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{
-			"grantId": architect.grant(t), "issues": []string{firstReleased, secondReleased},
-		}, nil)
-		if recorder.Code != http.StatusOK {
-			t.Fatalf("release_children = %d %s, want 200", recorder.Code, recorder.Body)
-		}
-		want := []statusWrite{{issue: firstReleased, status: "todo", seq: 6}, {issue: secondReleased, status: "todo", seq: 8}}
-		if !reflect.DeepEqual(statuses.writes, want) {
-			t.Errorf("Dispatch took the writes %#v, want %#v", statuses.writes, want)
-		}
-	})
-}
-
-// A release that wrote its first child before a held row refuses its second child still discloses
-// the first write in its 409. Only the second child has no status request or new intent: the
-// daemon fences its earlier writer without changing its row or asker. The same-wave retry guidance
-// and the accounting of earlier writes are shared with Dispatch's sequence refusal.
-func TestReleaseChildrenDisclosesAnEarlierWriteWhenAHeldChildRefusesTheWave(t *testing.T) {
-	h, statuses := releaseHarness(t, true)
-	statuses.issues[firstReleased] = childOfStatusRoot(firstReleased, "backlog", 6)
-	statuses.issues[secondReleased] = childOfStatusRoot(secondReleased, "backlog", 8)
-	standing := record.OwnWriteAsker{Issue: secondReleased, ReadingSeq: 8, Status: "icebox", Requester: record.RequesterPerson,
-		Person: "operator", Operation: "legion:set_status:" + secondReleased}
-	standingAsker(t, h, standing)
-	before := askerRowsWhole(t, h, secondReleased)
-	architect := newLiveClaim(t, h, releaseRoot, claim.RoleArchitect)
-	recorder := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{
-		"grantId": architect.grant(t), "issues": []string{firstReleased, secondReleased},
-	}, nil)
-	text := refused(t, recorder, http.StatusConflict, "ISSUE_CHANGED")
-	if !strings.Contains(text, "wrote "+firstReleased+" todo") || !strings.Contains(text, "those writes stand") {
-		t.Errorf("the refusal says %q, want it to disclose %s's earlier successful write and that it stands", text, firstReleased)
-	}
-	if !strings.Contains(text, "holds "+secondReleased) || !strings.Contains(text, "for "+secondReleased+" at that reading") {
-		t.Errorf("the refusal says %q, want the held reading and no-status-request/no-new-intent statement scoped to %s", text, secondReleased)
-	}
-	if strings.Contains(text, secondReleased+" changed in Dispatch") {
-		t.Errorf("the refusal says %q, but the daemon's held row, not a change in Dispatch, refused %s", text, secondReleased)
-	}
-	if !strings.Contains(text, "release_children again") || !strings.Contains(text, "same wave") {
-		t.Errorf("the refusal says %q, want the release's same-wave retry guidance", text)
-	}
-	if want := []statusWrite{{issue: firstReleased, status: "todo", seq: 6}}; !slices.Equal(statuses.writes, want) || len(statuses.statusKeys) != 1 {
-		t.Fatalf("Dispatch took the writes %+v under keys %q, want only %s's status request", statuses.writes, statuses.statusKeys, firstReleased)
-	}
-	if got := statuses.issues[firstReleased]; got.Status != "todo" || got.LastSeq != 7 {
-		t.Errorf("Dispatch shows %s as %+v, want the first child's successful todo standing at 7", firstReleased, got)
-	}
-	if got := statuses.issues[secondReleased]; got.Status != "backlog" {
-		t.Errorf("Dispatch shows %s as %+v, want its status left at backlog: no status was written to it", secondReleased, got)
-	}
-	if after := askerRowsWhole(t, h, secondReleased); !slices.Equal(after, before) {
-		t.Errorf("the second child's rows after the refusal = %q, want its original asker and operation, %q", after, before)
-	}
-	if want := []string{"PostMessage " + secondReleased}; !slices.Equal(statuses.taken, want) {
-		t.Errorf("Dispatch's other writes = %q, want only the second child's held-write fence, %q", statuses.taken, want)
-	}
-	if got := recordedChild(t, h, secondReleased); got != nil {
-		t.Errorf("the refused child's record = %+v, want none", got)
-	}
-	var requests int
-	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from defects where issue = $1 and kind = 'request'`, secondReleased).Scan(&requests); err != nil {
-		t.Fatal(err)
-	}
-	if requests != 0 {
-		t.Errorf("the refused child has %d request rows, want none", requests)
-	}
-}
-
-// queuedRoot has key queue in admission as a root of its own, as a labelled issue does before a
-// person makes it a child of a live tree: the harness's live tree and another tree's issue at work
-// hold both of admission's slots, so key waits in the line, never started, which is what the
-// release adopts (adoptReleasedChildren, as newAdoptionHarness sets it up).
-func queuedRoot(t *testing.T, h *harness, handlers []intake.Handler, key string) {
-	t.Helper()
-	h.recordIssue(record.Issue{Key: adoptionFiller, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: adoptionFiller, Project: testDispatchProject,
-		Title: adoptionFiller, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, Rank: "0"})
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutSlot(ctx, tx, record.Slot{Issue: adoptionFiller, Index: 9, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
-	}); err != nil {
-		t.Fatalf("seed the slot of %s: %v", adoptionFiller, err)
-	}
-	h.openTree(t, testDispatchProject, adoptionFiller)
-	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "dispatch", "queued-"+key, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets",
-		Seq: 1, Type: "issue.updated", Status: "todo", Title: key, Rank: "C", HandedOver: true}, handlers...); err != nil {
-		t.Fatalf("apply %s's todo as a root of its own: %v", key, err)
-	}
-	settleOwedPasses(t, h.store.Pool(), handlers...)
-	if got := recordedChild(t, h, key); got == nil || got.Tree != key || got.Phase != phase.Admitted {
-		t.Fatalf("%s = %#v, want it queued in admission as a root of its own, admitted and never started", key, got)
-	}
-}
-
-// rerunHarness is statusHarness with statusChild out of the workflow by its owning architect's
-// backlog, which the record took: phase done, Dispatch status backlog, at sequence 5. It answers
-// the tree's architect and the child's record as it stands before the rerun.
-func rerunHarness(t *testing.T) (*harness, *statusRecorder, liveClaim, record.Issue) {
-	t.Helper()
-	h, handlers, statuses := statusHarness(t)
-	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-	ownersBacklog(t, h, handlers, statuses, architect, statusChild)
-	return h, statuses, architect, *recordedChild(t, h, statusChild)
-}
-
-// rerun_child reads the child from Dispatch in its request. A person's icebox that Dispatch shows
-// and the record has not taken yet stops the rerun: the reading shows another status than the
-// record's, so the route answers 409 ISSUE_CHANGED naming both statuses and writes nothing. The
-// answer sends the architect to the child in Dispatch (dispatch read), and not to read_record,
-// which withholds the record's Dispatch status.
-func TestRerunChildOverAMoveTheRecordHasNotTakenIsRefusedIssueChanged(t *testing.T) {
-	h, statuses, architect, before := rerunHarness(t)
-	statuses.moved(statusChild, "icebox")
-
-	recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil)
-	text := refused(t, recorder, http.StatusConflict, "ISSUE_CHANGED")
-	if !strings.Contains(text, statusChild) || !strings.Contains(text, "backlog") || !strings.Contains(text, "icebox") {
-		t.Errorf("the ISSUE_CHANGED answer says %q, want it to name %s, the record's backlog and Dispatch's icebox", text, statusChild)
-	}
-	if !strings.Contains(text, "dispatch read --issue "+statusChild) || strings.Contains(text, "read_record") {
-		t.Errorf("the ISSUE_CHANGED answer says %q, want it to send the architect to dispatch read --issue %s and never to read_record", text, statusChild)
-	}
-	if len(statuses.writes) != 0 {
-		t.Errorf("Dispatch took the writes %#v, want none", statuses.writes)
-	}
-	if got := statuses.issues[statusChild]; got.Status != "icebox" || got.LastSeq != 6 {
-		t.Errorf("Dispatch shows %s %s at %d, want the person's icebox at 6", statusChild, got.Status, got.LastSeq)
-	}
-	if got := recordedChild(t, h, statusChild); got == nil || !reflect.DeepEqual(*got, before) {
-		t.Errorf("the child's record = %#v, want it as before the rerun, %#v", got, before)
-	}
-}
-
-// rerun_child writes at the sequence of its own reading of the child, so a person's icebox that
-// lands after that reading is kept: Dispatch refuses the write, the route answers 409 ISSUE_CHANGED
-// naming the child, and the record takes nothing from the refused write.
-func TestRerunChildOverAMoveAfterItsReadIsRefusedIssueChanged(t *testing.T) {
-	h, statuses, architect, before := rerunHarness(t)
-	statuses.before = map[string]func(){statusChild: func() { statuses.moved(statusChild, "icebox") }}
-
-	recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil)
-	if text := refused(t, recorder, http.StatusConflict, "ISSUE_CHANGED"); !strings.Contains(text, statusChild) {
-		t.Errorf("the ISSUE_CHANGED answer says %q, want it to name %s", text, statusChild)
-	}
-	if got := statuses.issues[statusChild]; got.Status != "icebox" || got.LastSeq != 6 {
-		t.Errorf("Dispatch shows %s %s at %d, want the person's icebox at 6 kept", statusChild, got.Status, got.LastSeq)
-	}
-	if len(statuses.writes) != 0 {
-		t.Errorf("Dispatch took the writes %#v, want none", statuses.writes)
-	}
-	if got := recordedChild(t, h, statusChild); got == nil || !reflect.DeepEqual(*got, before) || got.Generation != 1 || got.Phase != phase.Done || got.LastDispatchSeq != 5 {
-		t.Errorf("the child's record = %#v, want it as before the rerun (generation 1, phase done, at 5), %#v", got, before)
-	}
-}
-
-// A comment on a done child, and a role-holder change, move its Dispatch sequence and no status
-// event follows them, so the record's sequence stays at its last status event. The rerun fences on
-// its own reading in the request, not on the record's sequence, so it lands at the reading's
-// sequence and starts the child's next run. A fence on the record's sequence would refuse it with
-// no retry that clears it.
-func TestRerunChildAfterACommentOnTheChildLands(t *testing.T) {
-	h, statuses, architect, _ := rerunHarness(t)
-	statuses.eventWithoutStatus(statusChild)
-	statuses.eventWithoutStatus(statusChild)
-	statuses.reads = nil
-
-	recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil)
-	if recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != "{}" {
-		t.Fatalf("rerun_child = %d %s, want 200 {}", recorder.Code, recorder.Body)
-	}
-	if want := []string{"issue:" + statusChild}; !slices.Equal(statuses.reads, want) {
-		t.Errorf("the rerun read %v from Dispatch, want its one reading of the child in the request, %v", statuses.reads, want)
-	}
-	if want := []statusWrite{{issue: statusChild, status: "todo", seq: 7}}; !reflect.DeepEqual(statuses.writes, want) {
-		t.Errorf("Dispatch took the writes %#v, want %#v", statuses.writes, want)
-	}
-	if got := recordedChild(t, h, statusChild); got == nil || got.Generation != 2 || got.Phase != phase.Planning || got.LastDispatchSeq != 8 {
-		t.Errorf("the child's record = %#v, want its next run (generation 2) planning, at its write's sequence 8", got)
 	}
 }
 

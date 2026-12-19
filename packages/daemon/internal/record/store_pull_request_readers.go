@@ -31,7 +31,7 @@ const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinke
 // pullRequestPlan is the issue of a pull_requests row as one JSON object: its repository, as
 // GitHub spells it and as the record keeps it, its default branch, and the tasks of its plan at
 // its generation, each as its id, its branch, its needs, its state and its place, in task id
-// order: the facts StoredPlan.TaskOfBranch and StoredPlan.MergingTask read from. An issue with no
+// order: the facts StoredPlan.TaskOfBranch and StoredPlan.LastMerge read from. An issue with no
 // plan rows there reads tasks null, which json_agg gives for no row, so a read tells no plan from
 // a plan by its presence and never by its count of tasks (scanPullRequest).
 const pullRequestPlan = `(select json_build_object('githubRepo', i.github_repo, 'repo', i.repo, 'defaultBranch', i.default_branch, 'tasks',
@@ -50,7 +50,7 @@ const pullRequestLinked = `exists (select 1 from pull_request_links l where lowe
 // whether a task of its issue's plan holds its branch in its issue's repository (held,
 // StoredPlan.HoldsBranch), whether it is of its issue's repository (ownRepo), whether its issue
 // has no plan rows at its generation (noPlan), its task's base (taskBase, the issue's default
-// branch on main), and the issue's merging task (mergeTask, hasMerge).
+// branch on main), and the task of the issue's merge (mergeTask, hasMerge; StoredPlan.LastMerge).
 type pullRequestRow struct {
 	PullRequest
 	held, ownRepo, noPlan bool
@@ -61,15 +61,16 @@ type pullRequestRow struct {
 
 // classify sets what row's reads choose by from issue and plan, its issue's plan at a generation
 // (nil for a generation with no plan rows): its task (PullRequest.Task, StoredPlan.TaskOfBranch),
-// held, ownRepo, noPlan, taskBase and the merging task. scanPullRequest classifies each row by its
-// issue's plan at the issue's generation; a clear classifies them again by the plan of the
-// generation it leaves (clearedMerge). A generation with no plan rows gives every row the task ""
-// and the rule of the issue's own branch (StoredPlan.HoldsBranch of a nil plan), and has a merge.
+// held, ownRepo, noPlan, taskBase and the task of the issue's merge. scanPullRequest classifies
+// each row by its issue's plan at the issue's generation; a clear classifies them again by the
+// plan of the generation it leaves (clearedMerge). A generation with no plan rows gives every row
+// the task "" and the rule of the issue's own branch (StoredPlan.HoldsBranch of a nil plan), and
+// has a merge.
 func (row *pullRequestRow) classify(issue Issue, plan *StoredPlan) {
 	row.Task, row.mergeTask, row.hasMerge = "", "", true
 	if plan != nil {
 		row.Task, _ = plan.TaskOfBranch(issue, row.Repo, row.Branch)
-		row.mergeTask, row.hasMerge = plan.MergingTask()
+		row.mergeTask, row.hasMerge = plan.LastMerge()
 	}
 	row.held = plan.HoldsBranch(issue, row.Repo, row.Branch)
 	row.ownRepo = inIssueRepository(issue, row.Repo)
@@ -167,8 +168,8 @@ func rankOwnRows(rows []pullRequestRow, match func(pullRequestRow) bool) int {
 // second pull request of the branch, onto a base of its own, while the task's own
 // stands open is no merge of the task (workflow's mergedNotOwn). A row whose base the record does
 // not hold follows none, since nothing says the two share a base. A merge into another issue's
-// branch (PullRequest.MergedIntoIssueBase) is no merge of the issue, whose work a later pull
-// request may still carry, so no row follows it.
+// branch that is no merge of the issue (MergedIntoIssueBranch), whose work a later pull
+// request may still carry, is followed by no row.
 func followsMerge(rows []pullRequestRow, match func(pullRequestRow) bool, row *pullRequestRow) bool {
 	if row.State != PullRequestOpen || row.Base == "" {
 		return false

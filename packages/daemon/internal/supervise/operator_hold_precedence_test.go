@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// Once an operator suspend is held through a rule-resume launch, a later daemon linger/leave
-// suspend cannot overwrite its source before ready.
+// Once an operator suspend is held through a rule-resume launch, a later daemon suspend for a
+// tree's or an issue's leave cannot overwrite its source before ready.
 func TestAnOperatorLaunchHoldOutranksADaemonSuspendBeforeReady(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -15,7 +15,7 @@ func TestAnOperatorLaunchHoldOutranksADaemonSuspendBeforeReady(t *testing.T) {
 	if err := h.handle(RequestSuspend{Claim: testToken, Reason: "the operator suspended it", By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("operator suspend = %v, want ErrSuspendHeld", err)
 	}
-	if err := h.handle(RequestSuspend{Claim: testToken, Reason: "the tree lingers", By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
+	if err := h.handle(RequestSuspend{Claim: testToken, Reason: "the tree left the workflow", By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("daemon suspend = %v, want ErrSuspendHeld", err)
 	}
 	h.connect()
@@ -54,7 +54,7 @@ func TestAnOperatorLaunchHoldOutranksADaemonSuspendAfterRegistration(t *testing.
 				}
 				h.rt.FailSuspend(nil)
 			}
-			if err := h.handle(RequestSuspend{Claim: testToken, Reason: "the tree lingers", By: SuspendedByDaemon}); err != nil && !errors.Is(err, ErrSuspendHeld) {
+			if err := h.handle(RequestSuspend{Claim: testToken, Reason: "the tree left the workflow", By: SuspendedByDaemon}); err != nil && !errors.Is(err, ErrSuspendHeld) {
 				t.Fatalf("daemon suspend = %v", err)
 			}
 			if got := h.claim().SuspendedBy; got != SuspendedByOperator && got != "" {

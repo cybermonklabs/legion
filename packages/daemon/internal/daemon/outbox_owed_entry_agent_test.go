@@ -193,7 +193,7 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 						return err
 					}
 					// Admission selects the owed entry's scope and its run through OpenStepWorkers too.
-					workers, err := workflow.OpenStepWorkers(*standing, stored, rows, runs)
+					workers, err := workflow.OpenStepWorkers(*standing, workflow.OpenStepsOf(*standing), stored, rows, runs)
 					if err != nil {
 						return err
 					}

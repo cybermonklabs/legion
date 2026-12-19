@@ -438,11 +438,11 @@ func (c retriedClaims) Create(_ context.Context, created supervise.Claim, _ stri
 // reads them (internal/daemon's supervisor).
 
 func (c retriedClaims) ShownClaims(ctx context.Context) ([]supervise.Claim, error) {
-	return c.store.ShownClaims(ctx, retriedProject, retriedProject, time.Now().UTC())
+	return c.store.ShownClaims(ctx, retriedProject, retriedProject)
 }
 
 func (c retriedClaims) ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
-	return c.store.ShownClaimsPage(ctx, retriedProject, retriedProject, time.Now().UTC(), after, limit)
+	return c.store.ShownClaimsPage(ctx, retriedProject, retriedProject, after, limit)
 }
 
 func (c retriedClaims) ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
@@ -987,7 +987,7 @@ func heldParentReaders() []heldParentReader {
 		{"workflow dispatchIssue and releaseHeldRoot: a person's todo on the held root", func(t *testing.T, h heldParent) any {
 			return h.r.written(t, key, h.r.applying(h.r.moved(t, key, "todo", "")))
 		}},
-		{"workflow dispatchIssue, leave and beginLinger: a person's backlog and done on the held root", func(t *testing.T, h heldParent) any {
+		{"workflow dispatchIssue, leave and suspendTree: a person's backlog and done on the held root", func(t *testing.T, h heldParent) any {
 			var answers []string
 			for _, status := range []string{"backlog", "done"} {
 				answers = append(answers, status+": "+h.r.written(t, key, h.r.applying(h.r.moved(t, key, status, ""))))
@@ -1117,7 +1117,7 @@ func heldParentReaders() []heldParentReader {
 				if err != nil {
 					return nil, err
 				}
-				workers, err := OpenStepWorkers(issue, stored, rows, runs)
+				workers, err := OpenStepWorkers(issue, OpenStepsOf(issue), stored, rows, runs)
 				if err != nil {
 					return nil, err
 				}

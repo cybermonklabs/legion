@@ -85,10 +85,11 @@ func TestARootArchitectIsToldItsTreeAtEachLaunchsReady(t *testing.T) {
 	}
 }
 
-// A root a hand-over created at this generation is said to be handed over in its architect's
-// catch-up, whatever the phase, so the architect resumes rather than decomposing the tree anew; it
-// is said to be carried as well when its old root's gate came with it, so the architect registers
-// no spec. The same root at a later generation (closed and reopened) is a root like any other.
+// A root an orphan's carry created at this generation is said to be handed over in its
+// architect's catch-up, whatever the phase, so the architect resumes rather than decomposing the
+// tree anew; it is said to be carried as well when its old root's gate came with it, so the
+// architect registers no spec. The same root at a later generation (closed and reopened) is a
+// root like any other.
 func TestACatchUpMarksAHandedOverRootInEveryPhase(t *testing.T) {
 	t.Parallel()
 	for _, at := range []phase.Phase{phase.Planning, phase.Reviewing, phase.Accepting} {
@@ -342,16 +343,15 @@ func TestACatchUpStatesARegisteredVerificationDocumentAsAGatedStep(t *testing.T)
 	}
 }
 
-// Only a live tree's architects are told their issues. A tree that lingers or has left the
-// workflow is told nothing, nor is a phase worker on the root; a child's own architect is told
-// the child and the issues under it, with no gate.
+// Only a live tree's architects are told their issues. A tree that has left the workflow is told
+// nothing, nor is a phase worker on the root; a child's own architect is told the child and the
+// issues under it, with no gate.
 func TestOnlyALiveTreesArchitectsAreToldTheirIssues(t *testing.T) {
 	t.Parallel()
-	// A lingering root set back to todo still lingers until admission takes it again: only its
-	// linger, not its status, says the tree has left the workflow.
-	lingering := func(root *record.Issue) {
-		until := time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC)
-		root.Phase, root.Status, root.LingerUntil = phase.Done, "todo", &until
+	// A closed root set back to todo stays out of the workflow until admission takes it again:
+	// its phase, not its status, says the tree has left the workflow.
+	closedSetToTodo := func(root *record.Issue) {
+		root.Phase, root.Status = phase.Done, "todo"
 	}
 	for _, tc := range []struct {
 		name  string
@@ -360,7 +360,7 @@ func TestOnlyALiveTreesArchitectsAreToldTheirIssues(t *testing.T) {
 		role  claim.Role
 		want  []string
 	}{
-		{"a lingering tree set back to todo", lingering, "LEGION-1", claim.RoleArchitect, nil},
+		{"a closed tree set back to todo", closedSetToTodo, "LEGION-1", claim.RoleArchitect, nil},
 		{"a tree moved to backlog", func(root *record.Issue) { root.Status = "backlog" }, "LEGION-1", claim.RoleArchitect, nil},
 		{"a sub-architect", func(*record.Issue) {}, "LEGION-2", claim.RoleArchitect, []string{
 			"gen=1 launch=1 gates= issues=LEGION-2 reason=the issues under LEGION-2, which you own, at generation 1 as the daemon records them now; start or resume your issue as your role says"}},
@@ -370,7 +370,7 @@ func TestOnlyALiveTreesArchitectsAreToldTheirIssues(t *testing.T) {
 			pool := migratedPool(t)
 			root := seedAdmittedTree(t, pool, 1)
 			tc.root(&root)
-			seedIssue(t, pool, root)
+			seedAt(t, pool, root, root.Phase)
 			claimReady(t, pool, testEngine(config.DesignGateRootIssues, nil), tc.issue, tc.role, 1)
 			if got := catchUps(t, pool); fmt.Sprint(got) != fmt.Sprint(tc.want) || len(got) != len(tc.want) {
 				t.Fatalf("catch-ups %v; want %v", got, tc.want)

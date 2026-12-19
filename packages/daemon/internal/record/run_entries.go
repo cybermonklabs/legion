@@ -42,9 +42,8 @@ func (s *Postgres) EntryRuns(ctx context.Context, tx pgx.Tx, issues []string) ([
 // GiveRunTask writes task on the run ref names as the task its role was given for the entry the
 // run's start raised, as it was composed (RunEntry.Given): a retry of that entry hands the role the
 // entry its run stands on with a task of its own, which names the retry's reason (workflow's
-// restart), and the admission pass's hold of a parent keeps that task (workflow's entryWork).
-// The selection composed with it is written beside it (RunEntry.GivenPull). It writes nothing
-// else of the run, and refuses a run the store does not hold.
+// restart). The selection composed with it is written beside it (RunEntry.GivenPull). It writes
+// nothing else of the run, and refuses a run the store does not hold.
 func (s *Postgres) GiveRunTask(ctx context.Context, tx pgx.Tx, ref StepRef, task string, pull PullRequestSnapshot) error {
 	if ref.zero() {
 		return fmt.Errorf("give a task to %s: %w", ref.describe(), errNoRun)
@@ -105,20 +104,6 @@ func EntryRunAt(runs []Run, issue string, generation uint64, role claim.Role, pl
 		return now
 	}
 	return at
-}
-
-// GivenFor is the task r's role was given for the entry r's start raised, in the issue's generation
-// generation, as it was composed (RunEntry.Given: the raise's work, or a retry's, GiveRunTask), and
-// false where r keeps none: where its given task is empty, as a new generation's clear leaves it
-// (Store.ClearGeneration), or r is a run of another generation. Its one reader is the admission
-// pass's stop of a parent whose start is written and not delivered or whose worker is in the middle
-// of its phase (workflow's entryWork, StopForChildren): the hold keeps the task, after the turn that
-// took it has ended too, and the return decorates it once.
-func (r Run) GivenFor(generation uint64) (string, bool) {
-	if r.Entry.Given == "" || r.Ref.Generation() != generation {
-		return "", false
-	}
-	return r.Entry.Given, true
 }
 
 // PhaseRowsEntry is the highest entry role's phases rows among rows hold, 0 where they hold none:

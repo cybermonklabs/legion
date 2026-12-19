@@ -249,10 +249,10 @@ func TestParkedLabelledReadsTheListingOfParkedLabelledIssues(t *testing.T) {
 	}
 }
 
-// release_children reads a child from the project's listing when Dispatch's detail read of it
-// fails, as the summary made an Issue (api's cachedIssueReader), and the copy of Dispatch's issues
-// takes that Issue as a reading of all five values: the Issue keeps the labels the listing showed,
-// with every other field the listing carries.
+// register_plan reads an issue the daemon has not recorded from the project's listing when
+// Dispatch's detail read of it fails, as the summary made an Issue (api's cachedIssueReader), and
+// the copy of Dispatch's issues takes that Issue as a reading of all five values: the Issue keeps the
+// labels the listing showed, with every other field the listing carries.
 func TestASummaryAsAnIssueKeepsItsLabels(t *testing.T) {
 	parent := "LEGION-1"
 	summary := IssueSummary{Key: "LEGION-2", Title: "child", Status: "todo", Parent: &parent, Rank: "b", Labels: []string{"frontend", "Legion"},
@@ -635,57 +635,6 @@ func TestProjectDefaultRepoReadsDispatchsProjectList(t *testing.T) {
 	}
 	if _, err := client.ProjectDefaultRepo(context.Background(), "GONE"); err == nil || !strings.Contains(err.Error(), "GONE") {
 		t.Fatalf("ProjectDefaultRepo of a project Dispatch does not list = %v, want an error naming it", err)
-	}
-}
-
-// A hand-over is one PATCH carrying the status and an additive legion label under the daemon's
-// actor, so concurrent labels survive and the one event it makes carries both.
-func TestHandOverWritesTheStatusAndTheLabelsInOnePatch(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPatch || r.URL.Path != "/api/v1/issues/LEGION-4" {
-			t.Fatalf("request = %s %s, want PATCH /api/v1/issues/LEGION-4", r.Method, r.URL.Path)
-		}
-		assertBearer(t, r)
-		var body struct {
-			Status           string   `json:"status"`
-			LabelsAdd        []string `json:"labels_add"`
-			ExpectedSequence int64    `json:"expected_sequence"`
-			Actor            struct {
-				Kind string `json:"kind"`
-				ID   string `json:"id"`
-			} `json:"actor"`
-		}
-		decodeJSON(t, r, &body)
-		if body.Status != "todo" || len(body.LabelsAdd) != 1 || body.LabelsAdd[0] != LegionLabel || body.ExpectedSequence != 7 ||
-			body.Actor.Kind != "session" || body.Actor.ID != "legion-daemon:LEGION" {
-			t.Fatalf("hand-over request = %#v, want todo with additive legion at sequence 7 from legion-daemon:LEGION", body)
-		}
-		writeJSON(t, w, map[string]string{"status": "todo"})
-	}))
-	defer server.Close()
-
-	if err := New(server.URL, BearerTransport(dispatchToken, nil)).HandOver(context.Background(), Issue{Key: "LEGION-4", Status: "in_progress", Labels: []string{"repo:x"}, LastSeq: 7}, "todo"); err != nil {
-		t.Fatalf("hand over: %v", err)
-	}
-}
-
-// A hand-over of an issue a person already labelled writes only the status, but on the same
-// precondition: expected_sequence, so a person's park between the daemon's read and its write is
-// refused (ISSUE_CHANGED) rather than overwritten. It adds no label, since the issue carries one.
-func TestHandOverOfALabelledIssueWritesTheStatusAtItsSequence(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]json.RawMessage
-		decodeJSON(t, r, &body)
-		_, labelsAdd := body["labels_add"]
-		if string(body["status"]) != `"todo"` || string(body["expected_sequence"]) != "9" || labelsAdd {
-			t.Fatalf("hand-over request of a labelled issue = %v, want status todo at expected_sequence 9 and no labels_add", body)
-		}
-		writeJSON(t, w, map[string]string{"status": "todo"})
-	}))
-	defer server.Close()
-
-	if err := New(server.URL, BearerTransport(dispatchToken, nil)).HandOver(context.Background(), Issue{Key: "LEGION-4", Status: "testing", Labels: []string{"Legion"}, HandedOver: true, LastSeq: 9}, "todo"); err != nil {
-		t.Fatalf("hand over: %v", err)
 	}
 }
 
@@ -1831,12 +1780,13 @@ func TestCarriesLegionLabelMatchesTheLabelInAnyCaseAndNothingElse(t *testing.T) 
 	}
 }
 
-// A daemon newer than its Dispatch sends fields the older server does not know yet (labels_add,
-// expected_sequence on a hand-over), which it answers 400 INVALID_JSON naming the unknown field.
-// That refusal ends when Dispatch is upgraded, so it is ridden out, not taken as permanent, and the
-// two need not be deployed in a set order. Any other unknown field or malformed body stays permanent.
+// A daemon newer than its Dispatch sends a field the older server does not know yet
+// (expected_sequence on a status write), which it answers 400 INVALID_JSON naming the unknown
+// field. That refusal ends when Dispatch is upgraded, so it is ridden out, not taken as permanent,
+// and the two need not be deployed in a set order. Any other unknown field or malformed body stays
+// permanent.
 func TestAnUnknownFieldRefusalIsRiddenOutUntilDispatchKnowsTheField(t *testing.T) {
-	for _, field := range []string{"labels_add", "expected_sequence"} {
+	for _, field := range []string{"expected_sequence"} {
 		unknown := &Error{Status: http.StatusBadRequest, Code: "INVALID_JSON", Message: `invalid JSON body: json: unknown field "` + field + `"`}
 		if refusal, permanent := PermanentRefusal(unknown); permanent {
 			t.Fatalf("PermanentRefusal(unknown %s) = %v, permanent; want it ridden out", field, refusal)
@@ -2020,13 +1970,6 @@ func clientWrites() []clientWrite {
 					Tasks: []PlanTask{{ID: "default", Steps: []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}}}})
 			},
 			body: `{"generation":2,"source":"default","tasks":[{"id":"default","steps":["planner","implementer","tester","reviewer","acceptance:owner"]}],"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
-		},
-		{
-			method: "HandOver", route: "PATCH /api/v1/issues/OTHER-7",
-			call: func(ctx context.Context, client *HTTPClient) error {
-				return client.HandOver(ctx, Issue{Key: "OTHER-7", Status: "in_progress", LastSeq: 7}, "todo")
-			},
-			body: `{"status":"todo","labels_add":["legion"],"expected_sequence":7,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
 			method: "PostMessage", route: "POST /api/v1/issues/OTHER-7/messages",

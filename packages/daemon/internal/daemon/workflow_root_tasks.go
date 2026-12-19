@@ -21,10 +21,10 @@ import (
 // rootTask answers supervise's Deps.RootTask: what a root architect's held task of a run says now,
 // at the moment it is about to be sent. Such a task names the decisions a person made while nobody
 // in the root's tree could hear them, and holds those rows on its own delivery until the turn that
-// takes it confirms (the claim store's putDelivery, 20261101163106_parked_decisions). An issue it names can
-// have left this tree while the task waited — a child a linger handed to Legion, a parked child a
-// person's todo orphaned, a grandchild handed over beside its parent — and the tree it stands in
-// now is the one that owes the person an answer, not this one.
+// takes it confirms (the claim store's putDelivery, 20261101163106_parked_decisions). An issue it
+// names can have left this tree while the task waited — a child a person took out from under its
+// parent and set back to todo, which admission re-admits as a root of its own (the orphan rule) —
+// and the tree it stands in now is the one that owes the person an answer, not this one.
 //
 // So this is where such a decision is dropped from the task, in one write: the rows whose issue
 // has left the claim's tree lose this delivery's hold (record.Store.ReleaseHeldDecisions), which
@@ -49,7 +49,7 @@ import (
 // (narrowedNews, designNews, renderNews). So the news it carries is exactly what its text names,
 // and no later send renders the text the start wrote, which still names the released decision.
 //
-// It is the machine that asks, because the machine owns the pending delivery: the hand-over that
+// It is the machine that asks, because the machine owns the pending delivery: the re-admission that
 // moved the issue commits in a transaction of its own, with no lock on this claim, and a task
 // rewritten there would be overwritten by the machine's next write of what memory still held. The
 // write here serializes with every fact (intake.SerializeFacts), since it writes the catch-up a

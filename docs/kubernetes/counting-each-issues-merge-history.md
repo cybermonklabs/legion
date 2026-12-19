@@ -11,11 +11,11 @@ legion merge-history-report --config <legion.yaml> --project <PROJECT> --repo <o
 Each issue is in one class, which the command derives from the rows at each run, and which no row stores:
 
 - `ANSWERED`: a row proves the merge.
-  It is the issue's merge snapshot, its pull request row in state `merged` into a base that is not another issue's branch, or a production check of a pull request other than 0 that the record does not hold as another issue's or as a merge into another issue's branch.
-  A merge into another issue's branch is not the issue's merge.
+  It is the issue's merge snapshot, its merged pull request row whose base is not another issue's branch, its task's own merge into an ancestor issue's branch, or a production check of a pull request other than 0 that the record does not hold as another issue's or as a merge into another issue's branch.
+  A merge into another issue's branch that is not an own merge into an ancestor is not the issue's merge.
 
 - `PARTIAL`: rows name the issue, and none proves a merge.
-  They are a pull request row that did not merge or that merged into another issue's branch, a clock that a clear kept, a production check of pull request 0, or a production check of another issue's pull request, such as the merge that carried a stacked change to the default branch.
+  They are a pull request row that did not merge or that merged into another issue's branch without counting as its own merge, a clock that a clear kept, a production check of pull request 0, or a production check of another issue's pull request, such as the merge that carried a stacked change to the default branch.
   Where the record keeps neither the pull request's row nor its clock, it cannot tell whose pull request a check names, and the check counts as `ANSWERED`.
 
 - `NONE`: no row bears on the merge.

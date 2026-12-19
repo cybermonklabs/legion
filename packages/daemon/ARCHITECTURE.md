@@ -68,11 +68,18 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The daemon alone starts phase workers, and an architect hands code, tests, reviews and merges to them rather than starting their processes itself; phase state lives in the daemon's record, not in GitHub or Dispatch labels.
 
 - A worker asks for a phase move through `handoff_complete` or `request_backward_move`.
-  An architect moves phases too, through `sign_off`, `retry_or_escalate`, `release_children`, `rerun_child`, `close_root` and, from accepting, `request_backward_move`; so do a person's Dispatch status write and the controller's `set_status`, and the workflow acts on GitHub's review and merge events.
+  An architect moves phases too, through `sign_off`, `retry_or_escalate`, `close_root` and, from accepting, `request_backward_move`; so do a person's Dispatch status write, the managing architect's `todo` on its unstarted child in Dispatch, and the controller's `set_status`, and the workflow acts on GitHub's review and merge events.
 
-- A Dispatch status write by a tree session, or by any other session on a running root, is set back, apart from an owning architect's narrow exceptions on its own children (`sessionStatusWrite`, `internal/workflow/engine_dispatch.go`); a person's write and the daemon's own take effect.
+- A Dispatch status write by a tree session on its root, or by any other session on a running root, is set back (`sessionStatusWrite`, `internal/workflow/engine_dispatch.go`).
+  The daemon takes a session's status write on a child where Dispatch judged its writer (`DISPATCH_PARENT_STATUS_RULE`), and otherwise applies the same rights itself: it takes the project controller's write and the managing architect's `todo` from triage, and sets back any other session's write on a child as on a root.
+  A person's move or the daemon's own status write takes effect, and can take a running tree out of the workflow.
+  Enable `DISPATCH_PARENT_STATUS_RULE` before moving a project to this engine: without it, closing a parent can leave open children unable to start.
+  Enable it only with the Dispatch release that replaces the rule's boot repair (#9762): the repair this release carries unlinks each open issue from its `done` parent, and this engine admits each child it unlinks as a root of its own.
 
-- Only an architect grant may `release_children`, `rerun_child`, `sign_off` or `close_root`; the first two reach only issues below that architect's own.
+- When a tree root leaves the workflow, `treerule.RootLeave` decides whether the leave suspends the tree and queues its close (`internal/treerule/leave.go`).
+
+- No daemon route writes a child's status: `POST /legion/v1/children/todo` and `POST /legion/v1/children/rerun` answer every call `410 ROUTE_REMOVED`, as `children/park` and `waves/release` do (`internal/api/architect.go`).
+  Only an architect grant may `sign_off` or `close_root`.
 
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
   `admission_cap` caps the counted slot holders, roots and children alike; under the main admission rule, P0 issues hold slots outside it, under a bound of their own.
@@ -87,7 +94,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
   A tester, reviewer or acceptance step reads a pull request, so in a task with an implementer it comes after the implementer's step, whose pull request it reads.
-  A task with no implementer must need other tasks and have no step of the type implementation: Legion opens its pull request, and its steps' work attests the work of the tasks it needs.
+  A task with no implementer that needs other tasks has no step of the type implementation: Legion opens its pull request, and its steps' work attests the work of the tasks it needs.
+  A task with no implementer that needs no task has no pull request, so it takes no tester or reviewer step: a root whose code all lands in its children gives the owner's acceptance alone, and the workflow moves such a task into verifying in place of its merge.
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
   A task that needs others joins their work before its first step starts.

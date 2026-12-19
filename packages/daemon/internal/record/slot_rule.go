@@ -32,7 +32,8 @@ type SlotRule struct {
 	// with a live binding of the effective review approval of its head (Issue.LiveSlotBinding).
 	// The engine writes the binding at that approval under such a rule alone. A parent held
 	// before its retro (HeldForChildren) keeps no slot, and no wait on another issue gives a
-	// slot back in those three phases (blockers.waitsOf).
+	// slot back in those three phases but a parent's in accepting on the open children its sign-off
+	// waits for (blockers.waitsOf).
 	BindsPastReview bool
 	// LinkWaitGivesBack says whether a started issue that waits on an unfinished Dispatch
 	// blocked_by link gives its slot back for the wait (blockers.waitsOf). A started parent that
@@ -154,10 +155,10 @@ func (r SlotRule) KeepsSlot(issue Issue) bool {
 }
 
 // NeedsSlot says whether issue must hold one of the cap's slots now under r, as the package's
-// NeedsSlot says it under the daemon's own rule: its tree is live, its root does not linger, and
-// it keeps a slot where it stands (KeepsSlot), including any required binding.
+// NeedsSlot says it under the daemon's own rule: its tree is live, its root has not left the
+// workflow, and it keeps a slot where it stands (KeepsSlot), including any required binding.
 func (r SlotRule) NeedsSlot(issue, root Issue, live bool) bool {
-	return live && !root.Lingers() && r.KeepsSlot(issue)
+	return live && !root.Left() && r.KeepsSlot(issue)
 }
 
 // InSlotlessPhase is r's phase half read the other way round over the working phases: issue

@@ -31,16 +31,16 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	// from the one listing it makes for the children of the issues whose phases started, and reads
 	// none of them singly: the listing holds every key of the project with the fields a single read
 	// gives. The first turn takes the filed child from that listing, though it sends the daemon no
-	// event, and its own admission pass moves the parent. A daemon restart before the next turn, on
-	// a new store with a new engine and a new admission, finds the parent waiting with the start it
-	// held; the child then moves to icebox, with no event either, and one more turn takes the
-	// parent back to that start.
-	t.Run("the tick's re-read moves a parent over a child filed in triage, a restart keeps the start it holds, and the child's move to icebox brings it back", func(t *testing.T) {
+	// event, so its own admission pass keeps the parent waiting. A daemon restart before the next
+	// turn, on a new store with a new engine and a new admission, finds the parent waiting with the
+	// start it held; the child then moves to icebox, with no event either, and one more turn takes
+	// the parent back to that start.
+	t.Run("the tick's re-read keeps a parent waiting over a child filed in triage, a restart keeps the start it holds, and the child's move to icebox brings it back", func(t *testing.T) {
 		ctx := context.Background()
 		pool := isolatedOutboxPool(t)
 		client := &tickDispatch{summaries: []dispatch.IssueSummary{filed}}
 		w := tickRuntime(t, pool, client)
-		seedStartedParent(t, pool, startedParent)
+		seedWaitingStartedParent(t, pool, startedParent)
 		seedBlockedRoots(t, pool, blockers.ReadFanout-1)
 
 		w.applyControllerTick(ctx, time.Now())
@@ -54,7 +54,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 		moved := recordOf(t, pool, record.NewStore(), startedParent)
 		if moved.Phase != phase.AwaitingChildren || moved.ChildrenWait == nil || moved.ChildrenWait.Start != phase.Implementing {
-			t.Fatalf("%s after the turn = phase %s, held start %+v; want awaiting_children holding implementing", startedParent, moved.Phase, moved.ChildrenWait)
+			t.Fatalf("%s after the turn = phase %s, held start %+v; want awaiting_children holding implementing still", startedParent, moved.Phase, moved.ChildrenWait)
 		}
 		if slotted := tickSlotted(t, pool); slices.Contains(slotted, startedParent) {
 			t.Fatalf("slots = %v, want none for the waiting parent", slotted)
@@ -108,16 +108,15 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 	})
 
-	// The release of a waiting parent's quiet pod arms no backstop for any role of it: the release
-	// in implementing arms the released implementer's, and the same release once the tick has
-	// moved the parent into awaiting_children cancels that earlier backstop and arms none, since
-	// no role works the phase (outbox.armBackstops, workflow.OpenStepsOf).
+	// The release of a waiting parent's quiet pod arms no backstop for any role of it: it cancels
+	// the backstop an earlier release in implementing armed for the released implementer, and arms
+	// none, since no role works the phase (outbox.armBackstops, workflow.OpenStepsOf).
 	t.Run("a release of the waiting parent's pod arms no backstop", func(t *testing.T) {
 		ctx := context.Background()
 		pool := isolatedOutboxPool(t)
 		client := &tickDispatch{summaries: []dispatch.IssueSummary{filed}}
 		w := tickRuntime(t, pool, client)
-		seedStartedParent(t, pool, startedParent)
+		seedWaitingStartedParent(t, pool, startedParent)
 		project, err := claim.ProjectToken("CAPTURE")
 		if err != nil {
 			t.Fatalf("project token: %v", err)
@@ -144,8 +143,10 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			return open
 		}
 
-		if err := runner.armBackstops(ctx, recordOf(t, pool, record.NewStore(), startedParent)); err != nil {
-			t.Fatalf("arm the earlier release's backstops: %v", err)
+		// The earlier release, in implementing, armed the implementer's backstop.
+		if err := st.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: project, Issue: startedParent, Claim: token,
+			Role: claim.RoleImplementer, ArmedAt: time.Now().UTC(), DueAt: time.Now().UTC().Add(time.Hour)}); err != nil {
+			t.Fatalf("arm the earlier release's backstop: %v", err)
 		}
 		if open := armed(); open != 1 {
 			t.Fatalf("open backstops after the release in implementing = %d, want the implementer's one", open)

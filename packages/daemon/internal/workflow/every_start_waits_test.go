@@ -42,8 +42,7 @@ import (
 // held from reviewing whose review round is already decided (retryPhase -> settleRound ->
 // Engine.transition), which the "retry" row drives.
 //
-// A parent held before its retro cannot meet another task running its agent: only the unique sink
-// (StoredPlan.MergingTask) has a retro, every other task is needed by it, and issuePhaseOfTasks
+// A parent held before its retro cannot meet another task running its agent: issuePhaseOfTasks
 // leaves record.HeldForChildren false while another task runs or is held at an earlier phase, so
 // no record the daemon writes stands such a parent held for its children with x running on k,
 // and StartHeldRetro, which starts only a parent that stands so, has no row.

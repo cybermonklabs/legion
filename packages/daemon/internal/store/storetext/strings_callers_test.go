@@ -282,8 +282,9 @@ func TestEveryTypeThatStringsCleansHasNoUnexportedStringField(t *testing.T) {
 			})
 		}
 	}
-	if calls < 9 {
-		t.Errorf("UNKNOWN: found %d storetext.Strings calls, want at least 9", calls)
+	// Eight callers: the ninth, the child routes' answer in api/architect.go, went with those routes.
+	if calls < 8 {
+		t.Errorf("UNKNOWN: found %d storetext.Strings calls, want at least 8", calls)
 	}
 	for name := range parserClean {
 		if !w.parsers[name] {

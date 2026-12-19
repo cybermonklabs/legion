@@ -228,6 +228,8 @@ func TestComposedWorkflowsCaptureWriter(t *testing.T) {
 				r.approve(parent.PrimaryArtifactID)
 				operations = append(operations, approval)
 			}
+			// The release is the pinned producer's own route: this file runs in the producer's archive,
+			// whose daemon serves it, and the committed captures name it.
 			status, answer := r.d.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": grant(), "issues": []string{child.Key}}, false)
 			if status != http.StatusOK {
 				t.Fatalf("release child: %d %s", status, answer)

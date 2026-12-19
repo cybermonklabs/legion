@@ -1249,7 +1249,7 @@ const legionIssue = z.object({
   /** The key of the root of the issue's tree, equal to `key` on a root (contract 51). A child
    * holds an admission slot of its own, so neither `admission.active` nor `admission.waiting`
    * says which tree an issue belongs to; a reader tells a child from a root here, and finds the
-   * members of a tree that lingers. Absent on an issue the workflow does not record (phase
+   * members of a tree that left the workflow. Absent on an issue the workflow does not record (phase
    * `unrecorded`, an operator's claim), which stands in no tree, and absent from every issue of
    * the body the route serves a caller before 51 (`api.stateFor`, `withoutTrees`). */
   tree: issueKey.optional(),
@@ -1260,8 +1260,8 @@ const legionIssue = z.object({
   rank: nonEmptyString.optional(),
   rootRank: nonEmptyString.optional(),
   /** Whether the tree this root roots runs under the workflow, as the daemon's own rule answers it
-   * (`record.TreeRuns`, entry 20261125161152 (gate-basis)): its lifecycle stands open under the workflow, the root does
-   * not linger, and the root does not wait in the line for that tree to be opened. On every root
+   * (`record.TreeRuns`, entry 20261125161152 (gate-basis)): its lifecycle stands open under the workflow, the root
+   * has not left the workflow, and the root does not wait in the line for that tree to be opened. On every root
    * the daemon records and on no other issue, since no other field decides it in every case: a
    * root a re-admission left at `todo` waiting for a slot runs nothing whatever its architect's
    * claim reads, and a root a person answered runs while it waits in the line for its resume.
@@ -1297,21 +1297,20 @@ const legionIssue = z.object({
    * (the daemon's value strip `withoutUnadmittedHoldReason`). `heldFrom` beside it is the phase
    * the hold took the issue out of, and is absent for an issue that is not held and for a hold
    * whose origin the record does not know: a hold an earlier release left with no phase, which
-   * the daemon keeps unknown rather than naming a phase for it. The linger suppression is
-   * `holdReason`'s alone:
-   * the reason is absent while the issue's tree lingers or is closed, until it is re-admitted,
-   * since it is a decision someone must act on and a lingering tree has none; the phase is a fact
+   * the daemon keeps unknown rather than naming a phase for it. The suppression of a tree that
+   * left the workflow is `holdReason`'s alone:
+   * the reason is absent while the issue's tree has left the workflow, until it is re-admitted,
+   * since it is a decision someone must act on and such a tree has none; the phase is a fact
    * of the record that costs one word, so every issue at `phase: held` names the phase that
    * stopped wherever the record knows it, whatever its tree is doing. A caller in a pod whose
    * plugin declares a contract below 75 is served every issue without `heldFrom` (the daemon's
    * `withoutRecordFields`), so every reader takes it as optional. */
   holdReason: z.enum(["escalated", "task-stopped", "children"]).optional(),
   heldFrom: z.enum(LEGION_WORKFLOW_PHASES).optional(),
-  /** When this root's linger runs out, absent for every issue that is not a lingering root:
-   * only a root carries a linger, and re-admission clears it. It is what keeps `holdReason`'s
-   * own suppression readable — a held issue of a lingering tree is served no reason, so without
-   * this an absent reason means either no reason or a tree that lingers, and a reader cannot
-   * tell which. */
+  /** Served only to a caller below entry 20261219042001 (linger-and-promotion-deleted), on each root
+   * at phase `done`, as the Unix epoch: such a reader takes its presence as a tree that left the
+   * workflow, whose held issues carry no `holdReason`. No tree lingers, so the daemon serves no
+   * caller at or above that entry the key (`withLingerUntil`). */
   lingerUntil: timestamp.optional(),
   /** The keys of a labelled root's Dispatch parent chain, from its parent upward, absent for
    * every issue the record holds none for: a root that ran as a tree of its own, and every
@@ -1397,7 +1396,7 @@ const legionIssue = z.object({
    * `memory` and every other arm — the control `none` and the empty arm an experiment at mode
    * off draws — is `none`. They are absent together while no `memory` answer applies to the
    * issue — a tree first opened before the setting existed — and while its only `memory` answer
-   * records no draw, which is a hand-over settling the tree at no arm and which answered none
+   * records no draw, which is an orphan's carry settling the tree at no arm and which answered none
    * of the three before contract 141 as well. Every issue of a tree carries its tree's, since
    * the draw is made once, for the unit (contract 49). */
   memoryGroup: z.enum(["memory", "none"]).optional(),
@@ -1487,7 +1486,7 @@ const legionIssue = z.object({
    * then the experiments `settings.projects.<KEY>.experiments` names, in its order; then any
    * experiment the file no longer names, in the order of their names. `variant` and `mode` ride
    * whatever they hold, the empty string included, and `drawnAt` is absent where the row holds
-   * no instant: that row — no arm, no mode, no instant — is a hand-over settling a unit at no arm
+   * no instant: that row — no arm, no mode, no instant — is an orphan's carry settling a unit at no arm
    * for an experiment the tree it left held no row for, which is how a reader tells a unit
    * settled at no arm from a unit never drawn, which carries no row at all. The key is absent
    * from an issue no experiment holds an answer for, and from every issue of the body the route
@@ -3170,16 +3169,6 @@ export const LegionEmptyResponse = z.object({});
 /** `api.HandoffCompleteResponse`: an empty object. The merger merges and the daemon merges
  * nothing, so no completion has anything to answer with. */
 export const LegionHandoffCompleteResponse = z.object({});
-/** `api.WaveReleaseResponse`. A release is accepted whatever the children's links say, so
- * `released` is every issue the request named, each once, in the order the request first named it,
- * and the architect is never asked to send the request again; `started` and `held` then say what
- * the release did with each of them. A child neither started nor held — one the daemon does not
- * record, or one still admitted that waits on nothing — is in neither list. */
-export const LegionWaveReleaseResponse = z.object({
-  released: z.array(nonEmptyString).optional(),
-  started: z.array(issueKey).optional(),
-  held: z.array(legionBlockedIssue).optional(),
-});
 
 /** `api.PauseView` as the pause and resume answers carry it (contract 178): the pause a pause
  * began, or the pause a resume ended, with `endedAt` and `endedBy`, when and by whom. The
@@ -3664,19 +3653,6 @@ export const LegionGateRegisterRequest = z.strictObject({
   reason: nonEmptyString.optional(),
 });
 
-/** `api.WaveReleaseRequest`, the architect's selected child issues. Its write of `todo` on a child
- * answers as `LegionIssueStatusRequest`'s does where it is not made or not known to be made:
- * `500 RECORD_UNAVAILABLE`, writing nothing, where it is not made, and, where Dispatch's answer
- * leaves it unsettled, so that it may have landed, Dispatch's code, or `DISPATCH_FAILED` where it
- * names none: `409 ISSUE_CHANGED` for an `ISSUE_CHANGED`, so that `409` does not always mean that
- * nothing was written, and a `502` otherwise, `KEY_IN_FLIGHT`, `KEY_REUSED` and `KEY_COMMITTED`
- * among them. Such an answer says the write may have landed, names each child the request wrote
- * `todo` before it, and tells the architect to read the child again before deciding again. */
-export const LegionWaveReleaseRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issues: z.array(nonEmptyString),
-});
-
 /** `api.PhaseBackwardRequest`, a request to return an issue to an earlier phase: a phase worker's
  * on its own issue, or an architect's on an issue it owns, from `accepting`. An architect may own
  * more issues than its own, so its request names `issue` (required for that grant); a phase
@@ -3806,20 +3782,6 @@ export const LegionRootCloseRequest = z.strictObject({
   reason: nonEmptyString,
 });
 
-/** `api.ChildRequest`, an architect's rerun_child of one issue it owns: any child of its tree for
- * the tree root's architect, and only an issue under its own issue for a child's own architect
- * (`ISSUE_NOT_OWNED` otherwise). Its write of `todo` answers as `LegionIssueStatusRequest`'s does
- * where it is not made or not known to be made: `500 RECORD_UNAVAILABLE`, writing nothing, where
- * it is not made, and, where Dispatch's answer leaves it unsettled, so that it may have landed,
- * Dispatch's code, or `DISPATCH_FAILED` where it names none: `409 ISSUE_CHANGED` for an
- * `ISSUE_CHANGED`, so that `409` does not always mean that nothing was written, and a `502`
- * otherwise, `KEY_IN_FLIGHT`, `KEY_REUSED` and `KEY_COMMITTED` among them. Such an answer says the
- * write may have landed and tells the architect to read the child again before deciding again. */
-export const LegionChildRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-});
-
 /** `api.ReviewAssignRequest`, an architect's assignment of a pull request to the reviewer of an
  * issue of its tree (`POST /legion/v1/reviews/assign`, entry 20261213110235, review-assignment): its
  * grant; `issue`, the reviewer's issue; `repo`, that issue's own repository; `pullRequest`, the
@@ -3864,8 +3826,8 @@ export const LegionPlanRegisterRequest = z.strictObject({
  * plan or, without one, the project's default steps (task `default`) for a next change and the
  * newest plan its owner gave or the default steps for any other run. A task the plan does not
  * hold is refused (`TASK_NOT_FOUND`), and so is
- * one that is done (`TASK_DONE`), a stop in a tree that lingers after it left the workflow
- * (`TREE_LINGERING`), a stop of an issue outside the architect's tree or one that left it
+ * one that is done (`TASK_DONE`), a stop in a tree that left the workflow
+ * (`TREE_LEFT_WORKFLOW`), a stop of an issue outside the architect's tree or one that left it
  * (`ISSUE_OUTSIDE_TREE`), a stop of a run of the issue that ended before the daemon applied it
  * (`TASK_STALE_GENERATION`), a stop of a root that waits on a person before its first step
  * (`TASK_AWAITING_PERSON`), which a later version of the plan changes, or which stops once the
@@ -3892,7 +3854,7 @@ export const LegionTaskStopRequest = z.strictObject({
  * text, one too long or one that holds a decision block (`DEFECT_TEXT_REQUIRED`,
  * `DEFECT_TEXT_TOO_LONG`, `DEFECT_TEXT_DECISION_BLOCK`), with no head (`DEFECT_HEAD_REQUIRED`),
  * with a check that is no block id (`DEFECT_CHECK_INVALID`), on an issue that closed or a tree
- * that lingers (`DEFECT_ISSUE_CLOSED`, `TREE_LINGERING`), on an issue that holds twenty open
+ * that left the workflow (`DEFECT_ISSUE_CLOSED`, `TREE_LEFT_WORKFLOW`), on an issue that holds twenty open
  * reported defects, where the report is none of them (`DEFECT_LIMIT_REACHED`), and for a key that
  * is no issue key or an issue it has not recorded (`INVALID_ISSUE`, `ISSUE_NOT_FOUND`). */
 export const LegionDefectReportRequest = z.strictObject({
@@ -4206,10 +4168,6 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "holds",
     "holds[].reason",
   ],
-  // No plugin code reads the release answer: the tool hands it to its agent whole. Its `held`
-  // rows name their `issue` all the same, because the census reads the summary's `held.issue` of
-  // the state's admission as a read of this as well (above).
-  LegionWaveReleaseResponse: ["held[].issue"],
   // No plugin code reads the pause and resume answers: the controller hands each to its agent
   // whole. Each names the actor's `kind` and a controller's `session` under `by` and `endedBy`
   // all the same, because the census reads the summary's `by.kind`, `by.session`, `endedBy.kind`

@@ -20,8 +20,8 @@ import (
 
 // The issues of k10 (dispatch://INFRA-3320, R8): P is LEGION-100 (basisAncestor), R is LEGION-208
 // (gatedRoot), a root whose spec step rests on P's approval, S a root of its own that is a
-// Dispatch child of P and opened its step on a person's approval of its own document, C a child a
-// linger handed over from R's tree with R's step carried, M a member of P's own tree, U a Dispatch
+// Dispatch child of P and opened its step on a person's approval of its own document, C a child of
+// R's tree admitted as an orphan with R's step carried, M a member of P's own tree, U a Dispatch
 // child of P filed and never released, and T the root of a tree P is a member of.
 const (
 	restingOwnChild    = "LEGION-301"
@@ -38,12 +38,6 @@ func restingBasis() *record.GateBasis {
 	basis.Serves = []string{"dispatch://LEGION-100/spec#b-p2@v3"}
 	return basis
 }
-
-// restingReturn is the sentence of the SIGNOFF_CHILD_OPEN refusal of P (LEGION-100) that says
-// where a parent in accepting goes once its open children are finished: into awaiting_children,
-// and back by itself to the start it held, a held acceptance as testing (workflow's
-// ReturnFromChildren; dispatch://INFRA-3320 R8 and R12).
-const restingReturn = "Unless the pull request of LEGION-100 has merged, the next admission pass moves it to awaiting_children, and once no child under it is open it goes back by itself to the start it held, a held acceptance as testing; otherwise sign off again. "
 
 // seedAcceptingAncestor records P as the root of a running tree of its own in accepting (seedAt),
 // on its open pull request #41 at head with the reviewer's approval of that head (seedAccepting's
@@ -162,7 +156,7 @@ const restingNamed = "LEGION-208 (its spec step, in implementing)"
 const restingMover = "Each is a tree of its own: its own architect, or a person, moves it."
 
 // An ancestor's sign-off and close wait for the roots whose step rests on its approval, carried
-// to a handed-over child or not, and for its open Dispatch children, a root of its own among them,
+// to an orphan or not, and for its open Dispatch children, a root of its own among them,
 // in R8's order after the issues beneath it; and its architect hears when each resting root starts
 // to rest on it and when it closes or leaves the workflow, at its start when the daemon recorded it
 // in no live tree then, and in each catch-up (k10, dispatch://INFRA-3320 R8).
@@ -237,10 +231,10 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 
 		message := refusedWith(t, signOffNow(t, pool, "signoff-held", basisAncestor), signOffChildOpen, "LEGION-301 (in_progress)")
 		if want := "LEGION-100 is not accepted while these Dispatch children of it are open: LEGION-301 (in_progress). " +
-			"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " +
-			"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
+			"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, setting todo in Dispatch one that never ran. " +
+			"A child of another project is not yours to set todo or end: it runs as the top of a tree of its own, in its own project, " +
 			"once it has the legion label, and its own architect or a person moves it. " +
-			restingReturn +
+			"Sign off again once none of them is open. " +
 			"A child that runs as a tree of its own is moved by its own architect or a person. " +
 			endChildrenFirst("acceptance"); message != want {
 			t.Fatalf("the refusal = %q, want %q", message, want)
@@ -255,14 +249,14 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		}
 	})
 
-	t.Run("a step carried to a handed-over child holds the sign-off as the root did", func(t *testing.T) {
+	t.Run("a step carried to an orphan holds the sign-off as the root did", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		seedAcceptingAncestor(t, pool)
 		registerResting(t, pool, applyFacts(t, pool, engine))
 		closeIssue(t, pool, engine, gatedRoot, "", "done", 20)
-		// The linger's hand-over made C a root of its own and carried R's step with its basis and
-		// its rest (admit's readmit, the orphan branch).
+		// C's admission as an orphan made it a root of its own and carried R's step with its basis
+		// and its rest (admit's readmit, the orphan branch).
 		seedAt(t, pool, record.Issue{Key: restingCarried, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: restingCarried, Project: "LEGION", Title: restingCarried, Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "C",
 			HandedOver: true, LastDispatchSeq: 2}, phase.Implementing)
@@ -303,8 +297,8 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		seedMirrorChild(t, pool, restingNeverLet, "backlog", basisAncestor)
 		message = refusedWith(t, closeRootNow(t, pool, "close-held-by-a-child", basisAncestor), signOffChildOpen, "LEGION-303 (backlog)")
 		if want := "LEGION-100 is not closed while these Dispatch children of it are open: LEGION-303 (backlog). " +
-			"A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. " +
-			"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
+			"A parent closes after its children, and a child that never ran holds the close until it is done or in icebox: close the tree again once none of them is open. " +
+			"A child of another project is not yours to set todo or end: it runs as the top of a tree of its own, in its own project, " +
 			"once it has the legion label, and its own architect or a person moves it. " +
 			"A child that runs as a tree of its own is moved by its own architect or a person. " +
 			endChildrenFirst("close"); message != want {
@@ -557,40 +551,12 @@ func TestEveryAcceptanceHoldRefusesBothActs(t *testing.T) {
 	}
 	unnamed := acceptanceHold{code: "SIGNOFF_A_HOLD_NOT_IN_THE_TABLE", names: "LEGION-9"}
 	for _, act := range acts {
-		result, refuses := unnamed.refusal(act, "LEGION-8", "")
+		result, refuses := unnamed.refusal(act, "LEGION-8")
 		if !refuses || result.Refusal == nil || result.Refusal.Code != unnamed.code || !strings.Contains(result.Refusal.Message, "LEGION-9") {
 			t.Errorf("%s under a hold the table does not name = %t, %+v; want it refused with %s, naming LEGION-9", act, refuses, result.Refusal, unnamed.code)
 		}
 	}
-	if result, refuses := (acceptanceHold{}).refusal(actSignOff, "LEGION-8", ""); refuses || result.Refusal != nil {
+	if result, refuses := (acceptanceHold{}).refusal(actSignOff, "LEGION-8"); refuses || result.Refusal != nil {
 		t.Errorf("the sign-off under no hold = %t, %+v; want it not refused", refuses, result.Refusal)
-	}
-}
-
-// A sign-off's refusal over children says where a held acceptance goes back once no child is open:
-// the first step of the issue's walk after the implementer's (heldAcceptanceBack,
-// record.ReturnStep). Today's line keeps its words, testing; a walk of an implementer, a reviewer
-// and the owner's acceptance goes back to reviewing, and one of an implementer and the owner's
-// acceptance alone to accepting, the start it held, with no step named.
-func TestASignOffRefusalNamesTheStepAHeldAcceptanceGoesBackTo(t *testing.T) {
-	t.Parallel()
-	held := acceptanceHold{code: signOffChildOpen, names: "LEGION-209 (todo)"}
-	for _, tc := range []struct {
-		name string
-		w    Walk
-		says string
-	}{
-		{name: "today's line", w: todaysWalk(), says: "goes back by itself to the start it held, a held acceptance as testing; otherwise sign off again."},
-		{name: "implementer reviewer acceptance", w: Walk{Line: []phase.Phase{phase.Implementing, phase.Reviewing, phase.Accepting, phase.Retro, phase.Merging}},
-			says: "goes back by itself to the start it held, a held acceptance as reviewing; otherwise sign off again."},
-		{name: "implementer acceptance", w: Walk{Line: []phase.Phase{phase.Implementing, phase.Accepting, phase.Retro, phase.Merging}},
-			says: "goes back by itself to the start it held; otherwise sign off again."},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			result, refuses := held.refusal(actSignOff, "LEGION-208", heldAcceptanceBack(tc.w))
-			if !refuses || result.Refusal == nil || !strings.Contains(result.Refusal.Message, tc.says) {
-				t.Fatalf("the sign-off's refusal = %t, %+v; want it to say %q", refuses, result.Refusal, tc.says)
-			}
-		})
 	}
 }

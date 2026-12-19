@@ -33,14 +33,16 @@ func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return nil
 }
 
-// OpenStepWorkers reads workers from the supplied open runs, never from a role's latest phase row.
-func OpenStepWorkers(issue record.Issue, stored *record.StoredPlan, rows []record.PhaseRow, runs []record.Run) ([]OpenStepWorker, error) {
+// OpenStepWorkers reads the workers of steps, running steps of issue (OpenStepsOf, or those of them
+// the caller keeps), from the supplied open runs, never from a role's latest phase row. One claim
+// that works two of steps is named once, for the first.
+func OpenStepWorkers(issue record.Issue, steps []record.RunningStep, stored *record.StoredPlan, rows []record.PhaseRow, runs []record.Run) ([]OpenStepWorker, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return nil, err
 	}
 	var workers []OpenStepWorker
-	for _, step := range OpenStepsOf(issue) {
+	for _, step := range steps {
 		s, err := scopeOfStepOn(issue, stored, step)
 		if err != nil {
 			return nil, err
@@ -109,7 +111,7 @@ type claimTarget struct {
 }
 
 // claimTargets is every claim of issue a request for all of them reaches (everyClaim, and the
-// linger's tree close, closeTreeRows), but except: each stored claim of issue
+// tree's close, closeTreeRows), but except: each stored claim of issue
 // (record.Store.IssueClaims), named by its token only where it is not its role's own, whether or
 // not its agent ever reported a handoff — its architect among them, which admission starts with a
 // root's tree and a child's first phase start starts for a child (StartFirstPhase). Two claims can

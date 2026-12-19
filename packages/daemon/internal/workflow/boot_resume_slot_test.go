@@ -1,9 +1,11 @@
 package workflow
 
 import (
+	"context"
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -210,6 +212,69 @@ func TestTheBootResumesEachTasksSuspendedClaimOfOneRole(t *testing.T) {
 			}
 			if !slices.Equal(got, want) {
 				t.Fatalf("the boot's resumes = %+v, want %+v: each distinct task claim on its own task", got, want)
+			}
+		})
+	}
+}
+
+// The boot resumes one task's suspended merger whatever another task that merges by itself holds.
+// Tasks a and b of LEGION-208 stand at their merges, each merging by itself, and the merger is the
+// rule-suspended claim of the merge of the task whose pull request is open, #42. The other task's
+// #45 then merges into the branch of another issue, which moves nothing, so that task stays at its
+// merge with nothing left for the merger there; the boot's sweep takes no merge. The boot still
+// names the merger, on the open task's merge. Two orders:
+//   - the open task a first, the other task b after it: b, the last unfinished task in id order, is
+//     the task the issue-wide merge row names;
+//   - the other task a first, the open task b after it: one claim works both merges, so a's merge,
+//     which has no work, comes first among the steps the boot reads that claim on.
+//
+// The faults it catches are the boot's resume judged on the issue-wide merge (its control:
+// suspendedPhaseOwners skipping the issue while the issue-wide merge row's pull request is merged,
+// the former PhaseFinished, under which in the first order b's merged #45 leaves a's merger
+// suspended), and a finished merge answering for the claim before it is passed over (its control:
+// suspendedPhaseOwners judging a step finished after it marks its claim answered, under which in
+// the second order a's finished merge takes the claim and b's merger stays suspended).
+func TestTheBootResumesOneTasksMergerBesideAnotherTasksMergeIntoAnotherIssuesBranch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		open, stacked string
+	}{
+		{name: "the open task first", open: "a", stacked: "b"},
+		{name: "the other task first", open: "b", stacked: "a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			root := stepRoot(t, pool, phase.Merging)
+			merge := record.TaskPlace{Kind: record.PlaceMerge}
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: merge},
+				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskRunning, place: merge})
+			branches := map[string]string{"a": claim.IssueBranch(root.Key), "b": claim.IssueBranch(root.Key) + ".b"}
+			for task, branch := range branches {
+				seedTaskBranch(t, pool, root.Key, task, branch)
+			}
+			seedPR(t, pool, record.PullRequest{Issue: root.Key, Repo: "sjawhar/legion", Branch: branches[tc.open], Number: 42,
+				Base: "main", HeadSHA: "head-open", State: record.PullRequestOpen, Failing: []string{}})
+			stacked := record.PullRequest{Issue: root.Key, Repo: "sjawhar/legion", Branch: branches[tc.stacked], Number: 45,
+				Base: "legion/LEGION-999", HeadSHA: "head-stacked", State: record.PullRequestOpen, Failing: []string{}}
+			seedPR(t, pool, stacked)
+			token := claim.Token(treeRoleToken(t, root.Key, claim.RoleMerger))
+			seedRunAt(t, pool, root.Key, root.Generation, merge.StepPlace(tc.open), token, record.RunEntry{Entry: 1}, stepClock, true)
+			seedRuleSuspendedOwner(t, pool, "legion", root.Key, claim.RoleMerger)
+			seedTreeLifecycle(t, pool, root.Key)
+			engine := returnEngine()
+			if owners := bootOwners(t, pool, engine); len(owners) != 1 || owners[0].scope.Task() != "a" {
+				t.Fatalf("premise: the boot's owners %+v while both pull requests are open, want the merger on a's merge, the first", owners)
+			}
+
+			stacked.State, stacked.MergeSHA, stacked.MergedAt, stacked.MergedIntoIssueBase = record.PullRequestMerged, "merge-stacked", stepClock, true
+			seedPR(t, pool, stacked)
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error { return engine.sweepMerged(ctx, tx) })
+			if owners := bootOwners(t, pool, engine); len(owners) != 1 || owners[0].scope.Task() != tc.open {
+				t.Fatalf("after %s's merge into another issue's branch and the boot's sweep, the boot's owners %+v, want the merger on %s's merge: its #42 is open",
+					tc.stacked, owners, tc.open)
 			}
 		})
 	}

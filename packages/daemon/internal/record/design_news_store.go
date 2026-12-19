@@ -77,10 +77,10 @@ const gateApprovals = `coalesce(jsonb_object_agg(step, approved_version) filter 
 // approval is left out, which is a version the record does not know (DesignTold.Took). The versions
 // are read in the statement that writes them, from the rows the caller's transaction holds, so the
 // baseline is the gate as that transaction leaves it: the write that opens the tree's gate for the
-// first time (workflow's putGateTold), or the hand-over of a gate to a re-admitted root (admit's
-// readmit). A row of a step that is not one of DesignSteps, a `decisions` row an earlier release
-// wrote, is left out, as every read of the gate rows leaves it (Postgres.GatesOf), so the row it
-// writes takes no version of that step.
+// first time (workflow's putGateTold), or an orphan's carry of a gate to its re-admitted root
+// (admit's readmit). A row of a step that is not one of DesignSteps, a `decisions` row an earlier
+// release wrote, is left out, as every read of the gate rows leaves it (Postgres.GatesOf), so the
+// row it writes takes no version of that step.
 func (s *Postgres) BaselineTold(ctx context.Context, tx pgx.Tx, issue, root string, at time.Time) error {
 	if _, err := tx.Exec(ctx, `insert into design_news_told (issue, audience, versions, opening_owed, told_at)
 		select $1::text, 'architect', `+gateApprovals+`, false, $3::timestamptz
@@ -311,8 +311,8 @@ func (s *Postgres) FillTold(ctx context.Context, tx pgx.Tx, issue string, audien
 // root's gate rows, every member with the root among them, their told rows, their open runs
 // (Store.OpenRuns, in one read for the whole tree), and whether each member's pull request has
 // merged, read from the pull request's own state whatever phase the member stands in, in one
-// read for the whole tree (Store.PullRequestsOf). A merge into another issue's branch
-// (PullRequest.MergedIntoIssueBase) is no merge of the member, which is not merged.
+// read for the whole tree (Store.PullRequestsOf). A merge into another issue's branch that is no
+// merge of the member (MergedIntoIssueBranch) leaves it not merged.
 // Every reader of a tree's owed news reads its facts here, so the opening, a phase move, the
 // reconcile, a start, the merger's hold, the sweep and the root architect's summary weigh one rule
 // over one read.

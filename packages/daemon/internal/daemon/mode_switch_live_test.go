@@ -11,9 +11,9 @@
 //     gate there, which hands the root to the person, and the root waits on them
 //     (awaiting_person); the person approves version 1, and the run keeps the resume task that
 //     stands for the notice, the first prompt the architect's transcript holds after the approval;
-//   - the first root's architect releases its child once its gate is open, the daemon starts the
-//     child's first phase and its own architect, and the run keeps that architect's composed
-//     prompt, the file its launch names.
+//   - the first root's architect sets its child todo in Dispatch (`dispatch issue-update`) once
+//     its gate is open, the daemon starts the child's first phase and its own architect, and the
+//     run keeps that architect's composed prompt, the file its launch names.
 //
 // The architects' acts are the driver's script on the stand-in in every run: what the run keeps
 // is the daemon's, the notice, the resume task and the composed prompt, and no architect model's
@@ -192,17 +192,18 @@ func (w *archWorld) msAwaitCall(pane, op string, within time.Duration) {
 }
 
 // msScript is the architects' script: the approved root's registers its gate at version 1 and,
-// once told design-approved, releases its child; the waiting root's requests approval of version
-// 1, registers the gate there and waits; the child's architect and every worker wait. The
-// design-approved notice can come with other Envoy messages in one turn (a catch-up before it, a
-// children-first after it), so the approved root reads it among the turn's recent messages.
+// once told design-approved, sets its child todo in Dispatch, from triage, with `dispatch
+// issue-update`; the waiting root's requests approval of version 1, registers the gate there and
+// waits; the child's architect and every worker wait. The design-approved notice can come with
+// other Envoy messages in one turn (a catch-up before it, a children-first after it), so the
+// approved root reads it among the turn's recent messages.
 func (w *archWorld) msScript(approved, waiting, child archIssue) {
 	w.stand.set("approved", func(req *archRequest) archAnswer {
 		switch {
 		case req.called("legion") == 0:
 			return archTool("legion", map[string]any{"op": "register_gate", "issue": approved.Key, "artifactId": approved.Primary, "version": 1})
-		case strings.Contains(req.recent, "design-approved") && req.called("legion") < 2:
-			return archTool("legion", map[string]any{"op": "release_children", "issues": []any{child.Key}})
+		case strings.Contains(req.recent, "design-approved") && req.called("bash") == 0:
+			return archTool("bash", map[string]any{"command": "dispatch issue-update --issue " + child.Key + " --status todo"})
 		}
 		return archSay("WAITING for the person's review of version 1.")
 	})

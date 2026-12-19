@@ -54,11 +54,11 @@ const adoptionProject = "LEGION"
 // The issues the cases drive, one tree each. The production check's look runs under checkRoot's
 // closed root.
 const (
-	adoptionWaitingRoot   = "LEGION-2602"
-	adoptionLingeringRoot = "LEGION-2603"
-	adoptionMember        = "LEGION-2604"
-	adoptionTestingRoot   = "LEGION-2605"
-	adoptionPlanningRoot  = "LEGION-2606"
+	adoptionWaitingRoot  = "LEGION-2602"
+	adoptionParkedRoot   = "LEGION-2603"
+	adoptionMember       = "LEGION-2604"
+	adoptionTestingRoot  = "LEGION-2605"
+	adoptionPlanningRoot = "LEGION-2606"
 )
 
 // adoptionRig is one daemon's workflow and supervision over a database of its own: the record
@@ -138,7 +138,7 @@ func (r *adoptionRig) put(issues ...record.Issue) {
 }
 
 // openTree opens root's tree lifecycle as admission opened it when the tree first ran, which a
-// tree keeps through its linger: every claim of it is bound to that lifecycle.
+// tree keeps after its root left the workflow: every claim of it is bound to that lifecycle.
 func (r *adoptionRig) openTree(root string) {
 	r.t.Helper()
 	if _, err := r.st.OpenTreeLifecycle(r.ctx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
@@ -163,7 +163,7 @@ func (r *adoptionRig) live(tree, issue string, role claim.Role) supervise.Claim 
 		PluginContract: r.sup.deps.PluginContract, Locator: workingPane(token)}
 }
 
-// suspended is the claim of issue's role as a close or a linger leaves it: suspended by the daemon
+// suspended is the claim of issue's role as a root's leave leaves it: suspended by the daemon
 // with its session kept, so the start that brings it back resumes that session.
 func (r *adoptionRig) suspended(tree, issue string, role claim.Role) supervise.Claim {
 	r.t.Helper()
@@ -385,7 +385,7 @@ func TestOnlyThePhaseOwnersTaskAdoptsTheWorkingCopy(t *testing.T) {
 // The checking role reads production with the working copy as the issue's last phase left it; it
 // commits nothing for a phase, so nothing adopts. The look here is the wake a pending report named,
 // coming due as the fact its check_wake row applies (the outbox's checkWake), under a closed root
-// whose linger suspended the implementer the check records: the look's start resumes it and its
+// whose leave suspended the implementer the check records: the look's start resumes it and its
 // ready sends the look.
 func aLookAdoptsNothing(r *adoptionRig) {
 	root := checkRoot()
@@ -431,19 +431,18 @@ func theArchitectsStartAdoptsNothing(r *adoptionRig) {
 	r.wantSent(adoptionWaitingRoot, claim.RoleArchitect, start.ID)
 }
 
-// aReadmissionAdoptsForThePhaseOwnerAlone: a person sets a closed root back to `todo` inside its
-// linger, and the promotion that re-admits it brings back every role of its mid-phase child that
-// has run (admit's startMidPhaseMembers). The owner of the child's phase is given the task that
-// carries the phase on, on a start that names the phase, and adopts for it. Every other role comes
-// back on a start that names the phase too, but carries no task, so nothing is sent to it and
-// nothing adopted for it: such a role is brought back so that a person can talk to it, and the
-// commits of the phase are the owner's.
+// aReadmissionAdoptsForThePhaseOwnerAlone: a person sets a parked root back to `todo`, its tree's
+// claims suspended as the park left them, and the promotion that re-admits it brings back every
+// role of its mid-phase child that has run (admit's startMidPhaseMembers). The owner of the
+// child's phase is given the task that carries the phase on, on a start that names the phase, and
+// adopts for it. Every other role comes back on a start that names the phase too, but carries no
+// task, so nothing is sent to it and nothing adopted for it: such a role is brought back so that a
+// person can talk to it, and the commits of the phase are the owner's.
 func aReadmissionAdoptsForThePhaseOwnerAlone(r *adoptionRig) {
 	others := []claim.Role{claim.RolePlanner, claim.RoleTester}
-	until := time.Now().Add(time.Hour)
-	root := record.Issue{Key: adoptionLingeringRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: adoptionProject, Tree: adoptionLingeringRoot, Title: "Workflow", Phase: phase.Done, Generation: 3, Status: "done",
-		Rank: "U", LingerUntil: &until, LastDispatchSeq: 5, HandedOver: true}
+	root := record.Issue{Key: adoptionParkedRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: adoptionProject, Tree: adoptionParkedRoot, Title: "Workflow", Phase: phase.Done, Generation: 3, Status: "backlog",
+		Rank: "U", LastDispatchSeq: 5, HandedOver: true}
 	parent := root.Key
 	r.put(root, record.Issue{Key: adoptionMember, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: adoptionProject, Tree: root.Key, Parent: &parent, Title: "Child", Phase: phase.Implementing, Generation: 1,

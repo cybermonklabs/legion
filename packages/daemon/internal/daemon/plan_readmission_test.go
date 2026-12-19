@@ -6,7 +6,7 @@ package daemon
 
 import (
 	"context"
-	"fmt"
+	"encoding/json"
 	"net/http"
 	"reflect"
 	"slices"
@@ -23,22 +23,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // The architect of a tree gives the plan `implementer reviewer` for a child the daemon has not
 // recorded, which stores it at generation 0. The root walks its own plan to its merge, where it
-// waits in verifying, since the child in backlog holds its close (Dispatch lists it open). A person
-// closes the root, the linger closes its tree, and a person sets the root todo again. The root's
-// work merged, so that request starts the root's next change at generation 2 (D17 of the
+// waits in verifying, since the child in triage holds its close (Dispatch lists it open). A person
+// closes the root, which queues the close of its tree, and a person sets the root todo again. The
+// root's work merged, so that request starts the root's next change at generation 2 (D17 of the
 // done-by-checks plan, admission's continuation mode): no clear runs, and the gate stands. The
 // child's rows at generation 0 stand as given, and the root's plan stays at generation 1 as it ran.
 // The architect of a tree is the claim of its root's key at every generation
 // (record.ArchitectOfTree), so the root's architect, which the change's promotion resumes, still
-// owns both plans. The change's first phase waits on the open child (awaiting_children, D10), and
-// the architect's release of the child starts the child at implementing, the first step of the
-// plan given for it, carried to the child's generation from its start; no planner of the child
-// runs. The control: the same release of a child its owner gave no plan starts planning, the first
-// of the project's default steps, and runs no implementer.
+// owns both plans. Nothing shows the daemon the child before the change's first phase, planning,
+// starts: the rig relays no Dispatch event of it, and no controller tick runs until the test sends
+// one. That tick's read of Dispatch lists the open child under the root, and the root plans on,
+// since an open child holds a parent's next start and stops no phase under way. The architect's
+// own todo on the child in Dispatch, from triage, then starts the child at implementing, the first
+// step of the plan given for it, carried to the child's generation from its start; no planner of
+// the child runs. The control: the same todo on a child its owner gave no plan starts planning, the
+// first of the project's default steps, and runs no implementer.
 func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -51,9 +55,11 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 		{"control: a child its owner gave no plan starts planning", false, phase.Planning, claim.RolePlanner, claim.RoleImplementer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
+			ticks := make(chan time.Time)
+			r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{},
+				func(r *ownerStepsRig) { r.tune = func(o *overrides) { o.controllerTicks = ticks } })
 			root, architect := r.key, r.token(claim.RoleArchitect)
-			child := r.childInBacklog()
+			child := r.childFiledInTriage()
 			var given *record.StoredPlan
 			if tc.given {
 				artifact := r.documentOf(child, "plan.md", planOf("implementer", "reviewer"))
@@ -71,7 +77,7 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 			r.walkSteps([]string{"implementer", "reviewer"})
 			r.waitPhaseOf(root, phase.Verifying)
 			r.doneByPerson()
-			r.waitLingerEnded(1)
+			r.waitTreeClosed(1)
 			ran := r.storedPlan(root, 1)
 			if ran == nil || len(ran.Tasks) != 1 || ran.Tasks[0].State != record.TaskDone {
 				t.Fatalf("the plan of %s at generation 1 after its merge = %+v, want its task a done", root, ran)
@@ -80,16 +86,14 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 			launched := len(r.launchesOfRole(claim.RoleArchitect))
 			r.todoAgain()
 			// The root's work merged, so the person's todo starts one next change of it at generation 2
-			// (D17), whose first phase waits on the child open in backlog (D10): held at admitted, or in
-			// awaiting_children holding that start. D17's opposite of the re-admission: no clear runs,
-			// so the gate stays approved and needs no new opening, and the change is the one next
-			// change of the root.
-			var stands api.Issue
-			if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-				stands = r.d.state().Issues[root]
-				return stands.Generation == 2 && (stands.Phase == phase.AwaitingChildren || stands.Phase == phase.Admitted)
-			}) {
-				t.Fatalf("%s stands in %q at generation %d, want its next change at generation 2 waiting on its open child", root, stands.Phase, stands.Generation)
+			// (D17). D17's opposite of the re-admission: no clear runs, so the gate stays approved and
+			// needs no new opening, and the change is the one next change of the root.
+			r.waitStands(root, 2, phase.Planning)
+			ticks <- time.Now()
+			r.waitChildCopied(root, child)
+			if stands := r.d.state().Issues[root]; stands.Generation != 2 || stands.Phase != phase.Planning {
+				t.Fatalf("%s stands in %q at generation %d once the daemon reads its open child %s, want planning at generation 2: an open child stops no phase under way",
+					root, stands.Phase, stands.Generation, child)
 			}
 			r.wantOneNextChangeOnItsKeptGate(root, 2)
 			if got := r.storedPlan(child, 0); !reflect.DeepEqual(got, given) {
@@ -102,18 +106,15 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 				t.Fatalf("%s is recorded before its release, want it unrecorded", child)
 			}
 
-			// The linger's close of the tree suspended the architect, and the change's promotion resumes
-			// it in its own session, whose pane comes up in that launch (reattach).
+			// The root's leave suspended the architect and its tree's close retired it; the change's
+			// promotion relaunches it in its own session, whose pane comes up in that launch
+			// (reattach).
 			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the resume of "+string(architect), func() bool {
 				return len(r.launchesOfRole(claim.RoleArchitect)) > launched
 			})
 			r.reattach(r.worker(claim.RoleArchitect))
 
-			status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release",
-				api.WaveReleaseRequest{GrantID: r.worker(claim.RoleArchitect).grant(), Issues: []string{child}}, false)
-			if status != http.StatusOK {
-				t.Fatalf("release_children of %s = %d %s, want 200", child, status, body)
-			}
+			r.architectSetsChildTodo(child)
 			r.waitPhaseOf(child, tc.first)
 			r.awaitLaunch(r.tokenOf(child, tc.starts))
 			if launches := r.issueLaunches(child); slices.Contains(launches, "Spawn "+string(tc.none)) || slices.Contains(launches, "Resume "+string(tc.none)) {
@@ -175,16 +176,43 @@ func (r *ownerStepsRig) wantOneNextChangeOnItsKeptGate(issue string, generation 
 	}
 }
 
-// childInBacklog creates a child of the walk's issue in Dispatch, as a person, and moves it to
-// backlog, where an architect's release_children takes it from. The daemon records nothing of it
-// until that release. It answers the child's key.
-func (r *ownerStepsRig) childInBacklog() string {
+// childFiledInTriage creates a child of the walk's issue in Dispatch, as a person, which Dispatch
+// creates in triage, where its architect's own todo takes it from (architectSetsChildTodo). The
+// daemon records nothing of it until that todo. It answers the child's key.
+func (r *ownerStepsRig) childFiledInTriage() string {
 	r.t.Helper()
-	var created createdIssue
+	var created struct {
+		createdIssue
+		Status string `json:"status"`
+	}
 	r.person(http.MethodPost, "/api/v1/issues", map[string]any{"project": r.cfg.Project, "title": "A child released after its root runs again",
 		"parent": r.key}, http.StatusCreated, &created)
-	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "backlog"}, http.StatusOK, nil)
+	if created.Status != "triage" {
+		r.t.Fatalf("Dispatch created the child %s of %s at %s, want triage", created.Key, r.key, created.Status)
+	}
 	return created.Key
+}
+
+// architectSetsChildTodo is the session of the walk's issue's architect setting child todo in
+// Dispatch itself, as `dispatch issue-update --status todo` writes it from triage (design row 14,
+// R35), and the relay of the issue.updated event Dispatch stores for that write, whose actor is
+// that session (relayIssueEvent).
+func (r *ownerStepsRig) architectSetsChildTodo(child string) {
+	t := r.t
+	t.Helper()
+	architect := r.worker(claim.RoleArchitect)
+	code, body := r.agent(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{
+		"status": "todo", "actor": map[string]string{"kind": "session", "id": architect.session},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("%s's todo on %s in Dispatch = %d %s, want 200", architect.token, child, code, body)
+	}
+	var moved createdIssue
+	if err := json.Unmarshal(body, &moved); err != nil {
+		t.Fatalf("decode %s's todo on %s from %s: %v", architect.token, child, body, err)
+	}
+	r.relayIssueEvent(child, "todo", "issue.updated", moved)
+	t.Logf("%s set %s todo in Dispatch at sequence %d", architect.token, child, moved.LastSeq)
 }
 
 // storedPlan is the plan of issue at generation as the daemon's store holds it, nil for none.
@@ -202,6 +230,24 @@ func (r *ownerStepsRig) storedPlan(issue string, generation uint64) *record.Stor
 	return stored
 }
 
+// waitChildCopied waits for the daemon's copy of Dispatch to hold child under parent
+// (record.Store.DispatchChildren), which for a child the rig relays no event of only a read of
+// Dispatch writes.
+func (r *ownerStepsRig) waitChildCopied(parent, child string) {
+	r.t.Helper()
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the daemon's copy of "+child+" under "+parent, func() bool {
+		var copied bool
+		if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			children, err := r.records.DispatchChildren(ctx, tx, []string{parent})
+			copied = slices.ContainsFunc(children[parent], func(row record.DispatchIssueRow) bool { return row.Key == child })
+			return err
+		}); err != nil {
+			r.t.Fatalf("read the copy's children of %s: %v", parent, err)
+		}
+		return copied
+	})
+}
+
 // stepRoles is the roles of steps in their order, one space between two.
 func stepRoles(steps []record.PlanStep) string {
 	roles := make([]string, len(steps))
@@ -211,17 +257,17 @@ func stepRoles(steps []record.PlanStep) string {
 	return strings.Join(roles, " ")
 }
 
-// waitLingerEnded waits for the record to hold the end of the linger of the walk's issue at
-// generation as applied (intake.LingerExpired): the outbox applies it once the linger's time has
-// passed, and it closes the tree.
-func (r *stepRecordsRig) waitLingerEnded(generation uint64) {
+// waitTreeClosed waits for the record to hold the close of the tree of the walk's issue at
+// generation as applied (intake.CloseTree, under workflow.CloseTreeEventID): the root's done
+// queues it due at once, and the outbox applies it.
+func (r *stepRecordsRig) waitTreeClosed(generation uint64) {
 	r.t.Helper()
-	event := fmt.Sprintf("linger:%s:%d", r.key, generation)
-	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the end of the linger of "+r.key, func() bool {
+	event := workflow.CloseTreeEventID(r.key, generation)
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the close of the tree of "+r.key, func() bool {
 		var applied int
 		if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from processed_events where source = 'outbox' and event_id = $1`,
 			event).Scan(&applied); err != nil {
-			r.t.Fatalf("count the end of the linger of %s: %v", r.key, err)
+			r.t.Fatalf("count the close of the tree of %s: %v", r.key, err)
 		}
 		return applied == 1
 	})

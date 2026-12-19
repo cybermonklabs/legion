@@ -183,7 +183,7 @@ func TestControllerTickNamesTheSilentIssues(t *testing.T) {
 		}
 	})
 	// A merge moves its issue on to verifying (closeMerged), and a merger whose issue still stands
-	// in merging on a merged pull request, its phase over by the merge (workflow.PhaseFinished), is
+	// in merging on a merged pull request, its phase over by the merge (workflow.PhaseWorkerOwedTurn), is
 	// owed no turn however long it is quiet. Both roots here stand in merging with a merger silent
 	// as long; they differ in the state of their pull request alone, and the tick names the one
 	// whose merge is not done.

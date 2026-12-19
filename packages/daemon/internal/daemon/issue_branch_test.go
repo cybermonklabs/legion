@@ -279,9 +279,9 @@ func TestARefusedBranchCreateHoldsTheArchitectBackUntilACreatePasses(t *testing.
 	}
 }
 
-// A branch row of a generation the issue has left, or of a tree that lingers, asks GitHub for
-// nothing and finishes: a refused create of a parked tree never retries forever, and the starts it
-// held back meet their own fences.
+// A branch row of a generation the issue has left, or of a tree that has left the workflow, asks
+// GitHub for nothing and finishes: a refused create of a parked tree never retries forever, and the
+// starts it held back meet their own fences.
 func TestAnIssueBranchRowOfALeftRunFinishesWithoutACreate(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -289,12 +289,11 @@ func TestAnIssueBranchRowOfALeftRunFinishesWithoutACreate(t *testing.T) {
 	github := newBranchGitHub(t, nil, branchRefused)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, tokens: roleTokens{}, project: "legion",
 		githubAPI: github.url}
-	until := time.Now().Add(time.Hour)
 	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Admitted,
 		Generation: 2, Status: "in_progress", Rank: "U"})
 	parent := "LEGION-210"
-	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-210", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-210", Title: "Closed", Phase: phase.Done,
-		Generation: 1, Status: "backlog", Rank: "V", LingerUntil: &until})
+	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-210", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-210", Title: "Parked", Phase: phase.Done,
+		Generation: 1, Status: "backlog", Rank: "V"})
 	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-211", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-210", Parent: &parent, Title: "Child",
 		Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "W"})
 

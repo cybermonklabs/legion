@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+    The `legion` tool's `release_children` and `rerun_child` are removed. An architect sets its child
+    todo in Dispatch itself while the child is in triage, and only a person or the controller reopens a
+    closed child: for new work the architect adds a task to its plan, or asks a person to file a new
+    child. The description gives the new rule for ending a child: Dispatch refuses every other status
+    an architect writes on a child, and the controller (`escalate`) or a person cancels, defers or
+    redistributes a child.
+time: 2026-12-14T09:05:27Z
+custom:
+    Issue: INFRA-3570

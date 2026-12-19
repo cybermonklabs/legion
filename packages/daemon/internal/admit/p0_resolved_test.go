@@ -292,7 +292,7 @@ func TestAMemberMovedIntoOrOutOfAP0ChainWithNoEditOfItsOwn(t *testing.T) {
 		moved := issue(t, pool, "LEGION-1").MovedAt
 
 		later := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-			Linger: time.Hour, Clock: func() time.Time { return moved.Add(time.Hour) }}, nil)
+			Clock: func() time.Time { return moved.Add(time.Hour) }}, nil)
 		apply(t, pool, admission, "out", resolvedEvent(t, "LEGION-1", "in_progress", "A", 2, resolvedFrom(record.P2), "resolved_priority"), later)
 		if got := issue(t, pool, "LEGION-1").MovedAt; !got.Equal(moved) {
 			t.Fatalf("LEGION-1's movement mark moved from %s to %s on an update of its resolved priority alone, want it kept", moved, got)

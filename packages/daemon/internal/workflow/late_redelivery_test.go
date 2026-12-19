@@ -201,7 +201,7 @@ func TestALateEventOfAMergedPullRequestChangesNothing(t *testing.T) {
 			seedLateIssue(t, pool, phase.Merging, "retro", redRecord(record.PullRequestOpen, "head-c", merged.Add(-2*time.Hour)),
 				record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleMerger, Claim: "merge-claim", HandoffCommit: "head-c"})
 			seedTreeLifecycle(t, pool, "LEGION-208")
-			apply := githubFacts(t, pool, New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return now }}, nil))
+			apply := githubFacts(t, pool, New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return now }}, nil))
 			apply("merged-read", lateMerged)
 			assertPhase(t, pool, phase.Verifying)
 			if got := len(issueOutboxOf(t, pool, "LEGION-208", "close_read")); got != 1 {
@@ -271,11 +271,11 @@ func TestALateReviewOlderThanTheNewestChangesNothing(t *testing.T) {
 // it reviewed and round 2 (entry 2) stands at that same head, raised at raised.
 //
 // What the rule leaves deciding: the review App's review of the earlier entry whose submission
-// time is after the raise, which is the reviewer's review of the round that stands after a carried
-// hand-over's promotion raised its entry in the middle of that round, and is also a late review
-// whose GitHub time runs ahead of the daemon's clock (decided only when its footer names the
-// current head, refusesRound); a footer that names no entry; a person's review with no submission
-// time; and any review submitted after the raise.
+// time is after the raise, which is the reviewer's review of the round that stands after the
+// promotion of a root an orphan's carry made raised its entry in the middle of that round, and is
+// also a late review whose GitHub time runs ahead of the daemon's clock (decided only when its
+// footer names the current head, refusesRound); a footer that names no entry; a person's review
+// with no submission time; and any review submitted after the raise.
 func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
 	t.Parallel()
 	raised := time.Date(2026, 9, 21, 0, 0, 0, 0, time.UTC)

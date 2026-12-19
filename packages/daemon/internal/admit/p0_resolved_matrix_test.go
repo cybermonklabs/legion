@@ -271,7 +271,7 @@ func TestEveryResolvedPriorityUnderARootOfEachPriority(t *testing.T) {
 
 // Every hold on a start but the cap stays for a P0 issue of each kind: a root without the legion
 // label, a root not in todo, a blocked_by link to an open issue, a closed design gate, an
-// ancestor's hold, a lingering tree and a paused project each keep it out of a slot at a cap its
+// ancestor's hold, a closed tree and a paused project each keep it out of a slot at a cap its
 // holders below P0 fill. Each case holds a free P0 root of the same kind beside the held one, which
 // does start, so a case in which nothing started would read as a pass that never ran.
 func TestEveryHoldButTheCapStaysForAnInheritedP0Issue(t *testing.T) {
@@ -303,11 +303,10 @@ func TestEveryHoldButTheCapStaysForAnInheritedP0Issue(t *testing.T) {
 				{name: "an ancestor's hold", seed: func(t *testing.T, pool *pgxpool.Pool) {
 					p0Queued(t, pool, held, "C", record.NoPriority, func(issue *record.Issue) { k.shape(issue); issue.Ancestry = []string{"LEGION-1"} })
 				}},
-				{name: "a lingering tree", seed: func(t *testing.T, pool *pgxpool.Pool) {
-					until := fixedNow.Add(time.Hour)
+				{name: "a closed tree", seed: func(t *testing.T, pool *pgxpool.Pool) {
 					putIssue(t, pool, record.Issue{Key: "LEGION-40", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-						Project: testProject, Title: "a lingering root", Tree: "LEGION-40", Phase: phase.Done, Generation: 1, Status: "done",
-						Rank: "Bz", HandedOver: true, LingerUntil: &until, LastDispatchSeq: 1})
+						Project: testProject, Title: "a closed root", Tree: "LEGION-40", Phase: phase.Done, Generation: 1, Status: "done",
+						Rank: "Bz", HandedOver: true, LastDispatchSeq: 1})
 					matrixMember(t, pool, "LEGION-40", held, "C", phase.Admitted, "todo", k.shape)
 				}},
 			} {
@@ -1088,7 +1087,7 @@ func TestAResolvedOnlyUpdateMovesNoTreeClock(t *testing.T) {
 
 // An event older than a read the daemon takes as a fact (decision 2 of the plan) leaves that read's
 // resolved priority, whether the event carries another or none: the view of an unrecorded issue
-// (intake's settleObserved), release_children's observed child, and the issue a status write
+// (intake's settleObserved), an observed child, and the issue a status write
 // returns (intake.OwnStatusWrite). Each read is at sequence 5 with a P0 from outside; the event at
 // sequence 4 carries a P2 from another issue, or, from an older Dispatch, no resolved priority at
 // all. The pass after it still counts the issue as a P0 holder at a cap a holder below P0 fills.
@@ -1132,7 +1131,7 @@ func TestAnOlderEventLeavesEachReadsResolvedPriority(t *testing.T) {
 					HandedOver: true, LastSeq: 5, ResolvedRepo: "acme/widgets", Resolved: served}))
 				keeps(t, pool, admission, "LEGION-9")
 			})
-			t.Run("release_children's observed child", func(t *testing.T) {
+			t.Run("an observed child", func(t *testing.T) {
 				pool := migratedPool(t)
 				admission := quiet(t, 1)
 				p0Holder(t, pool, "LEGION-1", "A", record.P1)

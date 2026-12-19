@@ -128,7 +128,7 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 					promotesTheReviewer(t, pool, engine, engine.now().Add(time.Hour))
 					return pool, ""
 				}
-				// A carried hand-over keeps the reviewed commit, and its promotion raises the entry.
+				// A carried orphan keeps the reviewed commit, and its promotion raises the entry.
 				pool, engine, _ := reviewRoundTwo(t)
 				outboxRan(t, pool)
 				carried := issueRecord(t, pool, "LEGION-208")

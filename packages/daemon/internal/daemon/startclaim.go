@@ -75,7 +75,7 @@ func suspendClaim(ctx context.Context, machine *supervise.Machine, request super
 // afterCloseStart is whether payload is a start that runs after the issue's close: the agent of the
 // retro Legion runs then (payload.RetroRun), or the tree root's architect woken for a finding of it
 // (payload.RetroWake). Such a start is fenced on its run's open retro, not the issue's generation
-// and phase, and runs in a tree past its linger.
+// and phase, and runs in a tree that left the workflow, its close applied or not.
 func afterCloseStart(payload record.SuperviseRequest) bool {
 	return payload.RetroRun > 0 || payload.RetroWake
 }

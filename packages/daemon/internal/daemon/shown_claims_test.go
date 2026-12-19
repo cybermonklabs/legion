@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -16,26 +15,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func TestTheStateReadsRetiredClaimsOfOpenAndLingeringTreesOnly(t *testing.T) {
+// The state, its observed view and the operator's list read retired claims of open trees only: a
+// root that left the workflow, parked or closed, shows its tree's retired claims no longer.
+func TestTheStateReadsRetiredClaimsOfOpenTreesOnly(t *testing.T) {
 	t.Parallel()
 	r := newObservedRig(t)
 	ctx := context.Background()
-	now := time.Now().UTC()
-	r.src.now = func() time.Time { return now }
 	_, err := r.claims.Pool().Exec(ctx, `
-insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until) values
- ('LEGION-99001', 'LEGION-99001', 'LEGION', 'open', 'implementing', 0, 'in_progress', '99001', 0, null),
- ('LEGION-99002', 'LEGION-99002', 'LEGION', 'lingering', 'done', 0, 'done', '99002', 0, $1),
- ('LEGION-99003', 'LEGION-99003', 'LEGION', 'ended', 'done', 0, 'done', '99003', 0, $2),
- ('LEGION-99004', 'LEGION-99004', 'LEGION', 'boundary', 'done', 0, 'done', '99004', 0, $3)`, now.Add(time.Hour), now.Add(-time.Second), now)
+insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+ ('LEGION-99001', 'LEGION-99001', 'LEGION', 'open', 'implementing', 0, 'in_progress', '99001', 0),
+ ('LEGION-99002', 'LEGION-99002', 'LEGION', 'parked', 'done', 0, 'backlog', '99002', 0),
+ ('LEGION-99003', 'LEGION-99003', 'LEGION', 'ended', 'done', 0, 'done', '99003', 0)`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = r.claims.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state, failure, failure_cause, launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
  ('shown-open', 'legion', 'LEGION-99001', 'LEGION-99001', 'tester', 0, '', '', 'retired', 'the recorded failure', 'died', 0, 0, 0, 0),
- ('shown-lingering', 'legion', 'LEGION-99002', 'LEGION-99002', 'tester', 0, '', '', 'retired', '', '', 0, 0, 0, 0),
- ('shown-ended', 'legion', 'LEGION-99003', 'LEGION-99003', 'tester', 0, '', '', 'retired', '', '', 0, 0, 0, 0),
- ('shown-boundary', 'legion', 'LEGION-99004', 'LEGION-99004', 'tester', 0, '', '', 'retired', '', '', 0, 0, 0, 0)`)
+ ('shown-parked', 'legion', 'LEGION-99002', 'LEGION-99002', 'tester', 0, '', '', 'retired', '', '', 0, 0, 0, 0),
+ ('shown-ended', 'legion', 'LEGION-99003', 'LEGION-99003', 'tester', 0, '', '', 'retired', '', '', 0, 0, 0, 0)`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,32 +52,27 @@ insert into issues (key, tree, project, title, phase, generation, status, rank, 
 			for _, c := range claims {
 				got[c.Token] = c
 			}
-			for _, token := range []claim.Token{"shown-open", "shown-lingering"} {
-				if _, ok := got[token]; !ok {
-					t.Errorf("missing %s", token)
-				}
+			if _, ok := got["shown-open"]; !ok {
+				t.Error("missing shown-open")
 			}
 			if got["shown-open"].Failure != "the recorded failure" {
 				t.Errorf("open tree's failure = %q", got["shown-open"].Failure)
 			}
-			for _, token := range []claim.Token{"shown-ended", "shown-boundary"} {
+			for _, token := range []claim.Token{"shown-parked", "shown-ended"} {
 				if _, ok := got[token]; ok {
-					t.Errorf("included %s after its linger ended", token)
+					t.Errorf("included %s, whose tree left the workflow", token)
 				}
 			}
-			for _, issue := range []string{"LEGION-99001", "LEGION-99002"} {
-				worker, ok := view.Issues[issue].Workers[claim.RoleTester]
-				if !ok || worker.Claim.State != "retired" {
-					t.Errorf("%s view omits its retired tester: %+v", issue, worker)
-				}
+			if worker, ok := view.Issues["LEGION-99001"].Workers[claim.RoleTester]; !ok || worker.Claim.State != "retired" {
+				t.Errorf("LEGION-99001 view omits its retired tester: %+v", worker)
 			}
 			open := view.Issues["LEGION-99001"].Workers[claim.RoleTester].Claim.Failure
 			if open == nil || open.Detail != "the recorded failure" {
 				t.Errorf("open tree's projected failure = %+v", open)
 			}
-			for _, issue := range []string{"LEGION-99003", "LEGION-99004"} {
+			for _, issue := range []string{"LEGION-99002", "LEGION-99003"} {
 				if _, ok := view.Issues[issue].Workers[claim.RoleTester]; ok {
-					t.Errorf("%s view includes its ended retired tester", issue)
+					t.Errorf("%s view includes the retired tester of a tree that left the workflow", issue)
 				}
 			}
 		})
@@ -124,12 +116,10 @@ insert into issues (key, tree, project, title, phase, generation, status, rank, 
 	if !slices.Equal(all, paged) {
 		t.Errorf("paged list differs from unfiltered list: %v != %v", paged, all)
 	}
-	for _, token := range []claim.Token{"shown-open", "shown-lingering"} {
-		if !slices.Contains(all, token) {
-			t.Errorf("operator list omitted %s", token)
-		}
+	if !slices.Contains(all, "shown-open") {
+		t.Error("operator list omitted shown-open")
 	}
-	for _, token := range []claim.Token{"shown-ended", "shown-boundary"} {
+	for _, token := range []claim.Token{"shown-parked", "shown-ended"} {
 		if slices.Contains(all, token) {
 			t.Errorf("operator list included %s", token)
 		}

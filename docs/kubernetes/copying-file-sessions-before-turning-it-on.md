@@ -10,7 +10,7 @@ Either marker permits the reap.
 Without a database marker, the daemon refuses when a matching claim records a session; it has no providers-Secret read permission or session-store connection, so it cannot inspect the session database.
 Its refusal names the claim, session, and volume.
 To keep the session's contents, save that claim's issue with `legion claims list --issue <ISSUE> --json --operator-token-file <file> > claims.json`, then run the import procedure below with that file and its tree.
-The issue-keyed list includes retired claims even after the tree's linger has ended.
+The issue-keyed list includes retired claims even after the tree has left the workflow.
 After the import, [clear the stopped claim's recorded session](starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged).
 When `issue_close` already cleared its resume path, the importer searches `<tree-volume>/sessions/*/*_<session>.jsonl` by the retained session id; exactly one match imports, no match reports the claim and id, and several matches are refused.
 Only clearing that record permits the reap.

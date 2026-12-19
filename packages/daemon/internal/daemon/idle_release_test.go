@@ -238,11 +238,11 @@ func newIdleRig(t *testing.T) *idleRig {
 }
 
 // newIdleRigIn is newIdleRig with the issue standing in at: implementing, as every other test of
-// the rig has it, or awaiting_children, where the admission pass stopped the implementer's phase
-// because a Dispatch child of the issue is open. The pass retired the task the implementer held
-// for the phase it stopped (supervise.Machine.RetireStoppedTask), so its claim there holds none,
-// and the rest of the pod is the same pod: one live implementer in its own session, idle, on the
-// daemon's plugin contract and the configured image.
+// the rig has it, or awaiting_children, where a review's request for changes held the start of
+// implementing because a Dispatch child of the issue is open. The implementer's claim there holds
+// no task, since its last one ended with its completion, and the rest of the pod is the same pod:
+// one live implementer in its own session, idle, on the daemon's plugin contract and the
+// configured image.
 func newIdleRigIn(t *testing.T, at phase.Phase) *idleRig {
 	t.Helper()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -251,7 +251,7 @@ func newIdleRigIn(t *testing.T, at phase.Phase) *idleRig {
 	if at == phase.AwaitingChildren {
 		waited := time.Now().UTC().Add(-time.Hour)
 		issue.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: "implement it",
-			Reason: endedTheImplementersPhase.Reason, Since: waited}
+			Reason: "a review asked for changes, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)", Since: waited}
 		issue.ChildrenWaitedAt = &waited
 	}
 	return newIdleRigOf(t, issue)

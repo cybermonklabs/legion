@@ -350,7 +350,7 @@ func TestAHeldTaskIsNotToldItsPullRequestIsMissing(t *testing.T) {
 // The read of an issue's pull request judges, of a plan of any count of tasks, the task a
 // completion names, else the task of the implementer's run (implementerTask) where the plan holds
 // that task, else, for an implementer that ran no step, or ran one of a task a later version took
-// off the plan, the task that merges (record.StoredPlan.MergingTask); and the issue's own work, the
+// off the plan, the plan's one task that merges (record.StoredPlan.SoleMerge); and the issue's own work, the
 // zero task, where the issue has no plan rows. A named task the plan does not hold judges none, and
 // so does an implementer that ran no task of a plan in which no task merges.
 //

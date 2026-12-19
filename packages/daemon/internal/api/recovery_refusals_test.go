@@ -1546,7 +1546,7 @@ func suspensionHeldOverATurn(t *testing.T, h *harness) claim.Token {
 }
 
 // suspensionHeldOverATurnByTheDaemon is the same turn under the hold whose end is not a
-// suspension: the daemon's own suspend — its issue left the workflow, or its tree lingers —
+// suspension: the daemon's own suspend — its issue or its tree left the workflow —
 // reaches the claim in a turn, and the machine holds it exactly as it holds the operator's
 // (supervise's holdSuspension). What follows differs. A start run against the claim drops a
 // hold of the daemon's own rather than waiting it out, so the turn ends as any other turn does

@@ -5,6 +5,7 @@ package daemon
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -25,7 +26,7 @@ import (
 // whose actor is the daemon's, and the record keeps the committed done (workflow's
 // echoUnderClose). The parent keeps its phase, phase entry, slot and confirmed task across the
 // restart, the late echo, the done write and the close echo, and a person's reopen after both
-// echoes still holds it.
+// echoes holds its next start once its tester completes the round it works.
 func TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive(t *testing.T) {
 	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, before, mark := closeUnderTestingEcho(t, true)
@@ -54,14 +55,15 @@ func TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive(t *testing.T) {
 		return child != nil && child.DispatchStatus == "done" && child.LastDispatchSeq == r.seq && mirror.Status == "done"
 	})
 	r.parentKeeps(before, mark, "the close echo after the restart interrupted the parent")
-	// A person's reopen after both echoes is a move of the child's own, and it holds the parent.
+	// A person's reopen after both echoes is a move of the child's own, and it holds the parent's
+	// next start.
 	r.publishIssue(r.child, "todo", r.key, false)
 	testwait.Eventually(t, "the person's reopen to reach the child's record", func() bool {
 		child, _ := r.childAndMirror(r.child)
 		return child != nil && child.LastDispatchSeq == r.seq && child.Phase != phase.Done && record.InWorkflow(*child)
 	})
 	r.tick()
-	r.heldOn(r.child, "the person's reopen after the restart holds the parent")
+	r.nextStartHeld(r.child, "the person's reopen after the restart holds the parent")
 }
 
 // The same restart, but the stream never carries the echo of the daemon's testing write: only
@@ -76,7 +78,7 @@ func TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive(t *testing.T) {
 // no parent effect in the durable outbox history, before the restart and after it. Two further
 // caught-up restarts show a person's title edit and same-status write, without a new status change:
 // neither replaces the done or interrupts the parent. The done write and its echo still preserve
-// the parent's work, and a person's reopen after both echoes still holds it.
+// the parent's work, and a person's reopen after both echoes holds its next start.
 func TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive(t *testing.T) {
 	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, before, mark := closeUnderTestingEcho(t, true)
@@ -123,14 +125,15 @@ func TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive(t *te
 		return child != nil && child.DispatchStatus == "done" && child.LastDispatchSeq == r.seq && mirror.Status == "done" && mirror.Seq == r.seq
 	})
 	r.undisturbed(before, mark, "done", r.seq)
-	// A person's reopen after both echoes is a move of the child's own, and it holds the parent.
+	// A person's reopen after both echoes is a move of the child's own, and it holds the parent's
+	// next start.
 	r.publishIssue(r.child, "todo", r.key, false)
 	testwait.Eventually(t, "the person's reopen to reach the child's record", func() bool {
 		child, _ := r.childAndMirror(r.child)
 		return child != nil && child.LastDispatchSeq == r.seq && child.Phase != phase.Done && record.InWorkflow(*child)
 	})
 	r.tick()
-	r.heldOn(r.child, "the person's reopen after the caught-up restart holds the parent")
+	r.nextStartHeld(r.child, "the person's reopen after the caught-up restart holds the parent")
 }
 
 // The same caught-up restart, but a person moved the closed child to in_progress after the echo of
@@ -139,8 +142,8 @@ func TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive(t *te
 // preparation reads the log as above, and the newest status change at or below the listing's
 // sequence is the person's, so the listed fact carries no daemon author (listedWrite) though the
 // daemon wrote the status before it, and the listing applies the move as the move's own event
-// would: the record takes in_progress at the listing's sequence, and the open child holds its
-// parent at the next admission pass.
+// would: the record takes in_progress at the listing's sequence, and the open child holds the
+// parent's next start once its tester completes the round it works.
 func TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive(t *testing.T) {
 	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, before, mark := closeUnderTestingEcho(t, true)
@@ -165,13 +168,14 @@ func TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive(t *testing.T) {
 			moved, echo, child, mirror)
 	}
 	r.tick()
-	r.heldOn(r.child, "the person's in_progress the caught-up listing applied holds the parent")
+	r.nextStartHeld(r.child, "the person's in_progress the caught-up listing applied holds the parent")
 }
 
 // A testing echo is first applied through the real consumer, leaving the committed done and the
 // last observed Dispatch status testing. A person then moves away and back while no daemon runs,
 // with both moves retained only in HTTP history. The naturally caught-up listing must apply that
-// person's testing even though its endpoint equals the record's last observed Dispatch status.
+// person's testing even though its endpoint equals the record's last observed Dispatch status, and
+// the reopened child then holds the parent's next start.
 func TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive(t *testing.T) {
 	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, before, mark := closeUnderTestingEcho(t, true)
@@ -208,7 +212,7 @@ func TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive(t *testing
 	r.note("the person's history-only round trip from testing at %d through in_progress at %d to testing at %d applied: record %s at %d",
 		observed, away, back, child.Status, child.LastDispatchSeq)
 	r.tick()
-	r.heldOn(r.child, "the person's testing round trip the caught-up listing applied holds the parent")
+	r.nextStartHeld(r.child, "the person's testing round trip the caught-up listing applied holds the parent")
 }
 
 // dispatchCaughtUp fails unless the stopped daemon's Dispatch consumer stands caught up as the next
@@ -269,10 +273,10 @@ func (r *parentWaitsCloseLive) dispatchCaughtUp() {
 }
 
 // restart stops the daemon, runs between while none runs, and boots the next daemon on the same
-// store, broker, board and seams (tune), as a deploy restarts it. The parent's architect and
-// implementer reconnect with the boot tokens of their launches, as their panes' shims do, the
-// implementer still in the turn of its confirmed task. restart returns once the daemon holds the
-// implementer's claim working again.
+// store, broker, board and seams (tune), as a deploy restarts it. The parent's architect and phase
+// workers reconnect with the boot tokens of their launches, as their panes' shims do: the parent's
+// worker still in the turn of its confirmed task, and the others idle. restart returns once the
+// daemon holds the worker's claim working again.
 func (r *parentWaitsCloseLive) restart(between func()) {
 	r.t.Helper()
 	r.d.stop()
@@ -283,9 +287,13 @@ func (r *parentWaitsCloseLive) restart(between func()) {
 	r.apply = <-r.appliers
 	r.note("booted the daemon again on the same store, broker and Dispatch board")
 	r.arch.reconnect(false)
-	r.imp.reconnect(true)
-	testwait.Eventually(r.t, "the implementer's claim working again after the restart", func() bool {
-		return r.d.claim(r.imp.token).State == string(supervise.StateWorking)
+	for _, worker := range []*liveClaimant{r.imp, r.test} {
+		if worker != nil {
+			worker.reconnect(worker == r.worker)
+		}
+	}
+	testwait.Eventually(r.t, fmt.Sprintf("the %s's claim working again after the restart", r.worker.role), func() bool {
+		return r.d.claim(r.worker.token).State == string(supervise.StateWorking)
 	})
 }
 

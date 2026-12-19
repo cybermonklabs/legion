@@ -61,7 +61,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"the progress of a keyed attempt. A dry run returns the plan without writing. "+
 			"A refusal of the status change carries the changes that committed before it, but one "+
 			"answered before the options are read carries no changed. A close with include_children is taken "+
-			"from every credential that may write the project, and the parent-status rule judges it. "+
+			"from every credential that may write the project and may close each issue under it, and the "+
+			"parent-status rule judges it. "+statusRightsText+"The status-change form judges the status of each "+
+			"issue it writes in this way before its first write, a dry run's too. "+legionLabelRightsText+
 			"When the request's credential names one project, "+
 			"the status-change form leaves out each issue of a private project that the credential does not name, "+
 			"and each issue that it reaches only through such an issue (a descendant below it, or an ancestor above "+
@@ -85,7 +87,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"a move of an issue that keeps a priority of its own does, and a move that sets no parent (parent null) "+
 			"needs no p0 either, since a detach only turns a priority that the issue took from above into none; nor "+
 			"does unlink_children, since a child it makes a root keeps its own priority and a child with none then "+
-			"takes none. For a close that names priority 0, clears the issue's own priority or names a parent, from "+
+			"takes none. A parent of null on an issue that has one, and unlink_children, detach work and give it "+
+			"away, so from an agent session each needs a credential that holds the person scope, or the registered "+
+			"controller, on its own broker credential, of the written project and, for unlink_children, of each "+
+			"child's: any other agent session, the parent's architect among them, is 403 DETACH_NOT_PERMITTED under "+
+			"a WWW-Authenticate challenge for person, a dry run too, whatever DISPATCH_ISSUE_CREATE_SCOPE says, and "+
+			"nothing is written, a close's settlement of the issue's documents included; include_children detaches "+
+			"nothing and needs neither. For a close that names priority 0, clears the issue's own priority or names a parent, from "+
 			"a credential without p0, the write checks the issue's priorities and controller authority before it "+
 			"settles the issue's documents. If the priority or controller changes after that read, a close can settle "+
 			"the documents and then be refused. A write that keeps "+
@@ -129,6 +137,9 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.ExternalLinkHeld, Code: apicode.ExternalLinkTaken},
 			issueStatusInvalidRefusal,
 			parentStatusConflictRefusal,
+			apicode.Refusal{Condition: apicode.DetachWithoutAuthority, Code: apicode.DetachNotPermitted},
+			apicode.Refusal{Condition: apicode.StatusWriteWithoutRight, Code: apicode.StatusWriteNotPermitted},
+			apicode.Refusal{Condition: apicode.LegionLabelRemovedWithoutAuthority, Code: apicode.LegionLabelNotPermitted},
 			apicode.Refusal{Condition: apicode.StatusChangeOptionsInvalid, Code: apicode.StatusChangeInput},
 			apicode.Refusal{Condition: apicode.ExternalURLInvalid, Code: apicode.InvalidURL},
 			apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},

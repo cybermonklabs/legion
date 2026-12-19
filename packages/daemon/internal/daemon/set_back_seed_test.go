@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -518,4 +520,120 @@ func TestASetBackWithoutReadableEventsFinishesAndQueuesNoSeed(t *testing.T) {
 			w.waits("the set-back's finish")
 		})
 	}
+}
+
+func TestUnrecordedChildSessionEditDoesNotUndoTodo(t *testing.T) {
+	t.Parallel()
+	line, fact := sessionChildHistoryRig(t, "todo", "todo", true)
+	prepared, err := line.w.prepareRepository(t.Context(), fact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := intake.ApplyFact(t.Context(), line.pool, "dispatch", "session-edit", prepared,
+		blockers.NewMirror(line.records, "LEGION"), line.engine, line.admit); err != nil {
+		t.Fatal(err)
+	}
+	if got := readIssue(t, line.pool, "LEGION-169"); got == nil || got.Tree != "LEGION-168" {
+		t.Fatalf("the already-todo child = %+v, want it recorded under its parent", got)
+	}
+	var writes int
+	if err := line.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = 'LEGION-169' and kind = 'dispatch_status' and payload->>'kind' = 'reassert'`).Scan(&writes); err != nil {
+		t.Fatal(err)
+	}
+	if writes != 0 {
+		t.Fatalf("set-backs = %d, want none for a title edit", writes)
+	}
+}
+
+func TestUnrecordedChildUnknownWriterTitleEditDoesNotBlockTodo(t *testing.T) {
+	t.Parallel()
+	line, _ := sessionChildHistoryRig(t, "todo", "todo", true)
+	raw := []byte(`{"id":10,"seq":3,"issue_key":"LEGION-169","type":"issue.updated","notify":true,"payload":{"key":"LEGION-169","status":"todo","parent":"LEGION-168","title":"renamed","rank":"B","labels":["legion"],"resolved_repo":"acme/widgets","changed":["title"]}}`)
+	fact, _, err := intake.DecodeDispatchEvent("LEGION", "LEGION-169", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := line.w.prepareRepository(t.Context(), fact.(intake.DispatchIssue))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := intake.ApplyFact(t.Context(), line.pool, "dispatch", "unknown-writer-edit", prepared,
+		blockers.NewMirror(line.records, "LEGION"), line.engine, line.admit); err != nil {
+		t.Fatal(err)
+	}
+	if got := readIssue(t, line.pool, "LEGION-169"); got == nil || got.Tree != "LEGION-168" {
+		t.Fatalf("the already-todo child = %+v, want it recorded under its parent", got)
+	}
+	var writes int
+	if err := line.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = 'LEGION-169' and kind = 'dispatch_status' and payload->>'kind' = 'reassert'`).Scan(&writes); err != nil || writes != 0 {
+		t.Fatalf("set-backs = %d, %v; want none for a title edit", writes, err)
+	}
+}
+
+// A person's todo whose Dispatch history then shows a session's re-parent of the child lends the
+// person's name to nothing after it: the event is prepared as Dispatch's view stands, which the
+// session's re-parent made, so the prepared fact names no person.
+func TestPersonStatusDoesNotAuthorizeALaterSessionReparent(t *testing.T) {
+	t.Parallel()
+	line, session := sessionChildHistoryRig(t, "triage", "todo", true)
+	line.client.eventLog = append(line.client.eventLog,
+		json.RawMessage(`{"seq":4,"issue_key":"LEGION-169","type":"issue.updated","actor":{"kind":"user","id":"alice"},"payload":{"key":"LEGION-169","status":"icebox","parent":"LEGION-168","changed":["status"]}}`),
+		json.RawMessage(`{"seq":5,"issue_key":"LEGION-169","type":"issue.updated","actor":{"kind":"user","id":"alice"},"payload":{"key":"LEGION-169","status":"todo","parent":"LEGION-168","changed":["status"]}}`),
+		json.RawMessage(`{"seq":6,"issue_key":"LEGION-169","type":"issue.updated","actor":{"kind":"session","id":"other-architect"},"payload":{"key":"LEGION-169","status":"todo","parent":null,"changed":["parent"]}}`))
+	shown := line.client.issues["LEGION-169"]
+	shown.LastSeq, shown.Parent = 6, nil
+	line.client.issues["LEGION-169"] = shown
+	person := session
+	person.Seq, person.ActorSession, person.PersonActor, person.StatusChanged = 5, "", "alice", true
+	prepared, err := line.w.prepareRepository(t.Context(), person)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prepared.PersonActor != "" {
+		t.Fatalf("later session reparent was attributed to %q", prepared.PersonActor)
+	}
+}
+
+// A set-back's payload (record.ReassertStatusWrite) is one the earlier release's strict decoder
+// reads: it carries no key that release's status write does not know.
+func TestASetBackPayloadIsReadableByOldDecoder(t *testing.T) {
+	t.Parallel()
+	row, err := record.NewOutboxRow("LEGION-168", record.ReassertStatusWrite("in_progress", "todo", 3), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var old struct {
+		Kind            string `json:"kind"`
+		Status          string `json:"status"`
+		ObservedStatus  string `json:"observedStatus"`
+		Reason          string `json:"reason"`
+		CloseGeneration uint64 `json:"closeGeneration"`
+		ObservedSeq     int64  `json:"observedSeq"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(row.Payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&old); err != nil {
+		t.Fatalf("earlier strict decoder refused %s: %v", row.Payload, err)
+	}
+	if old.Kind != "reassert" || old.Status != "in_progress" || old.ObservedStatus != "todo" || old.ObservedSeq != 3 {
+		t.Fatalf("earlier decoder read %+v, want in_progress over todo fenced on sequence 3", old)
+	}
+}
+
+func sessionChildHistoryRig(t *testing.T, previous, current string, history bool) (*ancestryLine, intake.DispatchIssue) {
+	t.Helper()
+	const tree, child = "LEGION-168", "LEGION-169"
+	line := newAncestryLine(t, tree)
+	shown := shownUnder(child, current, tree, true)
+	shown.LastSeq = 3
+	line.client.issues[child] = shown
+	if history {
+		line.client.eventLog = []json.RawMessage{
+			json.RawMessage(`{"seq":1,"issue_key":"LEGION-169","type":"issue.created","actor":{"kind":"user","id":"alice"},"payload":{"key":"LEGION-169","status":"backlog","parent":"LEGION-168"}}`),
+			json.RawMessage(fmt.Sprintf(`{"seq":2,"issue_key":"LEGION-169","type":"issue.updated","actor":{"kind":"user","id":"alice"},"payload":{"key":"LEGION-169","status":%q,"parent":"LEGION-168"}}`, previous)),
+			json.RawMessage(fmt.Sprintf(`{"seq":3,"issue_key":"LEGION-169","type":"issue.updated","actor":{"kind":"session","id":"other-architect"},"payload":{"key":"LEGION-169","status":%q,"parent":"LEGION-168"}}`, current)),
+		}
+	}
+	return line, intake.DispatchIssue{Key: child, Parent: tree, Seq: 3, Type: "issue.updated", Status: current,
+		ActorSession: "other-architect", Title: child, Rank: "B", ResolvedRepo: "acme/widgets", HandedOver: true}
 }

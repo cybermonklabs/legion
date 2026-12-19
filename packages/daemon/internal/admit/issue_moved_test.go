@@ -27,7 +27,8 @@ const movedAtVersion = 20261111010031
 
 // movedIssue is the issue the movements below are recorded against: a root running a tree of its
 // own, in testing, with its admission slot and its tree lifecycle, so that every fact the test
-// applies is one the workflow acts on rather than one a linger or a missing tree stops.
+// applies is one the workflow acts on rather than one that a tree out of the workflow or a missing
+// tree stops.
 const movedIssue = "LEGION-208"
 
 // The record keeps when the daemon last saw an issue move (record.Issue.MovedAt), which is what a
@@ -238,7 +239,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	// talking to itself is no movement of the issue. The two paths that bring one back come round
 	// in this one shape — the status repair, which queues the status of the phase the issue
 	// already stands in (workflow's statusRepairTick), and the re-assertion the daemon queues when
-	// somebody else wrote a status (workflow's sessionStatusWrite) — because each enqueues a
+	// a session wrote a status on a root (workflow's sessionStatusWrite) — because each enqueues a
 	// status write, the outbox writes it to Dispatch, and the consumer decodes the event that
 	// write makes with intake.DispatchIssue.DaemonActor set, by the actor being the issue's own
 	// daemon session (intake's decodeDispatchEvent; a route's own write carries the same flag,

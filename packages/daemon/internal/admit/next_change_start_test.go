@@ -387,24 +387,15 @@ func TestALaterEntryOfTheSameRoleStartsNowhereOnceTheBranchStartRan(t *testing.T
 
 // The return of a parent on its next change out of awaiting_children (workflow's
 // ReturnFromChildren) starts its worker's working copy at the issue's branch (record.StartAt)
-// where no start at the branch has run in the change's generation, whichever way the parent came
-// to wait. The rule it replaced named the branch at the gate's opening alone, so the return's
-// start, a start of its own on an entry of its own, named none, and the worker worked on the
-// generation that merged.
+// where no start at the branch has run in the change's generation. The rule it replaced named the
+// branch at the gate's opening alone, so the return's start, a start of its own on an entry of its
+// own, named none, and the worker worked on the generation that merged.
 //
-// Each row is a root on the first worker entry of its next change and a Dispatch child of it,
-// filed after the gate opened and open, which takes the parent into awaiting_children in its own
-// way:
-//   - the admission pass finds the change's first start written and waiting for a slot, and ends
-//     it undelivered (workflow's StopForChildren);
-//   - the admission pass finds the worker in the middle of its phase, its task queued to its claim
-//     and its start at the branch refused by the shim, so no mark stands, and retires that task
-//     (StopForChildren's retire_task);
-//   - the operator's retry of the stopped worker meets the open child, and the retry holds the
-//     phase for it (workflow's retryPhase).
-//
-// Then the child closes, and the next pass takes the parent back to implementing, whose start it
-// writes on the entry after the one the wait stopped.
+// The row is a root on the first worker entry of its next change and a Dispatch child of it,
+// filed after the gate opened and open, which takes the parent into awaiting_children: the
+// operator's retry of the stopped worker meets the open child, and the retry holds the phase for
+// it (workflow's retryPhase). Then the child closes, and the next pass takes the parent back to
+// implementing, whose start it writes on the entry after the one the wait held.
 func TestAReturnFromAwaitingChildrenStartsTheNextChangeAtTheBranch(t *testing.T) {
 	t.Parallel()
 	const parent, child = "LEGION-970", "LEGION-971"
@@ -415,45 +406,6 @@ func TestAReturnFromAwaitingChildrenStartsTheNextChangeAtTheBranch(t *testing.T)
 		// child, and answers the admission pass the case runs under.
 		wait func(t *testing.T, pool *pgxpool.Pool) *Admission
 	}{
-		{name: "the pass ended the change's first start, which waited for a slot", wait: func(t *testing.T, pool *pgxpool.Pool) *Admission {
-			// The cap's one slot is another tree's, so the change's first start waits for it.
-			admission := quiet(t, 1)
-			capFiller(t, pool, "LEGION-980", "LEGION-981")
-			nextChangeParent(t, pool, parent, phase.Implementing, false)
-			place := branchStart(parent)
-			inTx(t, pool, func(tx pgx.Tx) {
-				if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), parent, record.SuperviseRequest{Op: "start",
-					Tree: parent, Role: role, Generation: changeGeneration, Phase: phase.Implementing, Task: firstEntryTask(parent),
-					Entry: seededEntry, StartAt: &place}, fixedNow); err != nil {
-					t.Fatalf("owe %s the change's first start through the workflow's own writer: %v", parent, err)
-				}
-			})
-			seedMirrorChild(t, pool, child, "backlog", parent)
-			spPass(t, pool, admission)
-			return admission
-		}},
-		{name: "the pass retired a task whose start at the branch the shim refused", wait: func(t *testing.T, pool *pgxpool.Pool) *Admission {
-			admission := quiet(t, 1)
-			nextChangeParent(t, pool, parent, phase.Implementing, true)
-			token := putWorkerClaim(t, pool, parent, parent, role, changeGeneration, supervise.StateIdle, "")
-			markGivenEntry(t, pool, token, seededEntry)
-			// The change's first task, queued to the claim and held there, since the shim refused
-			// its start at the branch: the owning architect was told, and nothing marked the start.
-			if _, err := pool.Exec(context.Background(), `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at,
-				generation, phase, entry, start_at) values ($1, 'outbox:21', $2, $3, $4, $5, $6, $7)`,
-				string(token), firstEntryTask(parent), fixedNow, int64(changeGeneration), string(phase.Implementing), int64(seededEntry),
-				`{"bookmark": "`+claim.IssueBranch(parent)+`", "base": "`+changeBase+`", "told": true}`); err != nil {
-				t.Fatalf("record the task the claim %s holds: %v", token, err)
-			}
-			seedMirrorChild(t, pool, child, "backlog", parent)
-			spPass(t, pool, admission)
-			retired := spRetired(t, pool, parent)
-			if len(retired) != 1 || retired[0].Role != role || retired[0].Entry != seededEntry || retired[0].Generation != changeGeneration {
-				t.Fatalf("task retirements of %s = %+v, want the %s's task of entry %d in generation %d: the row's own premise",
-					parent, retired, role, seededEntry, changeGeneration)
-			}
-			return admission
-		}},
 		{name: "the operator's retry met the open child", wait: func(t *testing.T, pool *pgxpool.Pool) *Admission {
 			admission := quiet(t, 1)
 			nextChangeParent(t, pool, parent, phase.Implementing, true)

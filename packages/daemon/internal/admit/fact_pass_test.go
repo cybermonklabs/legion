@@ -215,7 +215,7 @@ func TestACatchUpReleaseAPauseHeldBackIsOwedThePassAfterTheResume(t *testing.T) 
 	assertSlots(t, pool, nil)
 
 	endTestPause(t, pool, pause, fixedNow)
-	applyAsTheDaemon(t, pool, admission, "timer", "resumed-linger", intake.LingerExpired{Issue: "LEGION-UNRELATED", Generation: 1}, engineStub{})
+	applyAsTheDaemon(t, pool, admission, "outbox", "resumed-close-tree", intake.CloseTree{Issue: "LEGION-UNRELATED", Generation: 1}, engineStub{})
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-HELD", Index: 0, AdmittedAt: fixedNow}})
 	assertWaiting(t, pool, nil)
 }

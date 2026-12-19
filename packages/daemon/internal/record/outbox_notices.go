@@ -667,13 +667,13 @@ type CatchUp struct {
 // CatchUpTree is the record half of a catch-up: the issues the architect owns as
 // workflow.TreeCatchUp reads them, which the delivery replaces whole with its own read, so no part
 // of it reaches the architect as the row was queued. It is embedded in CatchUp, so its fields are
-// the payload's own keys: whether a hand-over created the root at this generation with its
-// child's phase and pull request (HandedOver) and whether its old root's gate came with them
-// (Carried), the design gate step by step (Gates), and every issue the architect owns — a root's
-// whole tree, a child's own issue and every issue under it. A child registers no gate and no
-// hand-over creates one, so a child's catch-up states no step and is neither handed over nor
-// carried. A handed-over root's workers already run their phases, so its architect decomposes
-// nothing anew; one that carried no gate registers its own spec.
+// the payload's own keys: whether an orphan's carry created the root at this generation with its
+// phase and pull request (HandedOver) and whether its old root's gate came with them (Carried),
+// the design gate step by step (Gates), and every issue the architect owns — a root's whole tree,
+// a child's own issue and every issue under it. A child registers no gate and no carry creates
+// one, so a child's catch-up states no step and neither HandedOver nor Carried holds. A carried
+// root's workers already run their phases, so its architect decomposes nothing anew; one that
+// carried no gate registers its own spec.
 type CatchUpTree struct {
 	HandedOver bool           `json:"handed_over,omitempty"`
 	Carried    bool           `json:"carried,omitempty"`

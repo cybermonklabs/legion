@@ -62,7 +62,6 @@ type Config struct {
 	// (classify.DesignGatesOpen), and the empty list gates no step, which is `gates.design: off`.
 	Steps          []record.DesignStep
 	ReviewRoundCap int
-	Linger         time.Duration
 	// WorkerSilence is the deployment's `worker_silence_minutes` (config.Config.WorkerSilence):
 	// the bound the fire of an owner's backstop judges the owner silent against, as the periodic
 	// pass judges it with the bound its fact carries (ownerBackstopFired, ownerSilent). Zero, as
@@ -145,6 +144,14 @@ type Config struct {
 	// prepareRecorded, requestFollow). Nil asks for none, which is a test that drives its follows
 	// itself.
 	FollowIssue func(key string)
+	// ReadWaitingChildren is asked, on the commit of a fact that enters an issue into its tree
+	// (enterChild), for a read of each todo child the daemon's copy of Dispatch shows under that
+	// issue with no record of its own (readWaitingChildren): the daemon reads each from Dispatch and
+	// applies it as the boot's listing does, its todo's writer read from its log (the daemon's
+	// readWaitingChildren). A process that stops between that commit and the read loses only the
+	// ask: its next boot's listing applies every unrecorded todo child the same way. Nil asks for
+	// none.
+	ReadWaitingChildren func(keys []string)
 	// ReadMergeState is asked, on the commit of a fact of one pull request that owes a read of
 	// GitHub's merge state (askMergeState, by mergeStateOwed), to read it for the pull request's
 	// head, named by its repository and its number (PullRequestKey): a fact that leaves a review
@@ -323,7 +330,7 @@ func (e *Engine) SlotRule() record.SlotRule { return e.cfg.SlotRule }
 func (e *Engine) ExperimentSource() func(uint64) (uint64, error) { return e.cfg.ExperimentSource }
 
 // RepositoryRenames is the deployment's repository equivalence (Config.RepositoryRenames), which
-// admission hands the reads of the record it makes outside the engine (PhaseFinished,
+// admission hands the reads of the record it makes outside the engine (StepFinished,
 // PhaseWorkerOwedTurn), so a link and the row it names under the two names of a configured pair
 // are one pull request there as they are here.
 func (e *Engine) RepositoryRenames() ghrepo.Renames { return e.cfg.RepositoryRenames }
@@ -501,8 +508,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.taskJoined(ctx, tx, fact)
 	case intake.PlanGiven:
 		return e.planGiven(ctx, tx, fact)
-	case intake.LingerExpired:
-		return e.lingerExpired(ctx, tx, fact)
+	case intake.CloseTree:
+		return e.closeTree(ctx, tx, fact)
 	case intake.DaemonBooted:
 		return e.booted(ctx, tx, fact)
 	case intake.CutoverMergerRepair:
@@ -564,10 +571,10 @@ var acceptanceHolds = map[string]holdTexts{
 	signOffChildInWorkflow: {
 		holding: beneathHolding,
 		refusals: map[architectAct]string{
-			actSignOff:   "%[1]s is not accepted while " + beneathHolding + ": %[2]s. " + beneathAccepted + ", on a head that need not carry its children's merges, once each check a role runs has a pass at that head whose observed line names a base commit that carries every needed child's merge. Run each one to done: unless the pull request of %[1]s has merged, the next admission pass moves it to awaiting_children, and once no child under it is open it goes back by itself to the start it held%[3]s; otherwise sign off again. " + endChildrenFirst("acceptance"),
-			actCloseRoot: "%[1]s is not closed while " + beneathHolding + ": %[2]s. Closing it would linger the tree and stop them mid-turn. Close the tree again when each of them has left the workflow. " + endChildrenFirst("close"),
+			actSignOff:   "%[1]s is not accepted while " + beneathHolding + ": %[2]s. " + beneathAccepted + ", on a head that need not carry its children's merges, once each check a role runs has a pass at that head whose observed line names a base commit that carries every needed child's merge. Run each one to done, then sign off again. " + endChildrenFirst("acceptance"),
+			actCloseRoot: "%[1]s is not closed while " + beneathHolding + ": %[2]s. Closing it would close the tree and stop them mid-turn. Close the tree again when each of them has left the workflow. " + endChildrenFirst("close"),
 		},
-		retro:      beneathAccepted + ". Run each one to done, or end it.",
+		retro:      beneathAccepted + ". Run each one to done.",
 		childRules: true,
 	},
 	signOffRestingRoot: {
@@ -581,8 +588,8 @@ var acceptanceHolds = map[string]holdTexts{
 	signOffChildOpen: {
 		holding: openChildHolding,
 		refusals: map[architectAct]string{
-			actSignOff:   "%[1]s is not accepted while " + openChildHolding + ": %[2]s. " + childrenAcceptedAfter + " Unless the pull request of %[1]s has merged, the next admission pass moves it to awaiting_children, and once no child under it is open it goes back by itself to the start it held%[3]s; otherwise sign off again. " + ownTreeChildMover + " " + endChildrenFirst("acceptance"),
-			actCloseRoot: "%[1]s is not closed while " + openChildHolding + ": %[2]s. A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. " + otherProjectChild + " " + ownTreeChildMover + " " + endChildrenFirst("close"),
+			actSignOff:   "%[1]s is not accepted while " + openChildHolding + ": %[2]s. " + childrenAcceptedAfter + " Sign off again once none of them is open. " + ownTreeChildMover + " " + endChildrenFirst("acceptance"),
+			actCloseRoot: "%[1]s is not closed while " + openChildHolding + ": %[2]s. A parent closes after its children, and a child that never ran holds the close until it is done or in icebox: close the tree again once none of them is open. " + otherProjectChild + " " + ownTreeChildMover + " " + endChildrenFirst("close"),
 		},
 		retro:      childrenAcceptedAfter + " " + ownTreeChildMover,
 		childRules: true,

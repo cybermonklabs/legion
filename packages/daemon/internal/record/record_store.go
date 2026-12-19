@@ -224,11 +224,11 @@ type Store interface {
 	// moves it.
 	DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key string) (int64, error)
 	Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error)
-	// DeferredReviewRows lists, of this project's issues whose tree does not linger, each task's
-	// reviewer row now (rowNowOrder) that holds an outstanding notice and a completion no later
-	// than completedBy, by issue and task, whatever phase the issue stands in: the reader judges
-	// each row's task where it stands. A notice outstanding on another row of the reviewer is not
-	// read.
+	// DeferredReviewRows lists, of this project's issues whose tree has not left the workflow
+	// (TreeLeft), each task's reviewer row now (rowNowOrder) that holds an outstanding notice and a
+	// completion no later than completedBy, by issue and task, whatever phase the issue stands in:
+	// the reader judges each row's task where it stands. A notice outstanding on another row of the
+	// reviewer is not read.
 	DeferredReviewRows(ctx context.Context, tx pgx.Tx, project string, completedBy time.Time) ([]PhaseRow, error)
 	// AllPhases is the phases rows of project's issues, by issue, read in one statement: each
 	// issue's rows are what Phases answers for it, in the same order, with only the columns the
@@ -302,10 +302,10 @@ type Store interface {
 	// already. It distinguishes no run (nil, false) from an unnamed run (nil, true), including an
 	// ended run, and reads nothing for an unstarted place. It refuses a zero task identity.
 	LatestRunPullRequest(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*RunPullRequest, bool, error)
-	// MergePullRequest is the own pull request of the task of issue that merges: the task of the
-	// plan at the issue's generation that merges (StoredPlan.MergingTask), or task "" where the
-	// issue has no plan rows at its generation; nil where that task has none, and where the plan
-	// holds no task that merges.
+	// MergePullRequest is the own pull request of the issue's merge: of the task of the plan at
+	// the issue's generation whose merge an issue-wide read takes (StoredPlan.LastMerge), or of
+	// task "" where the issue has no plan rows at its generation; nil where that task has none,
+	// and where no task of the plan merges.
 	MergePullRequest(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 	// TaskPullRequests is each pull request of issue that is a task's, own or other, and each in
 	// the issue's repository that no task holds and the issue does not link, as a pull request of
@@ -336,7 +336,7 @@ type Store interface {
 	// merges as the run of that task's place names it at the issue's generation, open or ended
 	// (PullRequestRowOfLatestRun), and MergePullRequestRow's where that place has no run there or
 	// the issue has no plan rows: the merge a reader of the merging task's work judges
-	// (workflow's PhaseFinished, MergingAt, closeMerged's callers; FillIdleClaimsAt's MergedInMerging).
+	// (workflow's phaseFinishedByRun for a step no task holds, closeMerged's callers; FillIdleClaimsAt's MergedInMerging for a claim that runs no step).
 	// PutPullRequest refuses its record, naming the read.
 	MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 	TaskPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
@@ -534,8 +534,9 @@ type Store interface {
 	OpenRetrosOfTree(ctx context.Context, tx pgx.Tx, tree string) ([]RunRetro, error)
 	// TreeTakesRetroWake is whether the architect of tree's root takes the wake of a retro's
 	// finding at now: a retro after a close of the tree is open, or the last one ended within
-	// pods.RetroWakeWindow of now, whatever the tree's linger. RetrosOfTreeEndedSince is every
-	// retro after a close of tree's issues that ended at since or later, by its end.
+	// pods.RetroWakeWindow of now, whether or not the tree has left the workflow.
+	// RetrosOfTreeEndedSince is every retro after a close of tree's issues that ended at since or
+	// later, by its end.
 	TreeTakesRetroWake(ctx context.Context, tx pgx.Tx, tree string, now time.Time) (bool, error)
 	RetrosOfTreeEndedSince(ctx context.Context, tx pgx.Tx, tree string, since time.Time) ([]RunRetro, error)
 	// CarryRunRetro copies the run's start and its retro's start from generation fromGen to toGen
@@ -543,11 +544,6 @@ type Store interface {
 	CarryRunRetro(ctx context.Context, tx pgx.Tx, issue string, fromGen, toGen uint64, toTree string) error
 	// SessionClaimsTree says whether the agent session holds a claim in the tree.
 	SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error)
-	// ArchitectIssueOfSession is the issue of the architect claim that the agent session holds in
-	// the tree, and whether it holds one. It reads the claim in any state, as SessionClaimsTree
-	// does: a suspended architect's session is still the session of its claim, and a write in
-	// Dispatch names that session.
-	ArchitectIssueOfSession(ctx context.Context, tx pgx.Tx, tree, session string) (string, bool, error)
 	// SessionOfTree says whether a claim of the tree recorded the agent session: as its session now,
 	// or as one it left behind, which claim_sessions still holds for that claim (kind session) while
 	// the claim names another. Every name a claim records as its session is held for it in
@@ -562,11 +558,11 @@ type Store interface {
 	// It answers whose claim stands on an issue, and two readers ask that: the claim release
 	// executor, which may release a left session's claim as the tree's own leftover, and
 	// workflow.Unresumable, which keeps a waiting root whose claim such a session holds. A reader
-	// that asks whether an act carries the tree's authority (sessionStatusWrite,
-	// owningArchitectsMove, the ask mirror's dispatchAskOpened, closer and replyToAsk) reads
-	// SessionClaimsTree instead: a left session works no claim of the tree now, and the session that
-	// replaced it holds that authority, so a status write or an ask of a left session is an
-	// outsider's (dispatch://INFRA-3144/comment/5e38193d-eb7b-4eef-b740-e4b42c1f96ed).
+	// that asks whether an act carries the tree's authority (sessionStatusWrite, the ask mirror's
+	// dispatchAskOpened, closer and replyToAsk) reads SessionClaimsTree instead: a left session
+	// works no claim of the tree now, and the session that replaced it holds that authority, so a
+	// status write or an ask of a left session is an outsider's
+	// (dispatch://INFRA-3144/comment/5e38193d-eb7b-4eef-b740-e4b42c1f96ed).
 	SessionOfTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error)
 	// SessionClaim is the claim of project that claim_sessions holds the agent session's name for
 	// (kind session), with that claim's tree, role and current session, and whether there is one:
@@ -711,8 +707,8 @@ type Store interface {
 	// held its role still holds it and is the one told. The wait itself is never stored, so that a
 	// stale mirror row costs one pass; the telling is, so that the next pass (the pass rule on
 	// admit's Admission.Apply, and the boot's) does not tell it again. A re-admission opens a new
-	// generation of the tree and so tells it anew, and so does a hand-over, which gives the issue a
-	// tree of its own.
+	// generation of the tree and so tells it anew, and so does an orphan's admission, which gives
+	// the issue a tree of its own.
 	TellChildrenFirst(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64, at time.Time) (bool, error)
 	// TellArchitectsStalled marks that the project's controller has been told each of stalls,
 	// for the run its generation names of its tree, and answers, at each index of stalls,
@@ -1205,6 +1201,9 @@ type Store interface {
 	IssuesWithAgentWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error)
 	// IssuesWithJoinWaiters is each issue whose current plan holds a running task waiting for its join.
 	IssuesWithJoinWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error)
+	// IssuesOfSeveralTasks is each of keys whose plan at its issue's generation holds two or more
+	// tasks, in one query for all of keys.
+	IssuesOfSeveralTasks(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error)
 	// AssignTaskBranch gives task its GitHub branch, once, and answers it: the issue's own branch
 	// for the first task of the generation to start, else the first give of the task's slug that
 	// the generation has given no task, even one a later version removed, and that no earlier
@@ -1252,7 +1251,7 @@ type Store interface {
 	// issue with no gate, and one Dispatch shows done, is left out.
 	GatedIssues(ctx context.Context, tx pgx.Tx, project string) ([]string, error)
 	// GatesForArtifact is every gate registered on artifactID, in issue order: the document owner's
-	// gate and each copy a hand-over carried to a child of its tree. Each row carries its own step.
+	// gate and each copy an orphan's carry took from its tree. Each row carries its own step.
 	GatesForArtifact(ctx context.Context, tx pgx.Tx, artifactID string) ([]DesignGate, error)
 	// GatesForBasisArtifact is every gate whose basis names artifactID as the ancestor's document,
 	// in issue and then step order: the steps it stands open on and the steps pending on a request
@@ -1379,10 +1378,10 @@ type Store interface {
 	// it has been running under, and nothing ever updates a row. Writing nothing is no error, and
 	// an issue the daemon holds no record of takes no row at all.
 	PutAssignments(ctx context.Context, tx pgx.Tx, issue string, rows []Assignment) (int, error)
-	// CarryAssignments settles the assignments of key, a child handed over as a tree of its own,
+	// CarryAssignments settles the assignments of key, an orphan admitted as a tree of its own,
 	// from the tree it left: every tree-unit assignment of from's root copied verbatim — its arm,
 	// its mode and the instant it was drawn — and then each experiment of settled, the experiments
-	// declared at the hand-over, written at no variant, no mode and no instant for the experiments
+	// declared at the carry, written at no variant, no mode and no instant for the experiments
 	// the copy left unwritten. Every row is marked carried, and every write is the write-once one,
 	// so an experiment the old tree held a tree row for keeps the copy, one it held none for is
 	// settled at no variant and is never drawn for later, and a row key already holds stands. It
@@ -1390,7 +1389,7 @@ type Store interface {
 	//
 	// An issue-unit row of the old root is left where it is: it is that one issue's own answer,
 	// shown to no other issue of the tree and read back under its own key alone, so the child
-	// ran in no arm of that experiment before the hand-over and is settled at none by it.
+	// ran in no arm of that experiment before the carry and is settled at none by it.
 	//
 	// project is the normalized runtime token tree_lifecycles is keyed by, whose row for from is
 	// the fact that the old tree was opened at all: a child out of a tree the daemon never opened
@@ -1490,8 +1489,8 @@ type Store interface {
 	// PersonHandoverPending says whether outbox still holds a dispatch_status row of issue whose
 	// kind is PersonHandoverStatusRow: a finished row is deleted, so any such row
 	// is one still to run or retrying. Admission and the workflow queue no second such row, and no
-	// triage wake, for the issue while one is pending; the issue's other status rows, a hand-over
-	// row among them, are not counted.
+	// triage wake, for the issue while one is pending; the issue's other status rows, a next
+	// change's todo among them, are not counted.
 	PersonHandoverPending(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 	// EnqueueGatedSteps writes the one gated_steps_publish row of publish's Dispatch project, due
 	// at nextAt, with the project key as its issue. The boot publishes its configured list through
@@ -1519,7 +1518,7 @@ type Store interface {
 	// for that claim): the set a role-holder publication sends.
 	RoleHolders(ctx context.Context, tx pgx.Tx, issue string) ([]RoleHolder, error)
 	// RecentClaimIssues is the shown claims' issues that hold a role or changed since.
-	RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since, now time.Time) ([]string, error)
+	RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since time.Time) ([]string, error)
 	// StatePublished says whether the state events are on (Postgres.PublishState): the switch a
 	// writer reads before it judges an event of its own, the admission pass before its block
 	// (QueueAdmissionBlock).
@@ -1671,13 +1670,6 @@ type Store interface {
 	// state row project's daemon committed, 0 while the project has none, and the store id the
 	// row was made with, empty while there is none.
 	StatePublication(ctx context.Context, tx pgx.Tx, project string) (StatePublication, error)
-	Handover(ctx context.Context, tx pgx.Tx, issue string) (*Handover, error)
-	PutHandover(ctx context.Context, tx pgx.Tx, handover Handover) error
-	CancelTreeHandovers(ctx context.Context, tx pgx.Tx, tree string, generation uint64) error
-	DeleteHandover(ctx context.Context, tx pgx.Tx, issue string) error
-	// DeleteHandoverAt deletes issue's fence only while it is the one tree and linger generation
-	// name: a newer linger's fence on the same issue belongs to its own outbox row.
-	DeleteHandoverAt(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64) error
 	// PutStatusWriteAttempt keeps the attempt of the identity of a next change's status write,
 	// made at the row's first attempt and moved to the attempt's read sequence at a later one,
 	// only while leaseToken holds the row, and answers false, writing nothing, where it does not
@@ -1699,10 +1691,7 @@ type Store interface {
 	// SweepStatusWrites deletes each identity of project's issues whose outbox row is gone and
 	// whose read sequence is below its issue's record's, and answers how many it deleted.
 	SweepStatusWrites(ctx context.Context, tx pgx.Tx, project string) (int64, error)
-	ReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) (*ReleaseRetry, error)
-	PutReleaseRetry(ctx context.Context, tx pgx.Tx, retry ReleaseRetry) error
-	DeleteReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) error
-	// HandedOverRoot is issue's record as a root a hand-over created, nil for none;
+	// HandedOverRoot is issue's record as a root an orphan's carry created, nil for none;
 	// PutHandedOverRoot records it.
 	HandedOverRoot(ctx context.Context, tx pgx.Tx, issue string) (*HandedOverRoot, error)
 	PutHandedOverRoot(ctx context.Context, tx pgx.Tx, root HandedOverRoot) error

@@ -174,24 +174,24 @@ func TestTheMeasureReadsAWaitingParentAsAFirstPhaseChildrenWait(t *testing.T) {
 	})
 }
 
-// A root that waited in awaiting_children and that a person moved to the backlog lingers at done
-// with nothing held (workflow's leave), and a person's todo then re-admits it as a new generation
-// at admitted with no held start: the start it held went with the generation that held it. Its
-// first phase waits on its still open child under the children-first rule, as any re-admitted
-// root's does.
+// A root that waited in awaiting_children and that a person moved to the backlog leaves the
+// workflow at done with nothing held (workflow's leave): its tree is parked, with no close queued.
+// A person's todo then re-admits it as a new generation at admitted with no held start: the start
+// it held went with the generation that held it. Its first phase waits on its still open child
+// under the children-first rule, as any re-admitted root's does.
 func TestARootReadmittedFromTheBacklogHoldsNoStart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil)
 	spWaiting(t, pool, spParent, phase.Implementing, acHeldTask, acHeldReason, func(issue *record.Issue) { issue.LastDispatchSeq = 1 })
 	seedMirrorChild(t, pool, spChild, "backlog", spParent)
 
 	apply(t, pool, admission, "moved-to-backlog", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 		Status: "backlog", Title: spParent, Rank: spParent, HandedOver: true}, engine)
-	if onBacklog := issue(t, pool, spParent); onBacklog.Phase != phase.Done || onBacklog.ChildrenWait != nil || onBacklog.LingerUntil == nil {
-		t.Fatalf("the root on the backlog = phase %s, held start %+v, linger %v; want done, nothing held, lingering", onBacklog.Phase, onBacklog.ChildrenWait, onBacklog.LingerUntil)
+	if onBacklog := issue(t, pool, spParent); onBacklog.Phase != phase.Done || onBacklog.ChildrenWait != nil || len(treeCloseDue(t, pool, spParent)) != 0 {
+		t.Fatalf("the root on the backlog = phase %s, held start %+v, closes queued %v; want done, nothing held, no close", onBacklog.Phase, onBacklog.ChildrenWait, treeCloseDue(t, pool, spParent))
 	}
 
 	apply(t, pool, admission, "readmitted", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
@@ -219,15 +219,15 @@ func TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndHoldsItsSlotUntilItsGa
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil)
 	seedStarted(t, pool, spFiller, phase.Implementing, nil)
 	spWaiting(t, pool, spParent, phase.Implementing, acHeldTask, acHeldReason, func(issue *record.Issue) { issue.LastDispatchSeq = 1 })
 	seedMirrorChild(t, pool, spChild, "backlog", spParent)
 
 	apply(t, pool, admission, "moved-to-backlog", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 		Status: "backlog", Title: spParent, Rank: spParent, HandedOver: true}, engine)
-	if onBacklog := issue(t, pool, spParent); onBacklog.Phase != phase.Done || onBacklog.LingerUntil == nil {
-		t.Fatalf("the root on the backlog = phase %s, linger %v; want done and lingering", onBacklog.Phase, onBacklog.LingerUntil)
+	if onBacklog := issue(t, pool, spParent); onBacklog.Phase != phase.Done || len(treeCloseDue(t, pool, spParent)) != 0 {
+		t.Fatalf("the root on the backlog = phase %s, closes queued %v; want done with its tree parked, no close", onBacklog.Phase, treeCloseDue(t, pool, spParent))
 	}
 
 	apply(t, pool, admission, "set-back-to-todo", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
@@ -266,30 +266,6 @@ func TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndHoldsItsSlotUntilItsGa
 	}
 }
 
-// The re-admission's own clear of the held start, read where it is written (readmit's non-orphan
-// branch): a root whose record still stands in awaiting_children when its todo re-admits it — a
-// row no departure of this release leaves, since the leave writes the phase done and takes the
-// held start with it — starts its new generation at admitted with nothing held, rather than
-// failing the record's shape, which refuses a held start beside any other phase.
-func TestAReadmissionClearsTheHeldStart(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 2)
-	until := fixedNow.Add(time.Hour)
-	spWaiting(t, pool, spParent, phase.Testing, "Continue LEGION-300. Issue: LEGION-300. Phase: testing.", acHeldReason, func(issue *record.Issue) {
-		issue.Status, issue.LingerUntil, issue.LastDispatchSeq = "backlog", &until, 1
-	})
-
-	apply(t, pool, admission, "readmitted", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: spParent, Rank: spParent, HandedOver: true}, engineStub{})
-
-	got := issue(t, pool, spParent)
-	if got.Generation != 2 || got.Phase != phase.Admitted || got.ChildrenWait != nil {
-		t.Fatalf("the re-admitted root = generation %d, phase %s, held start %+v; want generation 2 at admitted holding nothing",
-			got.Generation, got.Phase, got.ChildrenWait)
-	}
-}
-
 // A daemon restart between the move into awaiting_children and the return changes nothing
 // (dispatch://INFRA-3320 R13): the held start is the issue row's own (record.Issue.ChildrenWait),
 // not anything the daemon holds in memory. An admission and an engine built anew over the same
@@ -298,21 +274,23 @@ func TestAReadmissionClearsTheHeldStart(t *testing.T) {
 func TestARestartBetweenTheMoveAndTheReturnChangesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	given := "Continue LEGION-300. Issue: LEGION-300. Phase: implementing. Reason: a review asked for changes."
-	spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
-	seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
-	seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer"}, 3, given, fixedNow.Add(-time.Hour))
+	admission := pwAdmission(t, 2)
+	spSeedParent(t, pool, spParent, phase.Testing, true, nil)
+	pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 	seedMirrorChild(t, pool, spChild, "backlog", spParent)
 
-	spPass(t, pool, quiet(t, 2))
+	pwApplied(t, pool, admission, "api", "failed", intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester,
+		Claim: pwRoleToken(t, spParent, claim.RoleTester), Summary: "a check failed", Verdict: "fail", Commit: "head-42",
+		HandoffRecord: "test-1", HandoffVersion: 1})
 	moved := issue(t, pool, spParent)
-	if moved.Phase != phase.AwaitingChildren || moved.ChildrenWait == nil || moved.ChildrenWait.Task != given {
-		t.Fatalf("the parent after the move = phase %s, held start %+v; want awaiting_children holding implementing on %q", moved.Phase, moved.ChildrenWait, given)
+	if moved.Phase != phase.AwaitingChildren || moved.ChildrenWait == nil || moved.ChildrenWait.Start != phase.Implementing {
+		t.Fatalf("the parent after the move = phase %s, held start %+v; want awaiting_children holding implementing", moved.Phase, moved.ChildrenWait)
 	}
+	given := moved.ChildrenWait.Task
 
 	// The restart: nothing of the first admission or its engine is used again, and the record is
 	// all the restarted one reads.
-	restarted := quiet(t, 2)
+	restarted := pwAdmission(t, 2)
 	spPass(t, pool, restarted)
 	if again := issue(t, pool, spParent); again.Phase != phase.AwaitingChildren || !sameHeldStart(again.ChildrenWait, moved.ChildrenWait) ||
 		again.ChildrenWaitedAt == nil || !again.ChildrenWaitedAt.Equal(*moved.ChildrenWaitedAt) {

@@ -212,7 +212,7 @@ func assertOpen(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, after str
 // task that merges is the issue's merge even where that task was stopped at its merge: the merge is
 // the one fact GitHub never sends again, and it puts the work on main. So a is done and the issue
 // stands in verifying, where its close waits as after any merge (closeMerged), not in merging. Task
-// a needs b, so a is the plan's one task that merges (record.StoredPlan.MergingTask); a's pull
+// a needs b, so a is the plan's one task that merges (record.StoredPlan.Merges); a's pull
 // request is #42 on the issue's branch and b's is #45 on legion/LEGION-208.b.
 //   - b stopped at its review while a waits on it: a person's request for changes on #45, a push
 //     to its head and its merge each leave a waiting and b stopped at its review, and the issue

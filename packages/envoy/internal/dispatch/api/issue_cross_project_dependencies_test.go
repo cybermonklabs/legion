@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -851,6 +852,16 @@ func TestAProjectScopedCallerNamesAParentOrABlockedByTargetOfAnotherProject(t *t
 				t.Fatalf("the gate's refusal took near_copy_checks from %d rows to %d, want one more", checksBefore, after)
 			}
 
+			if field == "parent" {
+				// An agent session that holds no person scope moves work under a parent of another
+				// project only as its own project's controller (refuseReparentGiveAway), so BETA's
+				// daemon publishes the scoped caller's session as BETA's controller.
+				daemonToken := liveNamedToken(caller.jkt)
+				daemonToken.Session, daemonToken.Projects, daemonToken.Scope = legionDaemonSessionPrefix+"BETA", []string{"BETA"}, ciphertoken.ScopeLegionStatus
+				rig.broker.Says("a-token-of-beta-daemon", daemonToken)
+				requireTaken(t, "BETA's daemon publishes the scoped caller as BETA's controller", rig.serve(caller.presenting(t, http.MethodPut,
+					controllerAPIPath("BETA"), "a-token-of-beta-daemon", map[string]any{"session": brokerTestSession, "revision": 1})), http.StatusOK)
+			}
 			set := rig.serve(caller.presenting(t, http.MethodPatch, "/api/v1/issues/"+own, token, map[string]any{field: value}))
 			if set.Code != http.StatusOK {
 				t.Fatalf("a scoped PATCH that sets %s %v: status=%d body=%s, want 200", field, want, set.Code, set.Body.String())

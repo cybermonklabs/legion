@@ -194,9 +194,7 @@ func TestCloseWaitReasonReadsWholeWithEmptyFields(t *testing.T) {
 // such an issue asks about, and the verifying arm of `why` that names the close stands after the
 // held and blocked arms, so a tree or link word wins over it (why.go).
 func TestAVerifyingIssueUnderAParkedTreeReadsItsHeldWord(t *testing.T) {
-	expired := projectedAt.Add(-time.Hour)
-	parkedRoot := treeRoot("LEGION-100", "backlog", phase.Admitted)
-	parkedRoot.LingerUntil = &expired
+	parkedRoot := treeRoot("LEGION-100", "backlog", phase.Done)
 	child := treeMember("LEGION-101", "LEGION-100", "LEGION-100", "testing", phase.Verifying)
 	store := projectionStore{issues: []record.Issue{parkedRoot, child}}
 
@@ -205,7 +203,7 @@ func TestAVerifyingIssueUnderAParkedTreeReadsItsHeldWord(t *testing.T) {
 		t.Fatalf("Project: %v", err)
 	}
 	want := &api.WhyView{State: api.WhyUnlisted,
-		Reason: "Its tree is parked: LEGION-100 stands in backlog or icebox, and the daemon starts no issue of that tree until that root is put back at todo."}
+		Reason: "Its tree is parked: LEGION-100 stands in backlog, icebox or triage, and the daemon starts no issue of that tree until that root is put back at todo."}
 	if why := got.Issues["LEGION-101"].Why; why == nil || *why != *want {
 		t.Errorf("LEGION-101's why = %+v, want %+v", got.Issues["LEGION-101"].Why, want)
 	}

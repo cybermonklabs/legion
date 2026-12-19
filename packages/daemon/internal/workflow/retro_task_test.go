@@ -153,9 +153,10 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesReportDefect(t *tes
 	}
 }
 
-// A pull request that merged into another issue's branch (record.PullRequest.MergedIntoIssueBase)
-// is no merge of the issue, which never reaches a next change: it stays in merging until its owner
-// writes done. So its retro sends an unmet requirement to the tree's root architect, as a retro
+// A pull request that merged into the branch of an issue not above its own, here another root's
+// (record.MergedIntoIssueBranch), is no merge of the issue, which never reaches a next change: it
+// stays in merging until its owner writes done. So its retro sends an unmet requirement to the
+// tree's root architect, as a retro
 // after the close does (findingsClause with LEGION-208's topic), and never to report_defect
 // (openMergedFindingsClause), on both paths: the retro phase of a run of today's line, which the
 // sign-off starts (startReport), and the retro beside the merge, which the sign-off of a run on that
@@ -175,14 +176,21 @@ func TestAStackedRetroSendsItsFindingsToTheRootArchitect(t *testing.T) {
 		// into merging and opens the retro there; a run of today's line moves into retro instead.
 		beside bool
 	}{
-		{name: "retro phase after a stacked merge", base: "legion/LEGION-209", stacked: true},
-		{name: "beside a stacked merge", base: "legion/LEGION-209", stacked: true, beside: true},
+		{name: "retro phase after a stacked merge", base: "legion/LEGION-300", stacked: true},
+		{name: "beside a stacked merge", base: "legion/LEGION-300", stacked: true, beside: true},
 		{name: "merged into main", base: "main"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRetroRig(t)
 			taskTree(t, r, 44)
+			if tc.stacked {
+				seedAt(t, r.pool, record.Issue{Key: "LEGION-300", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+					Tree: "LEGION-300", Project: "LEGION", Title: "another root", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+					Rank: "W", LastDispatchSeq: 1}, phase.Implementing)
+				seedPR(t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-300", Repo: "sjawhar/legion", Number: 50,
+					Branch: tc.base, HeadSHA: "head-50", Failing: []string{}})
+			}
 			signedOff := phase.Merging
 			if !tc.beside {
 				walksTodaysLine(t, r.pool, "LEGION-210", issueRecord(t, r.pool, "LEGION-210").Generation)

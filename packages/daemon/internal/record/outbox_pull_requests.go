@@ -65,7 +65,7 @@ func (p MergeQueueRead) RepoOf(issueRepo string) string { return repoOrIssues(p.
 // could enqueue the pull request again against the gate or before it reads what changed, and it
 // waits as the merger's start waits; a merger whose session holds its role is told at once. The
 // row ends undelivered when the issue has left merging at Head (its phase is not merging, it is
-// out of the workflow, its tree lingers, or its pull request is not open at Head), and when the
+// out of the workflow, its tree has left it, or its pull request is not open at Head), and when the
 // merger's claim is failed or retired. A merger with no claim yet is no end: the row waits for it.
 type MergeQueueRemoval struct {
 	Repo   string `json:"repo,omitempty"`
@@ -173,8 +173,7 @@ const (
 
 // MergeForwardReaches says whether step of a merge forward goes to role (mergeForwardRoles): the
 // one list MergeForwardWorker reads for the hold and the landed and a row is validated against
-// (validateOutboxPayload), a merge-forward message by its step and the dropped merge forward a
-// phase-ended message names by the ask. The ask, the hold, the landed and the withdrawal also go
+// (validateOutboxPayload) by its step. The ask, the hold, the landed and the withdrawal also go
 // to a role the deployment or the plan defines: the ask and the withdrawal to the agent of a step
 // of the type implementation whose role has another name than implementer (workflow's
 // implementationAgent), which a role's name alone does not tell, and the hold and the landed to the

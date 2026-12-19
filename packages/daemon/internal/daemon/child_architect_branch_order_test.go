@@ -11,7 +11,7 @@ import (
 // No role of an issue starts before its issue's branch exists (record's outboxInOrder holds a
 // start behind its issue's older branch row, and gateOpened queues the child's architect start
 // after the branch row for that reason). A child architect's first start that waited while its
-// tree lingered keeps that order when the tree runs again: the re-admission queues a branch row of
+// tree was parked keeps that order when the tree runs again: the re-admission queues a branch row of
 // its own for the child, newer than the waiting start, and while GitHub has not created the
 // branch the waiting start must not create and launch the child's architect.
 func TestAWaitingChildArchitectStartWaitsForTheReadmissionsBranch(t *testing.T) {

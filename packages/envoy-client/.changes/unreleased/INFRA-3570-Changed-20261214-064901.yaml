@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `dispatch issue-update --help` says that `--unlink-children`, and `--clear-parent` on an issue that
+  has a parent, give work away: Dispatch takes them only from a person or the project's controller,
+  and the command prints its `403 DETACH_NOT_PERMITTED`, which says whom to ask, to any other
+  agent session.
+time: 2026-12-14T06:49:01Z
+custom:
+    Issue: INFRA-3570

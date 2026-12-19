@@ -67,7 +67,7 @@ func TestTheIdleViewReadsTheStoredActivityReportAndTheQueuedRows(t *testing.T) {
 	if !view.Found || view.Tree != rootIssue || view.Phase != phase.Implementing || view.Generation != 1 || view.Status != "in_progress" {
 		t.Fatalf("view = %+v, want the running issue", view)
 	}
-	if !view.IsRoot() || view.Root.AwaitingPerson || view.Root.LingerUntil != nil {
+	if !view.IsRoot() || view.Root.AwaitingPerson || view.Root.Phase != phase.Implementing || view.Root.Status != "in_progress" {
 		t.Fatalf("root = %+v, want the running root", view.Root)
 	}
 	if len(view.Claims) != 1 {
@@ -541,25 +541,25 @@ func TestIdlePodsListsOnlyIssuesWithALiveClaim(t *testing.T) {
 // pod no role can take a turn in, which is what the second release rule acts on. The claim
 // states alone are not the answer — every issue of the deployment whose roles ever stopped
 // would be one, and each candidate costs a transaction that takes the daemon's global fact
-// serializer — so the workflow filter is read here beside them: the member of a lingering tree,
-// the issue whose own phase is done and the one closed long ago all hold claims that have
-// stopped and are no candidates, and the pod with a live claim is the idle rule's. The one
-// exception to the filter is a pod a retro after a close holds: a closed child whose retro after
-// its close is open, and its lingering tree's root, whose architect that retro's finding wakes,
-// are candidates; so is a lingering root whose own retro after its close ended a minute ago, since
-// the wake of a finding that retro published stands for the hour Envoy keeps the message
-// (pods.RetroWakeWindow); and a closed issue whose retro after its close ended over that hour ago
-// is not. An open production check is the other exception, only where the gate counts it: an issue
-// verifying, closed, or out of the workflow by its status at a phase short of done (moved to
-// backlog in the middle of a run), with its check open, is a candidate even under a linger, and a
-// member of a lingering tree that runs again while its earlier run's check stays open is not,
-// since the gate (pods.InWorkflowNotLingering) would hold it as unowned_tree_not_live on every pass.
+// serializer — so the workflow filter is read here beside them: the member of a closed tree, the
+// issue whose own phase is done and the one closed long ago all hold claims that have stopped and
+// are no candidates, and the pod with a live claim is the idle rule's. The one exception to the
+// filter is a pod a retro after a close holds: a closed child whose retro after its close is
+// open, and its closed tree's root, whose architect that retro's finding wakes, are candidates;
+// so is a closed root whose own retro after its close ended a minute ago, since the wake of a
+// finding that retro published stands for the hour Envoy keeps the message (pods.RetroWakeWindow);
+// and a closed issue whose retro after its close ended over that hour ago is not. An open
+// production check is the other exception, only where the gate counts it: an issue verifying,
+// closed, or out of the workflow by its status at a phase short of done (moved to backlog in the
+// middle of a run), with its check open, is a candidate even where its root closed, and a member
+// of the closed tree that runs again while its earlier run's check stays open is not, since the
+// gate (pods.InWorkflowWithRoot) would hold it as unowned_tree_not_live on every pass.
 func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 	t.Parallel()
 	const (
-		lingeringRoot  = "LEGION-300"
+		closedRoot     = "LEGION-300"
 		unowned        = "LEGION-301"
-		underLinger    = "LEGION-302"
+		underClosed    = "LEGION-302"
 		phaseDone      = "LEGION-303"
 		closedLongAgo  = "LEGION-304"
 		stillLive      = "LEGION-305"
@@ -574,23 +574,21 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 	)
 	st := migratedStore(t)
 	ctx := context.Background()
-	soon := time.Now().Add(time.Hour)
 	for _, seeded := range []record.Issue{
-		{Key: lingeringRoot, Tree: lingeringRoot, Title: "a tree lingering after its close", Phase: phase.Done, Status: "done", Rank: "A", LingerUntil: &soon},
+		{Key: closedRoot, Tree: closedRoot, Title: "a tree closed with its root", Phase: phase.Done, Status: "done", Rank: "A"},
 		{Key: unowned, Tree: unowned, Title: "a pod whose claims have all stopped", Phase: phase.Implementing, Status: "in_progress", Rank: "B"},
-		{Key: underLinger, Tree: lingeringRoot, Title: "a member of the lingering tree", Phase: phase.Implementing, Status: "in_progress", Rank: "C"},
+		{Key: underClosed, Tree: closedRoot, Title: "a member of the closed tree", Phase: phase.Implementing, Status: "in_progress", Rank: "C"},
 		{Key: phaseDone, Tree: phaseDone, Title: "an issue whose own phase is done", Phase: phase.Done, Status: "in_progress", Rank: "D"},
 		{Key: closedLongAgo, Tree: closedLongAgo, Title: "an issue closed long ago", Phase: phase.Done, Status: "done", Rank: "E"},
 		{Key: stillLive, Tree: stillLive, Title: "a pod a live claim still holds", Phase: phase.Implementing, Status: "in_progress", Rank: "F"},
-		{Key: retroRoot, Tree: retroRoot, Title: "a lingering root whose child's retro after its close is open", Phase: phase.Done, Status: "done", Rank: "G",
-			LingerUntil: &soon},
+		{Key: retroRoot, Tree: retroRoot, Title: "a closed root whose child's retro after its close is open", Phase: phase.Done, Status: "done", Rank: "G"},
 		{Key: retroOpen, Tree: retroRoot, Title: "a closed child whose retro after its close is open", Phase: phase.Done, Status: "done", Rank: "H"},
 		{Key: retroEnded, Tree: retroEnded, Title: "an issue whose retro after its close ended over an hour ago", Phase: phase.Done, Status: "done", Rank: "I"},
-		{Key: retroJustDone, Tree: retroJustDone, Title: "a lingering root whose own retro after its close ended a minute ago", Phase: phase.Done, Status: "done",
-			Rank: "J", LingerUntil: &soon},
-		{Key: checkRunsAgain, Tree: lingeringRoot, Title: "a member of the lingering tree running again with its earlier check open", Phase: phase.Implementing,
+		{Key: retroJustDone, Tree: retroJustDone, Title: "a closed root whose own retro after its close ended a minute ago", Phase: phase.Done, Status: "done",
+			Rank: "J"},
+		{Key: checkRunsAgain, Tree: closedRoot, Title: "a member of the closed tree running again with its earlier check open", Phase: phase.Implementing,
 			Generation: 2, Status: "in_progress", Rank: "K"},
-		{Key: checkVerifying, Tree: lingeringRoot, Title: "a member of the lingering tree verifying with its check open", Phase: phase.Verifying,
+		{Key: checkVerifying, Tree: closedRoot, Title: "a member of the closed tree verifying with its check open", Phase: phase.Verifying,
 			Status: "in_progress", Rank: "L"},
 		{Key: checkClosed, Tree: checkClosed, Title: "an issue closed with its check open", Phase: phase.Done, Status: "done", Rank: "M"},
 		{Key: checkParked, Tree: checkParked, Title: "an issue moved to backlog while it ran again, its check open", Phase: phase.Implementing,
@@ -616,13 +614,13 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 		($2, 'LEGION', $4, 'acme/widgets', 311, 'a311', now(), now() + interval '336 hours'),
 		($3, 'LEGION', $3, 'acme/widgets', 312, 'a312', now(), now() + interval '336 hours'),
 		($5, 'LEGION', $5, 'acme/widgets', 313, 'a313', now(), now() + interval '336 hours')`,
-		checkRunsAgain, checkVerifying, checkClosed, lingeringRoot, checkParked); err != nil {
+		checkRunsAgain, checkVerifying, checkClosed, closedRoot, checkParked); err != nil {
 		t.Fatalf("seed the open production checks: %v", err)
 	}
 	for _, c := range []supervise.Claim{
 		{Token: claim.Token("legion-legion-legion-301-implementer"), Issue: unowned, Tree: unowned, Role: claim.RoleImplementer, State: supervise.StateFailed},
 		{Token: claim.Token("legion-legion-legion-301-tester"), Issue: unowned, Tree: unowned, Role: claim.RoleTester, State: supervise.StateSuspended},
-		{Token: claim.Token("legion-legion-legion-302-implementer"), Issue: underLinger, Tree: lingeringRoot, Role: claim.RoleImplementer, State: supervise.StateRetired},
+		{Token: claim.Token("legion-legion-legion-302-implementer"), Issue: underClosed, Tree: closedRoot, Role: claim.RoleImplementer, State: supervise.StateRetired},
 		{Token: claim.Token("legion-legion-legion-303-implementer"), Issue: phaseDone, Tree: phaseDone, Role: claim.RoleImplementer, State: supervise.StateRetired},
 		{Token: claim.Token("legion-legion-legion-304-implementer"), Issue: closedLongAgo, Tree: closedLongAgo, Role: claim.RoleImplementer, State: supervise.StateSuspended},
 		{Token: claim.Token("legion-legion-legion-305-implementer"), Issue: stillLive, Tree: stillLive, Role: claim.RoleImplementer, State: supervise.StateIdle},
@@ -630,8 +628,8 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 		{Token: claim.Token("legion-legion-legion-307-implementer"), Issue: retroOpen, Tree: retroRoot, Role: claim.RoleImplementer, State: supervise.StateSuspended},
 		{Token: claim.Token("legion-legion-legion-308-implementer"), Issue: retroEnded, Tree: retroEnded, Role: claim.RoleImplementer, State: supervise.StateRetired},
 		{Token: claim.Token("legion-legion-legion-309-architect"), Issue: retroJustDone, Tree: retroJustDone, Role: claim.RoleArchitect, State: supervise.StateSuspended},
-		{Token: claim.Token("legion-legion-legion-310-tester"), Issue: checkRunsAgain, Tree: lingeringRoot, Role: claim.RoleTester, State: supervise.StateSuspended},
-		{Token: claim.Token("legion-legion-legion-311-tester"), Issue: checkVerifying, Tree: lingeringRoot, Role: claim.RoleTester, State: supervise.StateSuspended},
+		{Token: claim.Token("legion-legion-legion-310-tester"), Issue: checkRunsAgain, Tree: closedRoot, Role: claim.RoleTester, State: supervise.StateSuspended},
+		{Token: claim.Token("legion-legion-legion-311-tester"), Issue: checkVerifying, Tree: closedRoot, Role: claim.RoleTester, State: supervise.StateSuspended},
 		{Token: claim.Token("legion-legion-legion-312-tester"), Issue: checkClosed, Tree: checkClosed, Role: claim.RoleTester, State: supervise.StateSuspended},
 		{Token: claim.Token("legion-legion-legion-313-tester"), Issue: checkParked, Tree: checkParked, Role: claim.RoleTester, State: supervise.StateSuspended},
 	} {
@@ -682,12 +680,9 @@ func TestACancelRacingAParkLeavesNoResumeAboveTheClose(t *testing.T) {
 	if err := treelifecycle.Serialize(ctx, park); err != nil {
 		t.Fatal(err)
 	}
-	// The park stands the root at done with its tree lingering (moveIssueTx, which ends its runs), in
-	// the park's own transaction.
-	if err := moveIssueTx(ctx, park, rootIssue, phase.Done, func(root *record.Issue) {
-		until := time.Now().Add(time.Hour)
-		root.Status, root.LingerUntil = "backlog", &until
-	}); err != nil {
+	// The park stands the root at done, its tree out of the workflow (moveIssueTx, which ends its
+	// runs), in the park's own transaction.
+	if err := moveIssueTx(ctx, park, rootIssue, phase.Done, func(root *record.Issue) { root.Status = "backlog" }); err != nil {
 		t.Fatalf("park the root: %v", err)
 	}
 	var closeRow int64
@@ -951,16 +946,13 @@ func (m keptRoleMessageRow) claimOf(project string) claim.Token {
 	return claim.Token("legion-" + project + "-legion-208-" + string(agent))
 }
 
-// keptRoleMessageRows are the three kinds of row the daemon publishes with keep to a role and no
-// source session, each to a role of rootIssue: a hook prompt to the implementer, a phase-ended
-// message to the tester, and the review round cap's prompt to the implementer, which carries the
-// planner's claim, the worker on the implementer's step when the cap was reached (workflow's
-// capAgents).
+// keptRoleMessageRows are the two kinds of row the daemon publishes with keep to a role and no
+// source session, each to a role of rootIssue: a hook prompt to the implementer, and the review
+// round cap's prompt to the implementer, which carries the planner's claim, the worker on the
+// implementer's step when the cap was reached (workflow's capAgents).
 var keptRoleMessageRows = []keptRoleMessageRow{
 	{kind: "a hook prompt", role: claim.RoleImplementer, payload: record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer,
 		From: "reviewing", To: "implementing", Count: 1, Counts: map[string]int{"reviewing-implementing": 1}, Prompt: "Read the review."}},
-	{kind: "a phase-ended message", role: claim.RoleTester, payload: record.PhaseEnded{Role: claim.RoleTester, From: "testing",
-		To: "awaiting_children", Reason: "the admission pass stopped the tester's testing phase"}},
 	{kind: "the review round cap's prompt", role: claim.RoleImplementer, carries: claim.Agent(claim.RolePlanner),
 		payload: record.CapPrompt{Role: claim.RoleImplementer, Claim: "legion-legion-legion-208-planner", Body: "Agree on one list."}},
 }
@@ -984,14 +976,14 @@ func queueWaitingKeptRow(t *testing.T, st *Store, payload record.OutboxPayload) 
 // publishKeptToRole), and it holds the issue's pod for that wait, and cancels a release at its
 // boundary, only while the claim it is for is one this pod answers: one that runs or is starting,
 // or one an idle release suspended, which the row's own first attempt wakes. With no open run of
-// its role, that claim is the role's own for a hook prompt and a phase-ended message, and
-// for the review round cap's prompt the claim the row carries, the planner's, which works the
-// implementer's step here (keptRoleMessageRows). A claim that is missing, or that failed, was
-// retired or was suspended for another cause, comes back only by a start or a resume, the
-// operator's or the controller's, and either brings a pod of its own, so such a row holds no pod
-// and cancels no release (idleWaitingRow). The rows are each other's control: a term that let
-// every such row go would fail the rows that hold, and the predicate before the term, which held
-// the pod for every such row, fails the rest. The cap's prompt's rows are the control of the claim
+// its role, that claim is the role's own for a hook prompt, and for the review round cap's prompt
+// the claim the row carries, the planner's, which works the implementer's step here
+// (keptRoleMessageRows). A claim that is missing, or that failed, was retired or was suspended for
+// another cause, comes back only by a start or a resume, the operator's or the controller's, and
+// either brings a pod of its own, so such a row holds no pod and cancels no release
+// (idleWaitingRow). The rows are each other's control: a term that let every such row go would
+// fail the rows that hold, and the predicate before the term, which held the pod for every such
+// row, fails the rest. The cap's prompt's rows are the control of the claim
 // it carries: a predicate that read that row's claim from its role, as it reads a hook prompt's,
 // finds no claim under the implementer's own token (`legion-legion-legion-208-implementer`), holds
 // the pod in none of them, and fails the two that hold.
@@ -1128,9 +1120,9 @@ func openRunningTreeOnRuns(t *testing.T, st *Store, role claim.Role, runs ...roo
 	openRunningTreeAt(t, st, plan.RunsAs(string(role)))
 }
 
-// A hook prompt or a phase-ended message that names no claim is for its role's own claim, whose
+// A hook prompt that names no claim is for its role's own claim, whose
 // token is the role's own (claim.NewToken), whatever role that claim is on now: a writer names the
-// claim wherever it is not that token (record.HookPrompt.Claim, record.PhaseEnded.Claim), and the
+// claim wherever it is not that token (record.HookPrompt.Claim), and the
 // daemon's executor delivers a row that names none to that token (record.ClaimOrOwn). Two claims
 // can hold one role - a keyed agent on a step of that role beside the role's own claim from an
 // earlier version of the plan - and a claim takes the role of each step its agent runs. So the row
@@ -1307,8 +1299,7 @@ func TestTheIdleViewKeepsEveryClaimsOpenRun(t *testing.T) {
 	}
 }
 
-// A hook prompt or a phase-ended message that names its claim (record.HookPrompt.Claim,
-// record.PhaseEnded.Claim) is for that claim, which the daemon delivers it to, not the claim that
+// A hook prompt that names its claim (record.HookPrompt.Claim) is for that claim, which the daemon delivers it to, not the claim that
 // works the step of its role when the idle rule reads it. Here the implementer's open run of its
 // step is the run of one numbered agent's claim, `…-implementer-2`, and the row names another's,
 // `…-implementer-3`, the worker of the round the move opened or of the phase the move ended; the
@@ -1327,8 +1318,6 @@ func TestAHookPromptNamingAClaimIsDecidedByTheClaimItNames(t *testing.T) {
 	}{
 		{"a hook prompt", record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, Claim: named,
 			From: "reviewing", To: "implementing", Count: 1, Counts: map[string]int{"reviewing-implementing": 1}, Prompt: "Read the review."}},
-		{"a phase-ended message", record.PhaseEnded{Role: claim.RoleImplementer, Claim: named, From: "implementing",
-			To: "awaiting_children", Reason: "the admission pass stopped the implementer's implementing phase"}},
 	} {
 		for _, tc := range []struct {
 			name                string
@@ -1374,7 +1363,7 @@ func TestAHookPromptNamingAClaimIsDecidedByTheClaimItNames(t *testing.T) {
 	}
 }
 
-// A hook prompt or a phase-ended message on an issue of this project is for a claim of this
+// A hook prompt on an issue of this project is for a claim of this
 // project. Another project's operator spawn can make a claim of the issue under that project's
 // token, `legion-acme-legion-208-<role>`, which this pod does not answer. So with ACME's claim of
 // the row's role idle, the row holds the pod, and cancels a release at its boundary, only while
@@ -1444,15 +1433,15 @@ func TestAKeptRowIsHeldByNoClaimOfAnotherProjectOnItsIssue(t *testing.T) {
 }
 
 // The idle rule's two exemptions meet on one role: a tester owed a start of its phase that waits for
-// its issue's admission slot (slotWaitingStart), and a phase-ended message to that tester waiting
-// for a session to hold its role (heldMessageForNoClaimThisPodAnswers). Each term decides its own
-// row. The start holds no pod while no slot stands, whatever the claim, and the phase-ended row
-// holds the pod while the tester's claim is one this pod answers. So with the claim an idle release
-// suspended, the pod is held, by the phase-ended row alone; with the claim the daemon suspended,
+// its issue's admission slot (slotWaitingStart), and a hook prompt to that tester waiting for a
+// session to hold its role (heldMessageForNoClaimThisPodAnswers). Each term decides its own row.
+// The start holds no pod while no slot stands, whatever the claim, and the hook prompt's row holds
+// the pod while the tester's claim is one this pod answers. So with the claim an idle release
+// suspended, the pod is held, by the hook prompt's row alone; with the claim the daemon suspended,
 // nothing holds it. Once the slot comes, the start holds the pod too. Each row is the other's
-// control: a predicate that let the slot term exempt the phase-ended row would fail the first, and
-// one that let the claim term hold the start would fail the second.
-func TestAPhaseEndedMessageToARoleWhoseStartWaitsForItsSlotHoldsThePodByItsOwnRule(t *testing.T) {
+// control: a predicate that let the slot term exempt the hook prompt's row would fail the first,
+// and one that let the claim term hold the start would fail the second.
+func TestAHookPromptToARoleWhoseStartWaitsForItsSlotHoldsThePodByItsOwnRule(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -1477,12 +1466,13 @@ func TestAPhaseEndedMessageToARoleWhoseStartWaitsForItsSlotHoldsThePodByItsOwnRu
 				t.Fatal(err)
 			}
 			if view := idleViewOf(t, st, rootIssue); view.Waiting {
-				t.Fatal("UNKNOWN: the start that waits for its slot alone holds the pod, so the phase-ended row tests nothing")
+				t.Fatal("UNKNOWN: the start that waits for its slot alone holds the pod, so the hook prompt's row tests nothing")
 			}
-			queueWaitingKeptRow(t, st, keptRoleMessageRows[1].payload)
+			queueWaitingKeptRow(t, st, record.HookPrompt{Hook: "back-to-testing", Role: claim.RoleTester, From: "reviewing", To: "testing",
+				Count: 1, Counts: map[string]int{"reviewing-testing": 1}, Prompt: "Test the reviewed change again."})
 
 			if view := idleViewOf(t, st, rootIssue); view.Waiting != tc.holds {
-				t.Fatalf("the view reads a row waiting for a role of the pod = %t, with %s, a start waiting for its slot and a phase-ended message, want %t", view.Waiting, tc.name, tc.holds)
+				t.Fatalf("the view reads a row waiting for a role of the pod = %t, with %s, a start waiting for its slot and a hook prompt to the tester, want %t", view.Waiting, tc.name, tc.holds)
 			}
 			if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, rootIssue); err != nil {
 				t.Fatal(err)
@@ -1777,7 +1767,7 @@ func waitingOnTheSerializer(t *testing.T, st *Store) bool {
 // StandsForUnstartedClaim is whether an issue still asks a claim no start has run against to stand,
 // so the outbox's start retires it where it no longer does (internal/daemon's
 // retireUnstartedOfLeftIssue). An issue in the workflow stands, and its own root's; one that left
-// it, and a member of a tree that lingers, do not. An open production check keeps its issue
+// it, and a member of a closed tree, do not. An open production check keeps its issue
 // standing, so a look's unstarted tester claim is not retired by another start. A retro after the
 // close is not counted: a workflow claim of a closed issue a retro holds is retired, since the
 // retro's own start, not a workflow start, runs after the close.
@@ -1786,13 +1776,13 @@ func TestStandsForUnstartedClaim(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	if _, err := st.Pool().Exec(ctx, `insert into issues
-		(key, tree, project, title, phase, generation, status, rank, linger_until, last_dispatch_seq) values
-		('LEGION-301', 'LEGION-301', 'LEGION', 'an issue in the workflow', 'implementing', 1, 'in_progress', 'A', null, 1),
-		('LEGION-302', 'LEGION-302', 'LEGION', 'an issue that left the workflow', 'done', 1, 'done', 'B', null, 1),
-		('LEGION-300', 'LEGION-300', 'LEGION', 'a root lingering after its close', 'done', 1, 'done', 'C', now() + interval '1 hour', 1),
-		('LEGION-303', 'LEGION-300', 'LEGION', 'a member of the lingering tree', 'implementing', 1, 'in_progress', 'D', null, 1),
-		('LEGION-304', 'LEGION-304', 'LEGION', 'a closed issue whose production check is open', 'done', 1, 'done', 'E', null, 1),
-		('LEGION-305', 'LEGION-305', 'LEGION', 'a closed issue whose retro after its close is open', 'done', 1, 'done', 'F', null, 1)`); err != nil {
+		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+		('LEGION-301', 'LEGION-301', 'LEGION', 'an issue in the workflow', 'implementing', 1, 'in_progress', 'A', 1),
+		('LEGION-302', 'LEGION-302', 'LEGION', 'an issue that left the workflow', 'done', 1, 'done', 'B', 1),
+		('LEGION-300', 'LEGION-300', 'LEGION', 'a root whose tree closed', 'done', 1, 'done', 'C', 1),
+		('LEGION-303', 'LEGION-300', 'LEGION', 'a member of the closed tree', 'implementing', 1, 'in_progress', 'D', 1),
+		('LEGION-304', 'LEGION-304', 'LEGION', 'a closed issue whose production check is open', 'done', 1, 'done', 'E', 1),
+		('LEGION-305', 'LEGION-305', 'LEGION', 'a closed issue whose retro after its close is open', 'done', 1, 'done', 'F', 1)`); err != nil {
 		t.Fatalf("seed the issues: %v", err)
 	}
 	if _, err := st.Pool().Exec(ctx, `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at)
@@ -1812,7 +1802,7 @@ func TestStandsForUnstartedClaim(t *testing.T) {
 	}{
 		{name: "an issue in the workflow stands", issue: "LEGION-301", stands: true},
 		{name: "an issue that left the workflow does not stand", issue: "LEGION-302", stands: false},
-		{name: "a member of a lingering tree does not stand", issue: "LEGION-303", stands: false},
+		{name: "a member of a closed tree does not stand", issue: "LEGION-303", stands: false},
 		{name: "a closed issue whose production check is open stands", issue: "LEGION-304", stands: true},
 		{name: "a closed issue whose retro after its close is open does not stand", issue: "LEGION-305", stands: false},
 	} {

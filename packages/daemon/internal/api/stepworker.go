@@ -72,8 +72,7 @@ func (s *server) workerToken(ctx context.Context, issue string, role claim.Role,
 				return "", fmt.Errorf("read the worker of task %s of %s: its stored identity is missing", task, issue)
 			}
 			steps := stored.Steps[task]
-			merging, merges := stored.MergingTask()
-			merges = merges && task == merging
+			merges := stored.Merges(task)
 			at, _ := record.StandingOfTask(*recorded, planned, record.Line(steps, merges))
 			place, placed := record.RunPlaceAt(role, task, planned.Place, steps, merges, at)
 			if !placed {

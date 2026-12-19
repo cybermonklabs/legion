@@ -89,7 +89,7 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, s TaskSco
 			return err
 		}
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+	if treeLeft, err := record.TreeLeft(ctx, e.store, tx, issue.Tree); err != nil || treeLeft {
 		return err
 	}
 	unnamable := e.logUnnamable(ctx, "workflow: could not address a conflict notice", "pullRequest", pr.Number)
@@ -159,7 +159,7 @@ func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key 
 		return nil, nil, err
 	}
 	issue = &s.issue
-	if lingers, err := record.TreeLingers(ctx, records, tx, issue.Tree); err != nil || lingers {
+	if treeLeft, err := record.TreeLeft(ctx, records, tx, issue.Tree); err != nil || treeLeft {
 		return nil, nil, err
 	}
 	return issue, pr, nil
@@ -225,7 +225,7 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 		}
 		var merging string
 		if stored != nil {
-			merging, _ = stored.MergingTask()
+			merging, _ = stored.LastMerge()
 		}
 		var owed []record.PullRequest
 		for _, pr := range prs {
@@ -236,7 +236,7 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 		if len(owed) == 0 {
 			return nil
 		}
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, owner.Tree); err != nil || lingers {
+		if treeLeft, err := record.TreeLeft(ctx, e.store, tx, owner.Tree); err != nil || treeLeft {
 			return err
 		}
 		for at := range owed {
@@ -246,7 +246,7 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 		}
 		return nil
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, owner.Tree); err != nil || lingers {
+	if treeLeft, err := record.TreeLeft(ctx, e.store, tx, owner.Tree); err != nil || treeLeft {
 		return err
 	}
 	// An architect can own notices of any task of each issue in its tree, not only the task that
@@ -294,10 +294,11 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 }
 
 // ofAgentTask says whether pr, a pull request of an issue's set, is of the agent working task, of
-// the plan whose task that merges is merging ("" for none, and for a run with no plan rows): a
-// pull request of task (record.PullRequest.Task), and one no task holds, a link of the issue, for
-// the agent of the task that merges, which works the issue's links. A run with no plan rows reads
-// task "" and holds no task's pull request, so each of its set is its agent's.
+// the plan whose task of the issue's merge is merging (record.StoredPlan.LastMerge; "" for none,
+// and for a run with no plan rows): a pull request of task (record.PullRequest.Task), and one no
+// task holds, a link of the issue, for the agent of that task, which works the issue's links. A
+// run with no plan rows reads task "" and holds no task's pull request, so each of its set is its
+// agent's.
 func ofAgentTask(pr record.PullRequest, task, merging string) bool {
 	return pr.Task == task || pr.Task == "" && task == merging
 }
@@ -346,7 +347,7 @@ func ConflictNoticeEnded(ctx context.Context, records record.Store, tx pgx.Tx, k
 	if !conflictNoticeOwed(s, pr) {
 		return nil
 	}
-	if lingers, err := record.TreeLingers(ctx, records, tx, s.issue.Tree); err != nil || lingers {
+	if treeLeft, err := record.TreeLeft(ctx, records, tx, s.issue.Tree); err != nil || treeLeft {
 		return err
 	}
 	return tellConflictAgain(ctx, records, tx, s, pr, token, current, now)

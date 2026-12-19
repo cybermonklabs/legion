@@ -104,11 +104,10 @@ const writeBackUnsettledLine = "api: an acceptance's fact did not take, and Disp
 
 // The other answers of the daemon's own status writes keep to the same rule: an answer whose write
 // may have landed says so and claims no refusal, and an answer whose write was never sent names
-// what failed in its place, not the write. rerun_child's and release_children's write that a 5xx
-// answers is answered as set_status's (the test above), with the line of a write whose outcome
-// the daemon cannot tell; release_children's also names the children the request wrote before it,
-// and so does its write that KEY_COMMITTED answers, with that answer's own words and the same next
-// step.
+// what failed in its place, not the write. set_status's write that a 5xx answers says the write
+// may have landed and names the same call at the same reading as its next step, under the line of
+// a write whose outcome the daemon cannot tell, and so does its write that KEY_COMMITTED answers,
+// with that answer's own words.
 // set_status's read before its write that fails sent no write: its answer names that read, with
 // the read's code, and its line is the one of a write that did not land. A sign_off whose fact
 // fails and whose write back a 5xx answers names that write back as one that may have landed,
@@ -145,23 +144,16 @@ func TestTheOtherAnswersOfTheDaemonsOwnStatusWritesClaimOnlyWhatTheDaemonKnows(t
 		line, cause string
 		notLines    []string
 	}{
-		{name: "rerun_child's write that a 5xx answers", run: unsettledRoute("rerun_child", failedAfterCommit),
+		{name: "set_status's write that a 5xx answers", run: unsettledRoute("set_status under the operator's grant", failedAfterCommit),
 			status: http.StatusBadGateway, code: "INTERNAL",
-			says: []string{"Dispatch's answer to the status write of " + statusChild + " to todo at sequence 5 leaves it unsettled (INTERNAL: the server failed after its commit), so the write may have landed.",
-				"Read " + statusChild + " again before you decide again; the same rerun_child call at the same reading, where Dispatch still shows that reading, sends the same write again under its key."},
+			says: []string{"Dispatch's answer to the status write of " + statusChild + " to backlog at sequence 4 leaves it unsettled (INTERNAL: the server failed after its commit), so the write may have landed.",
+				"Read " + statusChild + " again before you decide again; the same set_status call at the same reading, where Dispatch still shows that reading, sends the same write again under its key."},
 			line: statusWriteUnsettled, cause: "the server failed after its commit", notLines: []string{statusNotWrittenLine, statusWrittenLine}},
-		{name: "release_children's write that a 5xx answers", run: unsettledRoute("release_children", failedAfterCommit),
-			status: http.StatusBadGateway, code: "INTERNAL",
-			says: []string{"Dispatch's answer to the status write of " + firstReleased + " to todo at sequence 6 leaves it unsettled (INTERNAL: the server failed after its commit), so the write may have landed.",
-				"This request wrote no child todo before it.",
-				"release_children of the same wave at the same reading sends the same write again under its key."},
-			line: statusWriteUnsettled, cause: "the server failed after its commit", notLines: []string{statusNotWrittenLine, statusWrittenLine}},
-		{name: "release_children's write that KEY_COMMITTED answers", run: unsettledRoute("release_children", committed),
+		{name: "set_status's write that KEY_COMMITTED answers", run: unsettledRoute("set_status under the operator's grant", committed),
 			status: http.StatusBadGateway, code: dispatch.IdempotencyKeyCommitted,
-			says: []string{"Dispatch answered the status write of " + firstReleased + " to todo KEY_COMMITTED: an earlier request under its key committed, " +
+			says: []string{"Dispatch answered the status write of " + statusChild + " to backlog KEY_COMMITTED: an earlier request under its key committed, " +
 				"which alone does not show whether the status was written: the request under this key already ran.",
-				"This request wrote no child todo before it.",
-				"release_children of the same wave at the same reading sends the same write again under its key."},
+				"Read " + statusChild + " again before you decide again; the same set_status call at the same reading, where Dispatch still shows that reading, sends the same write again under its key."},
 			line: statusWriteUnsettled, cause: "the request under this key already ran", notLines: []string{statusNotWrittenLine, statusWrittenLine}},
 		{name: "set_status's read before its write that fails", run: func(t *testing.T) (*harness, *httptest.ResponseRecorder, map[string]string) {
 			h, _, statuses := statusHarness(t)

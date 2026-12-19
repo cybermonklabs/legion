@@ -14,9 +14,9 @@ import (
 )
 
 // treeLifecyclesToken is the project tree_lifecycles is keyed by in these tests: the normalized
-// runtime token, where the issue records are under the Dispatch project key LEGION. The hand-over
-// is handed the token, so a lifecycle row of another project's tree of the same key is not this
-// project's.
+// runtime token, where the issue records are under the Dispatch project key LEGION. The orphan's
+// carry is handed the token, so a lifecycle row of another project's tree of the same key is not
+// this project's.
 const treeLifecyclesToken = "legion"
 
 // assignedAs is an assignment as a reader sees it, so two rows are compared whole and a failure
@@ -142,16 +142,16 @@ func TestAnExperimentAssignmentIsWrittenOnceAndReadBack(t *testing.T) {
 	})
 }
 
-// The hand-over settles the assignments of a child handed over as a tree of its own. Out of a tree
+// An orphan's carry settles the assignments of a child admitted as a tree of its own. Out of a tree
 // the daemon had opened it copies every tree-unit row of the old tree's root verbatim — arm, mode
 // and the original instant — under the carried mark, and settles at no variant, no mode and no
-// instant each experiment declared at the hand-over that the old tree held no such row for, so
-// that experiment is never drawn for the child later. An issue-unit row of the old root is that
-// root's own answer and is not copied: the child held no row of its own for that experiment and
-// ran in no arm of it, and the hand-over settles it at no variant like any other experiment the
-// tree it left answered nothing for. Out of a tree nothing ever opened it writes nothing at all,
-// and a row the child already holds is never written over.
-func TestTheHandOverCarriesTheAssignmentsOfAnOpenedTree(t *testing.T) {
+// instant each experiment declared at the carry that the old tree held no such row for, so that
+// experiment is never drawn for the child later. An issue-unit row of the old root is that root's
+// own answer and is not copied: the child held no row of its own for that experiment and ran in no
+// arm of it, and the carry settles it at no variant like any other experiment the tree it left
+// answered nothing for. Out of a tree nothing ever opened it writes nothing at all, and a row the
+// child already holds is never written over.
+func TestAnOrphansCarryCarriesTheAssignmentsOfAnOpenedTree(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -176,7 +176,7 @@ func TestTheHandOverCarriesTheAssignmentsOfAnOpenedTree(t *testing.T) {
 		}
 		// The old tree's own draw: one tree experiment at an arm, one at none, and an issue
 		// experiment drawn for the old root itself, which is that one issue's answer and no part
-		// of what the tree hands over.
+		// of what the tree's carry copies.
 		if _, err := records.PutAssignments(ctx, tx, "LEGION-1", []Assignment{
 			{Experiment: "memory", Unit: "tree", Variant: "memory", Mode: "random", DrawnAt: &drawnAt},
 			{Experiment: "review-depth", Unit: "tree", Variant: "", Mode: "off", DrawnAt: &drawnAt},
@@ -184,7 +184,7 @@ func TestTheHandOverCarriesTheAssignmentsOfAnOpenedTree(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("draw the old tree's experiments: %v", err)
 		}
-		// The experiments declared at the hand-over: the two tree experiments the old tree drew,
+		// The experiments declared at the carry: the two tree experiments the old tree drew,
 		// one younger than that tree, which it holds no row for, and the issue experiment its
 		// root was drawn for.
 		declared := []DeclaredExperiment{
@@ -200,7 +200,7 @@ func TestTheHandOverCarriesTheAssignmentsOfAnOpenedTree(t *testing.T) {
 		carried, err := records.CarryAssignments(ctx, tx, treeLifecyclesToken, "LEGION-2", "LEGION-1", declared)
 		must(t, err)
 		if carried != 4 {
-			t.Fatalf("the hand-over wrote %d rows, want the old tree's two tree rows copied and the other two settled", carried)
+			t.Fatalf("the carry wrote %d rows, want the old tree's two tree rows copied and the other two settled", carried)
 		}
 		want := []string{
 			assignedAs(Assignment{Experiment: "handoff-note", Unit: "issue", Carried: true}),
@@ -209,15 +209,15 @@ func TestTheHandOverCarriesTheAssignmentsOfAnOpenedTree(t *testing.T) {
 			assignedAs(Assignment{Experiment: "review-depth", Unit: "tree", Variant: "", Mode: "off", DrawnAt: &drawnAt, Carried: true}),
 		}
 		if got := read("LEGION-2"); !reflect.DeepEqual(got, want) {
-			t.Fatalf("the handed-over root holds %v, want %v", got, want)
+			t.Fatalf("the carried root holds %v, want %v", got, want)
 		}
-		// What the hand-over settled, the child's own first draw writes nothing over.
+		// What the carry settled, the child's own first draw writes nothing over.
 		drew, err := records.PutAssignments(ctx, tx, "LEGION-2", []Assignment{
 			{Experiment: "plan-length", Unit: "tree", Variant: "short", Mode: "random", DrawnAt: &later},
 		})
 		must(t, err)
 		if drew != 0 {
-			t.Fatalf("the first draw of a settled root wrote %d rows, want its hand-over's answer kept", drew)
+			t.Fatalf("the first draw of a settled root wrote %d rows, want its carry's answer kept", drew)
 		}
 		if got := read("LEGION-2"); !reflect.DeepEqual(got, want) {
 			t.Fatalf("after its own first draw the settled root holds %v, want %v", got, want)
@@ -228,7 +228,7 @@ func TestTheHandOverCarriesTheAssignmentsOfAnOpenedTree(t *testing.T) {
 		empty, err := records.CarryAssignments(ctx, tx, treeLifecyclesToken, "LEGION-3", "LEGION-6", declared)
 		must(t, err)
 		if empty != 0 {
-			t.Fatalf("a hand-over out of a tree nothing ever opened wrote %d rows, want nothing written", empty)
+			t.Fatalf("a carry out of a tree nothing ever opened wrote %d rows, want nothing written", empty)
 		}
 		if got := read("LEGION-3"); len(got) != 0 {
 			t.Fatalf("a child out of a tree nothing ever opened holds %v, want no assignment", got)
@@ -248,7 +248,7 @@ func TestTheHandOverCarriesTheAssignmentsOfAnOpenedTree(t *testing.T) {
 		elsewhere, err := records.CarryAssignments(ctx, tx, treeLifecyclesToken, "LEGION-4", "LEGION-6", declared)
 		must(t, err)
 		if elsewhere != 0 {
-			t.Fatalf("a hand-over reading another project's lifecycle row wrote %d rows, want nothing written", elsewhere)
+			t.Fatalf("a carry reading another project's lifecycle row wrote %d rows, want nothing written", elsewhere)
 		}
 
 		// A row the child already holds is never written over, by the copy or by the settling.
@@ -261,7 +261,7 @@ func TestTheHandOverCarriesTheAssignmentsOfAnOpenedTree(t *testing.T) {
 		over, err := records.CarryAssignments(ctx, tx, treeLifecyclesToken, "LEGION-5", "LEGION-1", declared)
 		must(t, err)
 		if over != 3 {
-			t.Fatalf("the hand-over onto a root that already holds a row wrote %d rows, want the three it holds none for", over)
+			t.Fatalf("the carry onto a root that already holds a row wrote %d rows, want the three it holds none for", over)
 		}
 		wantKept := []string{
 			assignedAs(Assignment{Experiment: "handoff-note", Unit: "issue", Carried: true}),

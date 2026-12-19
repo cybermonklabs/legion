@@ -359,7 +359,7 @@ func TestBootBudgetASuspensionSentWithSessionNotHeldAsksNoHoldAndSendsNoStop(t *
 			name:  "a working claim's held daemon suspension, taken over by the boot's",
 			start: func(t *testing.T, h *harness) { h.reach(StateWorking) },
 			suspend: func(t *testing.T, h *harness, _ func() int) int {
-				held(t, h, RequestSuspend{Claim: h.token, Reason: "the tree lingers", By: SuspendedByDaemon})
+				held(t, h, RequestSuspend{Claim: h.token, Reason: "the tree left the workflow", By: SuspendedByDaemon})
 				held(t, h, notHeld(h))
 				if by := h.claim().SuspensionHeldBy; by != SuspendedByOperator {
 					t.Fatalf("the held suspension is %q's, want the boot's operator suspension to have taken it over", by)

@@ -29,14 +29,13 @@ func planHoldFacts(trees []string, parents ...Issue) LineFacts {
 }
 
 // heldFactsOf is the facts the ladder reads over issues, built as HeldList and Waiting build
-// them: the records by key, the live roots and the chain over the records the read leaves out.
+// them: the records by key and the live roots.
 func heldFactsOf(issues []Issue, facts LineFacts) HeldFacts {
 	byKey := make(map[string]Issue, len(issues))
 	for _, issue := range issues {
 		byKey[issue.Key] = issue
 	}
-	return HeldFacts{ByKey: byKey, Live: liveRoots(issues, facts, queuedRoots(issues, facts)),
-		Chain: chainOf(byKey, facts.Parents), Facts: facts}
+	return HeldFacts{ByKey: byKey, Live: liveRoots(issues, facts, queuedRoots(issues, facts)), Facts: facts}
 }
 
 // withRetroHolds is facts with the three holds on the acceptance of each parent among issues held
@@ -206,5 +205,28 @@ func TestAnIssueInVerifyingReadsCloseWaitsNotAtWork(t *testing.T) {
 	}
 	if word, _ := HeldReasonOf(held.ByKey["LEGION-86"], held); word != HeldAtWork {
 		t.Fatalf("HeldReasonOf(a merging issue) = %s, want at_work", word)
+	}
+}
+
+func TestMemberOfLeftTreeKeepsTreeHeldReasonWhenRootStatusChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status string
+		at     phase.Phase
+		want   HeldReason
+	}{
+		{name: "left with an in-workflow status", status: "todo", at: phase.Done, want: HeldTreeParked},
+		{name: "parked", status: "backlog", at: phase.Done, want: HeldTreeParked},
+		{name: "closed", status: "done", at: phase.Done, want: HeldTreeClosed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := linePartIssue("LEGION-90", "LEGION-90", tc.status, tc.at, "LEGION-90")
+			child := planChild("LEGION-91", root.Key, root.Key, "in_progress", phase.Implementing)
+			issues := []Issue{root, child}
+			word, by := HeldReasonOf(child, heldFactsOf(issues, planHoldFacts([]string{root.Key})))
+			if word != tc.want || !reflect.DeepEqual(by, []string{root.Key}) {
+				t.Fatalf("held reason = %s %v, want %s [%s]", word, by, tc.want, root.Key)
+			}
+		})
 	}
 }

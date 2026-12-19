@@ -337,6 +337,19 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 				f.Production = append([]ProductionCheck{*cwProduction(cwGeneration, cwEarlierSHA, "")}, f.Production...)
 			}),
 			want: CloseWait{Production: ProductionOpen}},
+		{name: "row 8: a merge into an ancestor's branch counts the recorded check of the merge that carried it on",
+			facts: with(passing(allPass), func(f *CloseFacts) {
+				f.Stacked, f.Carried = true, Merge{Number: 9, SHA: cwLaterSHA, Repo: cwRepo, Base: "main"}
+				f.Production = []ProductionCheck{*cwProduction(cwGeneration, cwLaterSHA, CheckRecorded)}
+			})},
+		{name: "row 8: a merge into an ancestor's branch reads no check of its own merge commit",
+			facts: with(passing(allPass), func(f *CloseFacts) {
+				f.Stacked, f.Carried = true, Merge{Number: 9, SHA: cwLaterSHA, Repo: cwRepo, Base: "main"}
+			}),
+			want: CloseWait{Production: ProductionOpening}},
+		{name: "row 8: a merge into an ancestor's branch whose carrier no read has proved holds the close",
+			facts: with(passing(allPass), func(f *CloseFacts) { f.Stacked = true }),
+			want:  CloseWait{Unread: true, Production: ProductionOpening}},
 		{name: "row 9: no production check run and no Verification document",
 			facts: with(passing(CheckReadAnswer{Results: dispatch.IssueResults{Issue: "ACME-1"}}), func(f *CloseFacts) {
 				f.Production, f.ProductionOn = nil, false
@@ -691,6 +704,52 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 			}
 			if done := reflect.DeepEqual(tc.want, CloseWait{}); got.Done() != done {
 				t.Fatalf("Done() = %t for %+v, want %t", got.Done(), got, done)
+			}
+		})
+	}
+}
+
+// An issue whose task that merges has no pull request never merges (CloseFacts.Unmerged): no merge
+// binds a check's basis, so each check, of any class, counts as Dispatch computes it, and the
+// production term holds nothing, since the issue deployed nothing of its own. Its close then waits
+// as any close does, for each check that does not pass and for each issue beneath it. The control
+// is the same facts not marked Unmerged, which read no check and wait for a production check to
+// open.
+func TestTheCloseOfAnUnmergedIssueReadsItsChecksAsDispatchComputesThem(t *testing.T) {
+	t.Parallel()
+	unmerged := func(checks ...dispatch.CheckBlock) CloseFacts {
+		encoded, err := json.Marshal(CheckReadAnswer{Results: cwResults(checks...)})
+		if err != nil {
+			t.Fatalf("encode the read's answer: %v", err)
+		}
+		at := cwEntered.Add(time.Minute)
+		return CloseFacts{Repo: cwRepo, Entered: cwEntered, Generation: cwGeneration, ProductionOn: true, Unmerged: true,
+			Read: &CheckRead{Issue: "ACME-1", Generation: cwGeneration, ReadAt: at, Answer: encoded, RecordedAt: at.Add(time.Second)}}
+	}
+	after := func(stands dispatch.PassStands) dispatch.CheckBlock {
+		return cwCheck("c-after", dispatch.CheckAfterMerge, stands, cwBranch("main", ""))
+	}
+	before := cwCheck("c-before", dispatch.CheckBeforeMerge, cwPass)
+	trunk := cwCheck("c-trunk", dispatch.CheckDefaultBranch, cwPass, cwBranch("main", ""))
+	notUnmerged := unmerged(after(cwPass))
+	notUnmerged.Unmerged = false
+	beneath := unmerged(after(cwPass))
+	beneath.Beneath = []string{"ACME-2"}
+	for _, tc := range []struct {
+		name  string
+		facts CloseFacts
+		want  CloseWait
+	}{
+		{name: "each check passing", facts: unmerged(after(cwPass), before, trunk)},
+		{name: "a check with no result", facts: unmerged(after(cwNoResult), before),
+			want: CloseWait{Checks: []CheckWait{CloseCheckOf(after(cwNoResult))}}},
+		{name: "a check that fails", facts: unmerged(after(cwFail)), want: CloseWait{Checks: []CheckWait{CloseCheckOf(after(cwFail))}}},
+		{name: "an issue beneath it in the workflow", facts: beneath, want: CloseWait{Beneath: []string{"ACME-2"}}},
+		{name: "the control: no merge and not unmerged", facts: notUnmerged, want: CloseWait{Unread: true, Production: ProductionOpening}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CloseWaitOf(tc.facts); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("CloseWaitOf =\n%+v\nwant\n%+v", got, tc.want)
 			}
 		})
 	}

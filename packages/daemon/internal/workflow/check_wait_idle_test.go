@@ -13,7 +13,7 @@ import (
 
 func TestAnInterLookWaitUsesOrdinaryIdleReleaseWithoutBypassingItsFences(t *testing.T) {
 	t.Parallel()
-	for _, at := range []string{"verifying", "done", "lingering"} {
+	for _, at := range []string{"verifying", "done", "tree-left"} {
 		t.Run(at, func(t *testing.T) {
 			base := idleChild()
 			base.CheckOpen = true
@@ -22,8 +22,8 @@ func TestAnInterLookWaitUsesOrdinaryIdleReleaseWithoutBypassingItsFences(t *test
 			if at != "verifying" {
 				base.Phase, base.Status = phase.Done, "done"
 			}
-			if at == "lingering" {
-				base.Root.LingerUntil = &idleNow
+			if at == "tree-left" {
+				base.Root.Phase, base.Root.Status = phase.Done, "done"
 			}
 			for _, name := range []string{"idle", "active-look", "paused-active-look", "pause-held-active-look", "active-role", "paused", "operator-pause-hold",
 				"operator-holds-another-role", "controller-holds-another-role", "retro-with-operator-hold", "unreported", "background", "unpushed", "delivery"} {
@@ -52,9 +52,9 @@ func TestAnInterLookWaitUsesOrdinaryIdleReleaseWithoutBypassingItsFences(t *test
 						}
 					case "operator-holds-another-role", "controller-holds-another-role", "retro-with-operator-hold":
 						// Another role is under a suspension that holds. Only the open check
-						// keeps a done or lingering issue's pod eligible, unless a retro also
-						// uses it. A retro's pod, like a verifying issue's, uses the ordinary
-						// rule without the checker-only suspension hold.
+						// keeps the pod of a done issue, or of one whose tree left the workflow,
+						// eligible, unless a retro also uses it. A retro's pod, like a verifying
+						// issue's, uses the ordinary rule without the checker-only suspension hold.
 						by := supervise.SuspendedByOperator
 						if name == "controller-holds-another-role" {
 							by = supervise.SuspendedByController

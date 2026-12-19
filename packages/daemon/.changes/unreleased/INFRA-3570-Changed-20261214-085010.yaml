@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    A later version of a plan that moves the merge away from a running task, or onto a task whose steps passed, is refused in new words: `task <id> is running and merges by itself, since no task needs it, ...` and `... this version makes it merge by itself, ...`, in place of "the task that merges".
+time: 2026-12-14T08:50:10Z
+custom:
+    Issue: INFRA-3570

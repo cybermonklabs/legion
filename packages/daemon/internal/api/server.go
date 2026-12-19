@@ -130,6 +130,10 @@ type Options struct {
 	// models the deployment lists. register_plan judges a plan against it. A server given none takes
 	// Legion's own (plan.BuiltinRoles).
 	Deployment plan.Deployment
+	// DefaultSteps are the steps the project runs for a task that names none
+	// (config.Project.RunsByDefault). register_plan judges such a task by them
+	// (plan.RefusalsWithDefaults). A server given none takes Legion's own (plan.DefaultSteps).
+	DefaultSteps []plan.Step
 	// ControllerRepository is what the daemon reads for the controller of the project's default
 	// repository at its default branch: the text of `.legion/roles/controller.md`, front matter
 	// included, "" where that repository holds none or the project names no default repository,
@@ -265,26 +269,10 @@ type Options struct {
 	Pool     *store.Pool
 	Handlers []intake.Handler
 	// PrepareRepository readies what the workflow reads in memory of a Dispatch issue's repository
-	// before release_children applies its view of a child (the daemon's prepareObserved, handed the
-	// child as Dispatch's row of it shows it, intake.ObservedIssue). Nil prepares nothing.
+	// before a route applies its view of an issue (the daemon's prepareObserved, handed the issue as
+	// Dispatch's row of it shows it, intake.ObservedIssue): a route's own status write. Nil prepares
+	// nothing.
 	PrepareRepository func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
-	// RepositoryUnread says whether a repository is left out for now because GitHub did not answer
-	// its read of it, its GitHub App installation read or its default-branch read past GitHub's
-	// rate limit (the daemon's repositoryUnread): the daemon recovers the issues on
-	// it from Dispatch's listing once GitHub answers. release_children never ends a wave on a todo
-	// child it leaves unrecorded for one: it answers the child released and goes on, telling the
-	// architect at once when the recovery will not record it (enterTodoChild). Nil leaves none out.
-	RepositoryUnread func(resolved string) bool
-	// AwaitRecovery leaves a child release_children left unrecorded on an unread repository to that
-	// repository's recovery (the daemon's awaitRecovery), which tells the architect of each such
-	// child it did not record — the one that owns the child's parent when the record holds that
-	// parent in tree, else the tree's — and answers whether it did. False means the daemon no longer
-	// holds that repository unread — its recovery stopped waiting on GitHub for it between the
-	// route's RepositoryUnread read and this call — so no recovery will come for the child and none
-	// will tell its architect: the route must then schedule the child-release retry
-	// (scheduleChildReleaseRetry), exactly as for a child on no unread repository, rather than
-	// answer it released and wait. Nil leaves none, and holds every child released as before.
-	AwaitRecovery func(repo, tree, child, parent string) bool
 	// Record is the issue record the routes read and write (record.NewStore()). Nil is defaulted
 	// to one: the Postgres implementation is stateless, so a server given none still draws an
 	// operator tree's memory group. A route that needs a database as well tests Pool.
@@ -370,13 +358,12 @@ type Options struct {
 	// any write back is made (acceptStatus). Nil, a test's server, takes a set of its own, which
 	// serializes this server's acceptances alone.
 	IssueLocks *issuelock.Locks
-	// StatusWriteRead is told of each status write a route makes for its caller (set_status,
-	// release_children, rerun_child: setDispatchStatus) once the route holds the reading it writes
-	// at and before the write goes to Dispatch: the route's name and the issue, on the route's own
-	// context and goroutine, so the write waits for it to return. set_status's reading is the
-	// request's own expectedSequence; each architect route's is its own read of the issue in the
-	// request. It is a test's seam alone, to act on Dispatch between a route's reading and its
-	// write; nil, the daemon's, tells no one.
+	// StatusWriteRead is told of each status write set_status makes for its caller
+	// (setDispatchStatus) once the route holds the reading it writes at and before the write goes
+	// to Dispatch: the route's name and the issue, on the route's own context and goroutine, so the
+	// write waits for it to return. The reading is the request's own expectedSequence. It is a
+	// test's seam alone, to act on Dispatch between a route's reading and its write; nil, the
+	// daemon's, tells no one.
 	StatusWriteRead func(ctx context.Context, route, issue string)
 	// Pause is the project's pause service (internal/pause's Service), which the four pause and
 	// resume routes act through and whose flag the claim routes read to refuse a turn while the
@@ -468,6 +455,8 @@ type server struct {
 	steps []record.DesignStep
 	// deployment is Options.Deployment, resolved: Legion's own roles where none was given.
 	deployment plan.Deployment
+	// defaultSteps is Options.DefaultSteps, resolved: Legion's own steps where none were given.
+	defaultSteps []plan.Step
 	// controllerRepository is Options.ControllerRepository, controllerSkills Options.ControllerSkills.
 	controllerRepository func(ctx context.Context) (ControllerRepository, error)
 	controllerSkills     func() []RepositorySkillFile
@@ -510,8 +499,6 @@ type server struct {
 	pool        *store.Pool
 	handlers    []intake.Handler
 	prepare     func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
-	unread      func(resolved string) bool
-	await       func(repo, tree, child, parent string) bool
 	records     record.Store
 	dispatch    dispatch.Client
 	claimReady  func(c supervise.Claim)
@@ -584,6 +571,9 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	if opts.Deployment.Roles == nil {
 		opts.Deployment.Roles = plan.BuiltinRoles()
 	}
+	if opts.DefaultSteps == nil {
+		opts.DefaultSteps = plan.DefaultSteps()
+	}
 	roles := pods.ClaimRolesOf(opts.Deployment)
 	served := opts.Served
 	if served == nil {
@@ -611,6 +601,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		controller:               opts.Controller,
 		steps:                    opts.Steps,
 		deployment:               opts.Deployment,
+		defaultSteps:             opts.DefaultSteps,
 		controllerRepository:     opts.ControllerRepository,
 		controllerSkills:         opts.ControllerSkills,
 		controllerLaunched:       opts.ControllerLaunched,
@@ -633,8 +624,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		pool:                     opts.Pool,
 		handlers:                 opts.Handlers,
 		prepare:                  opts.PrepareRepository,
-		unread:                   opts.RepositoryUnread,
-		await:                    opts.AwaitRecovery,
 		records:                  opts.Record,
 		dispatch:                 opts.Dispatch,
 		claimReady:               opts.ClaimReady,
@@ -783,7 +772,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/gates/register", s.gateRegister},
 		{"POST /legion/v1/plans/register", s.registerPlan},
 		{"POST /legion/v1/tasks/stop", s.stopTask},
-		{"POST /legion/v1/waves/release", s.waveRelease},
+		{"POST /legion/v1/waves/release", s.removedReleaseRoute},
 		{"POST /legion/v1/phase/backward", s.phaseBackward},
 		{"POST /legion/v1/phase/retry", s.phaseRetry},
 		{"POST /legion/v1/escalations", s.escalate},
@@ -793,7 +782,8 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/defects/report", s.reportDefect},
 		{"POST /legion/v1/defects/withdraw", s.withdrawDefect},
 		{"POST /legion/v1/children/park", s.removedChildRoute},
-		{"POST /legion/v1/children/rerun", s.rerunChild},
+		{"POST /legion/v1/children/todo", s.removedTodoRoute},
+		{"POST /legion/v1/children/rerun", s.removedRerunRoute},
 		{"POST /legion/v1/reviews/assign", s.reviewAssign},
 		{"POST /legion/v1/intake/replay", s.intakeReplay},
 		{"POST /legion/v1/intake/discard", s.intakeDiscard},

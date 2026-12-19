@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -15,9 +16,8 @@ import (
 )
 
 // The workflow's half of the rules beneath a merged issue (D10 of the done-by-checks plan): a
-// child held under its root starts at the root's merge, a child in verifying holds the close and
-// not the sign-off, a filed child in backlog holds the close, and a next change in a closed tree
-// is not adopted.
+// child set todo under its root in merging starts, a child in verifying holds the close and
+// not the sign-off, and a filed child in backlog holds the close.
 
 // lineOffersASlot says whether the waiting line offers key one of the project's slots, read as
 // an admission pass reads it (record.ReadLineFacts, record.Waiting).
@@ -51,35 +51,34 @@ func (r *waitRig) beneath(key string) []string {
 	return keys
 }
 
-// A child held at admitted under its root in merging starts at the root's merge: a root in
-// verifying is not accepted (record.Accepted), so the hold ends, the line offers the child a
-// slot, and the root's close waits for it. Before the merge the hold stands and the root's own
-// wait leaves the child out, which is what keeps the two from deadlocking.
-func TestAHeldChildStartsAtItsRootsMerge(t *testing.T) {
+// A child a person sets todo under a root in merging starts its first phase while the root merges,
+// and the root's merge leaves the root's close waiting for the child.
+func TestAChildSetTodoUnderAMergingRootStartsAndTheRootsCloseWaitsForIt(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Merging, "retro")
-	rig.seedChild(waitChild, phase.Admitted, "todo")
 	seedGate(t, rig.pool, record.DesignGate{Issue: waitRoot, ArtifactID: "spec-208", LatestVersion: 1, ApprovedVersion: new(1)})
+	// The root's run began before its merge, as a run in merging did. Without the row, the child's
+	// first phase writes that start at the clock, and the merge then reads as one made before it.
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		return record.NewStore().MarkRunStarted(t.Context(), tx, waitRoot, waitGeneration, waitRoot, waitMergedAt.Add(-time.Hour), true)
+	})
 
-	root, child := rig.issue(waitRoot), rig.issue(waitChild)
-	members := []record.Issue{root, child}
-	if !record.HeldUnderAccepted(child, recordsByKey(members)) {
-		t.Fatalf("%s is not held under %s in merging: this case is the hold the merge ends", waitChild, waitRoot)
+	applyRefusingNothing(t, rig.pool, testEngine(config.DesignGateRootIssues, nil),
+		intake.DispatchIssue{Key: waitChild, ResolvedRepo: waitRepo, Seq: 3, Type: "issue.updated", Status: "todo", Title: "child", Parent: waitRoot, Rank: "Z"})
+	rig.stands(waitChild, phase.Admitted, "todo")
+	if !lineOffersASlot(t, rig, waitChild) {
+		t.Fatalf("the line offers %s no slot while %s merges, want its first phase offered", waitChild, waitRoot)
 	}
-	if lineOffersASlot(t, rig, waitChild) {
-		t.Fatalf("the line offers %s a slot while %s is merging, want it held", waitChild, waitRoot)
+	child := rig.issue(waitChild)
+	applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error { return rig.engine.StartFirstPhase(ctx, tx, child, nil) })
+	if got := rig.issue(waitChild); got.Phase != phase.Planning {
+		t.Fatalf("%s after its first phase started = %s, want planning", waitChild, got.Phase)
 	}
 
 	rig.mergeRoot()
 
 	rig.stands(waitRoot, phase.Verifying, "testing")
-	if record.Accepted(rig.issue(waitRoot)) {
-		t.Fatalf("%s in verifying reads as accepted, want not: its head merged already", waitRoot)
-	}
-	if !lineOffersASlot(t, rig, waitChild) {
-		t.Fatalf("the line offers %s no slot after its root's merge, want it started", waitChild)
-	}
 	if got := rig.beneath(waitRoot); !slices.Equal(got, []string{waitChild}) {
 		t.Fatalf("the stored wait's issues beneath %s = %v, want %s", waitRoot, got, waitChild)
 	}
@@ -158,61 +157,4 @@ func TestTheCloseWaitsForAFiledChildInBacklog(t *testing.T) {
 	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-290", Status: "icebox"}}, passing("c-after", waitRootMerge)))
 
 	closedOnChecks(t, rig, waitRoot)
-}
-
-// A child's next change waits at admitted in a tree whose root is done and no longer lingers.
-// Another tree's release_children names it, and it is refused: its generation and its gate stand
-// as they were, since an adoption would clear the change the daemon started. The control is the
-// same member on the generation its tree left it at, which the release takes.
-func TestANextChangeInAClosedTreeIsNotAdopted(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name       string
-		nextChange uint64
-		adoptable  bool
-	}{
-		{name: "its next change waits", nextChange: changeGeneration},
-		{name: "control: no change of its own", adoptable: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newWaitRig(t, "")
-			rig.seedRoot(phase.Done, "done")
-			rig.seedChild(waitChild, phase.Admitted, "todo")
-			closed := rig.issue(waitRoot)
-			lingered := rig.now.Add(-time.Hour)
-			closed.LingerUntil = &lingered
-			seedIssue(t, rig.pool, closed)
-			member := rig.issue(waitChild)
-			member.Generation, member.NextChange = changeGeneration, tc.nextChange
-			seedIssue(t, rig.pool, member)
-			seedGate(t, rig.pool, record.DesignGate{Issue: waitChild, ArtifactID: "spec-209", LatestVersion: 1, ApprovedVersion: new(1)})
-			before, gates := rig.issue(waitChild), gatesOf(t, rig.pool, waitChild)
-			other := otherRoot(t, rig.pool)
-
-			var refusal *intake.Refusal
-			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-				var err error
-				refusal, err = rig.engine.AdoptionRefusal(context.Background(), tx, before, other.Key)
-				return err
-			})
-
-			if tc.adoptable {
-				if refusal != nil {
-					t.Fatalf("the adoption of the control = %+v, want it taken: its tree closed and it started nothing", refusal)
-				}
-				return
-			}
-			if refusal == nil {
-				t.Fatalf("the adoption of %s, whose next change waits, was taken; want it refused", waitChild)
-			}
-			if got := rig.issue(waitChild); got.Generation != before.Generation || got.NextChange != before.NextChange {
-				t.Fatalf("%s after the refusal stands at generation %d with change %d, want %d and %d",
-					waitChild, got.Generation, got.NextChange, before.Generation, before.NextChange)
-			}
-			if got := gatesOf(t, rig.pool, waitChild); len(got) != len(gates) {
-				t.Fatalf("%s's gates after the refusal = %+v, want them as they were, %+v", waitChild, got, gates)
-			}
-		})
-	}
 }

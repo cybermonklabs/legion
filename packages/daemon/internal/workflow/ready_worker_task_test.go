@@ -321,6 +321,46 @@ func TestAReadyWorkerHoldingOnlyANewsTaskIsGivenItsPhaseTask(t *testing.T) {
 	}
 }
 
+// A ready merger is given its phase's task while its own task's pull request is open, whatever
+// another task that merges by itself holds. Tasks a and b of LEGION-208 need nothing, so each
+// merges by itself. a's retro completion moves a into its merge, whose merger runs on a's open #42,
+// and that move's start has run; b stands at its retro, where a person merged b's #45, so b, the
+// last unfinished task in id order, is the task the issue-wide merge row names. The merger's claim
+// comes back ready holding nothing: it is queued its phase's resume task.
+//
+// The fault it catches is a ready merger's phase judged on the issue-wide merge row (its control:
+// readyWorkerTask reading phaseFinishedByRun, under which b's merged #45 leaves a's merger with
+// nothing to do while #42 is open).
+func TestAReadyMergerOfOneTaskIsGivenItsTaskBesideAnotherTasksMerge(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Retro)
+	retro := record.TaskPlace{Kind: record.PlaceRetro}
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: retro},
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskRunning, place: retro})
+	seedTaskBranch(t, pool, key, "a", claim.IssueBranch(key))
+	seedTaskBranch(t, pool, key, "b", "legion/LEGION-208.b")
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: key, Repo: "sjawhar/legion", Number: 45,
+		Branch: "legion/LEGION-208.b", HeadSHA: "head-b", MergeSHA: "merge-b", MergedAt: stepClock, Failing: []string{}})
+	taskMoves(t, pool, engine, key, "a", TriggerRetroCompleted, "")
+	if got := superviseRequests(t, pool, "start"); got[key+"/merger"] != 1 {
+		t.Fatalf("premise: a's move into its merge queued starts %v, want the merger's", got)
+	}
+	if _, err := pool.Exec(t.Context(), `delete from outbox where kind = 'supervise' and payload->>'op' = 'start'`); err != nil {
+		t.Fatalf("run the merger's start: %v", err)
+	}
+	token := seedPhaseWorker(t, pool, key, claim.RoleMerger, "")
+
+	mustSpend(t, "the merger's ready", applyFacts(t, pool, engine)("merger-ready",
+		intake.ClaimReady{Issue: key, Role: claim.RoleMerger, Claim: token, Launch: 2}))
+	if got, want := superviseRequests(t, pool, "start"), map[string]int{key + "/merger": 1}; !sameCounts(got, want) {
+		t.Fatalf("the merger's ready queued starts %v, want %v: a's #42 is open, and b's merged #45 is another task's merge", got, want)
+	}
+}
+
 // A role that does not hold the issue's phase is given nothing: its phase is over, and the phase
 // that is running belongs to another claim.
 func TestAReadyWorkerThatDoesNotHoldTheIssuesPhaseIsGivenNothing(t *testing.T) {
@@ -352,8 +392,8 @@ func TestAReadyThatGivesAWorkerNoTaskNamesTheRule(t *testing.T) {
 	t.Parallel()
 	tester := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}
-	lingering := tester
-	lingering.LingerUntil = new(time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC))
+	left := tester
+	left.Tree = "LEGION-50"
 	other := tester
 	other.Status = "backlog"
 	orphan := tester
@@ -377,7 +417,11 @@ func TestAReadyThatGivesAWorkerNoTaskNamesTheRule(t *testing.T) {
 		{name: "an issue nobody records", claimed: true, want: ReadyNoTaskUnrecorded},
 		{name: "a claim that does not work the role's step", issue: tester, claimed: true, named: claim.RoleReviewer, want: ReadyNoTaskNotWorker},
 		{name: "a tree root nobody records", issue: orphan, claimed: true, want: ReadyNoTaskNoRoot},
-		{name: "a tree that lingers", issue: lingering, claimed: true, want: ReadyNoTaskLingers},
+		{name: "a tree that left the workflow", issue: left, claimed: true, want: ReadyNoTaskTreeLeft,
+			seed: func(t *testing.T, pool *pgxpool.Pool) {
+				seedAt(t, pool, record.Issue{Key: "LEGION-50", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Tree: "LEGION-50", Project: "LEGION", Title: "a root that left the workflow", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A"}, phase.Done)
+			}},
 		{name: "an issue out of the workflow", issue: other, claimed: true, want: ReadyNoTaskOutOfWorkflow},
 		{name: "a merging phase its merge finished", issue: merging, role: claim.RoleMerger, claimed: true, want: ReadyNoTaskPhaseFinished,
 			seed: func(t *testing.T, pool *pgxpool.Pool) {

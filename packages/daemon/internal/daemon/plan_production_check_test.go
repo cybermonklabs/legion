@@ -259,7 +259,9 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			}
 			if children {
 				checks.childFiled(doneByChecksIssueSpec{title: "The child keeps working", number: r.number + 1, head: doneByChecksGearsHead})
-				r.waitPhase(phase.AwaitingChildren)
+				// An open child stops no phase under way: the change waits on it at the start the
+				// planner's completion makes.
+				r.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.AwaitingChildren)
 			}
 			parent := checks.issueRow(r.key)
 			taskState := func(key string, gen uint64) string {

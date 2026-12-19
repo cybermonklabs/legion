@@ -2608,7 +2608,7 @@ func TestPlainStateSummarizesThePendingStatusWrites(t *testing.T) {
 // The daemon lists held rows by next_at and then id (record.Store.HeldRows) and measures each
 // one's wait from its next_at (projection's Project), so no row has waited longer than the one
 // before it. LEGION-208's start waits behind a lifecycle row of its own that is running.
-// LEGION-209's rows are its tree's close (workflow's lingerExpired), which writes each role's
+// LEGION-209's rows are its tree's close (workflow's closeTree), which writes each role's
 // tree_close before the issue's workspace_remove, at one moment. The state carries both records
 // and no admission block: the line reads none, and LEGION-208, at implementing, holds a slot.
 func TestPlainStateSummarizesTheHeldLifecycleRows(t *testing.T) {
@@ -3159,7 +3159,7 @@ func TestTheShippedWordsNameTheWaitingLineBlock(t *testing.T) {
 // applies to: each issue's `assignments` holds its tree's tree-unit rows and its own issue-unit
 // rows (internal/projection's assignmentViews), so one count serves an experiment of either unit.
 // A count of trees would fit a tree experiment alone, and even there it would not count draws: a
-// child handed over as a tree of its own becomes the root of its own tree and carries its old
+// child admitted as an orphan root of its own becomes the root of its own tree and carries its old
 // tree's tree-unit rows verbatim (record.Postgres.CarryAssignments), so two trees hold one draw.
 // The lines name no issue: the keys stay in `--json`, where a line per issue would print hundreds
 // on a live deployment.
@@ -3194,10 +3194,10 @@ func TestPlainStateCountsTheIssuesInEachDeclaredExperimentsArms(t *testing.T) {
 	// the issue experiment drawn for itself.
 	root := issue("LEGION-208", "implementing", drawn("memory", "memory"), drawn("plan-length", "short"))
 	child := issue("LEGION-209", "admitted", drawn("memory", "memory"), drawn("plan-length", "long"))
-	// A tree of its own, handed over from that one: its memory draw is the old tree's verbatim,
-	// so it counts as one more issue under the same arm, and its hand-over settled it at no arm
-	// of the issue experiment, a row that records no draw and is counted in nothing.
-	handedOver := issue("LEGION-210", "planning", drawn("memory", "memory"),
+	// A tree of its own, an orphan of that one: its memory draw is the old tree's verbatim, so it
+	// counts as one more issue under the same arm, and its admission as a root of its own settled
+	// it at no arm of the issue experiment, a row that records no draw and is counted in nothing.
+	orphan := issue("LEGION-210", "planning", drawn("memory", "memory"),
 		`{"experiment":"plan-length","variant":"","mode":""}`)
 	// A second tree the same mode drew the other way, and a tree first opened before any
 	// experiment existed, which carries no answer and is counted in nothing.
@@ -3209,7 +3209,7 @@ func TestPlainStateCountsTheIssuesInEachDeclaredExperimentsArms(t *testing.T) {
 		{
 			name:     "two experiments, each drawn for, in the settings' order",
 			declared: planLength + "," + memory,
-			issues:   `{` + root + `,` + child + `,` + handedOver + `,` + second + `,` + undrawn + `}`,
+			issues:   `{` + root + `,` + child + `,` + orphan + `,` + second + `,` + undrawn + `}`,
 			want: "plan-length: 2 issues — 1 long (random), 1 short (random)\n" +
 				"memory: 4 issues — 3 memory (random), 1 none (random)\n",
 		},
@@ -3500,10 +3500,10 @@ func TestPlainStateCountsTheMemoryArmsOfAProjectThatWritesNoBlock(t *testing.T) 
 }
 
 // R5 holds the memory experiment's line to the count the memory line made before any experiment
-// was declared, and that line counted only issues whose tree a draw had reached. A unit a
-// hand-over settled at no arm (a carried child whose old tree held no draw) was in no count:
-// a daemon without this change served it none of the three memory fields, and legion state left
-// it out.
+// was declared, and that line counted only issues whose tree a draw had reached. A unit an
+// orphan's admission as a root of its own settled at no arm (a carried child whose old tree held
+// no draw) was in no count: a daemon without this change served it none of the three memory
+// fields, and legion state left it out.
 // The back-fill turns every such carried child into a settled row (variant, mode and instant all
 // empty), so on a deployment that ran a release without this change those rows exist from the
 // upgrade on, and the memory line must not start counting them. The want is the line a binary of
@@ -4304,23 +4304,19 @@ func TestLegionStatePrintsTheHeldIssues(t *testing.T) {
 			want:   "admission.held: 1 issue — unclassified 1\n",
 		},
 		{
-			// The two holds of an owner's plan stand after accepted_ancestor and before at_work and
-			// unclassified in the ladder, so they are counted there, whatever order the rows come in.
-			// LEGION-218 stands under LEGION-215, whose stopped task holds it from retro: that counts
-			// as accepted, and LEGION-216's hold before its retro does not (record.Accepted).
-			// LEGION-217, at work beneath LEGION-216, holds a slot. LEGION-214 is a root at
-			// implementing that holds no slot row, as in the case above.
+			// The two holds of an owner's plan stand before at_work and unclassified in the ladder,
+			// so they are counted there, whatever order the rows come in. LEGION-217, at work
+			// beneath LEGION-216, holds a slot. LEGION-214 is a root at implementing that holds no
+			// slot row, as in the case above.
 			name:   "the two holds of a plan, in the ladder's order",
 			active: `["LEGION-217"]`,
 			trees:  `["LEGION-214","LEGION-215","LEGION-216"]`,
 			held: `[{"issue":"LEGION-214","reason":"unclassified"},` +
 				`{"issue":"LEGION-215","reason":"task_stopped"},` +
-				`{"issue":"LEGION-216","reason":"children_before_retro","heldBy":["LEGION-217"]},` +
-				`{"issue":"LEGION-218","reason":"accepted_ancestor","heldBy":["LEGION-215"]}]`,
+				`{"issue":"LEGION-216","reason":"children_before_retro","heldBy":["LEGION-217"]}]`,
 			issues: records(issue("LEGION-214", "LEGION-214", "implementing", "in_progress"), heldFromRetro("LEGION-215"),
-				heldFromRetro("LEGION-216"), slotted("LEGION-217", "LEGION-216", "implementing", "in_progress"),
-				issue("LEGION-218", "LEGION-215", "admitted", "todo")),
-			want: "admission.held: 4 issues — accepted_ancestor 1, children_before_retro 1, task_stopped 1, unclassified 1\n",
+				heldFromRetro("LEGION-216"), slotted("LEGION-217", "LEGION-216", "implementing", "in_progress")),
+			want: "admission.held: 3 issues — children_before_retro 1, task_stopped 1, unclassified 1\n",
 		},
 		{name: "none", active: `[]`, trees: `[]`, held: `[]`, issues: `{}`, want: "admission.held: none\n"},
 	} {

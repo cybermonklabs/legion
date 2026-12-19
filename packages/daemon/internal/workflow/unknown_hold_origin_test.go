@@ -159,10 +159,11 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	assertLegacyHold(t, pool, stopped, record.Hold{Reason: record.HoldTaskStopped}, phase.Held, record.TaskStopped, true)
 
 	// A rollback runs the ways back newest first: the generation bounds', which puts back the step
-	// runs' check on step_starts, the legacy reviewer runs', which deletes its version row alone,
-	// then those of the owner of a wait on open children and of the waits on step runs, which go back
-	// before the step runs do, then the step runs'.
-	wayBacks := []int{generationBoundsMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
+	// runs' check on step_starts, the linger and promotion deletion's, which puts back the
+	// issues.linger_until the legacy reviewer runs read, then the legacy reviewer runs', which
+	// deletes its version row alone, then those of the owner of a wait on open children and of the
+	// waits on step runs, which go back before the step runs do, then the step runs'.
+	wayBacks := []int{generationBoundsMigration, lingerAndPromotionDeletedMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
 	for _, version := range wayBacks {
 		wayBack, err := migrations.WayBack(version)
 		if err != nil {
@@ -185,7 +186,7 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 
 	if applied, err := st.Migrate(t.Context()); err != nil || applied != len(wayBacks) {
-		t.Fatalf("the roll forward = %d migrations, %v; want the %d the ways back re-armed: the step runs, the waits on step runs, the owner of a wait on open children, the legacy reviewer runs and the generation bounds again",
+		t.Fatalf("the roll forward = %d migrations, %v; want the %d the ways back re-armed: the step runs, the waits on step runs, the owner of a wait on open children, the legacy reviewer runs, the linger and promotion deletion and the generation bounds again",
 			applied, err, len(wayBacks))
 	}
 	for _, key := range keys {
@@ -196,19 +197,19 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	assertLegacyHold(t, pool, stopped, record.Hold{Reason: record.HoldTaskStopped}, phase.Held, record.TaskStopped, true)
 }
 
-// The unknown origin of a legacy hold lives as long as the hold on its task: a hand-over that
-// carries the run copies it to the new generation (record.Store.CarryPlan), and a copy that starts
-// the plan from its start holds none; the store's release of the hold (record.Store.ReleaseTask,
-// which ReleaseHeldTasks makes) and a move of the task (record.Store.MoveTask) end it with the hold,
-// the released task waiting at no act for its first act, where no act ran. The normal ends of a
-// held root's hold take a task held at no act the same way, whether its hold's origin is unknown or
-// admitted: a person's todo on the root (releaseHeldRoot) and the architect's retry (retryOrEscalate)
-// each end the hold into the wait for the task's first act (waitAtNoAct), its hold's reason and
-// origin gone, so the issue stands at admitted with no hold, where the design gate, the waiting line
-// and admission start its first step; the todo's re-admission waits on the task for that start, and
-// no phase is read from the issue's copy into it. The table refuses the one hold the unknown origin
-// cannot stand beside, a hold for children, which stands at a retro or a merge
-// (plan_tasks_hold_origin_unknown_check).
+// The unknown origin of a legacy hold lives as long as the hold on its task: an orphan's admission
+// that carries the run copies it to the new generation (record.Store.CarryPlan), and a copy that
+// starts the plan from its start holds none; the store's release of the hold
+// (record.Store.ReleaseTask, which ReleaseHeldTasks makes) and a move of the task
+// (record.Store.MoveTask) end it with the hold, the released task waiting at no act for its first
+// act, where no act ran. The normal ends of a held root's hold take a task held at no act the same
+// way, whether its hold's origin is unknown or admitted: a person's todo on the root
+// (releaseHeldRoot) and the architect's retry (retryOrEscalate) each end the hold into the wait for
+// the task's first act (waitAtNoAct), its hold's reason and origin gone, so the issue stands at
+// admitted with no hold, where the design gate, the waiting line and admission start its first
+// step; the todo's re-admission waits on the task for that start, and no phase is read from the
+// issue's copy into it. The table refuses the one hold the unknown origin cannot stand beside, a
+// hold for children, which stands at a retro or a merge (plan_tasks_hold_origin_unknown_check).
 //
 // The fault it catches is a release of a hold at no act that leaves the task running at no act,
 // where no role works. Its control replaces ReleaseTask's expression below with 'running', under

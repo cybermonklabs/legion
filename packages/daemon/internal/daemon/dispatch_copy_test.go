@@ -97,10 +97,9 @@ func TestTheCopyHoldsLabelsAndRank(t *testing.T) {
 // progress; the first boot's listing, which refills the project's rows of the copy, lists W
 // waiting on B and B in progress; the periodic turn re-reads B; and the release's read of W, as it
 // adopts W into a live tree, shows W waiting on B. In the first three W is a labelled todo root on
-// the waiting line with a slot free for it; in the fourth the tree's root waits on W, its open
-// child, in awaiting_children and holds no slot (dispatch://INFRA-3320 R11), so both slots stand
-// free. In each W takes a slot only if the pass of the same fact reads a copy in which W waits on
-// nothing.
+// the waiting line with a slot free for it; in the fourth the tree's root keeps its phase and its
+// slot with W, its open child, under it, and the other slot stands free. In each W takes a slot
+// only if the pass of the same fact reads a copy in which W waits on nothing.
 //
 // The turn re-reads a blocker only while the copy shows it unfinished
 // (TestThePeriodicTurnReReadsOnlyWhatSomethingWaitsOn), so its case holds B todo in the copy,
@@ -176,36 +175,6 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 		if slotted := tickSlotted(t, pool); len(slotted) != 0 {
 			t.Fatalf("slots = %v, want none: %s waits on %s, in progress, and %s on %s, of which the copy holds no row",
 				slotted, waiter, blocker, blocker, other)
-		}
-	})
-	t.Run("the release's read", func(t *testing.T) {
-		const tree = "CAPTURE-1"
-		pool := isolatedOutboxPool(t)
-		w := copyRuntime(t, pool, &copyBoard{}, 2)
-		seedLiveTree(t, pool, tree)
-		seedWaitingRoot(t, pool, waiter, "B")
-		seedTickMirror(t, pool, blocker, "in_progress", 1)
-
-		applyCopyFact(t, w, "api", "waves/adopt", intake.ChildAdoption{Tree: tree, Children: []intake.AdoptedChild{
-			{Issue: waiter, Parent: tree, Status: "todo", BlockedBy: []string{blocker}, Seq: 4}}})
-
-		if got := copied(t, pool, waiter); !slices.Equal(got.blockers, []string{blocker}) || got.blockersSeq != 4 {
-			t.Fatalf("the copy holds %s waiting on %q at %d, want %s at the read's 4", waiter, got.blockers, got.blockersSeq, blocker)
-		}
-		recorded, err := w.recordedIssue(context.Background(), waiter)
-		if err != nil {
-			t.Fatalf("read the record of %s: %v", waiter, err)
-		}
-		if recorded == nil || recorded.Tree != tree || recorded.Phase != phase.Admitted {
-			t.Fatalf("%s = %#v, want it in the tree of %s at admitted: its first phase waits on %s", waiter, recorded, tree, blocker)
-		}
-		// The tree's root, in planning, now waits on its open child W in awaiting_children and holds
-		// no slot (dispatch://INFRA-3320 R11), so the one slot this case can show is one W took.
-		if got := recordedPhase(t, w, tree); got != phase.AwaitingChildren {
-			t.Fatalf("%s after the adoption = %s, want awaiting_children: %s is its open child", tree, got, waiter)
-		}
-		if slotted := tickSlotted(t, pool); len(slotted) != 0 {
-			t.Fatalf("slots = %v, want none: %s waits on %s, which is in progress, and %s holds no slot in awaiting_children", slotted, waiter, blocker, tree)
 		}
 	})
 }

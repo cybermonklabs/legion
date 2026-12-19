@@ -2,12 +2,10 @@ package workflow
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -357,7 +355,7 @@ func lateMergeRecordedNothing(t *testing.T, r *retroRig, what string, standing p
 //
 // The faults it catches: a read or a merge event that records the merge of an earlier run, of a
 // row the record holds open or closed, under which the row stands merged for every reader of a
-// merged row (the leave, PhaseFinished, pickOwnRow), the architect is told of it, and the entry
+// merged row (the leave, StepFinished, pickOwnRow), the architect is told of it, and the entry
 // into merging takes a merge that counts for no leave of the run (closeMerged with
 // newestMergeOfRun finding none) as main does, under which the issue waits in verifying on that
 // merge and the read there opens the check of #43; and a merge event with no merged_at placed by
@@ -619,8 +617,8 @@ func checkOf43(t *testing.T, r *retroRig, after string) {
 // dispatch://INFRA-5910/comment/43272276-9769-4e4d-8951-a7841325e1ee and
 // dispatch://INFRA-5910/comment/8fb0bf13-1fca-4ec7-ab04-13330c71b03c), so there main's rule
 // decides: the merge in hand moves the issue as on main (closeMerged), and a leave that finds no
-// merge of the run, and the door of an architect's done on a child, take the merge the issue's
-// snapshot names, where the record still holds its row merged (heldSnapshotMerge). Four rows:
+// merge of the run takes the merge the issue's snapshot names, where the record still holds its row
+// merged (heldSnapshotMerge). Three rows:
 //
 //   - the entry into merging (releaseBeforeMergeInVerifying): LEGION-209 moves into verifying on
 //     #43's merge, made at 08:00 before its run's start at 09:00, and the read of its checks opens
@@ -632,21 +630,14 @@ func checkOf43(t *testing.T, r *retroRig, after string) {
 //     to todo, which starts its next change since its work merged; the
 //     change's clear deletes #43's merged row and keeps its merge as the snapshot, which the change
 //     follows; a person sets it done with no merge in the change: no check opens, though the
-//     snapshot names #43's merge;
-//   - an architect's done on a child running at the release: LEGION-209 stands in reviewing, its
-//     run started at 09:00, and its record holds its own #43 merged at 08:00 and the snapshot of
-//     that merge, as main leaves them; the root's architect writes done on it: the done is set back
-//     and the architect told so, and LEGION-209 stays in reviewing, as on main.
+//     snapshot names #43's merge.
 //
 // The faults it catches: an entry into merging that takes that merge in hand with no merge of the
 // run (closeMerged with newestMergeOfRun finding none) and reads no merge, under which the fact
 // fails, or moves the issue nowhere, under which it waits in merging with no way out; a leave that
-// finds no merge of the run and takes none, under which the done opens no check; a leave that
+// finds no merge of the run and takes none, under which the done opens no check; and a leave that
 // takes the snapshot's merge whatever the record holds, under which the done on the next change
-// opens the check of the run before's merge; and a door that counts the issue's own merge by
-// madeInRun alone (mergedThisGeneration), under which the architect's done stands on a child whose
-// merge the leave takes, and the child leaves with the check of a merge its door said it never
-// made.
+// opens the check of the run before's merge.
 func TestAMergeAReleaseBeforeRecordedBeforeTheRunsStartMovesTheIssueAsOnMain(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
@@ -698,88 +689,11 @@ func TestAMergeAReleaseBeforeRecordedBeforeTheRunsStartMovesTheIssueAsOnMain(t *
 					child, check)
 			}
 		}},
-		{name: "an architect's done on a child running at the release", run: func(t *testing.T, r *retroRig) {
-			r.seedOwner(t)
-			r.root(t, phase.Implementing)
-			r.member(t, child, "LEGION-208", phase.Admitted, 43)
-			firstStep(t, r.pool, r.engine, child)
-			r.walkTo(t, child, phase.Reviewing)
-			merge := retroOpened.Add(-time.Hour)
-			seedPR(t, r.pool, record.PullRequest{State: record.PullRequestMerged, Issue: child, Repo: "sjawhar/legion", Number: 43,
-				Branch: "legion/" + child, HeadSHA: retroHead(43), MergeSHA: "merge-43", Base: "main", MergedAt: merge, Failing: []string{}})
-			seedRecord(t, r.pool, func(tx pgx.Tx) error {
-				_, err := record.NewStore().PutMergeSnapshot(t.Context(), tx, child, record.Merge{Number: 43, Head: retroHead(43), SHA: "merge-43",
-					Base: "main", Repo: "sjawhar/legion", MergedAt: merge})
-				return err
-			})
-			issue := issueRecord(t, r.pool, child)
-			if issue.Merge.Number != 43 || issue.Merge.SHA != "merge-43" {
-				t.Fatalf("premise: the snapshot of %s = %+v, want #43 at merge-43", child, issue.Merge)
-			}
-			if row, found := runRetroOf(t, r.pool, child, issue.Generation); !found || !row.startedAt.Equal(retroOpened) {
-				t.Fatalf("premise: the run_retros row of %s = %+v (found %t), want its start at %s, after #43's merge", child, row, found, retroOpened.Format(time.RFC3339))
-			}
-			r.at(3 * time.Hour)
-			r.owner(t, child, record.DoneStatus)
-			if got := issueAt(t, r.pool, child); got != phase.Reviewing {
-				t.Fatalf("after the owning architect's done on %s it stands in %s, want reviewing: its own merge, which main recorded, sets the done back as on main",
-					child, got)
-			}
-			told := noticesOf(t, r.pool, "LEGION-208", "close-waits")
-			setBack := func(n record.Notice) bool {
-				return strings.Contains(n.Reason, "The daemon set your done on "+child+" back.")
-			}
-			if !slices.ContainsFunc(told, setBack) {
-				t.Fatalf("the close-waits notices of LEGION-208 are %+v, want one that tells its architect its done on %s was set back", told, child)
-			}
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			tc.run(t, newRetroRig(t))
 		})
-	}
-}
-
-// The owning architect's done on a child's next change that a person's request started is set
-// back (D16, door 7; closesByChecks): the change's work is the merged work, which its checks or a
-// person close, and the owning architect does not end a person's request alone.
-// The child's own #43 merged after a person's done, and a person's
-// todo then started its next change rather than a new run (R1). A link of #43 removed and added
-// again is read with nothing recorded of #43, which GitHub merged before the change's run began
-// (relinkedEarlierRunMerge). The root's architect then
-// writes done on the child: the done is set back, the child stays out of done, the root's
-// architect is told so (architectsDoneSetBack), and the set-back opens no check of #43.
-//
-// The faults it catches: a read that records the child's merge of the run before; a door that lets
-// the owning architect's done stand on a next change (closesByChecks without record.OnNextChange),
-// under which the child leaves the workflow and ends a person's request alone; and a set-back whose
-// judgement opens the check of a merge GitHub made before the change's run began.
-func TestAnArchitectsDoneOnAChildsNextChangeAfterARelinkedEarlierRunMergeIsSetBack(t *testing.T) {
-	t.Parallel()
-	const child = "LEGION-209"
-	r := newRetroRig(t)
-	r.seedOwner(t)
-	relinkedEarlierRunMerge(t, r)
-
-	r.at(5 * time.Hour)
-	r.owner(t, child, record.DoneStatus)
-	if issue := issueRecord(t, r.pool, child); issue.Phase == phase.Done || issue.Status == record.DoneStatus {
-		t.Fatalf("after the owning architect's done on %s it stands in %s at %s, want it out of done: the owning architect's done on a next change "+
-			"a person's request started is set back, since its checks or a person close it", child, issue.Phase, issue.Status)
-	}
-	told := noticesOf(t, r.pool, "LEGION-208", "close-waits")
-	setBack := 0
-	for _, notice := range told {
-		if strings.Contains(notice.Reason, "The daemon set your done on "+child+" back.") {
-			setBack++
-		}
-	}
-	if setBack != 1 {
-		t.Fatalf("the close-waits notices of LEGION-208 are %+v, want one that tells its architect its done on %s was set back", told, child)
-	}
-	if check := productionCheck(t, r.pool, child); check != nil {
-		t.Fatalf("after the owning architect's done on %s its check = %+v, want none: GitHub merged #43 before the run began", child, check)
 	}
 }
 

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+    The `legion` tool's `register_plan` description gives the plan rules the daemon takes. Only a
+    task with a step of the type implementation must include an `implementer` step; one with no needs
+    and no implementer has no pull request, names no `tester` or `reviewer` step, and no task may need
+    it. The one task that no other task needs merges the issue's work where it has a pull request.
+    `PLAN_REFUSED` also names `merges` on a task another task needs, a `tester` or `reviewer` step in
+    a task with no pull request, and a task with no pull request that another task needs.
+time: 2026-12-14T15:07:27Z
+custom:
+    Issue: INFRA-3570

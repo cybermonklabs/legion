@@ -242,6 +242,11 @@ export const issueEventChangesFields = {
    *  other write does. A Dispatch older than the route sends no member, and the bus's reading
    *  (`IssueEventPayloadSchema`) drops it. */
   write_id: z.uuid().optional(),
+  /** Present, `true`, only on the `issue.updated` or `issue.closed` of a write that moved the status
+   *  of a child the status rights hold for: a child Legion runs, in a project the parent-status
+   *  rule holds in. Dispatch judged the write's writer by those rights, so the writer had the right
+   *  to the status it wrote. A Dispatch older than the rights sends no member. */
+  status_rights: z.literal(true).optional(),
   /** Revision of this issue's delivery-rank inputs at the event. */
   rank_revision: z.number().int().nonnegative().optional(),
   /** The board move that rewrote this issue's rank without changing its place. */

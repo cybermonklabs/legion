@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
@@ -9,18 +10,33 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treerule"
 )
 
 // recordChildUnderLiveTree owns the otherwise unrecorded-child edge from decision 13. Admission
 // records only roots and orphans because this runs first in intake.ApplyFact.
+//
+// A todo records the child when a writer that sets a child todo wrote it (childWriteTaken): a
+// person, a session that acts for its person, the daemon, the project controller or an architect
+// of an issue above the child in its tree, or any writer Dispatch judged by its rights on a
+// child's status. Another session's todo records nothing, and the tree's architect is told why.
+// The boot's listing takes an unrecorded todo child's writer from its log, so its admission
+// records the child by the same rule (the daemon's listedTodo).
 func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (intake.Result, error) {
-	if fact.Status != "todo" || fact.Parent == "" {
+	if fact.Parent == "" {
 		return intake.Result{}, nil
 	}
 	parent, err := e.store.Issue(ctx, tx, fact.Parent)
-	if err != nil || parent == nil {
+	if err != nil {
 		return intake.Result{}, err
+	}
+	if parent == nil {
+		if fact.Status != "todo" {
+			return intake.Result{}, nil
+		}
+		return intake.Result{}, e.tellChildWaitsForParent(ctx, tx, fact)
 	}
 	root, err := e.store.Issue(ctx, tx, parent.Tree)
 	if err != nil || root == nil {
@@ -30,7 +46,152 @@ func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact i
 	if err != nil || !live {
 		return intake.Result{}, err
 	}
+	if fact.Status != "todo" {
+		return intake.Result{}, nil
+	}
+	pending, err := record.ReassertedStatuses(ctx, e.store, tx, fact.Key)
+	if err != nil || pending[fact.Status] {
+		return intake.Result{}, err
+	}
+	if taken, err := e.childWriteTaken(ctx, tx, root.Key, fact.Parent, nil, fact); err != nil || !taken {
+		if err != nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.tellTodoNotTaken(ctx, tx, parent.Key, fact)
+	}
 	return intake.Result{}, e.recordChild(ctx, tx, *root, fact)
+}
+
+// unrecordedAncestorBound bounds the walk up the copy of Dispatch for a recorded ancestor: a chain
+// deeper than this is no tree the daemon runs.
+const unrecordedAncestorBound = 64
+
+// recordedChainBound bounds the walk up a tree's records from a child's parent to the tree's root
+// (architectAbove): a tree deeper than this holds no architect the walk reads.
+const recordedChainBound = 64
+
+// tellChildWaitsForParent tells the architect of a live tree why fact's todo child, under a parent
+// the daemon holds no record of, does not start: it walks the daemon's copy of Dispatch up from
+// that parent to the first issue the daemon records, and, when that issue stands in a live tree,
+// judges the todo's writer as an architect of that issue or above it (childWriteTaken). A todo the
+// daemon would not take is said so (tellTodoNotTaken); one it would take waits for the parent,
+// which records the child with it as the parent enters the tree (enterChild's read of the
+// children that wait on it), and the notice names the parent to set todo. A chain that reaches no
+// recorded issue of a live tree is no tree the daemon runs, so nobody is told.
+func (e *Engine) tellChildWaitsForParent(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) error {
+	key := fact.Parent
+	for range unrecordedAncestorBound {
+		rows, err := e.store.DispatchIssuesOf(ctx, tx, []string{key})
+		if err != nil || len(rows) == 0 || rows[0].Parent == "" {
+			return err
+		}
+		key = rows[0].Parent
+		ancestor, err := e.store.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if ancestor == nil {
+			continue
+		}
+		root, err := e.store.Issue(ctx, tx, ancestor.Tree)
+		if err != nil || root == nil {
+			return err
+		}
+		live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
+		if err != nil || !live {
+			return err
+		}
+		taken, err := e.childWriteTaken(ctx, tx, root.Key, ancestor.Key, nil, fact)
+		if err != nil {
+			return err
+		}
+		if !taken {
+			return e.tellTodoNotTaken(ctx, tx, ancestor.Key, fact)
+		}
+		return e.notice(ctx, tx, ancestor.Key, record.Notice{Kind: "child-not-recorded", Role: claim.RoleArchitect,
+			Reason: fmt.Sprintf("%s was set todo, but its parent %s is not in your tree, so %s waits for %s. Set %s todo in Dispatch: "+
+				"the daemon records %s as it enters your tree, and %s with it.", fact.Key, fact.Parent, fact.Key, fact.Parent, fact.Parent, fact.Parent, fact.Key)})
+	}
+	return nil
+}
+
+// tellTodoNotTaken tells the architect of on, the recorded issue nearest above fact's child, that
+// the daemon did not record the child, since the session that set it todo is no writer that sets
+// a child todo, or set it from a status other than triage (childWriteTaken). Such a todo reaches
+// the daemon only from a Dispatch that does not judge the child's status (the parent-status rule
+// off for the project), which lets a writer with no right to it write any status, the architect
+// among them. Only a person or the controller moves a child out of a person's park or back to
+// triage (R35), so the notice sends the architect to them. A delivered write that did not move the
+// status, such as a retitle of a todo child, set nothing todo: the todo's own event was judged when
+// it came, so nobody is told again.
+func (e *Engine) tellTodoNotTaken(ctx context.Context, tx pgx.Tx, on string, fact intake.DispatchIssue) error {
+	if fact.Type != "" && !fact.StatusChanged {
+		return nil
+	}
+	e.logOnCommit(ctx, "workflow: a session that sets no child todo set an unrecorded child todo; the daemon records nothing", "issue", fact.Key,
+		"session", fact.ActorSession, "parent", fact.Parent, "seq", fact.Seq, "from", fact.StatusBefore)
+	return e.notice(ctx, tx, on, record.Notice{Kind: "child-not-recorded", Role: claim.RoleArchitect,
+		Reason: fmt.Sprintf("session %s set %s todo, and the daemon did not record %s: a person, the project controller, or the architect "+
+			"of an issue above it in your tree from triage sets a child todo. If its work is wanted, ask a person or the project "+
+			"controller to set %s todo.", fact.ActorSession, fact.Key, fact.Key, fact.Key)})
+}
+
+// childWriteTaken says whether the engine takes fact, a status write on child (nil for a child it
+// holds no record of) under parent, in the live tree rooted at root, as written. A write that
+// names no session (a person's, a session's that acts for its person, the daemon's own) is the
+// workflow's to act on, and so is a write Dispatch judged by its rights on a child's status
+// (intake.DispatchIssue.StatusRights). Any other session's write, which a Dispatch that does not
+// judge the child's status lets through, the engine judges by its own copy of those rights (R35,
+// design row 14): the project controller writes every status, and the architect of a recorded
+// issue above the child in its tree (architectAbove) writes todo only from triage, where Dispatch
+// takes it: the record's status for a child it records, and for one it does not the status the
+// child's log shows before the todo (intake.DispatchIssue.StatusBefore).
+func (e *Engine) childWriteTaken(ctx context.Context, tx pgx.Tx, root, parent string, child *record.Issue, fact intake.DispatchIssue) (bool, error) {
+	if fact.ActorSession == "" || fact.StatusRights {
+		return true, nil
+	}
+	controller, err := e.store.ControllerSession(ctx, tx, e.cfg.Project)
+	if err != nil || controller == fact.ActorSession {
+		return err == nil, err
+	}
+	from := fact.StatusBefore
+	if child != nil {
+		from = child.DispatchStatus
+	}
+	if fact.Status != "todo" || from != "triage" {
+		return false, nil
+	}
+	return e.architectAbove(ctx, tx, root, parent, fact.ActorSession)
+}
+
+// architectAbove says whether session holds the architect claim of a recorded issue from parent up
+// to root, the tree's root: the managing architect of a child under parent, as Dispatch walks the
+// child's ancestors of its own project up to its Legion root (provenArchitectOver).
+func (e *Engine) architectAbove(ctx context.Context, tx pgx.Tx, root, parent, session string) (bool, error) {
+	project, err := claim.ProjectToken(e.cfg.Project)
+	if err != nil {
+		return false, err
+	}
+	key := parent
+	for range recordedChainBound {
+		token, err := claim.NewToken(project, key, claim.RoleArchitect)
+		if err != nil {
+			return false, err
+		}
+		current, _, err := e.store.ClaimSession(ctx, tx, token)
+		if err != nil || current == session {
+			return current == session, err
+		}
+		if key == root {
+			return false, nil
+		}
+		above, err := e.store.Issue(ctx, tx, key)
+		if err != nil || above == nil || above.Parent == nil {
+			return false, err
+		}
+		key = *above.Parent
+	}
+	return false, nil
 }
 
 // recordChild records an unrecorded todo child under root's live tree on the repository its event
@@ -89,8 +250,9 @@ func recordedResolution(issue record.Issue) Resolution {
 // ReenterChild takes a recorded child set back to todo into a new run under its live tree, the way
 // recordChildUnderLiveTree enters an unrecorded one: the run is the child's next generation, so no
 // row its previous run queued acts on it; the previous run's facts are cleared, and the architect
-// above the child is told. A child whose tree is not live is an orphan, which admission, running
-// after this handler, admits as a root of its own. fact carries the values the new generation
+// above the child is told. A child Dispatch shows with no parent is a root in Dispatch, which
+// admission, running after this handler, admits as a root of its own (treerule.ObserveChild), and a
+// child whose tree is not live stays where it stands. fact carries the values the new generation
 // takes — a live todo event's for a reopened child, or the child's own already-recorded ones for
 // admission's promotion of a stranded child no live event ever reopened, so the run is exported
 // for that caller too: one re-entry, not two.
@@ -120,6 +282,9 @@ func recordedResolution(issue record.Issue) Resolution {
 // (CarryOpenRequests): the run's merge ends them, and the judge of its close starts no change for
 // them.
 func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue) error {
+	if treerule.ShownAsRoot(treerule.Shown{Status: fact.Status, HandedOver: fact.HandedOver, Parent: fact.Parent}) {
+		return nil
+	}
 	root, err := e.store.Issue(ctx, tx, child.Tree)
 	if err != nil || root == nil {
 		return err
@@ -152,9 +317,9 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	// The new run is the child's re-admission where a person or the controller moved it back to
 	// todo, or admission promotes a child such a move stranded: its first phase's starts name it, so
 	// each claim of the child starts the hour of its failed launches over once
-	// (record.Issue.Readmitted). An architect's rerun_child is no such
-	// move (intake.DispatchIssue.Requester): the count resets for a retry by a person or the
-	// controller alone, as the architect's retry of a held phase resets nothing.
+	// (record.Issue.Readmitted). A todo the daemon wrote at an architect's request
+	// (intake.DispatchIssue.Requester) is no such move: the count resets for a retry by a person or
+	// the controller alone, as the architect's retry of a held phase resets nothing.
 	readmitted := fact.Requester != claim.RoleArchitect
 	if err := e.enterChild(ctx, tx, *root, fact, next, readmitted, recordedResolution(child)); err != nil {
 		return err
@@ -174,25 +339,21 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 // the sequence of fact, the move (record.Issue.ReadmittedGeneration, ReadmittedSeq); a child
 // entered for the first time or adopted is none.
 //
-// It is the one door every child enters its tree through — the architect's release_children, a
-// person's move of a child to todo, and a rerun or reopen through ReenterChild — and it starts
+// It is the one door every child enters its tree through — the managing architect's todo in
+// Dispatch, a person's move of a child to todo, and a reopen through ReenterChild — and it starts
 // nothing. A child is an issue the admission cap counts now, so what starts its first phase is
 // its slot: it waits at phase.Admitted in the waiting line (record.Waiting), behind its tree's
 // design gate and behind whatever unfinished Dispatch issue it names, and admission's promotion
 // starts it (gateOpened) when the line reaches it. The gate and the blockers are therefore read
 // where the line is read, once for the whole project, rather than here once per child.
 //
-// A child entering beneath an ancestor the daemon has already accepted waits while that ancestor
-// stands in retro or merging before anything starts it (record.AcceptedAncestor, which the
-// waiting line reads),
-// and the architect above the child is told so here. The two doors an agent uses refuse such a
-// child outright (api's CHILD_UNDER_ACCEPTED_PARENT), so what reaches this is a person's own move
-// to todo, which the daemon records rather than undoes: the record is the honest one, and the
-// notice says what the daemon will and will not do with it.
-//
 // It draws nothing: the one entry the daemon holds no record of the child before is
 // recordChild's, which draws that child's issue-unit experiments in this same transaction once
 // this has recorded it.
+//
+// An entered child brings in the todo children that wait on it (readWaitingChildren): a child set
+// todo before its parent entered the tree waits for its parent (tellChildWaitsForParent), and its
+// todo makes no event again.
 func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue, generation uint64,
 	readmitted bool, at Resolution) error {
 	parentKey := fact.Parent
@@ -205,11 +366,57 @@ func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, f
 	if err := e.WriteIssue(ctx, tx, child); err != nil {
 		return err
 	}
-	ancestor, err := record.AcceptedAncestorOf(ctx, e.store, tx, root.Tree, child.Key, parentKey)
-	if err != nil || ancestor == "" {
+	if err := e.readWaitingChildren(ctx, tx, child.Key); err != nil {
 		return err
 	}
-	return e.notice(ctx, tx, child.Key, ChildUnderAcceptedParentNotice(child.Key, ancestor))
+	members, err := e.store.TreeIssues(ctx, tx, root.Tree)
+	if err != nil {
+		return err
+	}
+	byKey := make(map[string]record.Issue, len(members))
+	for _, member := range members {
+		byKey[member.Key] = member
+	}
+	for _, ancestor := range record.Ancestors(child, byKey) {
+		if record.Accepted(ancestor) {
+			return e.notice(ctx, tx, child.Key, record.Notice{Kind: "child-status", Role: claim.RoleArchitect,
+				Reason: fmt.Sprintf("%s is admitted under %s; it can start as its line, dependencies and capacity allow.", child.Key, ancestor.Key)})
+		}
+	}
+	return nil
+}
+
+// readWaitingChildren asks, on the commit of parent's entry into its tree, for a read of each todo
+// child the daemon's copy of Dispatch shows under parent with no record of its own
+// (Config.ReadWaitingChildren). Such a child was set todo while parent had no record, so its todo
+// recorded nothing and makes no event again; the read applies it as the boot's listing does, the
+// writer of its todo read from its log, so the engine records it under parent by the rule its own
+// event meets (childWriteTaken). Its own transaction does no I/O, so the read follows the commit.
+func (e *Engine) readWaitingChildren(ctx context.Context, tx pgx.Tx, parent string) error {
+	if e.cfg.ReadWaitingChildren == nil {
+		return nil
+	}
+	children, err := e.store.DispatchChildren(ctx, tx, []string{parent})
+	if err != nil {
+		return err
+	}
+	var waiting []string
+	for _, row := range children[parent] {
+		if row.Status != "todo" {
+			continue
+		}
+		recorded, err := e.store.Issue(ctx, tx, row.Key)
+		if err != nil {
+			return err
+		}
+		if recorded == nil {
+			waiting = append(waiting, row.Key)
+		}
+	}
+	if len(waiting) > 0 {
+		pg.OnCommit(ctx, func() { e.cfg.ReadWaitingChildren(waiting) })
+	}
+	return nil
 }
 
 // drawExperiments draws every issue-unit experiment the project declares (Config.Experiments)

@@ -29,7 +29,7 @@ func completionRetroPhaseRun(t *testing.T, h *harness, worker liveClaim) {
 		if err != nil {
 			return err
 		}
-		task, found := stored.MergingTask()
+		task, found := stored.SoleMerge()
 		if !found {
 			t.Fatal("the retained retro phase has no stored task")
 		}

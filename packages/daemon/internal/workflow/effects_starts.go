@@ -342,8 +342,9 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 // stepAgents reserves both the stored claim's name and the plan's logical agent.
 type stepAgents struct{ claim, planned claim.Agent }
 
-// stepAgentsAt reads both names through PlaceAgents. No agent reserves an unstored walk,
-// a merge, or a step of the key owner.
+// stepAgentsAt reads both names through PlaceAgents. No agent reserves an unstored walk or a step
+// of the key owner. A merge reserves the merger's own claim, so where several tasks merge by
+// themselves their merges run one at a time on the issue's one merger.
 func stepAgentsAt(w Walk) (stepAgents, bool) {
 	return stepAgentsOf(w, w.Place, w.endingRole(w.placePhase()))
 }
@@ -354,7 +355,7 @@ func stepAgentsOf(w Walk, place record.TaskPlace, role claim.Role) (stepAgents, 
 	step, ok := w.stepAt(place)
 	planned, claimAgent := record.PlaceAgents(step, ok, role)
 	agents := stepAgents{claim: claimAgent, planned: planned}
-	return agents, ok && agents.claim != ""
+	return agents, (ok || w.Stored && w.Place.Kind == record.PlaceMerge) && agents.claim != ""
 }
 
 // placedAgents is the agents of the step at place, one step at the place of a task.
@@ -594,8 +595,9 @@ func (e *Engine) childArchitectStart(ctx context.Context, tx pgx.Tx, issue recor
 //
 // R9 holds this start as it holds other starts of planning through accepting. It returns held
 // when the issue moved to awaiting_children without launching a worker or raising an entry.
-// carriedSlot is k12's exemption whole (HoldPromotedStart): a root that came to the promotion in
-// implementing, holding a slot and the hand-over mark record.QueuedRoot reads.
+// carriedSlot is k12's exemption whole (HoldPromotedStart): a carried orphan that came to the
+// promotion in implementing, holding a slot and the mark of the tree it left
+// (record.Issue.HandedOverFrom) that record.QueuedRoot reads.
 func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, carriedSlot bool,
 	readmission *record.Readmission) (held bool, err error) {
 	pull, err := e.startPull(ctx, tx, s, taskPull{})

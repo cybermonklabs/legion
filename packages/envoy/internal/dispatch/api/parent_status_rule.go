@@ -59,6 +59,9 @@ type ParentStatusRule struct{ on bool }
 // On reports whether the rule refuses a write that breaks it.
 func (rule ParentStatusRule) On() bool { return rule.on }
 
+// holds reports whether the rule holds in project: in every project while it is on.
+func (rule ParentStatusRule) holds(string) bool { return rule.on }
+
 // parentStatusRuleActor is Dispatch's own system actor for R24 and R25. R25's fix writes as it,
 // and it is the author of the comment that each option of a status change and each change of
 // the fix leaves. A status that an option writes stays the caller's.
@@ -151,11 +154,16 @@ func (step issueWriteStep) changesParent() bool {
 	return step.reparent && !stringPointersEqual(step.parentBefore, step.parentAfter)
 }
 
-// issueWritePlanOfPatch is the plan of a PATCH: one step, from the status and the parent of its
-// body, over the issue as the PATCH read it under its owner locks. status is nil when the body
-// names no status.
+// issueWritePlanOfPatch is the plan of a PATCH: its one step (issueWriteStepOfPatch).
 func issueWritePlanOfPatch(before model.Issue, status *string, parentProvided bool, parent *string) issueWritePlan {
-	return issueWritePlan{steps: []issueWriteStep{{
+	return issueWritePlan{steps: []issueWriteStep{issueWriteStepOfPatch(before, status, parentProvided, parent)}}
+}
+
+// issueWriteStepOfPatch is the one step of a PATCH, from the status and the parent of its body,
+// over the issue as the PATCH read it under its owner locks. status is nil when the body names no
+// status.
+func issueWriteStepOfPatch(before model.Issue, status *string, parentProvided bool, parent *string) issueWriteStep {
+	return issueWriteStep{
 		key:          before.Key,
 		title:        before.Title,
 		project:      before.Project,
@@ -164,7 +172,7 @@ func issueWritePlanOfPatch(before model.Issue, status *string, parentProvided bo
 		parentBefore: before.Parent,
 		reparent:     parentProvided,
 		parentAfter:  parent,
-	}}}
+	}
 }
 
 // plannedWrite is a step of a plan that its builder checks under the plan's owner locks: an

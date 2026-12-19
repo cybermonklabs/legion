@@ -328,17 +328,15 @@ func strandedRuns(t *testing.T, key string, generation uint64, token claim.Token
 // strands nothing of its own.
 func TestStrandedNamesTheClaimsNothingWillWake(t *testing.T) {
 	t.Parallel()
-	until := time.Now().Add(time.Hour)
 	held := strandedIssue("LEGION-3", "LEGION-3", phase.Held)
 	held.Hold = &record.Hold{From: phase.Reviewing}
 	// The hold of a retired worker's issue: its reviewer retired, which held the issue from
 	// reviewing, and workingPhase still gives that phase, the one whose start relaunches it.
 	retiredHeld := strandedIssue("LEGION-14", "LEGION-14", phase.Held)
 	retiredHeld.Hold = &record.Hold{From: phase.Reviewing}
-	lingering := strandedIssue("LEGION-7", "LEGION-7", phase.Done)
-	lingering.LingerUntil = &until
-	// A lingering root re-admitted while every slot is taken: readmit has cleared its linger and
-	// recorded a new generation waiting for a slot, and the architect the linger suspended stays
+	left := strandedIssue("LEGION-7", "LEGION-7", phase.Done)
+	// A root that left the workflow, re-admitted while every slot is taken: readmit has recorded a
+	// new generation waiting for a slot, and the architect the root's leave suspended stays
 	// suspended with no start queued. Admission starts it once a slot frees; resumed now, it would
 	// run outside the cap.
 	waiting := strandedIssue("LEGION-10", "LEGION-10", phase.Admitted)
@@ -350,7 +348,7 @@ func TestStrandedNamesTheClaimsNothingWillWake(t *testing.T) {
 		strandedIssue("LEGION-4", "LEGION-4", phase.Testing),
 		strandedIssue("LEGION-5", "LEGION-5", phase.Merging),
 		strandedIssue("LEGION-6", "LEGION-6", phase.Planning),
-		lingering,
+		left,
 		strandedIssue("LEGION-8", "LEGION-7", phase.Retro),
 		strandedIssue("LEGION-9", "LEGION-404", phase.Planning),
 		waiting,
@@ -417,10 +415,10 @@ func TestStrandedNamesTheClaimsNothingWillWake(t *testing.T) {
 		retiredHeldWorker,
 		retiredStartQueued,
 		retiredArchitect,
-		// A tree that lingers holds its members, and its re-admission starts them again.
+		// A tree that left the workflow holds its members, and its re-admission starts them again.
 		strandedClaim(t, "LEGION-7", "LEGION-7", claim.RoleArchitect, supervise.StateFailed),
 		strandedClaim(t, "LEGION-7", "LEGION-8", claim.RoleImplementer, supervise.StateSuspended),
-		// A retired member of that lingering tree: a tree that does not run strands nothing.
+		// A retired member of that tree: a tree that does not run strands nothing.
 		strandedClaim(t, "LEGION-7", "LEGION-16", claim.RoleImplementer, supervise.StateRetired),
 		// An issue whose tree root is not recorded, and an issue not recorded at all.
 		strandedClaim(t, "LEGION-404", "LEGION-9", claim.RolePlanner, supervise.StateSuspended),

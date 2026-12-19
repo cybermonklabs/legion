@@ -11,11 +11,12 @@
 # whose children the steps close, and R2, R3 and R4, which steps 12, 13 and 23 close. The steps
 # run in this order, each with its number (the plan has no steps 15 and 16; steps 19 to 23 are the
 # tester's live probes of the fixes of review rounds 1 to 4):
-#   1. grandchild-closed: C's architect closes started grandchild G -> one retro task to G's
+#   1. grandchild-closed: C's architect sets grandchild G todo, C stays in implementing (an open
+#      child stops no worker mid-phase), and a person closes started G -> one retro task to G's
 #      retro agent holding every R2 clause and naming T's architect (not C's), completed with a
 #      plan rating; G stays done.
-#   2. child-closed: T's architect closes started child C (whose implementer pushed a head) ->
-#      one retro task with R2 clauses naming T's architect (not C's own), backward move refused
+#   2. child-closed: a person closes started child C (whose implementer pushed a head) -> one
+#      retro task with R2 clauses naming T's architect (not C's own), backward move refused
 #      BACKWARD_REFUSED, completed with a plan rating; C stays done.
 #   3. person-closed: a second started child closed by a person's done -> one retro task, left
 #      open for step 10.
@@ -49,22 +50,22 @@
 #      and resumes T's suspended architect in its kept session and is delivered to it; T's retro
 #      completes.
 #  10. member-open-at-root-close: step 3's open retro survived T's close and completes with rating.
-#  21. todo-ends-lingering-trees-last-retro: T's woken architect ends its turn, and step 20's
-#      child, the last open retro of T's lingering tree, takes a person's backlog and then todo
-#      (row ends stopped) -> T's architect suspended, and its stop for the hour after queued
-#      (linger_close retrosEnded).
-#  12. root-closed-in-linger: root R2 run into implementing, parked in icebox, closed done inside
-#      its default linger -> implementer resumed in its kept session, retro completes; R2's
-#      architect woken for the finding.
+#  21. todo-ends-closed-trees-last-retro: T's woken architect ends its turn, and step 20's child,
+#      the last open retro of T's closed tree, takes a person's backlog under T and then a todo
+#      that takes it out from under T (row ends stopped) -> T's architect suspended, and the close
+#      of T's tree queued for the hour after (close_tree retrosEnded).
+#  12. icebox-root-closed: root R2 run into implementing, parked in icebox, then closed done ->
+#      implementer resumed in its kept session, retro completes; R2's architect woken for the
+#      finding.
 #  22. woken-root-stops: R2's woken architect ends its turn, the hour after R2's last retro made to
-#      pass and its linger_close retrosEnded row brought due -> R2's architect suspended.
-#  13. expired-root-closed: root R3 run into implementing, parked in triage, its linger end brought
-#      forward so its claims retire, then closed done -> implementer relaunched in its kept session
-#      in a reopened tree lifecycle, retro completes.
-#  23. past-linger-todo-reserves-cleanup: root R4 with a started child closed done (retro left
-#      open), R4 closed done and its retro completed, R4's linger end brought forward, then the
-#      child takes a person's backlog and then todo (row ends stopped) and the hour after made to
-#      pass -> R4's tree cleanup reserved.
+#      pass and its close_tree retrosEnded row brought due -> R2's architect retired by the tree's
+#      close.
+#  13. triage-root-closed: root R3 run into implementing, parked in triage, then closed done ->
+#      implementer resumed in its kept session, retro completes.
+#  23. closed-tree-todo-reserves-cleanup: root R4 with a started child closed done (retro left
+#      open), R4 closed done and its retro completed, the close R4's done queued applied, then the
+#      child takes a person's backlog under R4 and then a todo that takes it out from under R4 (row
+#      ends stopped) and the hour after made to pass -> R4's tree cleanup reserved.
 #
 # Each step runs on its own, printing `== <step>` and `ok <step>` or `FAIL <step> at <assertion>`,
 # so a step that fails does not stop the next; the run exits non-zero if any step failed.

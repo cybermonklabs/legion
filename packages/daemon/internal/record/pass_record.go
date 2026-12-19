@@ -52,9 +52,9 @@ const (
 	// TakenOutOfWork is the release of an issue out of the workflow: done, a Dispatch status the
 	// workflow does not run, or a tree that no longer runs (NeedsSlot, admit's releaseSlots).
 	TakenOutOfWork SlotTakenReason = "out_of_work"
-	// TakenTreeLingers is the release of an issue whose tree's root lingers after its close
-	// (NeedsSlot, admit's releaseSlots).
-	TakenTreeLingers SlotTakenReason = "tree_lingers"
+	// TakenTreeLeft is the release of an issue whose tree's root left the workflow (NeedsSlot,
+	// admit's releaseSlots).
+	TakenTreeLeft SlotTakenReason = "tree_left"
 	// TakenRootReadmitted is the release of every slot of a tree whose own root is admitted again
 	// while its project is paused, so that the tree does not come back holding the slots of its
 	// generation before (admit's releaseTreeSlots).

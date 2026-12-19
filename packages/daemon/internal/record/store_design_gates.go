@@ -171,8 +171,8 @@ func (s *Postgres) GatedIssues(ctx context.Context, tx pgx.Tx, project string) (
 }
 
 // GatesForArtifact is every gate registered on artifactID, in issue and then step order: one row
-// for each step of the document's owner that names it, and each copy a hand-over carried to a
-// child of its tree. Each row carries its own step.
+// for each step of the document's owner that names it, and each copy an orphan's carry took from
+// the owner's tree. Each row carries its own step.
 func (s *Postgres) GatesForArtifact(ctx context.Context, tx pgx.Tx, artifactID string) ([]DesignGate, error) {
 	return gatesWhere(ctx, tx, "artifact_id = $1", artifactID, "for artifact "+artifactID)
 }

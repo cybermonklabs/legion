@@ -58,7 +58,6 @@ func TestTheStatusRepairWritesThePhasesStatusAndNotTheRecords(t *testing.T) {
 // its phase, and each is left alone.
 func TestTheStatusRepairSkipsEveryIssueItsRulesExclude(t *testing.T) {
 	t.Parallel()
-	lingerUntil := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name string
 		seed func(*testing.T, *pgxpool.Pool)
@@ -103,13 +102,11 @@ func TestTheStatusRepairSkipsEveryIssueItsRulesExclude(t *testing.T) {
 		{name: "an issue whose tree the daemon is not running", seed: func(t *testing.T, pool *pgxpool.Pool) {
 			seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Implementing, "in_progress", "todo"), phase.Implementing)
 		}},
-		// The lingering root is seeded as the daemon leaves one: beginLinger sets the root's phase
-		// to done and arms its deadline. The member is the case the rule exists for, since for the
-		// root itself the linger rule and the phase rule agree.
-		{name: "an issue whose tree's root lingers", seed: func(t *testing.T, pool *pgxpool.Pool) {
-			root := repairIssue("LEGION-208", "LEGION-208", phase.Done, "done", "done")
-			root.LingerUntil = &lingerUntil
-			seedAt(t, pool, root, phase.Done)
+		// The root whose tree left the workflow is seeded as the daemon leaves one: suspendTree
+		// writes the root's phase done. The member is the case the rule exists for, since for the
+		// root itself the tree rule and the phase rule agree.
+		{name: "an issue whose tree's root left the workflow", seed: func(t *testing.T, pool *pgxpool.Pool) {
+			seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Done, "done", "done"), phase.Done)
 			seedAt(t, pool, repairIssue("LEGION-209", "LEGION-208", phase.Implementing, "in_progress", "todo"), phase.Implementing)
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 		}},

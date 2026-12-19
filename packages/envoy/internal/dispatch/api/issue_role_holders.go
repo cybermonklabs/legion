@@ -251,49 +251,60 @@ func legionRoleTokenOf(key, role string) string {
 	return legionclaim.RoleToken(strings.ToLower(legionProjectOf(key)), key, role)
 }
 
-// isIssueDaemon reports whether actor writes the records of the issue key: its step records, their
-// ratings and experiments, its plans, its role holders and, asked with the issue's own daemon
-// session on that daemon's broker token, the step_session of its handoffs (handoffStepSession).
-// The Legion daemon of the issue's project
-// writes them as legionDaemonSessionOf(key), with one of two credentials: its own broker token,
-// which proves that session and holds model.ScopeLegionStatus, the scope the broker grants to a
-// daemon's own token alone; or a credential that acts for no person, which names that session in
-// the body: the one the deployment configured, such as the shared token, which a daemon with no
-// broker token writes with, and also a pod's service-account token, which names a service and no
-// person. A credential that acts for a person writes no issue's records as its daemon, whatever
-// session it names: a person's sign-in or IAP, whose actor is the person; a broker token that holds
-// model.ScopePerson, even one that proves the daemon's session; and a personal token, whose actor
-// names its owner (bearerSessionActor) whatever scopes its row holds. A broker token's owner is no
-// such mark: the entry of a token scoped to one project names a person, the daemon's own entry
-// among them, and the token holds no person scope (brokerTokenActor), so the scope tells a broker
-// token that acts for its person. A broker token that proves a daemon's session and holds no
-// legion-status, such as a Dispatch sign-in's token whose person did not approve person, is no
-// daemon's either. A daemon that runs a claim on another project's issue writes that issue's
-// records as itself, legion-daemon:<P>. Only a broker token proves that session, so the request's
-// broker token must prove the actor's session, name the project P and hold legion-status. A
-// credential that proves no session, such as the shared token, cannot write as another project's
-// daemon by naming its session in the body.
-func (s *server) isIssueDaemon(r *http.Request, actor model.Actor, key string) bool {
-	if actor.Kind != "session" {
-		return false
+// issueDaemonOf is the one rule of who writes as the Legion daemon of the issue key, decided from
+// the writer a request resolved (requestWriter): its actor, its credential and the one project the
+// credential names. The Legion daemon of the issue's project writes as legionDaemonSessionOf(key),
+// with one of two credentials: its own broker token, which proves that session and holds
+// model.ScopeLegionStatus, the scope the broker grants to a daemon's own token alone; or a
+// credential that acts for no person, which names that session in the body: the one the deployment
+// configured, such as the shared token, which a daemon with no broker token writes with, and also a
+// pod's service-account token, which names a service and no person. A credential that acts for a
+// person writes as no issue's daemon, whatever session it names: a person's sign-in or IAP, whose
+// actor is the person; a broker token that holds model.ScopePerson, even one that proves the
+// daemon's session; and a personal token, whose actor names its owner (bearerSessionActor) whatever
+// scopes its row holds. A broker token's owner is no such mark: the entry of a token scoped to one
+// project names a person, the daemon's own entry among them, and the token holds no person scope
+// (brokerTokenActor), so the scope tells a broker token that acts for its person. A broker token
+// that proves a daemon's session and holds no legion-status, such as a Dispatch sign-in's token
+// whose person did not approve person, is no daemon's either. A daemon that runs a claim on another
+// project's issue writes as itself, legion-daemon:<P>. Only a broker token proves that session, so
+// the request's broker token must prove the actor's session, name the project P and hold
+// legion-status. A credential that proves no session, such as the shared token, cannot write as
+// another project's daemon by naming its session in the body.
+//
+// named reports the second credential of the issue's own daemon: one that proves no session. Each
+// path that takes such a write reads the project's proven-sessions setting where it reads its other
+// facts: the status rights in their own transaction (writesAsIssueDaemon), and the role-holder
+// publication with its own setting checks (putIssueRoleHoldersFrom).
+func issueDaemonOf(writer issueWriter, key string) (daemon, named bool) {
+	actor, credential := writer.actor, writer.credential
+	if actor.Kind != "session" || credential.Holds(model.ScopePerson) {
+		return false, false
 	}
+	proved := credential != nil && credential.Session != ""
 	if actor.ID == legionDaemonSessionOf(key) {
-		caller, _, err := s.optionalActor(r)
-		switch {
-		case err != nil || caller.Credential.Holds(model.ScopePerson):
-			return false
-		case credentialProvesSession(caller):
-			return caller.ID == actor.ID && caller.Credential.Holds(model.ScopeLegionStatus)
+		if proved {
+			return credential.Session == actor.ID && credential.Holds(model.ScopeLegionStatus), false
 		}
-		return caller.Owner == nil
+		return actor.Owner == nil, actor.Owner == nil
 	}
-	project, daemon := strings.CutPrefix(actor.ID, legionDaemonSessionPrefix)
-	if !daemon {
+	other, daemon := strings.CutPrefix(actor.ID, legionDaemonSessionPrefix)
+	return daemon && proved && credential.Session == actor.ID && writer.callerProject == other &&
+		credential.Holds(model.ScopeLegionStatus), false
+}
+
+// isIssueDaemon reports whether actor, on r's credential, writes the records of the issue key as its
+// Legion daemon (issueDaemonOf): its step records, their ratings and experiments, its plans, its
+// role holders and, asked with the issue's own daemon session on that daemon's broker token, the
+// step_session of its handoffs (handoffStepSession).
+func (s *server) isIssueDaemon(r *http.Request, actor model.Actor, key string) bool {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
 		return false
 	}
-	session, proved := s.callerSession(r)
-	named, ok := s.callerProject(r)
-	return proved && session == actor.ID && ok && named == project && s.callerHoldsScope(r, model.ScopeLegionStatus)
+	project, _ := s.callerProject(r)
+	daemon, _ := issueDaemonOf(issueWriter{actor: actor, credential: caller.Credential, callerProject: project}, key)
+	return daemon
 }
 
 // provesIssueDaemon is whether credential is the own broker token of the Legion daemon of the

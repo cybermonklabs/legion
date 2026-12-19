@@ -988,7 +988,7 @@ const waitingLineNamedCap = 10
 // that has drawn nothing has always read.
 //
 // It counts only the rows that record a draw, which are the rows that carry an instant
-// (api.AssignmentView's DrawnAt), and leaves out a row a hand-over settled at no arm — no
+// (api.AssignmentView's DrawnAt), and leaves out a row an orphan's admission settled at no arm — no
 // variant, no mode and no instant — for every experiment alike, as internal/projection's
 // memoryOf leaves that row out of an issue's three memory fields. So the `memory` experiment's
 // line counts the issues the memory line counted before any experiment was declared, the
@@ -1005,8 +1005,8 @@ const waitingLineNamedCap = 10
 // rows and its own issue-unit rows: a tree row is the whole tree's answer, which every issue of
 // the tree is shown (internal/projection's assignmentViews). So one count, of issues, serves an
 // experiment of either unit. A count of trees, read off api.Issue.Tree, would fit a tree
-// experiment alone, and even there it would not count draws. A child handed over as a tree of its
-// own becomes the root of its own tree (internal/admit's readmit sets its Tree to its own key),
+// experiment alone, and even there it would not count draws. A child admitted as an orphan root of
+// its own becomes the root of its own tree (internal/admit's readmit sets its Tree to its own key),
 // and it carries its old tree's tree-unit rows verbatim — the arm, the mode and the instant alike
 // (record.Postgres.CarryAssignments) — so two trees hold one draw. It names no issue either: the
 // per-issue answers are in `legion state --json`, where a line per issue would print hundreds on
@@ -1241,11 +1241,11 @@ type issueMergeWait struct {
 //
 // For an issue with tasks, each wait is paired with its merging task's pull request when that
 // task's MergeWait equals the issue's and its PullRequest is present. The merging task is the one
-// task no task needs (record.StoredPlan.MergingTask, plan.Sinks), chosen by its identity rather
-// than by head: two pull requests can share a head. Otherwise, for an issue with no plan rows or
-// one whose issue-level wait came from an earlier daemon, the wait is paired with the first pull
-// request of the issue's set (api.Issue.PullRequests) at its head, then the issue's `pullRequest`
-// where no member matches.
+// task no task needs (plan.Merging, which the daemon's record.StoredPlan.SoleMerge reads too),
+// chosen by its identity rather than by head: two pull requests can share a head. Otherwise, for
+// an issue with no plan rows or one whose issue-level wait came from an earlier daemon, the wait
+// is paired with the first pull request of the issue's set (api.Issue.PullRequests) at its head,
+// then the issue's `pullRequest` where no member matches.
 func mergeWaits(issues map[string]api.Issue) []issueMergeWait {
 	var waits []issueMergeWait
 	for key, issue := range issues {
@@ -1257,10 +1257,10 @@ func mergeWaits(issues map[string]api.Issue) []issueMergeWait {
 					task := &issue.Tasks[i]
 					tasks[i] = plan.Task{ID: task.ID, Needs: task.Needs}
 				}
-				if sinks := plan.Sinks(tasks); len(sinks) == 1 {
+				if merging := plan.Merging(tasks); len(merging) == 1 {
 					for i := range issue.Tasks {
 						task := &issue.Tasks[i]
-						if task.ID == sinks[0] && task.PullRequest != nil && reflect.DeepEqual(task.MergeWait, issue.MergeWait) {
+						if task.ID == merging[0] && task.PullRequest != nil && reflect.DeepEqual(task.MergeWait, issue.MergeWait) {
 							pull = task.PullRequest
 							break
 						}

@@ -83,7 +83,6 @@ func newLookEndsRig(t *testing.T, base time.Time) *lookEndsRig {
 		Project:              "LEGION",
 		Repositories:         testRepositories,
 		Steps:                config.DesignGateRootIssues.Steps(),
-		Linger:               time.Hour,
 		ProductionCheckRole:  claim.RoleTester,
 		ProductionCheckBound: 48 * time.Hour,
 		Clock:                r.clock.now,
@@ -208,18 +207,17 @@ func (r *lookEndsRig) seedChildCheckOf(opened time.Time, number int) (claim.Toke
 	return token, machine, conn, check
 }
 
-// seedRootCheck creates the lingering root, closed at generation 1, its tree open, with
+// seedRootCheck creates the closed root, done at generation 1, its tree open, with
 // an open look 1 production check of pull request number (0 names none, so the check is no
 // evidence of a merge) carrying lookEndsFirstLookID, and answers that check.
 func (r *lookEndsRig) seedRootCheck(opened time.Time, number int) record.ProductionCheck {
 	r.t.Helper()
-	until := opened.Add(2 * time.Hour)
 	r.openTree(lookEndsRoot)
 	putOutboxIssue(r.t, r.pool, r.records, record.Issue{
 		Key: lookEndsRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: lookEndsRoot, Title: "root", Phase: phase.Done,
 		Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A",
-		LingerUntil: &until, HandedOver: true, LastDispatchSeq: 1,
+		HandedOver: true, LastDispatchSeq: 1,
 	})
 	check := record.ProductionCheck{
 		Issue: lookEndsRoot, Project: "LEGION", Tree: lookEndsRoot, Repo: "acme/widgets",
@@ -549,7 +547,7 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 		assertOldTaskGone(t, "a child's re-entry", machine, lookEndsOldTask, conn.Prompts()[before:])
 	})
 
-	// A lingering root whose check names no pull request, and whose work a person confirmed never
+	// A closed root whose check names no pull request, and whose work a person confirmed never
 	// merged, takes today's re-admission on its todo, which ends the look's task (RetireOpenLook).
 	t.Run("a root's re-admission", func(t *testing.T) {
 		t.Parallel()
@@ -594,7 +592,7 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 		assertOldTaskGone(t, "a child's request for new work", machine, lookEndsOldTask, conn.Prompts()[before:])
 	})
 
-	// A lingering root with a check is a root whose work merged: its todo starts its next change, as
+	// A closed root with a check is a root whose work merged: its todo starts its next change, as
 	// the child's does above.
 	t.Run("a root's request for new work", func(t *testing.T) {
 		t.Parallel()

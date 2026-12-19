@@ -245,7 +245,7 @@ func TestAReviewWithNoSubmissionTimeMovesTheCommitWhenItNamesItsEntry(t *testing
 	}
 }
 
-// A carried hand-over keeps its rows (admit's readmit returns before the clear), and its
+// A carried orphan keeps its rows (admit's readmit returns before the clear), and its
 // promotion raises the reviewer's entry in the middle of the round that stands. A review that
 // names the entry before the promotion moves no commit, whatever time GitHub gives it: the commit
 // stays where the round before left it, and the next round reads more, which is the safe side. A
@@ -279,7 +279,7 @@ func TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry(
 				t.Fatalf("round 2's reviewer row reads the reviewed commit %q, want %s", before.ReviewedHead, headOne)
 			}
 			// The carried orphan's re-admission raises its generation and keeps its phase and its
-			// rows, as the subtest "a carried hand-over's promotion" of
+			// rows, as the subtest "a carried orphan's promotion" of
 			// TestTheReviewedCommitSurvivesEachWayBackIntoReviewing stands it in.
 			carried := issueRecord(t, pool, "LEGION-208")
 			carried.Generation++

@@ -139,8 +139,8 @@ func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 		closeFinishingTree(t, pool, admission, engine)
 		reopenFinishingTree(t, pool, admission, engine)
 
-		if root := issue(t, pool, finishedRoot); root.Generation != 2 || root.Lingers() {
-			t.Fatalf("the reopened root = %#v, want generation 2, no longer lingering: the promotion this case reads did not run", root)
+		if root := issue(t, pool, finishedRoot); root.Generation != 2 || root.Left() {
+			t.Fatalf("the reopened root = %#v, want generation 2, back in the workflow: the promotion this case reads did not run", root)
 		}
 		assertStepWrites(t, pool, heldTesting, end("stopped", "step", 2, 1, 1).of("a"))
 		assertStepWrites(t, pool, inRetro)

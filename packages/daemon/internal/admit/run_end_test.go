@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -85,13 +84,13 @@ func appliedFactKinds(t *testing.T) []string {
 	baselines := map[string]string{
 		"../workflow/engine.go": `
 			BackwardMove BasePush BasisChangesRead CatchUpApplied CheckBound CheckLookEnded CheckReport
-			CheckWakeDue ClaimFailed ClaimLaunched ClaimReady ClaimWriteRefused CloseChecksRead CloseRoot
+			CheckWakeDue ClaimFailed ClaimLaunched ClaimReady ClaimWriteRefused CloseChecksRead CloseRoot CloseTree
 			ConflictConfirmDone ControllerMemoryGuardKill ControllerTick CutoverMergerRepair DaemonBooted
 			DefectReport DefectWithdrawal DispatchApprovalMoved DispatchArtifact DispatchAskClosed
 			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchCheckState DispatchIssue
 			DispatchResultChanged
 			EntrySweep ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound HandoffComplete
-			LingerExpired ListenerWake MemoryGuardKill MergeQueueReadDone MergeRead MergeSnapshotRead MergeUnread
+			ListenerWake MemoryGuardKill MergeQueueReadDone MergeRead MergeSnapshotRead MergeUnread
 			OwnersAcceptanceRepair PendingBasisRead PlanGiven PodBackstopDue PullRequestBranchReadDone
 			PullRequestChecks PullRequestClosed PullRequestDequeued PullRequestLinkReadDone
 			PullRequestMergeStateUnread PullRequestMergeability PullRequestMerged PullRequestMissing
@@ -100,8 +99,8 @@ func appliedFactKinds(t *testing.T) []string {
 			SessionStoreFault SignOff TaskJoined TaskStopped VolumeNearFull WaitDeclared WaitDue WaitNews
 			WorkerBackgroundStalled WorkerSilent`,
 		"admit.go": `
-			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
-			LingerDeadline MergeRead OwedPass P0BoundChanged SignalDeadline TaskConfirmed`,
+			ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep
+			MergeRead OwedPass P0BoundChanged SignalDeadline TaskConfirmed`,
 	}
 	for file, baseline := range baselines {
 		actual := bySource[file]
@@ -156,14 +155,14 @@ func standsAt(issue record.Issue) (record.StepPlace, bool) {
 }
 
 // assertNoRunOpenWhereItsIssueNoLongerStands fails, naming what, for each run the store holds open
-// that is over: its issue stands at another place or in another generation, or its tree's run is
-// over — the root lingers — and the run is not a merge that can still land in that tree (the
-// linger still runs, the pull request is open, or the linger's close handed the member over).
-// lingerClosed says the fact closed the linger, which ends its window whatever the clock says.
-// It states the end rule itself rather than calling workflow's (runOver, mergeCanLand): a check
-// that read the rule it judges would agree with any fault in it. With mergeCanLand made to answer
-// true for every merge, this check fails a linger close that leaves a merge open.
-func assertNoRunOpenWhereItsIssueNoLongerStands(t *testing.T, pool *pgxpool.Pool, what string, now time.Time, lingerClosed bool) {
+// that is over: its issue stands at another place or in another generation, or its tree's root has
+// left the workflow and the run is not a merge that can still land in that tree. Only a member's
+// merge under a parked root can: it lands when the root comes back, and a closed tree's merge
+// never lands. It states the end rule itself rather than calling workflow's (runOver,
+// runOverByStanding): a check that read the rule it judges would agree with any fault in it. With
+// runOverByStanding made to keep every merge of a tree that left open, this check fails the
+// CloseTree row, where a closed tree's member awaits its merge.
+func assertNoRunOpenWhereItsIssueNoLongerStands(t *testing.T, pool *pgxpool.Pool, what string) {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select issue, task, kind, place, coalesce(record->>'generation', '') from step_starts where run = 'open' order by issue, kind, place`)
 	if err != nil {
@@ -207,24 +206,13 @@ func assertNoRunOpenWhereItsIssueNoLongerStands(t *testing.T, pool *pgxpool.Pool
 			if err != nil {
 				t.Fatalf("read the root of %s: %v", run.issue, err)
 			}
-			if root == nil || !root.Lingers() {
+			if root == nil || !root.Left() {
 				continue
 			}
-			mergeCanLand := false
-			if stands.Key != root.Key && (stands.Phase == phase.Merging || stands.Phase == phase.Held && stands.Hold != nil && stands.Hold.From == phase.Merging) {
-				pr, err := records.PullRequestOnBranch(ctx, tx, stands.Key, claim.IssueBranch(stands.Key))
-				if err != nil {
-					t.Fatalf("read the pull request of %s: %v", run.issue, err)
-				}
-				handover, err := records.Handover(ctx, tx, stands.Key)
-				if err != nil {
-					t.Fatalf("read the hand-over of %s: %v", run.issue, err)
-				}
-				mergeCanLand = record.Lingering(*root, now) && !lingerClosed || pr != nil && pr.State == record.PullRequestOpen ||
-					handover != nil && handover.Tree == root.Tree && handover.Generation == root.Generation
-			}
+			mergeCanLand := stands.Key != root.Key && root.Status != record.DoneStatus &&
+				(stands.Phase == phase.Merging || stands.Phase == phase.Held && stands.Hold != nil && stands.Hold.From == phase.Merging)
 			if !mergeCanLand {
-				t.Errorf("%s: the run of %s at %+v is open, and its tree's root %s lingers", what, run.issue, run.place, root.Key)
+				t.Errorf("%s: the run of %s at %+v is open, and its tree's root %s left the workflow at %s", what, run.issue, run.place, root.Key, root.Status)
 			}
 		}
 	})
@@ -275,8 +263,8 @@ func TestTheEndOfARunReadsNoOtherIssuesRuns(t *testing.T) {
 	}
 }
 
-// parkFinishingTree parks the running tree's root, a person's: it leaves the workflow and its
-// tree lingers.
+// parkFinishingTree parks the running tree's root, a person's: it leaves the workflow, and its
+// tree is parked with it.
 func parkFinishingTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
 	t.Helper()
 	apply(t, pool, admission, "root-parked", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
@@ -333,9 +321,8 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		// keeps is the issue the fact acts on and leaves in the step it stands in, its run still
 		// open, "" for none, and then what the fact must have written on that issue's pull request,
 		// nil for nothing to check.
-		keeps        string
-		then         func(t *testing.T, pr record.PullRequest)
-		lingerClosed bool
+		keeps string
+		then  func(t *testing.T, pr record.PullRequest)
 		// rises is the issue whose generation the fact raises, by a re-admission or a next change
 		// it starts, "" for none.
 		rises string
@@ -365,7 +352,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 	moves := map[string][]row{
 		"DispatchIssue": {
 			{name: "a person parks a child", arrange: none, fact: issueFact(planning, "backlog"), leaves: planning},
-			{name: "a person parks the root, and its tree lingers", arrange: none, fact: issueFact(finishedRoot, "backlog"), leaves: finishedRoot},
+			{name: "a person parks the root, which parks its tree", arrange: none, fact: issueFact(finishedRoot, "backlog"), leaves: finishedRoot},
 			{name: "a person sets a running child back to todo", arrange: none, fact: issueFact(planning, "todo"), leaves: planning},
 			{name: "a person reopens the closed root, and the tree is promoted again", arrange: neverMerged, fact: issueFact(finishedRoot, "todo"), rises: finishedRoot},
 		},
@@ -387,12 +374,14 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 				Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}}, Text: "Build the widget."}}}}, keeps: planning}},
 		"TaskStopped": {{name: "the owner stops the task of a child in planning", arrange: none,
 			fact: intake.TaskStopped{Issue: planning, Task: "default", By: ownersArchitect(t, finishedRoot), Generation: 1}, leaves: planning}},
-		"PullRequestMerged": {{name: "a member's merge lands while its tree lingers", arrange: func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
+		"PullRequestMerged": {{name: "a member's merge lands while its tree is parked", arrange: func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
 			seedAwaitingPullRequest(t, pool)
 			parked(t, pool, admission, engine)
 		}, source: "github", fact: intake.PullRequestMerged{Repo: "acme/widgets", Number: 5, MergeSHA: "merge-5", HeadSHA: "head-5"}, leaves: awaiting}},
-		"LingerExpired": {{name: "the linger's close stops a merge that can no longer land", arrange: parked, source: "timer",
-			fact: intake.LingerExpired{Issue: finishedRoot, Generation: lingerOfRoot}, lingerClosed: true}},
+		// The close of a closed tree moves no member: the root's done ended every run of the tree,
+		// since a closed tree's merge never lands, and the close leaves each member where it stands.
+		"CloseTree": {{name: "the close of a closed tree leaves no run open", arrange: closed, source: "outbox",
+			fact: intake.CloseTree{Issue: finishedRoot, Generation: 1}}},
 		// A head that conflicts with its base moves no issue (dispatch://INFRA-4374): the second
 		// read that confirms the conflict asks the merger to merge the base forward in merging's
 		// step (workflow's mergeForward, which writes no transition), and the one that answers no
@@ -418,14 +407,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		"DispatchCheckState": {{name: "a check's state of a child that stands in testing keeps its step", arrange: none,
 			source: "dispatch", fact: intake.DispatchCheckState{Key: heldTesting, Mark: record.EventMark{Seq: 4, At: fixedNow}, Repo: "acme/widgets",
 				Head: "3333333333333333333333333333333333333333", Checks: []string{"k1"}, Check: "k1", State: "no", Reason: "fail"}, keeps: heldTesting}},
-		"ControllerTick": {
-			{name: "applied to the running tree", arrange: none, fact: intake.ControllerTick{}},
-			// A Dispatch child opened under a member in the middle of its phase holds it: the pass
-			// moves it to awaiting_children, which runs no step (dispatch://INFRA-3320 R9).
-			{name: "an open child stops a member in the middle of its phase", arrange: func(t *testing.T, pool *pgxpool.Pool, _ *Admission, _ intake.Handler) {
-				spMirror(t, pool, "LEGION-777", "todo", planning, 1)
-			}, source: "controller", fact: intake.ControllerTick{}, leaves: planning},
-		},
+		"ControllerTick": {{name: "applied to the running tree", arrange: none, fact: intake.ControllerTick{}}},
 	}
 	kinds := appliedFactKinds(t)
 	for _, kind := range kinds {
@@ -494,7 +476,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 						})
 					}
 				}
-				assertNoRunOpenWhereItsIssueNoLongerStands(t, pool, kind+"/"+tc.name, fixedNow, tc.lingerClosed)
+				assertNoRunOpenWhereItsIssueNoLongerStands(t, pool, kind+"/"+tc.name)
 			})
 		}
 	}
@@ -506,7 +488,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		if got := issue(t, pool, planning); got.Phase != phase.Done {
 			t.Fatalf("the unknown way out left %s in %s, want it done", planning, got.Phase)
 		}
-		assertNoRunOpenWhereItsIssueNoLongerStands(t, pool, "the unknown way out", fixedNow, false)
+		assertNoRunOpenWhereItsIssueNoLongerStands(t, pool, "the unknown way out")
 	})
 }
 
@@ -526,11 +508,11 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.RestartPhase{}, intake.SignOff{}, intake.DaemonBooted{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{},
 		intake.CheckReport{}, intake.CheckLookEnded{}, intake.CheckWakeDue{}, intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{},
 		intake.ListenerWake{}, intake.PodBackstopDue{}, intake.WorkerSilent{}, intake.WorkerBackgroundStalled{},
-		intake.ControllerTick{}, intake.SignalDeadline{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{},
-		intake.LingerDeadline{}, intake.OwedPass{},
+		intake.ControllerTick{}, intake.SignalDeadline{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{},
+		intake.OwedPass{},
 		// A role's agent taking its task: admission owes a pass for it and moves no phase.
 		intake.TaskConfirmed{},
-		intake.Handover{}, intake.CloseRoot{}, intake.ControllerMemoryGuardKill{}, intake.PendingBasisRead{},
+		intake.CloseRoot{}, intake.ControllerMemoryGuardKill{}, intake.PendingBasisRead{},
 		intake.BasisChangesRead{}, intake.ReparentRead{}, intake.TaskJoined{}, intake.CloseChecksRead{}, intake.MergeSnapshotRead{}, intake.DispatchResultChanged{},
 		// A merge read's end with no answer names no issue here, so it moves nothing.
 		intake.MergeUnread{},

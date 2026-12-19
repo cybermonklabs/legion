@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -50,13 +49,12 @@ import (
 //     architect is writing the design, and once the gate opens it gives the row back, is named
 //     blocked by that issue, and takes the row again and starts its planning when the issue
 //     closes;
-//  4. a child released through release_children is held, the answer naming the issue it waits on,
-//     and starts when that issue closes, the architect above it (here its tree's) told so by a
-//     child-status notice naming the issue it waited on; and a child released out of backlog is
-//     recorded by the release's own todo write, held at admitted and named blocked on that same
-//     issue as the answer says, while an unblocked one released beside it is started by its
-//     release, and the todo events of those writes, when the daemon's consumer delivers them,
-//     change nothing;
+//  4. a child its architect sets todo in Dispatch, from triage, is recorded in its tree and held,
+//     its record saying why with the issue it waits on, as admission.blocked does, and starts when
+//     that issue closes, the architect above it (here its tree's) told so by a child-status notice
+//     naming the issue it waited on; and of two children a person sets todo out of backlog, the one
+//     that waits on that same issue is held at admitted and named blocked on it, while the
+//     unblocked one starts;
 //  5. a waiting root a person moves to backlog and back to todo is still checked, since only a tree
 //     that ran starts again when Legion takes it back, and is admitted when its blocker closes;
 //  6. a root waiting on an issue Legion keeps no record of and nobody handed to it is admitted by
@@ -65,9 +63,10 @@ import (
 //     (here its tree's) is told by a child-status notice that it reached the front of the waiting
 //     line;
 //  8. a child that ran in its tree's earlier run and comes to Legion as a root of its own once
-//     that tree finishes is checked like any other root — one set back to todo and held in its
-//     tree before the tree closed, and one closed and set back to todo after;
-//  9. a tree that ran, taken back after its linger, is admitted at once whatever its links say,
+//     that tree finishes, a person taking its parent off, is checked like any other root — one
+//     set back to todo and held in its tree before the tree closed, and one closed and set back
+//     to todo after;
+//  9. a tree that ran, taken back after its close, is admitted at once whatever its links say,
 //     beside the two roots of step 8 its blocker still holds: the check exempts the tree Legion
 //     takes back and nothing else, so step 8 cannot pass by checking everything;
 //  10. the roots of step 8 are admitted when that blocker closes.
@@ -215,7 +214,8 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		}
 		return false
 	})
-	grant := architectGrants(t, d, lastLaunch(t, rt, architect), free)
+	architectSession, architectSecret := registerLaunch(t, d, lastLaunch(t, rt, architect))
+	grant := sessionGrants(t, d, architectSession, architectSecret, free)
 
 	// Dispatch refuses a new issue whose title shares a word with one already in its project as a
 	// possible duplicate, so the issues this step and the last add share no word with those before.
@@ -319,42 +319,29 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		t.Fatalf("%s holds a row again and the state still lists it blocked by %v\nstate %s", free, waits, body)
 	}
 
-	// 4. The architect of the root behind the blocked one releases a child that waits on an issue
-	// Dispatch has not finished.
+	// 4. The architect of the root behind the blocked one sets todo in Dispatch, from triage, a
+	// child that waits on an issue Dispatch has not finished. The event of that todo records the
+	// child in the tree, held at admitted, and its record says why it cannot start: the projection's
+	// own answer, which read_record reads, naming the issue it waits on, as admission.blocked does.
 	child := createBlockersIssue(t, baseURL, cfg.Project, "The held child", free, []string{blocked})
-	setDispatchStatus(t, baseURL, child, "todo")
-	_, body = settled(t, d, "record the child "+child+" under "+free, func(s api.State) bool {
+	blockersArchitectTodo(t, baseURL, architectSession, child)
+	state, body = settled(t, d, "record the child "+child+" under "+free, func(s api.State) bool {
 		recorded, ok := s.Issues[child]
 		return ok && recorded.Phase == phase.Admitted
 	})
-	t.Logf("the child is recorded and held at %s before the release:\n%s", phase.Admitted, body)
-
-	status, answer := d.request(http.MethodPost, "/legion/v1/waves/release",
-		api.WaveReleaseRequest{GrantID: grant(), Issues: []string{child}}, false)
-	if status != http.StatusOK {
-		t.Fatalf("release_children of %s = %d; body %s", child, status, answer)
+	t.Logf("the child its architect set todo is recorded and held at %s:\n%s", phase.Admitted, body)
+	if held := state.Issues[child]; held.Tree != free || held.Why == nil || held.Why.State != api.WhyBlocked || !strings.Contains(held.Why.Reason, blocked) {
+		t.Fatalf("Legion holds %s in the tree of %s with why %+v once its architect set it todo; want it in the tree of %s, blocked on %s\nstate %s",
+			child, held.Tree, held.Why, free, blocked, body)
 	}
-	var released api.WaveReleaseResponse
-	if err := json.Unmarshal(answer, &released); err != nil {
-		t.Fatalf("decode the release of %s from %s: %v", child, answer, err)
-	}
-	want := api.WaveReleaseResponse{
-		Released: []string{child}, Started: []string{},
-		Held: []api.HeldChild{{Issue: child, BlockedBy: []string{blocked}}},
-	}
-	if !reflect.DeepEqual(released, want) {
-		state, body = settled(t, d, "answer its own state", func(api.State) bool { return true })
-		t.Fatalf("release_children answered %s; want %s held on %s and nothing started. The daemon's own state names that "+
-			"same wait at the same moment, admission.blocked = %v\nstate %s", answer, child, blocked, state.Admission.Blocked, body)
+	if waits, ok := blockedOn(state, child); !ok || !slices.Equal(waits, []string{blocked}) {
+		t.Fatalf("the state's admission.blocked is %v; want %s named as waiting on %s, as its record's why says\nstate %s",
+			state.Admission.Blocked, child, blocked, body)
 	}
 
-	// The same release out of backlog: Dispatch shows these two children in backlog, so the release
-	// writes them todo, and records each from its own write, in the request, at the sequence
-	// Dispatch answered the write with: the blocked child held at admitted and named in
-	// admission.blocked on the issue the answer named, the free one started, as the answer says.
-	// Before, each was recorded only once its write's todo event came back through the daemon's
-	// Dispatch consumer, after the answer, so a consumer running half an hour behind left both
-	// unrecorded, and the free one unstarted, for that half hour.
+	// Two children a person parks in backlog, where no architect's todo takes them from, and then
+	// sets todo: the one that waits on that same issue is held at admitted and named in
+	// admission.blocked on it, and the free one starts.
 	stalled := createBlockersIssue(t, baseURL, cfg.Project, "Parked schema cleanup", free, []string{blocked})
 	ready := createBlockersIssue(t, baseURL, cfg.Project, "Queued logging refactor", free, nil)
 	for _, key := range []string{stalled, ready} {
@@ -377,76 +364,31 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	})
 	for _, key := range []string{stalled, ready} {
 		if recorded, ok := state.Issues[key]; ok {
-			t.Fatalf("Legion keeps a record of %s at %s while Dispatch shows it in backlog; want none before its release\nstate %s",
+			t.Fatalf("Legion keeps a record of %s at %s while Dispatch shows it in backlog; want none before its todo\nstate %s",
 				key, recorded.Phase, body)
 		}
 	}
-	t.Logf("the daemon mirrors %s and %s in backlog and keeps no record of either before the release:\n%s", stalled, ready, body)
+	t.Logf("the daemon mirrors %s and %s in backlog and keeps no record of either before a person sets them todo:\n%s", stalled, ready, body)
 
-	// On this bench the release's todo events can reach the daemon before its answer, so a record at
-	// the answer alone does not show the release wrote it. The fact path's own ledger of every fact
-	// it applied (processed_events) shows the release applied a fact of its own for each write, under
-	// the own-write id no Dispatch event carries; on main it applies none. Which of that fact and a
-	// todo event that beat it wrote the record the bench cannot tell, and need not: the api tests
-	// (wave_release_blocked_test.go) record the child from its write with no event delivered at all.
-	ownWrites := func() int {
-		t.Helper()
-		var count int
-		if err := pool.QueryRow(t.Context(), `select count(*) from processed_events where source = 'api' and event_id like 'api:status/own-write:%'`).
-			Scan(&count); err != nil {
-			t.Fatalf("read the facts the API applied for its own status writes: %v", err)
-		}
-		return count
+	for _, key := range []string{stalled, ready} {
+		setDispatchStatus(t, baseURL, key, "todo")
 	}
-	ownWritesBefore := ownWrites()
-	status, answer = d.request(http.MethodPost, "/legion/v1/waves/release",
-		api.WaveReleaseRequest{GrantID: grant(), Issues: []string{stalled, ready}}, false)
-	appliedByRelease := ownWrites() - ownWritesBefore
-	var recordedAtAnswer int
-	if err := pool.QueryRow(t.Context(), `select count(*) from issues where key = any($1)`, []string{stalled, ready}).
-		Scan(&recordedAtAnswer); err != nil {
-		t.Fatalf("read the daemon's records of %s and %s as the release answered: %v", stalled, ready, err)
-	}
-	if status != http.StatusOK {
-		t.Fatalf("release_children of %s and %s = %d; body %s", stalled, ready, status, answer)
-	}
-	if appliedByRelease != 2 || recordedAtAnswer != 2 {
-		t.Fatalf("release_children of %s and %s out of backlog applied %d of its own todo writes and the daemon recorded %d of the two "+
-			"as it answered; want both writes applied by the release itself and both children recorded, not left to their todo events "+
-			"coming back through the Dispatch consumer", stalled, ready, appliedByRelease, recordedAtAnswer)
-	}
-	released = api.WaveReleaseResponse{}
-	if err := json.Unmarshal(answer, &released); err != nil {
-		t.Fatalf("decode the release of %s and %s from %s: %v", stalled, ready, answer, err)
-	}
-	t.Logf("release_children of %s and %s out of backlog answered %s", stalled, ready, answer)
-	want = api.WaveReleaseResponse{
-		Released: []string{stalled, ready}, Started: []string{},
-		Held: []api.HeldChild{{Issue: stalled, BlockedBy: []string{blocked}}},
-	}
-	// Started reports the snapshot at the end of the request. The rank reader may
-	// finish before that snapshot or after it; the held child must never be started.
-	if slices.Equal(released.Started, []string{ready}) {
-		want.Started = []string{ready}
-	}
-	if !reflect.DeepEqual(released, want) {
-		t.Fatalf("release_children answered %s; want both released, %s held on %s, and at most %s started", answer, stalled, blocked, ready)
-	}
-	state, body = settled(t, d, "start the ready child after release and the rank read", func(s api.State) bool {
-		return s.Issues[ready].Phase != "" && s.Issues[ready].Phase != phase.Admitted
+	state, body = settled(t, d, "record "+stalled+" and start "+ready+" once a person set them todo", func(s api.State) bool {
+		_, recorded := s.Issues[stalled]
+		return recorded && s.Issues[ready].Phase != "" && s.Issues[ready].Phase != phase.Admitted
 	})
-	t.Logf("the state once the release of %s and %s answered:\n%s", stalled, ready, body)
+	t.Logf("the state once a person set %s and %s todo:\n%s", stalled, ready, body)
 	if waits, ok := blockedOn(state, stalled); state.Issues[stalled].Phase != phase.Admitted || !ok || !slices.Equal(waits, []string{blocked}) {
-		t.Fatalf("Legion took %s, answered held on %s, to %s with admission.blocked = %v; want it held at %s waiting on %s, "+
-			"as the answer said\nstate %s", stalled, blocked, state.Issues[stalled].Phase, state.Admission.Blocked, phase.Admitted, blocked, body)
+		t.Fatalf("Legion took %s, which waits on %s, to %s with admission.blocked = %v; want it held at %s waiting on %s\nstate %s",
+			stalled, blocked, state.Issues[stalled].Phase, state.Admission.Blocked, phase.Admitted, blocked, body)
 	}
 	if got := state.Issues[ready].Phase; got != phase.Planning {
-		t.Fatalf("the free child %s is at %s after its release; want its first phase, %s\nstate %s", ready, got, phase.Planning, body)
+		t.Fatalf("the free child %s is at %s after a person set it todo; want its first phase, %s\nstate %s", ready, got, phase.Planning, body)
 	}
 	if waits, ok := blockedOn(state, ready); ok {
 		t.Fatalf("%s started and the state lists it blocked by %v\nstate %s", ready, waits, body)
 	}
-	releasedRun := map[string]uint64{stalled: state.Issues[stalled].Generation, ready: state.Issues[ready].Generation}
+	recordedRun := map[string]uint64{stalled: state.Issues[stalled].Generation, ready: state.Issues[ready].Generation}
 
 	awaitDispatchStatus(t, baseURL, blocked, "in_progress")
 	setDispatchStatus(t, baseURL, blocked, "done")
@@ -470,8 +412,8 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 			"want the one reading %q\nstate %s", child, blocked, notices, wantNotice, body)
 	}
 
-	// The child released out of backlog was held on that same issue, so its close starts it too.
-	// Both children of that release then close, as a person would, so that no child of theirs is
+	// The child that stood in backlog was held on that same issue, so its close starts it too.
+	// Both children a person set todo then close, as a person would, so that no child of theirs is
 	// still running when the tree's root closes in step 8.
 	state, body = settled(t, d, "start the held child "+stalled+" once its blocker closed", func(s api.State) bool {
 		return s.Issues[stalled].Phase != phase.Admitted
@@ -480,17 +422,16 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		t.Fatalf("the child %s left %s into %s once %s closed; want its first phase, %s\nstate %s",
 			stalled, phase.Admitted, got, blocked, phase.Planning, body)
 	}
-	// The release's own todo events reached the daemon before the close of the issue they waited
-	// on, which Dispatch published after them, and changed nothing: each child is still in the run
-	// its release recorded, the free one still planning.
-	for key, run := range releasedRun {
+	// The close starts the held child in the run its todo recorded and moves the free one nowhere:
+	// each is still in that run, the free one still planning.
+	for key, run := range recordedRun {
 		if got := state.Issues[key].Generation; got != run {
-			t.Fatalf("the released child %s is in run %d once its todo event landed; want run %d, the one its release recorded\nstate %s",
-				key, got, run, body)
+			t.Fatalf("the child %s is in run %d once %s closed; want run %d, the one its todo recorded\nstate %s",
+				key, got, blocked, run, body)
 		}
 	}
 	if got := state.Issues[ready].Phase; got != phase.Planning {
-		t.Fatalf("the free child %s moved to %s once its todo event landed; want it still planning\nstate %s", ready, got, body)
+		t.Fatalf("the free child %s moved to %s once %s closed; want it still planning\nstate %s", ready, got, blocked, body)
 	}
 	for _, key := range []string{stalled, ready} {
 		setDispatchStatus(t, baseURL, key, "done")
@@ -634,26 +575,13 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	elsewhere := createUnhandedIssue(t, baseURL, cfg.Project, "Vendor firmware upgrade")
 	setDispatchStatus(t, baseURL, elsewhere, "in_progress")
 	unlinked := createBlockersIssue(t, baseURL, cfg.Project, "Unlinked sibling task", free, []string{elsewhere})
-	setDispatchStatus(t, baseURL, unlinked, "todo")
-	settled(t, d, "record the child "+unlinked+" under "+free, func(s api.State) bool {
+	blockersArchitectTodo(t, baseURL, architectSession, unlinked)
+	state, body = settled(t, d, "record the child "+unlinked+" under "+free, func(s api.State) bool {
 		recorded, ok := s.Issues[unlinked]
 		return ok && recorded.Phase == phase.Admitted
 	})
-	status, answer = d.request(http.MethodPost, "/legion/v1/waves/release",
-		api.WaveReleaseRequest{GrantID: grant(), Issues: []string{unlinked}}, false)
-	if status != http.StatusOK {
-		t.Fatalf("release_children of %s = %d; body %s", unlinked, status, answer)
-	}
-	released = api.WaveReleaseResponse{}
-	if err := json.Unmarshal(answer, &released); err != nil {
-		t.Fatalf("decode the release of %s from %s: %v", unlinked, answer, err)
-	}
-	want = api.WaveReleaseResponse{
-		Released: []string{unlinked}, Started: []string{},
-		Held: []api.HeldChild{{Issue: unlinked, BlockedBy: []string{elsewhere}}},
-	}
-	if !reflect.DeepEqual(released, want) {
-		t.Fatalf("release_children answered %s; want %s held on %s and nothing started", answer, unlinked, elsewhere)
+	if why := state.Issues[unlinked].Why; why == nil || why.State != api.WhyBlocked || !strings.Contains(why.Reason, elsewhere) {
+		t.Fatalf("Legion holds %s with why %+v once its architect set it todo; want it blocked on %s\nstate %s", unlinked, why, elsewhere, body)
 	}
 	var unlinking struct {
 		BlockedBy []string `json:"blocked_by"`
@@ -689,11 +617,12 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	// are driven, both waiting on the issue of step 7. The child of step 4, which ran planning, is
 	// moved on to in_progress, as a later phase's status write would leave it, and set back to todo
 	// while it waits on that issue: its tree's next run of it is held at admitted, and the tree's
-	// close hands it over, since its blocker outlives the tree. The child of step 7, which ran
-	// planning too, is linked to that issue and closed, and once its tree has finished a person sets
-	// it back to todo: an orphan of a finished tree. testConfig leaves the linger at zero, so a
-	// root's tree finishes as it closes. A child's planning writes no status of its own, so no write
-	// of the daemon's races the test's on either child.
+	// close leaves it there. The child of step 7, which ran planning too, is linked to that issue
+	// and closed. Once the tree has closed, a person takes each child's parent off, and each comes
+	// to Legion as a root of its own (treerule.ObserveChild): the first as it stands in todo, the
+	// second once it is set back to todo, since Dispatch takes no parent change of a closed issue.
+	// A root's tree closes as the root closes. A child's planning writes no status of its own, so
+	// no write of the daemon's races the test's on either child.
 	//
 	// The roots of steps 5 and 6 finish first, so that the slots those two children and step 9's
 	// root later take stand free.
@@ -731,7 +660,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	// the planner. The close of the tree they ran in, below, suspends every claim of that tree's
 	// issues, and a suspend reaching an agent still booting is held until the agent is ready; this
 	// harness boots no agent, so either claim left unregistered would stay launching under that
-	// tree once the child is handed over as a root of its own, and the cleanup of that tree, which
+	// tree once the child is admitted as a root of its own, and the cleanup of that tree, which
 	// step 9's re-admission waits on, would wait on it in turn.
 	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleArchitect} {
 		token, err := claim.NewToken(project, child, role)
@@ -784,34 +713,38 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	})
 
 	setDispatchStatus(t, baseURL, free, "done")
-	// The hand-over is read off the record, as the tree the child stands in: it becomes a tree of
-	// its own. A place in `admission.waiting` or `admission.active` no longer marks it. The child
-	// re-entered its tree at admitted when a person set it back to todo, and the daemon had
-	// started it, so it would keep its admission slot while it stands in a phase that keeps one,
-	// as admitted does (record.KeepsSlot); but it waits on `elsewhere`, and a started issue that
-	// waits on another issue holds no slot while it waits (admit's releaseSlotsForWaits) and
-	// stands in `admission.waiting` and `admission.blocked`. So it stands in `admission.waiting`
-	// from its re-entry on, as it does after the hand-over, and a predicate reading that list
-	// would be true before the close of `free` was consumed at all and would judge the state
-	// before the hand-over.
-	state, body = settled(t, d, "hand "+child+" over as a root of its own once "+free+" closed", func(s api.State) bool {
+	settled(t, d, "record "+free+" done, its tree out of the workflow", func(s api.State) bool {
+		return s.Issues[free].Phase == phase.Done
+	})
+	// The child is read off the record, as the tree it stands in: it becomes a tree of its own. A
+	// place in `admission.waiting` or `admission.active` does not mark it. The child re-entered its
+	// tree at admitted when a person set it back to todo, and the daemon had started it, so it would
+	// keep its admission slot while it stands in a phase that keeps one, as admitted does
+	// (record.KeepsSlot); but it waits on `elsewhere`, and a started issue that waits on another
+	// issue holds no slot while it waits (admit's releaseSlotsForWaits) and stands in
+	// `admission.waiting` and `admission.blocked`. So it stands in `admission.waiting` from its
+	// re-entry on, as it does once it is a root of its own, and a predicate reading that list would
+	// be true before the removal of its parent was consumed at all.
+	dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"parent": nil}, nil)
+	state, body = settled(t, d, "admit "+child+" as a root of its own once a person took its parent off", func(s api.State) bool {
 		return s.Issues[child].Tree == child
 	})
-	t.Logf("the state once %s closed and its tree finished, handing over %s, held in it on %s:\n%s", free, child, elsewhere, body)
-	checked(child, "once its finished tree handed it over", state, body)
+	t.Logf("the state once %s closed and a person took the parent off %s, held in its tree on %s:\n%s", free, child, elsewhere, body)
+	checked(child, "once a person took its parent off after its tree closed", state, body)
 
 	// The child closed with no merge in its record, so a todo on it alone waits for its merge read
 	// (D17). A person's backlog, then todo, confirms that its work never merged, and the todo runs
 	// it as before.
 	setDispatchStatus(t, baseURL, unlinked, "backlog")
 	setDispatchStatus(t, baseURL, unlinked, "todo")
+	dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+unlinked, map[string]any{"parent": nil}, nil)
 	state, body = settled(t, d, "take "+unlinked+" into its waiting line or a slot", func(s api.State) bool {
 		return slices.Contains(s.Admission.Waiting, unlinked) || slices.Contains(s.Admission.Active, unlinked)
 	})
-	t.Logf("the state once %s, closed in its finished tree, was set back to todo while it waits on %s:\n%s", unlinked, elsewhere, body)
-	checked(unlinked, "once a person set it back to todo after its tree finished", state, body)
+	t.Logf("the state once %s, closed in its closed tree, was set back to todo with its parent taken off while it waits on %s:\n%s", unlinked, elsewhere, body)
+	checked(unlinked, "once a person set it back to todo and took its parent off after its tree closed", state, body)
 
-	// 9. A tree that ran, taken back after its linger, starts again whatever its links say. The root
+	// 9. A tree that ran, taken back after its close, starts again whatever its links say. The root
 	// of step 3 reached planning before its tree closed in step 8, linked to the issue that still
 	// holds both roots of step 8; once the tree's close has run to its end, a person sets it back to
 	// todo. It takes a slot at once and is named in admission.blocked at no point, while the same
@@ -820,8 +753,8 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	// The tree's end is read off the daemon's own tree_lifecycles row, since the state shows none: a
 	// root set back to todo while its tree's cleanup is still running waits for that cleanup, and is
 	// promoted at the next fact or controller tick after it, of which this test has neither. A tree
-	// whose retro after a close is still open reserves no cleanup at its linger's end, so its
-	// lifecycle stays open and a todo waits for nothing (an open retro holds no other issue,
+	// whose retro after a close is still open reserves no cleanup at its close, so its lifecycle
+	// stays open and a todo waits for nothing (an open retro holds no other issue,
 	// dispatch://INFRA-5602/comment/cb340baf-4cb2-4c11-8ae2-801e623daa5e): the issues this tree
 	// closed hold such retros, which nothing in this test reports, so the tree's end is its cleanup
 	// confirmed, or no cleanup started while one of them is open.
@@ -847,7 +780,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		}
 		return slices.Contains(s.Admission.Active, free) || (slices.Contains(s.Admission.Waiting, free) && named)
 	})
-	t.Logf("the state once %s, a tree that ran, was taken back after its linger while it waits on %s:\n%s", free, elsewhere, body)
+	t.Logf("the state once %s, a tree that ran, was taken back after its close while it waits on %s:\n%s", free, elsewhere, body)
 	if err := pool.QueryRow(t.Context(), `select blockers from dispatch_issues where key = $1`, free).Scan(&mirrored); err != nil {
 		t.Fatalf("read the daemon's mirror of %s: %v", free, err)
 	}
@@ -855,12 +788,12 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		t.Fatalf("the daemon mirrors %s as waiting on %v; want %s, the link Dispatch made before the todo\nstate %s", free, mirrored, elsewhere, body)
 	}
 	if !slices.Contains(state.Admission.Active, free) || state.Issues[free].Slot == nil {
-		t.Fatalf("Legion left %s out of a slot (active = %v, its slot %v) though it is a tree that ran, taken back after its linger, "+
+		t.Fatalf("Legion left %s out of a slot (active = %v, its slot %v) though it is a tree that ran, taken back after its close, "+
 			"which starts again whatever its links say: it checked the tree it takes back against %s\nstate %s",
 			free, state.Admission.Active, state.Issues[free].Slot, elsewhere, body)
 	}
 	if namedTakenBack != nil {
-		t.Fatalf("Legion named %s, a tree that ran and was taken back after its linger, in admission.blocked = %v\nstate %s",
+		t.Fatalf("Legion named %s, a tree that ran and was taken back after its close, in admission.blocked = %v\nstate %s",
 			free, namedTakenBack, body)
 	}
 	for _, key := range []string{child, unlinked} {
@@ -1173,4 +1106,16 @@ func dispatchPrimaryArtifact(t *testing.T, baseURL, key string) string {
 		t.Fatalf("Dispatch shows no primary document for %s", key)
 	}
 	return read.PrimaryArtifactID
+}
+
+// blockersArchitectTodo is the architect whose registered session is session setting key todo in
+// Dispatch itself, as `dispatch issue-update --status todo` writes it from triage (design row 14,
+// R35): the scratch server's agent bearer, naming the session as the write's actor.
+func blockersArchitectTodo(t *testing.T, baseURL, session, key string) {
+	t.Helper()
+	status, answer := dispatchAnswerWith(t, baseURL, http.MethodPatch, "/api/v1/issues/"+key,
+		map[string]any{"status": "todo", "actor": map[string]string{"kind": "session", "id": session}}, bearing(scratchAgentToken))
+	if status != http.StatusOK {
+		t.Fatalf("the todo of %s in Dispatch by the architect's session %s = %d: %s", key, session, status, answer)
+	}
 }

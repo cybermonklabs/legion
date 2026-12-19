@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A root another tree handed to Legion, holding the row it took in the tree it left, stands in
+// An orphan carried out of another tree, holding the row it took in the tree it left, stands in
 // the waiting line and its promotion opens the tree of its own, taking no second row.
 //
 // The line drops a queued root that holds a row (record.Waiting's second loop), because a root
@@ -60,11 +60,11 @@ func TestACarriedRootHoldingItsRowStandsInTheLineAndOpensItsTree(t *testing.T) {
 	assertWaiting(t, pool, nil)
 }
 
-// A root another tree handed to Legion in accepting, retro or merging holds no row of that tree,
-// since those phases keep none: the release takes it back before the hand-over writes the root of
-// its own, and no pass grants it another (record.KeepsSlot). It reaches the line as the other
-// half of the same branch — a queued root holding no row — and its promotion opens its tree
-// whatever the cap says, which is the whole of what the rule costs such a root.
+// An orphan carried out of another tree in accepting, retro or merging holds no row of that tree,
+// since those phases keep none: the release takes it back before the carry writes the root of its
+// own, and no pass grants it another (record.KeepsSlot). It reaches the line as the other half of
+// the same branch — a queued root holding no row — and its promotion opens its tree whatever the
+// cap says, which is the whole of what the rule costs such a root.
 func TestACarriedRootPastItsReviewHoldsNoRowAndStillOpensItsTree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

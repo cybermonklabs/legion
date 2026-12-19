@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
-func TestALingerKeepsOnlyTheOpenChecksWaitingWorkerReachable(t *testing.T) {
+func TestRootCloseKeepsOnlyTheOpenChecksWaitingWorkerReachable(t *testing.T) {
 	t.Parallel()
 	rig := childCheckRig(t)
 	wake := rig.clock.now.Add(time.Hour)
@@ -18,17 +18,17 @@ func TestALingerKeepsOnlyTheOpenChecksWaitingWorkerReachable(t *testing.T) {
 	rig.apply("root-close", intake.DispatchIssue{Key: "LEGION-208", Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
 	stops := superviseRowsOf(t, rig.pool, "LEGION-209", "suspend")
 	if len(stops) == 0 {
-		t.Fatal("the linger spared every role, want only the checking worker spared")
+		t.Fatal("root close spared every role, want only the checking worker spared")
 	}
 	for _, stop := range stops {
 		if stop.Role == claim.RoleTester {
-			t.Fatalf("the linger made its waiting checker unreachable: %+v", stop)
+			t.Fatalf("root close made its waiting checker unreachable: %+v", stop)
 		}
 	}
 	if got := issueSuspensions(t, rig.pool, "LEGION-209"); len(got) != 0 {
-		t.Fatalf("the linger queued a competing close of the checker's pod: %+v", got)
+		t.Fatalf("root close queued a competing close of the checker's pod: %+v", got)
 	}
 	if after := productionCheck(t, rig.pool, "LEGION-209"); !reflect.DeepEqual(before, after) {
-		t.Fatalf("starting the linger changed the check or schedule: %+v -> %+v", before, after)
+		t.Fatalf("root close changed the check or schedule: %+v -> %+v", before, after)
 	}
 }

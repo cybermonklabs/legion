@@ -17,10 +17,10 @@ import (
 // (ArchitectAtWork). It is wider than record.AtWork at admitted — a root whose design gate has
 // opened is still a root whose own architect is the only role at work on the root itself — and it
 // is no wider than the work the rule has to send: a root past admitted under its own power has a
-// phase role that owns its work, the hand-over row of this generation is what says a root stands
-// in the run a hand-over carried it into (record.Store.HandedOverRoot), and the one entry such a
-// root's architect is owed past admitted is a resume's its claim was not given, which the
-// admission pass that resumed the root can have promoted past admitted.
+// phase role that owns its work, the row an orphan's carry writes at this generation is what says
+// a root stands in the run that carry brought it into (record.Store.HandedOverRoot), and the one
+// entry such a root's architect is owed past admitted is a resume's its claim was not given, which
+// the admission pass that resumed the root can have promoted past admitted.
 //
 // The design gate is read by none of it, which the two admitted cases below hold: one with no
 // gate row at all and one whose gate stands open are both inside the rule.
@@ -46,9 +46,9 @@ func TestArchitectSweepReachReadsTheRecordAlone(t *testing.T) {
 		issue record.Issue
 		// gateOpen registers an approved design gate of the issue, which the reach never reads.
 		gateOpen bool
-		// handedOver records the issue as a root a hand-over created at that generation, zero
+		// carried records the issue as a root an orphan's carry created at that generation, zero
 		// for none.
-		handedOver uint64
+		carried uint64
 		// entry is what the architect's phases row names, and claimed gives the architect a claim
 		// given the entry given; without it the tree's architect claim does not exist.
 		entry   record.PhaseEntry
@@ -74,24 +74,24 @@ func TestArchitectSweepReachReadsTheRecordAlone(t *testing.T) {
 			}(), why: "a child's own sub-architect claim is outside the rule: its start carries no task and raises no entry",
 		},
 		{
-			name:  "a root a hand-over carried in, in the phase that came with it",
-			issue: root("LEGION-804", phase.Implementing, 2), handedOver: 2, reaches: true,
-			why: "the hand-over row of this generation says it stands in the run that hand-over carried it into, and its architect has still to take the tree up",
+			name:  "a root an orphan's carry brought in, in the phase that came with it",
+			issue: root("LEGION-804", phase.Implementing, 2), carried: 2, reaches: true,
+			why: "the carry's row of this generation says it stands in the run that carry brought it into, and its architect has still to take the tree up",
 		},
 		{
-			name: "a root a hand-over carried into accepting", issue: root("LEGION-805", phase.Accepting, 2), handedOver: 2, reaches: true,
+			name: "a root an orphan's carry brought into accepting", issue: root("LEGION-805", phase.Accepting, 2), carried: 2, reaches: true,
 			why: "the carry is what put it in accepting, so no notice of a move told its architect anything",
 		},
 		{
 			name: "a root past admitted under its own power", issue: root("LEGION-806", phase.Implementing, 1),
-			why: "its implementer owns the work where it stands, and no hand-over carried it there",
+			why: "its implementer owns the work where it stands, and no carry brought it there",
 		},
 		{
-			name: "a root whose hand-over belongs to an earlier generation", issue: root("LEGION-807", phase.Reviewing, 3), handedOver: 2,
+			name: "a root whose carry belongs to an earlier generation", issue: root("LEGION-807", phase.Reviewing, 3), carried: 2,
 			why: "that carry belongs to a run that has ended, so it says nothing of the run standing now",
 		},
 		{
-			name: "a root a hand-over carried in that is done", issue: root("LEGION-808", phase.Done, 2), handedOver: 2,
+			name: "a root an orphan's carry brought in that is done", issue: root("LEGION-808", phase.Done, 2), carried: 2,
 			why: "a phase that carries no run is no phase to take up (record.Issue.CarriesRun)",
 		},
 		{
@@ -127,9 +127,9 @@ func TestArchitectSweepReachReadsTheRecordAlone(t *testing.T) {
 				seedGate(t, pool, record.DesignGate{Issue: tc.issue.Key, ArtifactID: "artifact-" + tc.issue.Key,
 					LatestVersion: 1, ApprovedVersion: &version, EverOpened: true})
 			}
-			if tc.handedOver != 0 {
+			if tc.carried != 0 {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
-					return store.PutHandedOverRoot(t.Context(), tx, record.HandedOverRoot{Issue: tc.issue.Key, Generation: tc.handedOver})
+					return store.PutHandedOverRoot(t.Context(), tx, record.HandedOverRoot{Issue: tc.issue.Key, Generation: tc.carried})
 				})
 			}
 			var run record.RoleRun

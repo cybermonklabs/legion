@@ -1064,13 +1064,13 @@ func TestASecondPauseTakesTheHoldOverAndTheFirstPausesResumeDropsNothing(t *test
 // own reason, with no pause's records.
 func TestAPausesRequestKeepsAHeldDaemonSuspensionsSource(t *testing.T) {
 	t.Parallel()
-	linger := RequestSuspend{By: SuspendedByDaemon, Reason: "the tree lingers"}
+	treeLeave := RequestSuspend{By: SuspendedByDaemon, Reason: "the tree left the workflow"}
 
 	t.Run("in a turn", func(t *testing.T) {
 		h, flag, stops := pauseHarness(t, queuedClaim())
 		h.reach(StateWorking)
-		linger.Claim = h.token
-		if err := h.handle(linger); !errors.Is(err, ErrSuspendHeld) {
+		treeLeave.Claim = h.token
+		if err := h.handle(treeLeave); !errors.Is(err, ErrSuspendHeld) {
 			t.Fatalf("the daemon's stop = %v, want it held", err)
 		}
 		flag.set(7)
@@ -1092,8 +1092,8 @@ func TestAPausesRequestKeepsAHeldDaemonSuspensionsSource(t *testing.T) {
 	t.Run("in a launch", func(t *testing.T) {
 		h, flag, stops := pauseHarness(t, queuedClaim())
 		h.launch()
-		linger.Claim = h.token
-		if err := h.handle(linger); !errors.Is(err, ErrSuspendHeld) {
+		treeLeave.Claim = h.token
+		if err := h.handle(treeLeave); !errors.Is(err, ErrSuspendHeld) {
 			t.Fatalf("the daemon's stop of a launch = %v, want it held until ready", err)
 		}
 		flag.set(7)

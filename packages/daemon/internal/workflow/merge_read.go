@@ -258,9 +258,9 @@ func (e *Engine) requestObserved(ctx context.Context, tx pgx.Tx, issue record.Is
 // to place. It is the one statement of that placement, which the engine's doors and admission's
 // (admit's strandedRequest and applyMergeRead) all ask.
 //
-// A root in verifying whose tree does not linger starts its change in place. A root at done or
-// lingering is admission's to re-admit (record.Issue.Readmittable). A child, in verifying or at
-// done, starts its change in place only in a tree that is live (record.TreeLive). In a tree that is
+// A root in verifying starts its change in place. A root at done, which left the workflow with its
+// tree, is admission's to re-admit (record.Issue.Readmittable). A child, in verifying or at done,
+// starts its change in place only in a tree that is live (record.TreeLive). In a tree that is
 // not live it is admission's: a labelled child becomes a root of its own (admit's orphan), and an
 // unlabelled one keeps its request until its change starts (KeepRequest). A child whose root has
 // no record is admission's too: no tree runs, so nothing can start a change in place.

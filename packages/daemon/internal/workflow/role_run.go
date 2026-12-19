@@ -16,9 +16,9 @@ import (
 // no cleanup reservation. StartFor asks it of every queued stop, so all read one rule. The other
 // executor fences are listed on record.SuperviseRequest.Generation. A reserved cleanup close still
 // retires its claim and drives the cleanup however stale its generation (reservedTreeClose). A tree
-// close acts while its tree lingers at the root generation it names (record.Issue.LingersAt): never
-// once re-admission has moved the root on. A suspend — an issue's close, a child's leave, or a
-// re-entered child's interrupted run — a step stop — the process of the step a stopped task ran
+// close acts while the root left the workflow at the generation it names (record.Issue.LeftAt):
+// never once re-admission has moved the root on. A suspend — an issue's close, a child's leave, or
+// a re-entered child's interrupted run — a step stop — the process of the step a stopped task ran
 // (stopTask) — a release — the idle pod's, which keeps the session and the phase — and an issue
 // close — a child's leave as done — act unless a newer start has already run: that start replaced
 // the run the stop was written for, so acting would stop the run it began and retire the task with
@@ -28,7 +28,7 @@ import (
 func StopActs(id int64, stop record.SuperviseRequest, lastStart int64, root *record.Issue) bool {
 	switch stop.Op {
 	case "tree_close":
-		return root != nil && root.LingersAt(stop.Linger)
+		return root != nil && root.LeftAt(stop.TreeClose)
 	case "suspend", "step_stop", "release", "issue_close":
 		return id <= 0 || id >= lastStart
 	default:
@@ -77,14 +77,15 @@ func lastStartRow(run record.RoleRun) int64 {
 // first, so past one only a newer queued start for current counts. With none, a queued start for
 // current counts, and so does a claim of root's tree that may have a process: a live one, or one
 // whose launch is uncertain holding current's task for generation undelivered or unconfirmed (the
-// task its start gave it). No start acts while the tree lingers, and the tree's close queues a
-// suspend of every claim, so such a claim was started since the tree ran again. A claim still in
-// another tree was not: a carried child's role whose turn in its old tree has not ended is live
-// there, and promotion starts it, a start that waits until the claim has stopped in that tree (the
-// outbox's stopElsewhere) and then resumes it in this one. A failed, retired, suspended or queued
-// claim runs nothing, so promotion starts it whatever task it holds. Whether the start's resume
-// task is delivered is the outbox executor's decision when the start runs: not to a claim that
-// holds a task for the same generation and phase by then (record.SuperviseRequest's ResumeTask).
+// task its start gave it). No start acts while the tree has left the workflow, and the root's leave
+// queues a suspend of every claim (suspendTree), so such a claim was started since the tree ran
+// again. A claim still in another tree was not: a carried child's role whose turn in its old tree
+// has not ended is live there, and promotion starts it, a start that waits until the claim has
+// stopped in that tree (the outbox's stopElsewhere) and then resumes it in this one. A failed,
+// retired, suspended or queued claim runs nothing, so promotion starts it whatever task it holds.
+// Whether the start's resume task is delivered is the outbox executor's decision when the start
+// runs: not to a claim that holds a task for the same generation and phase by then
+// (record.SuperviseRequest's ResumeTask).
 //
 // Stranded reads the same rule for a failed claim, and for a suspended one that no holding
 // suspension holds: a claim for which StartFor is true has no queued start that will wake it. A

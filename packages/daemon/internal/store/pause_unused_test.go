@@ -52,10 +52,9 @@ func heldAndResumedPod(t *testing.T, st *Store) time.Time {
 
 // A row a pause held keeps the pod by one rule alone (unusedPausePod), whatever the row's kind,
 // and the rows that wait for a role (idleWaitingRow) do not restate it. A start queued for news
-// alone, a worker start that waits for an admission slot its issue does not hold, a phase-ended
-// message to a role with no claim on the issue, and a role message are each a row no waiting rule
-// counts. Each of them, held by the pause, keeps the pod used after the pause ended, for both
-// readers of the rule. With no such row, the same pod reads unused from the pause's end.
+// alone, a worker start that waits for an admission slot its issue does not hold, a hook prompt
+// for a role with no claim, and a role message are rows no waiting rule counts. Each held row
+// keeps the pod used after the pause ended. With none, the pod reads unused from the pause's end.
 func TestAHeldRowKeepsItsPodUsedThoughNoWaitingRuleCountsIt(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -73,7 +72,7 @@ func TestAHeldRowKeepsItsPodUsedThoughNoWaitingRuleCountsIt(t *testing.T) {
 	for _, tc := range []struct{ kind, payload string }{
 		{"supervise", `{"op":"start","news":true,"role":"implementer"}`},
 		{"supervise", `{"op":"start","needsSlot":true,"role":"implementer"}`},
-		{"phase_ended", `{"role":"tester"}`},
+		{"hook_prompt", `{"role":"tester"}`},
 		{"role_message", `{"role":"legion-legion-legion-208-architect","body":"held work"}`},
 	} {
 		var id int64

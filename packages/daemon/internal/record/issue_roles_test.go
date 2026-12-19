@@ -12,8 +12,8 @@ import (
 )
 
 // A role of the deployment that stands at two steps of a task has a row for each under the key by
-// step, and IssueRoles names it once, so each walk of the roles (a close, a linger and its end)
-// reaches its claim once.
+// step, and IssueRoles names it once, so each walk of the roles (a close, a tree's leave from the
+// workflow and the tree's close) reaches its claim once.
 func TestIssueRolesNameARoleAtTwoStepsOnce(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)

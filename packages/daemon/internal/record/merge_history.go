@@ -41,7 +41,9 @@ var MergeHistoryClasses = []MergeHistoryClass{MergeHistoryAnswered, MergeHistory
 // MergeEvidencePullRequest is an issue's own pull_requests row, its row on the issue's branch
 // (mergeHistory), as the evidence reads it: its repository, number and state, the base, final
 // head and merge commit it holds, each empty where unread, and whether its merge went into another
-// issue's branch (PullRequest.MergedIntoIssueBase), false where the schema records no such decision.
+// issue's branch as no merge of the issue (PullRequest.MergedIntoIssueBase, less a task's own merge
+// into the branch of an issue above it, PullRequest.MergedAsOwn), false where the schema records
+// no such decision.
 type MergeEvidencePullRequest struct {
 	Repo                string
 	Number              int
@@ -193,6 +195,9 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 		stacked := "false"
 		if schema.intoIssueBase {
 			stacked = "cpr.merged_into_issue_base"
+			if schema.mergedAsOwn {
+				stacked = "(cpr.merged_into_issue_base and not cpr.merged_as_own)"
+			}
 		}
 		checkOwn := `(select bool_and(cpr.issue = i.key and not ` + stacked + `) from pull_requests cpr
 			where lower(cpr.repo) = lower(pc.repo) and cpr.number = pc.pr_number)`
@@ -221,6 +226,9 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 	ownFirst := ""
 	if schema.mergedAsOwn {
 		ownFirst = "pr.merged_as_own desc, "
+		if schema.intoIssueBase {
+			intoIssueBaseColumn = "(pr.merged_into_issue_base and not pr.merged_as_own)"
+		}
 	}
 	rows, err := tx.Query(ctx, `select i.key, i.repo, i.default_branch, i.phase, i.dispatch_status, `+snapshotColumns+`,
 		pr.repo, pr.number, pr.state, pr.base, pr.head_sha, pr.merge_sha, coalesce(pr.into_issue_base, false), `+checkColumns+`, `+clockColumns+`

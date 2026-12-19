@@ -143,14 +143,15 @@ func (p *holderPublisher) keptCopies() []outboxPublish {
 }
 
 // noticeTree records a root, its child and the child's child, all of tree LEGION-1, and returns
-// the root's record as it wrote it.
-func noticeTree(t *testing.T, pool *store.Pool, records record.Store, lingers bool) record.Issue {
+// the root's record as it wrote it. left records the root closed, done in Dispatch and out of the
+// workflow, so the tree has left the workflow (record.TreeLeft) while its members stand where they
+// stood.
+func noticeTree(t *testing.T, pool *store.Pool, records record.Store, left bool) record.Issue {
 	t.Helper()
 	root, child := "LEGION-1", "LEGION-2"
 	rootIssue := record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root, Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
-	if lingers {
-		until := time.Now().Add(time.Hour)
-		rootIssue.Phase, rootIssue.Status, rootIssue.LingerUntil = phase.Done, "done", &until
+	if left {
+		rootIssue.Phase, rootIssue.Status = phase.Done, "done"
 	}
 	putOutboxIssue(t, pool, records, rootIssue)
 	putOutboxIssue(t, pool, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root, Parent: &root, Title: "Child", Phase: phase.Planning, Generation: 1, Status: "in_progress"})
@@ -508,11 +509,10 @@ func TestANoticeHeldForOneArchitectHoldsNoOtherArchitectsNotice(t *testing.T) {
 }
 
 // A sub-architect the workflow suspended (a person moved its child out of the workflow) is not
-// coming back for a notice: only its child's next first phase start, after a todo (a person's, or
-// the rerun_child of the architect above), or an operator's resume or delivery starts it again. A
-// notice that would reach it goes to the architect above instead, and so does the child's close,
-// which starts at the parent; neither waits on the suspended claim, and neither holds up the
-// tree's later notices.
+// coming back for a notice: only its child's next first phase start, after a person's or the
+// controller's todo, or an operator's resume or delivery starts it again. A notice that would reach
+// it goes to the architect above instead, and so does the child's close, which starts at the
+// parent; neither waits on the suspended claim, and neither holds up the tree's later notices.
 func TestNoNoticeWaitsOnASuspendedSubArchitect(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -544,13 +544,13 @@ func TestNoNoticeWaitsOnASuspendedSubArchitect(t *testing.T) {
 
 // A notice whose owning architect has ended waits on nobody: a claim that retired or failed comes
 // back only through a new start (an operator's retry, a re-admission, or for a child's architect
-// its child's next phase start), whose ready queues a catch-up of its own, and a lingering tree's
-// architect is suspended until re-admission, which starts it with the tree's record rather than
-// the notices of its close. Such a row finishes without delivery, with one log line naming the
-// notice kind and the issue. A resting-root notice (dispatch://INFRA-3320, R8) is keyed by the
-// ancestor whose approval a root rests on, here LEGION-1, the root of its own tree: with that
-// tree's architect claim absent, retired or failed, it finishes the same way, and the ancestor's
-// next catch-up names the root instead (workflow's TestRestingRootsHoldTheAncestorSignOff).
+// its child's next phase start), whose ready queues a catch-up of its own, and the architect of a
+// tree that has left the workflow is suspended until re-admission, which starts it with the tree's
+// record rather than the notices of its leave. Such a row finishes without delivery, with one log
+// line naming the notice kind and the issue. A resting-root notice (dispatch://INFRA-3320, R8) is
+// keyed by the ancestor whose approval a root rests on, here LEGION-1, the root of its own tree:
+// with that tree's architect claim absent, retired or failed, it finishes the same way, and the
+// ancestor's next catch-up names the root instead (workflow's TestRestingRootsHoldTheAncestorSignOff).
 func TestANoticeForAnEndedArchitectFinishesWithoutDelivery(t *testing.T) {
 	t.Parallel()
 	childClosed := record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: "LEGION-2 is done"}
@@ -560,15 +560,15 @@ func TestANoticeForAnEndedArchitectFinishesWithoutDelivery(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// state is the state of LEGION-1's architect claim, "" for no claim at all.
-		state   supervise.ClaimState
-		lingers bool
-		issue   string
-		notice  record.Notice
+		state  supervise.ClaimState
+		left   bool
+		issue  string
+		notice record.Notice
 	}{
 		{name: "the architect's claim retired", state: supervise.StateRetired, issue: "LEGION-2", notice: childClosed},
 		{name: "the architect's claim failed", state: supervise.StateFailed, issue: "LEGION-2", notice: childClosed},
-		// The linger's suspend of the architect is an outbox row of its own, which may not have run.
-		{name: "the tree lingers before its architect's suspend ran", state: supervise.StateWorking, lingers: true, issue: "LEGION-2", notice: childClosed},
+		// The leave's suspend of the architect is an outbox row of its own, which may not have run.
+		{name: "the tree left the workflow before its architect's suspend ran", state: supervise.StateWorking, left: true, issue: "LEGION-2", notice: childClosed},
 		{name: "an ancestor's resting-root notice with no architect claim", issue: "LEGION-1", notice: restingRoot},
 		{name: "an ancestor's resting-root notice, its architect's claim retired", state: supervise.StateRetired, issue: "LEGION-1", notice: restingRoot},
 		{name: "an ancestor's resting-root notice, its architect's claim failed", state: supervise.StateFailed, issue: "LEGION-1", notice: restingRoot},
@@ -576,7 +576,7 @@ func TestANoticeForAnEndedArchitectFinishesWithoutDelivery(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			noticeTree(t, pool, records, tc.lingers)
+			noticeTree(t, pool, records, tc.left)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			if tc.state != "" {
 				architectClaim(t, sup, "LEGION-1", tc.state)
@@ -651,10 +651,10 @@ func TestATaskStoppedNoticeReachesNoArchitectThatStoppedTheTask(t *testing.T) {
 	}
 }
 
-// A root architect the operator suspended outside a linger comes back when the operator resumes it
-// (`legion claims resume` or `deliver`), so its notices are held for it, not finished: the row waits,
-// logged once, and is delivered once the architect holds its role again. The fence is per
-// architect, so the held rows hold no other architect's notices.
+// A root architect the operator suspended while its tree stands in the workflow comes back when the
+// operator resumes it (`legion claims resume` or `deliver`), so its notices are held for it, not
+// finished: the row waits, logged once, and is delivered once the architect holds its role again.
+// The fence is per architect, so the held rows hold no other architect's notices.
 func TestANoticeForAnOperatorSuspendedRootIsHeldUntilItHoldsItsRoleAgain(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -699,8 +699,8 @@ func architectClaimSuspendedBy(t *testing.T, sup *supervisor, issue string, sour
 // on its backoff, and is delivered once the woken session holds its role. A root the operator or
 // the controller suspended stays suspended, and its notice is held for it. While a project's pause
 // stands, the exit-suspended root is not resumed either, and its notice is held. Nor is an
-// exit-suspended root whose issue has left the workflow while its tree does not linger
-// (record.OutOfWorkflow): its claim is a close's to stop, not a wake's to bring back
+// exit-suspended root whose issue has left the workflow while its tree has not (record.OutOfWorkflow,
+// a hold that keeps its phase): its claim is a close's to stop, not a wake's to bring back
 // (wakeableIssue), so it stays suspended by its exit, and its notice is held for it, since the claim
 // can hold its role again (architectEnded). With exitWake taken away, the notice of an
 // exit-suspended root is held and the claim stays suspended.
@@ -723,11 +723,11 @@ func architectClaimSuspendedBy(t *testing.T, sup *supervisor, issue string, sour
 func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name            string
-		source          supervise.SuspendSource
-		paused, lingers bool
-		// leftWorkflow is whether the root has left the workflow by its status while its tree does
-		// not linger.
+		name             string
+		source           supervise.SuspendSource
+		paused, rootLeft bool
+		// leftWorkflow is whether the root has left the workflow by its status, held at its phase,
+		// while its tree has not left the workflow (record.TreeLeft).
 		leftWorkflow bool
 		// startQueued is whether a start that brings the architect back is queued when the notice's
 		// first attempt runs, and has finished without acting by its next.
@@ -739,14 +739,14 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 		{name: "the operator", source: supervise.SuspendedByOperator},
 		{name: "the controller", source: supervise.SuspendedByController},
 		{name: "its own exit while the project is paused", source: supervise.SuspendedByExit, paused: true},
-		{name: "its own exit in a lingering tree", source: supervise.SuspendedByExit, lingers: true},
+		{name: "its own exit in a tree that left the workflow", source: supervise.SuspendedByExit, rootLeft: true},
 		{name: "its own exit after the issue left the workflow", source: supervise.SuspendedByExit, leftWorkflow: true},
 		{name: "its own exit while a start of the architect is queued", source: supervise.SuspendedByExit, startQueued: true, resumed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			root := noticeTree(t, pool, records, tc.lingers)
+			root := noticeTree(t, pool, records, tc.rootLeft)
 			if tc.leftWorkflow {
 				// main seeds a held issue only with the hold it is held by (record.Hold).
 				root.Phase, root.Status, root.Hold = phase.Held, "backlog", &record.Hold{From: root.Phase}
@@ -807,9 +807,10 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 				t.Fatalf("after the notice's attempt the claim is %s by %q; want resumed %t, and a claim not resumed still suspended by %q",
 					held.State, held.SuspendedBy, tc.resumed, tc.source)
 			}
-			// A lingering tree's notice ends undelivered; every other row is held for the root.
+			// The notice of a tree that has left the workflow ends undelivered; every other row is
+			// held for the root.
 			wantRows := 1
-			if tc.lingers {
+			if tc.rootLeft {
 				wantRows = 0
 			}
 			if _, delivered := publisher.snapshot(); len(delivered) != 0 || outboxRows(t, pool) != wantRows {

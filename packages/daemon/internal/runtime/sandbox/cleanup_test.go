@@ -261,11 +261,10 @@ func TestATreeCleanupOfATreeWithNoSandboxWritesNothing(t *testing.T) {
 	}
 }
 
-// A Sandbox of the tree whose issue has moved to a tree of its own — a child whose hand-over is
-// pending, or one carried into a tree that is open or can still be admitted — is deleted with the
-// rest of the tree: an issue pod's disk is the pod's own, so the carried child has nothing to
-// carry and its next launch creates a Sandbox of its own. The orphan sweep then has nothing of
-// the old tree left to judge.
+// A Sandbox of the tree whose issue has moved to a tree of its own — a child carried into a tree
+// that is open or can still be admitted — is deleted with the rest of the tree: an issue pod's disk
+// is the pod's own, so the carried child has nothing to carry and its next launch creates a Sandbox
+// of its own. The orphan sweep then has nothing of the old tree left to judge.
 func TestATreeCleanupDeletesACarriedIssuesSandboxToo(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -273,7 +272,7 @@ func TestATreeCleanupDeletesACarriedIssuesSandboxToo(t *testing.T) {
 		opened bool
 	}{
 		{"carried into a tree admission opened", true},
-		{"waiting for admission, or its hand-over still pending", false},
+		{"waiting for admission", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newCleanupRig(t)
@@ -306,8 +305,9 @@ func TestATreeCleanupDeletesACarriedIssuesSandboxToo(t *testing.T) {
 // The sweep keeps an issue Sandbox whose issue belongs to the tree it is labelled with, though
 // that tree is not live: a child carried into a tree of its own, whose launch created this
 // Sandbox and may already run a pod in it, while the child waits for the admission that opens its
-// tree (Store.IssueSandboxHome). Once the child belongs nowhere — it left the line before
-// admission, or its tree closed — the Sandbox is deleted, as every other orphan is.
+// tree or stands parked after it left that line (Store.IssueSandboxHome). Once the child belongs
+// nowhere — it closed, or its tree's cleanup confirmed — the Sandbox is deleted, as every other
+// orphan is.
 func TestTheSweepKeepsTheSandboxOfAnIssueWhoseHomeIsTheTreeItIsLabelledWith(t *testing.T) {
 	t.Parallel()
 	name := "legion-legion-legion-209"

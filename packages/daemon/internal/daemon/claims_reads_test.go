@@ -45,7 +45,7 @@ func TestTheStateReadsShownClaimsInOneStatement(t *testing.T) {
 	if _, err := r.claims.Pool().Exec(ctx, stateClaimsSeed); err != nil {
 		t.Fatal(err)
 	}
-	shown, err := r.claims.ShownClaims(ctx, "legion", r.src.project, observedAt)
+	shown, err := r.claims.ShownClaims(ctx, "legion", r.src.project)
 	if err != nil {
 		t.Fatal(err)
 	}

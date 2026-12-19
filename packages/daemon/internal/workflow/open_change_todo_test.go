@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -144,25 +143,25 @@ func TestATodoOnAChildWithNoRunningChangeTakesItsOwnDoor(t *testing.T) {
 }
 
 // A todo on a child whose next change runs while the child's tree is not live leaves the record to
-// admission, as before: under a root a close or a park lingers, and under a root the record does
-// not hold, the child is an orphan that admission's orphan door takes (admit's orphan). The
-// workflow writes nothing for it: no observation, whose sequence would stop admission at its fence,
-// no re-assertion and no re-entry, so its generation, its change and its request stand as they
-// were. The live tree's keep is TestATodoOnAChildWhoseNextChangeRunsKeepsThatChange.
+// admission, as before: under a root a close or a park took out of the workflow, and under a root
+// the record does not hold, the child is an orphan that admission's orphan door takes (admit's
+// orphan). The workflow writes nothing for it: no observation, whose sequence would stop admission
+// at its fence, no re-assertion and no re-entry, so its generation, its change and its request
+// stand as they were. The live tree's keep is TestATodoOnAChildWhoseNextChangeRunsKeepsThatChange.
 func TestATodoOnARunningNextChangeOfATreeThatIsNotLiveIsLeftToAdmission(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		apart func(t *testing.T, rig *waitRig)
 	}{
-		{name: "its root closed and lingers", apart: func(t *testing.T, rig *waitRig) {
-			root, until := rig.issue(waitRoot), rig.now.Add(time.Hour)
-			root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, "done", "done", &until
+		{name: "its root closed", apart: func(t *testing.T, rig *waitRig) {
+			root := rig.issue(waitRoot)
+			root.Phase, root.Status, root.DispatchStatus = phase.Done, "done", "done"
 			seedAt(t, rig.pool, root, phase.Done)
 		}},
-		{name: "its root parked and lingers", apart: func(t *testing.T, rig *waitRig) {
-			root, until := rig.issue(waitRoot), rig.now.Add(time.Hour)
-			root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, "icebox", "icebox", &until
+		{name: "its root parked", apart: func(t *testing.T, rig *waitRig) {
+			root := rig.issue(waitRoot)
+			root.Phase, root.Status, root.DispatchStatus = phase.Done, "icebox", "icebox"
 			seedAt(t, rig.pool, root, phase.Done)
 		}},
 		{name: "the record holds no root of its tree", apart: func(t *testing.T, rig *waitRig) {

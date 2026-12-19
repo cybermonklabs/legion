@@ -23,9 +23,9 @@ func TestARouteHeldAtItsPreparationPreparesNothingOnceItsScheduleEnds(t *testing
 	t.Run("schedule", func(t *testing.T) {
 		shared.reset(t)
 		r := newCausalRig(t, d, client, rootSeq, shared.pool)
-		call := r.beginCausalRoute(t, claim.RoleArchitect, causalLanded)
+		call := r.beginCausalRoute(t, claim.RoleController, causalLanded)
 		if call.own == nil || call.finished {
-			t.Fatalf("the architect's rerun = %+v, want its route held at its own fact's preparation", call)
+			t.Fatalf("the controller's set_status = %+v, want its route held at its own fact's preparation", call)
 		}
 		// The next schedule's reset, before this schedule's cleanup lets the route go.
 		shared.reset(t)

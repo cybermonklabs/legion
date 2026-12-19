@@ -19,55 +19,45 @@ import (
 
 // The order proofs of the retro row of TestPendingBasisWaitsOnTheAncestorRequest. P stands at
 // accepting with its open child R, whose spec step waits on P's approval request; P's sign-off is
-// refused while R waits; the person moves P to retro on Dispatch's board. The settle of that move
-// queues R's seed, and the admission pass the move owes, which the timed owed pass
-// (intake.OwedPass) runs at most one rest later, queues P's status write in a transaction of its
-// own. The outbox runs the two rows in no fixed order:
+// refused while R waits; the person moves P to retro on Dispatch's board. P stays at accepting,
+// since an open child stops no phase of its parent midway, and two rows can then run in no fixed
+// order:
 //
 //   - R's pending-basis seed, which reads P on Dispatch and ends R's wait when P shows retro
 //     (seedPendingBasis);
-//   - P's status write: admission moves P from accepting to awaiting_children, since it holds its
-//     open child, and writes that phase's status, in_progress, to Dispatch, carrying as its
-//     observed status the person's own retro (awaitChildren, through Engine.status), so the
-//     outbox's check that Dispatch still shows what the row observed (statusMoved) lets it
-//     through.
+//   - P's status write: the status repair (correctStatuses), on the controller's tick or at a
+//     boot, writes the status of the phase P stands in over the person's retro.
 //
-// A seed that runs after the status write reads in_progress, which is what the registration's own
-// seed read, so its fact is a duplicate (the seed's fact id is built from what its read found), and
-// nothing else cues R: R would wait on P's request while P waits on its open child R, and P's
-// sign-off stays refused while R waits. The person's move ends R's wait in its own transaction
-// instead, while the copy of Dispatch shows P retro (endPendingOnLeave), so the order decides
-// nothing. The workflow still writes P's phase status back over the person's move.
+// A seed that runs after the status write reads P out of retro, which is what the registration's
+// own seed read, so its fact is a duplicate (the seed's fact id is built from what its read found),
+// and nothing else cues R: R would wait on P's request, and P's sign-off stays refused while R
+// waits. The person's move ends R's wait in its own transaction instead, while the copy of
+// Dispatch shows P retro (endPendingOnLeave), so the order decides nothing.
 //
-// Each proof holds rows through the rig's own outbox hold (overrides.holdOutbox), so each order
-// runs on purpose rather than as the machine's load falls:
+// Each proof holds rows through the rig's own outbox hold (overrides.holdOutbox) and applies the
+// controller's tick itself, so each order runs on purpose rather than as the machine's load falls:
 //
-//   - TestAPersonsRetroEndsTheWaitWhenTheSeedRunsAfterPsStatusWrite holds R's seeds until P's
-//     status rows are done;
+//   - TestAPersonsRetroEndsTheWaitWhenTheSeedRunsAfterPsStatusWrite holds R's seeds until the
+//     tick's status rows of P are done;
 //   - TestAPersonsRetroEndsTheWaitWhenTheSeedRunsBeforePsStatusWrite holds P's status write until
-//     the wait ended, and asserts the write was there to hold;
+//     the wait ended, and asserts the tick queued one to hold;
 //   - TestAPersonsRetroWhileTheDaemonIsDownEndsTheWaitAfterTheBoot moves P to retro while no daemon
-//     runs and holds R's seeds through the boot until P's hold has cleared and P's status rows are
-//     done. The boot has the same race: admission holds P's newer listing entry until the
-//     consumer applies the person's retro, and the release of that hold, polled every 2 s, moves P
-//     to awaiting_children and queues in_progress over the retro; the status repair in the boot
-//     fact can queue needs_review over it too.
+//     runs and holds R's seeds through the boot until the consumer has applied the person's retro
+//     and P's status rows are done, which the boot's repair or the tick's queued.
 //
 // The "after" and boot verdicts are read once the held seeds have run, not by a wait on the state:
 // a seed's fact and the wait it ends are one transaction, so once the outbox holds none of R's
 // seeds the outcome is decided, and a wait that did not end is said at once rather than at the
 // test's deadline. The "before" verdict is the wait's end, read while P's status write is held.
 //
-// These three reach P's status write through the move to awaiting_children, whose waits on P
-// awaitChildren ends before that write (awaiting_children.go's endsAcceptedBases), so they hold
-// that end as much as the end at the person's event. The writer that end does not cover is the
-// status repair, and the two proofs below it hold the end at the event alone
+// The two proofs below them put P in awaiting_children by hand first, the state a parent reaches
+// where its move into accepting found its child open, and where the retro moves no phase either
 // (TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheStatusRepairsTick and
-// TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheBootsStatusRepair). Each strands R where
-// readBasisOnCue's call of endPendingOnLeave is taken out together with the status repair's wait on
-// a queued seed (correctStatuses' rule 8): the seed reads P back in in_progress, and each fails at
-// its "still waits" verdict (waitEndedAfterTheSeed), not at the check that a status write replaced
-// the retro (seedRanAfterStatusWrite).
+// TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheBootsStatusRepair). Each of the four that
+// hold R's seeds strands R where readBasisOnCue's call of endPendingOnLeave is taken out together
+// with the status repair's wait on a queued seed (correctStatuses' rule 8): the seed reads P back
+// out of retro, and each fails at its "still waits" verdict (waitEndedAfterTheSeed), not at the
+// check that a status write replaced the retro (seedRanAfterStatusWrite).
 
 // refuseSignOff writes P into accepting by hand and has its architect's sign-off refused while R
 // waits on P's approval request (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), so P stands at accepting with
@@ -169,21 +159,29 @@ func (r *personHandoverRig) waitEndedAfterTheSeed(run pendingRun, shown string) 
 	}
 }
 
+// retroLeftInAccepting waits until the daemon has applied the person's retro of P, and fails at
+// once unless P still stands at accepting, where nothing but the status repair writes over that
+// retro.
+func (r *personHandoverRig) retroLeftInAccepting(run pendingRun) {
+	t := r.t
+	t.Helper()
+	r.applied(r.newestEvent(run.parent.Key, "issue.updated", func(e scratchEvent) bool { return e.status() == "retro" }))
+	if standing := r.record(run.parent.Key).Phase; standing != phase.Accepting {
+		t.Fatalf("%s stands at %s once the person's retro is applied, want accepting: its open child %s stops no phase of it midway",
+			run.parent.Key, standing, run.root.Key)
+	}
+}
+
 // A person's retro ends the wait when R's pending-basis seed runs after P's status write: the
-// outbox holds the seed until P's status rows are done.
+// outbox holds the seed until the status rows the repair's tick queued for P are done.
 func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsAfterPsStatusWrite(t *testing.T) {
 	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 	held := &outboxHold{}
 	r, run := retroWorld(t, held, []string{"Compost bay thermometer", "Allotment soil stewardship"})
 	held.hold(run.root.Key, record.OutboxKindPendingBasisSeed)
 	r.setStatus(run.parent.Key, "retro")
-	// The move's event owes the admission pass. That pass, which the timed owed pass runs at most
-	// one rest later, moves P to awaiting_children and queues its status write in a transaction of
-	// its own, so P recorded there says the write is queued.
-	r.applied(r.newestEvent(run.parent.Key, "issue.updated", func(e scratchEvent) bool { return e.status() == "retro" }))
-	testwait.Eventually(t, "the pass "+run.parent.Key+"'s retro owes to move it to awaiting_children", func() bool {
-		return r.record(run.parent.Key).Phase == phase.AwaitingChildren
-	})
+	r.retroLeftInAccepting(run)
+	r.applyAsTheDaemon("controller", "tick-"+run.parent.Key, intake.ControllerTick{})
 	r.seedRanAfterStatusWrite(held, run)
 	t.Logf("the person's retro of %s ended the wait of %s with the seed run after %s's status rows", run.parent.Key, run.root.Key, run.parent.Key)
 }
@@ -197,15 +195,12 @@ func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsBeforePsStatusWrite(t *testing.T
 	held.hold(run.parent.Key, record.OutboxKindDispatchStatus)
 	r.setStatus(run.parent.Key, "retro")
 	r.pendingEnded(run.basisRun, run.ask, "", true, phase.Admitted)
-	// The move's event owes the admission pass. That pass, which the timed owed pass runs at most
-	// one rest later, moves P to awaiting_children and queues its status write in a transaction of
-	// its own, so P recorded there says the write is queued. Held, the write cannot run, so a row
-	// here says the wait ended while P's status write waited behind it.
-	testwait.Eventually(t, "the pass "+run.parent.Key+"'s retro owes to move it to awaiting_children", func() bool {
-		return r.record(run.parent.Key).Phase == phase.AwaitingChildren
-	})
+	r.retroLeftInAccepting(run)
+	// Held, the status write the repair's tick queues cannot run, so a row here says the wait
+	// ended while P's status write waited behind it.
+	r.applyAsTheDaemon("controller", "tick-"+run.parent.Key, intake.ControllerTick{})
 	if rows := r.outboxCount(run.parent.Key, record.OutboxKindDispatchStatus); rows == 0 {
-		t.Fatalf("the outbox holds no status row of %s after the wait of %s ended: there was no status write to hold, so this run proves no order", run.parent.Key, run.root.Key)
+		t.Fatalf("the outbox holds no status row of %s after the repair's tick: there was no status write to hold, so this run proves no order", run.parent.Key)
 	}
 	held.release(run.parent.Key)
 	r.dispatchRowsDone(run.parent.Key)
@@ -225,7 +220,8 @@ func (r *personHandoverRig) bootFacts() int {
 }
 
 // A person's retro given while no daemon runs ends the wait after the boot, with R's pending-basis
-// seeds held through the boot until P's hold has cleared and P's status rows are done.
+// seeds held through the boot until the consumer has applied the retro and P's status rows, which
+// the boot's status repair or the tick's queued, are done.
 func TestAPersonsRetroWhileTheDaemonIsDownEndsTheWaitAfterTheBoot(t *testing.T) {
 	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 	held := &outboxHold{}
@@ -238,15 +234,13 @@ func TestAPersonsRetroWhileTheDaemonIsDownEndsTheWaitAfterTheBoot(t *testing.T) 
 	r.boot()
 	// The daemon serves only once its listing's admission pass committed, and its boot fact, which
 	// runs the status repair, runs beside the API. Admission holds P's newer listing entry until the
-	// consumer applies the person's retro, and the release of that hold moves P to awaiting_children
-	// and queues its status write: P recorded there says the release has queued what it queues.
+	// consumer applies the person's retro.
 	testwait.Eventually(t, "the daemon to apply its boot fact", func() bool { return r.bootFacts() == booted+1 })
 	testwait.Eventually(t, "the boot to queue the pending-basis seed of "+run.root.Key, func() bool {
 		return r.outboxCount(run.root.Key, record.OutboxKindPendingBasisSeed) > 0
 	})
-	testwait.Eventually(t, "the release of "+run.parent.Key+"'s hold to move it to awaiting_children", func() bool {
-		return r.record(run.parent.Key).Phase == phase.AwaitingChildren
-	})
+	r.retroLeftInAccepting(run)
+	r.applyAsTheDaemon("controller", "tick-"+run.parent.Key, intake.ControllerTick{})
 	r.seedRanAfterStatusWrite(held, run)
 	t.Logf("the person's retro of %s, given while no daemon ran, ended the wait of %s after the boot", run.parent.Key, run.root.Key)
 }

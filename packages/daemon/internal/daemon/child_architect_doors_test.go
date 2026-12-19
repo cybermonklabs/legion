@@ -95,7 +95,7 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 			t.Fatalf("seed the claim %s: %v", c.Token, err)
 		}
 	}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	admission := admit.New(records, engine, 3, "LEGION", quietLogger())
 	handlers := []intake.Handler{blockers.NewMirror(records, "LEGION"), engine, admission}
 	answers := &workflowRuntime{pool: pool, records: records, handlers: handlers, log: quietLogger()}
@@ -143,16 +143,15 @@ func (r *childArchitectRig) apply(id string, fact intake.Fact) {
 	applyFact(r.t, r.pool, "test", id, fact, r.handlers...)
 }
 
-// written is a route of the daemon's own write of the child's status in Dispatch — an architect's
-// release_children or rerun_child — as Dispatch answered it (issue), and the fact the route then
-// applies (api's recordOwnStatusWrite): Dispatch's view of the issue, which applies to an issue the
-// record does not hold, carrying the write's own event, which applies to one it holds.
-func (r *childArchitectRig) written(id string, issue dispatch.Issue) {
+// architectTodo is the root's architect setting the child todo in Dispatch itself, from triage
+// (design row 14, R35), as Dispatch shows the child after it (issue): the event of that write,
+// which names the architect's session and the status the child stood at before it, as the
+// consumer's preparation delivers it (DispatchIssue.StatusBefore).
+func (r *childArchitectRig) architectTodo(id string, issue dispatch.Issue) {
 	r.t.Helper()
 	r.dispatch.issue = issue
-	event := intake.OwnStatusWrite(issue, "", "")
 	fact := intake.ObservedIssue(issue)
-	fact.Delivered = &event
+	fact.Observed, fact.Type, fact.StatusChanged, fact.ActorSession, fact.StatusBefore = false, "issue.updated", true, "ses-root-architect", "triage"
 	r.apply(id, fact)
 }
 
@@ -274,10 +273,9 @@ func (r *childArchitectRig) wantChildsArchitectToldItsIssues(want []string) {
 }
 
 // Every door a child comes through starts its own architect when it starts the child's first
-// phase, and that architect is told what it owns at its launch. The child is released by the
-// architect above it (release_children's own write of todo), run again by that architect
-// (rerun_child's write of todo on a done child), set todo by a person under a live tree, or freed
-// by the close of the issue it waited on. Each door's facts go through the daemon's own handlers,
+// phase, and that architect is told what it owns at its launch. The child is set to todo by the
+// architect above it in Dispatch, set todo by a person under a live tree, or freed by the close of
+// the issue it waited on. Each door's facts go through the daemon's own handlers,
 // the rows they write through the real outbox runner, and the architect's launch through its
 // claim's machine: the start creates and spawns the child's architect claim, on the child and in
 // the root's tree, and the first notice published to that architect is its catch-up, naming the
@@ -285,20 +283,10 @@ func (r *childArchitectRig) wantChildsArchitectToldItsIssues(want []string) {
 // while it waits: the architect starts with the child's first phase and not with its entry.
 func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 	t.Parallel()
-	t.Run("release_children", func(t *testing.T) {
+	t.Run("the architect's todo", func(t *testing.T) {
 		rig := newChildArchitectRig(t)
-		rig.written("release", childAt("todo", 2))
+		rig.architectTodo("release", childAt("todo", 2))
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild})
-	})
-
-	t.Run("rerun_child", func(t *testing.T) {
-		rig := newChildArchitectRig(t)
-		rig.put(rig.member(doorChild, doorRoot, phase.Done, "done", "V"), rig.member(doorGrandchild, doorChild, phase.Done, "done", "W"))
-		// The child closed with no merge in its record: an architect's rerun runs it as today only
-		// on a person's confirmation that its work never merged (D17).
-		confirmOutboxNeverMerged(t, rig.pool, doorChild)
-		rig.written("rerun", childAt("todo", 2))
-		rig.wantChildsArchitectToldItsIssues([]string{doorChild, doorGrandchild})
 	})
 
 	t.Run("a person's todo under a live tree", func(t *testing.T) {
@@ -338,17 +326,15 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 // (workflow's noticeFor), so the child's own architect, which that move starts, is told nothing of
 // its own start: its first notice is its catch-up, and no later notice is of the start.
 //
-// Here the child's parent is a child of the root, in implementing. The release of an open child
-// under it holds the parent in awaiting_children (dispatch://INFRA-3320), and that move tells the
-// architect above the child first, with the awaiting-children notice of the parent; the child's
-// start is the one other notice it gets. The parent's architect works, or the idle release took
-// its pod, or it failed. A released claim holds its role (record.HoldsRole), so the first attempt
-// of each notice wakes the pod and waits on its backoff, as on INFRA's daemon (INFRA-4640,
-// INFRA-4318), and the child's start waits behind the parent's earlier notice to the same
-// architect. The child's architect starts while the notices wait, and the attempt after the
-// backoff walks the owner again and finds that architect launching: the notices still go to the
-// parent's architect. A failed claim holds no role, so the notices go on up to the root's
-// architect.
+// Here the child's parent is a child of the root, in implementing. An open child stops no phase of
+// its parent midway, so the release of the child under it moves the parent nowhere, and the
+// child's start is the one notice the architect above the child gets. The parent's architect
+// works, or the idle release took its pod, or it failed. A released claim holds its role
+// (record.HoldsRole), so the first attempt of the notice wakes the pod and waits on its backoff, as
+// on INFRA's daemon (INFRA-4640, INFRA-4318). The child's architect starts while the notice waits,
+// and the attempt after the backoff walks the owner again and finds that architect launching: the
+// notice still goes to the parent's architect. A failed claim holds no role, so the notice goes on
+// up to the root's architect.
 func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 	t.Parallel()
 	const parent = "LEGION-5"
@@ -377,33 +363,32 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 				t.Fatalf("the architect of %s is %s by %s, want %s (released %t)", parent, got.State, got.SuspendedBy, tc.state, tc.released)
 			}
 
-			rig.written("release", dispatch.Issue{Key: doorChild, Status: "todo", Title: doorChild, Parent: new(parent), Rank: "V",
+			rig.architectTodo("release", dispatch.Issue{Key: doorChild, Status: "todo", Title: doorChild, Parent: new(parent), Rank: "V",
 				ResolvedRepo: "acme/widgets", LastSeq: 2})
 			rig.drain()
 			if told := rig.noticesTo(parent); tc.released && len(told) != 0 {
 				t.Fatalf("the released architect of %s was published %+v before its pod came back, want nothing", parent, told)
 			}
-			// The backoff of each notice that woke the parent's pod runs out: the parent's own
-			// awaiting-children notice, and the child's start behind it.
+			// The backoff of the child's start, which woke the parent's pod, runs out.
 			if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where kind = 'notice' and issue in ($1, $2)`, doorChild, parent); err != nil {
 				t.Fatalf("bring the notices of %s and %s due: %v", doorChild, parent, err)
 			}
 			rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 
 			want := workflow.ChildStartedNotice(doorChild, doorRoot, phase.Planning, nil)
-			var started, waiting []record.Notice
+			var started, others []record.Notice
 			for _, notice := range rig.noticesTo(tc.above) {
 				if notice.Kind == want.Kind {
 					started = append(started, notice)
 				} else {
-					waiting = append(waiting, notice)
+					others = append(others, notice)
 				}
 			}
 			if len(started) != 1 || !reflect.DeepEqual(started[0], want) {
 				t.Fatalf("the architect of %s was published %+v of the child-status kind, want the one notice %+v of %s's start", tc.above, started, want, doorChild)
 			}
-			if len(waiting) != 1 || waiting[0].Kind != workflow.AwaitingChildrenNoticeKind {
-				t.Fatalf("the architect of %s was published %+v beside the child's start, want the one awaiting-children notice of %s", tc.above, waiting, parent)
+			if len(others) != 0 {
+				t.Fatalf("the architect of %s was published %+v beside the child's start, want nothing else: the child's release moves %s nowhere", tc.above, others, parent)
 			}
 			for _, notice := range rig.noticesTo(doorChild)[1:] {
 				if notice.Kind == "child-status" || notice.Phase == phase.Admitted {

@@ -688,7 +688,7 @@ func releaseRecordRetellsSecondClaimsWake(t *testing.T) {
 	}
 }
 
-// issueStopFencesWaitsForSecondClaim seeds the lingering root's two claims of the implementer: the
+// issueStopFencesWaitsForSecondClaim seeds the closed root's two claims of the implementer: the
 // role's own, suspended with no process recorded, and a numbered agent's, still working. A close's
 // authorizer (IssueSuspension) waits, before the issue's Sandbox and its disk are deleted, for each
 // stored claim of the issue that may still hold a process (issueStopFences, claimMayRun), so it
@@ -699,7 +699,7 @@ func issueStopFencesWaitsForSecondClaim(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
-	openLingeringTree(t, st)
+	openClosedTree(t, st)
 	own, second := rootToken(claim.RoleImplementer), secondAgentClaimToken(t, claim.RoleImplementer)
 	for _, c := range []struct {
 		token claim.Token
@@ -718,7 +718,7 @@ func issueStopFencesWaitsForSecondClaim(t *testing.T) {
 	}
 }
 
-// pendingTreeClaimsWaitsForSecondClaim admits two claims of the implementer of the lingering tree,
+// pendingTreeClaimsWaitsForSecondClaim admits two claims of the implementer of the closed tree,
 // the role's own and a numbered agent's, retires the own claim, and reserves the tree's cleanup. The
 // cleanup (CleanupReservedTree) waits, releasing nothing, for each claim of the tree that has not
 // retired (pendingTreeClaims), so it waits on the second claim, still queued. A census narrowed to
@@ -728,7 +728,7 @@ func pendingTreeClaimsWaitsForSecondClaim(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
-	openLingeringTree(t, st)
+	openClosedTree(t, st)
 	own := supervise.Claim{Token: rootToken(claim.RoleImplementer), Project: "legion", Tree: rootIssue, Issue: rootIssue,
 		Role: claim.RoleImplementer, State: supervise.StateQueued}
 	second := own

@@ -43,11 +43,14 @@ const designNewsAgentsRelease = "the release that keys each holder record of the
 // holder record, so its standing credit and then its fold raise LEGION-3's own record. The way back,
 // the last paragraph of the migration's header, folds each issue's records into one row at the
 // highest version each took, drops the key and the columns, and gives design_news_told_in back the
-// shape the release before reads; the roll-forward keys the rows again. After st.Migrate applies
-// every migration, the test runs only the tree run's way back, then this migration's. The first
-// restores the three-argument design_news_current that this block's functions call. All other
-// migration versions remain recorded, including the lower-stamped claim backstop and idle
-// decline migrations; this is not the guide's full release rollback.
+// shape the release before reads; the roll-forward keys the rows again. After migrateThrough
+// applies every migration below lingerAndPromotionDeletedVersion, the test applies
+// 20261215202014 out of stamp order, since the claim read names shim_record, and then runs only the
+// tree run's way back, then this migration's. The first restores the three-argument
+// design_news_current that this block's functions call. All other migration versions remain
+// recorded, including the lower-stamped claim backstop and idle decline migrations; this is not the
+// guide's full release rollback. The roll forward's Migrate applies the two again and every later
+// migration not yet applied.
 //
 // The controls: a migration that names the pending item with the phase holder's agent folds the
 // tester's credit into the reviewer's record, one that names no agent leaves the item without the
@@ -133,9 +136,7 @@ func TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent(t *testing
 		(claim_token, delivery_id, task, queued_at, delivered_at, confirmed_at, phase, generation, design_news, carried_news)
 		values ($1, 'outbox:8', 'Accept it.', now(), now(), now(), 'accepting', 1, $2, $2)`, string(architect), accepting)
 
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the agents of the design news: %v", err)
-	}
+	migrateThrough(t, st, lingerAndPromotionDeletedVersion-1)
 	const records = `select issue || '/' || audience || '/' || agent || '/' || session || '/' || (versions ->> 'spec')
 		from design_news_told order by issue, audience, agent`
 	want := []string{"LEGION-1/architect///5", "LEGION-1/holder/reviewer/ses-reviewer/4", "LEGION-1/holder/tester/ses-tester/4",
@@ -154,6 +155,7 @@ func TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent(t *testing
 		t.Fatalf("the records of LEGION-1 and LEGION-3 as every reader reads them = %q, want %q: the tester's raised by its standing credit, the reviewer's at 4, and LEGION-3's own raised by the architect's", got, want)
 	}
 
+	applyVersion(t, st, deliveryShimRecordVersion)
 	claims, err := everyStoredClaim(ctx, st)
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)

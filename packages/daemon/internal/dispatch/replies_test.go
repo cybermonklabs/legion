@@ -126,7 +126,7 @@ func TestAnAskReadsWithItsAuthorAndReplies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ask.ID != "a-1" || ask.IssueKey == nil || *ask.IssueKey != "LEGION-9" || ask.Author != (Actor{"session", "ses_architect"}) ||
+	if ask.ID != "a-1" || ask.IssueKey == nil || *ask.IssueKey != "LEGION-9" || ask.Author != (Actor{Kind: "session", ID: "ses_architect"}) ||
 		len(ask.Replies) != 1 || ask.Replies[0].Body != "Why?" || ask.Replies[0].Author.Kind != "user" {
 		t.Fatalf("ask = %+v", ask)
 	}
@@ -154,10 +154,10 @@ func TestACommentReadsWithItsThread(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Thread{
-		Root: Comment{ID: "c-1", Author: Actor{"session", "ses_tester"}, Body: "Tested: plum."},
+		Root: Comment{ID: "c-1", Author: Actor{Kind: "session", ID: "ses_tester"}, Body: "Tested: plum."},
 		Replies: []Comment{
-			{ID: "c-2", Author: Actor{"user", "p@example.com"}, Body: "Why plum?"},
-			{ID: "c-3", Author: Actor{"session", "ses_reviewer"}, Body: "Because."},
+			{ID: "c-2", Author: Actor{Kind: "user", ID: "p@example.com"}, Body: "Why plum?"},
+			{ID: "c-3", Author: Actor{Kind: "session", ID: "ses_reviewer"}, Body: "Because."},
 		},
 	}
 	if !reflect.DeepEqual(thread, want) {

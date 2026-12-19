@@ -17,12 +17,12 @@ import (
 )
 
 // A root's close episode is fenced on the root's own generation, which its next change raises,
-// and not on the tree's run, which the change leaves. The root lingers at generation 4 with tree
-// generation 4. Its next change writes it at generation 5 and leaves its tree generation at 4.
-// The expiry of the linger of generation 4, as its timer's fact and as the outbox's run of its
-// LingerClose row, then closes nothing, also after the root lingers again at generation 5. The
-// expiry of the linger of generation 5 closes the tree, so the reads below are seen to read a
-// close.
+// and not on the tree's run, which the change leaves. The root leaves the workflow at generation 4
+// with tree generation 4, which queues the close of its tree at generation 4. Its next change
+// writes it at generation 5 and leaves its tree generation at 4, and it closes again at generation
+// 5. The close of generation 4, as the outbox runs its close_tree row under its event
+// (CloseTreeEventID) only then, closes nothing; the close of generation 5 closes the tree, so the
+// reads below are seen to read a close.
 func TestARootsCloseIsFencedOnItsOwnGeneration(t *testing.T) {
 	t.Parallel()
 	const root = "ACME-1"
@@ -31,7 +31,7 @@ func TestARootsCloseIsFencedOnItsOwnGeneration(t *testing.T) {
 	seedIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "ACME",
 		Title: "Root", Phase: phase.Admitted, Generation: 4, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
 	engine := New(record.NewStore(), Config{
-		Project: "ACME", Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
+		Project: "ACME", Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, ProductionCheckRole: claim.RoleTester,
 		ReviewAppLogin: testReviewApp, Repositories: testRepositories,
 		Clock: func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) },
 	}, nil)
@@ -42,14 +42,14 @@ func TestARootsCloseIsFencedOnItsOwnGeneration(t *testing.T) {
 			t.Fatalf("apply %s: %+v, %v", id, result.Refusal, err)
 		}
 	}
-	generations := func() (generation, treeGeneration uint64, lingers bool) {
+	generations := func() (generation, treeGeneration uint64, left bool) {
 		t.Helper()
 		var g, tg int64
-		if err := pool.QueryRow(ctx, `select generation, tree_generation, linger_until is not null from issues where key = $1`, root).
-			Scan(&g, &tg, &lingers); err != nil {
+		if err := pool.QueryRow(ctx, `select generation, tree_generation, phase = 'done' from issues where key = $1`, root).
+			Scan(&g, &tg, &left); err != nil {
 			t.Fatalf("read %s: %v", root, err)
 		}
-		return uint64(g), uint64(tg), lingers
+		return uint64(g), uint64(tg), left
 	}
 	closes := func() (treeCloses, removals int) {
 		t.Helper()
@@ -62,55 +62,52 @@ func TestARootsCloseIsFencedOnItsOwnGeneration(t *testing.T) {
 	closesNothing := func(when string) {
 		t.Helper()
 		if treeCloses, removals := closes(); treeCloses != 0 || removals != 0 {
-			t.Fatalf("%s: %d tree closes and %d workspace removals are queued, want none: the linger of generation 4 is over", when, treeCloses, removals)
+			t.Fatalf("%s: %d tree closes and %d workspace removals are queued, want none: the close of generation 4 is over", when, treeCloses, removals)
 		}
 	}
 
 	apply("api", "close-4", intake.CloseRoot{Issue: root, Reason: "the change is made"})
-	if generation, treeGeneration, lingers := generations(); generation != 4 || treeGeneration != 4 || !lingers {
-		t.Fatalf("after the close, %s stands at generation %d, tree generation %d, lingering %t; want 4, 4, lingering", root, generation, treeGeneration, lingers)
+	if generation, treeGeneration, left := generations(); generation != 4 || treeGeneration != 4 || !left {
+		t.Fatalf("after the close, %s stands at generation %d, tree generation %d, left %t; want 4, 4, left", root, generation, treeGeneration, left)
 	}
 
-	// The next change, as its write records it: the root's own generation rises, and the linger
-	// is disarmed.
+	// The next change, as its write records it: the root's own generation rises, and the root is
+	// back in the workflow.
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		stored, err := record.NewStore().Issue(ctx, tx, root)
 		if err != nil {
 			return err
 		}
-		stored.Generation, stored.Status, stored.LingerUntil = 5, "in_progress", nil
+		stored.Generation, stored.Status = 5, "in_progress"
 		_, err = recordtest.SeedAt(ctx, tx, record.NewStore(), *stored, phase.Admitted)
 		return err
 	})
-	if generation, treeGeneration, lingers := generations(); generation != 5 || treeGeneration != 4 || lingers {
-		t.Fatalf("after the next change, %s stands at generation %d, tree generation %d, lingering %t; want 5, 4, not lingering", root, generation, treeGeneration, lingers)
+	if generation, treeGeneration, left := generations(); generation != 5 || treeGeneration != 4 || left {
+		t.Fatalf("after the next change, %s stands at generation %d, tree generation %d, left %t; want 5, 4, not left", root, generation, treeGeneration, left)
 	}
-	apply("timer", "linger-4", intake.LingerExpired{Issue: root, Generation: 4})
-	closesNothing("after the expiry of the linger of generation 4 under the next change")
 
 	apply("api", "close-5", intake.CloseRoot{Issue: root, Reason: "the next change is made"})
-	if generation, treeGeneration, lingers := generations(); generation != 5 || treeGeneration != 4 || !lingers {
-		t.Fatalf("after the later close, %s stands at generation %d, tree generation %d, lingering %t; want 5, 4, lingering", root, generation, treeGeneration, lingers)
+	if generation, treeGeneration, left := generations(); generation != 5 || treeGeneration != 4 || !left {
+		t.Fatalf("after the later close, %s stands at generation %d, tree generation %d, left %t; want 5, 4, left", root, generation, treeGeneration, left)
 	}
-	rows, err := pool.Query(ctx, `select (payload->>'generation')::bigint from outbox where kind = 'linger_close' and issue = $1 order by id`, root)
+	rows, err := pool.Query(ctx, `select (payload->>'generation')::bigint from outbox where kind = $1 and issue = $2 order by id`,
+		string(record.OutboxKindCloseTree), root)
 	if err != nil {
-		t.Fatalf("read the linger rows of %s: %v", root, err)
+		t.Fatalf("read the close_tree rows of %s: %v", root, err)
 	}
-	lingerRows, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil || fmt.Sprint(lingerRows) != "[4 5]" {
-		t.Fatalf("the linger rows of %s name the generations %v, %v; want [4 5]", root, lingerRows, err)
+	closeRows, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil || fmt.Sprint(closeRows) != "[4 5]" {
+		t.Fatalf("the close_tree rows of %s name the generations %v, %v; want [4 5]", root, closeRows, err)
 	}
-	apply("timer", "linger-4-again", intake.LingerExpired{Issue: root, Generation: 4})
-	// The outbox runs a LingerClose row as this fact, under this event ID (internal/daemon's linger).
-	apply("outbox", fmt.Sprintf("linger:%s:%d", root, 4), intake.LingerExpired{Issue: root, Generation: 4})
-	closesNothing("after the expiry of the linger of generation 4 in the linger of generation 5")
-	if generation, _, lingers := generations(); generation != 5 || !lingers {
-		t.Fatalf("after the expiry of generation 4, %s stands at generation %d, lingering %t; want the linger of 5 standing", root, generation, lingers)
+	apply("outbox", CloseTreeEventID(root, 4), intake.CloseTree{Issue: root, Generation: 4})
+	closesNothing("after the close of generation 4 in the close of generation 5")
+	if generation, _, left := generations(); generation != 5 || !left {
+		t.Fatalf("after the close of generation 4, %s stands at generation %d, left %t; want generation 5 still left", root, generation, left)
 	}
 
-	apply("outbox", fmt.Sprintf("linger:%s:%d", root, 5), intake.LingerExpired{Issue: root, Generation: 5})
+	apply("outbox", CloseTreeEventID(root, 5), intake.CloseTree{Issue: root, Generation: 5})
 	if treeCloses, removals := closes(); treeCloses != len(claim.Roles) || removals != 1 {
-		t.Fatalf("after the expiry of the linger of generation 5, %d tree closes and %d workspace removals are queued, want %d and 1",
+		t.Fatalf("after the close of generation 5, %d tree closes and %d workspace removals are queued, want %d and 1",
 			treeCloses, removals, len(claim.Roles))
 	}
 }

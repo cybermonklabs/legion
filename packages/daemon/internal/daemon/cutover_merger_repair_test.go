@@ -162,7 +162,7 @@ const cutoverEntrySweep = time.Second
 //     over it.
 //   - C: like G, but its pull request record is closed without a merge. The merger merges only an
 //     open pull request, and the architect is told of one closed unmerged, so the repair passes
-//     over it. Merging is not finished for C (PhaseFinished answers true only for a merge), so the
+//     over it. Merging is not finished for C (StepFinished answers true only for a merge), so the
 //     boot's owner read keeps C's merger, and the repair's own term of an open pull request is the
 //     one that passes over it.
 //   - T: an open pull request, but T stands in `testing`. Under legion-v19.57.3 a red check or a
