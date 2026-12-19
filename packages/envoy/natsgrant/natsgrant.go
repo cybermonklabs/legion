@@ -641,13 +641,10 @@ func LastSeen() []string {
 	return keyedBucketCalls(bus.LastSeenBucket, bus.LastSeenPrefix+"*")
 }
 
-// DispatchDurables are the fixed durable consumers of the stream that Dispatch's grant lets it
-// bind, beside the listener durable of its machine id: the two delivery intakes', the Legion state
-// intake's, and last the CI intake's (bus.DispatchCIDurable). Dispatch's grant gives each the same
-// four calls, and the CI intake's two more (Dispatch says which). Two users holding Dispatch would
-// bind the same ones.
+// DispatchDurables are the fixed durables Dispatch may delete as well as bind.
+// The CI intake owns its durable separately because it never deletes it.
 func DispatchDurables() []string {
-	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable, bus.DispatchCIDurable}
+	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable}
 }
 
 // Dispatch is the grant of Dispatch's one NATS user, which envoy-dispatch and the envoy-listener
@@ -662,22 +659,15 @@ func DispatchDurables() []string {
 // delivery-events lets it create that durable on any filter, so it can read any retained
 // notification; and a consumer it creates can deliver any payload onto a session's frames, since
 // NATS checks no push consumer's deliver subject. Publish, in this order: the stream calls and
-// acknowledgements of each durable Dispatch binds (DispatchDurables), the create of several filter
-// subjects and the pull of its CI intake's durable, the KV calls for its webhook-redelivery
-// bucket, every session's agent stream control subject, and the document-room subjects.
+// acknowledgements of each deletable durable (DispatchDurables), the CI intake's calls, the KV calls
+// for its webhook-redelivery bucket, every session's agent stream control subject, and the
+// document-room subjects.
 // Subscribe: every session's agent stream frames, and the document-room subjects.
 //
-// Dispatch's CI intake reads its own durable, dispatch-ci (bus.DispatchCIDurable), which Dispatch
-// creates itself with several filter subjects (contracts.DispatchCIFilterSubjects). Each durable
-// of DispatchDurables gets its info, its create with a filter subject in the subject, its delete
-// and its acknowledgements ($JS.ACK.ENVOY_NOTIFICATIONS.<durable>.>). For dispatch-ci the grant
-// adds two calls after them. The first is the create with no filter token
-// ($JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci): a create of several filters goes on
-// that subject, and bus.Client.EnsureDispatchCIDurable sends both its create and its update there.
-// The second is the durable's pull ($JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.dispatch-ci). The
-// intake also reads the stream's info ($JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS) and a stored
-// message by sequence ($JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS). Both are in listenerGrant,
-// which this grant is built on, so the grant adds neither.
+// Dispatch's CI intake creates dispatch-ci itself with action create (bus.Client.CreateCIDurable).
+// The create of several filter subjects uses no filter token in its subject. The intake never
+// deletes the durable: under interest retention, deleting it removes its unread messages.
+// Stream info and stored-message reads are in listenerGrant.
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane), the CI lane
 // (ciLane) and GitHub's lane (githubLane) taken off, then the listener's resume lane (resumeLane).
@@ -689,17 +679,9 @@ func DispatchDurables() []string {
 // no deny of the CI lane: this grant keeps the lane open until Dispatch's server pin passes this
 // release. No session connects as this user, so no session publishes on the CI lane through it.
 //
-// It allows GitHub's lane because Dispatch publishes there. Its CI repair answers, and the CI
-// intake's replay republish, go on notifications.github.<owner>.<repo>.ci.repair
-// (contracts.GithubCIRepairSubject), through the bus's stored publish. That subject is under the
-// filter of the intake's durable, so the intake reads them back. A NATS deny beats every allow, and
-// no allow can carve one subject out of a deny, so the whole lane comes off the deny. The deny
-// therefore no longer stops Dispatch's user from publishing any subject of GitHub's lane, a
-// webhook event's subject included. Dispatch is our own process, and the person rejected
-// hardening against our own processes
-// (dispatch://INFRA-3663/comment/52d92525-a17e-42a0-8c28-3bd9d8742ce5). The listener beside
-// envoy-dispatch shares this user, but its publish route still refuses a topic under GitHub's lane
-// by name (cmd/listener/api.go, publisherLanes).
+// Dispatch publishes CI repair and replay messages on GitHub's lane. NATS applies a deny before
+// an allow, so the whole lane must come off the deny for those messages to reach the stream
+// (dispatch://INFRA-3663/comment/52d92525-a17e-42a0-8c28-3bd9d8742ce5).
 //
 // It keeps the rest of the listener's own lanes, the kept lane (bus.KeptTopicPrefix) and the
 // takeover lane (bus.TakeoverSubjectPrefix), and every wake subject (bus.IsLegionWakeSubject),
@@ -732,8 +714,10 @@ func Dispatch(machineID string) Permissions {
 		)
 	}
 	publish = append(publish,
+		jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.DispatchCIDurable,
 		jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+bus.DispatchCIDurable,
 		jsAPI+"CONSUMER.MSG.NEXT."+bus.Stream+"."+bus.DispatchCIDurable,
+		jsAck+bus.Stream+"."+bus.DispatchCIDurable+".>",
 	)
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")

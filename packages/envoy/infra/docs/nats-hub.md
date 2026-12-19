@@ -157,10 +157,8 @@ It refuses:
   `WebhookListenerHostPermissions(listenerMachineId)`: the same set, which may also publish
   GitHub's lane, `notifications.github.>`, and the CI lane, `notifications.ci.>`, and read and
   create the `ENVOY_CI_EVENTS` stream and ClickHouse's durable on it, `clickhouse-ci`. Every other
-  set denies GitHub's lane, and every other set
-  but `DispatchPermissions` the CI lane, so the server refuses every GitHub event a webhook
-  listener publishes as a user without the flag, its webhook deliveries, its CI settlements and
-  its CI-lane publishes alike.
+  set but `DispatchPermissions` denies GitHub's lane and the CI lane, so the server refuses a
+  webhook listener's publishes as a user without the flag, unless it holds Dispatch's grant.
 - `dispatchMachineId`: the user shared by `envoy-dispatch` and the listener beside it, granted
   `DispatchPermissions(dispatchMachineId)`. Give it that listener's `machineId`, since the set
   names its durable consumer and queue group. A `gcp:Dispatch` given `natsAudience` needs no such
@@ -299,8 +297,9 @@ listener refuses the same `%` and length at start. The refusal names the field i
 two listeners on one durable and queue group, so the later one is refused, as
 `users[2]: dispatchMachineId gives the same durable name as users[0].machineId` or
 `… as the hub's own listener`. Every `dispatchMachineId` user also binds Dispatch's fixed durables
-`delivery-events`, `delivery-jobs` and `legion-state-events`, so a second one is refused the same
+`delivery-events`, `delivery-jobs`, `legion-state-events` and `dispatch-ci`, so a second one is refused the same
 way, as `users[3]: dispatchMachineId gives the same durable name as users[2].dispatchMachineId`.
+Dispatch creates `dispatch-ci` itself and its grant does not permit deleting it.
 So a machine's credential is rotated in its single entry, never beside it: the consumer declares
 a new secret, empty (see [Making a seed](../README.md#making-a-seed)); `envoy-infra seed generate`
 writes the new seed into it (it refuses a secret that does not exist or already holds a version);

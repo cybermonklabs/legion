@@ -6737,19 +6737,18 @@ This set holds no subject of the task bucket `legion_tasks` (`packages/envoy/leg
 `ListenerPermissions(machineID)`, the session consumers' left out, the info,
 filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `delivery-jobs` and
 `legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
-on every Legion daemon's state lane); the key-value calls for `envoy_webhook_redelivery`;
+on every Legion daemon's state lane); info, unfiltered create, pull and acknowledgements for
+`dispatch-ci`, which Dispatch creates itself and never deletes; the key-value calls for `envoy_webhook_redelivery`;
 publication of every session's agent-stream control subject; subscription to every session's
 agent-stream frames; and publication and subscription on `dispatch.rooms.>` for document-room
 messages and their replies under the same prefix. A `gcp:NatsHub` user with `dispatchMachineId`
 holds it. No session shares the user, so it holds none of `SessionPermissions`: it is a direct
 publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
-Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, and the CI
-lane, `notifications.ci.>`, taken off, so it still publishes Dispatch's lane: `envoy-dispatch`
-publishes every event there. It keeps the CI lane open for the release pins the base entries' deny
-above names. It still denies GitHub's lane: Dispatch publishes nothing there, and its redelivery
-sweep asks GitHub to send a missed delivery to the webhook listener again. It also denies the
-listener's resume lane, `notifications.envoy.resume.>`, which holds each session's resume record:
-the floor its consumer starts again at. Only a listener that holds the session consumers' calls writes a record
+Its publish deny removes Dispatch's lane, `notifications.dispatch.>`, GitHub's lane,
+`notifications.github.>`, and the CI lane, `notifications.ci.>`, from the base entries' deny.
+Dispatch publishes events on its own lane and CI repair and replay messages on GitHub's lane.
+It also denies the listener's resume lane, `notifications.envoy.resume.>`, which holds each session's
+resume record: the floor its consumer starts again at. Only a listener that holds the session consumers' calls writes a record
 (`bus.SessionConsumers`), and this set holds none of them, so no Dispatch path publishes there. A
 user that could would write a whole record, a floor and the stream's id, which
 `$JS.API.STREAM.INFO` reads. A session that comes back would then start past the messages stored
