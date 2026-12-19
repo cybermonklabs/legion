@@ -43,6 +43,35 @@ export const MOD_ROUTE_RESULTS = "/results"
 /** The mod's poll for work, `POST`; answers 200 `{ requests }`, held up to `MOD_POLL_HOLD_MS`. */
 export const MOD_ROUTE_REQUESTS = "/requests"
 
+/** The longest request body Claude Code's `$.http.fetch` sends, in characters (UTF-16 units, a
+ *  string's `length`): above it the call throws before anything leaves the process. Read from the
+ *  embedded script of the Claude Code 2.1.310 and 2.1.311 binaries. Every body of the mod's fits
+ *  it (`./mod.ts`). */
+export const MOD_POST_CHARS_MAX = 4_194_304
+
+/** The most of a step's text or reasoning part the live view shows, in UTF-16 units, and the
+ *  words it ends a longer one with: the agent stream's own cut (`AGENT_STREAM_LIMITS.partChars`,
+ *  `AGENT_STREAM_TRUNCATION_SUFFIX` and `capAgentStreamText` in `@legion/contracts`), spelled
+ *  again since this file imports nothing. */
+const MOD_STEP_PART_CHARS = 16_000
+const MOD_STEP_PART_CUT = "\n… truncated"
+
+/** `text` as the live view shows a part of a step: at most `MOD_STEP_PART_CHARS` units, never half
+ *  a surrogate pair, then the cut's words, unless the text already ends in them within the bound.
+ *  The live view's cut of the result is its cut of `text`, so a snapshot carries no more. */
+export function modStepPartText(text: string): string {
+  if (text.length <= MOD_STEP_PART_CHARS) return text
+  if (
+    text.length <= MOD_STEP_PART_CHARS + MOD_STEP_PART_CUT.length &&
+    text.endsWith(MOD_STEP_PART_CUT)
+  ) {
+    return text
+  }
+  const code = text.codePointAt(MOD_STEP_PART_CHARS - 1)
+  const end = code !== undefined && code > 0xffff ? MOD_STEP_PART_CHARS - 1 : MOD_STEP_PART_CHARS
+  return text.slice(0, end) + MOD_STEP_PART_CUT
+}
+
 /** The longest socket path either side will use, in bytes. Claude Code's `HttpInit.socketPath`
  *  says "near 100 B at most"; Linux's own `sun_path` holds 108. The smaller of the two bounds is
  *  the one that has to hold, since a path the host refuses is no use however well it binds. */
@@ -432,7 +461,8 @@ export type ModEvent =
   | { readonly kind: "session-end"; readonly reason: ModSessionEndReason }
   | { readonly kind: "turn-start"; readonly turnId: string }
   /** One snapshot of a `turn.step`, at most ten a second while it streams and once more when it
-   *  ends. `parts` is the whole step so far, not a delta. */
+   *  ends. `parts` is the whole step so far, not a delta, with each text and reasoning part as far
+   *  as the live view shows it (`modStepPartText`). */
   | {
       readonly kind: "step"
       readonly turnId: string
@@ -836,9 +866,45 @@ export interface ModHealthBody {
   readonly link: string
 }
 
-/** The body of `POST /events`. */
+/** The body of `POST /events`: whole events, in the order the mod queued them, with the reports of
+ *  the posts Claude Code refused and of the events the mod's queue dropped since the server last
+ *  took one, where there were any; or, with no events, one piece of an event too long for a post
+ *  of its own. */
 export interface ModEventsBody {
   readonly events: readonly ModEvent[]
+  readonly piece?: ModEventPiece
+  readonly refused?: ModPostRefusal
+  readonly dropped?: ModQueueDrop
+}
+
+/** One piece of the JSON text of an event longer than a post holds. The mod posts an event's
+ *  pieces one after another from 0, and the server joins them into the event at the piece marked
+ *  `last`. A body with no piece, and a piece that follows none, end the pieces the server holds:
+ *  that event lost a piece to a refused post. */
+export interface ModEventPiece {
+  readonly index: number
+  readonly last: boolean
+  readonly text: string
+}
+
+/** The posts Claude Code refused since the server last took a report of them: how many, the
+ *  events and answers they carried, which are lost, the longest in characters, the most the mod
+ *  posts (`MOD_POST_CHARS_MAX`), and Claude Code's error for the last of them. */
+export interface ModPostRefusal {
+  readonly posts: number
+  readonly carried: number
+  readonly chars: number
+  readonly limit: number
+  readonly error: string
+}
+
+/** The events the mod's queue dropped since the server last took a report of them: the queue holds
+ *  at most `limit` events while the mod cannot post them, and drops the oldest past that. How many
+ *  it dropped, and how many of each kind. */
+export interface ModQueueDrop {
+  readonly events: number
+  readonly kinds: Readonly<Record<string, number>>
+  readonly limit: number
 }
 
 /** The body of `POST /results`. */

@@ -39,6 +39,14 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - The mod's socket lives only in a directory its user alone can create in, never `TMPDIR` or `/tmp`: whoever binds the path first can read the conversation and prompt as the person.
 
+- Every body the mod posts fits Claude Code's own limit, 4,194,304 characters (`MOD_POST_CHARS_MAX`, `hooks/mod-protocol.ts`): Claude Code 2.1.310 and 2.1.311 refuse a longer `$.http.fetch` body before it leaves the process.
+  A step's snapshot holds the step's whole text so far, so a whole snapshot of an answer past the limit would never reach the live view, and the answer would never settle there.
+  Each snapshot carries each text and reasoning part only as far as the live view shows it, the agent stream's own 16,000-character cut (`modStepPartText`), since that cut is all any reader of a snapshot takes.
+  Every other event is read whole, a row by its words and a pane card by the digest of its text, so one too long for a post crosses in pieces, one post each, and the server joins them before any reader sees the event (`src/mod-link.ts`).
+  An answer to a request too long for a post goes as the reason it cannot be posted, which the request's caller rejects with.
+  A post Claude Code refuses all the same is told to the server in the next post, since a mod has no surface of its own to say it on, and the server's stderr names the post's size, the limit, what was lost with it and Claude Code's error.
+  The mod's queue holds at most 2,048 events while it cannot post them and drops the oldest past that, since the live view rebuilds from the session; the next post tells the server how many went, by kind, and the server's stderr says so, so no event is dropped with no word.
+
 - A Send's native write is saved, and its write receipt posted, only once its transcript row is durable (`src/claude-transcript.ts`), since Claude Code never fsyncs its transcript.
   Each transcript has one syncer, since Linux reports a writeback error once to each file open when it happened: the bridge, where it takes receipts, and otherwise the plugin, which keeps one handle to the file open from its first sync until the session ends.
   A failed fsync holds unknown for good each Send whose row it may have lost, since a retried fsync can succeed without writing the pages the kernel dropped.

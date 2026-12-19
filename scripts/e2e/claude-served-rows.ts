@@ -374,8 +374,8 @@ const ROWS: Row[] = [
     name: "bound-8mib-plain",
     check: "c-output-durability",
     procedure:
-      "8 MiB's comparison: an answer over 8 MiB with no fault, where the live view draws it",
-    hooks: "no: no fault, and the row's draws are facts",
+      "8 MiB plain: an answer over 8 MiB with no fault, drawn live, after a reload and in history",
+    hooks: "no: no fault",
     run: bound8MiBPlain,
   },
   {
@@ -863,6 +863,7 @@ const CONTROLS: Record<string, string[]> = {
     "bound-8mib-capture",
   ],
   "capture-holds-later": ["holds", "bound-8mib-output"],
+  "mod-posts-whole-step": ["bound-8mib-plain"],
   "sync-error-ignored": ["transcript-sync-display", "rewrite-sync-display"],
   "stop-names-before-durable": ["unrecorded-local-stop"],
   "rewrite-keeps-all": ["load-stream"],

@@ -516,6 +516,35 @@ test("events reach the owner in the order the mod posted them", async () => {
   expect(await readEvents(link, 4)).toEqual([...first, ...second])
 })
 
+// An event too long for one of Claude Code's posts crosses in pieces, one post each, in order. A
+// piece that follows none the link holds belongs to an event whose earlier piece Claude Code
+// refused, so nothing of that event can be read.
+test("an event posted in pieces reaches the owner whole at its last piece, and a piece that follows none is dropped and said", async () => {
+  const dir = await directory()
+  const warned: string[] = []
+  const link = await start(dir, "s-pieces", (text) => warned.push(text))
+  const long: ModEvent = { kind: "turn-start", turnId: "a turn whose event crosses in pieces" }
+  const text = JSON.stringify(long)
+  const after: ModEvent = { kind: "turn-start", turnId: "after" }
+  const posts = [
+    { events: [], piece: { index: 0, last: false, text: text.slice(0, 9) } },
+    { events: [], piece: { index: 1, last: false, text: text.slice(9, 20) } },
+    { events: [], piece: { index: 2, last: true, text: text.slice(20) } },
+    { events: [], piece: { index: 1, last: true, text: text.slice(9) } },
+    { events: [after] },
+  ]
+  for (const body of posts) {
+    expect(await call(link.socketPath, "POST", MOD_ROUTE_EVENTS, body)).toEqual({
+      status: 200,
+      body: { ok: true },
+    })
+  }
+  // A link that joins no pieces hands over `after` alone, so the read is bounded.
+  const read = await Promise.race([readEvents(link, 2), Bun.sleep(5_000).then(() => "one event")])
+  expect(read).toEqual([long, after])
+  expect(warned).toEqual([expect.stringContaining("piece 1 of an event")])
+})
+
 test("the owner reads the session id the mod reports and is told when a clear moves it", async () => {
   const dir = await directory()
   const link = await start(dir, "s11")

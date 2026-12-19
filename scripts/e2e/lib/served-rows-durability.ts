@@ -858,8 +858,8 @@ export async function holdsCaptureOff(ctx: RowContext): Promise<void> {
 const NINE_MIB = 9 * 1024 * 1024;
 
 /** Where a run's answer carrying `t` was drawn, as times or undefined: on the open page within
- *  60 s, after a reload within 30 s, and in earlier history; a fact, since whether the live view
- *  draws an answer over 8 MiB is not what the 8 MiB rows judge. */
+ *  60 s, after a reload within 30 s, and in earlier history. `bound-8mib-plain` judges it; the
+ *  other 8 MiB rows keep it as a fact. */
 async function drawsOf(
   view: LiveView,
   t: string
@@ -873,6 +873,30 @@ async function drawsOf(
     .catch(() => undefined);
   const presses = await loadEarlier(view, [t]);
   return { live, reload, history: await view.drawn(t), presses };
+}
+
+/** When the page's live socket first carried, from `since` on, the assistant message holding `t`
+ *  settled (`streaming: false`), in a frame of its own or in a reload's replay: the last snapshot
+ *  of the answer's step, which reaches the page only in a post Claude Code sends (claude-envoy's
+ *  `hooks/mod.ts`). */
+function settledAt(view: LiveView, t: string, since: number): number | undefined {
+  const settled = (frame: unknown): boolean => {
+    const message = field(frame, "message");
+    const parts = field(message, "parts");
+    return (
+      field(message, "role") === "assistant" &&
+      field(message, "streaming") === false &&
+      Array.isArray(parts) &&
+      parts.some((part) => String(field(part, "text") ?? "").includes(t))
+    );
+  };
+  for (const { at, way, frame } of view.socketFrames()) {
+    if (way !== "in" || at < since) continue;
+    const data = field(frame, "data");
+    const replayed = field(data, "frames");
+    if ((Array.isArray(replayed) ? replayed : [data]).some(settled)) return at;
+  }
+  return undefined;
 }
 
 /** The records of the journal's local file and of its store row, once they hold the same ones. */
@@ -1078,12 +1102,15 @@ export async function bound8MiBCapture(ctx: RowContext): Promise<void> {
 }
 
 /**
- * 8 MiB's comparison, with no fault: F's answer, over 8 MiB, comes with the store up. It reaches
- * Claude Code whole and F runs once; where the live view draws it, after a reload and in earlier
- * history, is kept as a fact beside the two 8 MiB rows', so a draw they miss is told apart from
- * one no answer over 8 MiB gets. The bytes the stand-in answered with are kept too, since a run on
- * main's stack and one on the head's are compared only where those bytes agree, and so are the
- * page's live socket frames, which say whether Dispatch sent the page an answer it did not draw.
+ * 8 MiB plain, with no fault: F's answer, over 8 MiB, comes with the store up. It reaches Claude
+ * Code whole, F runs once, and the live view draws it on the open page, after a reload and in
+ * earlier history, from the step's last snapshot, which the page's live socket carries settled.
+ * Claude Code posts no body over 4 MiB, so that snapshot reaches the page only as the part of each
+ * text the live view shows. On main's stack (`--main-stack`), which only the 8 MiB comparison
+ * runs, where the live view draws the answer is kept as a fact and not judged: that run compares
+ * the two stacks. The bytes the stand-in answered with are kept too, since a run on main's stack
+ * and one on the head's are compared only where those bytes agree, and so are the page's live
+ * socket frames, which say whether Dispatch sent the page an answer it did not draw.
  */
 export async function bound8MiBPlain(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored({}, { socketFrames: true });
@@ -1105,6 +1132,7 @@ export async function bound8MiBPlain(ctx: RowContext): Promise<void> {
   ctx.facts.plain = {
     sent: sentF,
     draws,
+    settledAt: settledAt(view, f, sentF.clickedAt),
     answer: { bytes: answered?.textBytes, sha256: answered?.textSha256 },
     socketIn,
     answerChars: assistantChars(session.transcript(), f),
@@ -1118,6 +1146,17 @@ export async function bound8MiBPlain(ctx: RowContext): Promise<void> {
     facts
   );
   check(facts.userRows === 1 && facts.requests === 1, "8 MiB plain: F runs once", facts);
+  if (ctx.stack.mainStack) return;
+  check(
+    facts.settledAt !== undefined,
+    "8 MiB plain: the page's live socket carries the answer settled",
+    facts
+  );
+  check(
+    draws.live !== undefined && draws.reload !== undefined && draws.history !== undefined,
+    "8 MiB plain: the answer is drawn on the open page, after a reload and in earlier history",
+    facts
+  );
 }
 
 /** Each assistant row of the page whose text holds `token`, by the identity the page gives it. */

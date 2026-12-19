@@ -207,7 +207,12 @@ legion-remote-test.sh --ref <commit> --namespace builds-linux --browser --cpus 4
     bash scripts/e2e/claude-served-rows.sh --out /work/sr-out/head --rows bound-8mib-plain --token-seed 8mib'
 ```
 
-Each run's `report.json` names the commit its stack was built from (`stack`), and for each pin keeps the row's facts: `plain.draws`, when the live view drew F's answer on the open page, after a reload and in earlier history; `plain.answer`, the length and sha256 of the text the stand-in answered with, which must agree between the two runs; `plain.socketIn`, the frames and characters each of the page's live sockets received after F's send; and whether F's answer reached Claude Code whole and F ran once.
+Each run's `report.json` names the commit its stack was built from (`stack`), and for each pin keeps the row's facts: `plain.draws`, when the live view drew F's answer on the open page, after a reload and in earlier history; `plain.settledAt`, when the page's live socket first carried that answer settled (`streaming: false`); `plain.answer`, the length and sha256 of the text the stand-in answered with, which must agree between the two runs; `plain.socketIn`, the frames and characters each of the page's live sockets received after F's send; and whether F's answer reached Claude Code whole and F ran once.
+
+On this checkout's stack `bound-8mib-plain` also judges that the page's live socket carries F's answer settled and that the live view draws it on the open page, after a reload and in earlier history, in every run.
+Claude Code refuses a `$.http.fetch` body over 4,194,304 characters, and claude-envoy's mod posts each step's snapshot with each part only as far as the live view shows it, so the answer's last snapshot reaches the page.
+On main's stack the row keeps both as facts and judges neither, since that run is the comparison.
+Its control `mod-posts-whole-step` puts back a mod that posts each snapshot whole and every queued event in one body: Claude Code refuses the answer's last snapshot, so the row fails "the page's live socket carries the answer settled", whatever the race of the earlier snapshots draws.
 
 ## Evidence
 

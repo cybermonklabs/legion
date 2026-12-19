@@ -13,7 +13,12 @@ import { randomUUID } from "node:crypto"
 import { rm } from "node:fs/promises"
 import { request as httpRequest } from "node:http"
 import { join } from "node:path"
-import { agentStreamFramesSubject, legacyAgentSubject } from "@legion/contracts"
+import {
+  AGENT_STREAM_LIMITS,
+  agentStreamFramesSubject,
+  capAgentStreamText,
+  legacyAgentSubject,
+} from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
@@ -206,6 +211,28 @@ const requested: {
   readonly inbox: string | undefined
 }[] = []
 
+/** The most characters Claude Code's `$.http.fetch` sends in one request body. Above it, the call
+ *  throws before anything is sent, with the error `refused` below spells. Read from the embedded
+ *  script of the 2.1.310 and 2.1.311 binaries, the pins of `scripts/e2e/claude-crash-recovery/fetch-claude.ts`. */
+const CLAUDE_CODE_POST_LIMIT = 4_194_304
+
+/** The limit this file's `$.http.fetch` enforces. A row sets it lower to stand in for a release
+ *  that refuses a body the mod takes to fit. */
+let hostPostLimit = CLAUDE_CODE_POST_LIMIT
+
+/** The length of each body the mod handed `$.http.fetch`, a refused one included. */
+const postedChars: number[] = []
+
+/** Each line the server's link wrote to its stderr (`startModLink`'s `warn`). */
+const linkWarnings: string[] = []
+
+/** What Claude Code throws for a body over its limit, on both pins. */
+function refused(url: string, body: string, limit: number): Error {
+  return new Error(
+    `${MOD_PLUGIN_NAME}: $.http.fetch: ${url} refused: a request body of ${body.length} characters is over the ${limit}-character limit`,
+  )
+}
+
 /** The Legion bridge inbox the fake Claude Code's environment names, and the server's too. */
 const BRIDGE_INBOX = "/run/legion-claude-0123456789/inbox.sock"
 
@@ -241,6 +268,11 @@ let heldCallResult:
     }
   | undefined
 
+/** Holds the next events post in flight until released, so the mod's queue fills behind it. */
+let heldEventsPost:
+  | { readonly reached: PromiseWithResolvers<void>; readonly release: PromiseWithResolvers<void> }
+  | undefined
+
 /** Keep the real socket response intact while the mod cannot consume its poll yet.
  *  The event gate lets cancellation happen before that socket call completes. */
 async function fetchFromContext(url: string, init?: HttpInit): Promise<HttpResponse> {
@@ -249,6 +281,12 @@ async function fetchFromContext(url: string, init?: HttpInit): Promise<HttpRespo
   let signal = nativeCancellation.getStore()
   let heldEvent = false
   const heldResult = heldCallResult
+  const heldPost = route === MOD_ROUTE_EVENTS ? heldEventsPost : undefined
+  if (heldPost !== undefined) {
+    heldEventsPost = undefined
+    heldPost.reached.resolve()
+    await heldPost.release.promise
+  }
   if (route === MOD_ROUTE_RESULTS && heldResult !== undefined) {
     const body = JSON.parse(init?.body ?? "{}") as ModResultsBody
     if (body.results.some(({ id }) => id === heldResult.id)) {
@@ -366,13 +404,18 @@ function engineOn(directory: string): EngineInterface {
     config: { list: () => unused("config.list"), set: () => unused("config.set") },
     model: { fork: () => unused("model.fork") },
     http: {
-      fetch: (url, init) => {
+      fetch: async (url, init) => {
         requested.push({
           method: init?.method ?? "GET",
           instance: init?.headers?.[MOD_INSTANCE_HEADER],
           inbox: init?.headers?.[MOD_INBOX_HEADER],
         })
-        return fetchFromContext(url, init)
+        const body = init?.body
+        if (body !== undefined) {
+          postedChars.push(body.length)
+          if (body.length > hostPostLimit) throw refused(url, body, hostPostLimit)
+        }
+        return await fetchFromContext(url, init)
       },
     },
     env: {
@@ -507,6 +550,24 @@ async function eventsThrough(holds: (event: ModEvent) => boolean): Promise<ModEv
   }
 }
 
+/** The first event the server reads that `holds`, or undefined when none comes within `ms`: an
+ *  event whose post Claude Code refused never comes. A wait that ends so leaves its read of the
+ *  link pending, and that read takes the next event, so only a run that already failed has one. */
+async function eventWithin<E extends ModEvent>(
+  holds: (event: ModEvent) => event is E,
+  ms: number,
+): Promise<E | undefined> {
+  const { server } = started()
+  const deadline = Date.now() + ms
+  for (;;) {
+    const left = deadline - Date.now()
+    if (left <= 0) return undefined
+    const next = await Promise.race([server.events.next(), Bun.sleep(left)])
+    if (next === undefined || next.done === true) return undefined
+    if (holds(next.value)) return next.value
+  }
+}
+
 /** Poll until `holds`, which is how this file waits on work the mod does off a hook: the
  *  prompt at unread rows goes out after `turn.complete` has returned. */
 async function until(what: string, holds: () => boolean): Promise<void> {
@@ -562,6 +623,7 @@ beforeAll(async () => {
   const server = await startModLink({
     sessionId: SESSION_ID,
     env: { XDG_RUNTIME_DIR: directory, [MOD_INBOX_VARIABLE]: BRIDGE_INBOX },
+    warn: (text) => void linkWarnings.push(text),
   })
   const hooks = new Map<string, unknown>()
   const collect: On = (pattern: string, ...rest: unknown[]) => {
@@ -2272,4 +2334,157 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
         `a frame names the Dispatch attempt 1 of message ${messageId}, which this session has already delivered; it arrives as a card`,
     ),
   )
+})
+
+/** The chunks of a model's answer of 9 MiB of text, as `bound-8mib-plain` has the stand-in send
+ *  one: its token first, so the part of it the live view shows holds the token. */
+function nineMiB(token: string): string[] {
+  const mebibyte = "x".repeat(1024 * 1024)
+  return [`${token} `, ...Array.from({ length: 9 }, () => mebibyte)]
+}
+
+/** The messages the live view publishes of `event`, made by the session's own stream and
+ *  publisher (`createClaudeAgentStream`, `AgentStreamPublisher`): the one reader of a step's
+ *  text. */
+function published(event: ModEvent): unknown[] {
+  const publisher = new AgentStreamPublisher({ now: Date.now, publish: () => undefined })
+  publisher.noteViewer()
+  const stream = createClaudeAgentStream({
+    isPane: false,
+    now: Date.now,
+    record: (subject, message, streaming, dispatchId) =>
+      publisher.record(subject, message, streaming, dispatchId),
+  })
+  stream.record(agentStreamFramesSubject(SESSION_ID), event)
+  return publisher
+    .replay(SESSION_ID)
+    .frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
+}
+
+/** A row of the model's answer holding `text`, through the mod's `session.append` hook. */
+async function responseRow(uuid: string, text: string): Promise<void> {
+  const { appended, engine } = started()
+  await appended(
+    engine,
+    {
+      door: "response",
+      uuid,
+      origin: { kind: "model", model: MODEL_WITH_EFFORT },
+      message: { type: "assistant", role: "assistant", content: [{ type: "text", text }] },
+    },
+    async (e) => ({ message: e.message, uuid: e.uuid }),
+  )
+}
+
+// A step's snapshot holds its whole text so far, and Claude Code refuses a post over its limit,
+// so a whole last snapshot of a step longer than that would never reach the server, and the live
+// view would never draw the step's end. The live view shows each part up to its own cut
+// (`capAgentStreamText`), so a snapshot carries no more of a part than that.
+test("a 9 MiB step's last snapshot reaches the server in a post under Claude Code's limit, and the live view publishes it as it would the whole step", async () => {
+  const { engine, step } = started()
+  const turnId = "turn-nine-mib"
+  const chunks = nineMiB("STEP-NINE-MIB")
+  const whole = chunks.join("")
+  const first = postedChars.length
+  const beneath = (e: TurnStepInput): HookStream<TurnStepChunk, TurnStepResult> => {
+    const result: TurnStepResult = { turnId: e.turnId, index: e.index, stopReason: "end_turn" }
+    const stream = (async function* (): AsyncGenerator<TurnStepChunk, TurnStepResult> {
+      for (const text of chunks) yield { kind: "text", index: 0, text }
+      return result
+    })()
+    return Object.assign(stream, { result: Promise.resolve(result) })
+  }
+  const passed: TurnStepChunk[] = []
+  const input = { turnId, index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 }
+  for await (const chunk of step(engine, input, beneath)) passed.push(chunk)
+  expect(passed).toHaveLength(chunks.length)
+
+  const last = await eventWithin(
+    (event): event is Extract<ModEvent, { kind: "step" }> =>
+      event.kind === "step" && event.turnId === turnId && event.done,
+    10_000,
+  )
+  expect(Math.max(...postedChars.slice(first))).toBeLessThanOrEqual(CLAUDE_CODE_POST_LIMIT)
+  if (last === undefined) throw new Error("the step's last snapshot never reached the server")
+  expect(last.parts).toEqual([
+    { type: "text", text: capAgentStreamText(whole, AGENT_STREAM_LIMITS.partChars) },
+  ])
+  expect(published(last)).toEqual(published({ ...last, parts: [{ type: "text", text: whole }] }))
+})
+
+// A row is read whole: the server tells a person's row by its words, and a pane's card by the
+// digest of its text. So a row too long for one post crosses in pieces that each fit.
+test("a 9 MiB row reaches the server whole, in posts under Claude Code's limit", async () => {
+  const whole = nineMiB("ROW-NINE-MIB").join("")
+  const first = postedChars.length
+  await responseRow("row-nine-mib", whole)
+
+  const row = await eventWithin(
+    (event): event is Extract<ModEvent, { kind: "append" }> =>
+      event.kind === "append" && event.uuid === "row-nine-mib",
+    10_000,
+  )
+  expect(Math.max(...postedChars.slice(first))).toBeLessThanOrEqual(CLAUDE_CODE_POST_LIMIT)
+  expect(row?.message.content).toEqual([{ type: "text", text: whole }])
+})
+
+// What a refused post carried cannot reach the server, so the mod tells the server of the post,
+// and the server says on its stderr what was lost and why.
+test("a post Claude Code refuses is logged on the server's stderr with its size, the limit and Claude Code's reason", async () => {
+  const first = postedChars.length
+  const warned = linkWarnings.length
+  hostPostLimit = 3_000
+  try {
+    await responseRow("row-refused", "y".repeat(5_000))
+    await until("Claude Code to refuse the row's post", () =>
+      postedChars.slice(first).some((chars) => chars > 3_000),
+    )
+  } finally {
+    hostPostLimit = CLAUDE_CODE_POST_LIMIT
+  }
+  const size = postedChars.slice(first).find((chars) => chars > 3_000)
+  await until("the server's line of the refused post", () => linkWarnings.length > warned)
+  const line = linkWarnings.slice(warned).join("\n")
+  expect(line).toContain(`${size} characters`)
+  expect(line).toContain(`${CLAUDE_CODE_POST_LIMIT}`)
+  expect(line).toContain("over the 3000-character limit")
+})
+
+// An answer Claude Code refused to post would leave the server's request waiting out its bound
+// with no word of why; the mod answers it with the reason, in a post that fits.
+test("an answer too long for a post is answered with its size and the limit, in a post under Claude Code's limit", async () => {
+  const { engine, server } = started()
+  const list = engine.command.list
+  const first = postedChars.length
+  engine.command.list = async () => [
+    { name: "long", description: "z".repeat(CLAUDE_CODE_POST_LIMIT), source: "plugin" },
+  ]
+  try {
+    const answered = server.request("command.list", undefined, { timeoutMs: 10_000 })
+    await expect(answered).rejects.toThrow(`characters, more than the ${CLAUDE_CODE_POST_LIMIT}`)
+  } finally {
+    engine.command.list = list
+  }
+  expect(Math.max(...postedChars.slice(first))).toBeLessThanOrEqual(CLAUDE_CODE_POST_LIMIT)
+})
+
+// The mod holds at most 2048 events while it cannot post them, and drops the oldest past that, so
+// the server never reads them; the next post says how many went, of which kinds, and the server
+// says it on its stderr.
+test("events the mod's queue drops past its 2048 are logged on the server's stderr by count and kind", async () => {
+  const warned = linkWarnings.length
+  const hold = { reached: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() }
+  heldEventsPost = hold
+  try {
+    await responseRow("row-before-the-hold", "held in flight")
+    await hold.reached.promise
+    for (let row = 0; row < 2_100; row += 1) await responseRow(`row-past-the-cap-${row}`, "queued")
+  } finally {
+    hold.release.resolve()
+  }
+  await until("the server's line of the dropped events", () => linkWarnings.length > warned)
+  const line = linkWarnings.slice(warned).join("\n")
+  expect(line).toContain("52 oldest events")
+  expect(line).toContain("append 52")
+  expect(line).toContain("2048")
 })

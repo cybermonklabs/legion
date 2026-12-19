@@ -1045,14 +1045,20 @@ after the bridge alone is killed, the old Claude Code ends a few seconds after t
 
 The mod starts separate event and request workers from `session.start`.
 Hooks queue events and wake the event worker, so HTTP calls do not inherit a cancelled turn's context.
-The event worker sends batches in order and can reconnect while the request worker holds its existing poll.
+The event worker sends events in order, as many to a post as fit, and can reconnect while the request worker holds its existing poll.
 Both workers share one bounded reconnect attempt.
 The request worker consumes each poll response before starting another poll, without abandoning requests or repeating session operations.
 The server holds a poll it has nothing to hand out for 5 s (`MOD_POLL_HOLD_MS`).
 Claude Code run headless (`claude -p`) waits for the poll in flight before it starts a turn queued behind another and before it exits, so each such moment costs it up to one hold.
 `CLAUDE_ENVOY_MOD_POLL_HOLD_MS` names a shorter hold, a whole number of milliseconds from 1 to 5000, which the real-binary tests that run Claude Code with Envoy on set to 250; the mod counts as connected for 10 s after its last poll whatever the hold.
 A command a person sent that is still running after 10 s gets a reply saying so before its output; `CLAUDE_ENVOY_COMMAND_WAITING_MS` names a shorter wait in the same way.
-A failed event batch is dropped rather than replayed.
+Claude Code 2.1.310 and 2.1.311 refuse a `$.http.fetch` body over 4,194,304 characters before it leaves the process, so no post of the mod's is longer (`MOD_POST_CHARS_MAX` in `hooks/mod-protocol.ts`).
+A step's snapshot holds the step's whole text so far, so each carries each text and reasoning part only as far as the live view shows it, 16,000 characters: an answer of any length then settles in the live view when its step ends.
+Any other event too long for a post, such as the row of a long answer or prompt, crosses in pieces, one post each, which the server joins before it reads the event.
+An answer to a request too long for a post goes as the reason it cannot be posted, and the server's request rejects with that reason.
+A post that fails all the same loses only the events it carried, which are not posted again; the rest go on after the reconnect.
+Where Claude Code refused that post, the mod tells the server in its next post, and the server's stderr names the post's size, the limit, how many events and answers were lost and Claude Code's error.
+The mod holds at most 2,048 events while it cannot post them and drops the oldest past that; its next post tells the server how many it dropped, by kind, and the server's stderr says so.
 An aborted turn is confirmed by its named `turn-complete` event, after the writer finishes any withdrawal note.
 A tmux Stop whose three seconds pass before that event cancels the armed withdrawal and waits for the mod's answer until four seconds after the press: where the mod already committed the withdrawal, it answers once the note is appended, and the Stop is answered as stopped.
 
