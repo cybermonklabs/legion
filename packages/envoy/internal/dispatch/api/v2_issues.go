@@ -1175,7 +1175,7 @@ func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	} else {
-		project, ok = s.requireSeenIssue(w, r, key)
+		project, ok = s.seenIssueProject(w, r, key)
 	}
 	if !ok {
 		return

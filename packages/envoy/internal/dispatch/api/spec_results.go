@@ -62,8 +62,9 @@ type specCheckResults struct {
 // recordSpecCheckResult is POST /api/v1/projects/{key}/results. Its caller is a CI job's results
 // token, one that names the run it was minted for: the route's caller rule (callerResultsToken)
 // admits no other credential, and the late caller gate holds the request to it once the project
-// check has answered (gateCallerRuleLate). A credential that names no run is refused here as that
-// rule refuses it, so the handler reads a run only off a credential that names one. The checks
+// check has answered (gateCallerRuleLate). The handler asks the rule's own test of the credential
+// (provesResultsToken) and refuses one it fails as the rule refuses it, so it reads a run only off
+// a results token's credential. The checks
 // here run in this order, each before anything is read of GitHub that it does not need: the body
 // names the four fields alone, well formed; its commit is the run's; the run's repository is the
 // project's default repository; GitHub names the run's check run at that commit; the graph logic
@@ -78,7 +79,7 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if actor.Credential == nil || actor.Credential.CI == nil {
+	if !provesResultsToken(actor.Credential) {
 		s.refuseCaller(w, r, callerRule{Kind: callerResultsToken})
 		return
 	}

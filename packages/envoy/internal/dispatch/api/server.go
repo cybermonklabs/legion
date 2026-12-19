@@ -1528,7 +1528,7 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // admits every full member (holdUntilPrivate).
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	return accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, s.decideBrokerToken(
-		s.refuseLimitedToken(apiRoute{}, s.socketGate(liveSocketPattern,
+		s.refuseLimitedToken(apiRoute{}, s.socketGate(liveSocketPattern, nil,
 			trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.requestViewerOf, s.writeAuthenticationError,
 				s.refuseUnstorableParameters(liveSocketPattern, serve))))))), s.clock(), s.deps.Logger)
 }
@@ -1546,7 +1546,7 @@ func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 func (s *server) documentSocketHandler(service documentSocket) http.HandlerFunc {
 	pattern := documentSocketPath.Pattern()
 	return accesslog.HandlerFuncOn(pattern, s.whileCallerResolves(s.signInStillReadsRoom,
-		s.socketGate(pattern, trackTransactions(s.holdUntilPrivate("GET "+pattern, s.browserViewer, s.writeHandlerError,
+		s.socketGate(pattern, service, trackTransactions(s.holdUntilPrivate("GET "+pattern, s.browserViewer, s.writeHandlerError,
 			s.refuseUnstorableParameters(pattern, s.seenDocumentSocket(service)))))), s.clock(), s.deps.Logger)
 }
 

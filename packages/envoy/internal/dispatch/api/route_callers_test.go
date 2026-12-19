@@ -189,14 +189,16 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 // callerCase is one request a caller gate judges: the caller the gate reads (on the request's
 // context, as decideBrokerToken and the limited-token gate leave it), whether a DPoP-bound token
 // presents it, which is what makes its session a proved one, the path values and body the request
-// carries, and the answer the gate gives: admitted to the layer behind it, or refused with code,
-// under the challenge challenge where it names one.
+// carries, the Content-Length it declares where that is not the body's (length), and the answer
+// the gate gives: admitted to the layer behind it, or refused with code, under the challenge
+// challenge where it names one.
 type callerCase struct {
 	why       string
 	caller    resolvedCaller
 	dpop      bool
 	path      map[string]string
 	body      string
+	length    int64
 	admitted  bool
 	refusal   apicode.Code
 	challenge string
@@ -282,6 +284,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a broker token proving the path's session", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: "{}", admitted: true},
 			{why: "a broker token proving the path's session, whose body names another", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: strangerBody, refusal: apicode.ActorSessionMismatch},
 			{why: "a broker token proving the path's session, whose upload past the bound names another", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: longStrangerUpload, admitted: true},
+			{why: "a broker token proving the path's session, whose upload declares a length past the bound and names another", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: strangerBody, length: maxJSONRequestBytes + 1, admitted: true},
 			{why: "the shared token, which proves no session", caller: shared, path: map[string]string{"session_id": "s-2"}, admitted: true},
 		}},
 		{"POST /api/v1/going/requests", []callerCase{
@@ -381,6 +384,9 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 				})))
 				request := httptest.NewRequest(route.Method, route.Pattern, strings.NewReader(c.body))
 				request.Header.Set("Content-Type", "application/json")
+				if c.length != 0 {
+					request.ContentLength = c.length
+				}
 				if c.dpop {
 					request.Header.Set("Authorization", "DPoP presented")
 				}

@@ -140,13 +140,10 @@ func (s *server) listArtifactSubscribers(w http.ResponseWriter, r *http.Request)
 // An issue no row holds and an issue of a project the caller does not see are one answer, 404
 // ISSUE_NOT_FOUND, written here. Both versions of the issue's list call it first for every caller,
 // and the late part of the caller rule of both versions of its removal for a caller that removes
-// without the person scope (removesAsPerson, gateCallerRuleLate), before any other refusal and
-// before the listener is asked; the removal's handler reads the project that check carries
-// (seenIssueKey) rather than reading the issue again.
+// without the person scope (removesAsPerson, gatePathSession), before any other refusal and before
+// the listener is asked; that part carries the project to the removal's handler (seenIssueProject),
+// which reads the issue no second time.
 func (s *server) requireSeenIssue(w http.ResponseWriter, r *http.Request, key string) (string, bool) {
-	if seen, carried := r.Context().Value(seenIssueKey{}).(seenIssue); carried && seen.key == key {
-		return seen.project, true
-	}
 	caller, _, ok := s.admittedCaller(w, r)
 	if !ok {
 		return "", false
@@ -159,11 +156,28 @@ func (s *server) requireSeenIssue(w http.ResponseWriter, r *http.Request, key st
 }
 
 // seenIssueKey carries the issue the late part of a subscriber removal's caller rule held to the
-// caller's sight (requireSeenIssue, gateCallerRuleLate), with its project.
+// caller's sight (requireSeenIssue, gatePathSession), with its project.
 type seenIssueKey struct{}
 
 // seenIssue is the issue key and its stored project, as seenIssueKey carries them.
 type seenIssue struct{ key, project string }
+
+// errNoSeenIssue is the fault of an issue's subscriber removal whose handler reads the issue the
+// late caller gate held its caller to on a request that carries none (seenIssueProject).
+var errNoSeenIssue = errors.New("api: an issue's subscriber removal reached its handler with no issue its caller rule held the caller to")
+
+// seenIssueProject is the project of the issue key that the late part of the caller rule of an
+// issue's subscriber removal held a caller that removes without the person scope to, as it carries
+// it (seenIssueKey, gatePathSession). A request that carries none never passed that part, the
+// server's own fault, answered 500 through writeHandlerError, and ok is false.
+func (s *server) seenIssueProject(w http.ResponseWriter, r *http.Request, key string) (project string, ok bool) {
+	seen, carried := r.Context().Value(seenIssueKey{}).(seenIssue)
+	if !carried || seen.key != key {
+		s.writeHandlerError(w, r, errNoSeenIssue)
+		return "", false
+	}
+	return seen.project, true
+}
 
 func (s *server) subscriberIssueProject(w http.ResponseWriter, r *http.Request, key string) (string, bool) {
 	project, _, err := issueProject(r.Context(), s.deps.Store.Pool, key)
@@ -346,7 +360,7 @@ func (s *server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request)
 	}
 	var project string
 	if !person {
-		project, ok = s.requireSeenIssue(w, r, key)
+		project, ok = s.seenIssueProject(w, r, key)
 		if !ok {
 			return
 		}
@@ -429,11 +443,19 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 			return model.Actor{}, false
 		}
 		return actSessionFromBody(w, r, acting, named)
-	default:
+	case sessionErr != nil:
 		s.writeHandlerError(w, r, sessionErr)
+		return model.Actor{}, false
+	default:
+		s.writeHandlerError(w, r, errRemoverOfAnotherSession)
 		return model.Actor{}, false
 	}
 }
+
+// errRemoverOfAnotherSession is the fault of a subscriber removal whose handler meets a caller that
+// holds no person scope and acts as a session other than the path's, which the route's caller rule
+// refused before the handler (callerSubscriptionRemover, gatePathSession).
+var errRemoverOfAnotherSession = errors.New("api: a subscriber removal reached its handler acting as a session other than the path's, which its caller rule refuses")
 
 // subscriptionRemoverV1 is subscriptionRemover for the /api/v1 subscriber DELETEs, which read
 // their optional body actorInput here (decodeOptionalJSON) after the caller gate and, where the

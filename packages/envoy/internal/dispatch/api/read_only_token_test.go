@@ -127,16 +127,25 @@ func readOnlyTable() []apiRoute {
 
 // readOnlyWalkToken is one read-only token the walks below send: what a failure calls it, the
 // token, the cut it carries (empty for none), the caller and the credential Dispatch makes of it,
-// and whether it is a personal token, which its agent presents as a bearer, rather than one the
-// stub broker answers for, which its holder presents under DPoP (presenting).
+// whether it is a personal token, which its agent presents as a bearer, rather than one the stub
+// broker answers for, which its holder presents under DPoP (presenting), and whether the covered
+// repositories' rule admits it (readOnlyServiceAloneTokens).
 type readOnlyWalkToken struct {
-	name       string
-	token      string
-	cut        string
-	actor      model.Actor
-	credential *model.Credential
-	personal   bool
+	name                      string
+	token                     string
+	cut                       string
+	actor                     model.Actor
+	credential                *model.Credential
+	personal                  bool
+	servesCoveredRepositories bool
 }
+
+// readOnlyServiceAloneTokens names each read-only token the covered repositories' rule
+// (callerServiceAlone) admits, stated here rather than read off the rule's own test: the token
+// narrowed from a pod's entry that names no person, which names a service, no person and, under
+// the project scope named, no project, as the broker token of an account entry does. Every other
+// read-only token names a person, or names its service under the project scope none or person.
+var readOnlyServiceAloneTokens = []string{"the token narrowed from a pod-entry-no-person"}
 
 // readOnlyWalkTokens is every kind of read-only token Dispatch serves. The broker's, each said to
 // the rig's stub broker for caller's key: the read entry's token (the project scope none beside
@@ -176,10 +185,16 @@ func readOnlyWalkTokens(t *testing.T, rig *brokerTokenRig, caller *brokerCaller)
 		if cut != "" {
 			cuts++
 		}
-		tokens = append(tokens, readOnlyWalkToken{name: name, token: token, cut: cut, actor: actor, credential: actor.Credential})
+		tokens = append(tokens, readOnlyWalkToken{name: name, token: token, cut: cut, actor: actor, credential: actor.Credential,
+			servesCoveredRepositories: slices.Contains(readOnlyServiceAloneTokens, name)})
 	}
 	if cuts == 0 {
 		t.Fatal("no token the walk sends carries a cut, and one must")
+	}
+	for _, name := range readOnlyServiceAloneTokens {
+		if _, sent := answers[name]; !sent {
+			t.Fatalf("readOnlyServiceAloneTokens names %q, which is no token the walk sends", name)
+		}
 	}
 	return append(tokens, readOnlyPersonalTokens(t, rig)...)
 }
@@ -259,7 +274,7 @@ func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 	case callerBrowser, callerProjectRepositoryReader:
 		return readWalkRuleRefusal
 	case callerServiceAlone:
-		if !provesServiceAlone(token.actor) {
+		if !token.servesCoveredRepositories {
 			return readWalkRuleRefusal
 		}
 	case callerUnscoped:

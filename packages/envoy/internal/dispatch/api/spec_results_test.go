@@ -1268,9 +1268,9 @@ func TestAForgedAccessTokenIsRefusedAtTheRoute(t *testing.T) {
 
 // TestOnlyAResultsTokenWritesTheRoute: a session's own broker token of the project, and a
 // person's cookie, are refused the route: only a CI job's results token writes a result there.
-// The handler holds the same line behind the route's rule: handed a caller whose credential names
-// no run, as a rule widened by mistake would hand it one, it refuses that caller as the rule does
-// and reads no run.
+// The handler holds the same line behind the route's rule: handed a caller whose credential is no
+// results token, one that names no run or one that names a run and is not results-only, as a rule
+// widened by mistake would hand it one, it refuses that caller as the rule does and reads no run.
 func TestOnlyAResultsTokenWritesTheRoute(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)
@@ -1284,6 +1284,8 @@ func TestOnlyAResultsTokenWritesTheRoute(t *testing.T) {
 	for name, caller := range map[string]resolvedCaller{
 		"the shared token":     {actor: model.Actor{Credential: scopelessCredential}},
 		"no credential at all": {actor: model.Actor{Kind: "session", ID: "s-1"}},
+		"a credential that names a run and is no results token": {actor: model.Actor{Owner: new("alice@example.com"),
+			Credential: &model.Credential{CI: &oauthwire.Run{Repository: "example-org/example-repo", CheckRun: 1}}}},
 	} {
 		request := brokerRequest(t, http.MethodPost, "/api/v1/projects/"+specResultsProject+"/results", passOf(probeCheck), "", "")
 		request.SetPathValue("key", specResultsProject)
