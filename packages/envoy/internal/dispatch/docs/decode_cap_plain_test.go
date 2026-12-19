@@ -7,7 +7,7 @@
 // carried its resident memory from 0.8 GB to 9.5 GB. Each drives one goroutine over its fixture
 // and then checks a figure or a refusal; what the detector could catch in the writes they drive -
 // the room's settlement, its sweep, its stamp - the tests of decode_cap_test.go drive over a small
-// document. docs_norace_test, a plain build (BUILD.bazel), runs them.
+// document. docs_norace_decode_cap_test, a plain build (BUILD.bazel), runs them.
 
 package docs
 

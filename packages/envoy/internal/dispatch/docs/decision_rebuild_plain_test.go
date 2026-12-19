@@ -2,8 +2,8 @@
 
 // The decisions step reaches the upload's rebuild only past maxUpdateItems, the fixed decode cap
 // of 1 << 20 items. This history cannot shrink under the race detector. The full-size proof and
-// its controls run in docs_norace_test, a plain build (BUILD.bazel); upload_rebuild_test.go keeps
-// the shared rebuild's concurrent paths under the detector.
+// its controls run in docs_norace_decode_cap_test, a plain build (BUILD.bazel);
+// upload_rebuild_test.go keeps the shared rebuild's concurrent paths under the detector.
 
 package docs
 
