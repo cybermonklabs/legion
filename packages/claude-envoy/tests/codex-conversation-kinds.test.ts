@@ -1311,26 +1311,30 @@ const functionCall = (id: string, name: string, args: object): object => ({
   },
 })
 
-// The rollout's record of a turn's end is a turn boundary: the shared publisher draws each call of
-// the turn with no result again, in its place, as incomplete.
-test("draws a call whose turn ended with no result again, in its place, as incomplete", async () => {
-  const frames = await rowsFor([
-    turnStarted("turn-stopped"),
-    functionCall("stopped", "exec_command", { cmd: "sleep 60" }),
-    {
-      type: "event_msg",
-      payload: { reason: "interrupted", turn_id: "turn-stopped", type: "turn_aborted" },
-    },
-  ])
-  const drawn = frames.flatMap((frame) =>
-    frame.kind === "message" && frame.message.id === "fc_stopped" ? [frame.message] : [],
-  )
-  expect(drawn.map((message) => message.parts)).toEqual([
-    [expect.objectContaining({ kind: "execute", status: "in_progress", title: "sleep 60" })],
-    [expect.objectContaining({ kind: "execute", status: "incomplete", title: "sleep 60" })],
-  ])
-  expect(drawn[1]?.at).toBe(drawn[0]?.at)
-})
+// Each of the rollout's records of a turn's end is a turn boundary: the shared publisher draws
+// each call of the turn with no result again, in its place, as incomplete.
+const turnEnds = [
+  ["turn_aborted", { reason: "interrupted", turn_id: "turn-stopped", type: "turn_aborted" }],
+  ["task_complete", { turn_id: "turn-stopped", type: "task_complete" }],
+] as const
+test.each(turnEnds)(
+  "draws a call whose turn ended with no result again at its %s, in its place, as incomplete",
+  async (_record, payload) => {
+    const frames = await rowsFor([
+      turnStarted("turn-stopped"),
+      functionCall("stopped", "exec_command", { cmd: "sleep 60" }),
+      { type: "event_msg", payload },
+    ])
+    const drawn = frames.flatMap((frame) =>
+      frame.kind === "message" && frame.message.id === "fc_stopped" ? [frame.message] : [],
+    )
+    expect(drawn.map((message) => message.parts)).toEqual([
+      [expect.objectContaining({ kind: "execute", status: "in_progress", title: "sleep 60" })],
+      [expect.objectContaining({ kind: "execute", status: "incomplete", title: "sleep 60" })],
+    ])
+    expect(drawn[1]?.at).toBe(drawn[0]?.at)
+  },
+)
 
 // A row shaped as a person's, such as an Envoy message handed over while the turn runs, ends no
 // turn: only the rollout's record of a turn's end, or the end of the process that wrote it, does.

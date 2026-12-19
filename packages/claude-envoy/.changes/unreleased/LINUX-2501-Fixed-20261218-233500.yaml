@@ -11,9 +11,11 @@ body: |-
   and its card alike. A call left with no result reads incomplete once Codex records its turn's end
   (`task_complete`, `turn_aborted`) or the earlier Codex process that wrote it has ended, also in a
   session taken up later, on a page and, once a subagent has ended, on its card and page; a row
-  that comes while a call runs ends no turn. A subagent whose turn failed reads failed, and a
+  that comes while a call runs ends no turn, and neither does a plugin that starts again while the
+  same Codex process runs. A subagent whose turn failed reads failed, and a
   `send_message_to_thread`, a `wait_threads`, a `fork_thread`, or a `create_thread` that failed or
-  was cut off is a call titled by its tool's name that asks for no task; a `send_message_to_thread`
+  was cut off is a call titled by its tool's name that asks for no task, on a subagent's card as
+  on its page; a `send_message_to_thread`
   or `wait_threads` result is tied to the task it acted on only where this session started that
   task. A V2 message reads as ciphertext unless its call's record says nothing of it was encrypted
   (an empty `encrypted_function_args`), as Codex decides itself, never by its look. A queued line
@@ -34,7 +36,8 @@ body: |-
   result that lists a picture now holds the `[image]` line in the picture's place for viewers older
   than the list, as the other publishers write it, so a line `[image]` of the tool's own stays
   shown. A code-mode script's nested picture view is titled by the picture's path, not the `file:`
-  URI Codex 0.171.0 records.
+  URI Codex 0.171.0 records. A subagent's page now lists the pictures its rows hold, as the
+  session's rows do, with their bytes read again from the subagent's own rollout.
 time: 2026-12-18T23:35:00Z
 custom:
   Issue: LINUX-2501

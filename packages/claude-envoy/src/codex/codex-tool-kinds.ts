@@ -254,25 +254,29 @@ export function readCodexCursor(body: string): CodexCursor | undefined {
   return isCount(end) ? { end, thread } : undefined
 }
 
-/** The name a picture of a row is listed under (`AgentStreamHostImage.locator`): the row's key in
- *  the rollout's index (`agentStreamKey`) and the place of its part in the row's line. */
-export function codexImageLocator(key: string, part: number): string {
-  return JSON.stringify([key, part])
+/** The name a picture of a row is listed under (`AgentStreamHostImage.locator`): the row's key
+ *  (`agentStreamKey`) and the place of its part in the row's line, `[key, part]`, and for a row
+ *  of the subagent `thread`'s own rollout, `[key, part, thread]`. */
+export function codexImageLocator(key: string, part: number, thread?: string): string {
+  return JSON.stringify(thread === undefined ? [key, part] : [key, part, thread])
 }
 
-/** The row's key and the part `locator` names, or undefined for one this session did not list. */
+/** The row's key, the part and the subagent's thread `locator` names, or undefined for one this
+ *  session did not list. */
 export function readCodexImageLocator(
   locator: string,
-): { readonly key: string; readonly part: number } | undefined {
+): { readonly key: string; readonly part: number; readonly thread?: string } | undefined {
   let parsed: unknown
   try {
     parsed = JSON.parse(locator)
   } catch {
     return undefined
   }
-  if (!Array.isArray(parsed) || parsed.length !== 2) return undefined
-  const [key, part] = parsed as unknown[]
-  return typeof key === "string" && isCount(part) ? { key, part } : undefined
+  if (!Array.isArray(parsed) || parsed.length < 2 || parsed.length > 3) return undefined
+  const [key, part, thread] = parsed as unknown[]
+  if (typeof key !== "string" || !isCount(part)) return undefined
+  if (parsed.length === 2) return { key, part }
+  return typeof thread === "string" ? { key, part, thread } : undefined
 }
 
 function words(value: unknown): string | undefined {
@@ -781,9 +785,10 @@ export function codexCallFields(
         ? item.server
         : facts?.namespace
   const kind = codexToolKind(name, namespace)
-  const own: AgentStreamToolStatus =
-    item === undefined ? "in_progress" : (itemStatus(item) ?? "completed")
-  const status = settledCallStatus(own, turnEnded) ?? own
+  const status = settledCallStatus(
+    item === undefined ? "in_progress" : (itemStatus(item) ?? "completed"),
+    turnEnded,
+  )
   const described =
     item === undefined
       ? fromArguments(name, namespace, args, facts?.plaintextArguments === true)
@@ -795,7 +800,7 @@ export function codexCallFields(
   const startedAt = item?.startedAt ?? dated(facts?.at)
   return {
     kind,
-    status,
+    ...(status !== undefined && { status }),
     ...(title && { title }),
     ...(startedAt !== undefined && { startedAt }),
     ...(view && { view }),
@@ -826,13 +831,15 @@ export function codexResultFields(
   }
 }
 
-/** The pictures `images` of the row `message`, each listed by the row's key and its part. */
+/** The pictures `images` of the row `message`, each listed by the row's key and its part, and by
+ *  the subagent `thread` a row of a subagent's own rollout names (`codexChildRows`). */
 function listedImages(images: unknown, message: unknown): AgentStreamHostImage[] | undefined {
   const key = agentStreamKey(message)
   if (!Array.isArray(images) || key === null) return undefined
+  const thread = record(message)?.["thread"]
   return (images as readonly CodexImage[]).map((image) => ({
     bytes: image.bytes,
-    locator: codexImageLocator(key, image.part),
+    locator: codexImageLocator(key, image.part, typeof thread === "string" ? thread : undefined),
     mimeType: capAgentStreamLine(image.mimeType),
   }))
 }

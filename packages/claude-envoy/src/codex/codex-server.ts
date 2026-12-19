@@ -64,7 +64,7 @@ import {
 } from "../envoy-channel-server"
 import { inboundOffChannelSession } from "../envoy-off"
 import { channelConnectionName, installedPluginVersion } from "../installed-build"
-import { processStarted, SessionIdentity } from "../session-identity"
+import { processStarted, processStartedAt, SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { gatedStderr } from "../stop-gates"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
@@ -1625,6 +1625,8 @@ function startCodexThreadRuntime(
           stream?.useConnection(next)
         },
       })
+      // Only a record of this Codex process shows that it writes the session's rollout.
+      const codexStarted = recordOfProcess(bound, codexPid) ? processStartedAt(codexPid) : undefined
       stream = startCodexAgentStream({
         connection,
         liveView: dialled.liveView,
@@ -1633,6 +1635,7 @@ function startCodexThreadRuntime(
         ...(admission === undefined
           ? {}
           : { admitted: (next: string) => admission.admitted(next) }),
+        ...(codexStarted === undefined ? {} : { codexStarted }),
       })
       // Learn the turn state before accepting forwarded deliveries through the listener.
       follow(bound.session_id, bound.transcript_path)

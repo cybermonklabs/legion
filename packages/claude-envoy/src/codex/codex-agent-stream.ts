@@ -4,7 +4,7 @@ import {
   type AgentStreamHistoryPage,
   agentStreamFramesSubject,
 } from "@legion/contracts"
-import { AgentStreamPublisher, agentStreamKey } from "@legion/pi-shared/agent-stream"
+import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import type { ChannelConnection } from "../channel-topics"
 import { controlSubscription } from "../control-subscription"
 import { dated } from "../record-times"
@@ -17,6 +17,7 @@ import {
   type CodexRowContext,
   type CodexToolItemEvent,
   callArguments,
+  codexChildRowLine,
   codexChildRows,
   codexRow,
 } from "./codex-rows"
@@ -80,8 +81,9 @@ export interface CodexAgentStream {
    *  it. What was drawn before goes. */
   attachRollout(rollout: CodexRollout): void
   /** The rollout's follower has read every line the attached rollout held when it began to follow
-   *  it (`followRollout`): those written before this process began to follow the session are an
-   *  earlier process's, whose turn under way ended with it. */
+   *  it (`followRollout`): those written before the Codex process that writes the session's
+   *  records started are an earlier process's, whose turn under way ended with it
+   *  (`CodexAgentStreamOptions.codexStarted`). */
   caughtUp(): void
   rebind(sessionId: string): void
   /** The session's NATS connection closed for good and the server opened `connection` in its
@@ -108,6 +110,10 @@ export interface CodexAgentStreamOptions {
   /** Whether a viewer can take this session: false over the listener's relay socket, which
    *  carries no agent stream (`ControlSubscriptionOptions.liveView`). True by default. */
   readonly liveView?: boolean
+  /** When the Codex process that writes the session's records started (`processStartedAt`): a
+   *  plugin started again, or handed the session, while that process runs follows the turn it
+   *  runs. Where it is absent, this stream's own start stands in for it. */
+  readonly codexStarted?: number
 }
 
 /** The most commands this stream keeps redrawing once Codex completes their records: Codex keeps
@@ -149,9 +155,10 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     },
   })
   const mint = (body: string): string | undefined => publisher.mintCursor(body)
-  /** When this process began to follow the session: a record written before it is an earlier
-   *  process's, whose work that ends with no record of its end ended with that process. */
-  const since = now()
+  /** When the Codex process that writes the session's records started, else this stream: a record
+   *  written before it is an earlier process's, whose turn under way, and whose work that ends
+   *  with no record of its end, ended with that process. */
+  const since = options.codexStarted ?? now()
   /** The calls whose status the session's work moved while the stream took its latest event,
    *  each drawn again once that event is taken (`redrawMoved`), but one whose result it drew anew,
    *  which reads the work as it is. */
@@ -208,10 +215,9 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
    *  that lists the writable roots, before the environment item that names them
    *  (core/src/context_manager/updates.rs:32-60, core/src/session/world_state.rs:161-241). */
   let opening: Taken[] | undefined
-  /** Where the newest row drawn stands in the conversation order (`placeOf`), and the newest of
-   *  those read from a record an earlier process wrote (`since`): a turn's end, and that
-   *  process's, is a turn boundary there (`turnEnded`). */
-  let newest: number | undefined
+  /** Where the newest row read from a record an earlier process wrote (`since`) stands in the
+   *  conversation order (`newestPlace`): that process's end is a turn boundary there
+   *  (`caughtUp`). */
   let earlier: number | undefined
 
   const framesSubject = (): string => agentStreamFramesSubject(session)
@@ -224,9 +230,6 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   const draw = (row: CodexRow, source: CodexRowSource | undefined): void => {
     if (!publisher.record(framesSubject(), row.message, false, row.dispatchMessageId)) return
     rollout?.drawn(row, source)
-    const key = agentStreamKey(row.message)
-    const place = key === null ? undefined : publisher.placeOf(key)
-    if (place !== undefined) newest = Math.max(newest ?? place, place)
     const toolCallId = row.message["toolCallId"]
     if (row.message.role === "toolResult" && typeof toolCallId === "string") {
       moved.delete(toolCallId)
@@ -292,13 +295,31 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     return answer
   }
 
+  /** The words of the rollout of the subagent `thread` the session started, as they are now. */
+  const childRollout = async (thread: string): Promise<string | undefined> => {
+    const path = subagents.path(thread)
+    if (path === undefined) return undefined
+    try {
+      return await readFile(path, "utf8")
+    } catch {
+      return undefined
+    }
+  }
+
   /** The base64 bytes of the picture `locator` names (`codexImageLocator`), read again from the
-   *  line of its row. */
+   *  line of its row: in the session's rollout, or in the rollout of the subagent it names. */
   const imageData = async (locator: string): Promise<string | undefined> => {
     const named = readCodexImageLocator(locator)
-    const read = named === undefined ? undefined : rollout?.rowRead(named.key)
-    const line = read === undefined ? undefined : await rollout?.lineText(read)
-    return line === undefined || named === undefined ? undefined : lineImage(line, named.part)?.data
+    if (named === undefined) return undefined
+    let line: string | undefined
+    if (named.thread === undefined) {
+      const read = rollout?.rowRead(named.key)
+      line = read === undefined ? undefined : await rollout?.lineText(read)
+    } else {
+      const raw = await childRollout(named.thread)
+      line = raw === undefined ? undefined : codexChildRowLine(raw, named.thread, named.key)
+    }
+    return line === undefined ? undefined : lineImage(line, named.part)?.data
   }
 
   /** A page of the rows of the subagent `cursor` names, read from its rollout as it is now, each
@@ -307,15 +328,9 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     sessionID: string,
     cursor: CodexCursor,
   ): Promise<AgentStreamHistoryPage | undefined> => {
-    const path = subagents.path(cursor.thread)
-    if (path === undefined) return undefined
-    let raw: string
-    try {
-      raw = await readFile(path, "utf8")
-    } catch {
-      return undefined
-    }
-    const rows = codexChildRows(raw)
+    const raw = await childRollout(cursor.thread)
+    if (raw === undefined) return undefined
+    const rows = codexChildRows(raw, cursor.thread)
     return publisher.adapterPage(
       sessionID,
       cursor.end === undefined ? rows : rows.slice(0, cursor.end),
@@ -438,11 +453,13 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
           publishSettings()
         }
         return
-      case "turn-ended":
+      case "turn-ended": {
         calls.clear()
         items.clear()
-        if (newest !== undefined) publisher.turnEnded(framesSubject(), newest)
+        const through = publisher.newestPlace()
+        if (through !== undefined) publisher.turnEnded(framesSubject(), through)
         return
+      }
       case "tool-call": {
         toolNames.set(event.callId, event.name)
         const place = at(event.at)
@@ -555,7 +572,6 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     running.clear()
     moved.clear()
     allocated = 0
-    newest = undefined
     earlier = undefined
     paginated = false
     context = { model: context.model, paths: [] }
@@ -587,7 +603,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       take(taken)
       redrawMoved()
       const written = "at" in event ? dated(event.at) : undefined
-      if (written !== undefined && written < since) earlier = newest
+      if (written !== undefined && written < since) earlier = publisher.newestPlace()
       if (event.kind === "turn-started") opening = []
     },
     caughtUp() {

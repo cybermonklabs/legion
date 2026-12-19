@@ -12,7 +12,7 @@ import {
   AgentWork,
   type AgentWorkEnd,
   type AgentWorkResult,
-  settledCallStatus,
+  cardCallStatus,
 } from "@legion/pi-shared/agent-work"
 import { dated, when } from "../record-times"
 import type { CodexToolItem } from "./codex-tool-items"
@@ -37,12 +37,24 @@ type ToolCallEvent = Extract<CodexTranscriptEvent, { kind: "tool-call" }>
 type ToolResultEvent = Extract<CodexTranscriptEvent, { kind: "tool-result" }>
 
 /** One of a child's last calls, by its id, which its result finds it by; `recorded` once the record
- *  Codex completed for it gave its status, and `answered` once its output came. */
+ *  Codex completed for it gave its status, and `answered` once its output came. `unanswered` is the
+ *  call as it reads once its turn ended with no result to it (`codexCallFields`' `turnEnded`). */
 interface RecentCall {
   readonly id: string
   call: AgentStreamSubagentCall
+  readonly unanswered: AgentStreamSubagentCall
   recorded?: true
   answered?: true
+}
+
+/** The call of the tool `name` with the fields `fields`, as a child's card lists it. */
+function cardCall(name: string, fields: AgentStreamToolCallFields): AgentStreamSubagentCall {
+  return {
+    toolName: capAgentStreamLine(name),
+    ...(fields.kind !== undefined && { kind: fields.kind }),
+    ...(fields.title !== undefined && { title: fields.title }),
+    ...(fields.status !== undefined && { status: fields.status }),
+  }
 }
 
 /** What the session keeps of a child beside its state, which the session's work derives. */
@@ -134,11 +146,11 @@ function callTask(call: ToolCallEvent | undefined): string | undefined {
  * record ends it. A record Codex wrote before the output leaves no job to start.
  *
  * The server stops with the Codex process it follows, so no record of that process's end is
- * read. Records written before this process began to follow the session (`since`) are an earlier
- * process's, which ended by then (`processGone`), so work they start ends with it, as incomplete,
- * and only a record of how it ended, or one written since that says it runs, changes that: a
- * turn's start, a running report, or a call or words of the child's own, since the server can
- * start again while Codex runs on.
+ * read. Records written before `since`, the start of that Codex process (else of this server,
+ * where it cannot be read), are an earlier process's, which ended by then (`processGone`), so
+ * work they start ends with it, as incomplete, and only a record of how it ended, or one written
+ * since that says it runs, changes that: a turn's start, a running report, or a call or words of
+ * the child's own.
  *
  * A call's result lists, as its children, the threads its record started and those a
  * `send_message_to_thread` or `wait_threads` record names, only where the session started them
@@ -342,15 +354,13 @@ export class CodexSubagents implements CodexCallWork {
         }
         this.#ranSince(thread, dated(event.at))
         child.calls.set(event.callId, event.name)
-        this.#called(
-          child,
-          event.callId,
-          event.name,
-          codexCallFields(event.name, args, {
-            at: event.at,
-            ...(event.namespace !== undefined && { namespace: event.namespace }),
-            ...(event.plaintextArguments && { plaintextArguments: true }),
-          }),
+        const facts = {
+          at: event.at,
+          ...(event.namespace !== undefined && { namespace: event.namespace }),
+          ...(event.plaintextArguments && { plaintextArguments: true as const }),
+        }
+        this.#called(child, event.callId, event.name, (turnEnded) =>
+          codexCallFields(event.name, args, facts, turnEnded),
         )
         return true
       }
@@ -365,11 +375,8 @@ export class CodexSubagents implements CodexCallWork {
         // A hosted call's record comes before the call, which counts it.
         if (!isCodexCallItem(item) || isHostedItem(item)) return touched
         const name = codexItemTool(item)
-        this.#called(
-          child,
-          event.id,
-          name,
-          codexCallFields(name, undefined, { at: event.at, item }),
+        this.#called(child, event.id, name, (turnEnded) =>
+          codexCallFields(name, undefined, { at: event.at, item }, turnEnded),
         )
         return true
       }
@@ -379,12 +386,7 @@ export class CodexSubagents implements CodexCallWork {
         }
         const recent = child.recentCalls.find((entry) => entry.id === event.callId)
         if (recent !== undefined) recent.answered = true
-        const { status } = this.#work.result(event.callId, { status: "completed" })
-        return (
-          ((status === "completed" || status === "failed" || status === "incomplete") &&
-            this.#settled(child, event.callId, status, false)) ||
-          touched
-        )
+        return this.#settled(child, event.callId, "completed", false) || touched
       }
       default:
         return touched
@@ -425,13 +427,16 @@ export class CodexSubagents implements CodexCallWork {
     return { list, omitted: this.#work.omitted, runningOmitted: this.#work.runningOmitted }
   }
 
-  /** The child's call `recent` as its card shows it: with the status the work it started gives
-   *  it, else its own (`AgentWork.result`), and `incomplete` where it has no result and the child
-   *  has ended (`settledCallStatus`). */
-  #cardCall({ answered, call, id }: RecentCall, childEnded: boolean): AgentStreamSubagentCall {
-    const own =
-      call.status === undefined ? undefined : this.#work.result(id, { status: call.status })
-    const status = settledCallStatus(own?.status, childEnded && answered !== true)
+  /** The child's call `recent` as its card shows it (`cardCallStatus`): where it has no result
+   *  and the child has ended, as it reads once its turn ended (`unanswered`). */
+  #cardCall(
+    { answered, call, id, unanswered }: RecentCall,
+    childEnded: boolean,
+  ): AgentStreamSubagentCall {
+    const status = cardCallStatus(this.#work, id, call.status, answered === true, childEnded)
+    if (childEnded && answered !== true && status === "incomplete") {
+      return { ...unanswered, status }
+    }
     return status === undefined || status === call.status ? call : { ...call, status }
   }
 
@@ -470,9 +475,9 @@ export class CodexSubagents implements CodexCallWork {
   }
 
   /** A row of the child `thread`'s own, a call or its words, written at `at`, says it runs where
-   *  this process followed the session when it was written: this server can start again while
-   *  Codex runs on, so a turn that began before `since` still runs where its rows go on after it.
-   *  Whether its state changed. */
+   *  the Codex process this server follows wrote it (`since`), so a turn that began before an
+   *  earlier process ended runs again only where its rows go on after it. Whether its state
+   *  changed. */
   #ranSince(thread: string, at: number | undefined): boolean {
     return at !== undefined && at >= this.#since && this.#work.running(thread, at)
   }
@@ -513,17 +518,21 @@ export class CodexSubagents implements CodexCallWork {
     return this.#ended(thread, state, at, state === "incomplete" ? undefined : message)
   }
 
-  #called(child: Child, id: string, name: string, fields: AgentStreamToolCallFields): void {
+  /** The child's call `id` of the tool `name`, its fields `describe(turnEnded)`. */
+  #called(
+    child: Child,
+    id: string,
+    name: string,
+    describe: (turnEnded: boolean) => AgentStreamToolCallFields,
+  ): void {
     child.toolCount += 1
-    const call: AgentStreamSubagentCall = {
-      toolName: capAgentStreamLine(name),
-      ...(fields.kind !== undefined && { kind: fields.kind }),
-      ...(fields.title !== undefined && { title: fields.title }),
-      ...(fields.status !== undefined && { status: fields.status }),
+    const fields = describe(false)
+    const recent: RecentCall = {
+      call: cardCall(name, fields),
+      id,
+      unanswered: cardCall(name, describe(true)),
     }
-    child.recentCalls = [...child.recentCalls, { call, id }].slice(
-      -AGENT_STREAM_TOOL_LIMITS.recentCalls,
-    )
+    child.recentCalls = [...child.recentCalls, recent].slice(-AGENT_STREAM_TOOL_LIMITS.recentCalls)
     child.activity = capAgentStreamText(
       fields.title ?? name,
       AGENT_STREAM_TOOL_LIMITS.activityChars,

@@ -1,3 +1,4 @@
+import { agentStreamKey } from "@legion/pi-shared/agent-stream"
 import { redactFields } from "../claude-transcript-events"
 import type { CodexToolItem } from "./codex-tool-items"
 import {
@@ -292,34 +293,33 @@ export function codexRow(
   }
 }
 
-/** `event` without its pictures, which a page of a subagent's rows lists no bytes of. */
-function withoutImages<T extends { readonly images?: unknown }>(event: T): Omit<T, "images"> {
-  const { images: _images, ...rest } = event
-  return rest
+/** A row of a subagent's rollout, with the line of that rollout it was read from. */
+interface ChildRow {
+  readonly message: CodexRowMessage
+  readonly line: string
 }
 
-/**
- * The rows of a subagent's rollout `raw`, oldest first, read by the session's reader and drawn by
- * its projection, each at its own time or a millisecond after the row before it. A call's record
- * reaches its result as it does live, and a command whose record has yet to come reads as the
- * session's work says (`codexToolDescriber`); a nested call is a call and a result of its own. Its
- * pictures are left out (`withoutImages`).
- */
-export function codexChildRows(raw: string): CodexRowMessage[] {
+/** The rows of the subagent `thread`'s rollout `raw`, each with its line (`codexChildRows`). */
+function childRows(raw: string, thread: string): ChildRow[] {
   const read = transcriptReader()
   const events = raw
     .split("\n")
     .filter((line) => line !== "")
-    .flatMap((line) => read(line))
-    .flatMap((event): CodexTranscriptEvent[] =>
-      event.kind === "attachment-notes"
-        ? event.items.filter((item): item is CodexTranscriptEvent => item.kind !== "note")
-        : [event],
+    .flatMap((line) =>
+      read(line)
+        .flatMap((event): CodexTranscriptEvent[] =>
+          event.kind === "attachment-notes"
+            ? event.items.filter((item): item is CodexTranscriptEvent => item.kind !== "note")
+            : [event],
+        )
+        .map((event) => ({ event, line })),
     )
   const names = new Map<string, string>()
   const items = new Map<string, CodexToolItem>()
-  for (const event of events) if (event.kind === "tool-call") names.set(event.callId, event.name)
-  for (const event of events) {
+  for (const { event } of events) {
+    if (event.kind === "tool-call") names.set(event.callId, event.name)
+  }
+  for (const { event } of events) {
     if (event.kind === "tool-item" && names.has(event.id)) items.set(event.id, event.item)
   }
   let context: CodexRowContext = { model: undefined, paths: [] }
@@ -334,8 +334,11 @@ export function codexChildRows(raw: string): CodexRowMessage[] {
     )
     if (added.length > 0) context = { ...context, paths: [...context.paths, ...new Set(added)] }
   }
-  const rows: CodexRowMessage[] = []
-  for (const event of events) {
+  const rows: ChildRow[] = []
+  const push = (row: CodexRow, line: string): void => {
+    rows.push({ line, message: { ...row.message, thread } })
+  }
+  for (const { event, line } of events) {
     switch (event.kind) {
       case "paths":
         learn(event.values)
@@ -345,15 +348,13 @@ export function codexChildRows(raw: string): CodexRowMessage[] {
         break
       case "event":
         if (event.paths !== undefined) learn(event.paths)
-        rows.push(codexRow(event, place(event.at), context).message)
+        push(codexRow(event, place(event.at), context), line)
         break
       case "user":
-        rows.push(codexRow(withoutImages(event), place(event.at), context).message)
-        break
       case "assistant":
       case "reasoning":
       case "tool-call":
-        rows.push(codexRow(event, place(event.at), context).message)
+        push(codexRow(event, place(event.at), context), line)
         break
       case "tool-result": {
         const toolName = names.get(event.callId)
@@ -362,15 +363,15 @@ export function codexChildRows(raw: string): CodexRowMessage[] {
           ...(toolName !== undefined && { toolName }),
           ...(item !== undefined && { item }),
         }
-        rows.push(codexRow(withoutImages(event), place(event.at), context, facts).message)
+        push(codexRow(event, place(event.at), context, facts), line)
         break
       }
       case "tool-item": {
         const { item } = event
         if (names.has(event.id) || !isCodexCallItem(item)) break
         const nested = { ...event, item }
-        rows.push(codexRow({ item: nested, kind: "item-call" }, place(event.at), context).message)
-        rows.push(codexRow({ item: nested, kind: "item-result" }, place(event.at), context).message)
+        push(codexRow({ item: nested, kind: "item-call" }, place(event.at), context), line)
+        push(codexRow({ item: nested, kind: "item-result" }, place(event.at), context), line)
         break
       }
       default:
@@ -378,4 +379,21 @@ export function codexChildRows(raw: string): CodexRowMessage[] {
     }
   }
   return rows
+}
+
+/**
+ * The rows of the subagent `thread`'s rollout `raw`, oldest first, read by the session's reader
+ * and drawn by its projection, each at its own time or a millisecond after the row before it. A
+ * call's record reaches its result as it does live, and a command whose record has yet to come
+ * reads as the session's work says (`codexToolDescriber`); a nested call is a call and a result
+ * of its own. Each row names `thread`, which its pictures are listed under (`codexImageLocator`).
+ */
+export function codexChildRows(raw: string, thread: string): CodexRowMessage[] {
+  return childRows(raw, thread).map((row) => row.message)
+}
+
+/** The line of the subagent `thread`'s rollout `raw` that draws the row `key` (`agentStreamKey`),
+ *  where a line does: a picture of that row is read again from it. */
+export function codexChildRowLine(raw: string, thread: string, key: string): string | undefined {
+  return childRows(raw, thread).find((row) => agentStreamKey(row.message) === key)?.line
 }
