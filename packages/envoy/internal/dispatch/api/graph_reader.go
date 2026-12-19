@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var errSearchWithoutViewer = errors.New("search: caller's viewer was not resolved")
@@ -176,24 +177,18 @@ func (s *server) viewerAt(ctx context.Context, caller model.Actor) (model.Viewer
 	return s.requestViewer(withRequestViewer(ctx, caller))
 }
 
-// requestViewerKey is the request-context key of the projects the request's caller reads
-// (withRequestViewer). It is the one carrier of what a request's caller sees: the sight gate puts
-// it on the request and reads it (requestViewerOf), and every layer and handler behind reads that
-// read (requestViewer, viewerFrom).
+// requestViewerKey carries the original caller resolution. Holds read the effective viewer from
+// the store's context instead, so a scoped write may change it without changing the caller's read.
 type requestViewerKey struct{}
 
-// lazyViewer is the projects caller reads now, read the first time a read asks for them
-// (requestViewer) and kept for every later one; read reports, once it has been, that viewer and
-// err hold that read (viewerFrom). hold, where the sight gate set it on a project-scoped
-// credential's write (holdListedProject), is that viewer seeing the project the token names as
-// well, which the handler's holds read in its place (viewerFrom); requestViewer answers viewer.
+// lazyViewer keeps the caller's original viewer and its read, once per request. A hold's effective
+// viewer is carried by the store instead; requestViewer still answers the original caller's read.
 type lazyViewer struct {
 	caller model.Actor
 	once   sync.Once
 	read   atomic.Bool
 	viewer model.Viewer
 	err    error
-	hold   atomic.Pointer[model.Viewer]
 }
 
 // errNoRequestViewer is the failure of a read of the caller's projects on a context no layer put
@@ -235,7 +230,7 @@ func withHeldViewer(ctx context.Context, viewer model.Viewer) context.Context {
 // withReadViewer is ctx carrying held, marked read without a read of its own.
 func withReadViewer(ctx context.Context, held *lazyViewer) context.Context {
 	held.once.Do(func() { held.read.Store(true) })
-	return context.WithValue(ctx, requestViewerKey{}, held)
+	return store.WithViewer(context.WithValue(ctx, requestViewerKey{}, held), held.viewer)
 }
 
 // requestWithViewer is r whose context carries the projects caller reads (withRequestViewer), and

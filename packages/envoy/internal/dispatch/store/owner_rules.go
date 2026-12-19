@@ -13,10 +13,8 @@ import (
 // server's own work, checks nothing.
 type OwnerRule string
 
-// ownerRulesKey is the context key WithOwnerRules stores a request's owner rules under.
 type ownerRulesKey struct{}
 
-// ownerRules is a request's owner rules and the route, or chain layer, that named them.
 type ownerRules struct {
 	route string
 	rules []OwnerRule
@@ -33,7 +31,6 @@ func WithOwnerRules(ctx context.Context, route string, rules []OwnerRule) contex
 // refused before any statement of it is sent. Its wrapper names the rule and the route.
 var ErrOwnerRuleNotNamed = errors.New("store: an owner operation its route's declaration does not name")
 
-// ownerRuleNotNamed is ErrOwnerRuleNotNamed for one rule of one route.
 type ownerRuleNotNamed struct {
 	rule  OwnerRule
 	route string
@@ -50,7 +47,6 @@ func (r *ownerRules) names(rule OwnerRule) bool {
 	return slices.Contains(r.rules, rule)
 }
 
-// checkOwnerRule refuses rule where ctx carries owner rules that do not name it.
 func checkOwnerRule(ctx context.Context, rule OwnerRule) error {
 	named, ok := ctx.Value(ownerRulesKey{}).(*ownerRules)
 	if !ok || named.names(rule) {

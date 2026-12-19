@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // refusedByTheGate reports whether response is the gate's own answer to a caller route's class
@@ -448,6 +450,50 @@ func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {
 	if open != "" || one == "" || one != same || one == other || none == "" || none == one || none == other {
 		t.Fatalf("sights: open %q, restricted A,B %q, open A,B %q, open A %q, no viewer %q", open, one, same, other, none)
 	}
+}
+
+func TestTheEffectiveViewerIsSharedByHoldsAndTheRequestStore(t *testing.T) {
+	t.Parallel()
+	original := model.Viewer{Person: "alice@example.com", Restricted: true, Sees: []string{"PUB"}, Hidden: []string{"PRIV"}, AnyPrivate: true}
+	other := model.Viewer{Person: "bob@example.com", Open: true}
+	ctx := withHeldViewer(store.WithViewer(context.Background(), other), original)
+	request := httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx)
+	check := func(ctx context.Context, want model.Viewer) {
+		t.Helper()
+		fromAPI, held := viewerFrom(ctx)
+		fromStore, carried := store.ViewerFrom(ctx)
+		if !held || !carried || !reflect.DeepEqual(fromAPI, want) || !reflect.DeepEqual(fromStore, want) {
+			t.Fatalf("the API sees %#v (%t), the request store sees %#v (%t), want both to see %#v", fromAPI, held, fromStore, carried, want)
+		}
+	}
+	if _, held := viewerFrom(context.Background()); held {
+		t.Fatal("a context with no viewer was reported as held")
+	}
+	check(store.WithViewer(context.Background(), model.Viewer{}), model.Viewer{})
+	check(request.Context(), original)
+	held := holdListedProject(request, original, "PRIV")
+	want := original
+	want.Sees, want.Hidden = []string{"PRIV", "PUB"}, []string{}
+	check(held.Context(), want)
+	check(request.Context(), original)
+	read, resolvedCaller, resolved, err := (&server{}).requestViewerOf(held)
+	if err != nil || !resolved || !reflect.DeepEqual(resolvedCaller, original) {
+		t.Fatalf("the gate read %#v, %t, %v, want the original caller %#v", resolvedCaller, resolved, err, original)
+	}
+	check(read.Context(), want)
+	caller, err := (&server{}).requestViewer(held.Context())
+	if err != nil || !reflect.DeepEqual(caller, original) {
+		t.Fatalf("the caller's original viewer is %#v, %v, want %#v", caller, err, original)
+	}
+	mismatch := withRequestViewer(ctx, model.BrowserActor("carol@example.com"))
+	check(mismatch, model.Viewer{})
+	if _, err := (&server{}).requestViewer(mismatch); err != errViewerCallerMismatch {
+		t.Fatalf("a second caller answered %v, want %v", err, errViewerCallerMismatch)
+	}
+	unresolved := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(store.WithViewer(context.Background(), other))
+	(&server{}).viewRequest(func(_ http.ResponseWriter, r *http.Request) {
+		check(r.Context(), model.Viewer{})
+	})(httptest.NewRecorder(), unresolved)
 }
 
 // TestADocumentRouteResolvesItsCallerOnce: the document routes the document check covers read the

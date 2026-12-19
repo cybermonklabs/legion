@@ -77,42 +77,21 @@ func (class sightClass) String() string {
 	return "sightUnset"
 }
 
-// viewerFrom is the viewer ctx carries as read (requestViewerKey): the sight gate's read for every
-// route that reads the viewer, a project-scoped credential's write the gate leaves to the project
-// check among them (holdToSight). It is read in front of the handler, never inside it: a hold runs
-// inside the handler's transaction, where a read of its own would be a second connection of the
-// shared pool (store.ErrNestedAcquire). It is false where ctx carries none read yet: a route whose
-// class reads no viewer, a caller that did not authenticate, or a context made apart from a
-// request. A carried read that failed is held as the zero viewer, which sees no project, so a
-// reader fails closed on it; the gate itself refuses such a request (requestViewerOf). On a
-// project-scoped credential's write it is the hold viewer the gate made once on the request's own
-// read (holdListedProject), which sees the project the token lists as well: R-35 lets the token
-// write that project's rows by its list, so its holds meet them as rows it may write, and a row of
-// any other project stays held to what its person reads. A reader installed apart from that read
-// (withHeldViewer) is a read of its own and carries no such project. The project check reads the
-// person's own viewer (requestViewer), not this.
+// viewerFrom reads the effective viewer used by the request store. A carrier of a different type
+// fails closed; no carrier means the context has no effective viewer.
 func viewerFrom(ctx context.Context) (model.Viewer, bool) {
-	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
-	if !carried || !lazy.read.Load() {
+	viewer, carried := store.ViewerFrom(ctx)
+	if !carried {
 		return model.Viewer{}, false
 	}
-	if lazy.err != nil {
-		return model.Viewer{}, true
-	}
-	if hold := lazy.hold.Load(); hold != nil {
-		return *hold, true
-	}
-	return lazy.viewer, true
+	effective, _ := viewer.(model.Viewer)
+	return effective, true
 }
 
-// holdListedProject makes, once, the viewer a project-scoped credential's write's holds read
-// (viewerFrom) on the request's own read of what the token's person reads (ctx's lazyViewer):
-// viewer, that read, seeing listed, the project the token names, as well. A viewer that sees every
-// row, or sees listed already, needs none, and the holds read viewer itself. It answers r with
-// that viewer as the one the request store's statements run under too (store.WithViewer), so the
-// write's statements see the rows its holds admit.
+// holdListedProject gives a project-scoped credential's write a viewer that also sees its listed
+// project. The caller's original viewer remains available through requestViewer.
 func holdListedProject(r *http.Request, viewer model.Viewer, listed string) *http.Request {
-	lazy, carried := r.Context().Value(requestViewerKey{}).(*lazyViewer)
+	_, carried := r.Context().Value(requestViewerKey{}).(*lazyViewer)
 	if !carried || viewerSeesEveryRow(viewer) {
 		return r
 	}
@@ -124,7 +103,6 @@ func holdListedProject(r *http.Request, viewer model.Viewer, listed string) *htt
 	if slices.Contains(viewer.Hidden, listed) {
 		viewer.Hidden = slices.DeleteFunc(slices.Clone(viewer.Hidden), func(hidden string) bool { return hidden == listed })
 	}
-	lazy.hold.Store(&viewer)
 	return r.WithContext(store.WithViewer(r.Context(), viewer))
 }
 
@@ -448,7 +426,7 @@ func (s *server) requestViewerOf(r *http.Request) (*http.Request, model.Viewer, 
 		if lazy.err != nil {
 			return r, model.Viewer{}, false, viewerReadRefusal(lazy.err)
 		}
-		return r, lazy.viewer, true, nil
+		return requestWithStoreViewer(r, lazy.viewer), lazy.viewer, true, nil
 	}
 	if s.deps.System == nil || s.deps.System.Pool == nil {
 		return r, model.Viewer{}, false, nil
@@ -465,7 +443,15 @@ func (s *server) requestViewerOf(r *http.Request) (*http.Request, model.Viewer, 
 	if err != nil {
 		return r, model.Viewer{}, false, viewerReadRefusal(err)
 	}
-	return r, viewer, true, nil
+	return r.WithContext(store.WithViewer(r.Context(), viewer)), viewer, true, nil
+}
+
+// requestWithStoreViewer preserves an effective viewer already on r, such as a scoped-write hold.
+func requestWithStoreViewer(r *http.Request, viewer model.Viewer) *http.Request {
+	if _, carried := store.ViewerFrom(r.Context()); carried {
+		return r
+	}
+	return r.WithContext(store.WithViewer(r.Context(), viewer))
 }
 
 // viewerReadRefusal is the refusal of a caller whose viewer read failed: a caller access cannot
@@ -478,17 +464,15 @@ func viewerReadRefusal(err error) error {
 	return err
 }
 
-// viewRequest serves handler with the request's caller's viewer as the one every statement of the
-// request store runs under (store.WithViewer): the viewer requestViewerOf reads, once a request,
-// which the sight gate, the prefix layer and the handlers then read from the request (viewerFrom),
-// so one read serves them all; routeLayers says where it is mounted and why. A caller that does
-// not resolve - no credential, a credential refused, a read that failed - is served under
-// model.Viewer{}, which sees no project, so its statements read no row a policy holds; this layer
-// refuses nothing, and the layer or the handler that needs a caller refuses it.
+// viewRequest installs the request's effective viewer before its first row read. An unresolved
+// caller gets the zero viewer; the layer or handler that needs the caller writes the refusal.
 func (s *server) viewRequest(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		r, viewer, _, _ := s.requestViewerOf(r)
-		handler(w, r.WithContext(store.WithViewer(r.Context(), viewer)))
+		r, viewer, resolved, err := s.requestViewerOf(r)
+		if err != nil || !resolved {
+			r = r.WithContext(store.WithViewer(r.Context(), viewer))
+		}
+		handler(w, r)
 	}
 }
 
@@ -682,7 +666,16 @@ func (s *server) browserViewer(r *http.Request) (*http.Request, model.Viewer, bo
 // that viewer.
 func (s *server) loginViewer(r *http.Request, login string) (*http.Request, model.Viewer, error) {
 	r = requestWithViewer(r, model.BrowserActor(login))
+	lazy, carried := r.Context().Value(requestViewerKey{}).(*lazyViewer)
+	alreadyRead := carried && lazy.read.Load()
 	viewer, err := s.requestViewer(r.Context())
+	if err == nil {
+		if alreadyRead {
+			r = requestWithStoreViewer(r, viewer)
+		} else {
+			r = r.WithContext(store.WithViewer(r.Context(), viewer))
+		}
+	}
 	return r, viewer, err
 }
 

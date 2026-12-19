@@ -33,10 +33,8 @@ type Viewer interface {
 	ReadsEveryRow() bool
 }
 
-// viewerKey is the context key WithViewer stores a viewerContext under.
 type viewerKey struct{}
 
-// systemWorkKey is the context key WithSystemWork marks the server's own work with.
 type systemWorkKey struct{}
 
 // WithViewer returns ctx carrying viewer: each statement the request pool runs under ctx runs as
@@ -673,8 +671,6 @@ const (
 	switchBackSQL    = `select set_config('role', $1, true), current_user::text`
 )
 
-// switchedBack is the refusal of a switch back that left the transaction as back rather than
-// RequestRole, after what ran as the owner, or nil.
 func switchedBack(back, what string) error {
 	if back == RequestRole {
 		return nil
