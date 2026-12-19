@@ -49,7 +49,7 @@ import {
 } from "./kept-edits";
 import { paragraphTexts, yjsStateOn } from "./process-hooks";
 import { resetDatabase } from "./reset";
-import { type Browser, expect, type Page, type TestInfo, test } from "./test";
+import { type Browser, type BrowserContext, expect, type Page, type TestInfo, test } from "./test";
 
 /**
  * The document page's pending rows under the page-update check. Each row opens one document as
@@ -75,6 +75,10 @@ type Stage = "admitted" | "reloaded" | "admitted again" | "reloaded again" | "di
 /** What a row's flow waits on at a stage: the end of that stage's window (`SharedQuiet`). */
 type Quiet = (stage: Stage) => Promise<void>;
 
+/** What a row's flow opens its browser context with: one pinned to Dispatch A, which the shared
+ *  group's hook closes once it has kept what the row needs of it (`runRow`). */
+type Open = () => Promise<BrowserContext>;
+
 /** What a flow attaches through. The shared group's hook keeps each row's attachments until that
  *  row's own test attaches them (`runRow`, `replay`). */
 type Attach = Pick<TestInfo, "attach">;
@@ -82,16 +86,22 @@ type Attach = Pick<TestInfo, "attach">;
 /**
  * The windows the shared group's rows watch their pages in, one for each stage, which every flow
  * that reaches the stage shares. A stage's window starts once each flow expected there has reached
- * it, or has failed before it, and lasts `QUIET_MS` of real time. A flow that reached the stage
- * earlier waits for the others and does nothing meanwhile, so each page is watched for at least
- * `QUIET_MS` after its own re-admission or reload, and its sends are counted to the window's end
- * (`sentInWindow`). A flow alone at a stage has a window of its own: the refused row's page alone
- * goes on to a second refusal and a Discard, each after the window before it.
+ * it, or has finished or failed before it, and lasts `QUIET_MS` of real time. A flow that reached
+ * the stage earlier waits for the others and does nothing meanwhile, so each page is watched for at
+ * least `QUIET_MS` after its own re-admission or reload, and its sends are counted to the window's
+ * end (`sentInWindow`). A flow alone at a stage has a window of its own: the refused row's page
+ * alone goes on to a second refusal and a Discard, each after the window before it. Every flow
+ * reaches its stages in `Stage`'s order.
  */
 class SharedQuiet {
   readonly #stages = new Map<
     Stage,
-    { expected: Set<string>; started: boolean; ended: Promise<void>; end: () => void }
+    {
+      expected: Set<string>;
+      begun: boolean;
+      starts: PromiseWithResolvers<void>;
+      ends: PromiseWithResolvers<void>;
+    }
   >();
 
   constructor(flows: Readonly<Record<string, readonly Stage[]>>) {
@@ -99,8 +109,12 @@ class SharedQuiet {
       for (const stage of stages) {
         let window = this.#stages.get(stage);
         if (window === undefined) {
-          const { promise, resolve } = Promise.withResolvers<void>();
-          window = { end: resolve, ended: promise, expected: new Set(), started: false };
+          window = {
+            begun: false,
+            ends: Promise.withResolvers(),
+            expected: new Set(),
+            starts: Promise.withResolvers(),
+          };
           this.#stages.set(stage, window);
         }
         window.expected.add(flow);
@@ -108,18 +122,18 @@ class SharedQuiet {
     }
   }
 
-  /** `flow` has reached `stage`: answers the end of the stage's window. */
-  wait(flow: string, stage: Stage): Promise<void> {
+  /** `flow` has reached `stage`: answers the start of the stage's window and its end. */
+  arrive(flow: string, stage: Stage): { started: Promise<void>; ended: Promise<void> } {
     const window = this.#stages.get(stage);
     if (window === undefined || !window.expected.delete(flow)) {
       throw new Error(`${flow} has no window to wait for at ${stage}`);
     }
     this.#start(stage);
-    return window.ended;
+    return { ended: window.ends.promise, started: window.starts.promise };
   }
 
-  /** `flow` failed: no window waits for it any longer. */
-  abandon(flow: string): void {
+  /** `flow` has finished or failed: no window waits for it any longer. */
+  leave(flow: string): void {
     for (const [stage, window] of this.#stages) {
       if (window.expected.delete(flow)) this.#start(stage);
     }
@@ -127,11 +141,63 @@ class SharedQuiet {
 
   #start(stage: Stage): void {
     const window = this.#stages.get(stage);
-    if (window === undefined || window.started || window.expected.size > 0) return;
-    window.started = true;
+    if (window === undefined || window.begun || window.expected.size > 0) return;
+    window.begun = true;
+    window.starts.resolve();
     // The stage's window, QUIET_MS of real time in which no page of the stage may send any row
     // it set aside: a span of the real clock is what the check counts a page's sends over.
-    void sleep(QUIET_MS).then(window.end);
+    void sleep(QUIET_MS).then(() => window.ends.resolve());
+  }
+}
+
+/**
+ * A row's own time in the shared group, the bound its test gave its flows when it ran them alone.
+ * It runs while one of the row's flows works or watches a window, and stands still while each of
+ * the row's flows still running waits for another row's flow to reach a stage, so no row spends
+ * its time on another's work. `expired` answers once the row has spent it all.
+ *
+ * At every moment one row's time runs: of the flows waiting at a stage, those at the earliest one
+ * wait for a flow that is still working, or are in its window. The rows' bounds together are then
+ * a bound on all their flows.
+ */
+class RowClock {
+  readonly expired: Promise<void>;
+  readonly #expire: () => void;
+  #left: number;
+  #since: number | undefined;
+  #timer: ReturnType<typeof setTimeout> | undefined;
+  #running = 0;
+  #waiting = 0;
+
+  constructor(bound: number) {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.expired = promise;
+    this.#expire = resolve;
+    this.#left = bound;
+  }
+
+  /** A flow of the row has started (1) or settled (-1). */
+  running(change: 1 | -1): void {
+    this.#running += change;
+    this.#tick();
+  }
+
+  /** A flow of the row has begun (1) or ended (-1) a wait for other flows to reach its stage. */
+  waiting(change: 1 | -1): void {
+    this.#waiting += change;
+    this.#tick();
+  }
+
+  #tick(): void {
+    const runs = this.#waiting < this.#running;
+    if (runs && this.#since === undefined) {
+      this.#since = performance.now();
+      this.#timer = setTimeout(this.#expire, this.#left);
+    } else if (!runs && this.#since !== undefined) {
+      clearTimeout(this.#timer);
+      this.#left -= performance.now() - this.#since;
+      this.#since = undefined;
+    }
   }
 }
 
@@ -592,7 +658,7 @@ async function holdsWhatTheServerKept(
  * (`secondRefusalAndDiscard`).
  */
 async function refusedRow(
-  browser: Browser,
+  open: Open,
   testInfo: Attach,
   mode: "update" | "step2",
   quiet: Quiet
@@ -638,173 +704,169 @@ async function refusedRow(
     true
   );
 
-  const context = await contextOn(browser, "a");
-  try {
-    const { page, transport } = await routedPage(context);
-    const refused = () => refusalCloses(transport).length > 0;
-    if (mode === "update") {
-      transport.holdClientFrames((frame) => !refused() && carriesClocks(frame, rows.d.range));
-    } else {
-      transport.holdClientFrames(
-        (frame) => frame.sync === "update" && all.some((row) => carriesClocks(frame, row.range))
-      );
-    }
-    await openWithPendingRows(page, document, [
-      [x, [rows.a.update, rows.invalid.update, rows.c.update]],
-      [y, [rows.d.update]],
-      [z, [rows.b.update]],
-    ]);
-
-    let refusedSocket: number;
-    if (mode === "update") {
-      await expect
-        .poll(() => refusalCloses(transport).length, {
-          message: "Dispatch A refused",
-          timeout: 30_000,
-        })
-        .toBe(1);
-      refusedSocket = refusalCloses(transport)[0]?.socket ?? -1;
-      // Each row went in an Update frame of its own, as the bytes it was stored as, once: D's
-      // was held.
-      for (const row of [rows.a, rows.invalid, rows.b, rows.c]) {
-        const frames = transport
-          .clientFrames()
-          .filter((frame) => frame.socket === refusedSocket && carriesClocks(frame, row.range));
-        expect(
-          frames.map((frame) => frame.sync),
-          `one Update of ${JSON.stringify(row.range)}`
-        ).toEqual(["update"]);
-        expect(Buffer.from(frames[0]?.update ?? []).equals(Buffer.from(row.update))).toBe(true);
-      }
-      const held = transport.heldClientFrames();
-      expect(
-        held.filter((frame) => carriesClocks(frame, rows.d.range)).map((frame) => frame.socket),
-        "D's frame was held, unsent, through the refusal"
-      ).toEqual([refusedSocket]);
-      const answers = socketAnswers(transport, refusedSocket, held);
-      const answerOf = (row: Row) =>
-        answers.find(({ frame }) => carriesClocks(frame, row.range))?.status;
-      expect(answerOf(rows.a), "the server applied A").toBe(1);
-      expect(answerOf(rows.invalid), "the server answered the invalid update 0").toBe(0);
-    } else {
-      await expect
-        .poll(() => transport.heldClientFrames().length, {
-          message: "the restore sent each of the five rows, held",
-          timeout: 30_000,
-        })
-        .toBe(5);
-      for (const row of all) {
-        expect(
-          transport
-            .heldClientFrames()
-            .filter((frame) => carriesClocks(frame, row.range))
-            .map((frame) => frame.sync),
-          `one held Update of ${JSON.stringify(row.range)}`
-        ).toEqual(["update"]);
-      }
-      transport.hold();
-      await transport.sever();
-      // Stops holding the rows' frames, so the reconnect's go out; the held ones went with the
-      // severed socket.
-      await transport.releaseClientFrames();
-      await transport.release();
-      await expect
-        .poll(() => refusalCloses(transport).length, {
-          message: "Dispatch A refused",
-          timeout: 30_000,
-        })
-        .toBe(1);
-      refusedSocket = refusalCloses(transport)[0]?.socket ?? -1;
-      const step2 = transport
-        .clientFrames()
-        .filter((frame) => frame.socket === refusedSocket && frame.sync === "step2");
-      expect(step2, "the reconnect sent one SyncStep2").toHaveLength(1);
-      for (const row of all) {
-        expect(
-          step2.some((frame) => carriesClocks(frame, row.range)),
-          `the SyncStep2 carries ${JSON.stringify(row.range)}`
-        ).toBe(true);
-      }
-      expect(
-        step2.some(deletesRequirement),
-        "the SyncStep2 carries no deletion of the requirement: the editor's repair is left out"
-      ).toBe(false);
-      const answers = socketAnswers(transport, refusedSocket);
-      expect(
-        answers.find(({ frame }) => frame.sync === "step2")?.status,
-        "the server answered the SyncStep2 0"
-      ).toBe(0);
-    }
-    expectRefusalClose(transport, refusedSocket);
-    expect(statelessOn(transport, refusedSocket), "the refusal message names x's update").toEqual([
-      refusalMessage([[x, rows.invalid.range.from]]),
-    ]);
-    const line = await refusalLogLine(document.id, x, CAUSES["1"]);
-
-    // The page admits again by itself, says what the refusal cost and that it keeps it, and
-    // offers its kept-edits panel.
-    await admittedSocket(transport, refusedSocket);
-    const afterRefusal = lastFrameIndexThrough(transport, refusedSocket);
-    await expect(connectionStatus(page)).toHaveAccessibleName(refusedLabel(3));
-    await expect(page.getByTestId("kept-edits-link")).toBeVisible();
-    await testInfo.attach(`${mode}-refusal-notice.png`, {
-      body: await page.screenshot(),
-      contentType: "image/png",
-    });
-    await holdsWhatTheServerKept(page, transport, document.id, {
-      after: afterRefusal,
-      kept: [rows.a, rows.d],
-      quiet: () => quiet("admitted"),
-      setAside,
-    });
-    const markdown = await storedMarkdown(document.id);
-    for (const words of [WORDS.b, WORDS.c, WORDS.listed])
-      expect(markdown).not.toContain(words.trim());
-    // The requirement the editor's repair deleted in the page stands on the server.
-    expect(markdown).toContain(REQUIREMENT_BODY);
-    expect(
-      transport.clientFrames().filter(deletesRequirement),
-      "no frame the page wrote deletes the requirement"
-    ).toEqual([]);
-    const dSends = transport.clientSendCounts(rows.d.range, afterRefusal);
-    expect(
-      dSends.update + dSends.step2,
-      "D reached the server after the re-admission"
-    ).toBeGreaterThan(0);
-    const readmittedPanel = await listedSetAside(page, document.id, setAside);
-    await testInfo.attach(`${mode}-kept-edits.png`, {
-      body: await readmittedPanel.tab.screenshot(),
-      contentType: "image/png",
-    });
-    await readmittedPanel.tab.close();
-
-    // A reload restores nothing of the set-aside rows and sends none of them either.
-    const beforeReload = lastFrameIndex(transport);
-    const socketBeforeReload = lastSocket(transport);
-    await page.reload();
-    await admittedSocket(transport, socketBeforeReload);
-    await expect(connectionStatus(page)).toHaveAccessibleName("connected");
-    await holdsWhatTheServerKept(page, transport, document.id, {
-      after: beforeReload,
-      kept: [rows.a, rows.d],
-      quiet: () => quiet("reloaded"),
-      setAside,
-    });
-    await (await listedSetAside(page, document.id, setAside)).tab.close();
-    await testInfo.attach(`${mode}-after-reload.png`, {
-      body: await page.screenshot(),
-      contentType: "image/png",
-    });
-    expect(refusalCloses(transport), "no later admission met a refusal").toHaveLength(1);
-    expect(refusalLogLines("a", document.id), "one refusal line, still").toEqual([line]);
-    await testInfo.attach(`${mode}-refusal.log`, { body: line, contentType: "text/plain" });
-    if (mode === "update") {
-      await secondRefusalAndDiscard(page, transport, testInfo, document, { line, rows }, quiet);
-    }
-    await attachFrames(testInfo, mode, transport);
-  } finally {
-    await context.close();
+  const context = await open();
+  const { page, transport } = await routedPage(context);
+  const refused = () => refusalCloses(transport).length > 0;
+  if (mode === "update") {
+    transport.holdClientFrames((frame) => !refused() && carriesClocks(frame, rows.d.range));
+  } else {
+    transport.holdClientFrames(
+      (frame) => frame.sync === "update" && all.some((row) => carriesClocks(frame, row.range))
+    );
   }
+  await openWithPendingRows(page, document, [
+    [x, [rows.a.update, rows.invalid.update, rows.c.update]],
+    [y, [rows.d.update]],
+    [z, [rows.b.update]],
+  ]);
+
+  let refusedSocket: number;
+  if (mode === "update") {
+    await expect
+      .poll(() => refusalCloses(transport).length, {
+        message: "Dispatch A refused",
+        timeout: 30_000,
+      })
+      .toBe(1);
+    refusedSocket = refusalCloses(transport)[0]?.socket ?? -1;
+    // Each row went in an Update frame of its own, as the bytes it was stored as, once: D's
+    // was held.
+    for (const row of [rows.a, rows.invalid, rows.b, rows.c]) {
+      const frames = transport
+        .clientFrames()
+        .filter((frame) => frame.socket === refusedSocket && carriesClocks(frame, row.range));
+      expect(
+        frames.map((frame) => frame.sync),
+        `one Update of ${JSON.stringify(row.range)}`
+      ).toEqual(["update"]);
+      expect(Buffer.from(frames[0]?.update ?? []).equals(Buffer.from(row.update))).toBe(true);
+    }
+    const held = transport.heldClientFrames();
+    expect(
+      held.filter((frame) => carriesClocks(frame, rows.d.range)).map((frame) => frame.socket),
+      "D's frame was held, unsent, through the refusal"
+    ).toEqual([refusedSocket]);
+    const answers = socketAnswers(transport, refusedSocket, held);
+    const answerOf = (row: Row) =>
+      answers.find(({ frame }) => carriesClocks(frame, row.range))?.status;
+    expect(answerOf(rows.a), "the server applied A").toBe(1);
+    expect(answerOf(rows.invalid), "the server answered the invalid update 0").toBe(0);
+  } else {
+    await expect
+      .poll(() => transport.heldClientFrames().length, {
+        message: "the restore sent each of the five rows, held",
+        timeout: 30_000,
+      })
+      .toBe(5);
+    for (const row of all) {
+      expect(
+        transport
+          .heldClientFrames()
+          .filter((frame) => carriesClocks(frame, row.range))
+          .map((frame) => frame.sync),
+        `one held Update of ${JSON.stringify(row.range)}`
+      ).toEqual(["update"]);
+    }
+    transport.hold();
+    await transport.sever();
+    // Stops holding the rows' frames, so the reconnect's go out; the held ones went with the
+    // severed socket.
+    await transport.releaseClientFrames();
+    await transport.release();
+    await expect
+      .poll(() => refusalCloses(transport).length, {
+        message: "Dispatch A refused",
+        timeout: 30_000,
+      })
+      .toBe(1);
+    refusedSocket = refusalCloses(transport)[0]?.socket ?? -1;
+    const step2 = transport
+      .clientFrames()
+      .filter((frame) => frame.socket === refusedSocket && frame.sync === "step2");
+    expect(step2, "the reconnect sent one SyncStep2").toHaveLength(1);
+    for (const row of all) {
+      expect(
+        step2.some((frame) => carriesClocks(frame, row.range)),
+        `the SyncStep2 carries ${JSON.stringify(row.range)}`
+      ).toBe(true);
+    }
+    expect(
+      step2.some(deletesRequirement),
+      "the SyncStep2 carries no deletion of the requirement: the editor's repair is left out"
+    ).toBe(false);
+    const answers = socketAnswers(transport, refusedSocket);
+    expect(
+      answers.find(({ frame }) => frame.sync === "step2")?.status,
+      "the server answered the SyncStep2 0"
+    ).toBe(0);
+  }
+  expectRefusalClose(transport, refusedSocket);
+  expect(statelessOn(transport, refusedSocket), "the refusal message names x's update").toEqual([
+    refusalMessage([[x, rows.invalid.range.from]]),
+  ]);
+  const line = await refusalLogLine(document.id, x, CAUSES["1"]);
+
+  // The page admits again by itself, says what the refusal cost and that it keeps it, and
+  // offers its kept-edits panel.
+  await admittedSocket(transport, refusedSocket);
+  const afterRefusal = lastFrameIndexThrough(transport, refusedSocket);
+  await expect(connectionStatus(page)).toHaveAccessibleName(refusedLabel(3));
+  await expect(page.getByTestId("kept-edits-link")).toBeVisible();
+  await testInfo.attach(`${mode}-refusal-notice.png`, {
+    body: await page.screenshot(),
+    contentType: "image/png",
+  });
+  await holdsWhatTheServerKept(page, transport, document.id, {
+    after: afterRefusal,
+    kept: [rows.a, rows.d],
+    quiet: () => quiet("admitted"),
+    setAside,
+  });
+  const markdown = await storedMarkdown(document.id);
+  for (const words of [WORDS.b, WORDS.c, WORDS.listed])
+    expect(markdown).not.toContain(words.trim());
+  // The requirement the editor's repair deleted in the page stands on the server.
+  expect(markdown).toContain(REQUIREMENT_BODY);
+  expect(
+    transport.clientFrames().filter(deletesRequirement),
+    "no frame the page wrote deletes the requirement"
+  ).toEqual([]);
+  const dSends = transport.clientSendCounts(rows.d.range, afterRefusal);
+  expect(
+    dSends.update + dSends.step2,
+    "D reached the server after the re-admission"
+  ).toBeGreaterThan(0);
+  const readmittedPanel = await listedSetAside(page, document.id, setAside);
+  await testInfo.attach(`${mode}-kept-edits.png`, {
+    body: await readmittedPanel.tab.screenshot(),
+    contentType: "image/png",
+  });
+  await readmittedPanel.tab.close();
+
+  // A reload restores nothing of the set-aside rows and sends none of them either.
+  const beforeReload = lastFrameIndex(transport);
+  const socketBeforeReload = lastSocket(transport);
+  await page.reload();
+  await admittedSocket(transport, socketBeforeReload);
+  await expect(connectionStatus(page)).toHaveAccessibleName("connected");
+  await holdsWhatTheServerKept(page, transport, document.id, {
+    after: beforeReload,
+    kept: [rows.a, rows.d],
+    quiet: () => quiet("reloaded"),
+    setAside,
+  });
+  await (await listedSetAside(page, document.id, setAside)).tab.close();
+  await testInfo.attach(`${mode}-after-reload.png`, {
+    body: await page.screenshot(),
+    contentType: "image/png",
+  });
+  expect(refusalCloses(transport), "no later admission met a refusal").toHaveLength(1);
+  expect(refusalLogLines("a", document.id), "one refusal line, still").toEqual([line]);
+  await testInfo.attach(`${mode}-refusal.log`, { body: line, contentType: "text/plain" });
+  if (mode === "update") {
+    await secondRefusalAndDiscard(page, transport, testInfo, document, { line, rows }, quiet);
+  }
+  await attachFrames(testInfo, mode, transport);
 }
 
 /**
@@ -982,192 +1044,185 @@ async function secondRefusalAndDiscard(
 /** Two tabs of one context and the refused row the first one stored: the second tab restores it,
  *  sends it once and sets it aside, then the first tab's own frame goes out and is refused on its
  *  socket too, and neither tab sends the row a third time through the stage's window. */
-async function secondTabRow(browser: Browser, testInfo: Attach, quiet: Quiet): Promise<void> {
+async function secondTabRow(open: Open, testInfo: Attach, quiet: Quiet): Promise<void> {
   const document = await seededDocument("A refused row restored by a second tab");
-  const context = await contextOn(browser, "a");
-  try {
-    const first = await routedPage(context);
-    await first.page.goto(`/issues/${document.key}/spec`);
-    await expect(documentEditor(first.page)).toContainText(REQUIREMENT_BODY);
-    await expect(connectionStatus(first.page)).toHaveAccessibleName("connected");
-    await expect
-      .poll(
-        () =>
-          editorMemory(first.page).then(
-            () => true,
-            () => false
-          ),
-        { message: "the first tab's editor is mounted" }
-      )
-      .toBe(true);
-    const before = await editorMemory(first.page);
-    const client = before.clientID;
-    const from = before.state.get(client) ?? 0;
-    // The first tab's own update stays unsent: its frame is held, its row stored. Its editor
-    // cannot build a requirement that holds a list, so as it draws the edit its binding deletes
-    // the requirement (y-prosemirror's `createNodeFromYElement`), in a transaction of deletions
-    // alone. The tab's pending sync keeps that repair off the socket while the edit is unanswered
-    // (`PendingSync.filterOutgoing`): sent, it would delete the requirement on Dispatch A and
-    // leave the second tab's restored list in a deleted parent, which the check does not judge
-    // (`page_update_check.go`, `membershipLocations.of`). The hold below covers any frame of the
-    // edit's clocks or deletions all the same. Once Dispatch A refuses the first tab's update it
-    // reads nothing more from that socket, so what is released behind it lands nowhere.
-    first.transport.holdClientFrames((frame) =>
-      [...frame.clocks, ...frame.deletes].some(
-        (clocks) => clocks.client === client && clocks.to > from
-      )
-    );
-    // The first tab's editor takes an invalid update, a list inside the requirement, into its
-    // document as an edit of its own: the editor's schema draws no list in a requirement, so the
-    // edit is made on the editor's Yjs document, which the page's pending sync records and its
-    // provider sends.
-    const to = await documentEditor(first.page).evaluate((dom, text) => {
-      const handle = window.__dispatchEditorHandles?.get(dom);
-      const state = handle?.view.state as unknown as
-        | Record<string, { doc: Y.Doc; type: Y.XmlFragment } | undefined>
-        | undefined;
-      const sync = state?.["y-sync$"];
-      if (sync === undefined) throw new Error("no editor document");
-      const requirement = sync.type
-        .toArray()
-        .find((node) => (node as Y.XmlElement).nodeName === "requirement") as
-        | Y.XmlElement
-        | undefined;
-      const paragraph = requirement?.get(0) as Y.XmlElement | undefined;
-      const words = paragraph?.get(0) as Y.XmlText | undefined;
-      if (requirement === undefined || paragraph === undefined || words === undefined) {
-        throw new Error("the document holds no requirement paragraph");
-      }
-      // The page loads no yjs of the suite's: its own classes come from what its document holds.
-      const Element = paragraph.constructor as new (name: string) => Y.XmlElement;
-      const Text = words.constructor as new () => Y.XmlText;
-      sync.doc.transact(() => {
-        const list = new Element("bullet_list");
-        requirement.insert(requirement.length, [list]);
-        const item = new Element("list_item");
-        list.insert(0, [item]);
-        const line = new Element("paragraph");
-        item.insert(0, [line]);
-        const listed = new Text();
-        line.insert(0, [listed]);
-        listed.insert(0, text);
-      });
-      const structs = sync.doc.store.clients.get(sync.doc.clientID) ?? [];
-      const last = structs.at(-1);
-      return last === undefined ? 0 : last.id.clock + last.length;
-    }, WORDS.listed);
-    const range = { client, from, to };
-    await expect
-      .poll(
-        async () =>
-          (await pendingEditRows(first.page, document.id)).some(
-            (row) => row.key[1] === client && updateHolds(row.update, range)
-          ),
-        { message: "the first tab stored its row" }
-      )
-      .toBe(true);
-    expect(
-      first.transport.heldClientFrames().some((frame) => carriesClocks(frame, range)),
-      "the first tab's frame is held"
-    ).toBe(true);
-
-    const second = await routedPage(context);
-    await second.page.goto(`/issues/${document.key}/spec`);
-    await expect
-      .poll(() => refusalCloses(second.transport).length, {
-        message: "Dispatch A refused the second tab's restore of the row",
-        timeout: 30_000,
-      })
-      .toBe(1);
-    const refusedSocket = refusalCloses(second.transport)[0]?.socket ?? -1;
-    expect(second.transport.clientSendCounts(range), "the second tab sent the row once").toEqual({
-      step2: 0,
-      update: 1,
-    });
-    expect(statelessOn(second.transport, refusedSocket)).toEqual([
-      refusalMessage([[client, from]]),
-    ]);
-    const line = await refusalLogLine(document.id, client, CAUSES["1"]);
-    await admittedSocket(second.transport, refusedSocket);
-    const afterSecond = lastFrameIndex(second.transport);
-    await expect(connectionStatus(second.page)).toHaveAccessibleName(refusedLabel(1));
-    await testInfo.attach("second-tab-notice.png", {
-      body: await second.page.screenshot(),
-      contentType: "image/png",
-    });
-    await expect
-      .poll(
-        async () =>
-          (await pendingEditRows(second.page, document.id)).some(
-            (row) => row.parked === true && updateHolds(row.update, range)
-          ),
-        { message: "the second tab set the row aside in the browser's store" }
-      )
-      .toBe(true);
-    await storedSetAside(second.page, document.id, [{ range }]);
-    expect(
-      first.transport.serverFrames().some((frame) => carriesClocks(frame, range)),
-      "the open tab received nothing of the refused update"
-    ).toBe(false);
-
-    // The first tab's own frame goes out now on its socket, and is refused there too: no tab
-    // sends the row a third time.
-    const firstRefusals = refusalCloses(first.transport).length;
-    const released = await first.transport.releaseClientFrames();
-    expect(released.sent.some((frame) => carriesClocks(frame, range))).toBe(true);
-    await expect
-      .poll(() => refusalCloses(first.transport).length, { timeout: 30_000 })
-      .toBe(firstRefusals + 1);
-    const firstRefused = refusalCloses(first.transport).at(-1)?.socket ?? -1;
-    await admittedSocket(first.transport, firstRefused);
-    const afterFirst = lastFrameIndex(first.transport);
-    await expect.poll(() => refusalLogLines("a", document.id).length, { timeout: 15_000 }).toBe(2);
-    // Both tabs have handled the refusal; only a watch of this length shows that neither
-    // tab sends the refused row a third time.
-    await quiet("admitted");
-    const secondThrough = lastFrameIndex(second.transport);
-    const firstThrough = lastFrameIndex(first.transport);
-    expect(
-      sentInWindow(second.transport, range, afterSecond, secondThrough),
-      "the second tab, after"
-    ).toEqual({ step2: 0, update: 0 });
-    expect(
-      sentInWindow(first.transport, range, afterFirst, firstThrough),
-      "the first tab, after"
-    ).toEqual({ step2: 0, update: 0 });
-    expect(second.transport.clientSendCounts(range).update, "the second tab sent it once").toBe(1);
-    for (const tab of [first, second]) {
-      expect(tab.transport.serverFrames().some((frame) => carriesClocks(frame, range))).toBe(false);
-      const memory = await editorMemory(tab.page);
-      expect(memoryHolds(memory, range), "the tab holds none of it").toBe(false);
+  const context = await open();
+  const first = await routedPage(context);
+  await first.page.goto(`/issues/${document.key}/spec`);
+  await expect(documentEditor(first.page)).toContainText(REQUIREMENT_BODY);
+  await expect(connectionStatus(first.page)).toHaveAccessibleName("connected");
+  await expect
+    .poll(
+      () =>
+        editorMemory(first.page).then(
+          () => true,
+          () => false
+        ),
+      { message: "the first tab's editor is mounted" }
+    )
+    .toBe(true);
+  const before = await editorMemory(first.page);
+  const client = before.clientID;
+  const from = before.state.get(client) ?? 0;
+  // The first tab's own update stays unsent: its frame is held, its row stored. Its editor
+  // cannot build a requirement that holds a list, so as it draws the edit its binding deletes
+  // the requirement (y-prosemirror's `createNodeFromYElement`), in a transaction of deletions
+  // alone. The tab's pending sync keeps that repair off the socket while the edit is unanswered
+  // (`PendingSync.filterOutgoing`): sent, it would delete the requirement on Dispatch A and
+  // leave the second tab's restored list in a deleted parent, which the check does not judge
+  // (`page_update_check.go`, `membershipLocations.of`). The hold below covers any frame of the
+  // edit's clocks or deletions all the same. Once Dispatch A refuses the first tab's update it
+  // reads nothing more from that socket, so what is released behind it lands nowhere.
+  first.transport.holdClientFrames((frame) =>
+    [...frame.clocks, ...frame.deletes].some(
+      (clocks) => clocks.client === client && clocks.to > from
+    )
+  );
+  // The first tab's editor takes an invalid update, a list inside the requirement, into its
+  // document as an edit of its own: the editor's schema draws no list in a requirement, so the
+  // edit is made on the editor's Yjs document, which the page's pending sync records and its
+  // provider sends.
+  const to = await documentEditor(first.page).evaluate((dom, text) => {
+    const handle = window.__dispatchEditorHandles?.get(dom);
+    const state = handle?.view.state as unknown as
+      | Record<string, { doc: Y.Doc; type: Y.XmlFragment } | undefined>
+      | undefined;
+    const sync = state?.["y-sync$"];
+    if (sync === undefined) throw new Error("no editor document");
+    const requirement = sync.type
+      .toArray()
+      .find((node) => (node as Y.XmlElement).nodeName === "requirement") as
+      | Y.XmlElement
+      | undefined;
+    const paragraph = requirement?.get(0) as Y.XmlElement | undefined;
+    const words = paragraph?.get(0) as Y.XmlText | undefined;
+    if (requirement === undefined || paragraph === undefined || words === undefined) {
+      throw new Error("the document holds no requirement paragraph");
     }
-    await storedSetAside(second.page, document.id, [{ range }]);
-    expect(await storedMarkdown(document.id)).not.toContain(WORDS.listed);
-    expect(refusalCloses(second.transport)).toHaveLength(1);
-    await testInfo.attach("second-tab-refusal.log", {
-      body: refusalLogLines("a", document.id).join("\n"),
-      contentType: "text/plain",
+    // The page loads no yjs of the suite's: its own classes come from what its document holds.
+    const Element = paragraph.constructor as new (name: string) => Y.XmlElement;
+    const Text = words.constructor as new () => Y.XmlText;
+    sync.doc.transact(() => {
+      const list = new Element("bullet_list");
+      requirement.insert(requirement.length, [list]);
+      const item = new Element("list_item");
+      list.insert(0, [item]);
+      const line = new Element("paragraph");
+      item.insert(0, [line]);
+      const listed = new Text();
+      line.insert(0, [listed]);
+      listed.insert(0, text);
     });
-    const lines = refusalLogLines("a", document.id);
-    expect(lines[0], "the second tab's refusal is the first line").toBe(line);
-    expect(
-      new Set(lines.map((logged) => / connection=(\d+)/u.exec(logged)?.[1])).size,
-      "each refusal names its own tab's connection"
-    ).toBe(2);
-    for (const logged of lines)
-      expect(logged).toMatch(new RegExp(` client=${client}(?:\\s|$)`, "u"));
-    await attachFrames(testInfo, "first-tab", first.transport);
-    await attachFrames(testInfo, "second-tab", second.transport);
-  } finally {
-    await context.close();
+    const structs = sync.doc.store.clients.get(sync.doc.clientID) ?? [];
+    const last = structs.at(-1);
+    return last === undefined ? 0 : last.id.clock + last.length;
+  }, WORDS.listed);
+  const range = { client, from, to };
+  await expect
+    .poll(
+      async () =>
+        (await pendingEditRows(first.page, document.id)).some(
+          (row) => row.key[1] === client && updateHolds(row.update, range)
+        ),
+      { message: "the first tab stored its row" }
+    )
+    .toBe(true);
+  expect(
+    first.transport.heldClientFrames().some((frame) => carriesClocks(frame, range)),
+    "the first tab's frame is held"
+  ).toBe(true);
+
+  const second = await routedPage(context);
+  await second.page.goto(`/issues/${document.key}/spec`);
+  await expect
+    .poll(() => refusalCloses(second.transport).length, {
+      message: "Dispatch A refused the second tab's restore of the row",
+      timeout: 30_000,
+    })
+    .toBe(1);
+  const refusedSocket = refusalCloses(second.transport)[0]?.socket ?? -1;
+  expect(second.transport.clientSendCounts(range), "the second tab sent the row once").toEqual({
+    step2: 0,
+    update: 1,
+  });
+  expect(statelessOn(second.transport, refusedSocket)).toEqual([refusalMessage([[client, from]])]);
+  const line = await refusalLogLine(document.id, client, CAUSES["1"]);
+  await admittedSocket(second.transport, refusedSocket);
+  const afterSecond = lastFrameIndex(second.transport);
+  await expect(connectionStatus(second.page)).toHaveAccessibleName(refusedLabel(1));
+  await testInfo.attach("second-tab-notice.png", {
+    body: await second.page.screenshot(),
+    contentType: "image/png",
+  });
+  await expect
+    .poll(
+      async () =>
+        (await pendingEditRows(second.page, document.id)).some(
+          (row) => row.parked === true && updateHolds(row.update, range)
+        ),
+      { message: "the second tab set the row aside in the browser's store" }
+    )
+    .toBe(true);
+  await storedSetAside(second.page, document.id, [{ range }]);
+  expect(
+    first.transport.serverFrames().some((frame) => carriesClocks(frame, range)),
+    "the open tab received nothing of the refused update"
+  ).toBe(false);
+
+  // The first tab's own frame goes out now on its socket, and is refused there too: no tab
+  // sends the row a third time.
+  const firstRefusals = refusalCloses(first.transport).length;
+  const released = await first.transport.releaseClientFrames();
+  expect(released.sent.some((frame) => carriesClocks(frame, range))).toBe(true);
+  await expect
+    .poll(() => refusalCloses(first.transport).length, { timeout: 30_000 })
+    .toBe(firstRefusals + 1);
+  const firstRefused = refusalCloses(first.transport).at(-1)?.socket ?? -1;
+  await admittedSocket(first.transport, firstRefused);
+  const afterFirst = lastFrameIndex(first.transport);
+  await expect.poll(() => refusalLogLines("a", document.id).length, { timeout: 15_000 }).toBe(2);
+  // Both tabs have handled the refusal; only a watch of this length shows that neither
+  // tab sends the refused row a third time.
+  await quiet("admitted");
+  const secondThrough = lastFrameIndex(second.transport);
+  const firstThrough = lastFrameIndex(first.transport);
+  expect(
+    sentInWindow(second.transport, range, afterSecond, secondThrough),
+    "the second tab, after"
+  ).toEqual({ step2: 0, update: 0 });
+  expect(
+    sentInWindow(first.transport, range, afterFirst, firstThrough),
+    "the first tab, after"
+  ).toEqual({ step2: 0, update: 0 });
+  expect(second.transport.clientSendCounts(range).update, "the second tab sent it once").toBe(1);
+  for (const tab of [first, second]) {
+    expect(tab.transport.serverFrames().some((frame) => carriesClocks(frame, range))).toBe(false);
+    const memory = await editorMemory(tab.page);
+    expect(memoryHolds(memory, range), "the tab holds none of it").toBe(false);
   }
+  await storedSetAside(second.page, document.id, [{ range }]);
+  expect(await storedMarkdown(document.id)).not.toContain(WORDS.listed);
+  expect(refusalCloses(second.transport)).toHaveLength(1);
+  await testInfo.attach("second-tab-refusal.log", {
+    body: refusalLogLines("a", document.id).join("\n"),
+    contentType: "text/plain",
+  });
+  const lines = refusalLogLines("a", document.id);
+  expect(lines[0], "the second tab's refusal is the first line").toBe(line);
+  expect(
+    new Set(lines.map((logged) => / connection=(\d+)/u.exec(logged)?.[1])).size,
+    "each refusal names its own tab's connection"
+  ).toBe(2);
+  for (const logged of lines) expect(logged).toMatch(new RegExp(` client=${client}(?:\\s|$)`, "u"));
+  await attachFrames(testInfo, "first-tab", first.transport);
+  await attachFrames(testInfo, "second-tab", second.transport);
 }
 
 /** One depth case refused as one pending row with one dependent row of another client after it:
  *  the refusal message, the close, the log line with its cause, the set-aside of both rows, and no
  *  send of either after the re-admission and after a reload. */
 async function refusedDepthRow(
-  browser: Browser,
+  open: Open,
   testInfo: Attach,
   kind: "7" | "8" | "9",
   quiet: Quiet
@@ -1181,65 +1236,61 @@ async function refusedDepthRow(
     buildsOn(dependent.update, { ...row.range, from: refusedAt }),
     "the second row builds on it"
   ).toBe(true);
-  const context = await contextOn(browser, "a");
-  try {
-    const { page, transport } = await routedPage(context);
-    await openWithPendingRows(page, document, [
-      [x, [row.update]],
-      [x + 1, [dependent.update]],
-    ]);
-    await expect
-      .poll(() => refusalCloses(transport).length, {
-        message: `Dispatch A refused case ${kind}`,
-        timeout: 60_000,
-      })
-      .toBe(1);
-    const refusedSocket = refusalCloses(transport)[0]?.socket ?? -1;
-    expectRefusalClose(transport, refusedSocket);
-    const sent = transport
-      .clientFrames()
-      .filter((frame) => frame.socket === refusedSocket && frame.sync === "update");
-    expect(
-      sent.some((frame) => Buffer.from(frame.update ?? []).equals(Buffer.from(row.update))),
-      `the restore sent case ${kind} as it was stored`
-    ).toBe(true);
-    const answers = socketAnswers(transport, refusedSocket);
-    expect(
-      answers.find(({ frame }) => carriesClocks(frame, row.range))?.status,
-      "the server answered it 0"
-    ).toBe(0);
-    expect(statelessOn(transport, refusedSocket)).toEqual([refusalMessage([[x, refusedAt]])]);
-    const line = await refusalLogLine(document.id, x, CAUSES[kind]);
-    await admittedSocket(transport, refusedSocket);
-    const afterRefusal = lastFrameIndexThrough(transport, refusedSocket);
-    await expect(connectionStatus(page)).toHaveAccessibleName(refusedLabel(2));
-    await testInfo.attach(`case-${kind}-notice.png`, {
-      body: await page.screenshot(),
-      contentType: "image/png",
-    });
-    await holdsWhatTheServerKept(page, transport, document.id, {
-      after: afterRefusal,
-      kept: [],
-      quiet: () => quiet("admitted"),
-      setAside: [row, dependent],
-    });
-    const beforeReload = lastFrameIndex(transport);
-    const socketBeforeReload = lastSocket(transport);
-    await page.reload();
-    await admittedSocket(transport, socketBeforeReload);
-    await holdsWhatTheServerKept(page, transport, document.id, {
-      after: beforeReload,
-      kept: [],
-      quiet: () => quiet("reloaded"),
-      setAside: [row, dependent],
-    });
-    expect(refusalCloses(transport)).toHaveLength(1);
-    expect(refusalLogLines("a", document.id)).toEqual([line]);
-    await testInfo.attach(`case-${kind}-refusal.log`, { body: line, contentType: "text/plain" });
-    await attachFrames(testInfo, `case-${kind}`, transport);
-  } finally {
-    await context.close();
-  }
+  const context = await open();
+  const { page, transport } = await routedPage(context);
+  await openWithPendingRows(page, document, [
+    [x, [row.update]],
+    [x + 1, [dependent.update]],
+  ]);
+  await expect
+    .poll(() => refusalCloses(transport).length, {
+      message: `Dispatch A refused case ${kind}`,
+      timeout: 60_000,
+    })
+    .toBe(1);
+  const refusedSocket = refusalCloses(transport)[0]?.socket ?? -1;
+  expectRefusalClose(transport, refusedSocket);
+  const sent = transport
+    .clientFrames()
+    .filter((frame) => frame.socket === refusedSocket && frame.sync === "update");
+  expect(
+    sent.some((frame) => Buffer.from(frame.update ?? []).equals(Buffer.from(row.update))),
+    `the restore sent case ${kind} as it was stored`
+  ).toBe(true);
+  const answers = socketAnswers(transport, refusedSocket);
+  expect(
+    answers.find(({ frame }) => carriesClocks(frame, row.range))?.status,
+    "the server answered it 0"
+  ).toBe(0);
+  expect(statelessOn(transport, refusedSocket)).toEqual([refusalMessage([[x, refusedAt]])]);
+  const line = await refusalLogLine(document.id, x, CAUSES[kind]);
+  await admittedSocket(transport, refusedSocket);
+  const afterRefusal = lastFrameIndexThrough(transport, refusedSocket);
+  await expect(connectionStatus(page)).toHaveAccessibleName(refusedLabel(2));
+  await testInfo.attach(`case-${kind}-notice.png`, {
+    body: await page.screenshot(),
+    contentType: "image/png",
+  });
+  await holdsWhatTheServerKept(page, transport, document.id, {
+    after: afterRefusal,
+    kept: [],
+    quiet: () => quiet("admitted"),
+    setAside: [row, dependent],
+  });
+  const beforeReload = lastFrameIndex(transport);
+  const socketBeforeReload = lastSocket(transport);
+  await page.reload();
+  await admittedSocket(transport, socketBeforeReload);
+  await holdsWhatTheServerKept(page, transport, document.id, {
+    after: beforeReload,
+    kept: [],
+    quiet: () => quiet("reloaded"),
+    setAside: [row, dependent],
+  });
+  expect(refusalCloses(transport)).toHaveLength(1);
+  expect(refusalLogLines("a", document.id)).toEqual([line]);
+  await testInfo.attach(`case-${kind}-refusal.log`, { body: line, contentType: "text/plain" });
+  await attachFrames(testInfo, `case-${kind}`, transport);
 }
 
 /** What a flow attaches beside a name: `TestInfo.attach`'s options. */
@@ -1249,19 +1300,57 @@ interface AttachOptions {
   path?: string;
 }
 
-/** One row's flows as the shared group's hook ran them: what they attached, and the first error
- *  one of them threw, which is the row's. */
+/** One row's flows as the shared group's hook ran them: what they attached and, for a row that
+ *  failed, what Playwright keeps of a failed test's contexts (`keepFailure`); the contexts they
+ *  opened; and the row's error: the first one a flow threw, or its running past its time. */
 interface Outcome {
   readonly attachments: readonly (readonly [string, AttachOptions])[];
+  readonly contexts: readonly BrowserContext[];
   readonly error?: { readonly thrown: unknown };
 }
 
-/** Runs one row's flows at once, each under its own name in `quiet`, and keeps what they attach for
- *  the row's own test (`replay`). A flow that fails leaves every window it had still to reach, so
- *  no other flow waits for it. */
+/** How long a flow of a row that has spent its time has to stop once its contexts are closed: a
+ *  little over its longest wait that a closed page does not end, a 30 s poll of a socket's log. */
+const STOP_MS = 35_000;
+
+/** Keeps of a failed row's context what Playwright keeps of a failed test's context
+ *  (playwright.config.ts's `screenshot` and `trace`): a screenshot of each of its pages, and the
+ *  trace Playwright has recorded of it since it opened, written to `path`. Playwright records that
+ *  trace for the test whose hook this is, so the chunk is stopped here and another started, which
+ *  Playwright's own stop at the context's close takes. What could not be kept is noted instead. */
+async function keepFailure(context: BrowserContext, path: string, attach: Attach["attach"]) {
+  for (const page of context.pages()) {
+    await page.screenshot({ timeout: 5_000 }).then(
+      (body) => attach("screenshot", { body, contentType: "image/png" }),
+      (error: unknown) => attach("screenshot not kept", { body: String(error) })
+    );
+  }
+  const unrecorded = await context.tracing.stopChunk({ path }).then(
+    () => undefined,
+    (error: unknown) => error
+  );
+  if (unrecorded !== undefined) {
+    await attach("trace not kept", { body: String(unrecorded) });
+    return;
+  }
+  await context.tracing.startChunk();
+  await attach("trace", { contentType: "application/zip", path });
+}
+
+/**
+ * Runs one row's flows at once, each under its own name in `quiet` and all within the row's own
+ * time (`RowClock`), and keeps for the row's own test what they attach (`replay`). A flow that
+ * fails leaves every window it had still to reach, so no other flow waits for it, and its contexts
+ * are kept (`keepFailure`) and closed at once. Once the row's time is spent, each of its flows
+ * still running is stopped the same way, its waits for a window cut short, and has `STOP_MS` to
+ * settle. The other flows' contexts close once every flow has settled, kept first if the row
+ * failed. `label` names the row's trace files under the hook's output directory.
+ */
 async function runRow(
+  { browser, testInfo }: { browser: Browser; testInfo: TestInfo },
   quiet: SharedQuiet,
-  flows: Readonly<Record<string, (testInfo: Attach, quiet: Quiet) => Promise<void>>>
+  { bound, label }: { bound: number; label: string },
+  flows: Readonly<Record<string, (open: Open, testInfo: Attach, quiet: Quiet) => Promise<void>>>
 ): Promise<Outcome> {
   const attachments: (readonly [string, AttachOptions])[] = [];
   const kept: Attach = {
@@ -1269,25 +1358,107 @@ async function runRow(
       attachments.push([name, options]);
     },
   };
-  const errors = await Promise.all(
+  const clock = new RowClock(bound);
+  const outOfTime = clock.expired.then(() => {
+    throw new Error(`the row has spent its ${bound / 1000} s`);
+  });
+  // It ends the wait of a flow that is waiting for a window when the row's time is spent. The row
+  // fails with `late` then, so no flow has to answer the rejection itself.
+  void outOfTime.catch(() => undefined);
+  const contexts: BrowserContext[] = [];
+  const open = new Set<BrowserContext>();
+  let failed = false;
+  let failure: { thrown: unknown } | undefined;
+  const late: string[] = [];
+
+  const close = async (context: BrowserContext) => {
+    if (!open.delete(context)) return;
+    if (failed) {
+      const path = testInfo.outputPath(`${label}-${contexts.indexOf(context)}.trace.zip`);
+      await keepFailure(context, path, kept.attach);
+    }
+    await context.close();
+  };
+
+  await Promise.all(
     Object.entries(flows).map(async ([name, flow]) => {
+      const own: BrowserContext[] = [];
+      let reached: Stage | undefined;
+      clock.running(1);
+      const settled = flow(
+        async () => {
+          const context = await contextOn(browser, "a");
+          contexts.push(context);
+          own.push(context);
+          open.add(context);
+          return context;
+        },
+        kept,
+        async (stage) => {
+          const window = quiet.arrive(name, stage);
+          reached = stage;
+          clock.waiting(1);
+          try {
+            await Promise.race([window.started, outOfTime]);
+          } finally {
+            clock.waiting(-1);
+          }
+          await Promise.race([window.ended, outOfTime]);
+        }
+      ).then(
+        () => ({ thrown: undefined, threw: false }),
+        (thrown: unknown) => ({ thrown, threw: true })
+      );
       try {
-        await flow(kept, (stage) => quiet.wait(name, stage));
-        return undefined;
-      } catch (thrown) {
-        quiet.abandon(name);
-        return { thrown };
+        const first = await Promise.race([settled, clock.expired.then(() => undefined)]);
+        if (first === undefined) {
+          failed = true;
+          quiet.leave(name);
+          for (const context of own) await close(context);
+          const stopped = await Promise.race([
+            settled.then(() => true),
+            // A bound, not a reading: a flow whose contexts are closed has stopped by then
+            // unless something other than its page holds it, which the row's error then names.
+            sleep(STOP_MS).then(() => false),
+          ]);
+          const where =
+            reached === undefined
+              ? "before its first window"
+              : `after it reached the ${reached} window`;
+          const still = stopped
+            ? ""
+            : `, still running ${STOP_MS / 1000} s after its contexts closed`;
+          late.push(`${name} ${where}${still}`);
+        } else if (first.threw) {
+          failure ??= { thrown: first.thrown };
+          failed = true;
+          quiet.leave(name);
+          for (const context of own) await close(context);
+        }
+      } finally {
+        quiet.leave(name);
+        clock.running(-1);
       }
     })
   );
-  const error = errors.find((each) => each !== undefined);
-  return error === undefined ? { attachments } : { attachments, error };
+  for (const context of contexts) await close(context);
+  const error =
+    failure ??
+    (late.length === 0
+      ? undefined
+      : { thrown: new Error(`the row ran past its ${bound / 1000} s: ${late.join("; ")}`) });
+  return error === undefined ? { attachments, contexts } : { attachments, contexts, error };
 }
 
-/** Attaches to the row's own test what its flows attached, and fails it with their error. */
-async function replay(outcome: Outcome, testInfo: TestInfo): Promise<void> {
+/** Attaches to the row's own test what its flows kept and fails it with their error; else checks
+ *  that the hook closed in the worker's browser every context they opened. */
+async function replay(outcome: Outcome, browser: Browser, testInfo: TestInfo): Promise<void> {
   for (const [name, options] of outcome.attachments) await testInfo.attach(name, options);
   if (outcome.error !== undefined) throw outcome.error.thrown;
+  expect(
+    browser.contexts().filter((context) => outcome.contexts.includes(context)),
+    "the row's flows left no context open"
+  ).toHaveLength(0);
 }
 
 // The three rows' pages run at once in the hook, each refused, admitted again and reloaded, and
@@ -1312,9 +1483,13 @@ test.describe(() => {
   let secondTab: Outcome;
   let depth: Outcome;
 
-  test.beforeAll(async ({ browser }) => {
-    // The longest flow's bound: the refused row's page through its second refusal and Discard.
-    test.setTimeout(540_000);
+  test.beforeAll(async ({ browser }, testInfo) => {
+    // Each row's own time is the timeout its test had when it ran its flows alone.
+    const bounds = { depth: 240_000, refused: 540_000, secondTab: 180_000 };
+    // At every moment one row's own time runs (`RowClock`), so the rows' bounds together bound
+    // their flows. Each row may then take `STOP_MS` to stop its flows, and a minute holds the
+    // reset and the screenshots and traces of a row that failed.
+    test.setTimeout(bounds.depth + bounds.refused + bounds.secondTab + 3 * STOP_MS + 60_000);
     await resetDatabase();
     await createProject({ key: "REFUSE", name: "Refused updates" });
     const once = ["admitted", "reloaded"] as const;
@@ -1326,34 +1501,56 @@ test.describe(() => {
       step2: once,
       update: [...once, "admitted again", "reloaded again", "discarded"],
     });
+    const hook = { browser, testInfo };
     [refused, secondTab, depth] = await Promise.all([
-      runRow(quiet, {
-        step2: (testInfo, own) => refusedRow(browser, testInfo, "step2", own),
-        update: (testInfo, own) => refusedRow(browser, testInfo, "update", own),
-      }),
-      runRow(quiet, { "second tab": (testInfo, own) => secondTabRow(browser, testInfo, own) }),
-      runRow(quiet, {
-        "case 7": (testInfo, own) => refusedDepthRow(browser, testInfo, "7", own),
-        "case 8": (testInfo, own) => refusedDepthRow(browser, testInfo, "8", own),
-        "case 9": (testInfo, own) => refusedDepthRow(browser, testInfo, "9", own),
-      }),
+      runRow(
+        hook,
+        quiet,
+        { bound: bounds.refused, label: "refused" },
+        {
+          step2: (open, attach, own) => refusedRow(open, attach, "step2", own),
+          update: (open, attach, own) => refusedRow(open, attach, "update", own),
+        }
+      ),
+      runRow(
+        hook,
+        quiet,
+        { bound: bounds.secondTab, label: "second-tab" },
+        { "second tab": secondTabRow }
+      ),
+      runRow(
+        hook,
+        quiet,
+        { bound: bounds.depth, label: "depth" },
+        {
+          "case 7": (open, attach, own) => refusedDepthRow(open, attach, "7", own),
+          "case 8": (open, attach, own) => refusedDepthRow(open, attach, "8", own),
+          "case 9": (open, attach, own) => refusedDepthRow(open, attach, "9", own),
+        }
+      ),
     ]);
   });
 
-  test("a refused pending row and the rows built on it are set aside and listed, the rest kept and sent, through a second refusal and a Discard", async () => {
-    test.info().annotations.push({
+  test("a refused pending row and the rows built on it are set aside and listed, the rest kept and sent, through a second refusal and a Discard", async ({
+    browser,
+  }, testInfo) => {
+    testInfo.annotations.push({
       description: JSON.stringify(await servingCommits()),
       type: "serving commits",
     });
-    await replay(refused, test.info());
+    await replay(refused, browser, testInfo);
   });
 
-  test("a second tab restores the first tab's stored refused row, sends it once, sets it aside and sends nothing more; the open tab receives nothing of it", async () => {
-    await replay(secondTab, test.info());
+  test("a second tab restores the first tab's stored refused row, sends it once, sets it aside and sends nothing more; the open tab receives nothing of it", async ({
+    browser,
+  }, testInfo) => {
+    await replay(secondTab, browser, testInfo);
   });
 
-  test("a pending row past a depth bound (a node attribute nested 101 deep, a mark attribute nested 100 deep or a node 1,001 levels deep) is refused, and it and the row built on it are set aside and never sent again", async () => {
-    await replay(depth, test.info());
+  test("a pending row past a depth bound (a node attribute nested 101 deep, a mark attribute nested 100 deep or a node 1,001 levels deep) is refused, and it and the row built on it are set aside and never sent again", async ({
+    browser,
+  }, testInfo) => {
+    await replay(depth, browser, testInfo);
   });
 });
 
