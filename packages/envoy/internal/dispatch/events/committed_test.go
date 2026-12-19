@@ -34,9 +34,13 @@ func committedCounts(t *testing.T, registry *metrics.Registry) map[string]int64 
 }
 
 // Each event type Dispatch writes - every type its contracts publish and the group change it writes
-// for no reader outside the server - is counted under its own label when an event of it commits,
-// and a type Dispatch does not write under other, so a new type is counted, and no type can add a
-// series of its own that no release names.
+// for no reader outside the server - is counted under its own label when the broker is handed an
+// event of it, and a type Dispatch does not write under other, so no type can add a series of its
+// own that no release names. The rows come from the list the broker labels from (committedTypes),
+// so this proves the label of a type the broker is handed, not that any writer hands it that type:
+// that rests on each writer handing its committed events to the broker, which the writers' own
+// tests read (api's TestCommittedEventCountsMatchTheEventsTable, delivery's
+// TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate).
 func TestEveryEventTypeHasItsOwnLabel(t *testing.T) {
 	t.Parallel()
 	internal := []string{"access_group.changed"}

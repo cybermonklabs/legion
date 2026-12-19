@@ -19,11 +19,13 @@ import (
 )
 
 // Retirement is what RetireDocument did: the document.retired event it appended, which the
-// caller publishes once its transaction commits, and the approval the retirement superseded, nil
-// where the document held none standing.
+// caller publishes once its transaction commits, the approval the retirement superseded, nil
+// where the document held none standing, and the announcement of its removal, which a caller whose
+// transaction no ledger knows counts once it has committed (AnnounceDocumentRemoved).
 type Retirement struct {
 	Event              model.Event
 	SupersededApproval *model.SupersededApproval
+	Sends              RoomSyncSends
 }
 
 // documentRetirement is the record the decisions pass restores if it leaves work.
@@ -192,10 +194,11 @@ func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	if err := graphstore.Caused(ctx, tx, node, event.ID); err != nil {
 		return Retirement{}, fmt.Errorf("state the retired document's node gone: %w", err)
 	}
-	if err := AnnounceDocumentRemoved(ctx, tx, artifactID); err != nil {
+	sent, err := AnnounceDocumentRemoved(ctx, tx, artifactID)
+	if err != nil {
 		return Retirement{}, err
 	}
-	return Retirement{Event: event, SupersededApproval: superseded}, nil
+	return Retirement{Event: event, SupersededApproval: superseded, Sends: sent}, nil
 }
 
 // retiredPreventions is the retraction of every prevented_by tuple the store asserts at a block of

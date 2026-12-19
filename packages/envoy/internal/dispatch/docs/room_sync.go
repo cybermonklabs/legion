@@ -528,32 +528,58 @@ const announceDocumentRemovedStatement = `select pg_notify('` + documentRemovedC
 // Inside that transaction, for the first of the two reasons announceDocumentChange gives:
 // Postgres delivers a notification only if the transaction that sent it commits, so a removal
 // refused, or one whose commit failed, closes nobody's room - nothing announces the removal of a
-// document whose row is still live. For the same reason the joined ledger's commit counts it
-// (noteRoomSyncSends), and a removal that rolls back counts nothing.
+// document whose row is still live. For the same reason the send is counted only once tx has
+// committed, and a removal that rolls back counts nothing: the ledger that knows tx counts it at
+// its commit (noteRoomSyncSends), and for a transaction no ledger knows it answers the send, which
+// the caller counts once its own commit has returned (Service.CountRoomSyncSends).
 //
 // The removing process hears its own announcement, and that is wanted rather than merely
 // tolerated: it needs no process id in the payload and no filter, and the removal closes its own
 // room after the commit anyway (Service.Evict), which is the ordering the person at that process
 // is owed. Whichever close runs second finds the name holding no room and closes nothing.
-func AnnounceDocumentRemoved(ctx context.Context, tx pgx.Tx, artifactID string) error {
+func AnnounceDocumentRemoved(ctx context.Context, tx pgx.Tx, artifactID string) (RoomSyncSends, error) {
 	if err := writeExec(ctx, tx, "announce the document's removal", announceDocumentRemovedStatement, artifactID); err != nil {
-		return err
+		return RoomSyncSends{}, err
 	}
-	noteRoomSyncSends(ctx, tx, documentRemovedChannel, 1)
-	return nil
+	if noteRoomSyncSends(ctx, tx, documentRemovedChannel, 1) {
+		return RoomSyncSends{}, nil
+	}
+	return RoomSyncSends{removed: 1}, nil
 }
 
-// noteRoomSyncSends records n notifications on channel that tx sends on the ledger that knows tx -
-// a caller's joined transaction (Service.Join), or a settlement's or the block-id backfill's own -
-// whose commit counts them once tx has committed (Ledger.countRoomSyncSends): Postgres delivers a
-// transaction's notifications only at its commit. A transaction no ledger knows is committed, and
-// counted, by its own writer (PgVersioned.countDocumentChange).
-func noteRoomSyncSends(ctx context.Context, tx pgx.Tx, channel string, n int) {
+// RoomSyncSends is what a transaction no ledger knows sent to the other processes' rooms
+// (AnnounceDocumentRemoved), for its writer to count once that transaction's commit has returned
+// (Service.CountRoomSyncSends): Postgres delivers a transaction's notifications at its commit and
+// drops them at its rollback. A ledger's commit counts the sends of the transaction it knows, so
+// such a transaction is handed the zero value, which counts nothing.
+type RoomSyncSends struct {
+	removed int
+}
+
+// CountRoomSyncSends counts sent in the service's room-sync counter (roomMetrics.syncSends).
+func (s *Service) CountRoomSyncSends(sent RoomSyncSends) {
+	countRoomSyncSends(s.metered.syncSends, documentRemovedChannel, sent.removed)
+}
+
+// noteRoomSyncSends records n notifications on channel that tx sends on the ledger that knows tx
+// (Ledger.knows), whose commit counts them once tx has committed (Ledger.countRoomSyncSends):
+// Postgres delivers a transaction's notifications only at its commit. It reports whether a ledger
+// took them. A transaction no ledger knows is counted by its own writer after its commit
+// (PgVersioned.countDocumentChange, Service.CountRoomSyncSends).
+func noteRoomSyncSends(ctx context.Context, tx pgx.Tx, channel string, n int) bool {
 	ledger := ledgerFrom(ctx)
-	if ledger == nil || tx == nil || (ledger.tx != tx && ledger.writer != tx) {
-		return
+	if ledger == nil || tx == nil || !ledger.knows(tx) {
+		return false
 	}
 	ledger.noteRoomSyncSends(channel, n)
+	return true
+}
+
+// knows reports whether tx is this ledger's transaction: the one a caller joined, the one it
+// queues on, or, on the block-id backfill's ledger, which carries neither (ownTx with no writer),
+// the backfill's own, the one transaction a context of that ledger opens.
+func (l *Ledger) knows(tx pgx.Tx) bool {
+	return l.tx == tx || l.writer == tx || (l.ownTx && l.writer == nil)
 }
 
 // noteRoomSyncSends records n notifications on channel this ledger's transaction sends.

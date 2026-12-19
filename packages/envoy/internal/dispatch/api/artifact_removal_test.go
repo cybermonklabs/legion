@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // removeDocument sends DELETE /api/v1/artifacts/{id} as alice, a person whose own credential names
@@ -248,5 +250,58 @@ func TestADeletedDocumentsRefusalNamesWhoAndWhen(t *testing.T) {
 	const want = "artifact design-md (design.md) was deleted by session ses-other at 2026-11-30T14:23:32Z; this Dispatch does not restore documents yet"
 	if body.Error != want {
 		t.Fatalf("the refusal's message is %q, want %q", body.Error, want)
+	}
+}
+
+// roomSyncRemovals is the count of envoy_dispatch_room_sync_sends_total{channel="dispatch_doc_removed"}
+// on registry, 0 where it holds no such series.
+func roomSyncRemovals(t *testing.T, registry *metrics.Registry) int64 {
+	t.Helper()
+	const prefix = `envoy_dispatch_room_sync_sends_total{channel="dispatch_doc_removed"} `
+	for line := range strings.SplitSeq(scrape(t, registry), "\n") {
+		if value, found := strings.CutPrefix(line, prefix); found {
+			count, err := strconv.ParseInt(value, 10, 64)
+			if err != nil {
+				t.Fatalf("the sample %q: %v", line, err)
+			}
+			return count
+		}
+	}
+	return 0
+}
+
+// A removal of an untouched document counts the announcement that closes every process's room of
+// it on the server's own registry once its transaction has committed, and a removal whose commit
+// Postgres refuses after that announcement (a deferred trigger on the artifact.removed it
+// appends) counts nothing.
+func TestARemovalCountsItsRoomSyncSendOnceItCommits(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, metrics: registry})
+	issue := createInteractionIssue(t, handler, "TEST", "Removed documents", "# Spec\n")
+	removed := emptyDocument(t, handler, issue.Key, "Draft notes")
+	refused := emptyDocument(t, handler, issue.Key, "Refused notes")
+	seedExec(t, database, "the refusal of the second removal at its commit", `
+		create function refuse_removal() returns trigger language plpgsql as $$
+		begin
+			if new.type = 'artifact.removed' and strpos(new.payload::text, '`+refused.ID+`') > 0 then
+				raise exception 'the test refuses this removal at its commit';
+			end if;
+			return new;
+		end $$;
+		create constraint trigger refuse_removal after insert on events
+			deferrable initially deferred for each row execute function refuse_removal();
+	`)
+	before := roomSyncRemovals(t, registry)
+
+	removedDocument(t, handler, removed.ID)
+	if rose := roomSyncRemovals(t, registry) - before; rose != 1 {
+		t.Fatalf("the removal raised the dispatch_doc_removed sends by %d, want 1", rose)
+	}
+	if response := removeDocument(t, handler, refused.ID); response.Code < http.StatusInternalServerError {
+		t.Fatalf("the removal refused at its commit answered %d %s, want a server error", response.Code, response.Body.String())
+	}
+	if rose := roomSyncRemovals(t, registry) - before; rose != 1 {
+		t.Errorf("after a removal whose commit was refused the dispatch_doc_removed sends rose by %d in all, want the 1 of the committed removal", rose)
 	}
 }
