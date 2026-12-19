@@ -10,11 +10,16 @@ ALONE = [
     "TestTheIdentityStepsRunOnceTheQueueFirstEmbeds",
 ]
 
-# The measurement on a seeded database that benchtime.DatabaseURLEnv names, which no CI
-# configuration gives: embedqueue_test skips it and embedqueue_measurements_test, tagged manual,
-# runs it by hand, so no CI run reports its skip as a pass.
+# The measurements on a server that no CI configuration gives: the seeded database that
+# benchtime.DatabaseURLEnv names, and the Postgres server that DISPATCH_COVERAGE_SCALE_URL names,
+# which packages/envoy/scripts/coverage-scale.sh starts. embedqueue_test skips them and
+# embedqueue_measurements_test, tagged manual and ci-excluded, runs them by hand, so no CI run
+# reports their skips as a pass.
 # keep
-MEASUREMENTS = ["TestTheCoverageReadsOfMainAndTheHead"]
+MEASUREMENTS = [
+    "TestCoverageStatementScale",
+    "TestTheCoverageReadsOfMainAndTheHead",
+]
 
 go_library(
     name = "embedqueue",
@@ -135,7 +140,12 @@ go_test_part(
         "-test.run",
         anchored(MEASUREMENTS),
     ],
-    env_inherit = ["DISPATCH_BENCH_DATABASE_URL"],
+    env_inherit = [
+        "COVERAGE_SCALE_SERVE",
+        "DISPATCH_BENCH_DATABASE_URL",
+        "DISPATCH_COVERAGE_SCALES",
+        "DISPATCH_COVERAGE_SCALE_URL",
+    ],
     tags = [
         "ci-excluded",
         "manual",
