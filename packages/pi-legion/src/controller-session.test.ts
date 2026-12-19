@@ -552,10 +552,7 @@ for (const { name, run, failed } of [
     });
     try {
       const claiming = run(operator.controller, operator.context);
-      await settled(
-        "the operator controller's claims/register to reach the daemon",
-        asked.promise
-      );
+      await settled("the operator controller's claims/register to reach the daemon", asked.promise);
       operator.controller.stop();
       held.resolve(registerRefused());
       await claiming;
