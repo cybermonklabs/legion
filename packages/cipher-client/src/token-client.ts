@@ -172,7 +172,7 @@ export const PENDING_MAX_WAIT_MS = 30_000;
 const UNREGISTERED_LOG_EVERY_MS = 30 * 60_000;
 
 /** The most one trade may take, from the subject token's read to the broker's answer, before it
- *  is a trade the broker did not answer: the Go client's `callTimeout`
+ *  is a trade the broker did not answer: the Go client's `CallTimeout`
  *  (packages/envoy/internal/cipherclient/environment.go). */
 export const DEFAULT_TRADE_ATTEMPT_MS = 30_000;
 

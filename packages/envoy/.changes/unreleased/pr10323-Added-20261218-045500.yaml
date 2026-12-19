@@ -5,7 +5,7 @@ body: |-
   asks it for one profile of App 5341240 per request (`GITHUB_MERGE_BOT_STAGE`,
   `GITHUB_MERGE_BOT_LAND`, their `_WORKFLOWS` profiles, `GITHUB_DISPATCH_CHECKS` and
   `GITHUB_MERGE_WINDOW_LABEL`), and sends a call through the airlock proxy with the grant's
-  placeholder. The session code lives in `internal/cipherclient` (`AccountSession`).
+  placeholder. The session code lives in `internal/accountsession` (`AccountSession`).
   `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` name the broker,
   its proxy and the proxy's authority, all three or none, and the `gcp:Dispatch` inputs
   `brokerUrl`, `brokerProxyUrl` and `brokerCaConfigMap` render them. The conflict worker's stage,

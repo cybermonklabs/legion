@@ -1,4 +1,10 @@
-package cipherclient
+// Package accountsession holds a session at the secrets broker under a Google service account's
+// identity, and the requests and releases of grants on it. It is a package apart from cipherclient
+// because it signs the broker's credential-request records and the proofs of its calls with the
+// broker's own packages (internal/cipher/record, which imports internal/cipher/githubname, and
+// internal/cipher/proof): in cipherclient, natscred and every program that dials NATS through it
+// would link them.
+package accountsession
 
 import (
 	"bytes"
@@ -11,7 +17,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -23,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ctxlock"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/redirects"
@@ -31,7 +37,7 @@ import (
 // AccountSessionConfig is one AccountSession.
 type AccountSessionConfig struct {
 	// Broker is the broker's base URL, with or without the slashes it ends in, which
-	// NewAccountSession drops as New does.
+	// NewAccountSession drops as cipherclient.New does.
 	Broker cipheraddr.Address
 	// Account is the Google service account whose identity token each registration trades: the
 	// broker maps it to the service the session serves as.
@@ -93,11 +99,11 @@ type AirlockRelease struct {
 
 // NewAccountSession is the session cfg describes, registered on first use.
 func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
-	cfg.Broker = cipheraddr.New(WithoutTrailingSlashes(strings.TrimSpace(cfg.Broker.Raw())))
+	cfg.Broker = cipheraddr.New(cipherclient.WithoutTrailingSlashes(strings.TrimSpace(cfg.Broker.Raw())))
 	switch {
 	case cfg.Broker.Empty():
 		return nil, errors.New("cipherclient: an account session names no broker")
-	case !TrustedBrokerURL(cfg.Broker.Raw()):
+	case !cipherclient.TrustedBrokerURL(cfg.Broker.Raw()):
 		return nil, errors.New("cipherclient: an account session's broker must be an https URL, or http on a loopback host")
 	case cfg.Account == "":
 		return nil, errors.New("cipherclient: an account session names no account")
@@ -122,28 +128,6 @@ func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
 		cfg: cfg, http: redirects.Refused(httpClient), log: log, host: host, now: time.Now,
 		access: oauth2.ReuseTokenSource(nil, googleidentity.AccessTokenSource()),
 	}, nil
-}
-
-// TrustedBrokerURL is whether raw is a broker URL a session may send an identity token to: https,
-// or plain http on a loopback host. The broker names the audience the token is minted for, so
-// whoever answers a plain-http URL on the network could take a token good for themselves.
-func TrustedBrokerURL(raw string) bool {
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
-		return false
-	}
-	switch u.Scheme {
-	case "https":
-		return true
-	case "http":
-		host := u.Hostname()
-		if strings.EqualFold(host, "localhost") {
-			return true
-		}
-		addr, err := netip.ParseAddr(host)
-		return err == nil && addr.IsLoopback()
-	}
-	return false
 }
 
 // AirlockGrant asks for name alone on the session and releases its grant in the airlock's form. A
@@ -229,7 +213,7 @@ func (a accountIdentity) Token(ctx context.Context) (string, string, error) {
 	if err != nil {
 		return "", "", fmt.Errorf("read this machine's own access token, which mints the identity token of %s: %w", a.account, err)
 	}
-	token, err := generateIDToken(ctx, a.http, a.iamURL, a.account, a.account, a.audience, access.AccessToken)
+	token, err := cipherclient.GenerateIDToken(ctx, a.http, a.iamURL, a.account, a.account, a.audience, access.AccessToken)
 	if err != nil {
 		return "", "", err
 	}
@@ -256,7 +240,7 @@ func (s *AccountSession) register(ctx context.Context) (*accountSession, error) 
 	if err != nil {
 		return nil, err
 	}
-	trader, err := New(Config{
+	trader, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: s.cfg.Broker, Key: key, Subject: identity, Session: s.cfg.Session, HTTP: s.http, Log: s.log,
 	})
 	if err != nil {
@@ -460,7 +444,7 @@ func notLive(err error) bool {
 // call sends one broker call, signed by sign where it is set, and answers the body of a 2xx
 // answer; any other answer is a *SessionRefusal.
 func (s *AccountSession) call(ctx context.Context, method, path string, body []byte, sign func(method, target string) (string, error)) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	ctx, cancel := context.WithTimeout(ctx, cipherclient.CallTimeout)
 	defer cancel()
 	broker := s.cfg.Broker
 	target := broker.Raw() + path

@@ -73,10 +73,10 @@ const (
 //
 // The access token comes from internal/googleidentity's metadata read rather than from Application
 // Default Credentials, because their token read takes no context and retries past any bound this
-// reader sets. The mint is this file's own call rather than internal/cipherclient's generateIDToken
-// because internal/cipherclient and internal/googleidentity are paths release.yaml's
-// LEGION_VERSION_ARGS names: changing either to share the call would release the Legion daemon for
-// no change in its behaviour.
+// reader sets. The mint is this file's own call rather than internal/cipherclient's GenerateIDToken
+// because the two differ in their bounds and their errors: this one holds the access token's read
+// and the call inside one MintTimeout and quotes a refusal cut to maxMintRefusal bytes, where
+// GenerateIDToken bounds the call alone and prints a refusal as internal/redact answers it.
 //
 // Either token rotates as a projected one does, so it is asked for at call time and never once at
 // boot.
