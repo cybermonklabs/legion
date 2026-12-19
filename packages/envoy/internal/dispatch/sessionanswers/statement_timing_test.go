@@ -19,7 +19,10 @@ import (
 // keeps events_person_words_with_declines, which main's text reads, beside
 // events_person_words_destinations, which the read's generic plan reads. The plan for the read's
 // values can read events_person_words_with_declines on the --scale 1 seed's window, as the base's
-// text does there. The test reads whichever database DISPATCH_BENCH_DATABASE_URL names. There is
+// text does there. On a smaller seed, whose window holds fewer deliveries (cmd/dispatch-seed's
+// sizes, WindowDeliveries), the generic plan reads that index too and the plan subtests fail, so
+// the measurement's seed is --scale 1. The test reads whichever database DISPATCH_BENCH_DATABASE_URL
+// names. There is
 // one pair for each of the three sessions benchtime binds by the rule the seed's report prints
 // them by (answerswindow.Read): the session with old deliveries, and the sessions with the most and
 // the fewest deliveries in the window. Each side is bound as its reader binds it: the session, the
@@ -32,12 +35,13 @@ import (
 // must be at most the base's text's median times 1.10 plus 0.505 ms (benchtime.Runner.PairWithin),
 // so reading every form costs the read no more than that; the read is timed beside main's text and
 // each side's shared buffers at its top plan node are read under the plan made for its values and
-// under the generic plan, with every count and both plans logged and no bound
-// (benchtime.Runner.Report, ReportBuffers); and, under the planner's default settings, the read's
-// generic plan must read the session's events in the window through the destinations index
-// (readsTheSessionsWindow), and neither plan may read events by a sequential scan
-// (readsNoEventsBySequentialScan). Each of these is a subtest, so one that fails leaves the rest of
-// the run to log its own numbers.
+// under the generic plan, with every count and both plans logged (benchtime.Runner.Report,
+// ReportBuffers), and of these only the generic plan is bounded: the read's must read fewer
+// buffers than main's text's, as PairBuffers holds a pair (readsFewerGenericBuffers); and, under
+// the planner's default settings, the read's generic plan must read the session's events in the
+// window through the destinations index (readsTheSessionsWindow), and neither plan may read events
+// by a sequential scan (readsNoEventsBySequentialScan). Each of these is a subtest, so one that
+// fails leaves the rest of the run to log its own numbers.
 func TestStatementTimings(t *testing.T) {
 	// Not parallel: its assertion compares two timings, and a reading taken beside another test's
 	// work is that test's reading too.
@@ -59,7 +63,9 @@ func TestStatementTimings(t *testing.T) {
 		runner.PairWithin(t, name+" against the base's text", []benchtime.Statement{bases}, []benchtime.Statement{reads})
 		runner.Report(t, name+" beside main's text", mains, reads)
 		t.Run(name+", its plans", func(t *testing.T) {
-			read := runner.ReportBuffers(t, name, runner.ReadBuffers(t, name+": the before text", mains), reads)
+			mainsBuffers := runner.ReadBuffers(t, name+": the before text", mains)
+			read := runner.ReportBuffers(t, name, mainsBuffers, reads)
+			readsFewerGenericBuffers(t, name, mainsBuffers, read)
 			if window := readsTheSessionsWindow(t, read.Generic.Plan, name+" under the generic plan"); window != nil {
 				t.Logf("%s under the generic plan reads %v rows through %s on `%s`", name, window.Bitmap.Rows, destinationsIndex, window.Bitmap.IndexCond)
 			}
@@ -67,6 +73,18 @@ func TestStatementTimings(t *testing.T) {
 				readsNoEventsBySequentialScan(t, plan.Plan, name+" under "+plan.Mode)
 			}
 		})
+	}
+}
+
+// readsFewerGenericBuffers fails t, as PairBuffers fails a pair, unless the read's generic plan
+// reads fewer shared buffers at its top node than main's text's generic plan: the plan a prepared
+// statement settles on after its fifth run, which the forms must not make read more of events than
+// main's text did.
+func readsFewerGenericBuffers(t *testing.T, name string, mains, read benchtime.Buffers) {
+	t.Helper()
+	if read.Generic.Shared() >= mains.Generic.Shared() {
+		t.Errorf("%s: under %s the read's top node reads %d shared buffers, not fewer than main's text's %d",
+			name, read.Generic.Mode, read.Generic.Shared(), mains.Generic.Shared())
 	}
 }
 
