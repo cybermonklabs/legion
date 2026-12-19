@@ -6146,6 +6146,61 @@
       "name": "Workflow.Faults.MergePullIgnored.after_end_open_starts",
       "module": "Cores.Workflow.Faults.MergePullIgnored",
       "test": "TestLean_Faults_MergePullIgnored_after_end_open_starts"
+    },
+    {
+      "name": "Workflow.SignOffRules.passHead_signOff",
+      "module": "Cores.Workflow.SignOffRules",
+      "test": "TestLean_SignOffRules_passHead_signOff"
+    },
+    {
+      "name": "Workflow.SignOffRules.passHead_implements",
+      "module": "Cores.Workflow.SignOffRules",
+      "test": "TestLean_SignOffRules_passHead_implements"
+    },
+    {
+      "name": "Workflow.SignOffRules.passHead_other",
+      "module": "Cores.Workflow.SignOffRules",
+      "test": "TestLean_SignOffRules_passHead_other"
+    },
+    {
+      "name": "Workflow.SignOffRules.pass_records_passHead",
+      "module": "Cores.Workflow.SignOffRules",
+      "test": "TestLean_SignOffRules_pass_records_passHead"
+    },
+    {
+      "name": "Workflow.SignOffRules.signOff_records",
+      "module": "Cores.Workflow.SignOffRules",
+      "test": "TestLean_SignOffRules_signOff_records"
+    },
+    {
+      "name": "Workflow.SignOffRules.sign_off_moves",
+      "module": "Cores.Workflow.SignOffRules",
+      "test": "TestLean_SignOffRules_sign_off_moves"
+    },
+    {
+      "name": "Workflow.SignOffRules.record_before_implements",
+      "module": "Cores.Workflow.SignOffRules",
+      "test": "TestLean_SignOffRules_record_before_implements"
+    },
+    {
+      "name": "Workflow.Faults.SignOffRefused.copy_planner_line",
+      "module": "Cores.Workflow.Faults.SignOffRefused",
+      "test": "TestLean_Faults_SignOffRefused_copy_planner_line"
+    },
+    {
+      "name": "Workflow.Faults.SignOffRefused.copy_acceptance_alone",
+      "module": "Cores.Workflow.Faults.SignOffRefused",
+      "test": "TestLean_Faults_SignOffRefused_copy_acceptance_alone"
+    },
+    {
+      "name": "Workflow.Faults.SignOffRefused.plant_planner_line",
+      "module": "Cores.Workflow.Faults.SignOffRefused",
+      "test": "TestLean_Faults_SignOffRefused_plant_planner_line"
+    },
+    {
+      "name": "Workflow.Faults.SignOffRefused.plant_acceptance_alone",
+      "module": "Cores.Workflow.Faults.SignOffRefused",
+      "test": "TestLean_Faults_SignOffRefused_plant_acceptance_alone"
     }
   ],
   "faults": [
@@ -8055,6 +8110,26 @@
       "test": "TestLean_Faults_MergePullIgnored_refutes",
       "valid": "Workflow.Faults.MergePullIgnored.control",
       "valid_test": "TestLean_Faults_MergePullIgnored_control"
+    },
+    {
+      "id": "sign-off-no-commit",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SignOffRefused",
+      "refutes": "Workflow.SignOffRules.sign_off_moves",
+      "witness": "Workflow.Faults.SignOffRefused.refutes",
+      "test": "TestLean_Faults_SignOffRefused_refutes",
+      "valid": "Workflow.Faults.SignOffRefused.control",
+      "valid_test": "TestLean_Faults_SignOffRefused_control"
+    },
+    {
+      "id": "sign-off-no-step-before",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SignOffRefused",
+      "refutes": "Workflow.SignOffRules.sign_off_moves",
+      "witness": "Workflow.Faults.SignOffRefused.refutes_alone",
+      "test": "TestLean_Faults_SignOffRefused_refutes_alone",
+      "valid": "Workflow.Faults.SignOffRefused.control",
+      "valid_test": "TestLean_Faults_SignOffRefused_control"
     }
   ]
 }
