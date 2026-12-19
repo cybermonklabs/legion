@@ -22,8 +22,10 @@
         "scripts/**/*.test.ts",
         // scripts/conflicts/README.md gives its commands.
         "scripts/conflicts/measure.ts",
-        // scripts/dispatch/README.md gives its command.
+        // scripts/dispatch/README.md gives each one's command.
         "scripts/dispatch/comment-delivery/report.ts",
+        "scripts/dispatch/cross-project-basis-census.ts",
+        "scripts/dispatch/display-read-census.ts",
         // Each proof of scripts/e2e runs its client: handoff-records.sh, dispatch-broker.sh,
         // dispatch-claimant-delivery.sh, owner-steps-client.sh, plan-pointer-drive.sh,
         // verification-results.sh and codegraph-text.sh.
