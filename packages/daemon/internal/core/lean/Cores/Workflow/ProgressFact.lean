@@ -1,6 +1,7 @@
 import Cores.Workflow.ProgressStated
 import Cores.Workflow.ProgressWhole
 import Cores.Workflow.ProgressWrites
+import Cores.Workflow.ProgressCloseWhole
 
 /-!
 # Guarantee 1 over every fact and every run, from its parts
@@ -8,19 +9,21 @@ import Cores.Workflow.ProgressWrites
 `fact_keeps_progress_of` puts the parts of guarantee 1 (`ProgressStated.lean`) together for any step function: every
 event keeps the invariant within a fact (`AllEventsKeep`), every write of the engine does (`WriteKeeps`), every fact
 keeps `Kept` (`FactKeepsKept`), and the close leaves a next move for each open task from a result that keeps `Kept`
-(`CloseProgressKept`). A fact's acts keep the invariant (`acts_keep`), its close does (`close_inv`), its result keeps
-`Kept`, and the close's part gives the next moves. `run_keeps_progress_of` carries it over a run of facts: each fact
-keeps `Inv` and `Kept`, so the next fact starts where the guarantee reads.
+(`Close.CloseProgressKept`, `ProgressCloseWhole.lean`). A fact's acts keep the invariant (`acts_keep`), its close does
+(`close_inv`), its result keeps `Kept`, and the close's part gives the next moves. `run_keeps_progress_of` carries it
+over a run of facts: each fact keeps `Inv` and `Kept`, so the next fact starts where the guarantee reads.
 
 For the copy's `step` (`fact_keeps_progress_step_of`): the writes (`writeKeeps`, `ProgressWrites.lean`), `Kept` over a
-fact (`factKeepsKept_step`, from `factOf_kept`) and the close (`closeProgress_step`) are cited; each `EventKeeps` is a
-hypothesis, given in `ProgressFinal.lean`. The parts rest on the sorries of the plan's stall list and gap list, each in
-a branch of a case split on exactly its configuration or at its named gap (`README.md`); none of them is a hypothesis
-here.
+fact (`factKeepsKept_step`, from `factOf_kept`) and the close (`Close.closeProgress_step`) are cited; each
+`EventKeeps` is a hypothesis, given in `ProgressFinal.lean`. The parts rest on the sorries of the plan's stall list and
+gap list, each in a branch of a case split on exactly its configuration or at its named gap (`README.md`); none of them
+is a hypothesis here.
 -/
 
 namespace Workflow
 namespace Progress
+
+open Close (CloseProgressKept closeProgress_step)
 
 /-- Every fact whose acts meet the contract, from a state that keeps `Kept`, leaves a state that keeps it. -/
 def FactKeepsKept (stepFn : State → Event → State × List Effect) : Prop :=
@@ -29,16 +32,6 @@ def FactKeepsKept (stepFn : State → Event → State × List Effect) : Prop :=
 
 /-- The copy's `step` keeps `Kept` over every fact (`factOf_kept`). -/
 theorem factKeepsKept_step : FactKeepsKept step := fun _ _ _ _ h hF => factOf_kept h hF
-
-/-- The close's part of guarantee 1: from a state that keeps the invariant, to a result that keeps it and `Kept`, the
-close leaves a next move for each open task of an issue that wants agents. -/
-def CloseProgressKept (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid : List Act), Inv s →
-    Inv (closeFact stepFn s «at» mid) → CloseOK stepFn «at» mid s → Kept (closeFact stepFn s «at» mid) →
-    (∀ t n, NoticeOwed (closeFact stepFn s «at» mid) t n → reaches n) → Progressing reaches (closeFact stepFn s «at» mid)
-
-theorem closeProgress_step : CloseProgressKept step := by
-  sorry -- PORT: G1Close's `Close.closeProgress_step` (ProgressCloseWhole) does not build on this branch yet
 
 /-- **Guarantee 1 over a fact**, from its four parts, for any step function. -/
 theorem fact_keeps_progress_of {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn)
