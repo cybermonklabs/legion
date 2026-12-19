@@ -147,11 +147,24 @@ func TestAWriteOfAnOlderEpochCommitsNothing(t *testing.T) {
 	}
 }
 
+// The take waits for each open write of the older epoch, and a write that asks for the gate's
+// shared lock after the take asked waits behind it and then reads the take's epoch: it is deposed
+// and commits nothing. That second write is an old opener's, whose options name no level, on a
+// database whose default isolation is repeatable read, so it reads the take's epoch only because
+// its opening batch takes the lock before it reads the epoch, at read committed.
 func TestTheEpochTakeWaitsForEachOpenWriteOfTheOlderEpoch(t *testing.T) {
 	t.Parallel()
 	ctx := poolguard.WithTransactionTracking(context.Background())
 	dsn := leaderDatabase(t, "legion_pg_epoch_wait")
-	a, _, _ := gatedPool(t, dsn, "LEGION")
+	observer := observerOf(t, dsn)
+	var database string
+	if err := observer.QueryRow(ctx, "select current_database()").Scan(&database); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := observer.Exec(ctx, `alter database "`+database+`" set default_transaction_isolation = 'repeatable read'`); err != nil {
+		t.Fatal(err)
+	}
+	a, _, aDeposed := gatedPool(t, dsn, "LEGION")
 	b, _, _ := gatedPool(t, dsn, "LEGION")
 	if _, err := a.TakeEpoch(ctx); err != nil {
 		t.Fatal(err)
@@ -180,15 +193,26 @@ func TestTheEpochTakeWaitsForEachOpenWriteOfTheOlderEpoch(t *testing.T) {
 		}
 		taken <- epoch
 	}()
-	observer := observerOf(t, dsn)
-	testwait.Eventually(t, "B's take to wait on the leader gate's advisory lock", func() bool {
-		var waiting int
-		if err := observer.QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = current_database() and `+lockwaittest.WaitingOn("advisory")).Scan(&waiting); err != nil {
-			t.Fatal(err)
+	waitingOnTheGate := func(want int) func() bool {
+		return func() bool {
+			var waiting int
+			if err := observer.QueryRow(ctx, `select count(*) from pg_stat_activity
+				where datname = current_database() and `+lockwaittest.WaitingOn("advisory")).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			return waiting == want
 		}
-		return waiting == 1
-	})
+	}
+	testwait.Eventually(t, "B's take to wait on the leader gate's advisory lock", waitingOnTheGate(1))
+	late := make(chan error, 1)
+	go func() {
+		late <- TransactRaw(poolguard.WithTransactionTracking(context.Background()), begins{a}, pgx.TxOptions{},
+			func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, "insert into statement_probe values (2)")
+				return err
+			})
+	}()
+	testwait.Eventually(t, "A's later write to wait behind B's take", waitingOnTheGate(2))
 	select {
 	case epoch := <-taken:
 		t.Fatalf("B's take returned epoch %d while A's write was open", epoch.Epoch)
@@ -203,6 +227,15 @@ func TestTheEpochTakeWaitsForEachOpenWriteOfTheOlderEpoch(t *testing.T) {
 	}
 	if n := rowsOf(t, dsn, 1); n != 1 {
 		t.Fatalf("A's write that the take waited for holds %d rows, want 1", n)
+	}
+	if err := <-late; !errors.Is(err, ErrDeposed) {
+		t.Fatalf("A's write that waited behind B's take = %v, want ErrDeposed", err)
+	}
+	if n := rowsOf(t, dsn, 2); n != 0 {
+		t.Fatalf("A's write that waited behind B's take committed %d rows after epoch 2, want 0", n)
+	}
+	if n := aDeposed.Load(); n != 1 {
+		t.Fatalf("A's Deposed ran %d times, want once", n)
 	}
 }
 
@@ -339,12 +372,16 @@ func TestOnlyTheMigrationFormTheTakeAndTheClaimIndexBuildWriteWithoutTheGate(t *
 		"internal/platform/pg (*Pool).applyMigration calls (*Session).Migrate": 1,
 		"internal/daemon run calls (*Pool).TakeEpoch":                          1,
 		"internal/store concurrently calls (*Conn).Exec":                       1,
+		"internal/platform/pg (*Pool).TakeEpoch calls (*Pool).Acquire":         1,
+		"internal/platform/pg (*Pool).rawText calls (*Pool).Acquire":           1,
+		"internal/platform/pg (*Pool).Ping calls (*Pool).Acquire":              1,
 	})
 }
 
 // ungatedWrites are the functions of this package that write with no opening batch: the migration
-// form's transaction, the take's, and a dialled connection's send outside any transaction.
-var ungatedWrites = map[string]bool{"(*Session).Migrate": true, "(*Pool).TakeEpoch": true, "(*Conn).Exec": true}
+// form's transaction, the take's, a dialled connection's send outside any transaction, and a pooled
+// connection handed out outside any transaction (Acquire).
+var ungatedWrites = map[string]bool{"(*Session).Migrate": true, "(*Pool).TakeEpoch": true, "(*Conn).Exec": true, "(*Pool).Acquire": true}
 
 // wantUngatedWriters fails unless the daemon module's production files call the ungated writes
 // (ungatedWrites) exactly as want says, keyed "<package dir> <function> calls <write>". It reads each
