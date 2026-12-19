@@ -98,6 +98,7 @@ import type {
   ProjectPlans,
   RecordCheckResultInput,
   RelatedCheckInput,
+  RequestKeyReceived,
   ResolveAskInput,
   RiskInput,
   RiskWritten,
@@ -988,13 +989,10 @@ function requestSignal(signal: AbortSignal | undefined, deadlineMs: number): Abo
  * answered `409 KEY_IN_FLIGHT`, then replayed) rather than waited on for the call's whole
  * deadline. Progress is a read of its body and, for an upload (a body of `STREAMED_BODY_MIN` or
  * more, read a chunk at a time as the connection's buffers take it), Dispatch reporting that it has
- * read more of it (`#askReceived`): the buffers hold megabytes ahead of a slow line, so the reads
- * stop long before Dispatch has the body, and an increase in the count Dispatch reports restarts
- * the bound, dated at the moment of the ask before it. The count is kept per Dispatch process, so
- * against one that cannot report (an earlier build, or a replica other than the one reading the
- * body) the reads alone count, and an upload on a slow line can be cut off while it is still going
- * out: when its next read, or the rest of its bytes and the answer after its last read, take longer
- * than `silenceMs` (README, "Dispatch").
+ * read more of it (`#askReceived`). Against a Dispatch that cannot report (an earlier build, or a
+ * replica other than the one reading the body) the reads alone count, and an upload on a slow line
+ * can be cut off while it is still going out: when its next read, or the rest of its bytes and the
+ * answer after its last read, take longer than `silenceMs` (README, "Dispatch").
  *
  * Once an attempt of a call that stores, with a body under `STREAMED_BODY_MIN`, was cut off for
  * silence or answered `409 KEY_IN_FLIGHT`, Dispatch may still be running it. The client asks every
@@ -1126,9 +1124,8 @@ const STREAMED_BODY_CHUNK = 64 << 10;
 /**
  * What one attempt sends for `body`: its bytes as they are when they are smaller than
  * `STREAMED_BODY_MIN`, or else a stream of them that calls `progress` each time fetch reads a chunk
- * (fetch reads a stream body only as the connection's buffers take it, which they do megabytes
- * ahead of the line), with the `Content-Length` they add up to, so the request on the wire is the
- * one the bytes make.
+ * (fetch reads a stream body only as the connection's buffers take it), with the `Content-Length`
+ * they add up to, so the request on the wire is the one the bytes make.
  */
 function attemptBody(
   body: EncodedBody,
@@ -5193,9 +5190,7 @@ export class DispatchClient {
    * of its own: once `silenceMs` pass before its answer begins with no progress in that time, it is
    * cut off and fails as `WriteAttemptSilent`. Progress is a read of its body and, for an upload (a
    * streamed body under a key), Dispatch reporting that it has read more of the body
-   * (`#askReceived`): fetch reads into the connection's buffers, which hold megabytes ahead of a
-   * slow line, so its reads stop long before Dispatch has the body, and only Dispatch can say the
-   * bytes still arrive. The bound ends with the answer's headers; its body is read under `limit`
+   * (`#askReceived`). The bound ends with the answer's headers; its body is read under `limit`
    * alone. `credential` is what the attempt presented, which an ask presents too, and `transport`
    * is Cipher's proxy and its authority, for a write sent through it (`ProxyTransport`), which an
    * ask goes over too. A CONNECT the proxy refused reaches the write as
@@ -5255,18 +5250,20 @@ export class DispatchClient {
   /**
    * While an upload attempt under `key` waits for its answer, asks Dispatch how much of the key's
    * body it has read (`GET /api/v1/request-keys/{key}/received`) each time the attempt has not
-   * moved for a quarter of `silenceMs`, one ask at a time, each given that quarter to answer. The
-   * first answer is the baseline. Each answer larger than the one before is progress, dated at the
-   * moment the ask before it went out: Dispatch read the new bytes after it answered that ask, so
-   * an upload whose bytes stop reaching Dispatch is still cut off within `silenceMs` of the last
-   * byte Dispatch read. An ask refused (a Dispatch without the route, or a replica that is not
-   * reading the body, answers 404), failed or unanswered tells nothing, and the attempt's bound
-   * runs on as it would without it. Each ask presents `credential` and goes over `transport`, the
-   * attempt's own, so it asks as the login whose key the body carries, through Cipher's proxy
-   * where the attempt went through it. The quarters are a timer of the process's own, as the
-   * attempt's cut is by default, and never `writeRetry.pause`: that is the wait between attempts,
-   * which moves the write clock, and these run beside the attempt. Returns the stop, which the
-   * attempt calls once it ends.
+   * moved for a quarter of `silenceMs`, one ask at a time, each given that quarter to answer. fetch
+   * reads the body into the connection's buffers, which hold megabytes ahead of a slow line, so its
+   * reads stop long before Dispatch has the body, and only Dispatch can say the bytes still arrive
+   * (README, "Dispatch", gives the measure). The first answer is the baseline. Each answer larger
+   * than the one before is progress, dated at the moment the ask before it went out: Dispatch read
+   * the new bytes after it answered that ask, so an upload whose bytes stop reaching Dispatch is
+   * still cut off within `silenceMs` of the last byte Dispatch read. An ask refused (a Dispatch
+   * without the route, or a replica that is not reading the body, answers 404), failed or
+   * unanswered tells nothing, and the attempt's bound runs on as it would without it. Each ask
+   * presents `credential` and goes over `transport`, the attempt's own, so it asks as the login
+   * whose key the body carries, through Cipher's proxy where the attempt went through it. The
+   * quarters are a timer of the process's own, as the attempt's cut is by default, and never
+   * `writeRetry.pause`: that is the wait between attempts, which moves the write clock, and these
+   * run beside the attempt. Returns the stop, which the attempt calls once it ends.
    */
   #askReceived(
     key: string,
@@ -5308,7 +5305,7 @@ export class DispatchClient {
   }
 
   /** How many bytes of an upload's body Dispatch says it has read (`#askReceived`), asked as
-   *  `credential` over `transport`, or undefined where it says nothing a number can be read from. */
+   *  `credential` over `transport`, or undefined where the ask is refused or fails. */
   async #received(
     url: string,
     credential: RequestCredential,
@@ -5327,12 +5324,8 @@ export class DispatchClient {
         await response.body?.cancel();
         return undefined;
       }
-      const answer: unknown = await response.json();
-      const received =
-        typeof answer === "object" && answer !== null && "received" in answer
-          ? answer.received
-          : undefined;
-      return typeof received === "number" && Number.isSafeInteger(received) ? received : undefined;
+      const answer = (await response.json()) as RequestKeyReceived;
+      return answer.received;
     } catch {
       return undefined;
     }
