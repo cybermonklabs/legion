@@ -279,9 +279,10 @@ func TestAnAgentSendsKeyNamesItsEvent(t *testing.T) {
 }
 
 // The cases ClickHouse's reader of these lanes, which applies the same rule in its own language, is
-// tested against too: the CI lane's examples file carries this file whole under
-// notification_reader_cases, so the two readers decide each case alike. Each case is a stored
-// message (its subject, its headers and its envelope's encoding) and the reason the rule gives.
+// tested against too: this file is the notification_reader_cases key of the CI lane's examples file
+// as `jq '.notification_reader_cases'` prints it, so the two readers decide each case alike. Each
+// case is a stored message (its subject, its headers and its envelope's encoding) and the reason
+// the rule gives.
 func TestNotificationDecidesEachSharedCaseAsTheOtherReadersDo(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("testdata", "notification_reader_cases.json"))

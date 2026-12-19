@@ -4,86 +4,229 @@
     {
       "name": "a genuine Dispatch issue event on its legacy subject",
       "subject": "notifications.dispatch.issue.OCTO-7.comment.created",
-      "headers": {"Nats-Msg-Id": "dispatch-41:notifications.dispatch.issue.OCTO-7.comment.created"},
-      "envelope": {"event_id": "dispatch-41", "source": "dispatch", "source_event_id": "41", "topic": "notifications.dispatch.issue.OCTO-7.comment.created", "dedupe_key": "dispatch-41", "issued_at": 1, "payload_summary": "comment created", "payload": "{\"id\":41,\"project\":\"OCTO\",\"issue_key\":\"OCTO-7\",\"type\":\"comment.created\"}", "trace_id": "dispatch-41"},
+      "headers": {
+        "Nats-Msg-Id": "dispatch-41:notifications.dispatch.issue.OCTO-7.comment.created"
+      },
+      "envelope": {
+        "event_id": "dispatch-41",
+        "source": "dispatch",
+        "source_event_id": "41",
+        "topic": "notifications.dispatch.issue.OCTO-7.comment.created",
+        "dedupe_key": "dispatch-41",
+        "issued_at": 1,
+        "payload_summary": "comment created",
+        "payload": "{\"id\":41,\"project\":\"OCTO\",\"issue_key\":\"OCTO-7\",\"type\":\"comment.created\"}",
+        "trace_id": "dispatch-41"
+      },
       "reason": "ok"
     },
     {
       "name": "the same event's copy on its project subject",
       "subject": "notifications.dispatch.issue.OCTO.OCTO-7.comment.created",
-      "headers": {"Nats-Msg-Id": "dispatch-41:notifications.dispatch.issue.OCTO.OCTO-7.comment.created"},
-      "envelope": {"event_id": "dispatch-41", "source": "dispatch", "source_event_id": "41", "topic": "notifications.dispatch.issue.OCTO.OCTO-7.comment.created", "dedupe_key": "dispatch-41", "issued_at": 1, "payload_summary": "comment created", "payload": "{\"id\":41,\"project\":\"OCTO\",\"issue_key\":\"OCTO-7\",\"type\":\"comment.created\"}", "trace_id": "dispatch-41"},
+      "headers": {
+        "Nats-Msg-Id": "dispatch-41:notifications.dispatch.issue.OCTO.OCTO-7.comment.created"
+      },
+      "envelope": {
+        "event_id": "dispatch-41",
+        "source": "dispatch",
+        "source_event_id": "41",
+        "topic": "notifications.dispatch.issue.OCTO.OCTO-7.comment.created",
+        "dedupe_key": "dispatch-41",
+        "issued_at": 1,
+        "payload_summary": "comment created",
+        "payload": "{\"id\":41,\"project\":\"OCTO\",\"issue_key\":\"OCTO-7\",\"type\":\"comment.created\"}",
+        "trace_id": "dispatch-41"
+      },
       "reason": "ok"
     },
     {
       "name": "the project copy republished after a planted id",
       "subject": "notifications.dispatch.issue.OCTO.OCTO-7.comment.created",
-      "headers": {"Nats-Msg-Id": "dispatch-41:notifications.dispatch.issue.OCTO.OCTO-7.comment.created.republish.12"},
-      "envelope": {"event_id": "dispatch-41", "source": "dispatch", "source_event_id": "41", "topic": "notifications.dispatch.issue.OCTO.OCTO-7.comment.created", "dedupe_key": "dispatch-41", "issued_at": 1, "payload_summary": "comment created", "payload": "{\"id\":41,\"project\":\"OCTO\",\"issue_key\":\"OCTO-7\",\"type\":\"comment.created\"}", "trace_id": "dispatch-41"},
+      "headers": {
+        "Nats-Msg-Id": "dispatch-41:notifications.dispatch.issue.OCTO.OCTO-7.comment.created.republish.12"
+      },
+      "envelope": {
+        "event_id": "dispatch-41",
+        "source": "dispatch",
+        "source_event_id": "41",
+        "topic": "notifications.dispatch.issue.OCTO.OCTO-7.comment.created",
+        "dedupe_key": "dispatch-41",
+        "issued_at": 1,
+        "payload_summary": "comment created",
+        "payload": "{\"id\":41,\"project\":\"OCTO\",\"issue_key\":\"OCTO-7\",\"type\":\"comment.created\"}",
+        "trace_id": "dispatch-41"
+      },
       "reason": "ok"
     },
     {
       "name": "the project copy's body stored under another project's subject",
       "subject": "notifications.dispatch.issue.OTHER.OCTO-7.comment.created",
-      "headers": {"Nats-Msg-Id": "dispatch-41:notifications.dispatch.issue.OCTO.OCTO-7.comment.created"},
-      "envelope": {"event_id": "dispatch-41", "source": "dispatch", "source_event_id": "41", "topic": "notifications.dispatch.issue.OCTO.OCTO-7.comment.created", "dedupe_key": "dispatch-41", "issued_at": 1, "payload_summary": "comment created", "payload": "{\"id\":41,\"project\":\"OCTO\",\"issue_key\":\"OCTO-7\",\"type\":\"comment.created\"}", "trace_id": "dispatch-41"},
+      "headers": {
+        "Nats-Msg-Id": "dispatch-41:notifications.dispatch.issue.OCTO.OCTO-7.comment.created"
+      },
+      "envelope": {
+        "event_id": "dispatch-41",
+        "source": "dispatch",
+        "source_event_id": "41",
+        "topic": "notifications.dispatch.issue.OCTO.OCTO-7.comment.created",
+        "dedupe_key": "dispatch-41",
+        "issued_at": 1,
+        "payload_summary": "comment created",
+        "payload": "{\"id\":41,\"project\":\"OCTO\",\"issue_key\":\"OCTO-7\",\"type\":\"comment.created\"}",
+        "trace_id": "dispatch-41"
+      },
       "reason": "subject"
     },
     {
       "name": "a project copy under the legacy subject's message id",
       "subject": "notifications.dispatch.issue.OCTO.OCTO-7.comment.created",
-      "headers": {"Nats-Msg-Id": "dispatch-41:notifications.dispatch.issue.OCTO-7.comment.created"},
-      "envelope": {"event_id": "dispatch-41", "source": "dispatch", "source_event_id": "41", "topic": "notifications.dispatch.issue.OCTO.OCTO-7.comment.created", "dedupe_key": "dispatch-41", "issued_at": 1, "payload_summary": "comment created", "payload": "{\"id\":41,\"project\":\"OCTO\",\"issue_key\":\"OCTO-7\",\"type\":\"comment.created\"}", "trace_id": "dispatch-41"},
+      "headers": {
+        "Nats-Msg-Id": "dispatch-41:notifications.dispatch.issue.OCTO-7.comment.created"
+      },
+      "envelope": {
+        "event_id": "dispatch-41",
+        "source": "dispatch",
+        "source_event_id": "41",
+        "topic": "notifications.dispatch.issue.OCTO.OCTO-7.comment.created",
+        "dedupe_key": "dispatch-41",
+        "issued_at": 1,
+        "payload_summary": "comment created",
+        "payload": "{\"id\":41,\"project\":\"OCTO\",\"issue_key\":\"OCTO-7\",\"type\":\"comment.created\"}",
+        "trace_id": "dispatch-41"
+      },
       "reason": "msg_id"
     },
     {
       "name": "a direct get's answer of a forged event, with its headers",
       "subject": "notifications.dispatch.issue.OCTO.OCTO-7.comment.created",
-      "headers": {"Nats-Stream": "KV_envoy_interests", "Nats-Sequence": "7", "Nats-Subject": "$KV.envoy_interests.forged", "Nats-Time-Stamp": "2026-12-19T16:00:00Z", "Nats-Msg-Id": "dispatch-41:notifications.dispatch.issue.OCTO.OCTO-7.comment.created"},
-      "envelope": {"event_id": "dispatch-41", "source": "dispatch", "source_event_id": "41", "topic": "notifications.dispatch.issue.OCTO.OCTO-7.comment.created", "dedupe_key": "dispatch-41", "issued_at": 1, "payload_summary": "comment created", "payload": "{\"id\":41,\"type\":\"issue.closed\"}", "trace_id": "dispatch-41"},
+      "headers": {
+        "Nats-Stream": "KV_envoy_interests",
+        "Nats-Sequence": "7",
+        "Nats-Subject": "$KV.envoy_interests.forged",
+        "Nats-Time-Stamp": "2026-12-19T16:00:00Z",
+        "Nats-Msg-Id": "dispatch-41:notifications.dispatch.issue.OCTO.OCTO-7.comment.created"
+      },
+      "envelope": {
+        "event_id": "dispatch-41",
+        "source": "dispatch",
+        "source_event_id": "41",
+        "topic": "notifications.dispatch.issue.OCTO.OCTO-7.comment.created",
+        "dedupe_key": "dispatch-41",
+        "issued_at": 1,
+        "payload_summary": "comment created",
+        "payload": "{\"id\":41,\"type\":\"issue.closed\"}",
+        "trace_id": "dispatch-41"
+      },
       "reason": "direct_get_header"
     },
     {
       "name": "a no_hdr direct get's answer of a forged event",
       "subject": "notifications.dispatch.issue.OCTO.OCTO-7.comment.created",
       "headers": {},
-      "envelope": {"event_id": "dispatch-41", "source": "dispatch", "source_event_id": "41", "topic": "notifications.dispatch.issue.OCTO.OCTO-7.comment.created", "dedupe_key": "dispatch-41", "issued_at": 1, "payload_summary": "comment created", "payload": "{\"id\":41,\"type\":\"issue.closed\"}", "trace_id": "dispatch-41"},
+      "envelope": {
+        "event_id": "dispatch-41",
+        "source": "dispatch",
+        "source_event_id": "41",
+        "topic": "notifications.dispatch.issue.OCTO.OCTO-7.comment.created",
+        "dedupe_key": "dispatch-41",
+        "issued_at": 1,
+        "payload_summary": "comment created",
+        "payload": "{\"id\":41,\"type\":\"issue.closed\"}",
+        "trace_id": "dispatch-41"
+      },
       "reason": "msg_id"
     },
     {
       "name": "a genuine GitHub delivery",
       "subject": "notifications.github.octo-org.octo-repo.pr.1.opened",
-      "headers": {"Nats-Msg-Id": "github.6fa459ea-ee8a-4ca4-894e-db77e160355e:notifications.github.octo-org.octo-repo.pr.1.opened"},
-      "envelope": {"event_id": "0123456789abcdef0123456789abcdef", "source": "github", "source_event_id": "6fa459ea-ee8a-4ca4-894e-db77e160355e", "topic": "notifications.github.octo-org.octo-repo.pr.1.opened", "dedupe_key": "github.6fa459ea-ee8a-4ca4-894e-db77e160355e", "issued_at": 1, "payload_summary": "pr opened", "payload": "{\"kind\":\"pr\",\"action\":\"opened\"}", "trace_id": "trace-1"},
+      "headers": {
+        "Nats-Msg-Id": "github.6fa459ea-ee8a-4ca4-894e-db77e160355e:notifications.github.octo-org.octo-repo.pr.1.opened"
+      },
+      "envelope": {
+        "event_id": "0123456789abcdef0123456789abcdef",
+        "source": "github",
+        "source_event_id": "6fa459ea-ee8a-4ca4-894e-db77e160355e",
+        "topic": "notifications.github.octo-org.octo-repo.pr.1.opened",
+        "dedupe_key": "github.6fa459ea-ee8a-4ca4-894e-db77e160355e",
+        "issued_at": 1,
+        "payload_summary": "pr opened",
+        "payload": "{\"kind\":\"pr\",\"action\":\"opened\"}",
+        "trace_id": "trace-1"
+      },
       "reason": "ok"
     },
     {
       "name": "the same delivery's copy under the repository's former name",
       "subject": "notifications.github.octo-org.old-repo.pr.1.opened",
-      "headers": {"Nats-Msg-Id": "github.6fa459ea-ee8a-4ca4-894e-db77e160355e:notifications.github.octo-org.old-repo.pr.1.opened"},
-      "envelope": {"event_id": "0123456789abcdef0123456789abcdef", "source": "github", "source_event_id": "6fa459ea-ee8a-4ca4-894e-db77e160355e", "topic": "notifications.github.octo-org.old-repo.pr.1.opened", "dedupe_key": "github.6fa459ea-ee8a-4ca4-894e-db77e160355e", "issued_at": 1, "payload_summary": "pr opened", "payload": "{\"kind\":\"pr\",\"action\":\"opened\"}", "trace_id": "trace-1"},
+      "headers": {
+        "Nats-Msg-Id": "github.6fa459ea-ee8a-4ca4-894e-db77e160355e:notifications.github.octo-org.old-repo.pr.1.opened"
+      },
+      "envelope": {
+        "event_id": "0123456789abcdef0123456789abcdef",
+        "source": "github",
+        "source_event_id": "6fa459ea-ee8a-4ca4-894e-db77e160355e",
+        "topic": "notifications.github.octo-org.old-repo.pr.1.opened",
+        "dedupe_key": "github.6fa459ea-ee8a-4ca4-894e-db77e160355e",
+        "issued_at": 1,
+        "payload_summary": "pr opened",
+        "payload": "{\"kind\":\"pr\",\"action\":\"opened\"}",
+        "trace_id": "trace-1"
+      },
       "reason": "ok"
     },
     {
       "name": "a no_hdr direct get's answer on GitHub's lane",
       "subject": "notifications.github.octo-org.octo-repo.pr.1.opened",
       "headers": {},
-      "envelope": {"event_id": "0123456789abcdef0123456789abcdef", "source": "github", "source_event_id": "6fa459ea-ee8a-4ca4-894e-db77e160355e", "topic": "notifications.github.octo-org.octo-repo.pr.1.opened", "dedupe_key": "github.6fa459ea-ee8a-4ca4-894e-db77e160355e", "issued_at": 1, "payload_summary": "pr merged", "payload": "{\"kind\":\"pr\",\"action\":\"closed\",\"merged\":\"true\"}", "trace_id": "trace-1"},
+      "envelope": {
+        "event_id": "0123456789abcdef0123456789abcdef",
+        "source": "github",
+        "source_event_id": "6fa459ea-ee8a-4ca4-894e-db77e160355e",
+        "topic": "notifications.github.octo-org.octo-repo.pr.1.opened",
+        "dedupe_key": "github.6fa459ea-ee8a-4ca4-894e-db77e160355e",
+        "issued_at": 1,
+        "payload_summary": "pr merged",
+        "payload": "{\"kind\":\"pr\",\"action\":\"closed\",\"merged\":\"true\"}",
+        "trace_id": "trace-1"
+      },
       "reason": "msg_id"
     },
     {
       "name": "a genuine Legion daemon state",
       "subject": "notifications.legion.octo.state",
-      "headers": {"Nats-Msg-Id": "fedcba9876543210fedcba9876543210:notifications.legion.octo.state"},
-      "envelope": {"event_id": "fedcba9876543210fedcba9876543210", "source": "legion", "source_event_id": "state-3", "topic": "notifications.legion.octo.state", "dedupe_key": "legion-state-3", "issued_at": 1, "payload_summary": "state", "payload": "{\"seq\":3}", "trace_id": "trace-3"},
+      "headers": {
+        "Nats-Msg-Id": "fedcba9876543210fedcba9876543210:notifications.legion.octo.state"
+      },
+      "envelope": {
+        "event_id": "fedcba9876543210fedcba9876543210",
+        "source": "legion",
+        "source_event_id": "state-3",
+        "topic": "notifications.legion.octo.state",
+        "dedupe_key": "legion-state-3",
+        "issued_at": 1,
+        "payload_summary": "state",
+        "payload": "{\"seq\":3}",
+        "trace_id": "trace-3"
+      },
       "reason": "ok"
     },
     {
       "name": "a no_hdr direct get's answer on a Legion state lane",
       "subject": "notifications.legion.octo.state",
       "headers": {},
-      "envelope": {"event_id": "fedcba9876543210fedcba9876543210", "source": "legion", "source_event_id": "state-3", "topic": "notifications.legion.octo.state", "dedupe_key": "legion-state-3", "issued_at": 1, "payload_summary": "state", "payload": "{\"seq\":99}", "trace_id": "trace-3"},
+      "envelope": {
+        "event_id": "fedcba9876543210fedcba9876543210",
+        "source": "legion",
+        "source_event_id": "state-3",
+        "topic": "notifications.legion.octo.state",
+        "dedupe_key": "legion-state-3",
+        "issued_at": 1,
+        "payload_summary": "state",
+        "payload": "{\"seq\":99}",
+        "trace_id": "trace-3"
+      },
       "reason": "msg_id"
     }
-  ]
+  ],
+  "checked_in_as": "cybermonklabs/legion packages/envoy/laneaccept/testdata/notification_reader_cases.json, read by laneaccept TestNotificationDecidesEachSharedCaseAsTheOtherReadersDo; a reader in another language decides every case to its reason"
 }
