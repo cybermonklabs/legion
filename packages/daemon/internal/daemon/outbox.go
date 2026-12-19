@@ -2341,7 +2341,7 @@ func (r *outbox) publishDesignGates(ctx context.Context, payload record.DesignGa
 	for i, gate := range payload.Gates {
 		gates[i] = dispatch.DesignGateDocument{Step: string(gate.Step), ArtifactID: gate.ArtifactID, Holds: gate.Holds}
 	}
-	if err := r.dispatch.PutDesignGates(ctx, payload.Issue, gates); err != nil {
+	if err := r.dispatch.PutDesignGates(ctx, payload.Issue, gates, payload.Open); err != nil {
 		return fmt.Errorf("publish the design gates of %s: %w", payload.Issue, err)
 	}
 	return nil
@@ -4939,6 +4939,16 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			r.log.Info("outbox start serves a phase or a run the issue left before its claim was brought back; it starts no process for it", "row", row.ID,
 				"issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "readmissionTaken", payload.Readmission != nil, "error", brought)
+			return nil
+		}
+		// An operator's or the controller's stop cut this row's launch short and retired the claim
+		// (supervise.ErrStartStopped). The row's work ends with that stop: retried, it would find the
+		// claim retired and launch it again with fresh budgets (the StateRetired case above), so the
+		// stop would not hold. Before a stop cut a start, it waited for the row's launch, the row
+		// finished, and the stop retired the claim; the row ends the same way here.
+		if errors.Is(brought, supervise.ErrStartStopped) {
+			r.log.Info("outbox start's launch was cut short by a stop of its claim; finished without launching it again",
+				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
 			return nil
 		}
 		if brought != nil {
