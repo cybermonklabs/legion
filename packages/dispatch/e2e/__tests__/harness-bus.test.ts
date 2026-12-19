@@ -30,14 +30,32 @@ function standInNatsd(provisioned: boolean) {
 
 test("a natsd that is ready but has not provisioned is not handed to a stack", async () => {
   const options = standInNatsd(false);
+  const log = join(options.dir, "natsd.log");
   const stop = new AbortController();
-  const attempt = stackBus(options)
+  let logSaidReady = false;
+  let readsAfterReady = 0;
+  const attempt = stackBus({
+    ...options,
+    readAfterCheck: () => {
+      if (logSaidReady) readsAfterReady += 1;
+    },
+  })
     .start(0, options.dir, stop.signal)
     .then((bus) => bus.stop());
-  const log = join(options.dir, "natsd.log");
-  await until(`"Server is ready" in ${log}`, () =>
-    existsSync(log) ? readFileSync(log, "utf8").includes("Server is ready") : false
-  );
+  let settled = false;
+  const done = () => {
+    settled = true;
+  };
+  attempt.then(done, done);
+  // The watcher queues each chunk's write to natsd.log and hands that chunk's whole lines to the
+  // start's `see` in one synchronous turn (`watchOutput`, e2e/local-instance-support.ts), and this
+  // probe runs on the same thread, so once it reads the whole line the start has seen it. A start
+  // that took "Server is ready" for its provisioned line answers the next read with the address
+  // and resolves there, or has resolved already at a read before this probe saw the line.
+  await until(`a read of the bus's address once ${log} said "Server is ready"`, () => {
+    logSaidReady ||= existsSync(log) && readFileSync(log, "utf8").includes("Server is ready\n");
+    return readsAfterReady > 0 || settled;
+  });
   stop.abort();
   await expect(attempt).rejects.toThrow(
     /before stack 0's bus \(.*\) said "natsd: provisioned ENVOY_NOTIFICATIONS"/

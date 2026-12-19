@@ -124,6 +124,10 @@ async function natsdBinary(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promis
 export function stackBus(options: {
   readonly dir: string;
   readonly env?: NodeJS.ProcessEnv;
+  /** Handed what the start read of natsd's provisioned client address each time it read it after
+   *  a check of its wait, undefined while natsd has not said `readyLine`. A test reads the start
+   *  through it: a start still waiting shows no other sign of having looked again. */
+  readonly readAfterCheck?: (address: string | undefined) => void;
 }): StackBusProvider {
   const env = options.env ?? process.env;
   const given = (env[busBinDirVariable] ?? "").trim();
@@ -179,6 +183,7 @@ export function stackBus(options: {
             while (address === undefined) {
               await check(`said "${readyLine}"`);
               address = reported();
+              options.readAfterCheck?.(address);
             }
           } finally {
             waited();
