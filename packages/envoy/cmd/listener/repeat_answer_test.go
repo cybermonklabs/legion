@@ -26,11 +26,12 @@ import (
 
 // TestASendRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy is check c-send-repeat-stored-copy
 // and the send's half of c-first-send-unchanged. A session sends one message to a session under
-// one idempotency_key, the transport's UUID, which earns the publish a Nats-Msg-Id, and then sends
-// it again under that key with another body, as a sender whose answer was lost and whose text
-// changed does. The stream holds one copy. The repeat's answer is that copy, the first body
-// included, with duplicate; the first send's answer is that copy too, with no duplicate, and under
-// the sender limit it costs one.
+// one idempotency_key, which earns the publish the Nats-Msg-Id of its dedupe key whatever the
+// key's form: the transport's UUID, and a key of the caller's own. It then sends it again under
+// that key with another body, as a sender whose answer was lost and whose text changed does. The
+// stream holds one copy. The repeat's answer is that copy, the first body included, with
+// duplicate; the first send's answer is that copy too, with no duplicate, and under the sender
+// limit it costs one.
 func TestASendRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testing.T) {
 	t.Parallel()
 	rig := newSenderLimitRig(t)
