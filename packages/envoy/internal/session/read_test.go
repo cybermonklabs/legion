@@ -696,16 +696,14 @@ func TestARowPastItsLiveWindowReadsUnresponsiveThroughAReadAndItsSweep(t *testin
 // behaviour, which this row never measured.
 func TestABucketRecreatedWithAnotherTTLMovesTheExpiry(t *testing.T) {
 	t.Parallel()
-	// Finite fallbacks when the test binary has no deadline (-timeout 0).
-	firstTTL := time.Minute
+	const firstTTL = time.Minute
 	maxAge := 24 * time.Hour
-	if end, bounded := testwait.GiveUpAt(t); bounded {
-		left := max(end.Sub(testwait.Now()), 0)
-		// maxAge is what is left of the bounded run plus a minute, so it outlasts the run, the 30 s
-		// cleanup margin past GiveUpAt included. firstTTL is half of what is left, held between a
-		// second and a minute, so it is positive and always below maxAge.
-		maxAge = left.Truncate(time.Second) + time.Minute
-		firstTTL = min(time.Minute, max(time.Second, left.Truncate(time.Second)/2))
+	if deadline, ok := t.Deadline(); ok {
+		// Rounded up to whole seconds, so the age is no shorter than what is left.
+		maxAge = time.Until(deadline).Truncate(time.Second) + time.Second
+	}
+	if maxAge <= firstTTL {
+		t.Fatalf("the test binary's deadline leaves %s, no more than the first bucket's %s, so a maximum age taken from it cannot move the expiry past the first bucket's", maxAge, firstTTL)
 	}
 	client := setupNATS(t)
 	clock := &heldClock{now: time.Now()}
