@@ -173,7 +173,7 @@ func TestRolePublishersLiveControl(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport := rpTransport()
 	defer transport.CloseIdleConnections()
 	c := &rpControl{t: t, conn: conn, js: js, client: &http.Client{Transport: transport}, stop: make(chan struct{}), completed: map[string]rpObserved{}, bearer: bearer, broker: &rpBroker{}}
 	proxy, err := testport.ListenLoopback()
@@ -1070,9 +1070,13 @@ func rpCall(t *testing.T, control, method, path string, input, output any) {
 	}
 }
 
+// rpTransport is a transport of the rig's own. TestMain's testtransport.Install leaves
+// http.DefaultTransport a wrapper that is no *http.Transport, so the rig cannot clone it.
+func rpTransport() *http.Transport { return &http.Transport{Proxy: nil} }
+
 func rpDaemonCase(t *testing.T, control string, flow roleFlow, scenario rpCase) {
 	logs := &syncBuffer{}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport := rpTransport()
 	t.Cleanup(transport.CloseIdleConnections)
 	rig, id, started := rpStartDaemonCase(t, control, flow, scenario, notify.NewWithTransport(control, transport), logs)
 	drainAt(t, rig.runner, 0, "the first live publish")
