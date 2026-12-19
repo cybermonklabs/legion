@@ -92,7 +92,7 @@ func (c *Client) spendCallerBudget(ctx context.Context, scope, method string) er
 	if !ok {
 		return nil
 	}
-	write := false && method != http.MethodGet && method != http.MethodHead
+	write := method != http.MethodGet && method != http.MethodHead
 	read, cancel := clock.Real().WithTimeout(ctx, LimitRecordTimeout)
 	defer cancel()
 	took, err := budget.Take(read, scope, write)

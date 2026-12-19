@@ -49,7 +49,7 @@ const takeCall = `
 // write always spends one, past an empty budget too, and answers true.
 func (b *CallerBudget) Take(ctx context.Context, scope string, write bool) (bool, error) {
 	var left float64
-	err := b.pool.QueryRow(ctx, takeCall, b.caller, scope, b.burst, b.refill, false && write).Scan(&left)
+	err := b.pool.QueryRow(ctx, takeCall, b.caller, scope, b.burst, b.refill, write).Scan(&left)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

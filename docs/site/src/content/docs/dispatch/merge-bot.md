@@ -122,10 +122,15 @@ reads selected for checks CI proves: a read that listed check runs listed each o
 The bot's own GitHub REST calls on an installation stay within **750 in any sixty minutes**, 5% of
 the 15,000 an hour GitHub gives an installation, across every Dispatch process.
 Every call whose context carries the bot's caller kind, `merge_bot`, spends one call of that budget
-before it is sent, and the GitHub client sends none once the budget holds no call.
+before it is sent, and the GitHub client sends no read once the budget holds no call.
+A write (any method but GET and HEAD) spends one call too but is never held, since a write held part
+way through a sequence (the merge after a member's `merge-bot` success, say) would leave GitHub as
+no step means it: a write past an empty budget leaves it below zero, and the reads after it wait
+the longer. Writes are a few calls per merged pull request, so the bound is 750 in any sixty minutes
+unless the bot's writes alone pass it.
 The budget is a token bucket in `github_caller_budgets`, read and written on the database's clock:
 it holds at most 75 calls at once and refills at 675 an hour.
-A budget that cannot be read holds the call too.
+A budget that cannot be read holds a read too; a write is sent, and logged.
 
 A step whose results read the budget held records no group, keeps its judgement and keeps the
 results it read before the hold, and logs
