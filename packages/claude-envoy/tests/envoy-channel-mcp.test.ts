@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { settled, until } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
@@ -25,7 +26,7 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
-// Marks each row's start for the dial row's `untilTheGuard` waits (`./row-deadline.ts`).
+// Marks each row's start for the dial row's `untilTheGuard` MCP requests (`./row-deadline.ts`).
 beforeEach(rowStarted)
 
 /**
@@ -112,9 +113,10 @@ test("a session home's mod socket fits however deep TMPDIR is", async () => {
 // Each row below starts a channel server of its own, with Bun's transpiler cache off
 // (`./transpiler-cache.ts`), and waits for what that server does: its answer to `initialize`
 // (`connectedBeforeTheDeadline`, or `connectedToServer` for the dial row), each later step and each
-// MCP request, until the row's deadline (`@legion/test-fixtures/wait`), or 5 s inside the dial
-// row's own 600 s (`untilTheGuard`, `./row-deadline.ts`), so a step that never comes fails naming
-// itself before Bun's line would. The session-home row starts no server. The first two rows had 5 s
+// MCP request, until the row's deadline (`@legion/test-fixtures/wait`; the dial row's own 600 s
+// through `useRowGuard`), and the dial row's MCP requests 5 s inside that 600 s (`untilTheGuard`,
+// `./row-deadline.ts`), so a step that never comes fails naming itself before Bun's line would.
+// The session-home row starts no server. The first two rows had 5 s
 // waits and a 20 s limit, and at loads of 720 to 1,150 the first row's server, writing that cache
 // into its empty HOME, had not started within them; the dial row's `initialize` had the MCP SDK's
 // 60 s inside its 600 s, and at a load of 1,200 to 1,400 it failed there at 99 s
@@ -394,6 +396,7 @@ test("a tool call while the start waits for its broker token says what the start
 test(
   "an Envoy tool called while the start dials NATS again is told the dial's last failure, and not once the connection is up",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const broker = new FakeNatsServer()
     const gate = natsGate(broker.url)
     const held = Promise.withResolvers<void>()
@@ -460,7 +463,6 @@ test(
         },
         "the tool to name the dial's last failure",
         state,
-        untilTheGuard(ROW_TIMEOUT_MS),
       )
       expect(answer).toContain("Envoy channel server is still starting: could not connect to NATS")
 
@@ -469,7 +471,6 @@ test(
         async () => broker.subscribed.length > 0,
         "the session's subscriptions to reach NATS",
         state,
-        untilTheGuard(ROW_TIMEOUT_MS),
       )
       expect(await whoami()).toContain("Envoy channel server is still starting")
       expect(await whoami()).not.toContain("could not connect")
@@ -482,7 +483,6 @@ test(
         },
         "the channel session to start",
         state,
-        untilTheGuard(ROW_TIMEOUT_MS),
       )
     } finally {
       held.resolve()
