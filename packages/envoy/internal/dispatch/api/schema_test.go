@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -201,13 +202,15 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	}
 }
 
-// stagedContentShape is the content_versions entry each widened type carries, as the schema routes
-// write it: block+, read from version 19 and created by no version.
+// stagedContentShape is the content_versions entry each widened type carries, compacted: block+,
+// read from version 19 and created by no version.
 const stagedContentShape = `{"block+":{"since":19,"creatable_since":null}}`
 
 // requireStagedContentShapes holds body, the bytes route answered, to giving requirement, plan_task,
 // check and reading their own content rule, paragraph+, and the content_versions entry
-// stagedContentShape, byte for byte, and no other type a content_versions member.
+// stagedContentShape, its bytes compacted, so a creatable_since left out differs from a null one,
+// and no other type a content_versions member. The routes serve the installed manifest's own bytes,
+// with whatever spacing it holds.
 func requireStagedContentShapes(t *testing.T, route string, body []byte) {
 	t.Helper()
 	var schema struct {
@@ -224,13 +227,19 @@ func requireStagedContentShapes(t *testing.T, route string, body []byte) {
 			t.Fatalf("read a type's name in %s's answer: %v", route, err)
 		}
 		entry, carries := typ["content_versions"]
+		var compact bytes.Buffer
+		if carries {
+			if err := json.Compact(&compact, entry); err != nil {
+				t.Fatalf("compact %s's content_versions in %s's answer: %v", name, route, err)
+			}
+		}
 		switch {
 		case !slices.Contains(widened, name):
 			if carries {
 				t.Errorf("%s gives %s the content_versions %s, which only %v carry", route, name, entry, widened)
 			}
-		case string(entry) != stagedContentShape || string(typ["content"]) != `"paragraph+"`:
-			t.Errorf("%s gives %s the content %s and the content_versions %s, want \"paragraph+\" and %s", route, name, typ["content"], entry, stagedContentShape)
+		case compact.String() != stagedContentShape || string(typ["content"]) != `"paragraph+"`:
+			t.Errorf("%s gives %s the content %s and the content_versions %s, want \"paragraph+\" and %s", route, name, typ["content"], compact.String(), stagedContentShape)
 		default:
 			held = append(held, name)
 		}

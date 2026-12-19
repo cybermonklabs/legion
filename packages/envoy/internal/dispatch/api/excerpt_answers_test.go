@@ -518,7 +518,8 @@ func TestAnExcerptOfABlockHoldingAListKeepsItsBound(t *testing.T) {
 	}
 	want := string(whole[:refs.BlockExcerptRunes])
 
-	answer := readBothReferencesRoutes(t, handler, "alice", url.Values{"from": {"dispatch://" + citing.RefKey}})
+	citingRef := "dispatch://" + citing.Project + "/artifact/" + citing.Slug
+	answer := readBothReferencesRoutes(t, handler, "alice", url.Values{"from": {citingRef}})
 	var mentions []model.GraphEdge
 	for _, edge := range answer.Edges {
 		if edge.Kind == "mentions" {
@@ -526,7 +527,7 @@ func TestAnExcerptOfABlockHoldingAListKeepsItsBound(t *testing.T) {
 		}
 	}
 	if answer.Status != http.StatusOK || len(mentions) != 1 {
-		t.Fatalf("the references of %s: status=%d edges=%#v, want one mention", citing.RefKey, answer.Status, answer.Edges)
+		t.Fatalf("the references of %s: status=%d edges=%#v, want one mention", citingRef, answer.Status, answer.Edges)
 	}
 	mention := mentions[0]
 	if mention.Node.Kind != "block" || mention.Node.BlockID != "r-nested-list" || mention.Excerpt == nil || mention.Excerpt.Text != want {
