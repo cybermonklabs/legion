@@ -69,31 +69,6 @@ func (s *Postgres) PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, stan
 		answeredBy, answeredDetail = issue.Awaiting.AnsweredBy, issue.Awaiting.AnsweredDetail
 		sinceSeq, since = markValues(issue.Awaiting.Since)
 	}
-	var childrenWaitStart, childrenWaitTask, childrenWaitReason, childrenWaitSince, childrenWaitOwner any
-	var childrenWaitChildren []string
-	var childrenWaitReadmission []byte
-	var childrenWaitPull PullRequestSnapshot
-	if wait := issue.ChildrenWait; wait != nil {
-		// The wait holds the start of one task of this row's run: its owner is a task of this issue
-		// at this generation, which the row's own key and generation name again when it is read
-		// (scanIssue). A write that opens another generation clears the wait with its owner
-		// (Issue.SetChildrenWait), so a wait carried over to it, which would name a task of the
-		// same name at the new generation on its read, is refused here, before anything is written.
-		if owner := wait.Owner; owner.zero() || owner.issue != issue.Key || owner.generation != issue.Generation {
-			return fmt.Errorf("put issue %s at generation %d: its wait on its children holds the start of task %q of %q at generation %d, and a wait holds the start of a task of its own issue's generation alone",
-				issue.Key, issue.Generation, owner.id, owner.issue, owner.generation)
-		}
-		childrenWaitStart = nullableText(string(wait.Start))
-		childrenWaitTask = nullableText(wait.Task)
-		childrenWaitReason = nullableText(wait.Reason)
-		if !wait.Since.IsZero() {
-			childrenWaitSince = wait.Since
-		}
-		childrenWaitChildren = wait.Children
-		childrenWaitReadmission = readmissionColumn(wait.Readmission)
-		childrenWaitOwner = wait.Owner.id
-		childrenWaitPull = wait.TaskPull
-	}
 	// The priority is written as Dispatch's own level, the record's Priority.Level, null for
 	// NoPriority, as issueColumns reads it back, and the resolved priority beside it the same way,
 	// with resolved_known and priority_from: its level is null wherever Dispatch sent none, as the
@@ -111,12 +86,10 @@ func (s *Postgres) PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, stan
 		issue.Repo, issue.DefaultBranch, issue.GitHubRepo, awaitingAsk, awaitingGate, awaitingArtifact, answeredAt, string(answeredBy), answeredDetail,
 		sinceSeq, since, issue.Ancestry, issue.HandedOverFrom, issue.ToldParent, answeredDocument.Version, answeredDocumentAt,
 		answeredDocument.Artifact, string(answeredDocument.Step), issue.ViewOf,
-		childrenWaitStart, childrenWaitTask, childrenWaitReason, childrenWaitSince, childrenWaitChildren, issue.ChildrenWaitedAt,
 		issue.Priority.Level(), issue.Resolved.Known, resolvedLevel, issue.Resolved.From,
 		issue.CloseWaitSince, closeWait, issue.ClosedOnChecksAt, int64(issue.NextChange), issue.NextChangeFollows, issue.NextChanges, issue.MergerCompletionOwed, issue.StandingToldAt,
-		StandsAtOf(standing.Phase, standing.Hold) == phase.Step, int64(issue.TreeGeneration), int64(issue.ReadmittedGeneration), issue.ReadmittedSeq, childrenWaitReadmission,
-		string(issue.OwnState), issue.NextChangeFollowsRepo, issue.NextChangeStart.Number, issue.NextChangeStart.Base, issue.NextChangeStart.Head,
-		childrenWaitOwner, childrenWaitPull.Known, childrenWaitPull.Repo, childrenWaitPull.Number}
+		StandsAtOf(standing.Phase, standing.Hold) == phase.Step, int64(issue.TreeGeneration), int64(issue.ReadmittedGeneration), issue.ReadmittedSeq,
+		string(issue.OwnState), issue.NextChangeFollowsRepo, issue.NextChangeStart.Number, issue.NextChangeStart.Base, issue.NextChangeStart.Head}
 	// With the state events on (PublishState), the write is compared with the row it replaces:
 	// the observed columns are read with the row locked, so nothing moves them before the upsert,
 	// and the upsert returns them as Postgres stores them — its times at microseconds — so the

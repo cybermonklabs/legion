@@ -453,7 +453,7 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // an error, as stopUnreturned's is.
 func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, end StepEnd) error {
 	why, told := lostStop(s, lost, e.cfg.Deployment)
-	refusal, err := e.stopTask(ctx, tx, s, why, told.Reason, end, false)
+	refusal, err := e.stopTask(ctx, tx, s, why, told.Reason, end)
 	if err != nil {
 		return err
 	}

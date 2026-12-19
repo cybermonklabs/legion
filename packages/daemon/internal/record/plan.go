@@ -271,7 +271,6 @@ type ReturnCounts struct {
 // Merges and StepsByDefault are what that version's block says. Dispatch owns the block's part,
 // parent and owner. The task row stores its runtime state, counts, branch and join results.
 // HoldOriginUnknown preserves a legacy hold whose origin was not recorded.
-// The issue alone stores a start held for open children (Issue.ChildrenWait).
 // StepWait and StepWaitSince describe a start waiting for its join or its agent.
 // JoinAttempt fences the result of that join. A move or stop ends the wait, but keeps its attempt.
 // WaitedStart stores the work that the waiting start must send when the join or agent is ready,

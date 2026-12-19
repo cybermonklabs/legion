@@ -180,14 +180,12 @@ func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
 	return steps, nil
 }
 
-// state is where l's task stands as the core reads it. A task held for its children before its
-// retro (record.HoldForChildren) is held for them; a task the record holds for any other cause, its
-// worker's failed claim among them, and a task the record holds stopped (record.TaskStopped, or
-// held for its stop, record.HoldTaskStopped), is held, where no role works: the core keeps no
-// stopped state. A running task whose start the issue's wait on its children holds
-// (record.Issue.WaitHolds) awaits them. A task left by its issue reads as done, and the done task
-// that merges reads as verifying while its issue's close waits (record.StandingOfTask). With no
-// plan rows a held issue's one task is held, whatever the hold.
+// state is where l's task stands as the core reads it. A task the record holds, its worker's
+// failed claim among the causes, and a task the record holds stopped (record.TaskStopped, or held
+// for its stop, record.HoldTaskStopped), is held, where no role works: the core keeps no stopped
+// state. A task left by its issue reads as done, and the done task that merges reads as verifying
+// while its issue's close waits (record.StandingOfTask). With no plan rows a held issue's one task
+// is held, whatever the hold.
 func (l line) state(issue record.Issue) workflow.TaskState {
 	if !l.planned {
 		switch {
@@ -202,9 +200,6 @@ func (l line) state(issue record.Issue) workflow.TaskState {
 	}
 	switch l.task.State {
 	case record.TaskHeld:
-		if l.task.HoldReason == record.HoldForChildren {
-			return workflow.TaskHeldForChildren
-		}
 		return workflow.TaskHeld
 	case record.TaskStopped:
 		return workflow.TaskHeld
@@ -217,9 +212,6 @@ func (l line) state(issue record.Issue) workflow.TaskState {
 		return workflow.TaskDone
 	case record.TaskLeft:
 		return workflow.TaskDone
-	}
-	if at := l.place(l.task.Place); at != 0 && issue.WaitHolds(l.task, l.phases[at-1]) {
-		return workflow.TaskAwaitingChildren
 	}
 	return workflow.TaskRunning
 }

@@ -5,25 +5,23 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // KeptWaits is what a slot holder waits on and keeps its slot through, under the slot rule the
 // facts carry (record.LineFacts.Rule): the Dispatch issues it is blocked by that are not done
-// (Unfinished) and the open children its first phase waits for (record.LineFacts.ChildWaits),
-// less the waits the rule gives the slot back for (waitsOf), each named once. It is what the
-// holder state `issue` reads (record.HolderFacts.WaitsOnIssue), and what the admission pass marks
-// the start of on the slot (admit's markSlotWaits).
+// (Unfinished), less the waits the rule gives the slot back for (waitsOf), each named once. It is
+// what the holder state `issue` reads (record.HolderFacts.WaitsOnIssue), and what the admission
+// pass marks the start of on the slot (admit's markSlotWaits).
 //
 // It is not record.LineFacts.Waits, which holds the waits that give the slot back and so names a
 // started issue the release is about to free, never one that keeps its row. Under the daemon's own
-// rule a link wait and a children wait both give the slot back, so a holder keeps its slot through
-// a wait only where waitsOf answers nothing for it: a root waiting on a person, a tree's own root
-// whose design gate has never opened, and a root that arrived carrying the row of the tree it
-// left. A rule whose link wait keeps the slot (record.SlotRule.LinkWaitGivesBack false) makes
-// every holder that waits on a link a holder of this kind.
+// rule a link wait gives the slot back, so a holder keeps its slot through a wait only where
+// waitsOf answers nothing for it: a root waiting on a person, a tree's own root whose design gate
+// has never opened, and a root that arrived carrying the row of the tree it left. A rule whose
+// link wait keeps the slot (record.SlotRule.LinkWaitGivesBack false) makes every holder that waits
+// on a link a holder of this kind.
 func KeptWaits(rows map[string]Row, issue record.Issue, facts record.LineFacts) []string {
 	given := waitsOf(rows, issue, facts).Issues
 	var kept []string
@@ -34,9 +32,6 @@ func KeptWaits(rows map[string]Row, issue record.Issue, facts record.LineFacts) 
 	}
 	for _, key := range Unfinished(rows, issue.Key) {
 		keep(key)
-	}
-	for _, child := range facts.ChildWaits[issue.Key].Open {
-		keep(child.Key)
 	}
 	return kept
 }
@@ -54,7 +49,7 @@ type SlotsInputs struct {
 	// holder of this project's.
 	Slots []record.Slot
 	// Rows, Facts and Line are what JudgeLine answered: the mirror rows, the facts with the held
-	// set, the child waits and the started issues' waits filled, and the line.
+	// set and the started issues' waits filled, and the line.
 	Rows  map[string]Row
 	Facts record.LineFacts
 	Line  []record.LineEntry
@@ -74,9 +69,7 @@ type SlotsInputs struct {
 // one holder alike. The first issue that waits for a slot and the holders below it are the
 // decision's, only where the decision is current and read for the holders, the issues that wait
 // for a slot, and the returned keys in each band's order, as they are now
-// (record.LineFacts.RankCurrent and RankRefresh, which JudgeLine judges over SlotWaiters). A
-// started parent awaiting its children without a slot counts as started work without a slot, not
-// as waiting only for a slot.
+// (record.LineFacts.RankCurrent and RankRefresh, which JudgeLine judges over SlotWaiters).
 func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHolder) {
 	byKey := make(map[string]record.Issue, len(in.Issues))
 	for _, issue := range in.Issues {
@@ -115,17 +108,11 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 	for i, entry := range in.Line {
 		members[i] = record.SlotsLineMember{Entry: entry, WaitsAlone: waits[entry.Issue.Key]}
 	}
-	var waitingParents []record.Issue
-	for _, issue := range in.Issues {
-		if _, holds := byHolder[issue.Key]; !holds && issue.Phase == phase.AwaitingChildren {
-			waitingParents = append(waitingParents, issue)
-		}
-	}
 	var decision *record.RankDecision
 	if in.Facts.RankCurrent && !in.Facts.RankRefresh {
 		decision = in.Facts.RankState.Decision
 	}
-	return record.SlotsReadingOf(in.Cap, holders, members, waitingParents, decision), byHolder
+	return record.SlotsReadingOf(in.Cap, holders, members, decision), byHolder
 }
 
 // SlotWaiters is the keys of the members of line that wait for a slot alone, in key order: a

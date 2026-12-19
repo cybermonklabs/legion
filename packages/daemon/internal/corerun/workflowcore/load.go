@@ -84,18 +84,12 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	s := workflow.State{Issue: issue.Key, Tree: issue.Tree, Generation: int64(issue.Generation), Owner: string(owner),
 		Lingers: lingers, MergerOwed: issue.MergerCompletionOwed, Attests: stored != nil && stored.TaskAttestations,
 		MovedAt: TimeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted, PlanRoles: planRolesOf(stored),
-		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait)}
-	if issue.ChildrenWaitedAt != nil {
-		s.ChildrenWaitedAt = TimeOf(*issue.ChildrenWaitedAt)
-	}
+		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own)}
 	lines := linesOf(stored)
 	for _, l := range lines {
 		task, err := c.task(ctx, tx, *issue, l)
 		if err != nil {
 			return workflow.State{}, err
-		}
-		if task.At > 0 && task.At <= int64(len(l.phases)) {
-			task.AgentHeldByChildren = record.StartHeldByChildren(*issue, stored, task.ID, l.phases[task.At-1])
 		}
 		s.Tasks = append(s.Tasks, task)
 	}
@@ -109,7 +103,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	s.RunningAgentsKnown = true
 	for _, step := range running {
 		s.RunningAgents = append(s.RunningAgents, workflow.AgentOccupant{Task: step.Task, Place: occupantPlace(lines, step), Agent: string(step.Agent),
-			ClaimAgent: string(step.RunsAsAgent), ChildrenHeld: record.StartHeldByChildren(*issue, stored, step.Task, step.Phase)})
+			ClaimAgent: string(step.RunsAsAgent)})
 	}
 	if s.Rows, err = c.rows(ctx, tx, *issue, lines); err != nil {
 		return workflow.State{}, err
@@ -130,9 +124,6 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	s.Evidence = evidenceOf(attestations)
 	readCompared(stored, attestations, s.Tasks)
 	if s.Told, err = told(ctx, tx, *issue); err != nil {
-		return workflow.State{}, err
-	}
-	if err := c.tree(ctx, tx, *issue, &s); err != nil {
 		return workflow.State{}, err
 	}
 	if s.OpenRuns, err = c.openRuns(ctx, tx, *issue); err != nil {
@@ -366,35 +357,6 @@ func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stor
 	implementer, err := c.flow.TaskWorker(ctx, tx, issue, task, claim.RoleImplementer)
 	s.Implementer = string(implementer)
 	return err
-}
-
-// tree reads what the issue's tree holds of it: the open Dispatch children that hold a start, the
-// work beneath it still to happen, and the roots that rest on it.
-func (c Core) tree(ctx context.Context, tx pgx.Tx, issue record.Issue, s *workflow.State) error {
-	open, err := c.flow.ChildrenOpen(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
-	for _, child := range open {
-		s.OpenChildren = append(s.OpenChildren, workflow.OpenChild{Key: child.Key, Status: child.Status, Cycle: child.Cycle})
-	}
-	slices.SortFunc(s.OpenChildren, func(x, y workflow.OpenChild) int { return cmp.Compare(x.Key, y.Key) })
-	members, err := c.store.TreeIssues(ctx, tx, issue.Tree)
-	if err != nil {
-		return err
-	}
-	if beneath := record.WorkBeneath(issue, members); len(beneath) > 0 {
-		s.Beneath = slices.Sorted(slices.Values(beneath))
-	}
-	resting, err := record.RestingRoots(ctx, tx, c.store, issue.Key)
-	if err != nil {
-		return err
-	}
-	for _, root := range resting {
-		s.Resting = append(s.Resting, workflow.RestingRoot{Key: root.Key, Steps: record.StepNames(root.Steps), Phase: workflow.Phase(root.Phase)})
-	}
-	slices.SortFunc(s.Resting, func(x, y workflow.RestingRoot) int { return cmp.Compare(x.Key, y.Key) })
-	return nil
 }
 
 // evidenceOf is stored, each attestation of the issue's generation (task_attestations), by task,
@@ -644,8 +606,7 @@ func (c Core) entries(ctx context.Context, tx pgx.Tx, issue string) ([]workflow.
 // its place on its task's line, 0 where a later version of the plan left that place off the line;
 // Phase, the phase its start recorded (record.Run.Phase); Given says its entry holds the task its
 // start wrote (record.RunEntry.Task); Reviewed is the head it proves a review read
-// (Engine.ProvenReview); ReviewType that its start kept a step of the type review; BeforeWait that
-// it started before the issue began to wait on its children (issues.children_waited_at).
+// (Engine.ProvenReview); ReviewType that its start kept a step of the type review.
 func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.Run, bool) {
 	if run.Ref.Generation() != issue.Generation {
 		return workflow.Run{}, false
@@ -657,8 +618,7 @@ func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.
 	ran, _ := run.Phase()
 	return workflow.Run{Task: l.task.Task, Place: l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}),
 		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
-		Reviewed: c.flow.ProvenReview(run), Phase: workflow.Phase(ran), ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview,
-		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt)}, true
+		Reviewed: c.flow.ProvenReview(run), Phase: workflow.Phase(ran), ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview}, true
 }
 
 // pullRequestRow is the pull request of task as the engine's completion reads it: the one the
@@ -739,16 +699,6 @@ func reviewsOf(reviews map[claim.Token]record.ReviewRead) []workflow.ReviewRead 
 	}
 	slices.SortFunc(read, func(x, y workflow.ReviewRead) int { return cmp.Compare(x.Claim, y.Claim) })
 	return read
-}
-
-// childrenWaitOf is the issue's wait on its open children as the core reads it, the zero wait for
-// none.
-func childrenWaitOf(w *record.ChildrenWait) workflow.ChildrenWait {
-	if w == nil {
-		return workflow.ChildrenWait{}
-	}
-	return workflow.ChildrenWait{Owner: w.Owner.String(), Start: workflow.Phase(w.Start), Reason: w.Reason, Since: TimeOf(w.Since),
-		Children: slices.Clone(w.Children)}
 }
 
 // planRolesOf is each role the plan defines, sorted; nil for none.

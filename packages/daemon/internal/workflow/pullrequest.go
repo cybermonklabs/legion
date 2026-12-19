@@ -1488,8 +1488,7 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // counts (enterVerifying), and its row into done where it waits for nothing (transition). The
 // issues beneath it are a term of what the close waits for (record.CloseFacts.Beneath, which reads
 // record.OpenBeneath), so it waits for them in verifying and holds no slot there; a child that
-// waits in verifying is among them, though it holds neither the sign-off nor a parent's hold
-// before its retro, which read record.WorkBeneath. A merge is the one fact GitHub never sends
+// waits in verifying is among them. A merge is the one fact GitHub never sends
 // again, so one that lands while the tree lingers, where no transition runs, still stands the
 // member in verifying: it writes what the move would that a lingering tree allows — the task done
 // at its merge, the issue's own state, the status testing, the stored wait, its document's row

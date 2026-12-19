@@ -123,9 +123,6 @@ type Pods interface {
 	// The cutover repair uses this read to pass over a merger its backstop can still wake
 	// (cutoverMergerRepair).
 	OpenPodBackstop(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) (bool, error)
-	// CancelPodBackstops drops every open backstop of issue: a parent that moves into
-	// awaiting_children has no phase for one to wake a role of it into (awaitChildren).
-	CancelPodBackstops(ctx context.Context, tx pgx.Tx, issue string) error
 	// ArmPodBackstop arms token's backstop at armed, due at due, in tx. If the owner's
 	// backstop fires before the owner has been silent long enough, it re-arms for when the
 	// silence bound will be reached (ownerBackstopFired). A claim with an open backstop keeps it.
@@ -685,7 +682,7 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 		return nil, err
 	}
 	scope, steps, selected, err := e.settlementReach(ctx, tx, *issue, *pr)
-	if err != nil || issue.Phase == phase.AwaitingChildren {
+	if err != nil {
 		return nil, err
 	}
 	hold := issue.Hold

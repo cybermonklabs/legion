@@ -422,53 +422,9 @@ func (e *Engine) TaskWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return e.taskWorkerOf(ctx, tx, s, role)
 }
 
-// ChildrenOpen is each open Dispatch child under issue that holds a phase's start (childrenOpen).
-func (e *Engine) ChildrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.OpenChild, error) {
-	return e.childrenOpen(ctx, tx, issue, nil)
-}
-
-// AwaitChildren holds the start of start, the phase of the place the workflow core moved task id
-// to, on issue's wait on its open children, as holdForChildren does after its move: the wait keeps
-// the task that start would have given, built on the report of the step that ended, handoff, at
-// the standing of the work there, with the start's pull request and the fact's re-admission; the
-// issue is written where its tasks put it, the pod's backstops cancelled and the merge forward
-// dropped as awaitChildren does (holdChildrenWait). from is the phase the move left and movedBack
-// whether it went back. The core tells the awaiting-children notice itself, so this tells none.
-func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, start, from phase.Phase, handoff record.PhaseRow,
-	movedBack bool,
-) error {
-	s, err := e.scopeOf(ctx, tx, issue, id)
-	if err != nil {
-		return err
-	}
-	open, err := e.childrenOpen(ctx, tx, issue, nil)
-	if err != nil {
-		return err
-	}
-	pull, err := e.startPull(ctx, tx, s, startPullFrom(s, nil))
-	if err != nil {
-		return err
-	}
-	at, err := e.standingPart(ctx, tx, s, nil, pull)
-	if err != nil {
-		return err
-	}
-	var trigger TriggerKind
-	if from == phase.Reviewing {
-		trigger = TriggerReviewApproved
-		if movedBack {
-			trigger = TriggerReviewRejected
-		}
-	}
-	return e.holdChildrenWait(ctx, tx, s, from, childrenHold{Start: start, Task: task(s.issue, at, handoff, ""), TaskPull: pull.snapshot(),
-		Cause: heldCause(trigger, from, handoff.Role, record.Notice{}, ""), Open: open, Summary: handoff.Summary, Verdict: handoff.Verdict,
-		Readmission: readmissionIn(ctx, issue.Key)}, false)
-}
-
 // RecordPass counts the core's move of task back from from to to as a move back does (recordPass):
 // the task's pass and the move's pair, unless an open merge forward of the head excuses it, and
-// each deployment hook that counts it fires, unless waiting, the move's start held by an open
-// child.
+// each deployment hook that counts it fires.
 func (e *Engine) RecordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, from, to phase.Phase, waiting bool) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
@@ -478,7 +434,7 @@ func (e *Engine) RecordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	return e.recordPass(ctx, tx, s, from, to, pr, waiting)
+	return e.recordPass(ctx, tx, s, from, to, pr)
 }
 
 // AttestationReport is the report of row, an attesting step's completion, as a return of its failed

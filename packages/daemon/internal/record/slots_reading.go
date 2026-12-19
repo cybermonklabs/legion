@@ -54,8 +54,7 @@ type SlotsReading struct {
 	WaitOnlyForSlot StateCount `json:"waitOnlyForSlot"`
 	// StartedWithoutSlot is reading (b): every started issue before its review that holds no slot,
 	// its waits on other issues included: each member of the line's returned part that holds no
-	// slot, and each started parent that waits in awaiting_children holding none, which stands in
-	// no line.
+	// slot.
 	StartedWithoutSlot StateCount `json:"startedWithoutSlot"`
 	// BelowFirstWaiting is nil, and absent on the wire, exactly where no current delivery rank
 	// decision orders the line: the count waits for Dispatch's decision.
@@ -78,9 +77,8 @@ type SlotHolder struct {
 }
 
 // SlotsReadingOf is the slots reading of a project whose admission cap is cap, whose slot holders
-// are holders, whose waiting line is line, in the line's own order, whose started parents that
-// wait in awaiting_children holding no slot are waitingParents, and whose current delivery rank
-// decision is decision, nil where the line has none. Every reader of the reading builds
+// are holders, whose waiting line is line, in the line's own order, and whose current delivery
+// rank decision is decision, nil where the line has none. Every reader of the reading builds
 // it here, the state projection and the admission pass's tick alike, so the text, the JSON and the
 // tick notice give the same numbers. Every holder counts in InUse and in one of the five states,
 // and P0 counts the holders that start outside the cap by the one rule that counts
@@ -88,13 +86,11 @@ type SlotHolder struct {
 // below it are the decision's (BelowFirstWaiting).
 //
 // Each count's oldest time is the oldest of its members' known times: a holder's is the time it
-// entered its state (SlotHolder.Since), a member of the line's is the moment its work came back
-// (LineEntry.Since), and a waiting parent's is the moment its wait on its children began
-// (ChildrenWait.Since). Reading (a) counts returned members without slots whose WaitsAlone is
+// entered its state (SlotHolder.Since), and a member of the line's is the moment its work came
+// back (LineEntry.Since). Reading (a) counts returned members without slots whose WaitsAlone is
 // true, regardless of kind: a member released for a wait whose wait has ended keeps the kind
-// waiting_on_issue until its promotion. Reading (a) does not count waiting parents: their next
-// start waits on their open children.
-func SlotsReadingOf(cap int, holders []SlotHolder, line []SlotsLineMember, waitingParents []Issue, decision *RankDecision) SlotsReading {
+// waiting_on_issue until its promotion.
+func SlotsReadingOf(cap int, holders []SlotHolder, line []SlotsLineMember, decision *RankDecision) SlotsReading {
 	reading := SlotsReading{InUse: len(holders), Cap: cap}
 	counts := map[HolderState]*StateCount{
 		HolderWorking: &reading.Working, HolderStopped: &reading.Stopped, HolderPerson: &reading.Person,
@@ -117,13 +113,6 @@ func SlotsReadingOf(cap int, holders []SlotHolder, line []SlotsLineMember, waiti
 		if member.WaitsAlone {
 			reading.WaitOnlyForSlot.add(since)
 		}
-	}
-	for _, parent := range waitingParents {
-		var since *time.Time
-		if parent.ChildrenWait != nil {
-			since = KnownTime(parent.ChildrenWait.Since)
-		}
-		reading.StartedWithoutSlot.add(since)
 	}
 	if decision != nil {
 		reading.BelowFirstWaiting = &BelowFirstWaiting{First: decision.First}

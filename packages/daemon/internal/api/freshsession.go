@@ -23,10 +23,9 @@ type FreshSessionResponse struct {
 	// tell, which is one of four things and never two (freshSession):
 	//
 	//   - the claim is back in a new session owing no task, and the workflow refused the
-	//     restart that would have handed it one, or moved the issue to awaiting_children in its
-	//     place, which the sentence names with the open children (restartWorkedPhase); or it is
-	//     back holding the task of a production check look, and the read of whether that look
-	//     still holds failed, so nothing restarted its phase, which the sentence names (owesTask);
+	//     restart that would have handed it one (restartWorkedPhase); or it is back holding the task
+	//     of a production check look, and the read of whether that look still holds failed, so
+	//     nothing restarted its phase, which the sentence names (owesTask);
 	//   - the claim is back in a new session, and its phase's task waits for its issue's
 	//     admission slot, which the issue does not hold (slotWait.runs);
 	//   - the claim runs nothing, failed or retired with its session left behind, and its start

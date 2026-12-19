@@ -22,18 +22,10 @@ const (
 	// band of Dispatch's delivery rank, among the issues whose work came back, oldest first, and the pass that reads it delivers the
 	// architect its task, taking no further slot.
 	AwaitingPerson Phase = "awaiting_person"
-	// AwaitingChildren is a parent that held a phase start because a Dispatch child of it is still
-	// open: it keeps none of the cap's slots while it waits (record.PhaseKeepsSlot leaves it out),
-	// shows in_progress in Dispatch (workflow's phaseStatus), and no worker of it is woken for its
-	// work. When no open child is left it comes back as the step its return takes (record's
-	// ReturnStep): the start it held, or for a held testing, reviewing or accepting, or a held step
-	// after the implementer's, the first step of its walk after the implementer's. It stands outside
-	// Order, so no move into or out of it is a move back. No role works it.
-	AwaitingChildren Phase = "awaiting_children"
-	Planning         Phase = "planning"
-	Implementing     Phase = "implementing"
-	Testing          Phase = "testing"
-	Reviewing        Phase = "reviewing"
+	Planning       Phase = "planning"
+	Implementing   Phase = "implementing"
+	Testing        Phase = "testing"
+	Reviewing      Phase = "reviewing"
 	// Step is a step of a role the deployment or the issue's plan defines: none of Legion's own
 	// roles works it, and the role that does is the one the issue's plan names for the step.
 	Step      Phase = "step"
@@ -53,7 +45,7 @@ const (
 
 // All is every phase, in the transition table's order.
 var All = []Phase{
-	Admitted, AwaitingPerson, AwaitingChildren, Planning, Implementing, Testing, Reviewing, Step, Accepting,
+	Admitted, AwaitingPerson, Planning, Implementing, Testing, Reviewing, Step, Accepting,
 	Retro, Merging, Verifying, Done, Held,
 }
 

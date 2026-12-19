@@ -382,37 +382,30 @@ var stepRolePhasesSQL = builtSQL(func() string {
 }())
 
 // standsAtStepSQL is whether the issue of a row of issues named issue stands at step, held from
-// step or not (StandsAtOf), computed from the plan rows of its generation and its wait on its open
-// children, never from the copy of its phase (issues.phase): the SQL statement of the step half of
-// the one function of where an issue stands (workflow's derivedStanding over issuePhaseOfTasks and
-// tasksPhaseBesides, with TaskStanding and PhaseAt), so a change of that rule changes both. Each
-// task in the state running, held or stopped stands at the phase its place derives: the phase the
-// role of its plan step there runs as (plan.RunsAs, stepRolePhasesSQL), retro, merging, or
-// admitted at no act. Where a task runs, the issue stands where the running task first by its
-// rank in today's order (orderRankSQL) and then by task id stands; the task whose start the wait
-// on its open children holds (Issue.WaitHolds) counts as none, and where it is the one running
-// task the issue waits in awaiting_children whatever else is held. Where no task runs, the issue is
-// held from where the held or stopped task first in that order stands, at its retro where it is
-// held for its children. A hold whose origin is unknown (plan_tasks.hold_origin_unknown) needs no
-// term of its own: the table holds it to a task at no act (plan_tasks_hold_origin_unknown_check),
-// which stands at admitted, ranked 0 as no phase is, and never at step. A generation with no plan
-// rows has no task row, and stands at no step. Task ids are compared in the database's own
-// collation, as Plan orders the tasks whose order the workflow's rule takes (Plan's
-// `order by plan_tasks.task`): that rule compares no two ids itself.
+// step or not (StandsAtOf), computed from the plan rows of its generation, never from the copy of
+// its phase (issues.phase): the SQL statement of the step half of the one function of where an
+// issue stands (workflow's derivedStanding over issuePhaseOfTasks and tasksPhaseBesides, with
+// TaskStanding and PhaseAt), so a change of that rule changes both. Each task in the state
+// running, held or stopped stands at the phase its place derives: the phase the role of its plan
+// step there runs as (plan.RunsAs, stepRolePhasesSQL), retro, merging, or admitted at no act.
+// Where a task runs, the issue stands where the running task first by its rank in today's order
+// (orderRankSQL) and then by task id stands. Where no task runs, the issue is held from where the
+// held or stopped task first in that order stands. A hold whose origin is unknown
+// (plan_tasks.hold_origin_unknown) needs no term of its own: the table holds it to a task at no
+// act (plan_tasks_hold_origin_unknown_check), which stands at admitted, ranked 0 as no phase is,
+// and never at step. A generation with no plan rows has no task row, and stands at no step. Task
+// ids are compared in the database's own collation, as Plan orders the tasks whose order the
+// workflow's rule takes (Plan's `order by plan_tasks.task`): that rule compares no two ids itself.
 func standsAtStepSQL(issue string) string {
-	return (`coalesce((select (w.state = 'running' or not (w.state = 'held'
-		and w.hold_reason = '` + string(HoldForChildren) + `')) and w.at = '` + string(phase.Step) + `'
-		from (select p.*, bool_or(p.owner) over () as owned from (select t.task, t.state, coalesce(t.hold_reason, '') as hold_reason,
-			a.at, coalesce(`) +
-		(issue + `.children_wait_start = a.at and ` + issue + `.children_wait_owner = t.task and t.state = 'running', false) as owner
+	return `coalesce((select w.at = '` + string(phase.Step) + `'
+		from (select t.task, t.state, a.at
 			from plan_tasks t cross join lateral (select case t.running_kind when '` + PlaceRetro + `' then '` + string(phase.Retro) + `'
 				when '` + PlaceMerge + `' then '` + string(phase.Merging) + `'
 				when '` + PlaceStep + `' then coalesce((select case s.role` + string(stepRolePhasesSQL) + ` from plan_steps s
 					where s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position), '')
-				else '` + string(phase.Admitted) + `' end as at) a`) +
-		(` where t.issue = ` + issue + `.key and t.generation = ` + issue + `.generation and t.state in ('running', 'held', 'stopped')) p) w
-		where not w.owner and (w.state = 'running' or not w.owned)
-		order by w.state <> 'running', ` + orderRankSQL("w.at") + `, w.task limit 1), false)`)
+				else '` + string(phase.Admitted) + `' end as at) a` +
+		` where t.issue = ` + issue + `.key and t.generation = ` + issue + `.generation and t.state in ('running', 'held', 'stopped')) w
+		order by w.state <> 'running', ` + orderRankSQL("w.at") + `, w.task limit 1), false)`
 }
 
 // orderRankSQL is the rank of the SQL phase p in today's order (phase.Order) from 1, step ranked as

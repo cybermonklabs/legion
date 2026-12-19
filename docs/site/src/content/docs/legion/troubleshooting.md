@@ -460,11 +460,7 @@ Check, in order:
    `admission_cap` (which counts only holders that are not P0), `p0Holders` counts the holders
    that are P0 outside `cap`, and `p0Bound` gives the P0 bound in force.
    A P0 issue needs no free regular slot and starts outside `cap` while below any P0 bound.
-   A parent whose own first phase waits for its open children is in `blocked`, with each child it
-   waits for.
-   So is a parent in phase `awaiting_children`, whose phases had started: it holds no slot, `held`
-   names it `awaiting_children`, and it goes on by itself once no child under it is open
-   ([Concepts](/legion/legion/concepts/#trees-and-the-architect)).
+   `blocked` lists the issues waiting on unfinished Dispatch blockers.
 
    Each waiting issue's `waitingLine` says where it stands and why.
    `priority` gives the decision's band, not the issue's own priority, and only in a decision of a Dispatch release before the one board order.
@@ -1639,7 +1635,7 @@ That is why the daemon clears a worker's report when it launches the worker agai
 
 The issue stands in `accepting`, and its architect writes nothing on it.
 The acceptance is the step of the issue's own architect, never of an architect above it: the record of the step names that architect, and the notice `owner-step` goes to it alone.
-The move into `accepting` tells it the step once, beside the reviewer's `phase-finished`, and so does a parent's return from `awaiting_children` to its acceptance.
+The move into `accepting` tells it the step once, beside the reviewer's `phase-finished`.
 
 One notice can reach no turn: it can be dropped, refused by the listener, or reach an agent that died, or reach a pod the idle release then took.
 So the daemon tells the step again, with one more `owner-step`, while the run of the acceptance is open and no `owner-step` of that run waits to go:

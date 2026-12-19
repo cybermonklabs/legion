@@ -215,15 +215,6 @@ type Issue struct {
 	// belongs to the issue whose documents were read, so a step a hand-over carries to a child
 	// carries none.
 	ViewOf string
-	// ChildrenWait is the phase start the issue's one wait on its open Dispatch children holds, for
-	// the one task it names (ChildrenWait.Owner), nil for none. The issue stands in awaiting_children
-	// while that task waits and no other task of its plan runs; another task's work puts it where
-	// that work stands, beside the wait (workflow's derivedStanding).
-	ChildrenWait *ChildrenWait
-	// ChildrenWaitedAt is when the parent last moved into awaiting_children, nil for a parent that
-	// never did. It outlives the phase, which the late-completion guard needs: it refuses a
-	// completion of a phase whose entry was raised before this moment (the workflow core's leftItsPhase).
-	ChildrenWaitedAt *time.Time
 	// MembersOwed says that a re-admission, or the next change a request started, started this
 	// root's generation and its tree has not yet run in it, so the members left mid-phase, and the
 	// members reopened at done, are still to be brought back. admit's

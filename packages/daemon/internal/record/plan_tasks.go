@@ -174,22 +174,19 @@ func (s *Postgres) SetJoinResult(ctx context.Context, tx pgx.Tx, issue string, g
 }
 
 // HoldTask writes task of the plan of issue at generation held for reason, at the place it stands:
-// "" for the failed claim of the agent at its running step, HoldEscalated where its owner escalated
-// that hold, and HoldForChildren where the task waits before its retro for the issues beneath its
-// issue. A held task takes the new reason, as the failed claim its owner escalates does, and keeps
-// whether its hold's origin is unknown (PlanTask.HoldOriginUnknown): a new reason is no new hold. A
-// running task holds no unknown origin, so the hold of one is from its place. The table refuses a
-// hold for children of a task whose hold's origin is unknown (plan_tasks_hold_origin_unknown_check):
-// that hold stands at the place of the task's retro or merge, never at no act. The reason of a
-// stop is StopTask's, and any other reason, a task that is not running or held, and a task the plan
-// does not hold are refused, naming it.
+// "" for the failed claim of the agent at its running step, and HoldEscalated where its owner
+// escalated that hold. A held task takes the new reason, as the failed claim its owner escalates
+// does, and keeps whether its hold's origin is unknown (PlanTask.HoldOriginUnknown): a new reason
+// is no new hold. A running task holds no unknown origin, so the hold of one is from its place.
+// The reason of a stop is StopTask's, and any other reason, a task that is not running or held,
+// and a task the plan does not hold are refused, naming it.
 func (s *Postgres) HoldTask(ctx context.Context, tx pgx.Tx, task TaskID, reason HoldReason) error {
 	describe := fmt.Sprintf("hold task %s of %s at generation %d for %q", task.id, task.issue, task.generation, reason)
 	if task.zero() {
 		return fmt.Errorf("%s: %w", describe, errNoTask)
 	}
 	switch reason {
-	case "", HoldEscalated, HoldForChildren:
+	case "", HoldEscalated:
 	case HoldTaskStopped:
 		return fmt.Errorf("%s: a stop is StopTask's, which records why", describe)
 	default:

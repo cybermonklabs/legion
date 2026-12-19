@@ -30,14 +30,12 @@ type SlotRule struct {
 	KeepsSlotIn []phase.Phase
 	// BindsPastReview says whether an issue keeps a slot in accepting, retro and merging only
 	// with a live binding of the effective review approval of its head (Issue.LiveSlotBinding).
-	// The engine writes the binding at that approval under such a rule alone. A parent held
-	// before its retro (HeldForChildren) keeps no slot, and no wait on another issue gives a
-	// slot back in those three phases (blockers.waitsOf).
+	// The engine writes the binding at that approval under such a rule alone. No wait on another
+	// issue gives a slot back in those three phases (blockers.waitsOf).
 	BindsPastReview bool
 	// LinkWaitGivesBack says whether a started issue that waits on an unfinished Dispatch
-	// blocked_by link gives its slot back for the wait (blockers.waitsOf). A started parent that
-	// waits on its open Dispatch children, and a started issue whose worker's declared wait stands,
-	// give their slots back for the wait under every rule.
+	// blocked_by link gives its slot back for the wait (blockers.waitsOf). A started issue whose
+	// worker's declared wait stands gives its slot back for the wait under every rule.
 	LinkWaitGivesBack bool
 	// Order is the order of the waiting line (Waiting) within each priority's band.
 	Order LineOrder
@@ -72,10 +70,10 @@ const (
 )
 
 // MainRule is the daemon's own rule, the one it is built with: a slot is kept from the start
-// through the review, in step and in held, except a parent held before its retro; in accepting,
-// retro and merging the issue keeps a slot only with a live binding of the effective review
-// approval of its head (BindsPastReview); a parent in awaiting_children keeps none; a link wait
-// gives the slot back at the pass that finds it, except in accepting, retro and merging; the line
+// through the review, in step and in held; in accepting, retro and merging the issue keeps a slot
+// only with a live binding of the effective review approval of its head (BindsPastReview); a link
+// wait gives the slot back at the pass that finds it, except in accepting, retro and merging; the
+// line
 // follows Dispatch's decision, with returned work first and oldest first within each band; a P0
 // issue starts outside the cap, under the P0 bound in force (StartsNow), and every other start
 // takes a slot of the cap; and below P0 the pass admits by signals only once its caller supplies
@@ -108,8 +106,8 @@ func (r SlotRule) OrMain() SlotRule {
 // release left with no phase, whose origin the step-run upgrade keeps unknown
 // (PlanTask.HoldOriginUnknown), never read as admitted. It also lists accepting, retro and merging,
 // which require a live binding (KeepsSlotAt). Every other phase holds none, including verifying,
-// where a merged issue's close waits for its checks and the issues beneath it; done, which has
-// finished; and awaiting_children, whose open children work under their own slots. A step after
+// where a merged issue's close waits for its checks and the issues beneath it; and done, which has
+// finished. A step after
 // accepting whose phase keeps a slot waits for one (workflow.StartOrOwe).
 //
 // It is written as one list, in the rule value, so that a later change adds or removes one entry
@@ -133,9 +131,8 @@ func PastReviewSlotPhase(at phase.Phase) bool {
 }
 
 // KeepsSlotAt says whether an issue can keep its slot at at. Under a rule with BindsPastReview,
-// accepting, retro and merging require a live binding, and a parent held before its retro keeps
-// none while held. Every other rule reads the phase alone (PhaseKeepsSlot). Both a worker's
-// start mark and KeepsSlot use this rule.
+// accepting, retro and merging require a live binding. Every other rule reads the phase alone
+// (PhaseKeepsSlot). Both a worker's start mark and KeepsSlot use this rule.
 func (r SlotRule) KeepsSlotAt(issue Issue, at phase.Phase) bool {
 	r = r.OrMain()
 	if !r.PhaseKeepsSlot(at) {
@@ -144,7 +141,7 @@ func (r SlotRule) KeepsSlotAt(issue Issue, at phase.Phase) bool {
 	if !r.BindsPastReview || !PastReviewSlotPhase(at) {
 		return true
 	}
-	return issue.LiveSlotBinding() != nil && !(at == phase.Retro && HeldForChildren(issue))
+	return issue.LiveSlotBinding() != nil
 }
 
 // KeepsSlot is the phase half of r's admission rule, as the package's KeepsSlot is of the

@@ -389,23 +389,14 @@ func (e *Engine) childArchitectStart(ctx context.Context, tx pgx.Tx, issue recor
 // readmission, the re-admission of the tree that brings the member back (startMarks.readmission):
 // a person's or the controller's todo, which starts the hour of the worker's failed launches over
 // once; nil for a caller that brings back no re-admission's member.
-//
-// R9 holds this start as it holds other starts of planning through accepting. It returns held
-// when the issue moved to awaiting_children without launching a worker or raising an entry.
-// carriedSlot is k12's exemption whole (HoldPromotedStart): a root that came to the promotion in
-// implementing, holding a slot and the hand-over mark record.QueuedRoot reads.
-func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, carriedSlot bool,
-	readmission *record.Readmission) (held bool, err error) {
+func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, readmission *record.Readmission) error {
 	pull, err := e.startPull(ctx, tx, s, taskPull{})
 	if err != nil {
-		return false, err
+		return err
 	}
 	task, err := e.resumeTaskOn(ctx, tx, s, nil, pull)
 	if err != nil {
-		return false, err
-	}
-	if held, err := e.HoldPromotedStart(ctx, tx, s, role, task, pull.snapshot(), carriedSlot, readmission); err != nil || held {
-		return held, err
+		return err
 	}
 	begun := record.WaitedStart{StartTask: task, StartPull: pull.snapshot(), Readmission: readmission}
 	marks := startMarks{resumeTask: true, roundNamed: true, readmission: readmission}
@@ -416,11 +407,11 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 		// resume task on the entry it raises (enter, started).
 		entry, sent, err := e.enter(ctx, tx, &s, role, task, "", false, nil, pull)
 		if err != nil {
-			return false, err
+			return err
 		}
-		return false, e.started(ctx, tx, s, role, sent, entry, marks)
+		return e.started(ctx, tx, s, role, sent, entry, marks)
 	}
-	return false, e.handOff(ctx, s, role, begun, marks, pull)
+	return e.handOff(ctx, s, role, begun, marks, pull)
 }
 
 // StartCarriedAgentWaits makes, at issue's generation, the start of each task whose step waited for
@@ -430,9 +421,8 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 // that wait kept on the task's row at from (record.PlanTask.WaitedStart: the report and reason of
 // the move, its mark, task and pull selection) is made again here, whole, for a task that still runs
 // at that place, and handed to the core, which owes it at once where the step's agent is free and
-// holds it on a wait of the new generation where that agent is busy. A start the issue's wait on
-// its open children holds, and any start in a tree that lingers, is not made, as the hand-on of a
-// waiting step makes none there.
+// holds it on a wait of the new generation where that agent is busy. A start in a tree that
+// lingers is not made, as the hand-on of a waiting step makes none there.
 func (e *Engine) StartCarriedAgentWaits(ctx context.Context, tx pgx.Tx, issue record.Issue, from uint64) error {
 	left, err := e.store.Plan(ctx, tx, issue.Key, from)
 	if err != nil || left == nil {
@@ -451,8 +441,7 @@ func (e *Engine) StartCarriedAgentWaits(ctx context.Context, tx pgx.Tx, issue re
 			return err
 		}
 		w := s.walk
-		if w.State != record.TaskRunning || w.Place != row.Place || w.Wait != record.StepWaitNone ||
-			record.StartHeldByChildren(issue, s.plan, row.Task, w.placePhase()) {
+		if w.State != record.TaskRunning || w.Place != row.Place || w.Wait != record.StepWaitNone {
 			continue
 		}
 		if err := e.startWaited(ctx, tx, s, w.endingRole(w.placePhase()), row.WaitedStart, startMarks{}); err != nil {

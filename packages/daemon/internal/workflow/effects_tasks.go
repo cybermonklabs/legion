@@ -489,9 +489,8 @@ const baseMergeRun = "Test the head merged with the tip of the pull request's ba
 // daemon's two made here, once, by the raise of a phase worker's entry (enter), the retry of one
 // (restart) and the send of the phase's resume task (ResumeTask); the reviewer's round
 // sentences are the other, written after it (namingTheReviewRound). It is never part of the task
-// the record keeps as the one a role was given (record.RunEntry.Given) or the task a held start
-// keeps (record.ChildrenWait.Task), so a release that changes the sentence finds no copy of an
-// earlier one in either. An architect's task takes no sentence: enter calls this for a phase
+// the record keeps as the one a role was given (record.RunEntry.Given), so a release that changes
+// the sentence finds no copy of an earlier one there. An architect's task takes no sentence: enter calls this for a phase
 // worker alone, restart starts no architect, and the phases an architect works, admitted and
 // accepting, are not testing.
 func (e *Engine) withBaseMergeRun(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, work string) (string, error) {

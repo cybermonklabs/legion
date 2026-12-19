@@ -137,7 +137,7 @@ func TestBlockedListsTheWaitingRootsAndTheHeldChildrenByKey(t *testing.T) {
 		{Issue: "LEGION-211", BlockedBy: []string{"LEGION-300"}},
 		{Issue: "LEGION-213", BlockedBy: []string{"LEGION-302"}},
 	}
-	if got := Blocked(rows, issues, line, record.LineFacts{}); !reflect.DeepEqual(got, want) {
+	if got := Blocked(rows, issues, line); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Blocked = %#v, want %#v by issue key", got, want)
 	}
 }

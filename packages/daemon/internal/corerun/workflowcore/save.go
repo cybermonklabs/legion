@@ -163,10 +163,7 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 // write on a task the move left held or stopped. A move into a running step at another place whose
 // step waits for nothing, or into verifying at the merge by a merge already made, is its carrier's
 // (owe_task, take_merge), which enters the place through the engine's own move (deferMove), else
-// written as any move where no carrier enters it. The release of a task held before its retro for
-// its children (the settle's releaseHeldRetro: held for them, then running or verifying at the same
-// place) writes the task free of its hold here, and leaves the rest of the release, the issue's
-// status and write among it, to the carrier of its start (deferRelease, Engine.ReleaseHeldStep). A
+// written as any move where no carrier enters it. A
 // move past the task's last step is kept for the apply's settle, which starts each task it made
 // ready (queueReady). A move into the wait on open children is the await_children carrier's to
 // stand the issue in, so it puts the issue nowhere here. The task of a run with no plan rows has no
@@ -204,16 +201,6 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) && task.At != before.At &&
 				(task.Wait == "" || task.Wait == workflow.WaitAgent) &&
 				deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
-			case task.State == workflow.TaskHeldForChildren:
-				if err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), record.TaskRunning); err == nil {
-					err = c.store.HoldTask(ctx, tx, l.task.ID, record.HoldForChildren)
-				}
-				waitEnded = true
-			case before.State == workflow.TaskHeldForChildren && task.At == before.At &&
-				(task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying):
-				if err = c.store.ReleaseTask(ctx, tx, l.task.ID); err == nil {
-					deferRelease(ctx, issue.Key, l, task.At, task.State)
-				}
 			default:
 				err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), recordState(task.State))
 				waitEnded = true

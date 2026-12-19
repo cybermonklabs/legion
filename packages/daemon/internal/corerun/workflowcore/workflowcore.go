@@ -85,8 +85,6 @@ type Engine interface {
 	ProvenReview(run record.Run) string
 	// TaskWorker is the claim of the worker on role's step of task.
 	TaskWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role) (claim.Token, error)
-	// ChildrenOpen is each open Dispatch child under issue that holds a phase's start.
-	ChildrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.OpenChild, error)
 	// AttestationReport is the report of an attesting step's completion, as the engine tells it.
 	AttestationReport(issue record.Issue, row record.PhaseRow) string
 	// WorkingCopyArg is the working copy a task names for a pull request on branch.
@@ -95,10 +93,6 @@ type Engine interface {
 	Enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error
 	// FactOpen says whether ctx carries one of the engine's facts already, a handler's.
 	FactOpen(ctx context.Context) bool
-	// AwaitChildren holds the start of start at the place the core moved task to on the issue's wait
-	// on its open children, with the task that start would have given, telling no notice.
-	AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, start, from phase.Phase, handoff record.PhaseRow,
-		movedBack bool) error
 	// StartWaitedStep starts role's step of task, which waited for its agent, with the start its
 	// wait kept on the task's row whole (record.PlanTask.WaitedStart), naming owed: the start of an
 	// owe_task the core made from its agent wait (workflow.Owe.FromAgentWait).
@@ -109,10 +103,6 @@ type Engine interface {
 	// owe_task the core made of it at once because its agent was free (workflow.Owe.FromAgentWait).
 	StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,
 		obligationGeneration uint64) error
-	// ReleaseHeldStep makes the rest of the release of task, held before its retro for its children,
-	// that the core decided and Save wrote running again: the phase's status, the issue, the slot it
-	// may owe, its movement and the start of its retro, or of its merge beside it, naming owed.
-	ReleaseHeldStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, owed record.ObligationRef, obligationGeneration uint64) error
 	// EndRun ends run, an open run of issue the core's settle found over, with the end the fact
 	// named for it, else stopped.
 	EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run) error

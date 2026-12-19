@@ -1642,8 +1642,7 @@ func withoutUnadmittedPhases(issue Issue, restore int) (Issue, bool) {
 // at. `verifying` is served as `merging`: a merged issue whose close waits stood in merging before
 // verifyingContract gave the wait its own phase, and every reader before it knows that word.
 // Every other phase the table holds back is served as `admitted`, the status that names no
-// worker's phase, which is what dispatch://INFRA-3320 R13 gives a reader that knows no
-// awaiting_children.
+// worker's phase.
 func phaseStandIn(at phase.Phase) phase.Phase {
 	if at == phase.Verifying {
 		return phase.Merging
@@ -1652,20 +1651,15 @@ func phaseStandIn(at phase.Phase) phase.Phase {
 }
 
 // heldReasonStandIn is the word a held row of reason is served as to a reader that does not admit
-// reason, and false where no older word stands in for it. `awaiting_children` is served as
-// `children_first`: a started parent waiting on its open children is the wait that word named
-// before gateBasisContract gave it its own (dispatch://INFRA-3320 R13). `close_waits` is served as
-// `at_work`: the word a merged issue whose close waits read before defectCallsContract gave the
-// wait its own word, in `merging`, the phase a reader below verifyingContract is served for it
-// (phaseStandIn), and in `verifying` from that entry on. Both `children_first` and `at_work`
-// arrived with the field at heldContract, so no reader that knows `admission.held` refuses either
-// (fieldArrivals.heldBack). Every other word the table holds back has no older word of its own and
-// is served as `unclassified` (withoutUnadmittedHeldWords).
+// reason, and false where no older word stands in for it. `close_waits` is served as `at_work`:
+// the word a merged issue whose close waits read before defectCallsContract gave the wait its own
+// word, in `merging`, the phase a reader below verifyingContract is served for it (phaseStandIn),
+// and in `verifying` from that entry on. `at_work` arrived with the field at heldContract, so no
+// reader that knows `admission.held` refuses it (fieldArrivals.heldBack). Every other word the
+// table holds back has no older word of its own and is served as `unclassified`
+// (withoutUnadmittedHeldWords).
 func heldReasonStandIn(reason record.HeldReason) (record.HeldReason, bool) {
-	switch reason {
-	case record.HeldAwaitingChildren:
-		return record.HeldChildrenFirst, true
-	case record.HeldCloseWaits:
+	if reason == record.HeldCloseWaits {
 		return record.HeldAtWork, true
 	}
 	return "", false

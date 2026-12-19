@@ -64,9 +64,7 @@ func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) err
 // has left, of a task its plan no longer holds or whose step waits for no join, one onto another
 // branch or from other needs, and one of an attempt that is not the task's current one, a row that
 // a stop and a later version of the task left behind, whose start again queued a join of its own,
-// on the same branch with the same needs or not; and one whose start at its task's place is held
-// by its issue's wait on open Dispatch children (record.StartHeldByChildren), whose join and start
-// wait for ReturnFromChildren.
+// on the same branch with the same needs or not.
 func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoined) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || issue.Generation != fact.Generation {
@@ -92,11 +90,6 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 	}
 	merging, _ := stored.MergingTask()
 	before := scopeOfTask(*issue, stored, joined, merging)
-	if record.StartHeldByChildren(*issue, stored, fact.Task, before.walk.placePhase()) {
-		e.logOnCommit(ctx, "workflow: the end of a join whose start waits on open children changes nothing", "issue", issue.Key, "task", fact.Task,
-			"place", placeWords(before.walk.Place), "attempt", fact.Attempt)
-		return intake.Result{}, nil
-	}
 	if stored.TaskAttestations {
 		current, ready := stored.JoinInputs(fact.Task)
 		// The join runs again with a new attempt (requeueJoin) for either of two reasons. An input

@@ -76,8 +76,8 @@ type Walk struct {
 	// StoppedReason is why a stopped task was stopped (record.PlanTask.StoppedReason), by its owner
 	// or by a failed step; "" for a task that is not stopped.
 	StoppedReason string
-	// HoldReason is why a held task is held (record.PlanTask.HoldReason): "" for a failed claim,
-	// record.HoldEscalated or record.HoldForChildren; "" for a task that is not held.
+	// HoldReason is why a held task is held (record.PlanTask.HoldReason): "" for a failed claim
+	// or record.HoldEscalated; "" for a task that is not held.
 	HoldReason record.HoldReason
 	// HoldOriginUnknown says that the hold of a held or stopped task at no act came from no phase the
 	// record knows (record.PlanTask.HoldOriginUnknown), so the task stands held from no phase

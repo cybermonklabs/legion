@@ -57,9 +57,11 @@ func init() {
 }
 
 // completionPhases names the field's fourteen values at its arrival. It deliberately does not
-// read phase.All: a phase a later release adds must arrive at its own entry.
+// read phase.All: a phase a later release adds must arrive at its own entry. `awaiting_children`,
+// which no issue stands in since the children-holds-gone entry, stays a literal: a value, once a
+// contract admits it, stays admitted.
 var completionPhases = valuesFrom(completionPhaseContract,
-	phase.Admitted, phase.AwaitingPerson, phase.AwaitingChildren, phase.Planning,
+	phase.Admitted, phase.AwaitingPerson, phase.Phase("awaiting_children"), phase.Planning,
 	phase.Implementing, phase.Testing, phase.Reviewing, phase.Step, phase.Accepting,
 	phase.Retro, phase.Merging, phase.Verifying, phase.Done, phase.Held)
 
