@@ -3249,7 +3249,6 @@ st_meaning_only() {
   ST_SMALL_ADMIN="$admin_conninfo" bun "$st_ts" window-backlog --admin-env ST_SMALL_ADMIN \
     --out "$st_out/window-backlog.json" >"$st_out/logs/window-backlog.log" 2>&1 ||
     st_log "the window backlog's reads ended in an error (logs/window-backlog.log)"
-  st_start_samplers
   st_log "the meaning-only lock-wait sites: $st_meaning_only_sites (logs/lock-waits.log, lock-waits.json), within $sites_s s"
   ST_AGENT_TOKEN="$baseline_token" ST_LOCK_DATABASE="$admin_conninfo" ST_LOCK_STATS="$stats_conninfo" \
     ST_BOOT_LIB="$st_root/packages/envoy/scripts/lib-baseline.sh" \
@@ -3262,7 +3261,6 @@ st_meaning_only() {
     --fixture "$fixture_json" --capture "$st_out/capture.json" --out "$st_out/lock-waits.json" \
     --boot-script "$st_work/second-boot.sh" --phase-limit-s "$sites_s" \
     --diagnostic true --witness-sites "$st_meaning_only_sites"
-  st_stop_samplers
   st_log "the meaning-only lock-wait sites exited $lock_status (logs/lock-waits.log, lock-waits.json)"
   st_log "the meaning vector cases run alone (logs/meaning-cases.log, meaning-cases.json)"
   st_meaning_cases "$meaning_s"
