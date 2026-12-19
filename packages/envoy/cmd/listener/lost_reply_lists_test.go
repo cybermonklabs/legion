@@ -89,8 +89,8 @@ func TestASweepWhoseListTheDropCutOffListsAgainOnTheNewConnection(t *testing.T) 
 // The relays' list at gaining the durable binding (sessionRelays.listConsumers), whose connection
 // was lost, lists again once the connection is back: it holds the session's consumer, so the relay
 // that listing starts keeps that consumer with no call of its own (bus.SessionConsumers.KeepListed)
-// and pulls it, rather than restarting it at the ack floor (RestartAtFloor), which deletes the
-// consumer and creates it again. The row sees that through the consumer's creation time.
+// and pulls it, rather than restarting it at the ack floor (RestartAtFloor). The row requires the
+// consumer to keep its creation time.
 func TestARelayListTheDropCutOffListsAgainAndTheRelayKeepsItsConsumer(t *testing.T) {
 	t.Parallel()
 	rig, hold, url, client := heldReplyListener(t)

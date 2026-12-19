@@ -472,7 +472,8 @@ func TestARefusedMessageTheEdgeWithholdsAndAcknowledgesIsLoggedThen(t *testing.T
 // after the epoch, counting the naks on both sides of it and the time from the first, and naming
 // the class the client sent before each nak, as a process that refused at its shutdown and whose
 // successor takes the message does. The delivery count is the one the taken frame carries, since
-// the next run recreates the consumer at its floor.
+// the next run's restart resets the consumer to its floor, which starts the count again
+// (bus.SessionConsumers.RestartAtFloor).
 func TestARefusedMessageKeepsItsRefusalsAcrossANewEpoch(t *testing.T) {
 	t.Parallel()
 	rig, fake := newRefusalRig(t, time.Hour)

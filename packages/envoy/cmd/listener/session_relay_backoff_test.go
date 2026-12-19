@@ -142,7 +142,7 @@ func sessionConsumerCall(rig *relayRig, sessionID string) error {
 }
 
 // A run whose pull heard the server until at least relayRetryMax after its restart took the lock
-// puts the retry backoff back to relayRetryFirst. Three failed creates raise the wait to 1, 2 and
+// puts the retry backoff back to relayRetryFirst. Three failed RESETs raise the wait to 1, 2 and
 // 4 s on the relay's fake clock, leaving an 8 s wait after the fourth restart succeeds. The
 // session then receives its held frame, the relay's clock advances past relayRetryMax, and
 // deleting the consumer ends the pull. The pull's own clock is the one nothing moves (heldClient),
@@ -152,19 +152,19 @@ func sessionConsumerCall(rig *relayRig, sessionID string) error {
 func TestARelayBackoffAfterAHealthyRunStartsAgainFromTheFirst(t *testing.T) {
 	t.Parallel()
 	rig, fake, sessionID, standIn, held, floor := sessionWithAHeldFrame(t, "ses_relay_backoff_reset_")
-	failed := failCreates(t, rig, sessionID, 3)
+	failed := failResets(t, rig, sessionID, 3)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
-	awaitCreateFailure(t, failed)
+	awaitResetFailure(t, failed)
 	retry := fake.Now()
 	for i, wait := range []time.Duration{relayRetryFirst, 2 * relayRetryFirst, 4 * relayRetryFirst} {
 		retry = retry.Add(wait)
-		fake.AwaitArmedAt(t, fmt.Sprintf("the relay's retry %d after its failed create", i+1), retry)
+		fake.AwaitArmedAt(t, fmt.Sprintf("the relay's retry %d after its failed RESET", i+1), retry)
 		fake.Set(retry)
 		if i < 2 {
-			awaitCreateFailure(t, failed)
+			awaitResetFailure(t, failed)
 		}
 	}
-	// The fourth restart creates the consumer at the floor it read, and the relay serves the
+	// The fourth restart RESETs the consumer to the floor it read, and the relay serves the
 	// session: the message it was holding comes again, and the session writes it this time.
 	requireFrames(t, standIn.receive(t, 1), held)
 	awaitAckState(t, rig.consumers, sessionID, 0, floor+1)
@@ -180,16 +180,16 @@ func TestARelayBackoffAfterAHealthyRunStartsAgainFromTheFirst(t *testing.T) {
 	testwait.Until(t, "the relay to arm its retry backoff after the pull's end", func() (string, bool) {
 		armed := fake.Armed()
 		if slices.ContainsFunc(armed, doubled.Equal) {
-			t.Fatalf("after a healthy run of %s, the relay's retry backoff is %s, want %s: the backoff its failed creates doubled was never put back",
+			t.Fatalf("after a healthy run of %s, the relay's retry backoff is %s, want %s: the backoff its failed RESETs doubled was never put back",
 				relayRetryMax+time.Second, doubled.Sub(now), relayRetryFirst)
 		}
 		return fmt.Sprintf("armed %v", armed), slices.ContainsFunc(armed, first.Equal)
 	})
 }
 
-// A run whose pull stalls keeps the wait its failed creates raised, however long the run lasted:
+// A run whose pull stalls keeps the wait its failed RESETs raised, however long the run lasted:
 // a stall is the server's silence for twice the pull's heartbeat, and only what the pull heard of
-// the server counts as serving. Three failed creates raise the wait to 8 s, as in the row above,
+// the server counts as serving. Three failed RESETs raise the wait to 8 s, as in the row above,
 // and the fourth restart's pull delivers the held frame, which the session writes. The pull's next
 // request then stands held at a proxy, so the pull hears nothing more while the relay's clock and
 // the pull's (bus.WithPullClock) move on by one silence, past the pull's stall and to at least
@@ -203,19 +203,19 @@ func TestARelayBackoffAfterARunWhosePullStalledKeepsItsDoubledWait(t *testing.T)
 	rig, fake, link := newUnownedRelayRigWithProxiedPullClock(t, pulls)
 	rig.relays.setOwned(true)
 	sessionID, standIn, held, floor := sessionWithAHeldFrameOn(t, rig, "ses_relay_backoff_stall_")
-	failed := failCreates(t, rig, sessionID, 3)
+	failed := failResets(t, rig, sessionID, 3)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
-	awaitCreateFailure(t, failed)
+	awaitResetFailure(t, failed)
 	retry := fake.Now()
 	for i, wait := range []time.Duration{relayRetryFirst, 2 * relayRetryFirst, 4 * relayRetryFirst} {
 		retry = retry.Add(wait)
-		fake.AwaitArmedAt(t, fmt.Sprintf("the relay's retry %d after its failed create", i+1), retry)
+		fake.AwaitArmedAt(t, fmt.Sprintf("the relay's retry %d after its failed RESET", i+1), retry)
 		fake.Set(retry)
 		if i < 2 {
-			awaitCreateFailure(t, failed)
+			awaitResetFailure(t, failed)
 		}
 	}
-	// The fourth restart creates the consumer at the floor it read, and its pull delivers the
+	// The fourth restart RESETs the consumer to the floor it read, and its pull delivers the
 	// message the session was holding again, which the session writes this time.
 	requireFrames(t, standIn.receive(t, 1), held)
 	awaitAckState(t, rig.consumers, sessionID, 0, floor+1)
@@ -247,7 +247,7 @@ func TestARelayBackoffAfterARunWhosePullStalledKeepsItsDoubledWait(t *testing.T)
 	testwait.Until(t, "the relay to arm its retry backoff after the pull's stall", func() (string, bool) {
 		armed := fake.Armed()
 		if slices.ContainsFunc(armed, first.Equal) {
-			t.Fatalf("after a run whose pull last heard the server as it started and then stalled, %s on, the relay's retry backoff is %s, want %s: the stall's silence counted as serving and put back the backoff its failed creates doubled",
+			t.Fatalf("after a run whose pull last heard the server as it started and then stalled, %s on, the relay's retry backoff is %s, want %s: the stall's silence counted as serving and put back the backoff its failed RESETs doubled",
 				silence, relayRetryFirst, doubled.Sub(now))
 		}
 		return fmt.Sprintf("armed %v", armed), slices.ContainsFunc(armed, doubled.Equal)
@@ -256,7 +256,7 @@ func TestARelayBackoffAfterARunWhosePullStalledKeepsItsDoubledWait(t *testing.T)
 
 // A pause between the pull's clock reading and the relay's must not extend the span the server
 // was heard. Both clocks advance together at that boundary, after a pull that heard the server
-// only as it started has stalled. Its failed creates had raised the wait to 8 s; the pause must
+// only as it started has stalled. Its failed RESETs had raised the wait to 8 s; the pause must
 // not put that wait back to relayRetryFirst.
 func TestARelayRunWhoseClocksMoveBetweenItsTwoReadsKeepsItsDoubledWait(t *testing.T) {
 	t.Parallel()
@@ -277,16 +277,16 @@ func TestARelayRunWhoseClocksMoveBetweenItsTwoReadsKeepsItsDoubledWait(t *testin
 	})
 	rig.relays.setOwned(true)
 	sessionID, standIn, held, floor := sessionWithAHeldFrameOn(t, rig, "ses_relay_clock_gap_")
-	failed := failCreates(t, rig, sessionID, 3)
+	failed := failResets(t, rig, sessionID, 3)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
-	awaitCreateFailure(t, failed)
+	awaitResetFailure(t, failed)
 	retry := fake.Now()
 	for i, wait := range []time.Duration{relayRetryFirst, 2 * relayRetryFirst, 4 * relayRetryFirst} {
 		retry = retry.Add(wait)
-		fake.AwaitArmedAt(t, fmt.Sprintf("the relay's retry %d after its failed create", i+1), retry)
+		fake.AwaitArmedAt(t, fmt.Sprintf("the relay's retry %d after its failed RESET", i+1), retry)
 		fake.Set(retry)
 		if i < 2 {
-			awaitCreateFailure(t, failed)
+			awaitResetFailure(t, failed)
 		}
 	}
 	requireFrames(t, standIn.receive(t, 1), held)
@@ -349,8 +349,12 @@ func withholdNextSessionPull(t *testing.T, link *testnats.Proxy, sessionID strin
 	testwait.Receive(t, "the pull's next request to stand behind its proxy", held.Held())
 }
 
-// injectRestartLosses fails the next losses info reads for sessionID's consumer with
-// ErrRequestLostWithConnection and reports each read through the returned counter and channel.
+// injectRestartLosses fails the next losses info reads for sessionID's consumer that a relay
+// restart makes under the session's lock with ErrRequestLostWithConnection, and reports each such
+// read through the returned counter and channel. The restart's fence call
+// (bus.SessionConsumers.Fence) reads the consumer before the restart takes its turn
+// (sessionRelays.restarts) and the lock, so a read while the relay holds no turn is the fence
+// call's and passes untouched.
 func injectRestartLosses(t *testing.T, rig *relayRig, sessionID string, losses int32) (*atomic.Int32, <-chan int32) {
 	t.Helper()
 	name, ok := bus.SessionConsumerName(sessionID)
@@ -361,7 +365,7 @@ func injectRestartLosses(t *testing.T, rig *relayRig, sessionID string, losses i
 	calls := make(chan int32, 16)
 	consumers := rig.deps.consumers.consumers
 	consumers.SetInfoFault(func(consumer string) error {
-		if consumer != name {
+		if consumer != name || len(rig.relays.restarts) == 0 {
 			return nil
 		}
 		n := attempts.Add(1)

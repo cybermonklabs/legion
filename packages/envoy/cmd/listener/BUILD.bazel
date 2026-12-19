@@ -166,6 +166,7 @@ _LISTENER_DEFS = {
         ("main.sendRequestBudgetBuild", "2h0m0s"),
     ],
     "held_request_wait": _PROMPT_DEFS + [("main.sendRequestBudgetBuild", "2h0m0s")],
+    "short_pull": [("main.sessionPullExpiresBuild", "10s")],
 }
 
 # keep
@@ -255,6 +256,15 @@ go_binary(
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["held_request_wait"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_short_pull",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {key: value for key, value in _LISTENER_DEFS["short_pull"]},
 )
 
 _LISTENER_BINARIES = [
@@ -598,6 +608,7 @@ go_test(
         "session_ids_query_test.go",
         "session_read_fault_test.go",
         "session_relay_backoff_test.go",
+        "session_relay_handover_test.go",
         "session_relay_lapsed_record_test.go",
         "session_relay_passed_test.go",
         "session_relay_reconnect_test.go",
@@ -673,6 +684,7 @@ go_test(
         ":listener_test_short_budget",  # keep
         ":listener_test_short_grant",  # keep
         ":listener_test_silent_cut",  # keep
+        ":listener_test_short_pull",  # keep
         ":listener_test_store_wait",  # keep
         "//packages/contracts:fixtures/dispatch-frame-property.json",  # keep
         "//packages/contracts:fixtures/dispatch-targeted-delivery.json",  # keep

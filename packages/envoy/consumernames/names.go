@@ -842,6 +842,22 @@ func (n *Names) publish(ctx context.Context, sel Selection, info *jetstream.Cons
 	return next, nil
 }
 
+// RetiredDelete reports whether ctx is that of a Server.Delete of a retired name, which Cleanup and
+// a launch at the consumer cap send (settleRetired), as against a delete of a current or of the
+// predecessor a replace retires. A Server may refuse such a delete by a rule of its own: the
+// session consumers keep a retired consumer a pull request still waits on, which another relay of
+// the session can be pulling (bus.SessionConsumers.CleanRetired).
+func RetiredDelete(ctx context.Context) bool {
+	retired, _ := ctx.Value(retiredDeleteKey{}).(bool)
+	return retired
+}
+
+type retiredDeleteKey struct{}
+
+func retiredDelete(ctx context.Context) context.Context {
+	return context.WithValue(ctx, retiredDeleteKey{}, true)
+}
+
 // settleRetired is record, logical's, with each retired name the server does not hold dropped by
 // DropRetired's rule (an abandoned candidate read absent stays until its create can no longer
 // land, and this process's settle age after, the clock skew it allows), and, with deleteHeld, each
@@ -857,7 +873,7 @@ func (n *Names) settleRetired(ctx context.Context, logical string, record Record
 		_, err := n.info(ctx, logical, name)
 		switch {
 		case err == nil && deleteHeld:
-			err := n.cfg.Server.Delete(ctx, name)
+			err := n.cfg.Server.Delete(retiredDelete(ctx), name)
 			n.observeErr(OperationCleanup, err)
 			if err == nil {
 				record, _ = record.DropRetired(name, true, now)
@@ -989,7 +1005,7 @@ func (n *Names) Cleanup(ctx context.Context, logical string) (int, error) {
 		var gone bool
 		switch {
 		case err == nil:
-			if err := n.cfg.Server.Delete(ctx, name); err != nil {
+			if err := n.cfg.Server.Delete(retiredDelete(ctx), name); err != nil {
 				n.observe(OperationCleanup, OutcomeError)
 				continue
 			}

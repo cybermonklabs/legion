@@ -49,7 +49,7 @@ type lossCut struct {
 // stores K messages, which take L + 1 to L + K and which the consumer delivers and holds unacked.
 // With them awaiting an ack, the consumer must fail the one condition of ackFloor's
 // OptStartSeq - 1 term the cut pins and meet the other two, and a restart at its floor
-// (RestartAtFloor) must create it again at L + 1, after the ack floor the server reports, so all K
+// (RestartAtFloor) must keep it, not reading it as past the stream's end, and reset it to L + 1, after the ack floor the server reports, so all K
 // are delivered again in stream order.
 //
 // Each call on the session consumers is made under the shared wait's context (testwait.Context),
@@ -161,7 +161,6 @@ func runLossCut(t *testing.T, cut lossCut) {
 		}
 	}
 
-	waitForStoredState(t, owner, cut.session)
 	var restarted SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
 		restarted, err = consumers.RestartAtFloor(ctx, cut.session, filters)
@@ -169,12 +168,17 @@ func runLossCut(t *testing.T, cut lossCut) {
 	}); err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	if !restarted.Created || restarted.StartSeq != lost+1 {
-		t.Errorf("RestartAtFloor with %d messages awaiting an ack = %+v, want the consumer created again at %d, after the ack floor %d the server reports", count, restarted, lost+1, lost)
+	if restarted.Created || restarted.StartSeq != lost+1 {
+		t.Errorf("RestartAtFloor with %d messages awaiting an ack = %+v, want the consumer kept and reset to %d, after the ack floor %d the server reports", count, restarted, lost+1, lost)
+	}
+	if after := consumerInfo(t, consumers, cut.session); !after.Created.Equal(info.Created) {
+		t.Errorf("the consumer created at %s was created again at %s, want it kept: it is not past the stream's end, so no repair deletes it", info.Created, after.Created)
 	}
 	again := pullSession(t, consumers, cut.session)
 	for _, seq := range held {
-		requireNext(t, again, seq, "the restart starts after the ack floor the server reports, so every message awaiting an ack is delivered again")
+		if msg := requireNext(t, again, seq, "the restart resets the consumer to the ack floor the server reports, so every message awaiting an ack is delivered again"); msg.Delivered != 1 {
+			t.Errorf("seq %d came again as delivery %d, want 1 after the RESET", seq, msg.Delivered)
+		}
 	}
 }
 

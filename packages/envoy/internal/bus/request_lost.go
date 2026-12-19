@@ -161,10 +161,10 @@ func (w *connWatch) lost() bool {
 // server still held the one the drop cut off would draw the server's answer to both, a message it
 // delivered to the lost pull waiting out the consumer's ack wait; so a caller that answers the loss
 // by sending again sends nothing before the reconnect. The server can still hold the old request
-// after the reconnect, through the old connection's subscription, which is why the relay's restart
-// after such a pull does not keep a consumer the server holds a waiting request for
-// (SessionConsumers.RestartAtFloorDroppingRequests). Its reads of the connection's state wait for
-// nats.go's connection lock, which nats.go holds through a reconnect's dial and handshake, so a
+// after the reconnect, through the old connection's subscription, which is why the step after
+// such a pull fences the consumer before it restarts it or gives back what the pull held
+// (SessionPull.ConnectionEvent, SessionConsumers.Fence). Its reads of the connection's state wait
+// for nats.go's connection lock, which nats.go holds through a reconnect's dial and handshake, so a
 // watch makes them beside the life (lostAtEvent).
 func (w *connWatch) lostRequest() bool {
 	return !lifeCurrent(w.life) || w.client.Connection() != w.conn || !w.conn.IsConnected() ||

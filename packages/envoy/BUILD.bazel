@@ -1748,6 +1748,7 @@ go_srcs(
         "//packages/envoy/cmd/listener:listener_test_prompt",
         "//packages/envoy/cmd/listener:listener_test_short_budget",
         "//packages/envoy/cmd/listener:listener_test_short_grant",
+        "//packages/envoy/cmd/listener:listener_test_short_pull",
         "//packages/envoy/cmd/listener:listener_test_silent_cut",
         "//packages/envoy/cmd/listener:listener_test_store_wait",
         "//packages/envoy/cmd/mcp",

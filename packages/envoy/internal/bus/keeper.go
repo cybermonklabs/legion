@@ -51,6 +51,18 @@ func WithPullClock(c clock.Clock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.pullClock = c })
 }
 
+// WithPullExpires replaces L, the expiry of each pull request a SessionConsumers over this client
+// sends and the MaxRequestExpires every session consumer it creates or updates carries
+// (sessionPullExpires, 30 s), with d; zero or less keeps sessionPullExpires. L bounds the pause a
+// fence sets (SessionConsumers.Fence), so a test of a program that connects through this package
+// shortens it to fit a fence inside the bound of a wait it has. It is exported for those tests:
+// cmd/listener's main sets it only from its test-build variable (sessionPullExpiresBuild), empty in
+// every deployed build, and reads no environment for it, since an L one deployment could set would
+// make its consumers refuse the longer pulls of another listener through MaxRequestExpires.
+func WithPullExpires(d time.Duration) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.pullExpires = d })
+}
+
 // withKeeperStepGuard sets the hang guard of each step of the keeper's passes in place of the
 // start's hang guard (startHangGuard, unless WithStartHangGuard set another). It is a seam for this
 // package's tests whose own work runs inside a step: a test that holds the keeper's update until
