@@ -27,6 +27,8 @@ CI_DOC = yaml.safe_load(CI_TEXT)
 
 OLD_SHA = "1111111111111111111111111111111111111111"
 NEW_SHA = "2222222222222222222222222222222222222222"
+HEAD_SHA = "3333333333333333333333333333333333333333"
+HELD = "merge-window:held"
 EVENT_BASE = "4444444444444444444444444444444444444444"
 NAMED_BASE = "5555555555555555555555555555555555555555"
 GROUP_AHEAD = "6666666666666666666666666666666666666666"
@@ -55,7 +57,8 @@ def dispatch_inputs(document, event, given=None):
 
 
 def make_context(document, event, *, ref=None, sha=OLD_SHA, run_id="46000000001", pr_number=1,
-                 pull_base=EVENT_BASE, group_base=GROUP_AHEAD, inputs=None, steps=None):
+                 pull_base=EVENT_BASE, group_base=GROUP_AHEAD, inputs=None, steps=None, head_sha=HEAD_SHA,
+                 label=None):
     if ref is None:
         ref = {"pull_request": f"refs/pull/{pr_number}/merge",
                "merge_group": f"refs/heads/gh-readonly-queue/main/pr-{pr_number}-{sha}",
@@ -68,9 +71,12 @@ def make_context(document, event, *, ref=None, sha=OLD_SHA, run_id="46000000001"
             "sha": sha,
             "run_id": str(run_id),
             "run_attempt": "1",
+            # An event that carries no label reads github.event.label.name as null, as GitHub does.
             "event": {
-                "pull_request": {"number": pr_number, "draft": False, "base": {"sha": pull_base}},
+                "pull_request": {"number": pr_number, "draft": False, "base": {"sha": pull_base},
+                                 "head": {"sha": head_sha}},
                 "merge_group": {"base_sha": group_base},
+                "label": {"name": label},
             },
         },
         "inputs": dispatch_inputs(document, event, inputs),
@@ -202,6 +208,22 @@ class Expressions(unittest.TestCase):
         with self.assertRaises(Refused):
             Evaluator({"github": {"actor": "sjawhar"}}).evaluate("github.actor == 'sjawhar'")
 
+    def test_the_pull_request_gate_contexts_are_read(self):
+        context = {"github": {"event": {"action": "labeled", "label": {"name": HELD},
+                                        "pull_request": {"head": {"sha": HEAD_SHA}}}}}
+        evaluator = Evaluator(context)
+        self.assertEqual(evaluator.evaluate("github.event.action"), "labeled")
+        self.assertIs(evaluator.evaluate(f"github.event.label.name == '{HELD}'"), True)
+        self.assertEqual(evaluator.evaluate("github.event.pull_request.head.sha"), HEAD_SHA)
+        self.assertIsNone(Evaluator({"github": {"event": {"label": {"name": None}}}}).evaluate("github.event.label.name"))
+        # The contexts are modelled: a fixture that leaves one out is unresolved, not empty.
+        for expression in ("github.event.action", "github.event.label.name", "github.event.pull_request.head.sha"):
+            with self.assertRaises(Refused):
+                Evaluator({"github": {"event": {"pull_request": {}}}}).evaluate(expression)
+        # Their neighbours stay outside the modelled contexts.
+        with self.assertRaises(Refused):
+            Evaluator(context).evaluate("github.event.label.color")
+
 
 class RealCiWorkflowBehaviors(unittest.TestCase):
     def test_run_name_titles_a_merge_bot_a_keyed_and_a_plain_dispatch(self):
@@ -230,7 +252,16 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         self.assertEqual("string", CI_DOC.get("on", CI_DOC.get(True))["workflow_dispatch"]["inputs"]["request_id"]["type"])
 
     def test_ci_concurrency_by_event_and_broken_copy_controls(self):
-        self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42), ("ci-42", True))
+        self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42), (f"ci-42-{HEAD_SHA}", True))
+        # A pull request's runs group by head, so a newer head's run never waits on an older head's,
+        # and a run of the hold's labeled or unlabeled event joins its head's group as `-held`. Any
+        # other label's run has a group of its own and cancels nothing: it starts no job.
+        self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42, head_sha=NEW_SHA),
+                         (f"ci-42-{NEW_SHA}", True))
+        self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42, label=HELD),
+                         (f"ci-42-{HEAD_SHA}-held", True))
+        self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42, label="priority"),
+                         ("ci-42-label-46000000001", False))
         self.assertEqual(eval_concurrency(CI_DOC, "merge_group", sha=OLD_SHA), (f"ci-{OLD_SHA}", False))
         for sha in (OLD_SHA, NEW_SHA):
             self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/main", sha=sha),
@@ -264,6 +295,14 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
                                               inputs={"two-builds-previous": NEW_SHA}), (f"ci-{ref}-{NEW_SHA}", True))
 
         # Negative broken-copy controls against real ci.yaml concurrency expressions.
+        other_label_joins_head = mutate_ci(("format('label-{0}', github.run_id)", "github.event.pull_request.head.sha"))
+        self.assertEqual(eval_concurrency(other_label_joins_head, "pull_request", pr_number=42, label="priority")[0],
+                         f"ci-42-{HEAD_SHA}")
+        other_label_cancels = mutate_ci((
+            "github.event_name == 'pull_request' && !(github.event.label.name && github.event.label.name != "
+            "'merge-window:held') || github.event_name == 'workflow_dispatch'",
+            "github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'"))
+        self.assertIs(eval_concurrency(other_label_cancels, "pull_request", pr_number=42, label="priority")[1], True)
         no_prev = mutate_ci(("${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}", ""))
         self.assertEqual(eval_concurrency(no_prev, "workflow_dispatch", ref="refs/tags/legion-envoy-v1.2.3",
                                           inputs={"two-builds-previous": NEW_SHA}),
