@@ -55,6 +55,7 @@ A rule that needs a reading the record lacks is not applied, so one absence fail
 - `age-reading`: a daily read or an oldest-relation line reads an age at or past 200,000,000.
 - `age-bound`: between two readings of a relation, the earlier age plus every transaction ID the instance assigned in an interval that overlaps them reaches 200,000,000.
 - `wraparound`: a wraparound vacuum of a relation that is not a shared catalog started after the deploy; a shared catalog's is reported.
+- `freeze-each-past-threshold`: a table or materialized view of the daily ages whose daily age passes R1's threshold, `autovacuum_freeze_max_age` less 50,000,000 (150,000,000 on production), has no `dispatch: HNSW freeze` line naming it with `outcome=done` after that reading and before its next daily reading, and that next reading still passes the threshold. A TOAST table is judged through its table, whose reading is the older of the two; a relation's last daily reading is left to the age rules.
 - `write-rate`: an hour of the cycle holds fewer committed writes of a class than the same UTC hour of the quietest, for that class, of the seven days before.
 - `search-share`: an hour of the cycle's share of failed, timed-out or meaning-timeout searches is higher than the same UTC hour's of the worst of those days.
 - `release`: a release applied during the cycle failed, or its migration waited on a maintenance backend past one watch interval.

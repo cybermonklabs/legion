@@ -55,8 +55,8 @@ var rules = []string{
 	"missing:transaction-ids", "missing:wraparound-vacuums", "missing:write-counts", "missing:search-records",
 	"missing:index-scans", "missing:releases", "missing:statement-times", "missing:plans", "missing:growth",
 	"missing:platform-factor",
-	"cycle-deadline", "age-reading", "age-bound", "wraparound", "write-rate", "search-share", "release",
-	"replacement-scans", "statement-in-window", "plan-scan", "platform-factor",
+	"cycle-deadline", "age-reading", "age-bound", "wraparound", "freeze-each-past-threshold", "write-rate", "search-share",
+	"release", "replacement-scans", "statement-in-window", "plan-scan", "platform-factor",
 }
 
 // Failure is one failing rule of a verdict and what failed it.
@@ -197,6 +197,7 @@ func (e *evaluation) run() {
 			stamp(r.ServerLines.ReadFrom), stamp(r.ServerLines.ReadTo), stamp(meta.From), stamp(meta.CollectedAt))
 	}
 	e.reportLines()
+	e.freezes()
 	c, ok := deriveCycle(r)
 	if !ok {
 		if !meta.CollectedAt.Before(meta.CycleDueAt.Add(e.deadline)) {
@@ -439,6 +440,48 @@ func (e *evaluation) wraparounds() {
 			e.reported.SharedCatalogs.Wraparounds = append(e.reported.SharedCatalogs.Wraparounds, vacuum)
 		case vacuum.StartedAt.After(meta.DeployAt):
 			e.fail("wraparound", "a wraparound vacuum of %s started at %s, after the deploy at %s", vacuum.Relation, stamp(vacuum.StartedAt), stamp(meta.DeployAt))
+		}
+	}
+}
+
+// freezes applies freeze-each-past-threshold, R4's "the job freezes each such relation that
+// passes R1's threshold": each relation the freeze may vacuum (a table or materialized view of the
+// daily ages) whose daily age reading passes R1's threshold, autovacuum_freeze_max_age less
+// 50,000,000 (150,000,000 on production), has a `dispatch: HNSW freeze` line naming it with
+// outcome=done after that reading and before its next daily reading, or its next daily reading no
+// longer passes the threshold. A TOAST table is judged through its table, whose reading is the
+// older of the two. A relation's last daily reading, which no reading follows, is left to the age
+// rules.
+func (e *evaluation) freezes() {
+	r := e.record
+	if r.Ages == nil {
+		return // missing:ages names the absence
+	}
+	done := map[string][]time.Time{}
+	for _, line := range r.ServerLines.Lines {
+		if line.Message == freezeLine && line.Fields["outcome"] == "done" {
+			done[line.Fields["table"]] = append(done[line.Fields["table"]], line.At)
+		}
+	}
+	byRelation := map[string][]AgeReading{}
+	for _, reading := range r.Ages.Readings {
+		if reading.Kind == "r" || reading.Kind == "m" {
+			byRelation[reading.Relation] = append(byRelation[reading.Relation], reading)
+		}
+	}
+	for _, relation := range slices.Sorted(maps.Keys(byRelation)) {
+		series := byRelation[relation]
+		sort.SliceStable(series, func(i, j int) bool { return series[i].ReadAt.Before(series[j].ReadAt) })
+		for at := 0; at+1 < len(series); at++ {
+			reading, next := series[at], series[at+1]
+			if reading.Age <= freezeThreshold || next.Age <= freezeThreshold {
+				continue
+			}
+			if slices.ContainsFunc(done[relation], func(t time.Time) bool { return t.After(reading.ReadAt) && t.Before(next.ReadAt) }) {
+				continue
+			}
+			e.fail("freeze-each-past-threshold", "%s's age read at %s is %d, past R1's threshold %d; no %q line with outcome=done names it before its next reading at %s, which reads %d",
+				relation, stamp(reading.ReadAt), reading.Age, int64(freezeThreshold), freezeLine, stamp(next.ReadAt), next.Age)
 		}
 	}
 }

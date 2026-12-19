@@ -390,6 +390,78 @@ func TestThePlatformReadingIsCheckedPartByPart(t *testing.T) {
 	}
 }
 
+// TestEachPastThresholdReadingNeedsADoneLineOrAReadingBelowIt: on the copy whose table passes R1's
+// threshold unfrozen, either clause of freeze-each-past-threshold alone passes it, a done line
+// between the two readings or a next reading back at the threshold; a done line after the next
+// reading, a line of another outcome, or one naming another relation is none, and the copy fails
+// on that rule alone. A TOAST table past the threshold is judged through its table.
+func TestEachPastThresholdReadingNeedsADoneLineOrAReadingBelowIt(t *testing.T) {
+	t.Parallel()
+	line := func(at time.Time, table, outcome string) ServerLine {
+		return ServerLine{At: at, Level: "INFO", Message: freezeLine, Fields: map[string]string{"table": table, "outcome": outcome}}
+	}
+	for name, row := range map[string]struct {
+		change func(r *Record, first, next *AgeReading)
+		fail   bool
+	}{
+		"no change": {func(*Record, *AgeReading, *AgeReading) {}, true},
+		"a done line between the readings": {func(r *Record, first, _ *AgeReading) {
+			r.ServerLines.Lines = append(r.ServerLines.Lines, line(first.ReadAt.Add(time.Hour), pastThresholdRelation, "done"))
+		}, false},
+		"the next reading at the threshold": {func(_ *Record, _, next *AgeReading) { next.Age = freezeThreshold }, false},
+		"a done line after the next reading": {func(r *Record, _, next *AgeReading) {
+			r.ServerLines.Lines = append(r.ServerLines.Lines, line(next.ReadAt.Add(time.Minute), pastThresholdRelation, "done"))
+		}, true},
+		"a lock_not_taken line between the readings": {func(r *Record, first, _ *AgeReading) {
+			r.ServerLines.Lines = append(r.ServerLines.Lines, line(first.ReadAt.Add(time.Hour), pastThresholdRelation, "lock_not_taken"))
+		}, true},
+		"a done line of another relation": {func(r *Record, first, _ *AgeReading) {
+			r.ServerLines.Lines = append(r.ServerLines.Lines, line(first.ReadAt.Add(time.Hour), "public.embeddings", "done"))
+		}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			record, err := readRecord(recordPass)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := pastThreshold(record, false); err != nil {
+				t.Fatal(err)
+			}
+			var first, next *AgeReading
+			for at := range record.Ages.Readings {
+				if reading := &record.Ages.Readings[at]; reading.Relation == pastThresholdRelation {
+					if first == nil {
+						first = reading
+					} else {
+						next = reading
+					}
+				}
+			}
+			row.change(record, first, next)
+			rules := failedRules(evaluate(record, deadline))
+			if want := []string{"freeze-each-past-threshold"}; row.fail && !slices.Equal(rules, want) || !row.fail && len(rules) != 0 {
+				t.Fatalf("the record failed on %v, want a failure of freeze-each-past-threshold alone: %t", rules, row.fail)
+			}
+		})
+	}
+	t.Run("a TOAST table's own readings past the threshold", func(t *testing.T) {
+		t.Parallel()
+		record, err := readRecord(recordPass)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for at, reading := range record.Ages.Readings {
+			if reading.Kind == "t" {
+				record.Ages.Readings[at].Age = freezeThreshold + 2_000_000
+			}
+		}
+		if rules := failedRules(evaluate(record, deadline)); len(rules) != 0 {
+			t.Fatalf("a TOAST table's readings past the threshold failed the record on %v; its table's readings judge it", rules)
+		}
+	})
+}
+
 // TestTheEvaluationNamesEveryRuleItApplies keeps the rules the verdict can name in one list, so a
 // rule the evaluation adds is a rule the README describes.
 func TestTheEvaluationNamesEveryRuleItApplies(t *testing.T) {
