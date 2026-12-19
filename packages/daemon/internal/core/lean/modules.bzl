@@ -511,6 +511,7 @@ MODULES = {
         "Cores.Workflow.Faults.MergeAtClosedPull",
         "Cores.Workflow.Faults.MergeMissingWaits",
         "Cores.Workflow.Faults.MergeOnMainOwesMerger",
+        "Cores.Workflow.Faults.MergePullIgnored",
         "Cores.Workflow.Faults.MergedGateUnloaded",
         "Cores.Workflow.Faults.MergedGateWaits",
         "Cores.Workflow.Faults.MergedHeadProves",
@@ -574,6 +575,7 @@ MODULES = {
         "Cores.Workflow.LackingRules",
         "Cores.Workflow.Link",
         "Cores.Workflow.MergeOnMainRules",
+        "Cores.Workflow.MergePullRules",
         "Cores.Workflow.MergedGate",
         "Cores.Workflow.MergedRejectionRules",
         "Cores.Workflow.MergerNoPullRules",
@@ -839,6 +841,9 @@ MODULES = {
     "Cores.Workflow.Faults.MergeOnMainOwesMerger": [
         "Cores.Workflow.MergeOnMainRules",
     ],
+    "Cores.Workflow.Faults.MergePullIgnored": [
+        "Cores.Workflow.MergePullRules",
+    ],
     "Cores.Workflow.Faults.MergedGateUnloaded": [
         "Cores.Workflow.MergedGate",
         "Cores.Workflow.Witnesses.MergedGate",
@@ -1056,6 +1061,10 @@ MODULES = {
         "Cores.Workflow.Proofs",
         "Cores.Workflow.Witnesses.OwnHeadRead",
     ],
+    "Cores.Workflow.MergePullRules": [
+        "Cores.Workflow.C5",
+        "Cores.Workflow.PullRequestRules",
+    ],
     "Cores.Workflow.MergedGate": [
         "Cores.Workflow.LackingRules",
         "Cores.Workflow.Rows.EnterExact",
@@ -1243,6 +1252,7 @@ MODULES = {
     ],
     "Cores.Workflow.StartAgentRelease": [
         "Cores.Workflow.StartAgentMove",
+        "Cores.Workflow.StartAgentSettle",
     ],
     "Cores.Workflow.StartAgentReport": [
         "Cores.Workflow.StartAgentMove",

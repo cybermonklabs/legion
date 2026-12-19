@@ -273,6 +273,7 @@ theorem evOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.map
     have hst : KeepsDone st st := KeepsDone.refl st (by rw [ids_of_shape hD.2.1]; exact hN)
     exact evOut_of ((reachAt_evS hN hti hR).keeps (KeepsDone.settleAttestations hst))
 
+set_option maxHeartbeats 1000000 in
 theorem evOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent)
     (hN : (s.tasks.map (·.id)).Nodup) : EvOut s (pullRequestEvent s t p) := by
   have ha : EvS s { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t } := id
@@ -284,6 +285,8 @@ theorem evOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent
   all_goals first
     | exact evOut_same s []
     | exact ⟨_, rfl, ha⟩
+    | exact evOut_keeps (a := { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t }) ha
+        (KeepsDone.atMergePull (KeepsDone.refl _ hN') (EnterOK.fresh_ref hN' _))
     | (refine evOut_keeps (a := { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t }) ha ?_
        repeat' kd_step)
 

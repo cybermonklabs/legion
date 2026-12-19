@@ -39,6 +39,11 @@ def mergeNoPullRequestWords (issue task : String) : String :=
   let work := if task == "" then issue else s!"task {task} of {issue}"
   s!"the record holds no pull request of {work}, so this completion of its merge has no merge to report: open the pull request of that work, or name the one that holds it, and complete the merge again; nothing was recorded"
 
+/-- The tell of a merger still working a merge whose task's own pull request is now `pr`, newly opened (LEGION
+2026-12-19 00:08:46Z, INFRA-6532 rule 2). -/
+def mergerNewPullWords (issue task : String) (pr : PullRequest) : String :=
+  s!"task {task} of {issue} has a new pull request of its own, {pr.repo}#{pr.number} at {pr.head}: merge that one, not the pull request your task named"
+
 def servesNoRun (st : Stepping) (t : Task) (r : Report) : State × List Effect := Id.run do
   if recoversByReceipt st.s r then
     return (st.s, [])

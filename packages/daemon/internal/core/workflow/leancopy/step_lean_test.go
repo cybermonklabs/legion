@@ -3272,6 +3272,52 @@ func stepCases() []stepCase {
 				}
 			},
 		},
+		{
+			// LEGION rule 2 (i), the copy's MergePullRules.told_not_started and Faults/MergePullIgnored.told: m stands at
+			// its merge, its merger's run of entry 1 open, and its own pull request #60 opens: the run's merger is told,
+			// and nothing starts. A Go without the rule records the pull request and does nothing more.
+			name:   "merge_pull_opens_beside_run_tells_merger",
+			start:  mergePullAt(),
+			events: []workflow.Event{workflow.NewPullRequest(300, mergePull(workflow.PullRequestOpen, false, 60))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if len(effects[0]) != 1 || effects[0][0].Kind != workflow.EffectRoleMessage || effects[0][0].Message.To != "m" ||
+					len(states[0].OpenRuns) != 1 || len(states[0].Owed) != 1 {
+					t.Errorf("#60 opening beside the open merger run answered %+v, leaving open runs %+v and owed %+v; want "+
+						"one role message to m, the run open and its task owed", effects[0], states[0].OpenRuns, states[0].Owed)
+				}
+			},
+		},
+		{
+			// LEGION rule 2's run end, MergePullRules.run_ends and Faults/MergePullIgnored.ended: #45 merges into another
+			// issue's branch while m's merger run is open: the run ends, its owed task mooted as run end.
+			name:   "merge_pull_merged_into_issue_base_ends_run",
+			start:  mergePullAt(),
+			events: []workflow.Event{workflow.NewPullRequest(300, mergePull(workflow.PullRequestMerged, true, 45))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if len(effects[0]) != 2 || effects[0][0].Kind != workflow.EffectMoot || effects[0][1].Kind != workflow.EffectEndStep ||
+					len(states[0].OpenRuns) != 0 || len(states[0].Owed) != 0 {
+					t.Errorf("#45 merging into another issue's branch answered %+v, leaving open runs %+v and owed %+v; want "+
+						"the merger's run ended: a moot and an end_step, no open run and nothing owed", effects[0],
+						states[0].OpenRuns, states[0].Owed)
+				}
+			},
+		},
+		{
+			// LEGION rule 2 (ii), MergePullRules.starts_merger and Faults/MergePullIgnored.started: no merger run of m is
+			// open, and #60 opens: m's merger is owed its start at m's merge.
+			name:   "merge_pull_opens_with_no_run_starts_merger",
+			start:  mergePullNoRun(),
+			events: []workflow.Event{workflow.NewPullRequest(300, mergePull(workflow.PullRequestOpen, false, 60))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				started := false
+				for _, f := range effects[0] {
+					started = started || f.Kind == workflow.EffectOweTask && f.Owe.Role == workflow.Merger && f.Owe.Task == "m"
+				}
+				if !started {
+					t.Errorf("#60 opening with no merger run of m answered %+v; want m's merger owed its start", effects[0])
+				}
+			},
+		},
 	}
 }
 
@@ -3293,6 +3339,33 @@ func mergeAtNoPull() workflow.State {
 func mergeNoPullReport() workflow.Report {
 	return workflow.Report{Key: "merger-1", Claim: "m", Role: workflow.Merger, Task: "m", Generation: 3, Serving: 3,
 		Entry: 1, Commit: "hp", Write: workflow.WriteWritten, Record: "rec", Version: 1, Session: "s"}
+}
+
+// mergePullAt is the copy's Faults/MergePullIgnored.mergeAt: m stands at its merge, the only step of its line, in
+// generation 3; its pull request #45 is open; its merger's run of entry 1 is open and owed by effect 2.
+func mergePullAt() workflow.State {
+	merge := workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger, Claim: "m"}
+	return workflow.State{Issue: "L-208", Generation: 3, Owner: "L-1/architect", RunningAgentsKnown: true, LastEffect: 2,
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h45", Repo: "r", Number: 45},
+		Tasks:       []workflow.Task{{ID: "m", Line: []workflow.LineStep{merge}, At: 1, State: workflow.TaskRunning}},
+		Runs: []workflow.Run{{Task: "m", Place: 1, Role: workflow.Merger, Claim: "m", Entry: 1, Given: true,
+			Phase: workflow.Merging}},
+		OpenRuns: []workflow.OpenRun{{Generation: 3, Task: "m", Place: 1, Role: workflow.Merger, Claim: "m", Entry: 1}},
+		Owed:     []workflow.Owed{{Effect: 2, Task: "m", Place: 1, Role: workflow.Merger, Entry: 1}},
+	}
+}
+
+// mergePullNoRun is mergePullAt with no merger run open and nothing owed.
+func mergePullNoRun() workflow.State {
+	s := mergePullAt()
+	s.OpenRuns, s.Owed = nil, nil
+	return s
+}
+
+// mergePull is m's own pull request number n in state, merged into another issue's branch where intoBase.
+func mergePull(state string, intoBase bool, n int64) workflow.PullRequestEvent {
+	return workflow.PullRequestEvent{Task: "m", Own: true, PullRequest: workflow.PullRequest{State: state,
+		MergedIntoIssueBase: intoBase, Head: fmt.Sprintf("h%d", n), Repo: "r", Number: n}}
 }
 
 // mergedUnreadHead is #9982's state: a is done at head-a; c needs a, passed at head-c, its record only

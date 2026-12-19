@@ -6096,6 +6096,56 @@
       "name": "Workflow.Faults.MergeOnMainOwesMerger.plant_owes",
       "module": "Cores.Workflow.Faults.MergeOnMainOwesMerger",
       "test": "TestLean_Faults_MergeOnMainOwesMerger_plant_owes"
+    },
+    {
+      "name": "Workflow.MergePullRules.pullRequestEvent_atMerge",
+      "module": "Cores.Workflow.MergePullRules",
+      "test": "TestLean_MergePullRules_pullRequestEvent_atMerge"
+    },
+    {
+      "name": "Workflow.MergePullRules.told_not_started",
+      "module": "Cores.Workflow.MergePullRules",
+      "test": "TestLean_MergePullRules_told_not_started"
+    },
+    {
+      "name": "Workflow.MergePullRules.starts_merger",
+      "module": "Cores.Workflow.MergePullRules",
+      "test": "TestLean_MergePullRules_starts_merger"
+    },
+    {
+      "name": "Workflow.MergePullRules.run_ends",
+      "module": "Cores.Workflow.MergePullRules",
+      "test": "TestLean_MergePullRules_run_ends"
+    },
+    {
+      "name": "Workflow.MergePullRules.no_run_after_end",
+      "module": "Cores.Workflow.MergePullRules",
+      "test": "TestLean_MergePullRules_no_run_after_end"
+    },
+    {
+      "name": "Workflow.Faults.MergePullIgnored.merge_pull_rule_step",
+      "module": "Cores.Workflow.Faults.MergePullIgnored",
+      "test": "TestLean_Faults_MergePullIgnored_merge_pull_rule_step"
+    },
+    {
+      "name": "Workflow.Faults.MergePullIgnored.told",
+      "module": "Cores.Workflow.Faults.MergePullIgnored",
+      "test": "TestLean_Faults_MergePullIgnored_told"
+    },
+    {
+      "name": "Workflow.Faults.MergePullIgnored.ended",
+      "module": "Cores.Workflow.Faults.MergePullIgnored",
+      "test": "TestLean_Faults_MergePullIgnored_ended"
+    },
+    {
+      "name": "Workflow.Faults.MergePullIgnored.started",
+      "module": "Cores.Workflow.Faults.MergePullIgnored",
+      "test": "TestLean_Faults_MergePullIgnored_started"
+    },
+    {
+      "name": "Workflow.Faults.MergePullIgnored.after_end_open_starts",
+      "module": "Cores.Workflow.Faults.MergePullIgnored",
+      "test": "TestLean_Faults_MergePullIgnored_after_end_open_starts"
     }
   ],
   "faults": [
@@ -7995,6 +8045,16 @@
       "test": "TestLean_Faults_MergeOnMainOwesMerger_refutes",
       "valid": "Workflow.Faults.MergeOnMainOwesMerger.control",
       "valid_test": "TestLean_Faults_MergeOnMainOwesMerger_control"
+    },
+    {
+      "id": "merge-pull-ignored",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergePullIgnored",
+      "refutes": "Workflow.Faults.MergePullIgnored.merge_pull_rule_step",
+      "witness": "Workflow.Faults.MergePullIgnored.refutes",
+      "test": "TestLean_Faults_MergePullIgnored_refutes",
+      "valid": "Workflow.Faults.MergePullIgnored.control",
+      "valid_test": "TestLean_Faults_MergePullIgnored_control"
     }
   ]
 }

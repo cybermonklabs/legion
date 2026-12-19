@@ -306,6 +306,7 @@ theorem doneOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.m
     have hst : KeepsDone st st := KeepsDone.refl st (by rw [ids_of_shape hD.2.1]; exact hN)
     exact doneOut_of (hD.keeps (KeepsDone.settleAttestations hst))
 
+set_option maxHeartbeats 1000000 in
 theorem doneOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent)
     (hN : (s.tasks.map (·.id)).Nodup) : DoneOut s (pullRequestEvent s t p) := by
   have ha : NoNew s { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t } :=
@@ -317,6 +318,8 @@ theorem doneOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
   all_goals first
     | exact doneOut_same hN []
     | exact ⟨_, rfl, ha.doneSince⟩
+    | exact doneOut_keeps (a := { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t }) ha
+        (KeepsDone.atMergePull (KeepsDone.refl _ hN) (EnterOK.fresh_ref (s := { s with pullRequest := p.pullRequest }) hN _))
     | (refine doneOut_keeps (a := { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t }) ha ?_
        repeat' kd_step)
 
