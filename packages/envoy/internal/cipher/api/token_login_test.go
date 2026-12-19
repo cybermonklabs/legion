@@ -4,11 +4,16 @@
 package api_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -364,6 +369,100 @@ func TestAReplacedPodGetsALoginOfItsOwnAndEndsItsPredecessorsPods(t *testing.T) 
 	}
 	if got := ts.column(t, `select (revoked_at is not null)::text from enrollments where id=$1`, earlier); !slices.Equal(got, []string{"true"}) {
 		t.Fatalf("the first pod's enrollment ended = %v, want true: ended at once, not at its lease", got)
+	}
+}
+
+// TestEachPodOfAnAccountHoldsALiveLoginOfItsOwn: two pods that run as one ServiceAccount at the
+// same time each log in with their own projected token and their own key, and each holds a
+// credential of its own: two live rows of the account, each bound to its own pod, and each pod's
+// key enrols. Were the account to hold one login, the second pod's login would move the first
+// pod's row onto the second pod's key, and the first pod, still running, would be refused 401
+// LAUNCHER_INVALID at its next call.
+func TestEachPodOfAnAccountHoldsALiveLoginOfItsOwn(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	type pod struct {
+		uid, credential string
+		key             *ecdsa.PrivateKey
+	}
+	pods := []*pod{
+		{uid: "pod-uid-first-" + uuid.NewString(), key: newSigningKey(t)},
+		{uid: "pod-uid-second-" + uuid.NewString(), key: newSigningKey(t)},
+	}
+	for _, p := range pods {
+		p.credential = ts.podLogin(t, p.key, p.uid)
+	}
+	if pods[0].credential == pods[1].credential {
+		t.Fatalf("the two pods of %s hold one credential %s, want one each", daemonAccount, pods[0].credential)
+	}
+	if got := ts.column(t, `select count(*)::text from launcher_credentials where subject=$1 and revoked_at is null`, daemonAccount); !slices.Equal(got, []string{"2"}) {
+		t.Fatalf("live credentials of the account = %v, want one per pod", got)
+	}
+	for _, p := range pods {
+		if got := ts.column(t, `select coalesce(pod_uid,'') from launcher_credentials where id=$1`, p.credential); !slices.Equal(got, []string{p.uid}) {
+			t.Errorf("credential %s's pod = %v, want the pod whose login made it, %s", p.credential, got, p.uid)
+		}
+		if status, body := ts.enrollPodWith(t, p.key, p.credential); status != http.StatusCreated {
+			t.Errorf("pod %s's key enrols under its own credential = %d %s, want 201", p.uid, status, body)
+		}
+	}
+}
+
+// TestTwoPodsOfAnAccountLoggingInAtOnceEachKeepALoginOfTheirOwn: two pods of one ServiceAccount
+// log in at the same moment, as the pods a deploy starts together do. Both logins succeed, and
+// each pod's key then enrols under the credential its own login answered, since neither login
+// moved the other's. Were the account to hold one login, both would answer one credential, and
+// the pod whose login landed first would be refused 401 LAUNCHER_INVALID.
+func TestTwoPodsOfAnAccountLoggingInAtOnceEachKeepALoginOfTheirOwn(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	type pod struct {
+		key    *ecdsa.PrivateKey
+		login  []byte
+		status int
+		body   []byte
+		err    error
+	}
+	pods := make([]*pod, 2)
+	for i := range pods {
+		key := newSigningKey(t)
+		// Each login is built here, on the test's goroutine, so the goroutines below only send.
+		login, err := json.Marshal(map[string]any{
+			"token":   ts.accountToken(t, daemonAccount, fmt.Sprintf("pod-uid-at-once-%d-%s", i, uuid.NewString()), time.Hour),
+			"request": ts.daemonRequest(t, key),
+		})
+		if err != nil {
+			t.Fatalf("marshal pod %d's login: %v", i, err)
+		}
+		pods[i] = &pod{key: key, login: login}
+	}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for _, p := range pods {
+		wg.Go(func() {
+			<-start
+			resp, err := http.Post(ts.URL+"/v1/launcher-credentials/token", "application/json", bytes.NewReader(p.login))
+			if err != nil {
+				p.err = err
+				return
+			}
+			defer resp.Body.Close()
+			p.status = resp.StatusCode
+			p.body, p.err = io.ReadAll(resp.Body)
+		})
+	}
+	close(start)
+	wg.Wait()
+	for i, p := range pods {
+		if p.err != nil || p.status != http.StatusOK {
+			t.Fatalf("pod %d's token login = %d %s, %v; want 200", i, p.status, p.body, p.err)
+		}
+	}
+	for i, p := range pods {
+		credential := decode[wireTokenLogin](t, p.body).CredentialID
+		if status, body := ts.enrollPodWith(t, p.key, credential); status != http.StatusCreated {
+			t.Errorf("pod %d's key enrols under the credential its login answered, %s = %d %s, want 201", i, credential, status, body)
+		}
 	}
 }
 

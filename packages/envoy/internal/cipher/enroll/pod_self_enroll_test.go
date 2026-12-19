@@ -312,6 +312,40 @@ func TestEveryPodOfAnAccountHoldsItsOwnLoginAtOnce(t *testing.T) {
 	}
 }
 
+// TestRevokingOnePodsLoginEndsThatPodsEnrollmentsAlone: a person revoking the machine login of one
+// pod of a ServiceAccount (RevokeCredential, the revoke of the machine-logins page) ends the
+// enrollment that login made and nothing of a sibling pod's. Each pod's login is a credential of
+// its own, so the sibling's credential and the enrollment it made stay live. Were the account to
+// hold one login, both pods would enrol under it, and revoking either pod's login would end
+// every pod's enrollment of the account.
+func TestRevokingOnePodsLoginEndsThatPodsEnrollmentsAlone(t *testing.T) {
+	r := newPodRig(t)
+	ctx := context.Background()
+	revoked := r.login(t, selfAccount, "pod-uid-revoked")
+	ended, err := r.enroll(t, revoked, selfAccount, "pod-uid-revoked")
+	if err != nil {
+		t.Fatalf("Create(the first pod's own enrollment) = %v", err)
+	}
+	kept := r.login(t, selfAccount, "pod-uid-kept")
+	live, err := r.enroll(t, kept, selfAccount, "pod-uid-kept")
+	if err != nil {
+		t.Fatalf("Create(the sibling pod's own enrollment) = %v", err)
+	}
+
+	if err := r.svc.RevokeCredential(ctx, revoked.ID.String(), "ada@example.com", "human:ada@example.com"); err != nil {
+		t.Fatalf("RevokeCredential(the first pod's login) = %v", err)
+	}
+	if !r.revoked(t, ended.ID.String()) {
+		t.Errorf("enrollment %s of the revoked login is still live, want it ended", ended.ID)
+	}
+	if r.revoked(t, live.ID.String()) {
+		t.Errorf("revoking pod-uid-revoked's login ended the sibling pod's enrollment %s, want it live", live.ID)
+	}
+	if got := r.liveRows(t, selfAccount); got != 1 {
+		t.Errorf("live credentials of %s = %d, want the sibling pod's one", selfAccount, got)
+	}
+}
+
 // TestALoginBoundToNoPodIsItsAccountsOne: a token `kubectl create token` mints carries no pod, so
 // every such login of an account is the same credential, as a launcher's is, and it belongs to no
 // pod, so it enrols none of its own account's pods.
