@@ -144,7 +144,9 @@ func awaitSchemaSizes(t *testing.T, ctx context.Context, process *dispatchProces
 		if _, ok := served.tables[table]; len(served.tables) == 0 || table != "" && !ok {
 			return "no read that serves " + cmp.Or(table, "a table"), false
 		}
-		want := schemaRelations(t, ctx, database)
+		// Not ctx itself: Until asks once more at the moment testwait.Context's bound ends, and the
+		// difference that last ask reads is its failure, which names a relation with no gauge.
+		want := schemaRelations(t, context.WithoutCancel(ctx), database)
 		want.indexes = append(want.indexes, extraIndexes...)
 		var differences []string
 		for _, series := range []struct {
