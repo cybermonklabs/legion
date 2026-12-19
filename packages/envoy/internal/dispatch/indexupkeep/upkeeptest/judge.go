@@ -372,12 +372,13 @@ func judgeLeftoverDropped(atEnd, after []Index, dropped []Line) error {
 
 // judgeReleaseFirst: a release's waiter cancels the maintenance statement within one interval of
 // its lock watch and finishes, and the canceller logs the give-way of that statement's backend,
-// pid.
+// pid. gaveWay is the arm's own window of give-way lines; a line of another backend, an earlier
+// arm's, is not this statement's give-way.
 func judgeReleaseFirst(waited, interval time.Duration, waiterErr error, ended Line, gaveWay []Line, pid int32) error {
-	if waiterErr != nil || waited > interval+10*time.Second || len(gaveWay) == 0 ||
+	if waiterErr != nil || waited > interval+10*time.Second || !containsPID(gaveWay, pid) ||
 		ended.Field("outcome") != string(indexupkeep.OutcomeCancelled) {
-		return failed("release_first", "the waiter ended %v after %s (watch %s), %d give-way lines, the statement ended %q",
-			waiterErr, waited, interval, len(gaveWay), ended.Field("outcome"))
+		return failed("release_first", "the waiter ended %v after %s (watch %s), the give-ways %q (one of backend %d wanted), the statement ended %q",
+			waiterErr, waited, interval, gaveWay, pid, ended.Field("outcome"))
 	}
 	return nil
 }
