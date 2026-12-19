@@ -48,9 +48,9 @@ import (
 const MintMessage = "broker: a token was minted for a call"
 
 // mintedFrom is what a release minted a value from, as its MintMessage lines name it: the GitHub
-// App's id, which a github-app secret's stored value names (app_id); the account, which is the
-// service account a google-service-account, anthropic-federation or userdata token is minted as
-// (the stored value's service_account, which its minter mints for only where it is the
+// App's id, which a github-app or github-app-kms secret's stored value names (app_id); the account,
+// which is the service account a google-service-account, anthropic-federation or userdata token is
+// minted as (the stored value's service_account, which its minter mints for only where it is the
 // deployment's binding of the secret), or the one GitHub account a scope of one account mints for;
 // and the repositories and permissions of the GitHub scope the mint asked for (gitHubScope), the
 // request's target's where it named one. A scope whose value is githubname.ValueApp gives no
@@ -83,12 +83,12 @@ func mintedFromOf(secretType, value string, scope *secrets.GitHubScope) mintedFr
 		AppID          string `json:"app_id"`
 		ServiceAccount string `json:"service_account"`
 	}
-	switch secretType {
-	case policy.TypeGitHubApp:
+	switch {
+	case policy.ActsAsGitHubApp(secretType):
 		if json.Unmarshal([]byte(value), &named) == nil {
 			from.app = named.AppID
 		}
-	case policy.TypeGoogleServiceAccount, policy.TypeAnthropicFederation, policy.TypeUserData:
+	case secretType == policy.TypeGoogleServiceAccount || secretType == policy.TypeAnthropicFederation || secretType == policy.TypeUserData:
 		if json.Unmarshal([]byte(value), &named) == nil {
 			from.account = named.ServiceAccount
 		}
