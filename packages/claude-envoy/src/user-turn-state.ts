@@ -560,6 +560,11 @@ export interface UserTurnState {
    *  session's own. It says which message a row shows, and proves no write. */
   messageOf(row: string): string | undefined
   delivered(row: string, messageId: string): Promise<void>
+  /** Whether a row recorded as delivered (`delivered`) is the message `messageId`: the router
+   *  recorded it when Claude Code took that row of the message, as the person's turn or as its
+   *  card, so the message reached Claude Code. The bounded history (`DELIVERED_ROWS_MAX`) keeps the
+   *  newest rows alone. */
+  messageDelivered(messageId: string): boolean
   /** Resolves once every write queued so far has landed. It returns the same promise until a new
    *  write is queued, which a router's `idle` reads to tell that nothing was queued meanwhile
    *  (`routerWrites`, `./user-turn-router`). */
@@ -1562,6 +1567,10 @@ export function userTurnState(
       const key =
         rowUuidAttempts.get(row) ?? restoredByRow.get(row) ?? restoredByLegacyRow.get(row)?.[0]
       return key === undefined ? undefined : parseAttemptKey(key)?.messageId
+    },
+    messageDelivered(messageId) {
+      for (const recorded of rows.values()) if (recorded === messageId) return true
+      return false
     },
     unansweredCommands: () =>
       [...commands].filter(

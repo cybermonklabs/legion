@@ -659,6 +659,53 @@ test("a Send answered with this session's moved-Send reply that stayed undecided
   }
 })
 
+// Once S2's turn reached Claude Code, in a new pod whose turn file is gone or in the pane the
+// earlier release left, Envoy can bring its frame again, as where the frame's answer never reached
+// the listener. The turn file holds S2 handled before receipts, Dispatch still names this
+// session's moved-Send reply, and Claude Code's transcript now holds the row the bridge wrote of
+// S2, which the session recorded delivered: the frame hands nothing over, as a turn or as a card,
+// and posts nothing, in the same process and after a restart. S2 ran once, and the moved-Send
+// reply, which told the person the Send could reach the agent, stays true.
+test("a Send the earlier release accepted and answered with this session's moved-Send reply hands nothing over and posts nothing when its frame comes again after its turn reached Claude Code, in the same process and after a restart", async () => {
+  for (const [wrote, read] of [
+    ["nothing", "accept"],
+    ["the earlier release", "recover"],
+  ] as const) {
+    const fake = dispatchFake({ acceptance: "legacy", reply: OWN_MOVED_REPLY })
+    let written: readonly BridgeLine[] = []
+    const transcript = async (): Promise<readonly NativeSendText[]> =>
+      written.map(({ content }) => ({ text: String(content), at: Date.now() }))
+    const first = await restartedPane(fake, transcript, { wrote })
+    try {
+      await expectPersonTurn(first, fake, STORED, read)
+      written = [...first.lines]
+      fake.requests.splice(0)
+      expect(await first.channel.enqueue(personSend(S2, 1), openDelivery)).toBe(true)
+      await first.router().recover()
+      expect(fake.requests).toEqual([`recover ${S2}#1`, `thread ${S2}`])
+      expect(fake.replies).toEqual([])
+      expect(first.lines).toHaveLength(1)
+      expect(first.warnings).toEqual([])
+    } finally {
+      await first.close()
+    }
+    // A restarted process starts the accept step's in-memory records afresh.
+    resetUserTurnAcceptsForTests()
+    fake.requests.splice(0)
+    const pane = await restartedPane(fake, transcript, { after: first })
+    try {
+      expect(await pane.channel.enqueue(personSend(S2, 1), openDelivery)).toBe(true)
+      await pane.router().recover()
+      expect(fake.requests).toEqual([`recover ${S2}#1`, `thread ${S2}`])
+      expect(fake.replies).toEqual([])
+      expect(pane.lines).toEqual([])
+      expect(pane.warnings).toEqual([])
+    } finally {
+      await pane.close()
+    }
+  }
+})
+
 // A pod replacement from this release to itself: this release asks for a write receipt at each
 // accept, and its closing relay posts the moved-Send reply only for a write without one
 // (`src/envoy-channel-server.ts`), so Dispatch answers the new pod's first accept with this

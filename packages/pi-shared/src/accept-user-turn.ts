@@ -317,6 +317,9 @@ export type HandledSendWords =
    *  may be the Send's own write or another input that said the same, so whether the host has the
    *  Send cannot be told. */
   | "row"
+  /** The host recorded a row it delivered as the Send's message, its turn or its card: the Send
+   *  reached the host, which more than the words ties to it. */
+  | "delivered"
   /** The record cannot be read now; a later read may. */
   | "unread"
   /** Nothing can be matched: the Send holds neither words nor a picture's link, or the host keeps
@@ -1009,8 +1012,10 @@ async function recoveryStep(
 
 /**
  * The stored turn, undefined for a frame that keeps its card, or "taken" for a frame whose saved
- * outcome Dispatch already holds: no request, card or handoff. A frame of an attempt a Stop
- * withdrew that holds no delivery Dispatch accepted returns "withdrawn": no handoff or card.
+ * outcome Dispatch already holds, no request, card or handoff, or one of an attempt a release
+ * before write receipts handled whose Send the host recorded delivered (`handledTurn`). A frame
+ * of an attempt a Stop withdrew that holds no delivery Dispatch accepted returns "withdrawn": no
+ * handoff or card.
  * A withdrawn attempt that Dispatch answered accepted comes back as that delivery, and the host
  * reads the withdrawal itself before any handoff. A frame of an attempt a release before write
  * receipts handled, whose words a row of the host's record holds or whose attempt Dispatch holds
@@ -1126,7 +1131,7 @@ async function frameAccept(
       handledSends?.handledBeforeReceipts(key) === true
         ? await handledTurn(options, handledSends, delivery, key)
         : undefined;
-    if (handled === "cannot-tell" || handled === "settled") return handled;
+    if (handled === "cannot-tell" || handled === "settled" || handled === "taken") return handled;
     if (handled === "card") return undefined;
     if (handled === undefined) {
       options.warn({ delivery, reason: "handled" });
@@ -1281,7 +1286,10 @@ async function freshUserTurn(
  * makes, Dispatch's thread and the host's record of the words decide (`handledSendOutcome`). An
  * acceptance with a write receipt is one a release with write receipts made, which may have
  * written the Send, so it runs in no form ("settled"), and an acceptance Dispatch records as no
- * user turn keeps the card. Where Dispatch holds no acceptance of it, the unaccepted path decides
+ * user turn keeps the card. A Send the host recorded delivered already reached it, so it is taken
+ * as it stands ("taken"): no turn, card or handoff, and nothing posted, so a frame that comes back
+ * after the Send ran, as its turn or as its card, runs it no second time and says nothing of it
+ * that is not so. Where Dispatch holds no acceptance of it, the unaccepted path decides
  * (`unacceptedHandledTurn`). A refusal of the recovery that shows the Send's outcome lies
  * elsewhere runs it in no form ("settled", `refusalSettles`), and the host is told it. A Dispatch
  * that cannot be read, refuses the recovery otherwise or answers nothing of this message leaves
@@ -1297,7 +1305,7 @@ async function handledTurn(
   recovery: HandledSendRecovery,
   delivery: DispatchDelivery,
   key: string
-): Promise<AcceptedUserTurnDelivery | "cannot-tell" | "settled" | "card" | undefined> {
+): Promise<AcceptedUserTurnDelivery | "taken" | "cannot-tell" | "settled" | "card" | undefined> {
   let client: DispatchClient | undefined;
   let answer: AcceptedDeliveryAnswer;
   try {
@@ -1440,6 +1448,7 @@ async function unacceptedHandledTurn(
       return "card";
     }
     case "row":
+    case "delivered":
       return "cannot-tell";
     case "unread":
       throw wordsUnread(delivery);
@@ -1518,13 +1527,15 @@ export function handledAttemptOutcome(
 
 /**
  * What Dispatch's record of the Send `delivery` (`attemptRecord`) and the host's record of its
- * words show of its attempt: "turn" where it never reached the host, "cannot-tell" where whether
- * it did cannot be told, "settled" where its outcome already reached the person, so it runs in no
- * form, and undefined where the frame keeps its card. A later process of that release may still
- * have shown the frame as a card since the moved-Send reply, and an attempt with no answer at all
- * may have reached the host before its process died, so for either the host's own record decides
- * (`HandledSendRecovery.words`): no row of the words makes the turn, and a row of them, which
- * nothing ties to the Send, makes it one that cannot be told. A thread that cannot tell, or a
+ * words show of its attempt: "turn" where it never reached the host, "taken" where the host
+ * recorded it delivered, "cannot-tell" where whether it did cannot be told, "settled" where its
+ * outcome already reached the person, so it runs in no form, and undefined where the frame keeps
+ * its card. A later process of that release may still have shown the frame as a card since the
+ * moved-Send reply, an attempt with no answer at all may have reached the host before its process
+ * died, and a frame can come back once the Send ran, so for each the host's own record decides
+ * (`HandledSendRecovery.words`): no row of the words makes the turn, a row the host recorded
+ * delivered as the message takes the Send as it stands, and a row of the words that nothing but
+ * the words ties to the Send makes it one that cannot be told. A thread that cannot tell, or a
  * record that cannot be read, leaves the frame unresolved (`UserTurnUndecidedError`), as on the
  * unaccepted path: a card could show the Send a second time, and nothing yet tells whether it
  * never reached the host, so each redelivery reads again until a read decides it. A Send the
@@ -1536,7 +1547,7 @@ async function handledSendOutcome(
   actorId: string,
   body: string,
   recovery: HandledSendRecovery
-): Promise<"turn" | "cannot-tell" | "settled" | undefined> {
+): Promise<"turn" | "taken" | "cannot-tell" | "settled" | undefined> {
   const record = attemptRecord(thread, delivery, actorId);
   if (record === undefined) {
     throw new UserTurnUndecidedError(
@@ -1548,6 +1559,8 @@ async function handledSendOutcome(
   switch (await recovery.words(body, record.createdAt, delivery.id)) {
     case "absent":
       return "turn";
+    case "delivered":
+      return "taken";
     case "row":
       return "cannot-tell";
     case "unread":
@@ -1675,10 +1688,10 @@ async function answeredTurn(
  * attempt can be gone, as a new pod's is with the old pod's disk, and the frame then makes a first
  * accept, which Dispatch answers with that acceptance. This session's own moved-Send reply and no
  * row of the words make the person's turn; a row of them makes one that cannot be told; a Send the
- * record can match nothing of keeps its card; any other answer settles the attempt, as the accept's
- * answer says (`accepted`). Where the thread or the record cannot be read, the frame stays
- * undecided (`UserTurnUndecidedError`), and each later frame of the attempt, which the host now
- * holds handled before receipts, reads both again.
+ * record can match nothing of keeps its card; a Send the host recorded delivered, and any other
+ * answer, settle the attempt, as the accept's answer says (`accepted`). Where the thread or the
+ * record cannot be read, the frame stays undecided (`UserTurnUndecidedError`), and each later
+ * frame of the attempt, which the host now holds handled before receipts, reads both again.
  */
 async function legacyReplyTurn(
   options: UserTurnAcceptOptions,
@@ -1687,7 +1700,7 @@ async function legacyReplyTurn(
   accepted: AcceptedUserTurnDelivery
 ): Promise<AcceptedUserTurnDelivery | "cannot-tell" | undefined> {
   const { delivery, turn } = accepted;
-  let outcome: "turn" | "cannot-tell" | "settled" | undefined;
+  let outcome: "turn" | "taken" | "cannot-tell" | "settled" | undefined;
   try {
     const thread = await client.getMessageThread(delivery.id, options.actorId);
     outcome = await handledSendOutcome(thread, delivery, options.actorId, turn.body, recovery);
@@ -1697,7 +1710,7 @@ async function legacyReplyTurn(
       : new UserTurnUndecidedError(delivery, error);
   }
   if (outcome === "turn") return { delivery, turn, receipt: "legacy" };
-  return outcome === "settled" ? accepted : outcome;
+  return outcome === "settled" || outcome === "taken" ? accepted : outcome;
 }
 
 /** Keeps the frame's card only after retiring its reservation; a failed retirement leaves the

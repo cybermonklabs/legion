@@ -2134,6 +2134,30 @@ test("a handled attempt an earlier release accepted and answered only with this 
   }
 });
 
+// A frame can come back once the Send ran, as its turn or as its card: the host's record of the
+// words then holds a row the host recorded delivered as the message, which more than the words ties
+// to the Send. Whether Dispatch names this session's moved-Send reply or no answer, the frame is
+// taken as it stands: no turn, no card, and nothing for the host to post.
+test("a handled attempt an earlier release accepted, answered only with this session's moved-Send reply or not at all, is taken as it stands where the host recorded its Send delivered", async () => {
+  for (const answer of [{ attempt: { reply_id: movedReply.id }, replies: [movedReply] }, {}]) {
+    const session = host({ handledAlready: [`${MESSAGE}#1`] });
+    const accepted = await acceptUserTurn({
+      rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
+      ...session,
+      dispatch: handledDispatch(session.order, { acceptance: "legacy", ...answer }),
+      handledSends: {
+        handledBeforeReceipts,
+        recordBeforeReceipts,
+        words: async (): Promise<HandledSendWords> => "delivered",
+      },
+    });
+
+    expect(accepted).toBe("taken");
+    expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`]);
+    expect(session.refusals).toEqual([]);
+  }
+});
+
 // With no answer at all, the earlier process may have handed the Send over before it died, so the
 // host's own record decides, from Dispatch's time of the message.
 test("a handled attempt an earlier release accepted that Dispatch holds no answer of becomes the turn where the host holds no row of its words, and cannot be told where a row holds them", async () => {

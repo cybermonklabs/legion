@@ -1649,12 +1649,16 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  its body gives the pictures, which its own turn and its card would both write
    *  (`rowShowsPictures`). A row dated before then, beyond the clocks' allowance, is an earlier
    *  message that said the same. A transcript that cannot be read tells nothing yet (`unread`), and
-   *  a message of neither words nor a picture's link nothing ever (`unmatchable`). */
+   *  a message of neither words nor a picture's link nothing ever (`unmatchable`). A row this
+   *  session recorded delivered as the message (`messageDelivered`) is the message's own, so the
+   *  Send reached Claude Code (`delivered`), whatever the words: a frame that comes back after its
+   *  turn ran neither runs it again nor posts the cannot-tell reply. */
   const sendWords = async (
     body: string,
     createdAt: number,
     messageId: string,
   ): Promise<HandledSendWords> => {
+    if (state.messageDelivered(messageId)) return "delivered"
     if (options.nativeSends === undefined) return "unmatchable"
     const words = comparableLines(body)
     const pictures = words.length === 0 ? pictureAddresses(body) : []
