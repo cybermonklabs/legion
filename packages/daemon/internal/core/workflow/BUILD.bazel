@@ -48,6 +48,7 @@ go_test(
         "no_dead_end_test.go",
         "on_main_follows_head_test.go",
         "on_main_table_test.go",
+        "owe_leaves_place_table_test.go",
         "own_head_read_table_test.go",
         "resting_root_test.go",
         "retro_busy_agent_test.go",
