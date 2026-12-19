@@ -21,7 +21,6 @@ type Store struct {
 var _ mergebot.Store = (*Store)(nil)
 var _ mergebot.BotStore = (*Store)(nil)
 var _ mergebot.StagingStore = (*Store)(nil)
-var _ mergebot.TreeCheckStore = (*Store)(nil)
 var _ mergebot.PersonOrderStore = (*Store)(nil)
 
 // New returns the Store on pool.
@@ -170,10 +169,10 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		leftOut[k] = leftOutRow{Number: l.Number, Head: l.Head, Rank: rankRowOf(l.Rank), Reason: string(l.Reason), Check: l.Check, Behind: l.Behind, Fact: l.Fact}
 	}
 	tag, err := tx.Exec(ctx, `
-		insert into merge_bot_groups (repo, id, pass_at, base_sha, members, size, left_out, mode, judgement)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		insert into merge_bot_groups (repo, id, pass_at, base_sha, members, size, left_out, mode, judgement, waits)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		on conflict (repo, id) do nothing`,
-		g.Repo, g.ID, g.PassAt, g.BaseSHA, members, g.Size, leftOut, g.Mode, g.Judgement)
+		g.Repo, g.ID, g.PassAt, g.BaseSHA, members, g.Size, leftOut, g.Mode, g.Judgement, string(g.Waits))
 	if err != nil {
 		return false, err
 	}
@@ -183,17 +182,19 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	return tag.RowsAffected() == 1, nil
 }
 
-const groupColumns = `repo, id, pass_at, base_sha, members, size, left_out, mode, judgement`
+const groupColumns = `repo, id, pass_at, base_sha, members, size, left_out, mode, judgement, waits`
 
 func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 	var (
 		g       mergebot.Group
 		members []memberRow
 		leftOut []leftOutRow
+		waits   string
 	)
-	if err := row.Scan(&g.Repo, &g.ID, &g.PassAt, &g.BaseSHA, &members, &g.Size, &leftOut, &g.Mode, &g.Judgement); err != nil {
+	if err := row.Scan(&g.Repo, &g.ID, &g.PassAt, &g.BaseSHA, &members, &g.Size, &leftOut, &g.Mode, &g.Judgement, &waits); err != nil {
 		return mergebot.Group{}, err
 	}
+	g.Waits = mergebot.LandingWait(waits)
 	g.PassAt = g.PassAt.UTC()
 	g.Members = membersOf(members)
 	g.LeftOut = make([]mergebot.LeftOut, len(leftOut))

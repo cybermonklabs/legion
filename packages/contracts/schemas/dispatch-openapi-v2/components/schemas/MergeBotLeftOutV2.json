@@ -29,7 +29,7 @@
         "design_gate_not_open",
         "beyond_size",
         "waits_for_layer",
-        "stacked_waits_for_retarget",
+        "stack_not_proven",
         "waits_for_cap",
         "not_judged",
         "fact_not_read",

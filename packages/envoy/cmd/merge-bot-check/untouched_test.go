@@ -24,7 +24,7 @@ func legSteps(verdict string) []runStep {
 		ranStep("Keep this leg's evidence", "success"), ranStep("Judge this leg", verdict), ranStep("Keep the failed targets", "success")}
 }
 
-const aTestFile = `{"version":1,"complete":true,"global_names":["MODULE.bazel","go.mod"],"global_suffixes":[".bzl"],"global_dirs":[],"packages":["","a","docs"],"targets":[{"label":"//a:a_test","status":"FAILED","inputs":["a/BUILD.bazel","a/a.go",".github/workflows/ci.yaml"]}]}`
+const aTestFile = `{"version":2,"complete":true,"global_names":["MODULE.bazel","go.mod"],"global_suffixes":[".bzl"],"global_dirs":[],"packages":["","a","docs"],"targets":[{"label":"//a:a_test","status":"FAILED","inputs":["a/BUILD.bazel","a/a.go",".github/workflows/ci.yaml"]}]}`
 
 func untouchedFixture() untouchedRecord {
 	return untouchedRecord{

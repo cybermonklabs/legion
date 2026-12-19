@@ -21,10 +21,11 @@ import (
 
 // The modes of the merge bot of one repository: off, which records nothing, and print, which
 // records the group it would build at each pass that judges and acts on none of it. Group.Mode
-// holds the mode the bot recorded the group in. Drain is the handover out of land: it enters
-// nothing new, removes the bot's own queue entries from the tail, one per queue read, and finishes
-// the tree checks land started; it records no group and starts no staging, and starts a tree check
-// only for a merge group while its landing is in flight.
+// holds the mode the bot recorded the group in. Drain is the handover out of land: it records no
+// group, starts no staging and merges nothing; it reads each pending stack merge until GitHub
+// resolves it, posts merge-bot failure on each head where a success of the bot's stands and did
+// not merge, and writes the journal's drained row once a read of each such head shows none
+// standing.
 const (
 	ModeOff   = "off"
 	ModePrint = "print"
@@ -52,7 +53,8 @@ const (
 // Members holds the pull requests in admission order. Size is the configured maximum N.
 // LeftOut are the pull requests of the window's admission list
 // the group does not hold, each with why. Mode is the bot's mode when it recorded the group
-// (ModePrint).
+// (ModePrint). Waits is why the group, once its staging passes, would not land yet, empty where
+// nothing holds it back.
 type Group struct {
 	Repo      string
 	ID        uuid.UUID
@@ -63,7 +65,18 @@ type Group struct {
 	Size      int
 	LeftOut   []LeftOut
 	Mode      string
+	Waits     LandingWait
 }
+
+// LandingWait is why a land-mode group does not land once its staging passes, a code and never
+// free text.
+type LandingWait string
+
+// WaitsRulesetNotCutOver is a land-mode group recorded while the rules GitHub applies to the
+// default branch, as the window last read them, do not require merge-bot from MergeBotApp or still
+// hold a merge_queue rule (rulesetCutOver). Its staging runs; once it passes it stays in flight,
+// and the bot posts no merge-bot check and merges nothing until the rules are cut over.
+const WaitsRulesetNotCutOver LandingWait = "ruleset_not_cut_over"
 
 // Member is one pull request of a Group: its number, the head the group holds it at, and its
 // delivery rank as the window read it at that pass.
@@ -121,13 +134,15 @@ const (
 	// not read open while the base's ruleset does not require Legion verification: closed, unknown,
 	// unread, not published, or published by a daemon older than the verdict.
 	LeftOutDesignGateNotOpen LeftOutReason = "design_gate_not_open"
-	// LeftOutBeyondSize is a ready pull request after the first Size ready ones: the group is full.
+	// LeftOutBeyondSize is a ready pull request whose unit does not go into the group: past its
+	// room under Size, or after a unit that closed the group.
 	LeftOutBeyondSize LeftOutReason = "beyond_size"
 	// LeftOutWaitsForLayer is a pull request stacked on a lower one, LeftOut.Behind, that the group
 	// does not hold.
 	LeftOutWaitsForLayer LeftOutReason = "waits_for_layer"
-	// LeftOutStackedWaitsForRetarget is a land-mode layer whose base is not the default branch.
-	LeftOutStackedWaitsForRetarget LeftOutReason = "stacked_waits_for_retarget"
+	// LeftOutStackNotProven is a layer of a GitHub stack, its bottom included, in land mode while
+	// the repository is not one whose stack route is proven (Stacks).
+	LeftOutStackNotProven LeftOutReason = "stack_not_proven"
 	// LeftOutWaitsForCap is a pull request the window's queue cap leaves out of the queue.
 	LeftOutWaitsForCap LeftOutReason = "waits_for_cap"
 	// LeftOutNotJudged is a pull request the window's pass did not judge.
@@ -209,16 +224,11 @@ type QueueGroup struct {
 }
 
 // QueueEntry is one entry of a merge queue: the pull request it names, at the head it names, and
-// its place in the queue as GitHub numbers it. ID and EnqueuedAt are GitHub's identity of the entry
-// (MergeQueueEntry.id and enqueuedAt); ByApp is that the App that writes the bot's entries entered
-// it. A re-entry of the same pull request is another entry, with its own enqueuedAt.
+// its place in the queue as GitHub numbers it.
 type QueueEntry struct {
-	Number     int
-	Head       string
-	Position   int
-	ID         string
-	EnqueuedAt time.Time
-	ByApp      bool
+	Number   int
+	Head     string
+	Position int
 }
 
 // Store keeps the group and outcome records the bot's print loop reads and writes.
@@ -269,6 +279,15 @@ const (
 	// end, when the window held it or its tree made it a draft again, or before its queue entry.
 	// The departure's Test names the fact that held it. It holds no head out of a later group.
 	LeftNotReady = "not_ready"
+	// LeftFailedAlone is a member of a group of one member, or a layer of a group of one stack's
+	// unit, whose run failed on readable evidence that is not complete and names no member alone:
+	// such a group cannot split, so the failure is its own. The departure's Test names the failed
+	// tests, and later groups leave the unit out while each of its layers keeps its departed head.
+	LeftFailedAlone = "failed_alone"
+	// LeftLayerBelow is a layer of a stack whose layer below left its staging, for any reason: a
+	// layer cannot stay in a group without the layer it stands on. The departure's Test names
+	// that layer as "#<number>". It holds no head out of a later group.
+	LeftLayerBelow = "layer_below_left"
 )
 
 // Reasons for a staging push.
@@ -299,6 +318,7 @@ type Staging struct {
 	StartedAt      time.Time      // database time
 	StartedMode    string         // the mode it started under; empty for a row from before the mode was recorded
 	EndedAt        time.Time      // database time; zero while in flight
+	EndedMode      string         // the mode its verdict was written under; empty while none was, or for a row from before the mode was recorded
 	TestedAt       time.Time      // database time the run passed; zero for none
 	RefsDeletedAt  time.Time
 }

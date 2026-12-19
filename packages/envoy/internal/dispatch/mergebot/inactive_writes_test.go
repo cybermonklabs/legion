@@ -3,6 +3,7 @@ package mergebot_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -47,17 +48,33 @@ func (w *modeWritePaths) ContentsWriteToken(context.Context, string) (string, er
 	w.tokens++
 	return "test-scoped-token", nil
 }
+func (w *modeWritePaths) App() int64 { return mergebot.MergeBotApp }
 func (w *modeWritePaths) PostCheck(context.Context, string, githubapp.CheckRunPost) (int64, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.requests = append(w.requests, "check-run post")
 	return 1, nil
 }
-func (w *modeWritePaths) CompleteCheck(context.Context, string, int64, string, string, string) error {
+func (w *modeWritePaths) PrepareMerge(ctx context.Context, _ string) (context.Context, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.requests = append(w.requests, "check-run complete")
-	return nil
+	w.tokens++
+	return ctx, nil
+}
+func (w *modeWritePaths) SquashMerge(context.Context, string, int, string) (string, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.requests = append(w.requests, "merge")
+	return "", errors.New("the mode test merges nothing")
+}
+func (w *modeWritePaths) MergeStack(context.Context, string, int, string) (string, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.requests = append(w.requests, "merge-async")
+	return "", errors.New("the mode test merges nothing")
+}
+func (w *modeWritePaths) StackMerge(context.Context, string, int, string) (mergebot.StackMerge, error) {
+	return mergebot.StackMerge{}, errors.New("the mode test merges nothing")
 }
 func (w *modeWritePaths) snapshot() ([]string, int) {
 	w.mu.Lock()
@@ -147,8 +164,8 @@ func TestMergeBotOffAndPrintSendNoWrite(t *testing.T) {
 			paths := &modeWritePaths{}
 			records := mergebotstore.New(database.Pool)
 			reads := mergebotgithub.New(client)
-			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mode}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: records, Stagings: records, TreeChecks: records,
-				GitHub: reads, StagingGitHub: reads, TreeGitHub: reads, Builder: paths, Tokens: paths, Writes: paths, Now: func() time.Time { return botPassAt }}
+			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mode}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: records, Stagings: records,
+				GitHub: reads, StagingGitHub: reads, Builder: paths, Tokens: paths, Writes: paths, Now: func() time.Time { return botPassAt }}
 			bot.OnPass(t.Context(), botRepo)
 			bot.Step(t.Context())
 			_, writes := g.requests()
@@ -173,8 +190,8 @@ func TestMergeBotStageReadsTheSeededSentPushsRun(t *testing.T) {
 	paths := &modeWritePaths{}
 	records := mergebotstore.New(database.Pool)
 	reads := mergebotgithub.New(client)
-	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeStage}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: records, Stagings: records, TreeChecks: records,
-		GitHub: reads, StagingGitHub: reads, TreeGitHub: reads, Builder: paths, Tokens: paths, Writes: paths, Now: func() time.Time { return botPassAt }}
+	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeStage}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: records, Stagings: records,
+		GitHub: reads, StagingGitHub: reads, Builder: paths, Tokens: paths, Writes: paths, Now: func() time.Time { return botPassAt }}
 	bot.OnPass(t.Context(), botRepo)
 	bot.Step(t.Context())
 	read, writes := g.requests()
@@ -191,8 +208,8 @@ func TestMergeBotStageWritesOnlyStagingRefs(t *testing.T) {
 	paths := &modeWritePaths{}
 	records := mergebotstore.New(database.Pool)
 	reads := mergebotgithub.New(client)
-	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeStage}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: records, Stagings: records, TreeChecks: records,
-		GitHub: reads, StagingGitHub: reads, TreeGitHub: reads, Builder: paths, Tokens: paths, Writes: paths, Now: func() time.Time { return botPassAt }}
+	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeStage}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: records, Stagings: records,
+		GitHub: reads, StagingGitHub: reads, Builder: paths, Tokens: paths, Writes: paths, Now: func() time.Time { return botPassAt }}
 	bot.OnPass(t.Context(), botRepo)
 	bot.Step(t.Context())
 	requests, _ := paths.snapshot()

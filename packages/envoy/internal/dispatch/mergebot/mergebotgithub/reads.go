@@ -1,9 +1,10 @@
-// Package mergebotgithub implements the merge bot's outcome, staging and tree-check
-// read interfaces through Dispatch's GitHub App and delivery's readers.
+// Package mergebotgithub implements the merge bot's outcome, staging and landing GitHub
+// interfaces through Dispatch's GitHub App and delivery's readers.
 package mergebotgithub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -30,18 +31,23 @@ const FailedTargetsLimit = 32 << 20
 // Reads supplies the bot's narrow GitHub read interfaces on the same App client and caches.
 type Reads struct {
 	client *githubapp.Client
-	// pusher is the App client whose Contents: write token pushes the staging commits (and a tree
-	// check's merge group head), so GitHub names its App as those push runs' actor; nil is client.
-	pusher   *githubapp.Client
+	// writer is the App whose token makes the bot's pushes and check runs, so GitHub names it as
+	// their actor (WithWriterApp); nil is the client's own App.
+	writer   *writerApp
 	clock    clock.Clock
 	attempts *completedAttempts
 	staging  bool
 	log      *slog.Logger
 }
 
+type writerApp struct {
+	id   int64
+	slug string
+}
+
 var _ mergebot.GitHubReads = Reads{}
 var _ mergebot.StagingReads = Reads{}
-var _ mergebot.TreeCheckReads = Reads{}
+var _ mergebot.LandReads = Reads{}
 
 // New is the reads on client, waiting between a page's tries on the real clock.
 func New(client *githubapp.Client) Reads {
@@ -55,9 +61,21 @@ func (r Reads) ForStaging(log *slog.Logger) Reads {
 	return r
 }
 
-func (r Reads) WithStagingPusher(pusher *githubapp.Client) Reads {
-	r.pusher = pusher
+// WithWriterApp names the App the bot's writes are made as, where that is not the client's own:
+// only that App's push runs and merge-bot check runs are the bot's.
+func (r Reads) WithWriterApp(id int64, slug string) Reads {
+	r.writer = &writerApp{id: id, slug: slug}
 	return r
+}
+
+// writerSlug is the slug of the App the bot's writes are made as: the one WithWriterApp named,
+// else the client's own, which an App without a slug does not identify.
+func (r Reads) writerSlug(ctx context.Context) (string, error) {
+	if r.writer != nil {
+		return r.writer.slug, nil
+	}
+	_, slug, err := r.client.AppIdentity(ctx)
+	return slug, err
 }
 
 // listAttemptJobs is shared by both evidence views. Only staging asks whether
@@ -137,7 +155,7 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 	if err != nil {
 		return mergebot.PullRequestState{}, err
 	}
-	state := mergebot.PullRequestState{Head: end.Head, Merged: end.Merged, Closed: end.Closed}
+	state := mergebot.PullRequestState{Head: end.Head, Base: end.Base, Merged: end.Merged, Closed: end.Closed, MergeCommit: end.MergeCommit}
 	if end.MergedAt != nil {
 		state.MergedAt = end.MergedAt.UTC()
 	}
@@ -416,8 +434,22 @@ func botRepo(ctx context.Context, repo string) (context.Context, string, string,
 	return githubrate.WithCaller(ctx, mergebot.GitHubCaller), owner, name, nil
 }
 
-// CommitTree reads only the root tree of the specified commit.
-func (r Reads) CommitTree(ctx context.Context, repo, sha string) (string, error) {
+// Commit reads the root tree and the parents of the commit sha.
+func (r Reads) Commit(ctx context.Context, repo, sha string) (mergebot.Commit, error) {
+	ctx, owner, name, err := botRepo(ctx, repo)
+	if err != nil {
+		return mergebot.Commit{}, err
+	}
+	token, err := r.client.RepositoryToken(ctx, owner, name)
+	if err != nil {
+		return mergebot.Commit{}, err
+	}
+	commit, err := r.client.GitCommit(ctx, token, owner, name, sha)
+	return mergebot.Commit{Tree: commit.Tree, Parents: commit.Parents}, err
+}
+
+// BranchHead reads the commit branch of repo points at now.
+func (r Reads) BranchHead(ctx context.Context, repo, branch string) (string, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return "", err
@@ -426,24 +458,61 @@ func (r Reads) CommitTree(ctx context.Context, repo, sha string) (string, error)
 	if err != nil {
 		return "", err
 	}
-	return r.client.CommitTree(ctx, token, owner, name, sha)
+	return r.client.Branch(ctx, token, owner, name, branch)
 }
 
-// EventRuns lists ci.yaml's runs of event at the exact commit that the App pushing the bot's
-// commits started (WithStagingPusher; the reads' own client where none is named), each as its first
-// attempt: a staging's push run (mergebot.StagingRunEvent), or a tree check's. A run another
-// account's push started at the same commit is none of the bot's, whatever its branch. The caller
-// picks the run of its own branch.
+// checkApp is the App that posts the bot's merge-bot check (WithWriterApp, else the reads' own
+// App): GitHub takes the check from that App alone. Reads of an App whose id is unknown cannot tell
+// its runs from another's, so they answer an error.
+func (r Reads) checkApp() (int64, error) {
+	app := r.client.AppID()
+	if r.writer != nil {
+		app = r.writer.id
+	}
+	if app <= 0 {
+		return 0, errors.New("the merge bot's App id is unknown, so its merge-bot check runs cannot be told from another App's")
+	}
+	return app, nil
+}
+
+// MergeBotCheck reads the merge-bot check runs at head and answers the conclusion of the latest one
+// the App that posts the bot's check posted (checkApp), "" where it posted none.
+func (r Reads) MergeBotCheck(ctx context.Context, repo, head string) (string, error) {
+	app, err := r.checkApp()
+	if err != nil {
+		return "", err
+	}
+	ctx, owner, name, err := botRepo(ctx, repo)
+	if err != nil {
+		return "", err
+	}
+	token, err := r.client.RepositoryToken(ctx, owner, name)
+	if err != nil {
+		return "", err
+	}
+	runs, err := r.client.CheckRunsAt(ctx, token, owner, name, head, mergewindow.BotCheckRunName)
+	if err != nil {
+		return "", err
+	}
+	var latest githubapp.CheckRun
+	for _, run := range runs {
+		if run.AppID == app && run.HeadSHA == head && run.ID > latest.ID {
+			latest = run
+		}
+	}
+	return latest.Conclusion, nil
+}
+
+// EventRuns lists ci.yaml's runs of event at the exact commit that the App making the bot's writes
+// started (writerSlug), each as its first attempt: a staging's push run (mergebot.StagingRunEvent).
+// A run another account's push started at the same commit is none of the bot's, whatever its
+// branch. The caller picks the run of its own branch.
 func (r Reads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
-	pusher := r.pusher
-	if pusher == nil {
-		pusher = r.client
-	}
-	_, slug, err := pusher.AppIdentity(ctx)
+	slug, err := r.writerSlug(ctx)
 	if err != nil || slug == "" {
 		return nil, fmt.Errorf("cannot identify the App whose %s runs are the bot's: %w", event, err)
 	}
@@ -469,36 +538,4 @@ func (r Reads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergeb
 		out = append(out, stagingRunOf(run))
 	}
 	return out, nil
-}
-
-func (r Reads) CheckRunsByExternalID(ctx context.Context, repo, sha, externalID string) ([]int64, error) {
-	runs, err := r.TreeCheckRuns(ctx, repo, sha, mergewindow.BotCheckRunName, externalID)
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]int64, len(runs))
-	for i, run := range runs {
-		ids[i] = run.ID
-	}
-	return ids, nil
-}
-
-func (r Reads) TreeCheckRuns(ctx context.Context, repo, head, name, externalID string) ([]githubapp.CheckRun, error) {
-	ctx, owner, repository, err := botRepo(ctx, repo)
-	if err != nil {
-		return nil, err
-	}
-	appID, _, err := r.client.AppIdentity(ctx)
-	if err != nil {
-		return nil, err
-	}
-	token, err := r.client.RepositoryToken(ctx, owner, repository)
-	if err != nil {
-		return nil, err
-	}
-	runs, err := r.client.CheckRunsAt(ctx, token, owner, repository, head, name)
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(runs, func(run githubapp.CheckRun) bool { return run.AppID != appID || run.ExternalID != externalID }), nil
 }

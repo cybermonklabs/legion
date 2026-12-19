@@ -57,6 +57,9 @@ type mergeBotShadowV2 struct {
 }
 
 // mergeBotGroupV2 is one mergebot.Group: the group the bot chose at one pass of the merge window.
+// Waits is why the group, once its staging passes, does not land yet: ruleset_not_cut_over while
+// the rules GitHub applies to the default branch do not require merge-bot from the bot's App or
+// still hold a merge_queue rule; null where nothing holds it back.
 type mergeBotGroupV2 struct {
 	ID      string              `json:"id"`
 	PassAt  time.Time           `json:"pass_at"`
@@ -65,6 +68,7 @@ type mergeBotGroupV2 struct {
 	Size    int                 `json:"size"`
 	LeftOut []mergeBotLeftOutV2 `json:"left_out" nullable:"false"`
 	Mode    string              `json:"mode"`
+	Waits   *string             `json:"waits" enum:"ruleset_not_cut_over"`
 }
 
 // mergeBotMemberV2 is one mergebot.Member: a pull request of a group, at the head the group holds
@@ -95,7 +99,7 @@ type mergeBotRankV2 struct {
 type mergeBotLeftOutV2 struct {
 	Number int    `json:"number"`
 	Head   string `json:"head"`
-	Reason string `json:"reason" enum:"not_approved,ci_ok_not_passed,check_not_passed,not_mergeable,held,draft,issue_results_not_passed,issue_acceptance_not_passed,design_gate_not_open,beyond_size,waits_for_layer,stacked_waits_for_retarget,waits_for_cap,not_judged,fact_not_read,left_staging"`
+	Reason string `json:"reason" enum:"not_approved,ci_ok_not_passed,check_not_passed,not_mergeable,held,draft,issue_results_not_passed,issue_acceptance_not_passed,design_gate_not_open,beyond_size,waits_for_layer,stack_not_proven,waits_for_cap,not_judged,fact_not_read,left_staging"`
 	Check  string `json:"check"`
 	Behind int    `json:"behind"`
 	Fact   string `json:"fact"`
@@ -177,9 +181,13 @@ func mergeBotGroupV2Of(group mergebot.Group, viewer model.Viewer) mergeBotGroupV
 		}
 		leftOut = append(leftOut, answer)
 	}
+	var waits *string
+	if group.Waits != "" {
+		waits = new(string(group.Waits))
+	}
 	return mergeBotGroupV2{
 		ID: group.ID.String(), PassAt: group.PassAt.UTC(), BaseSHA: group.BaseSHA, Members: members, Size: group.Size,
-		LeftOut: leftOut, Mode: group.Mode,
+		LeftOut: leftOut, Mode: group.Mode, Waits: waits,
 	}
 }
 

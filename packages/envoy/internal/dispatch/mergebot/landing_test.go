@@ -5,849 +5,767 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
-	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// landingGitHub stands in for GitHub's merge queue as the landing reads it: each add makes a new
-// entry, with its own id and enqueuedAt, and records an event on the pull request's timeline at
-// GitHub's whole-second resolution; a removal takes out whatever entry the pull request has.
+// landingGitHub stands in for GitHub as the landing reads and writes it with no merge queue: main's
+// head, each commit's tree and parents, each member's pull request, the merge-bot check runs the
+// App posted, and each merge the App asks for. As GitHub does (merge-queue-spike, arm a), it
+// refuses a merge of a head where the App's merge-bot does not pass, and a stack merge fails unless
+// it passes at every layer. Every call is recorded in order.
 type landingGitHub struct {
 	*stagingReads
-	pool       *store.Pool
-	queue      []mergebot.QueueEntry
-	timeline   map[int][]mergebot.QueueEvent
-	unreadable map[int]bool
-	// lagging is a pull request whose timeline read shows nothing after an entry's own add yet.
-	lagging map[int]bool
-	// mergeOnRemoval is a pull request that reads as merged once a timeline read names its removal.
-	mergeOnRemoval map[int]bool
-	entries        int
-	// spacing is how far GitHub's clock moves on after each recorded event; 0 records the next
-	// event in the same second. offset is how far it has moved past the database clock.
-	spacing, offset time.Duration
+	mu      sync.Mutex
+	main    string
+	commits map[string]mergebot.Commit
+	pulls   map[int]*landingPull
+	// stacks names each GitHub stack by its top layer: its layers, bottom first.
+	stacks map[int][]int
+	// checks is the conclusion of the App's last merge-bot check run on each head.
+	checks   map[string]string
+	calls    []string
+	requests map[string]*stackRequest
+	// members is how many pull requests the tested group holds: main's tree is the tested tree
+	// once all of them merged, and wrongTree makes it another.
+	members   int
+	wrongTree bool
+	applied   []int
+	commitN   int
+	// pending is how many reads of a stack merge answer pending before GitHub runs it.
+	pending int
+	// refuse answers a merge of the pull request with GitHub's refusal; fail and lose answer it
+	// with an error of unknown outcome, fail before GitHub applies it and lose after.
+	refuse      map[int]string
+	fail, lose  map[int]bool
+	failPostFor map[string]bool
+	// failPostAt answers a success post on the head with an error of unknown outcome.
+	failPostAt map[string]bool
+	// onMerge runs, holding the stand-in's lock, right after GitHub applies a merge.
+	onMerge   func()
+	failStack bool
+	// autoMerge is a pull request with GitHub's auto-merge on: GitHub merges it the moment the
+	// App's merge-bot passes on its head.
+	autoMerge map[int]bool
+	// onPost runs, holding the stand-in's lock, before GitHub takes a check run post.
+	onPost func(githubapp.CheckRunPost)
+	// checkReadFail answers a read of the App's merge-bot check at the head with an error;
+	// checkReads is each read, in order: the head and its answer.
+	checkReadFail map[string]bool
+	checkReads    []string
+	// unpaged is a head whose page of the open pull request list holds no whole read of the App's
+	// merge-bot check runs there, and listFail answers the list with an error.
+	unpaged  map[string]bool
+	listFail bool
+	// prepares holds, for each merge credential the App minted (PrepareMerge), how many calls were
+	// recorded before it; failPrepare answers the mint with an error.
+	prepares    []int
+	failPrepare bool
+	// app is the App the writes post as, MergeBotApp where it is 0.
+	app int64
+	// texts is the title and summary of the App's last merge-bot check run on each head.
+	texts map[string]string
 }
 
-// rigApp is the login of the App that writes the bot's queue entries.
-const rigApp = "merge-bot-app"
-
-// record appends event to a pull request's timeline at GitHub's whole-second resolution. The
-// time comes from the database clock that stamps the journal's intents, moved on by spacing after
-// each event, so the adoption window compares the two as it would compare GitHub's clock with
-// Dispatch's.
-func (g *landingGitHub) record(ctx context.Context, number int, event mergebot.QueueEvent) (time.Time, error) {
-	if err := g.pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&event.At); err != nil {
-		return time.Time{}, err
+func (g *landingGitHub) App() int64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.app == 0 {
+		return mergebot.MergeBotApp
 	}
-	event.At = event.At.UTC().Add(g.offset).Truncate(time.Second)
-	g.offset += g.spacing
-	g.timeline[number] = append(g.timeline[number], event)
-	return event.At, nil
+	return g.app
 }
 
-// enter adds a new entry of number at head to the tail of the queue, entered by the App or by
-// actor, and records its add.
-func (g *landingGitHub) enter(ctx context.Context, number int, head string, byApp bool, actor string) (mergebot.QueueEntry, error) {
-	at, err := g.record(ctx, number, mergebot.QueueEvent{Added: true, ByApp: byApp, Actor: actor})
-	if err != nil {
-		return mergebot.QueueEntry{}, err
+func (g *landingGitHub) PrepareMerge(ctx context.Context, _ string) (context.Context, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.failPrepare {
+		return ctx, errors.New("the Contents: write token was not minted")
 	}
-	g.entries++
-	entry := mergebot.QueueEntry{Number: number, Head: head, Position: len(g.queue) + 1, ID: fmt.Sprintf("MQE_%d", g.entries), EnqueuedAt: at, ByApp: byApp}
-	g.queue = append(g.queue, entry)
-	return entry, nil
+	g.prepares = append(g.prepares, len(g.calls))
+	return ctx, nil
 }
 
-// take removes the entry of number, whichever it is, and records its removal as event; keepListed
-// leaves it in the queue's reads, a removal GitHub applied that its reads do not show yet.
-func (g *landingGitHub) take(ctx context.Context, number int, event mergebot.QueueEvent, keepListed bool) (mergebot.QueueEntry, bool, error) {
-	i := slices.IndexFunc(g.queue, func(e mergebot.QueueEntry) bool { return e.Number == number })
-	if i < 0 {
-		return mergebot.QueueEntry{}, false, nil
-	}
-	entry := g.queue[i]
-	if _, err := g.record(ctx, number, event); err != nil {
-		return mergebot.QueueEntry{}, false, err
-	}
-	if !keepListed {
-		g.queue = slices.Delete(g.queue, i, i+1)
-		for j := range g.queue {
-			g.queue[j].Position = j + 1
+type landingPull struct {
+	head, base     string
+	merged, closed bool
+	mergeCommit    string
+}
+
+type stackRequest struct {
+	top    int
+	reads  int
+	status string
+	reason string
+	commit string
+}
+
+func (g *landingGitHub) record(format string, args ...any) {
+	g.calls = append(g.calls, fmt.Sprintf(format, args...))
+}
+
+func (g *landingGitHub) numberOf(head string) int {
+	for n, p := range g.pulls {
+		if p.head == head {
+			return n
 		}
 	}
-	return entry, true, nil
+	return 0
 }
 
-// handEnter enters number at head again as a person would: a new entry at the tail.
-func handEnter(t *testing.T, g *landingGitHub, number int, head string) mergebot.QueueEntry {
-	t.Helper()
-	entry, err := g.enter(t.Context(), number, head, false, "alice")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return entry
-}
-
-// handRemove takes number's entry out of the queue as actor would, with GitHub's reason.
-func handRemove(t *testing.T, g *landingGitHub, number int, actor, reason string) {
-	t.Helper()
-	if _, found, err := g.take(t.Context(), number, mergebot.QueueEvent{Actor: actor, Reason: reason}, false); err != nil || !found {
-		t.Fatalf("remove #%d by hand: found=%t %v", number, found, err)
-	}
-}
-
-// vanish takes number's entry out of the queue's reads with no event on its timeline: a removal
-// GitHub's timeline does not show yet.
-func vanish(g *landingGitHub, number int) {
-	g.queue = slices.DeleteFunc(g.queue, func(e mergebot.QueueEntry) bool { return e.Number == number })
-	for i := range g.queue {
-		g.queue[i].Position = i + 1
-	}
-}
-
-func (g *landingGitHub) QueueSnapshot(context.Context, string) ([]mergebot.QueueEntry, error) {
-	return append([]mergebot.QueueEntry(nil), g.queue...), nil
-}
-func (g *landingGitHub) QueuePull(_ context.Context, _ string, number int) (string, string, string, bool, bool, error) {
-	p := g.pull[number]
-	return fmt.Sprintf("PR_%d", number), p.Head, "main", p.Closed, p.Merged, nil
-}
-func (g *landingGitHub) EntryRemoval(_ context.Context, _ string, number int, enqueuedAt time.Time) (mergebot.EntryRemoval, error) {
-	if g.unreadable[number] {
-		return mergebot.EntryRemoval{}, errors.New("incomplete timeline")
-	}
-	events := g.timeline[number]
-	if g.lagging[number] {
-		events = slices.DeleteFunc(slices.Clone(events), func(e mergebot.QueueEvent) bool { return e.At.After(enqueuedAt.Add(2 * time.Second)) })
-	}
-	removal := mergebot.EntryRemovalOf(events, enqueuedAt)
-	if g.mergeOnRemoval[number] && removal.State == "removed" {
-		p := g.pull[number]
-		p.Merged, p.Closed = true, true
-		g.pull[number] = p
-	}
-	return removal, nil
-}
-
-type landingWrites struct {
-	*treeWrites
-	pool                                                                       *store.Pool
-	github                                                                     *landingGitHub
-	refuse, loseAnswer, wrongPosition, refuseDequeue, loseDequeue, dropDequeue int
-	// lagDequeue is a pull request whose removal GitHub applies and records while its queue reads
-	// keep listing the entry, until the test drops it from the queue.
-	lagDequeue int
-	// reenterAfterDequeue is a pull request a person enters again at its head just after GitHub
-	// applies a removal of it.
-	reenterAfterDequeue int
-	// reenterBeforeDequeue is a pull request a person removes and enters again at its head just
-	// before GitHub applies the bot's removal, so the removal takes out and answers the new entry;
-	// with reenterReusesID the new entry has the old one's id at a new enqueuedAt.
-	reenterBeforeDequeue int
-	reenterReusesID      bool
-	sends, dequeues      map[int]int
-}
-
-func (w *landingWrites) Enqueue(ctx context.Context, repo, node, head, intent string) (mergebot.QueueEntry, error) {
-	id, err := strconv.ParseInt(intent, 10, 64)
-	if err != nil {
-		return mergebot.QueueEntry{}, err
-	}
-	var persisted bool
-	if err := w.pool.QueryRow(ctx, `select confirmed_at is null from merge_bot_queue_actions where id=$1 and repo=$2 and head=$3 and action='enqueue'`, id, repo, head).Scan(&persisted); err != nil || !persisted {
-		return mergebot.QueueEntry{}, fmt.Errorf("enqueue had no preceding durable intent: %v", err)
-	}
-	number, err := strconv.Atoi(strings.TrimPrefix(node, "PR_"))
-	if err != nil {
-		return mergebot.QueueEntry{}, err
-	}
-	w.sends[number]++
-	if w.refuse == number {
-		return mergebot.QueueEntry{}, &mergebot.QueueRefusal{Reason: "GitHub refused entry"}
-	}
-	entry, err := w.github.enter(ctx, number, head, true, rigApp)
-	if err != nil {
-		return mergebot.QueueEntry{}, err
-	}
-	if w.loseAnswer == number {
-		w.loseAnswer = 0
-		return mergebot.QueueEntry{}, errors.New("lost answer")
-	}
-	if w.wrongPosition == number {
-		entry.Position++
-	}
-	return entry, nil
-}
-
-// Dequeue requires the durable intent the bot journals before it: a rollback's dequeue in
-// merge_bot_queue_actions, or a removal of an entry its journal did not write ("foreign-<id>") in
-// merge_bot_foreign_dequeues. As GitHub's mutation does, it removes whatever entry the pull request
-// has and answers that entry.
-func (w *landingWrites) Dequeue(ctx context.Context, repo, node, head, intent string) (mergebot.QueueEntry, error) {
-	query := `select confirmed_at is null from merge_bot_queue_actions where id=$1 and repo=$2 and head=$3 and action='dequeue'`
-	if foreign, ok := strings.CutPrefix(intent, "foreign-"); ok {
-		intent, query = foreign, `select confirmed_at is null and failure='' from merge_bot_foreign_dequeues where id=$1 and repo=$2 and head=$3`
-	}
-	id, err := strconv.ParseInt(intent, 10, 64)
-	if err != nil {
-		return mergebot.QueueEntry{}, err
-	}
-	var persisted bool
-	if err := w.pool.QueryRow(ctx, query, id, repo, head).Scan(&persisted); err != nil || !persisted {
-		return mergebot.QueueEntry{}, fmt.Errorf("dequeue had no preceding durable intent: %v", err)
-	}
-	number, err := strconv.Atoi(strings.TrimPrefix(node, "PR_"))
-	if err != nil {
-		return mergebot.QueueEntry{}, err
-	}
-	w.dequeues[number]++
-	if w.refuseDequeue == number {
-		return mergebot.QueueEntry{}, &mergebot.QueueRefusal{Reason: "GitHub refused removal"}
-	}
-	if w.dropDequeue == number {
-		w.dropDequeue = 0
-		return mergebot.QueueEntry{}, errors.New("dequeue never reached GitHub")
-	}
-	if w.reenterBeforeDequeue == number {
-		w.reenterBeforeDequeue = 0
-		old, found, err := w.github.take(ctx, number, mergebot.QueueEvent{Actor: "alice", Reason: "MANUAL"}, false)
-		if err != nil || !found {
-			return mergebot.QueueEntry{}, fmt.Errorf("re-entry setup: found=%t %v", found, err)
-		}
-		if _, err := w.github.enter(ctx, number, head, false, "alice"); err != nil {
-			return mergebot.QueueEntry{}, err
-		}
-		if w.reenterReusesID {
-			w.github.queue[len(w.github.queue)-1].ID = old.ID
+// apply makes the squash commit of number on main, as GitHub's merge does.
+func (g *landingGitHub) apply(number int) string {
+	g.commitN++
+	g.applied = append(g.applied, number)
+	sha := fmt.Sprintf("squash-%d-of-%d", g.commitN, number)
+	tree := fmt.Sprintf("partial-%d", len(g.applied))
+	if len(g.applied) == g.members {
+		tree = "tree"
+		if g.wrongTree {
+			tree = "another-tree"
 		}
 	}
-	entry, found, err := w.github.take(ctx, number, mergebot.QueueEvent{ByApp: true, Actor: rigApp, Reason: "MANUAL"}, w.lagDequeue == number)
-	if err != nil {
-		return mergebot.QueueEntry{}, err
+	g.commits[sha] = mergebot.Commit{Tree: tree, Parents: []string{g.main}}
+	g.main = sha
+	p := g.pulls[number]
+	p.merged, p.closed, p.mergeCommit = true, true, sha
+	return sha
+}
+
+// pushMain moves main by a push that is none of the bot's merges.
+func (g *landingGitHub) pushMain() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.commitN++
+	sha := fmt.Sprintf("outside-%d", g.commitN)
+	g.commits[sha] = mergebot.Commit{Tree: "outside", Parents: []string{g.main}}
+	g.main = sha
+}
+
+func (g *landingGitHub) PullRequest(_ context.Context, _ string, number int) (mergebot.PullRequestState, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	p, ok := g.pulls[number]
+	if !ok {
+		return mergebot.PullRequestState{}, fmt.Errorf("no pull request #%d", number)
 	}
-	if !found {
-		return mergebot.QueueEntry{}, &mergebot.QueueRefusal{Reason: "entry not in queue"}
+	return mergebot.PullRequestState{Head: p.head, Base: p.base, Merged: p.merged, Closed: p.closed, MergeCommit: p.mergeCommit}, nil
+}
+
+// OpenPullRequests lists every pull request that is neither closed nor merged, by number, each at
+// its head now, whether or not the window's read holds it, with the App's merge-bot check there
+// unless the head is unpaged.
+func (g *landingGitHub) OpenPullRequests(_ context.Context, _ string) ([]mergebot.HeadCheck, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.listFail {
+		return nil, errors.New("the open pull request list was not read whole")
 	}
-	if w.reenterAfterDequeue == number {
-		w.reenterAfterDequeue = 0
-		if _, err := w.github.enter(ctx, number, head, false, "alice"); err != nil {
-			return mergebot.QueueEntry{}, err
+	var open []mergebot.HeadCheck
+	for _, n := range slices.Sorted(maps.Keys(g.pulls)) {
+		if p := g.pulls[n]; !p.closed && !p.merged {
+			h := mergebot.HeadCheck{Number: n, Head: p.head, Read: !g.unpaged[p.head]}
+			if h.Read {
+				h.Check = g.checks[p.head]
+			}
+			open = append(open, h)
 		}
 	}
-	if w.loseDequeue == number {
-		w.loseDequeue = 0
-		return mergebot.QueueEntry{}, errors.New("lost dequeue answer")
-	}
-	return entry, nil
+	return open, nil
 }
 
-func newLandingRig(t *testing.T) (*stagingRig, *landingGitHub, *landingWrites) {
-	t.Helper()
-	return newLandingRigWithChecks(t, true)
+func (g *landingGitHub) BranchHead(_ context.Context, _ string, branch string) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if branch != botBranch {
+		return "", fmt.Errorf("read branch %q", branch)
+	}
+	g.record("read main")
+	return g.main, nil
 }
 
-func newLandingRigWithChecks(t *testing.T, posted bool) (*stagingRig, *landingGitHub, *landingWrites) {
-	t.Helper()
-	r := newStagingRig(t)
-	r.b.Modes[stagingRepo] = mergebot.ModeLand
-	read, writes := wireLandingRig(r)
-	r.step(t)
-	if got := r.first(t).Verdict; got != mergebot.StagingPassed {
-		t.Fatalf("staging verdict = %s", got)
+func (g *landingGitHub) Commit(_ context.Context, _ string, sha string) (mergebot.Commit, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	c, ok := g.commits[sha]
+	if !ok {
+		return mergebot.Commit{}, fmt.Errorf("no commit %s", sha)
 	}
-	if posted {
-		r.b.TreeStepForTest(t.Context(), stagingRepo)
-	}
-	return r, read, writes
+	return c, nil
 }
 
-func wireLandingRig(r *stagingRig) (*landingGitHub, *landingWrites) {
-	read := &landingGitHub{stagingReads: r.g, pool: r.p, timeline: map[int][]mergebot.QueueEvent{}, unreadable: map[int]bool{}, lagging: map[int]bool{}, mergeOnRemoval: map[int]bool{}, spacing: 3 * time.Second}
-	gh := &treeGitHub{checks: map[string][]int64{}, checkRuns: map[int64]githubapp.CheckRun{}, hidden: map[int64]bool{}, heads: map[int]string{}, closed: map[int]bool{}, jobsByRun: map[int64][]mergebot.RunJob{}}
-	for _, member := range r.group.Members {
-		r.g.pull[member.Number] = mergebot.PullRequestState{Head: member.Head}
-		gh.heads[member.Number] = member.Head
+func (g *landingGitHub) PostCheck(_ context.Context, _ string, post githubapp.CheckRunPost) (int64, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if post.Name != "merge-bot" {
+		return 0, fmt.Errorf("posted check %q", post.Name)
 	}
-	writes := &landingWrites{treeWrites: &treeWrites{gh: gh}, pool: r.p, github: read, sends: map[int]int{}, dequeues: map[int]int{}}
-	r.b.StagingGitHub, r.b.TreeGitHub, r.b.TreeChecks, r.b.Writes = read, gh, r.s, writes
-	r.b.QueueLease = func(ctx context.Context, fn func(context.Context) error) (bool, error) {
+	if g.onPost != nil {
+		g.onPost(post)
+	}
+	if g.failPostFor[post.Conclusion] || post.Conclusion == "success" && g.failPostAt[post.HeadSHA] {
+		return 0, errors.New("check post outcome unknown")
+	}
+	g.record("post #%d %s %s", g.numberOf(post.HeadSHA), post.HeadSHA, post.Conclusion)
+	g.checks[post.HeadSHA] = post.Conclusion
+	g.texts[post.HeadSHA] = post.Title + "\n" + post.Summary
+	if n := g.numberOf(post.HeadSHA); post.Conclusion == "success" && g.autoMerge[n] && !g.pulls[n].merged {
+		g.record("auto-merge #%d", n)
+		g.apply(n)
+		if g.onMerge != nil {
+			g.onMerge()
+		}
+	}
+	return int64(len(g.calls)), nil
+}
+
+// text is the title and summary of the App's last merge-bot check run on head.
+func (g *landingGitHub) text(head string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.texts[head]
+}
+
+func (g *landingGitHub) MergeBotCheck(_ context.Context, _ string, head string) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.checkReadFail[head] {
+		g.checkReads = append(g.checkReads, head+" unreadable")
+		return "", errors.New("check runs unreadable")
+	}
+	g.checkReads = append(g.checkReads, head+" "+g.checks[head])
+	return g.checks[head], nil
+}
+
+// editTitle edits the pull request's title, its head unchanged, so that pr-title no longer passes
+// at that head: GitHub refuses its merge, as it refuses any merge whose required check fails.
+func (g *landingGitHub) editTitle(number int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.refuse[number] = `Required status check "pr-title" is failing.`
+}
+
+// mergeOutside merges the pull request at its head as another token does, on main as it stands.
+func (g *landingGitHub) mergeOutside(number int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.record("outside merge #%d", number)
+	g.apply(number)
+}
+
+// posts is every check post of the calls, in order.
+func (g *landingGitHub) posts() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []string
+	for _, c := range g.calls {
+		if strings.HasPrefix(c, "post ") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (g *landingGitHub) SquashMerge(_ context.Context, _ string, number int, head string) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.record("merge #%d %s", number, head)
+	p, ok := g.pulls[number]
+	switch {
+	case !ok || p.merged || p.closed:
+		return "", &mergebot.MergeRefusal{Reason: "Pull Request is not mergeable"}
+	case p.head != head:
+		return "", &mergebot.MergeRefusal{Reason: "Head branch was modified. Review and try the merge again."}
+	case g.checks[head] != "success":
+		return "", &mergebot.MergeRefusal{Reason: `Required status check "merge-bot" was not set by the expected GitHub app.`}
+	case g.refuse[number] != "":
+		return "", &mergebot.MergeRefusal{Reason: g.refuse[number]}
+	case g.fail[number]:
+		delete(g.fail, number)
+		return "", errors.New("merge outcome unknown: HTTP 502")
+	}
+	sha := g.apply(number)
+	if g.onMerge != nil {
+		g.onMerge()
+	}
+	if g.lose[number] {
+		delete(g.lose, number)
+		return "", errors.New("merge outcome unknown: the answer was lost")
+	}
+	return sha, nil
+}
+
+func (g *landingGitHub) MergeStack(_ context.Context, _ string, top int, head string) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.record("merge-async #%d %s", top, head)
+	if g.failStack {
+		g.failStack = false
+		return "", errors.New("merge-async outcome unknown: HTTP 502")
+	}
+	p, ok := g.pulls[top]
+	if _, stacked := g.stacks[top]; !ok || !stacked || p.head != head || p.merged || p.closed {
+		return "", &mergebot.MergeRefusal{Reason: "the top layer is not at the tested head of an open stack"}
+	}
+	id := fmt.Sprintf("request-%d", len(g.requests)+1)
+	g.requests[id] = &stackRequest{top: top, status: mergebot.StackMergePending}
+	return id, nil
+}
+
+func (g *landingGitHub) StackMerge(_ context.Context, _ string, top int, id string) (mergebot.StackMerge, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	r, ok := g.requests[id]
+	if !ok || r.top != top {
+		return mergebot.StackMerge{}, fmt.Errorf("no request %s of #%d", id, top)
+	}
+	if r.status == mergebot.StackMergePending {
+		if r.reads < g.pending {
+			r.reads++
+			return mergebot.StackMerge{Status: r.status}, nil
+		}
+		// GitHub evaluates the rules of every layer when the merge runs.
+		r.status = mergebot.StackMergeMerged
+		for _, layer := range g.stacks[top] {
+			if g.checks[g.pulls[layer].head] != "success" {
+				r.status, r.reason = mergebot.StackMergeFailed, `Required status check "merge-bot" was not set by the expected GitHub app.`
+			}
+		}
+		if r.status == mergebot.StackMergeMerged {
+			for _, layer := range g.stacks[top] {
+				r.commit = g.apply(layer)
+			}
+			g.record("stack #%d merged", top)
+		}
+	}
+	return mergebot.StackMerge{Status: r.status, Message: r.reason, Commit: r.commit}, nil
+}
+
+// merges is every merge request of the calls, in order.
+func (g *landingGitHub) merges() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []string
+	for _, c := range g.calls {
+		if strings.HasPrefix(c, "merge ") || strings.HasPrefix(c, "merge-async ") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (g *landingGitHub) check(head string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.checks[head]
+}
+
+// wireLandingGitHub wires a stand-in GitHub, main at the staging rig's base, as the landing's
+// reads and writes, holding a pull request for each member of the rig's group, and the window
+// lease. stacks names each GitHub stack among the members by its top layer.
+func wireLandingGitHub(r *stagingRig, stacks ...[]int) *landingGitHub {
+	g := &landingGitHub{stagingReads: r.g, main: "base", commits: map[string]mergebot.Commit{"base": {Tree: "base-tree"}},
+		pulls: map[int]*landingPull{}, stacks: map[int][]int{}, checks: map[string]string{}, requests: map[string]*stackRequest{},
+		refuse: map[int]string{}, fail: map[int]bool{}, lose: map[int]bool{}, failPostFor: map[string]bool{}, failPostAt: map[string]bool{},
+		autoMerge: map[int]bool{}, checkReadFail: map[string]bool{}, unpaged: map[string]bool{}, texts: map[string]string{}}
+	for _, layers := range stacks {
+		g.stacks[layers[len(layers)-1]] = layers
+	}
+	for _, m := range r.group.Members {
+		base := botBranch
+		if m.Lower != 0 {
+			base = fmt.Sprintf("branch-%d", m.Lower)
+		}
+		g.pulls[m.Number] = &landingPull{head: m.Head, base: base}
+		r.g.pull[m.Number] = mergebot.PullRequestState{Head: m.Head}
+	}
+	g.members = len(r.group.Members)
+	r.b.StagingGitHub, r.b.Writes = g, g
+	r.b.WindowLease = func(ctx context.Context, fn func(context.Context) error) (bool, error) {
 		var callErr error
 		ran := duty.Exclusive(ctx, slog.Default(), r.p, "merge-window", time.Time{}, 0, func(ctx context.Context) { callErr = fn(ctx) })
 		return ran, callErr
 	}
-	return read, writes
+	return g
 }
 
-func TestMergeBotLandingQueuesThePassedGroupAtTestedHeads(t *testing.T) {
-	r, read, _ := newLandingRig(t)
-	r.step(t)
-	if len(read.queue) != len(r.group.Members) {
-		t.Fatalf("queue = %+v, want all tested members", read.queue)
-	}
-	for i, entry := range read.queue {
-		want := r.group.Members[i]
-		if entry.Number != want.Number || entry.Head != want.Head || entry.Position != i+1 {
-			t.Fatalf("queue[%d] = %+v, want %+v", i, entry, want)
-		}
-	}
-}
-
-func TestLandingRetiresChangedMemberBeforeOrAfterHeadCheck(t *testing.T) {
-	for _, posted := range []bool{false, true} {
-		for _, change := range []string{"moved", "closed", "merged"} {
-			t.Run(fmt.Sprintf("posted=%t/%s", posted, change), func(t *testing.T) {
-				r, read, writes := newLandingRigWithChecks(t, posted)
-				p := read.pull[2]
-				switch change {
-				case "moved":
-					p.Head = "moved"
-				case "closed":
-					p.Closed = true
-				case "merged":
-					p.Merged = true
-				}
-				read.pull[2] = p
-				tree := r.b.TreeGitHub.(*treeGitHub)
-				tree.heads[2] = p.Head
-				tree.closed[2] = p.Closed || p.Merged
-				for range 5 {
-					r.step(t)
-					r.b.TreeStepForTest(t.Context(), stagingRepo)
-				}
-				got := r.first(t)
-				if got.Verdict != mergebot.StagingNotReady || got.EndedAt.IsZero() || len(read.queue) != 0 || len(writes.sends) != 0 {
-					t.Fatalf("changed member held staging: verdict=%s ended=%v queue=%+v sends=%v logs=%s", got.Verdict, got.EndedAt, read.queue, writes.sends, r.logs.String())
-				}
-			})
-		}
-	}
-}
-
-func TestLandingRetiresReopenedOrRestoredHeadWithRetiredCheck(t *testing.T) {
-	for _, change := range []string{"reopened", "pushed-back", "unchanged", "posted-and-inactive"} {
-		t.Run(change, func(t *testing.T) {
-			r, read, writes := newLandingRigWithChecks(t, false)
-			staging := r.first(t)
-			tree := r.b.TreeGitHub.(*treeGitHub)
-			switch change {
-			case "reopened":
-				tree.closed[2] = true
-			case "pushed-back":
-				tree.heads[2] = "moved"
-			}
-			r.b.TreeStepForTest(t.Context(), stagingRepo)
-			if change == "posted-and-inactive" {
-				if _, err := r.p.Exec(t.Context(), `update merge_bot_tree_checks set reconcile_active=false where repo=$1 and staging=$2 and kind='head' and number=2 and state='done'`, stagingRepo, staging.ID); err != nil {
-					t.Fatal(err)
-				}
-			}
-			var retired int
-			if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_tree_checks where repo=$1 and staging=$2 and kind='head' and number=2 and not reconcile_active and state <> 'done'`, stagingRepo, staging.ID).Scan(&retired); err != nil {
-				t.Fatal(err)
-			}
-			if want := map[bool]int{true: 1, false: 0}[change == "reopened" || change == "pushed-back"]; retired != want {
-				t.Fatalf("retired unposted checks=%d, want %d", retired, want)
-			}
-			tree.closed[2], tree.heads[2] = false, staging.Members[1].Head
-			r.step(t)
-			got := r.first(t)
-			if change == "unchanged" || change == "posted-and-inactive" {
-				if len(read.queue) != len(staging.Members) || len(writes.sends) != len(staging.Members) {
-					t.Fatalf("unchanged staging did not enter queue: queue=%+v sends=%v logs=%s", read.queue, writes.sends, r.logs.String())
-				}
-			} else if got.Verdict != mergebot.StagingNotReady || got.EndedAt.IsZero() || len(read.queue) != 0 || len(writes.sends) != 0 {
-				t.Fatalf("retired check held staging: verdict=%s ended=%v queue=%+v sends=%v logs=%s", got.Verdict, got.EndedAt, read.queue, writes.sends, r.logs.String())
-			}
-		})
-	}
-}
-
-func TestMergeBotLandingRejectsChangedOrUnreadyMembersBeforeAnyEntry(t *testing.T) {
-	for _, kind := range []string{"moved", "private-names"} {
-		t.Run(kind, func(t *testing.T) {
-			r, read, _ := newLandingRig(t)
-			if kind == "moved" {
-				read.pull[2] = mergebot.PullRequestState{Head: "moved"}
-			} else {
-				r.readiness.Snapshot.RequiredChecks = append(r.readiness.Snapshot.RequiredChecks, "private-names")
-				r.readiness.Snapshot.PullRequests[1].SuccessfulChecks = []string{"ci-ok", "pr-title", "legion-verdict"}
-			}
-			r.step(t)
-			if len(read.queue) != 0 || r.first(t).Verdict != mergebot.StagingNotReady {
-				t.Fatalf("unready group entered queue=%+v staging=%+v", read.queue, r.first(t))
-			}
-		})
-	}
-}
-
-func TestMergeBotLandingRollsBackAfterARefusal(t *testing.T) {
-	r, read, writes := newLandingRig(t)
-	writes.refuse = 2
-	r.step(t)
-	if len(read.queue) != 0 || r.first(t).Verdict != mergebot.StagingNotReady || writes.sends[1] != 1 || writes.sends[2] != 1 || writes.sends[3] != 0 {
-		t.Fatalf("refusal did not stop and roll back: queue=%+v sends=%v staging=%+v", read.queue, writes.sends, r.first(t))
-	}
-}
-
-func TestMergeBotLandingRecoversAcceptedEnqueueWithoutRepeatingIt(t *testing.T) {
-	r, read, writes := newLandingRig(t)
-	writes.loseAnswer = 1
-	r.step(t)
-	if len(read.queue) != 1 || writes.sends[1] != 1 {
-		t.Fatalf("lost-answer control did not enqueue once: %+v %v", read.queue, writes.sends)
-	}
-	r.step(t)
-	if len(read.queue) != len(r.group.Members) || writes.sends[1] != 1 {
-		t.Fatalf("recovery repeated or lost entry: %+v %v", read.queue, writes.sends)
-	}
-}
-
-// An enqueue whose answer the bot never read, and whose entry no queue read shows as the App's
-// since its intent, fails the landing and is never sent again: the bot cannot tell whether GitHub
-// applied it, and a second send could enter the pull request twice. Each row leaves no adoptable
-// entry: the App's entry was removed before the read, another account entered the pull request,
-// the App's entry is older than the intent less a minute, or there is no entry at all.
-func TestMergeBotLandingStopsOnAnUnansweredEnqueueItCannotAdopt(t *testing.T) {
-	for _, state := range []string{"removed", "another account's entry", "older than the intent", "no entry"} {
-		t.Run(state, func(t *testing.T) {
-			r, read, writes := newLandingRig(t)
-			staging := r.first(t)
-			id, err := r.s.IntendQueueAction(t.Context(), stagingRepo, staging.ID, 1, "head-1", "enqueue")
-			if err != nil {
-				t.Fatal(err)
-			}
-			queued := 0
-			switch state {
-			case "removed":
-				if _, err := read.enter(t.Context(), 1, "head-1", true, rigApp); err != nil {
-					t.Fatal(err)
-				}
-				handRemove(t, read, 1, "github-merge-queue", "FAILED_CHECKS")
-			case "another account's entry":
-				handEnter(t, read, 1, "head-1")
-				queued = 1
-			case "older than the intent":
-				var intended time.Time
-				if err := r.p.QueryRow(t.Context(), `select intended_at from merge_bot_queue_actions where id=$1`, id).Scan(&intended); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := read.enter(t.Context(), 1, "head-1", true, rigApp); err != nil {
-					t.Fatal(err)
-				}
-				read.queue[0].EnqueuedAt = intended.Add(-time.Minute - time.Second).UTC().Truncate(time.Second)
-				queued = 1
-			}
-			r.step(t)
-			if len(read.queue) != queued || len(writes.sends) != 0 || r.first(t).Verdict != mergebot.StagingNotReady {
-				t.Fatalf("an unanswered enqueue the bot could not adopt continued the landing: queue=%+v sends=%v staging=%+v", read.queue, writes.sends, r.first(t))
-			}
-			var reason string
-			if err := r.p.QueryRow(t.Context(), `select landing_failure from merge_bot_stagings where repo=$1 and id=$2`, stagingRepo, staging.ID).Scan(&reason); err != nil || reason == "" {
-				t.Fatalf("stopped landing has no recorded reason: %q %v", reason, err)
-			}
-		})
-	}
-}
-
-func TestMergeBotLandingNeverWritesWithoutTheWindowLease(t *testing.T) {
-	r, read, writes := newLandingRig(t)
-	r.b.QueueLease = func(context.Context, func(context.Context) error) (bool, error) { return false, nil }
-	r.step(t)
-	if len(read.queue) != 0 || len(writes.sends) != 0 || r.first(t).Verdict != mergebot.StagingPassed {
-		t.Fatalf("landing ran without its lease: queue=%+v sends=%v staging=%+v", read.queue, writes.sends, r.first(t))
-	}
-}
-
-func TestMergeBotLandingNeverQueuesOutsideLandMode(t *testing.T) {
-	for _, mode := range []string{mergebot.ModeOff, mergebot.ModePrint, mergebot.ModeStage} {
-		t.Run(mode, func(t *testing.T) {
-			r, read, writes := newLandingRig(t)
-			r.b.Modes[stagingRepo] = mode
-			r.step(t)
-			if len(read.queue) != 0 || len(writes.sends) != 0 {
-				t.Fatalf("%s mode wrote a queue entry: queue=%+v sends=%v", mode, read.queue, writes.sends)
-			}
-		})
-	}
-}
-
-func TestLandingModeSwitchRollsBackOnlyInStage(t *testing.T) {
-	for _, mode := range []string{mergebot.ModeStage, mergebot.ModePrint, mergebot.ModeOff} {
-		t.Run(mode, func(t *testing.T) {
-			r, read, writes := queueWholeGroup(t)
-			staging := r.first(t)
-			beforeSends := 0
-			for _, n := range writes.sends {
-				beforeSends += n
-			}
-			r.b.Modes[stagingRepo] = mode
-			r.step(t)
-			got := r.first(t)
-			var dequeued, confirmed int
-			if err := r.p.QueryRow(t.Context(), `select count(*), count(confirmed_at) from merge_bot_queue_actions where repo=$1 and staging=$2 and action='dequeue'`, stagingRepo, staging.ID).Scan(&dequeued, &confirmed); err != nil {
-				t.Fatal(err)
-			}
-			if mode == mergebot.ModeStage {
-				if len(read.queue) != 0 || got.EndedAt.IsZero() || got.Verdict != mergebot.StagingNotReady || dequeued != len(staging.Members) || confirmed != len(staging.Members) {
-					t.Fatalf("stage did not roll back landing: queue=%+v staging=%+v dequeues=%d confirmed=%d logs=%s", read.queue, got, dequeued, confirmed, r.logs.String())
-				}
-			} else if len(read.queue) != len(staging.Members) || !got.EndedAt.IsZero() || dequeued != 0 {
-				t.Fatalf("%s changed a landing: queue=%+v staging=%+v dequeues=%d", mode, read.queue, got, dequeued)
-			}
-			afterSends := 0
-			for _, n := range writes.sends {
-				afterSends += n
-			}
-			if afterSends != beforeSends {
-				t.Fatalf("%s enqueued while leaving land mode: before=%d after=%d", mode, beforeSends, afterSends)
-			}
-		})
-	}
-}
-
-// GitHub merges every entry of a landing: each pull request's timeline has a removal with reason
-// MERGED after the entry's own add, and the pull request reads merged. The writer check matches
-// each such removal only to a journal row of action removed with the same reason, so the landing
-// journals one MERGED removal per member, in land and in drain. The control row merges nothing in
-// drain, where the bot removes its own entries and journals no removal.
-func TestMergeBotJournalsEachMergedRemovalOfALanding(t *testing.T) {
-	for _, tc := range []struct {
-		mode   string
-		merged bool
-	}{{mergebot.ModeLand, true}, {mergebot.ModeDrain, true}, {mergebot.ModeDrain, false}} {
-		t.Run(fmt.Sprintf("%s/merged=%t", tc.mode, tc.merged), func(t *testing.T) {
-			r, read, _ := queueWholeGroup(t)
-			r.b.Modes[stagingRepo] = tc.mode
-			members := r.group.Members
-			if tc.merged {
-				for _, m := range members {
-					handRemove(t, read, m.Number, "github-merge-queue", "MERGED")
-					p := read.pull[m.Number]
-					p.Merged, p.Closed = true, true
-					read.pull[m.Number] = p
-				}
-			}
-			for range len(members) + 2 {
-				r.step(t)
-			}
-			var rows int
-			if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_queue_actions where repo=$1 and action='removed' and reason='MERGED'`, stagingRepo).Scan(&rows); err != nil {
-				t.Fatal(err)
-			}
-			if s := r.first(t); s.EndedAt.IsZero() || rows != map[bool]int{false: 0, true: len(members)}[tc.merged] {
-				t.Fatalf("%s merged=%t: landing ended %t, MERGED removal rows %d of %d members; logs: %s", tc.mode, tc.merged, !s.EndedAt.IsZero(), rows, len(members), r.logs.String())
-			}
-		})
-	}
-}
-
-// The outcome watcher reads a merge group's removal for its departure evidence and journals no
-// removal: who removed one of the bot's entries is the landing's to name, by the first removal
-// after that entry's own add, never by the bot's enqueue nearest the event's time.
-func TestMergeBotOutcomeWatcherJournalsNoQueueRemoval(t *testing.T) {
-	r, read, _ := newLandingRig(t)
-	r.step(t)
-	if len(read.queue) != len(r.group.Members) {
-		t.Fatalf("group was not queued: %+v", read.queue)
-	}
-	var before, eventAt, after time.Time
-	if err := r.p.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&before); err != nil {
-		t.Fatal(err)
-	}
-	queueRead(t, r.p, stagingRepo, before, mergebot.QueueGroup{GroupSHA: "group-sha", Entries: []mergebot.QueueEntry{{Number: 1, Head: "head-1", Position: 1}}})
-	if err := r.p.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&eventAt); err != nil {
-		t.Fatal(err)
-	}
-	queueRead(t, r.p, stagingRepo, eventAt)
-	if err := r.p.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&after); err != nil {
-		t.Fatal(err)
-	}
-	gh := newFakeReads(t)
-	gh.pulls[1] = mergebot.PullRequestState{Head: "head-1"}
-	gh.removals["1/group-sha"] = mergebot.RemovalEvent{Reason: "failed_checks", At: eventAt}
-	r.b.GitHub = gh
-	r.b.Now = func() time.Time { return after }
-	r.b.OnPass(t.Context(), stagingRepo)
-	r.b.Step(t.Context())
-	var count int
-	var reason string
-	if err := r.p.QueryRow(t.Context(), `select count(*),coalesce(min(reason),'') from merge_bot_queue_actions where repo=$1 and number=1 and action='removed'`, stagingRepo).Scan(&count, &reason); err != nil || count != 0 || !slices.Contains(gh.reads(), "removal 1 group-sha") {
-		t.Fatalf("the outcome watcher journalled a removal or read none: count=%d reason=%q err=%v reads=%v logs=%s", count, reason, err, gh.reads(), r.logs.String())
-	}
-}
-
-func TestMergeBotKeepsOneStagingUntilTheWholeGroupLands(t *testing.T) {
-	r, read, writes := newLandingRig(t)
-	r.step(t)
-	if len(read.queue) != len(r.group.Members) {
-		t.Fatalf("group did not enter: %+v", read.queue)
-	}
-	first := r.g.pull[1]
-	first.Merged, first.Closed = true, true
-	r.g.pull[1] = first
-	read.queue = read.queue[1:]
-	for i := range read.queue {
-		read.queue[i].Position = i + 1
-	}
-	r.step(t)
-	if !r.first(t).EndedAt.IsZero() || r.first(t).Verdict != mergebot.StagingPassed || writes.sends[1] != 1 {
-		t.Fatalf("partial landing ended or retried its staging: %+v sends=%v", r.first(t), writes.sends)
-	}
-	for _, member := range r.group.Members {
-		p := r.g.pull[member.Number]
-		p.Merged, p.Closed = true, true
-		r.g.pull[member.Number] = p
-	}
-	read.queue = nil
-	r.step(t)
-	if r.first(t).EndedAt.IsZero() || r.first(t).Verdict != mergebot.StagingPassed {
-		t.Fatalf("fully landed staging did not finish: %+v", r.first(t))
-	}
-}
-
-// An enqueue whose answer was lost and whose entry left the queue before the next read has no entry
-// the bot can adopt: the landing fails, the enqueue is not sent again, and the journal confirms
-// nothing it did not see.
-func TestMergeBotFailsALandingWhoseUnansweredEntryLeftBeforeItsRead(t *testing.T) {
-	r, read, writes := newLandingRig(t)
-	writes.loseAnswer = 1
-	r.step(t)
-	if len(read.queue) != 1 {
-		t.Fatalf("lost-answer control did not enter: %+v", read.queue)
-	}
-	handRemove(t, read, 1, "github-merge-queue", "FAILED_CHECKS")
-	r.step(t)
-	var confirmed, removed int
-	if err := r.p.QueryRow(t.Context(), `select count(*) filter (where action='enqueue' and confirmed_at is not null),count(*) filter (where action='removed') from merge_bot_queue_actions where repo=$1 and number=1`, stagingRepo).Scan(&confirmed, &removed); err != nil {
-		t.Fatal(err)
-	}
-	if confirmed != 0 || removed != 0 || writes.sends[1] != 1 || r.first(t).Verdict != mergebot.StagingNotReady {
-		t.Fatalf("an unanswered entry that left before its read: confirmed=%d removed=%d sends=%v staging=%+v", confirmed, removed, writes.sends, r.first(t))
-	}
-}
-
-func TestMergeBotLandingRollsBackAnUnexpectedPosition(t *testing.T) {
-	r, read, writes := newLandingRig(t)
-	writes.wrongPosition = 2
-	r.step(t)
-	if len(read.queue) != 0 || r.first(t).Verdict != mergebot.StagingNotReady || writes.sends[1] != 1 || writes.sends[2] != 1 || writes.sends[3] != 0 {
-		t.Fatalf("unexpected position did not stop and roll back: queue=%+v sends=%v staging=%+v", read.queue, writes.sends, r.first(t))
-	}
-}
-
-func TestMergeBotLandingDoesNotRetryARefusedDequeue(t *testing.T) {
-	r, read, writes := newLandingRig(t)
-	writes.refuse, writes.refuseDequeue = 2, 1
-	r.step(t)
-	if len(read.queue) != 1 || writes.dequeues[1] != 1 {
-		t.Fatalf("refusal setup = queue=%+v dequeues=%v", read.queue, writes.dequeues)
-	}
-	r.step(t)
-	if len(read.queue) != 1 || writes.dequeues[1] != 1 {
-		t.Fatalf("a definite dequeue refusal was retried: queue=%+v dequeues=%v", read.queue, writes.dequeues)
-	}
-}
-
-// A rollback's dequeue whose answer was lost is confirmed from the App's removal on the entry's
-// timeline; one that never reached GitHub leaves the entry queued, and the next pass sends it again.
-func TestMergeBotLandingSettlesAPendingDequeueFromItsTimeline(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		applied  bool
-		dequeues int
-	}{
-		{name: "accepted answer lost", applied: true, dequeues: 1},
-		{name: "never reached GitHub", dequeues: 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r, read, writes := newLandingRig(t)
-			writes.refuse = 2
-			left := 0
-			if tc.applied {
-				writes.loseDequeue = 1
-			} else {
-				writes.dropDequeue, left = 1, 1
-			}
-			r.step(t)
-			if len(read.queue) != left || writes.dequeues[1] != 1 || r.first(t).Verdict != mergebot.StagingPassed {
-				t.Fatalf("lost dequeue setup: queue=%+v dequeues=%v staging=%+v", read.queue, writes.dequeues, r.first(t))
-			}
-			r.step(t)
-			got := r.first(t)
-			var confirmed int
-			if err := r.p.QueryRow(t.Context(), `select count(confirmed_at) from merge_bot_queue_actions where repo=$1 and number=1 and action='dequeue'`, stagingRepo).Scan(&confirmed); err != nil {
-				t.Fatal(err)
-			}
-			if len(read.queue) != 0 || writes.dequeues[1] != tc.dequeues || got.Verdict != mergebot.StagingNotReady || got.EndedAt.IsZero() || confirmed != 1 {
-				t.Fatalf("pending dequeue settled wrongly: queue=%+v dequeues=%v verdict=%s ended=%v confirmed=%d logs=%s", read.queue, writes.dequeues, got.Verdict, got.EndedAt, confirmed, r.logs.String())
-			}
-		})
-	}
-}
-
-// A pending dequeue whose entry GitHub merged, or anyone removed, is settled from the entry's own
-// timeline, so the failed landing ends instead of holding every later landing of the repository.
-// Only the App's own removal confirms the bot's dequeue, and a merge confirms it as merged; any
-// other removal is journalled with the actor GitHub's timeline names, or unknown, and leaves the
-// dequeue unconfirmed, so the writer check still sees a removal the bot did not make. A timeline
-// that names no removal is journalled as unattributed, which confirms nothing, and the rollback
-// still ends.
-func TestMergeBotLandingSettlesADequeueGitHubOvertook(t *testing.T) {
-	for _, tc := range []struct {
-		name, reason, actor, receipt, journalled string
-		refused, unrecorded                      bool
-	}{
-		{name: "merged after an unconfirmed dequeue", reason: "MERGED", actor: "github-merge-queue", receipt: `{"observed": "merged"}`, journalled: "github-merge-queue"},
-		{name: "removed by GitHub after a refused dequeue", refused: true, reason: "FAILED_CHECKS", actor: "github-merge-queue", journalled: "github-merge-queue"},
-		{name: "removed by a person after a refused dequeue", refused: true, reason: "MANUAL", actor: "alice", journalled: "alice"},
-		{name: "removed by an actor the timeline cannot name after a lost dequeue", reason: "MANUAL", journalled: "unknown"},
-		{name: "gone with no removal on the timeline", refused: true, unrecorded: true, reason: "unattributed", journalled: "unknown"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r, read, writes := newLandingRig(t)
-			writes.refuse = 2
-			if tc.refused {
-				writes.refuseDequeue = 1
-			} else {
-				writes.dropDequeue = 1
-			}
-			r.step(t)
-			if len(read.queue) != 1 || writes.dequeues[1] != 1 || r.first(t).Verdict != mergebot.StagingPassed {
-				t.Fatalf("unfinished dequeue setup: queue=%+v dequeues=%v staging=%+v", read.queue, writes.dequeues, r.first(t))
-			}
-			if tc.unrecorded {
-				read.queue = nil
-			} else {
-				handRemove(t, read, 1, tc.actor, tc.reason)
-			}
-			if tc.reason == "MERGED" {
-				p := read.pull[1]
-				p.Merged, p.Closed = true, true
-				read.pull[1] = p
-			}
-			r.step(t)
-			got := r.first(t)
-			ended := got.Verdict == mergebot.StagingNotReady && !got.EndedAt.IsZero()
-			if !ended || writes.dequeues[1] != 1 {
-				t.Fatalf("ended=%t dequeues=%v (verdict %s), want ended and no second dequeue; logs=%s", ended, writes.dequeues, got.Verdict, r.logs.String())
-			}
-			var receipt *string
-			if err := r.p.QueryRow(t.Context(), `select response::text from merge_bot_queue_actions where repo=$1 and number=1 and action='dequeue'`, stagingRepo).Scan(&receipt); err != nil {
-				t.Fatal(err)
-			}
-			if got := ""; receipt != nil {
-				got = *receipt
-				if got != tc.receipt {
-					t.Fatalf("dequeue receipt %s, want %q", got, tc.receipt)
-				}
-			} else if tc.receipt != "" {
-				t.Fatalf("dequeue unconfirmed, want receipt %s", tc.receipt)
-			}
-			var actors []string
-			rows, err := r.p.Query(t.Context(), `select coalesce(response->>'actor','') from merge_bot_queue_actions where repo=$1 and number=1 and action='removed' and reason=$2`, stagingRepo, tc.reason)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for rows.Next() {
-				var actor string
-				if err := rows.Scan(&actor); err != nil {
-					t.Fatal(err)
-				}
-				actors = append(actors, actor)
-			}
-			if rows.Err() != nil {
-				t.Fatal(rows.Err())
-			}
-			if want := tc.journalled; (want == "" && len(actors) != 0) || (want != "" && (len(actors) != 1 || actors[0] != want)) {
-				t.Fatalf("journal holds removed rows of reason %q by %q, want one by %q", tc.reason, actors, want)
-			}
-			if tc.journalled != "" && !tc.unrecorded && tc.reason != "MERGED" {
-				for _, want := range []string{"repo=" + stagingRepo, "staging=" + got.ID.String(), "number=1", "actor=" + tc.journalled} {
-					if !strings.Contains(r.logs.String(), want) {
-						t.Fatalf("no warning names %s: %s", want, r.logs.String())
-					}
-				}
-			}
-		})
-	}
-}
-
-// An enqueue whose answer was lost adopts the App's entry of the pull request at its tested head
-// that GitHub enqueued no earlier than a minute before the intent, since GitHub's clock may lag
-// Dispatch's; an entry enqueued earlier than that is not this enqueue's, and the landing fails.
-func TestMergeBotLandingAdoptsALostEnqueueOnlyWithinTheClockSkew(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		before  time.Duration
-		adopted bool
-	}{
-		{name: "enqueued after the intent", adopted: true},
-		{name: "enqueued within a minute before the intent", before: 50 * time.Second, adopted: true},
-		{name: "enqueued more than a minute before the intent", before: time.Minute + 2*time.Second},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r, read, writes := newLandingRig(t)
-			writes.loseAnswer = 1
-			r.step(t)
-			if len(read.queue) != 1 || writes.sends[1] != 1 {
-				t.Fatalf("lost-answer setup: queue=%+v sends=%v", read.queue, writes.sends)
-			}
-			if tc.before > 0 {
-				var intended time.Time
-				if err := r.p.QueryRow(t.Context(), `select intended_at from merge_bot_queue_actions where repo=$1 and number=1 and action='enqueue'`, stagingRepo).Scan(&intended); err != nil {
-					t.Fatal(err)
-				}
-				read.queue[0].EnqueuedAt = intended.Add(-tc.before).UTC().Truncate(time.Second)
-			}
-			r.step(t)
-			got := r.first(t)
-			if tc.adopted != (len(read.queue) == len(r.group.Members) && got.Verdict == mergebot.StagingPassed) || writes.sends[1] != 1 {
-				t.Fatalf("adopted=%t: queue=%+v sends=%v staging=%+v logs=%s", tc.adopted, read.queue, writes.sends, got, r.logs.String())
-			}
-		})
-	}
-}
-
-func queueWholeGroup(t *testing.T) (*stagingRig, *landingGitHub, *landingWrites) {
+// newLandingRig is a staging rig in land mode whose group of four has passed its staging, with the
+// stand-in GitHub wired as the landing's reads and writes. layers, if any, make a GitHub stack of
+// the group's members of those numbers, bottom first, in a repository whose stack route is proven.
+func newLandingRig(t *testing.T, layers ...int) (*stagingRig, *landingGitHub) {
 	t.Helper()
-	r, read, writes := newLandingRig(t)
-	r.step(t)
-	if len(read.queue) != len(r.group.Members) {
-		t.Fatalf("group did not enter: %+v", read.queue)
+	r := newStagingRig(t)
+	var stacks [][]int
+	if len(layers) > 1 {
+		for i := range r.group.Members {
+			if i > 0 && slices.Contains(layers, r.group.Members[i].Number) && slices.Contains(layers, r.group.Members[i-1].Number) {
+				r.group.Members[i].Lower = r.group.Members[i-1].Number
+			}
+		}
+		for i, n := range layers {
+			pr := &r.readiness.Snapshot.PullRequests[slices.IndexFunc(r.readiness.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == n })]
+			pr.Stack, pr.StackKnown = &mergewindow.StackPlace{Number: layers[0], Trunk: botBranch}, true
+			if i > 0 {
+				pr.BaseRef = fmt.Sprintf("branch-%d", layers[i-1])
+			}
+		}
+		stacks = append(stacks, layers)
+		r.b.Stacks = mergebot.Stacks{stagingRepo: true}
+		r.recordGroup(t)
 	}
-	return r, read, writes
+	g := wireLandingGitHub(r, stacks...)
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	// The step that passes the staging goes on to land it; it lands nothing without the lease, so
+	// each test starts from a passed staging whose landing has not begun.
+	lease := r.b.WindowLease
+	r.b.WindowLease = func(context.Context, func(context.Context) error) (bool, error) { return false, nil }
+	r.step(t)
+	r.b.WindowLease = lease
+	if got := r.first(t).Verdict; got != mergebot.StagingPassed {
+		t.Fatalf("staging verdict = %s", got)
+	}
+	if len(g.calls) != 0 {
+		t.Fatalf("the bot wrote to GitHub without the window lease: %v", g.calls)
+	}
+	return r, g
 }
 
-func TestMergeBotLandingStopsWhenAConfirmedEntryHasNoHistory(t *testing.T) {
-	r, read, _ := queueWholeGroup(t)
-	vanish(read, 1)
-	delete(read.timeline, 1)
-	r.step(t)
-	if r.first(t).Verdict != mergebot.StagingNotReady {
-		t.Fatalf("an entry that left with no attributable event kept the landing in flight: %+v", r.first(t))
+// landed is whether the staging ended as a whole landing: passed, ended, never discarded.
+func landed(t *testing.T, r *stagingRig) bool {
+	t.Helper()
+	s := r.first(t)
+	var discarded bool
+	if err := r.p.QueryRow(t.Context(), `select discarded_at is not null from merge_bot_stagings where repo=$1 and id=$2`, stagingRepo, s.ID).Scan(&discarded); err != nil {
+		t.Fatal(err)
 	}
+	return s.Verdict == mergebot.StagingPassed && !s.EndedAt.IsZero() && !discarded
 }
 
-// GitHub can report a merged entry's removal before its reason, or the pull request, reads as
-// merged: the landing reads the pull request again before it fails.
-func TestMergeBotLandingWaitsForAMergeReportedAfterItsRemoval(t *testing.T) {
-	r, read, writes := queueWholeGroup(t)
-	handRemove(t, read, 1, "github-merge-queue", "")
-	read.mergeOnRemoval[1] = true
-	r.step(t)
+func landingFailure(t *testing.T, r *stagingRig) string {
+	t.Helper()
 	var failure string
 	if err := r.p.QueryRow(t.Context(), `select landing_failure from merge_bot_stagings where repo=$1 and id=$2`, stagingRepo, r.first(t).ID).Scan(&failure); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.first(t); got.Verdict != mergebot.StagingPassed || !got.EndedAt.IsZero() || failure != "" || len(writes.dequeues) != 0 {
-		t.Fatalf("a merged member's removal event stopped the landing: failure=%q dequeues=%v staging=%+v", failure, writes.dequeues, got)
+	return failure
+}
+
+// Each member merges once, squashed, pinned to the head its staging tested, one at a time in the
+// staging's order; main's tree after the last merge is the tested tree, and the staging lands
+// (merge-queue-spike arms b and c).
+func TestMergeBotLandsDirectEachMemberPinnedToItsTestedHead(t *testing.T) {
+	r, g := newLandingRig(t)
+	r.step(t)
+	want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
+	if got := g.merges(); !slices.Equal(got, want) {
+		t.Fatalf("merges = %v, want %v", got, want)
 	}
+	if !landed(t, r) || g.commits[g.main].Tree != "tree" {
+		t.Fatalf("landing did not finish on the tested tree: staging=%+v main tree=%s calls=%v logs=%s", r.first(t), g.commits[g.main].Tree, g.calls, r.logs.String())
+	}
+	r.step(t)
+	if got := g.merges(); !slices.Equal(got, want) {
+		t.Fatalf("a landed staging merged again: %v", got)
+	}
+}
+
+// No pull request merges, and no head gets merge-bot, before the staging's check passed.
+func TestMergeBotLandsDirectNothingBeforeTheStagingPasses(t *testing.T) {
+	r := newStagingRig(t)
+	g := wireLandingGitHub(r)
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	r.g.mu.Lock()
+	for run := int64(100); run <= 3000; run += 100 {
+		r.g.jobs[run] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "in_progress"}}
+	}
+	r.g.mu.Unlock()
+	for range 3 {
+		r.step(t)
+	}
+	if s := r.first(t); s.Verdict != "" || len(g.calls) != 0 {
+		t.Fatalf("a staging whose run has not passed reached GitHub: staging=%+v calls=%v", s, g.calls)
+	}
+}
+
+// Main moved before the first merge by a push that is none of the bot's merges. The bot merges
+// nothing, posts no success, and the landing ends without landing, so the group is tested again on
+// the new main.
+func TestMergeBotLandsDirectNothingOnceMainMoved(t *testing.T) {
+	r, g := newLandingRig(t)
+	g.pushMain()
+	r.step(t)
+	if len(g.merges()) != 0 || landed(t, r) || !strings.Contains(landingFailure(t, r), "main") {
+		t.Fatalf("landing went on after main moved: merges=%v staging=%+v failure=%q logs=%s", g.merges(), r.first(t), landingFailure(t, r), r.logs.String())
+	}
+	for _, m := range r.group.Members {
+		if c := g.check(m.Head); c == "success" {
+			t.Fatalf("head %s holds merge-bot success after main moved", m.Head)
+		}
+	}
+}
+
+// Before its first merge the bot takes a main that moved to another commit holding the tree the
+// staging was built on; it merges on that commit, and the group lands.
+func TestMergeBotLandsDirectOnAMainThatMovedToTheBaseTree(t *testing.T) {
+	r, g := newLandingRig(t)
+	g.commits["same-tree"] = mergebot.Commit{Tree: "base-tree", Parents: []string{"base"}}
+	g.main = "same-tree"
+	r.step(t)
+	if first := g.commits["squash-1-of-1"]; len(g.merges()) != len(r.group.Members) || !landed(t, r) || len(first.Parents) != 1 || first.Parents[0] != "same-tree" {
+		t.Fatalf("main at the base tree: merges=%v staging=%+v failure=%q", g.merges(), r.first(t), landingFailure(t, r))
+	}
+}
+
+// A staging whose landing stopped supplies no tested tree: the bot merges nothing more of it.
+func TestMergeBotLandsDirectNothingFromADiscardedStaging(t *testing.T) {
+	r, g := newLandingRig(t)
+	if err := r.s.FailLanding(t.Context(), stagingRepo, r.first(t).ID, "stopped"); err != nil {
+		t.Fatal(err)
+	}
+	holdNewStagings(r)
+	r.step(t)
+	r.step(t)
+	if len(g.merges()) != 0 || landed(t, r) || r.first(t).EndedAt.IsZero() {
+		t.Fatalf("a discarded staging landed: merges=%v staging=%+v", g.merges(), r.first(t))
+	}
+}
+
+// Main moves between the bot's first and second merge: the first stays merged, no later member
+// merges, and no unmerged head is left with merge-bot success.
+func TestMergeBotLandsDirectStoppingWhenMainMovesBetweenMerges(t *testing.T) {
+	r, g := newLandingRig(t)
+	first := true
+	g.onMerge = func() {
+		if first {
+			first = false
+			g.commitN++
+			sha := fmt.Sprintf("outside-%d", g.commitN)
+			g.commits[sha] = mergebot.Commit{Tree: "outside", Parents: []string{g.main}}
+			g.main = sha
+		}
+	}
+	r.step(t)
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || landed(t, r) || !strings.Contains(landingFailure(t, r), "main") {
+		t.Fatalf("merges=%v staging=%+v failure=%q", got, r.first(t), landingFailure(t, r))
+	}
+	for _, m := range r.group.Members[1:] {
+		if g.check(m.Head) == "success" {
+			t.Fatalf("unmerged head %s holds merge-bot success", m.Head)
+		}
+	}
+}
+
+// A member's title is edited after its group passed, its head unchanged, so pr-title no longer
+// passes at that head and GitHub refuses the member's merge. The bot posts merge-bot failure on it,
+// stops the group and merges nothing more of it, so the rest go back for another test.
+func TestMergeBotReadyStopsOnATitleEdit(t *testing.T) {
+	r, g := newLandingRig(t)
+	g.editTitle(2)
+	r.step(t)
+	holdNewStagings(r)
+	r.step(t)
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) {
+		t.Fatalf("merges = %v, want #1 merged and #2's merge refused, nothing after", got)
+	}
+	if g.check("head-2") != "failure" || g.check("head-3") != "" || g.check("head-4") != "" {
+		t.Fatalf("merge-bot: head-2 %q head-3 %q head-4 %q", g.check("head-2"), g.check("head-3"), g.check("head-4"))
+	}
+	var discarded bool
+	if err := r.p.QueryRow(t.Context(), `select discarded_at is not null from merge_bot_stagings where repo=$1 and id=$2`, stagingRepo, r.first(t).ID).Scan(&discarded); err != nil {
+		t.Fatal(err)
+	}
+	if landed(t, r) || !discarded || !strings.Contains(landingFailure(t, r), "pr-title") {
+		t.Fatalf("the group was not stopped: staging=%+v discarded=%t failure=%q", r.first(t), discarded, landingFailure(t, r))
+	}
+}
+
+// A merge already done counts as the bot's own when the pull request merged at the head its
+// staging tested and main stands at that merge, on the commit the landing expected: GitHub applied
+// a merge whose answer the bot lost, and the bot neither merges it again nor fails. A merge at
+// another head, onto a parent other than the commit the bot read, or with main moved past it, is
+// none of the bot's, and the landing ends.
+func TestMergeBotLandsDirectCountingAMergeAlreadyDoneAsItsOwn(t *testing.T) {
+	t.Run("answer lost", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		g.lose[1] = true
+		r.step(t)
+		r.step(t)
+		want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
+		if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) {
+			t.Fatalf("lost answer: merges=%v want %v staging=%+v failure=%q logs=%s", got, want, r.first(t), landingFailure(t, r), r.logs.String())
+		}
+	})
+	for _, tc := range []string{"merged at another head", "merged onto another parent", "main moved past the merge"} {
+		t.Run(tc, func(t *testing.T) {
+			r, g := newLandingRig(t)
+			g.lose[1] = true
+			r.step(t)
+			switch tc {
+			case "merged at another head":
+				g.pulls[1].head = "pushed-before-the-merge"
+			case "merged onto another parent":
+				g.mu.Lock()
+				g.commits["squash-1-of-1"] = mergebot.Commit{Tree: g.commits["squash-1-of-1"].Tree, Parents: []string{"another-parent"}}
+				g.mu.Unlock()
+			case "main moved past the merge":
+				g.pushMain()
+			}
+			r.step(t)
+			if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || landed(t, r) || landingFailure(t, r) == "" {
+				t.Fatalf("%s: merges=%v staging=%+v failure=%q", tc, got, r.first(t), landingFailure(t, r))
+			}
+		})
+	}
+}
+
+// GitHub's auto-merge merges a pull request the moment the bot's merge-bot success passes on its
+// head, so GitHub refuses the bot's own merge of it. That merge, at the tested head with main
+// standing at it on the commit the landing expected, is the bot's own, and the group lands. Where
+// main moved past it before the bot read it, it is none of the bot's, and the landing ends.
+func TestMergeBotLandsDirectCountingAnAutoMergeOnItsPostAsItsOwn(t *testing.T) {
+	t.Run("main at the auto-merge", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		g.autoMerge[2] = true
+		r.step(t)
+		want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
+		if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) || !slices.Contains(g.calls, "auto-merge #2") {
+			t.Fatalf("auto-merge: merges=%v want %v staging=%+v failure=%q calls=%v", got, want, r.first(t), landingFailure(t, r), g.calls)
+		}
+	})
+	t.Run("main moved past the auto-merge", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		g.autoMerge[2] = true
+		g.onMerge = func() {
+			if g.applied[len(g.applied)-1] == 2 {
+				g.commitN++
+				sha := fmt.Sprintf("outside-%d", g.commitN)
+				g.commits[sha] = mergebot.Commit{Tree: "outside", Parents: []string{g.main}}
+				g.main = sha
+			}
+		}
+		r.step(t)
+		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) || landed(t, r) || landingFailure(t, r) == "" {
+			t.Fatalf("auto-merge then a push: merges=%v staging=%+v failure=%q", got, r.first(t), landingFailure(t, r))
+		}
+	})
+}
+
+// After the last merge main's tree must be the tested tree; where it is not, the staging ends
+// without landing and the bot says so (merge-queue-spike, arm c).
+func TestMergeBotLandsDirectCheckingMainsTreeAfterTheLastMerge(t *testing.T) {
+	r, g := newLandingRig(t)
+	g.wrongTree = true
+	r.step(t)
+	if len(g.merges()) != len(r.group.Members) || landed(t, r) || !strings.Contains(r.logs.String(), "another-tree") {
+		t.Fatalf("an untested tree on main landed: merges=%v staging=%+v logs=%s", g.merges(), r.first(t), r.logs.String())
+	}
+}
+
+// A GitHub stack lands with one merge-async call on its top layer, squashed and pinned to the top
+// layer's tested head, after merge-bot success on every layer and on no head of another unit
+// (merge-queue-spike, arms a, f1 and f1b). GitHub answers pending first: the bot waits for the
+// result before anything after the stack, and never merges a layer by itself.
+func TestMergeBotLandsDirectAStackWithOneMergeAsyncOnTheTopLayer(t *testing.T) {
+	r, g := newLandingRig(t, 2, 3)
+	g.pending = 1
+	r.step(t)
+	want := []string{"read main", "post #1 head-1 success", "merge #1 head-1", "read main", "post #2 head-2 success", "post #3 head-3 success", "merge-async #3 head-3"}
+	if !slices.Equal(g.calls, want) || landed(t, r) {
+		t.Fatalf("first step calls =\n%s\nwant\n%s", strings.Join(g.calls, "\n"), strings.Join(want, "\n"))
+	}
+	r.step(t)
+	r.step(t)
+	wantMerges := []string{"merge #1 head-1", "merge-async #3 head-3", "merge #4 head-4"}
+	if got := g.merges(); !slices.Equal(got, wantMerges) || !landed(t, r) {
+		t.Fatalf("merges=%v want %v staging=%+v failure=%q calls=%v", got, wantMerges, r.first(t), landingFailure(t, r), g.calls)
+	}
+}
+
+func TestMergeBotLandsDirectNeverWithoutTheWindowLease(t *testing.T) {
+	r, g := newLandingRig(t)
+	r.b.WindowLease = func(context.Context, func(context.Context) error) (bool, error) { return false, nil }
+	r.step(t)
+	if len(g.calls) != 0 || r.first(t).Verdict != mergebot.StagingPassed || !r.first(t).EndedAt.IsZero() {
+		t.Fatalf("landing ran without its lease: calls=%v staging=%+v", g.calls, r.first(t))
+	}
+}
+
+// Print and off leave a landing as it is; stage ends it and merges nothing.
+func TestMergeBotLandsDirectNothingOutsideLandMode(t *testing.T) {
+	for _, mode := range []string{mergebot.ModeOff, mergebot.ModePrint, mergebot.ModeStage} {
+		t.Run(mode, func(t *testing.T) {
+			r, g := newLandingRig(t)
+			r.b.Modes[stagingRepo] = mode
+			r.step(t)
+			if len(g.merges()) != 0 {
+				t.Fatalf("%s merged: %v", mode, g.merges())
+			}
+			if ended := !r.first(t).EndedAt.IsZero(); ended != (mode == mergebot.ModeStage) {
+				t.Fatalf("%s: staging ended=%t", mode, ended)
+			}
+		})
+	}
+}
+
+// A member whose head moved, that closed, or that merged outside the landing, and one no longer
+// ready, ends the landing before the bot merges it or posts merge-bot on it.
+func TestMergeBotLandsDirectRejectingChangedOrUnreadyMembersBeforeAnyMerge(t *testing.T) {
+	for _, kind := range []string{"moved", "closed", "merged", "private-names"} {
+		t.Run(kind, func(t *testing.T) {
+			r, g := newLandingRig(t)
+			switch kind {
+			case "moved":
+				g.pulls[1].head = "moved"
+			case "closed":
+				g.pulls[1].closed = true
+			case "merged":
+				g.pulls[1].merged, g.pulls[1].closed, g.pulls[1].mergeCommit = true, true, "someone-elses-merge"
+				g.commits["someone-elses-merge"] = mergebot.Commit{Tree: "someone-elses-tree", Parents: []string{"another-parent"}}
+			case "private-names":
+				r.readiness.Snapshot.RequiredChecks = append(r.readiness.Snapshot.RequiredChecks, "private-names")
+				r.readiness.Snapshot.PullRequests[0].SuccessfulChecks = []string{"ci-ok", "pr-title", "legion-verdict"}
+			}
+			r.step(t)
+			if len(g.merges()) != 0 || g.check("head-1") == "success" || r.first(t).Verdict != mergebot.StagingNotReady {
+				t.Fatalf("%s: merges=%v head-1 merge-bot=%q staging=%+v logs=%s", kind, g.merges(), g.check("head-1"), r.first(t), r.logs.String())
+			}
+		})
+	}
+}
+
+// Drain starts no merge: a landing in flight merges nothing more and ends; a stack merge GitHub is
+// running is waited for first.
+func TestMergeBotDrainMergesNothingNew(t *testing.T) {
+	t.Run("before any merge", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		r.b.Modes[stagingRepo] = mergebot.ModeDrain
+		r.step(t)
+		if len(g.merges()) != 0 || r.first(t).EndedAt.IsZero() || landed(t, r) {
+			t.Fatalf("drain: merges=%v staging=%+v", g.merges(), r.first(t))
+		}
+	})
+	t.Run("a stack merge running", func(t *testing.T) {
+		r, g := newLandingRig(t, 2, 3)
+		g.pending = 2
+		r.step(t)
+		r.b.Modes[stagingRepo] = mergebot.ModeDrain
+		r.step(t)
+		if !r.first(t).EndedAt.IsZero() {
+			t.Fatalf("drain ended a landing while its stack merge ran: %+v", r.first(t))
+		}
+		r.step(t)
+		r.step(t)
+		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge-async #3 head-3"}) || r.first(t).EndedAt.IsZero() || landed(t, r) {
+			t.Fatalf("drain: merges=%v staging=%+v", got, r.first(t))
+		}
+	})
 }

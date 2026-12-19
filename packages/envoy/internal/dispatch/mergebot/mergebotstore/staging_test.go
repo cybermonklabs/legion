@@ -15,7 +15,7 @@ import (
 func stagingFixture(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Staging) {
 	t.Helper()
 	s, p := openStore(t)
-	g := mergebot.Staging{Repo: "acme/widgets", ID: newID(t), Group: newID(t), BaseSHA: "base", Members: []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2", Lower: 1}}}
+	g := mergebot.Staging{Repo: "acme/widgets", ID: newID(t), Group: newID(t), BaseSHA: "base", Members: []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2", Lower: 1}}, StartedMode: mergebot.ModeLand}
 	if ok, err := s.StartStaging(t.Context(), g); !ok || err != nil {
 		t.Fatalf("StartStaging = %v, %v", ok, err)
 	}
@@ -180,6 +180,65 @@ func TestPassingLandingVerdictIsRecordedOnlyOnce(t *testing.T) {
 	}
 	if err := p.QueryRow(t.Context(), `select tested_at from merge_bot_stagings where repo=$1 and id=$2`, g.Repo, g.ID).Scan(&after); err != nil || !after.Equal(before) {
 		t.Fatalf("tested time moved from %v to %v: %v", before, after, err)
+	}
+}
+
+// A pass that ends in land keeps the staging in flight to land only when land started it. One
+// that stage started, or that started before the start mode was recorded, ends with no landing.
+func TestEndStagingKeepsAPassInFlightOnlyForAStagingLandStarted(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{mergebot.ModeLand, mergebot.ModeStage, ""} {
+		s, _ := openStore(t)
+		g := mergebot.Staging{Repo: "acme/widgets", ID: newID(t), Group: newID(t), BaseSHA: "base", Members: []mergebot.Member{{Number: 1, Head: "head-1"}}, StartedMode: mode}
+		if ok, err := s.StartStaging(t.Context(), g); !ok || err != nil {
+			t.Fatalf("StartStaging = %v, %v", ok, err)
+		}
+		if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 0, 0, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); !ok || err != nil {
+			t.Fatalf("passing verdict = %t %v", ok, err)
+		}
+		got, found, err := s.Staging(t.Context(), g.Repo, g.ID)
+		if err != nil || !found || got.Verdict != mergebot.StagingPassed || got.EndedAt.IsZero() != (mode == mergebot.ModeLand) {
+			t.Fatalf("a pass in land of a staging started under %q: %+v %t %v; want in flight only for land", mode, got, found, err)
+		}
+	}
+}
+
+// Land's tested-contents deduplication holds only against a staging land started and ended in land:
+// a land staging that passed in drain landed nothing, so land starts the same members at the same
+// base again. Stage still stands on that result, and land still stands on a land staging that
+// ended in land on a result.
+func TestLandStartsAgainWhatPassedInDrain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		verdict mergebot.StagingVerdict
+		ended   string
+		mode    string
+		starts  bool
+	}{
+		{"land after a pass in drain", mergebot.StagingPassed, mergebot.ModeDrain, mergebot.ModeLand, true},
+		{"stage after a pass in drain", mergebot.StagingPassed, mergebot.ModeDrain, mergebot.ModeStage, false},
+		{"land after a conflict in land", mergebot.StagingConflict, mergebot.ModeLand, mergebot.ModeLand, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s, _ := openStore(t)
+			members := []mergebot.Member{{Number: 1, Head: "head-1"}}
+			first := mergebot.Staging{Repo: "acme/widgets", ID: newID(t), Group: newID(t), BaseSHA: "base", Members: members, StartedMode: mergebot.ModeLand}
+			if ok, err := s.StartStaging(t.Context(), first); !ok || err != nil {
+				t.Fatalf("StartStaging = %v, %v", ok, err)
+			}
+			if ok, err := s.EndStaging(t.Context(), first.Repo, first.ID, 0, 0, row.verdict, nil, nil, row.ended); !ok || err != nil {
+				t.Fatalf("EndStaging = %v, %v", ok, err)
+			}
+			if got, found, err := s.Staging(t.Context(), first.Repo, first.ID); err != nil || !found || got.EndedMode != row.ended {
+				t.Fatalf("the ended staging reads ended in %q (found %t, %v), want %q", got.EndedMode, found, err, row.ended)
+			}
+			again := mergebot.Staging{Repo: first.Repo, ID: newID(t), Group: newID(t), BaseSHA: first.BaseSHA, Members: members, StartedMode: row.mode}
+			if ok, err := s.StartStaging(t.Context(), again); ok != row.starts || err != nil {
+				t.Fatalf("StartStaging = %v, %v; want %v", ok, err, row.starts)
+			}
+		})
 	}
 }
 
