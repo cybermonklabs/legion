@@ -20772,7 +20772,7 @@ describe("executeDispatchTool", () => {
           route: null,
           open_asks: [],
           children: [],
-          last_seq: 8,
+          last_seq: 9,
         });
       }
       if (target.pathname === "/api/v1/issues/DSP-42/events") {
@@ -21106,7 +21106,7 @@ describe("executeDispatchTool", () => {
           route: null,
           open_asks: [],
           children: [],
-          last_seq: 4,
+          last_seq: 5,
         });
       }
       if (target.pathname === "/api/v1/issues/DSP-42/events") {
