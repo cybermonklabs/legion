@@ -282,6 +282,7 @@ var proseRegistry = map[reflect.Type]map[string]proseMark{
 	reflect.TypeFor[deliveryRankRequest](): {
 		"returned": markIdentifier, "starting": markIdentifier, "holding": markIdentifier, "waiting": markIdentifier,
 	},
+	reflect.TypeFor[deliveryRankOrderRequest](): {"issues": markIdentifier},
 
 	// Settings, projects, deploys and credentials.
 	reflect.TypeFor[createProjectInput]():            {"key": markIdentifier, "name": markName, "default_assignee": markPerson},
