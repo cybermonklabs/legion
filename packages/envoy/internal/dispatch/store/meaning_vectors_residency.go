@@ -99,6 +99,18 @@ func ReadMeaningVectorIndexes(ctx context.Context, q Queryer, projects []string)
 // 288 CPUs, so a quiet server reads faster (the store README's "Exact reads of small projects").
 const MeaningVectorExactWindows = 10000
 
+// MeaningVectorRebuildCopies is the count of copies one hide deletes from one partition at which
+// the hiding transaction asks the index upkeep (INFRA-8789) to rebuild that partition's graph
+// (meaning_vectors_want_rebuild, applied by meaning_vectors_delete_copies and
+// meaning_vectors_embedding_delete_stmt, migration 20261215200438). It is the count at which a walk
+// near the deleted owner's content was measured to collapse, not a safety margin: on the
+// production-shaped seeded corpus's INFRA windows (149,457, graph m 48, ef_construction 400, the
+// arm's walk), 100 dead copies of one owner nearer the queries than every readable window left
+// recall@100 at 1.000, and 110 left the walk one document row and no comment (2026-12-19, store
+// README "Dead graph entries and recall"). The count is one hide's, not a sum over hides since the
+// last rebuild.
+const MeaningVectorRebuildCopies = 100
+
 // MeaningVectorReach is how a search's meaning arm of one kind reaches one project's copies.
 type MeaningVectorReach int
 

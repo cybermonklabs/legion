@@ -72,6 +72,33 @@ language sql stable as $$
      and coalesce(i.project_key, a.project_key) is not null
 $$;
 
+-- meaning_vectors_want_rebuild records, inside the calling transaction, a want of a rebuild of the
+-- graph of p_project's partition, as store.WantIndexUpkeep does: one row of index_upkeep_wants
+-- under the transaction's id and start, which a second want in the transaction leaves as it is,
+-- and nothing where the index upkeep (INFRA-8789) does not hold the partition: index_upkeep_tables
+-- has no row of it, or it has no valid HNSW index. The want carries the hiding transaction's id, so
+-- the upkeep serves it only with a rebuild whose snapshot is past the hide, and a hide that rolls
+-- back takes its want with it. store.TestAHideOfTCopiesAsksTheUpkeepForARebuild holds it beside
+-- store.WantIndexUpkeep on the same partitions.
+create function public.meaning_vectors_want_rebuild(p_project text) returns boolean
+language plpgsql as $$
+declare
+  v_table text := 'public.' || public.meaning_vectors_partition_name(p_project);
+begin
+  if not exists (select 1 from public.index_upkeep_tables where table_name = v_table)
+     or not exists (select 1 from pg_index i
+                      join pg_class x on x.oid = i.indexrelid
+                      join pg_am am on am.oid = x.relam
+                     where i.indrelid = to_regclass(v_table) and am.amname = 'hnsw' and i.indisvalid) then
+    return false;
+  end if;
+  insert into public.index_upkeep_wants (table_name, wanted_xid, wanted_at)
+  values (v_table, pg_current_xact_id(), now())
+  on conflict (table_name, wanted_xid) do nothing;
+  return true;
+end;
+$$;
+
 -- meaning_vectors_delete_copies deletes the copies of kind p_kind of the owners p_owners (their
 -- owner_id) after taking each owner's advisory key exclusively, the key meaning_vectors_sync holds
 -- shared and the fill tries exclusively: in the partition of p_project where it is named, and in
@@ -80,9 +107,17 @@ $$;
 -- plan time and locks no other. p_owner_keys are the owners' window keys as the advisory key names
 -- them (split_part(window id, '#', 1): an issue's key, a document's id, comment/<id>,
 -- message/<id>, ask/<id>), in the order of p_owners.
+--
+-- Where it deletes 100 copies or more from one partition (store.MeaningVectorRebuildCopies), it
+-- asks the index upkeep to rebuild that partition's graph (meaning_vectors_want_rebuild): 100 dead
+-- copies of one owner near a query left the walk's recall at 1.000 and 110 collapsed it to one row,
+-- on the production-shaped seeded corpus's INFRA windows (2026-12-19, store README "Dead graph
+-- entries and recall"). The count is this delete's alone, one hide's.
 create function public.meaning_vectors_delete_copies(p_project text, p_kind text, p_owners text[], p_owner_keys text[])
 returns void
 language plpgsql set plan_cache_mode = force_custom_plan as $$
+declare
+  r record;
 begin
   if coalesce(cardinality(p_owners), 0) = 0 then
     return;
@@ -90,10 +125,107 @@ begin
   perform pg_advisory_xact_lock(hashtextextended('meaning_vectors:' || p_kind || '/' || k.key, 0))
      from unnest(p_owner_keys) as k(key) order by k.key;
   if p_project is null then
-    delete from public.meaning_vectors where kind = p_kind and owner_id = any(p_owners);
+    for r in with deleted as (
+               delete from public.meaning_vectors where kind = p_kind and owner_id = any(p_owners) returning project_key
+             ) select project_key, count(*) as copies from deleted group by project_key loop
+      if r.copies >= 100 then
+        perform public.meaning_vectors_want_rebuild(r.project_key);
+      end if;
+    end loop;
   else
-    delete from public.meaning_vectors where project_key = p_project and kind = p_kind and owner_id = any(p_owners);
+    for r in with deleted as (
+               delete from public.meaning_vectors where project_key = p_project and kind = p_kind and owner_id = any(p_owners) returning project_key
+             ) select count(*) as copies from deleted loop
+      if r.copies >= 100 then
+        perform public.meaning_vectors_want_rebuild(p_project);
+      end if;
+    end loop;
   end if;
+end;
+$$;
+
+-- meaning_vectors_embedding_delete_stmt (20261212052520) as it was, and one addition: where a
+-- statement's delete of windows removes 100 copies or more from one partition whose owner is no
+-- longer of that partition's project - a post's soft delete removes its windows, whose copies go
+-- here rather than through meaning_vectors_delete_copies - it asks the index upkeep to rebuild that
+-- partition's graph, as meaning_vectors_delete_copies does for a hide's own delete. A delete of a
+-- readable owner's windows (an edit that drops blocks) asks for none: its new windows lie beside the
+-- dead entries, which do not trap a walk (store README "Dead graph entries and recall").
+create or replace function public.meaning_vectors_embedding_delete_stmt() returns trigger
+language plpgsql set plan_cache_mode = force_custom_plan as $$
+declare
+  v_owner record;
+  v_project text;
+  v_hidden bigint;
+begin
+  if not exists (
+    select 1 from deleted d
+     where d.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
+       and d.embedding is not null
+  ) then
+    return null;
+  end if;
+  if current_setting('transaction_isolation') <> 'read committed' then
+    raise exception 'meaning vector copies require read committed isolation' using errcode = '25001';
+  end if;
+  -- One advisory lock per distinct owner, not per row.
+  for v_owner in
+    select distinct d.kind, split_part(d.id, '#', 1) as owner
+      from deleted d
+     where d.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
+       and d.embedding is not null
+  loop
+    perform pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:' || v_owner.kind || '/' || v_owner.owner, 0));
+  end loop;
+  -- One delete per partition named by an owner's current project or a deleted row's project_key.
+  for v_project in
+    select o.project_key
+      from deleted d
+     cross join lateral public.meaning_vectors_owner(d.kind, d.id) o
+     where d.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
+       and d.embedding is not null
+    union
+    select d.project_key
+      from deleted d
+     where d.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
+       and d.embedding is not null and d.project_key is not null
+  loop
+    with gone as (
+      delete from public.meaning_vectors v
+       using (
+         select d.kind, d.id
+           from deleted d
+           left join lateral public.meaning_vectors_owner(d.kind, d.id) o on true
+          where d.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
+            and d.embedding is not null
+            and (o.project_key = v_project or d.project_key = v_project)
+       ) s
+       where v.kind = s.kind and v.id = s.id and v.project_key = v_project
+      returning v.kind, v.id
+    )
+    select count(*) into v_hidden
+      from gone g
+     where not exists (select 1 from public.meaning_vectors_owner(g.kind, g.id) o where o.project_key = v_project);
+    if v_hidden >= 100 then
+      perform public.meaning_vectors_want_rebuild(v_project);
+    end if;
+  end loop;
+  -- A statement that deletes a source and inserts it again with a vector (a data-modifying CTE)
+  -- leaves an embedded row under the deleted (kind, id) when this trigger runs. Queue its owner's
+  -- repair, as the per-row sync did; for an ordinary delete the row is gone and nothing is queued.
+  insert into public.meaning_vectors_owner_repairs (kind, owner_id)
+  select distinct d.kind,
+         case when d.kind = 'issue' then d.id else split_part(d.id, '#', 1) end
+    from deleted d
+   where d.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
+     and d.embedding is not null
+     and exists (
+       select 1 from public.embeddings e
+        where e.kind = d.kind and e.id = d.id
+          and e.embedding is not null and e.model is not null
+     )
+  on conflict do nothing;
+  return null;
 end;
 $$;
 
@@ -140,24 +272,13 @@ begin
 end;
 $$;
 
--- The hiding writes: each hard delete, and a post's soft delete. A soft delete's trigger reads
--- old's issue and document, which a soft delete leaves in place.
-create constraint trigger meaning_vectors_issue_hidden_delete after delete on public.issues
-deferrable initially deferred for each row execute function public.meaning_vectors_owner_hidden();
-create constraint trigger meaning_vectors_artifact_hidden_delete after delete on public.artifacts
-deferrable initially deferred for each row execute function public.meaning_vectors_owner_hidden();
-create constraint trigger meaning_vectors_comment_hidden after update of deleted_at on public.comments
-deferrable initially deferred for each row when (old.deleted_at is null and new.deleted_at is not null)
-execute function public.meaning_vectors_owner_hidden();
-create constraint trigger meaning_vectors_comment_hidden_delete after delete on public.comments
-deferrable initially deferred for each row when (old.deleted_at is null) execute function public.meaning_vectors_owner_hidden();
-create constraint trigger meaning_vectors_message_hidden after update of deleted_at on public.messages
-deferrable initially deferred for each row when (old.deleted_at is null and new.deleted_at is not null)
-execute function public.meaning_vectors_owner_hidden();
-create constraint trigger meaning_vectors_message_hidden_delete after delete on public.messages
-deferrable initially deferred for each row when (old.deleted_at is null) execute function public.meaning_vectors_owner_hidden();
-create constraint trigger meaning_vectors_ask_hidden_delete after delete on public.asks
-deferrable initially deferred for each row execute function public.meaning_vectors_owner_hidden();
+-- The hiding writes' triggers - each hard delete, and a post's soft delete - are created in the six
+-- migrations after this one, one existing table each (20261215200439 to 20261215200444), so that
+-- no migration holds SHARE ROW EXCLUSIVE on one owner table while it waits for another, and a
+-- write waits behind a migration for at most its lock_timeout
+-- (TestTheHidingTriggerMigrationsApplyBesideWritesInBothLockOrders). A hide that commits after
+-- this migration and before its table's trigger queues no repair and deletes no copy; migration
+-- 20261216122529, after them all, deletes every such copy.
 
 -- meaning_vectors_owner_changed (20261215213326) queues no repair for a hiding write: the write's
 -- own trigger deletes the owner's copies at its commit (meaning_vectors_owner_hidden). It is
@@ -276,11 +397,6 @@ begin
   return null;
 end;
 $$;
-create constraint trigger meaning_vectors_document_marked after insert or update of deleted_at, artifact_id on public.artifact_deletions
-deferrable initially deferred for each row when (new.deleted_at is not null)
-execute function public.meaning_vectors_document_marked();
-create trigger meaning_vectors_document_unmarked after update of deleted_at, artifact_id or delete on public.artifact_deletions
-for each row when (old.deleted_at is not null) execute function public.meaning_vectors_document_unmarked();
 
 -- An owner repair of this release copies at most 100 of the owner's windows a call
 -- (meaning_vectors_repair_owner_batch, with the limit store.RepairMeaningVectorOwners passes), so

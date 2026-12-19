@@ -1,29 +1,26 @@
--- 20261216122529_meaning_vectors_stale_copies.up.sql: deletes the copies an earlier write left
--- unreadable, the last statement of 20261215200438, which this follows.
---
--- The delete reads every row of meaning_vectors: over 1,010,147 synthetic copies it took 21.3 and
--- 21.4 s, 21.1 to 21.2 µs a copy, so about 90 s at the store README's 4.25 million windows, under
--- the runner's 5-minute statement bound. 20261215200438 creates the hiding triggers on issues,
--- artifacts, comments, messages, asks and artifact_deletions, each under SHARE ROW EXCLUSIVE on
--- its table, held to the end of its transaction: run there, the delete held every write to those tables
--- behind it for as long as it ran. Here it runs in a transaction of its own that creates no
--- trigger and alters no table: it takes ROW EXCLUSIVE on meaning_vectors and ACCESS SHARE on the
--- tables meaning_vectors_owner reads, so no read or write of those tables waits for it. A write
--- that deletes one of the stale copies it deletes waits on that copy's row lock until it commits.
---
--- The triggers are in place before it runs, so a write that hides an owner while it runs deletes
--- its owner's copies itself. No search walks a partition before this release's prewarm pass
--- records it (meaning_vectors_residency). The deleted copies' graph entries stay dead until the
--- index upkeep rebuilds the graph, as every delete's do: each was a copy the partition's readers
--- could read when the graph took it in, or one an earlier release's repair already queued.
-
--- The copies an earlier write left unreadable: every copy whose owner is not, as it is now, of the
+-- 20261216122529_meaning_vectors_stale_copies.up.sql: the progress of the background sweep that
+-- deletes the copies an earlier release left unreadable (store.SweepStaleMeaningVectorCopies, which
+-- the maintenance pass runs): every copy whose owner is not, as it is now, of the copy's
 -- partition's project.
-delete from public.meaning_vectors v
- where not exists (
-   select 1 from public.embeddings e
-    cross join lateral public.meaning_vectors_owner(e.kind, e.id) o
-    where e.kind = v.kind and e.id = v.id
-      and e.embedding is not null and e.model is not null
-      and o.project_key = v.project_key
- );
+--
+-- An earlier text of this migration ran that delete as one statement. On the corpus clone
+-- (2026-12-19, 350,809 copies in 22 partitions) it took 21.4 s deleting 2,666 stale copies and 15.3 s
+-- with nothing left to delete: 72% of its cost is the scan, about 43.6 µs a copy on a loaded box,
+-- so at production's 6.6M copies about 290 s, beside the runner's 5-minute statement bound, though
+-- production holds nothing for it to delete (read through INFRA's controller, 2026-12-19). The
+-- sweep reads the copies in owner order a batch at a time, each batch in a transaction of its own,
+-- and records its cursor here, so a restart resumes where it stopped and a finished sweep costs one
+-- read of this row a pass.
+--
+-- One row: the owner order's last (kind, owner_id) a batch finished, null before the first, and
+-- done once a batch found no owner after it. The table is new, so the migration locks no existing
+-- table.
+create table public.meaning_vectors_stale_sweep (
+  singleton boolean primary key default true check (singleton),
+  after_kind text,
+  after_owner text,
+  done boolean not null default false,
+  done_at timestamptz,
+  check ((after_kind is null) = (after_owner is null))
+);
+insert into public.meaning_vectors_stale_sweep default values;

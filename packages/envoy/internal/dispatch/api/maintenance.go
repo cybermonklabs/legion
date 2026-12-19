@@ -77,7 +77,8 @@ func runMaintenanceSweepOn(
 // record sweep, in that order, then the owed deliveries' resume where resumeDeliveries is not nil.
 // Each sweep's failure is logged and the next still runs. A test triggers one pass by calling it,
 // rather than running the loop on an interval shortened to bring a tick sooner.
-// The meaning-vector owner repair also runs between the answer run and search record sweeps.
+// The meaning-vector owner repair also runs between the answer run and search record sweeps, and
+// after it one bounded pass of the stale meaning-vector copy sweep, which costs one read once done.
 func maintenancePass(ctx context.Context, pool *store.Pool, resumeDeliveries func(context.Context) error) {
 	if err := sweepRequestKeys(ctx, pool); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)
@@ -99,6 +100,13 @@ func maintenancePass(ctx context.Context, pool *store.Pool, resumeDeliveries fun
 		}
 	} else if count > 0 {
 		slog.Info("dispatch: meaning vector owners repaired", "count", count)
+	}
+	if deleted, _, err := store.SweepStaleMeaningVectorCopies(ctx, pool); err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("dispatch: stale meaning vector copy sweep failed; a later pass resumes it", "error", err)
+		}
+	} else if deleted > 0 {
+		slog.Info("dispatch: stale meaning vector copies deleted", "count", deleted)
 	}
 	if err := sweepSearchRecords(ctx, pool); err != nil {
 		slog.Warn("dispatch: search record sweep failed", "error", err)

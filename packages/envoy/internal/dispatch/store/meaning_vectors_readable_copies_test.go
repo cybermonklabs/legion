@@ -3,8 +3,8 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -337,28 +337,16 @@ func TestAHideBesideAnInFlightVectorWriteOfItsPostDoesNotDeadlock(t *testing.T) 
 	}
 }
 
-// TestTheStaleCopyDeleteHoldsNoLockAWriterWaitsFor holds the migration that deletes the copies an
-// earlier write left unreadable, a statement over every row of meaning_vectors that takes minutes
-// at the store README's size, to a transaction holding no lock a read or write of the owner tables
-// waits for: applied to a database at the version before it, in a transaction left open, it holds
-// nothing on issues, artifacts, comments, messages, asks or artifact_deletions but ACCESS SHARE,
-// and nothing on any table past ROW EXCLUSIVE. The control applies 20261215200438, which creates
-// the hiding triggers, the same way: it holds SHARE ROW EXCLUSIVE on all six, which every write to
-// them waits for, so a delete run inside it held those writes for as long as it ran.
-func TestTheStaleCopyDeleteHoldsNoLockAWriterWaitsFor(t *testing.T) {
+// TestEachHidingTriggerMigrationLocksItsOwnerTableAlone holds each hiding trigger migration
+// (20261215200439 to 20261215200444), applied to a database at the version before it in a
+// transaction left open, to SHARE ROW EXCLUSIVE on its one owner table, which every write to it
+// waits for, and on no other owner table. The control applies 20261215200438, the functions' and the
+// repair queue's migration, the same way: it holds SHARE ROW EXCLUSIVE on no owner table, so the
+// read can tell a migration that locks one from one that locks none.
+func TestEachHidingTriggerMigrationLocksItsOwnerTableAlone(t *testing.T) {
 	t.Parallel()
-	const marker = "-- The copies an earlier write left unreadable"
 	owners := []string{"artifact_deletions", "artifacts", "asks", "comments", "issues", "messages"}
 	migrations := shippedMigrations(t)
-	var deleting []int
-	for i, migration := range migrations {
-		if strings.Contains(migration.SQL, marker) {
-			deleting = append(deleting, i)
-		}
-	}
-	if len(deleting) != 1 || deleting[0] == 0 {
-		t.Fatalf("migrations %v hold %q; want one, after another", deleting, marker)
-	}
 	// locks applies migration to a database at the version before it, in a transaction left open,
 	// and answers the modes its backend then holds on each table of the public schema.
 	locks := func(t *testing.T, at int) map[string][]string {
@@ -392,24 +380,6 @@ func TestTheStaleCopyDeleteHoldsNoLockAWriterWaitsFor(t *testing.T) {
 		}
 		return held
 	}
-	t.Run("the stale copies' migration", func(t *testing.T) {
-		t.Parallel()
-		held := locks(t, deleting[0])
-		if len(held) == 0 {
-			t.Fatalf("%s held no lock on any table, so this reads nothing", migrations[deleting[0]].Name)
-		}
-		for table, modes := range held {
-			allowed := []string{"AccessShareLock", "RowShareLock", "RowExclusiveLock"}
-			if slices.Contains(owners, table) {
-				allowed = []string{"AccessShareLock"}
-			}
-			for _, mode := range modes {
-				if !slices.Contains(allowed, mode) {
-					t.Errorf("%s holds %s on %s while its delete runs", migrations[deleting[0]].Name, mode, table)
-				}
-			}
-		}
-	})
 	t.Run("control: 20261215200438", func(t *testing.T) {
 		t.Parallel()
 		at := slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version == 20261215200438 })
@@ -417,10 +387,32 @@ func TestTheStaleCopyDeleteHoldsNoLockAWriterWaitsFor(t *testing.T) {
 			t.Fatal("no migration 20261215200438 after another")
 		}
 		held := locks(t, at)
-		for _, table := range owners {
-			if !slices.Contains(held[table], "ShareRowExclusiveLock") {
-				t.Errorf("control: 20261215200438 holds %v on %s, want SHARE ROW EXCLUSIVE", held[table], table)
+		if len(held) == 0 {
+			t.Fatal("20261215200438 held no lock on any table, so this reads nothing")
+		}
+		for _, owner := range owners {
+			if slices.Contains(held[owner], "ShareRowExclusiveLock") {
+				t.Errorf("control: 20261215200438 holds SHARE ROW EXCLUSIVE on %s", owner)
 			}
 		}
 	})
+	for version, table := range map[int]string{
+		20261215200439: "issues", 20261215200440: "artifacts", 20261215200441: "comments",
+		20261215200442: "messages", 20261215200443: "asks", 20261215200444: "artifact_deletions",
+	} {
+		t.Run(fmt.Sprintf("%d", version), func(t *testing.T) {
+			t.Parallel()
+			at := slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version == version })
+			if at <= 0 {
+				t.Fatalf("no migration %d after another", version)
+			}
+			held := locks(t, at)
+			for _, owner := range owners {
+				locked := slices.Contains(held[owner], "ShareRowExclusiveLock")
+				if locked != (owner == table) {
+					t.Errorf("%d holds %v on %s; want SHARE ROW EXCLUSIVE on %s alone", version, held[owner], owner, table)
+				}
+			}
+		})
+	}
 }
