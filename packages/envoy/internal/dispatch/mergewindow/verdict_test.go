@@ -47,7 +47,7 @@ type issueResults struct {
 	unread   map[string]bool
 }
 
-func (r *issueResults) at(_ context.Context, issue, _, _, _ string, _ int) (mergebot.IssueResults, error) {
+func (r *issueResults) at(_ context.Context, issue, _, _, _ string, _ int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.unread[issue] {
