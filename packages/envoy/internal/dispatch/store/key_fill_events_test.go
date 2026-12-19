@@ -503,38 +503,98 @@ func TestADocumentReKeyTakesItsReferencesEvents(t *testing.T) {
 	}
 }
 
-// TestASessionsOwnEventAndItsPlacementSerialize: a session's own event (a user_agent_state.updated
-// of ses_free) and ses_free's placement in PRIV, each on its own connection, in both orders, leave
-// the event at PRIV. Insert first: the insert holds the session's advisory lock shared, the
-// placement waits for it (dispatch_lock_session_key) and then re-keys the committed event. Placement
-// first: the placement holds the lock exclusive, the insert waits for it in its key trigger and then
-// reads the placed session.
+// TestAnEventKeyedFromASessionAndItsPlacementOrTieSerialize: an event whose key derives from
+// ses_free and a write that changes ses_free's key, each on its own connection, in both orders,
+// leave the event at the session's new key: a session's own event (a user_agent_state.updated) with
+// the session's placement in PRIV and with its tie to carol, and an event of its conversation file
+// with the tie. Event first: the insert holds the session's advisory lock shared
+// (dispatch_lock_event_session), the placement or tie waits for it (dispatch_lock_session_key) and
+// then re-keys the committed event. Write first: the placement or tie holds the lock exclusive, and
+// the insert waits for it in its key trigger and then reads the new key. A file's event needs the
+// lock for a tie: a tie re-keys the file's parties alone, a write its `for key share` does not wait
+// on.
 //
-// Control: agent_sessions_lock_session_key_placed not made fails both orders at the event's keys.
-// The placement-first order reads it alone on the controls branch: the insert-first order also needs
-// the placement's re-key, which mutations 12 and 14 take away.
-func TestASessionsOwnEventAndItsPlacementSerialize(t *testing.T) {
+// Controls: agent_sessions_lock_session_key_placed not made fails the own event's placement cases,
+// and session_owners_lock_session_key not made the tie cases, at the event's keys. The write-first
+// order reads each alone on the controls branch: the event-first order also needs the re-key that
+// mutations 12 and 14 take away. TestAnEventKeyedFromASessionHoldsItsSessionLock reads the file
+// event's own lock.
+func TestAnEventKeyedFromASessionAndItsPlacementOrTieSerialize(t *testing.T) {
 	t.Parallel()
-	insert := `insert into events (seq, type, actor, payload, notify)
-		values (0, 'user_agent_state.updated', '{"kind":"user","id":"alice"}', '{"login":"alice","session_id":"ses_free","seed":"race session"}', false)`
+	own := `insert into events (seq, type, actor, payload, notify)
+		values (0, 'user_agent_state.updated', '{"kind":"user","id":"alice"}', '{"login":"alice","session_id":"ses_free","seed":"race"}', false)`
+	file := `insert into events (artifact_id, seq, type, actor, payload, notify)
+		select id, 2, 'artifact.version', '{"kind":"session","id":"ses_free"}', '{"seed":"race"}', false
+		from artifacts where session_id = 'ses_free'`
 	place := `insert into agent_sessions (id, project_key) values ('ses_free', 'PRIV')`
-	for _, order := range []struct{ name, first, second string }{
-		{"insert first", insert, place},
-		{"placement first", place, insert},
+	tie := `insert into session_owners (session_id, login) values ('ses_free', 'carol')`
+	placed := []string{"PRIV", keyNull, keyNull}
+	tied := []string{keyNull, "session:ses_free", "{session:ses_free,person:bob,person:carol}"}
+	for _, race := range []struct {
+		name, first, second string
+		want                []string
+	}{
+		{"own event before placement", own, place, placed},
+		{"placement before own event", place, own, placed},
+		{"own event before tie", own, tie, tied},
+		{"tie before own event", tie, own, tied},
+		{"file event before tie", file, tie, tied},
+		{"tie before file event", tie, file, tied},
 	} {
-		t.Run(order.name, func(t *testing.T) {
+		t.Run(race.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			database := openMigratedTestStore(t, latestVersion)
 			seedKeyWorld(t, ctx, database)
 			first, firstPID := beginOpen(t, ctx, database, "the first write's transaction")
-			keyExec(t, ctx, first, "write first", order.first)
-			if err := whileOpenRuns(t, ctx, database, first, firstPID, "the second write", order.second); err != nil {
+			keyExec(t, ctx, first, "write first", race.first)
+			if err := whileOpenRuns(t, ctx, database, first, firstPID, "the second write", race.second); err != nil {
 				t.Fatalf("write second: %v", err)
 			}
-			want := []string{"PRIV", keyNull, keyNull}
-			if got := readKeys(t, ctx, database.Pool, "events", `payload->>'seed' = 'race session'`, eventSubject); !slices.Equal(got, want) {
-				t.Errorf("%s, the session's event keys %v are %v, want %v", order.name, eventSubject, got, want)
+			if got := readKeys(t, ctx, database.Pool, "events", `payload->>'seed' = 'race'`, eventSubject); !slices.Equal(got, race.want) {
+				t.Errorf("%s, the event keys %v are %v, want %v", race.name, eventSubject, got, race.want)
+			}
+		})
+	}
+}
+
+// TestAnEventKeyedFromASessionHoldsItsSessionLock: each row whose key derives from ses_free holds
+// the session's advisory lock shared in the transaction that writes it (dispatch_lock_event_session),
+// read from pg_locks in that transaction: a session's own event, an event of its conversation file,
+// a references.published event that names the file, and the expiry of a copy of the file's event.
+//
+// Control: dispatch_lock_event_session taking no lock for a document's event fails the file, the
+// references and the expiry cases.
+func TestAnEventKeyedFromASessionHoldsItsSessionLock(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, insert string }{
+		{"session's own event", `insert into events (seq, type, actor, payload, notify)
+			values (0, 'user_agent_state.updated', '{"kind":"user","id":"alice"}', '{"login":"alice","session_id":"ses_free","seed":"lock"}', false)`},
+		{"file event", `insert into events (artifact_id, seq, type, actor, payload, notify)
+			select id, 2, 'artifact.version', '{"kind":"session","id":"ses_free"}', '{"seed":"lock"}', false
+			from artifacts where session_id = 'ses_free'`},
+		{"file references event", `insert into events (seq, type, actor, payload, notify)
+			select 0, 'references.published', '{"kind":"session","id":"ses_free"}', jsonb_build_object('artifact_id', a.id, 'version', 2, 'seed', 'lock'), false
+			from artifacts a where a.session_id = 'ses_free'`},
+		{"expiry of a file event's copy", `insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)
+			select id, 'reviewer', 1, 17, 'lock', now(), now(), null, null from events where payload->>'seed' = 'conversation file'`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := openMigratedTestStore(t, latestVersion)
+			seedKeyWorld(t, ctx, database)
+			tx, _ := beginOpen(t, ctx, database, "the write's transaction")
+			keyExec(t, ctx, tx, "write the "+row.name, row.insert)
+			var held int
+			if err := tx.QueryRow(ctx, `select count(*) from pg_locks
+				where pid = pg_backend_pid() and locktype = 'advisory' and mode = 'ShareLock' and granted
+					and classid::text::bigint = (hashtext('dispatch-session-key')::bigint & 4294967295)
+					and objid::text::bigint = (hashtext('ses_free')::bigint & 4294967295)`).Scan(&held); err != nil {
+				t.Fatalf("read the locks the write holds: %v", err)
+			}
+			if held != 1 {
+				t.Errorf("writing the %s holds %d shared advisory locks on ses_free, want 1", row.name, held)
 			}
 		})
 	}

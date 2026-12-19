@@ -19,12 +19,15 @@
 --   and document-keyed key trigger does (20261217062945, 20261218184331), so an insert and the move
 --   of the issue or the document serialize and the move's re-key (20261219003939, 20261219003940)
 --   sees the row.
--- - dispatch_keys_of_event takes, for a session's own event, the advisory lock on its session
---   shared (pg_advisory_xact_lock_shared on hashtext('dispatch-session-key') and the session's
---   hashtext), in a statement before the one that reads the session's key, so it reads that key
---   after any placement or tie it waited on; a placement and a tie take the same lock exclusive
---   (dispatch_lock_session_key, 20261219003942), so one that waited on the insert re-keys the
---   committed event.
+-- - dispatch_lock_event_session takes, for an event whose key derives from a session, the advisory
+--   lock on that session shared (pg_advisory_xact_lock_shared on hashtext('dispatch-session-key')
+--   and the session's hashtext): a session's own event, an event of a conversation file, and a
+--   references.published event that names a conversation file. Both key triggers run it in a
+--   statement before any other lock and before the one that reads the key, so a row reads its key
+--   after any placement or tie it waited on; a placement and a tie take the same lock exclusive,
+--   before they lock any row (dispatch_lock_session_key, 20261219003942), so one that waited on an
+--   insert re-keys the committed row. Taking it before the document's `for key share` keeps one
+--   order of the two locks for every writer.
 -- - dispatch_keys_from_event writes owner and parties only where its argument is 'owner':
 --   project_access_changes holds a column named owner already, the project owner's login.
 -- - dispatch_session_subject_of_event(type, payload) is the session an event of no owner is the
@@ -161,19 +164,42 @@ end $$;
 revoke execute on function public.dispatch_subject_of_event(text, text, uuid, text, jsonb) from public;
 grant execute on function public.dispatch_subject_of_event(text, text, uuid, text, jsonb) to dispatch_app;
 
+create function public.dispatch_lock_event_session(event_project_key text, event_issue_key text, event_artifact_id uuid,
+	event_type text, event_payload jsonb) returns void
+language plpgsql security definer set search_path = pg_catalog, public
+as $$
+declare
+  uuid_form constant text := '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+  session text;
+begin
+  if event_project_key is not null or event_issue_key is not null then
+    return;
+  end if;
+  if event_artifact_id is not null then
+    session := (select a.session_id from public.artifacts a where a.id = event_artifact_id);
+  elsif event_type = 'references.published' and event_payload ->> 'artifact_id' ~* uuid_form then
+    session := (select a.session_id from public.artifacts a where a.id = (event_payload ->> 'artifact_id')::uuid);
+  else
+    session := public.dispatch_session_subject_of_event(event_type, event_payload);
+  end if;
+  if session is not null then
+    perform pg_advisory_xact_lock_shared(hashtext('dispatch-session-key'), hashtext(session));
+  end if;
+end $$;
+revoke execute on function public.dispatch_lock_event_session(text, text, uuid, text, jsonb) from public;
+grant execute on function public.dispatch_lock_event_session(text, text, uuid, text, jsonb) to dispatch_app;
+
 create function public.dispatch_keys_of_event() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public
 as $$
 declare
   issue_project text;
 begin
+  perform public.dispatch_lock_event_session(new.project_key, new.issue_key, new.artifact_id, new.type, new.payload);
   if new.issue_key is not null then
     select i.project_key into issue_project from public.issues i where i.key = new.issue_key for key share;
   elsif new.artifact_id is not null then
     perform 1 from public.artifacts a where a.id = new.artifact_id for key share;
-  elsif new.project_key is null and public.dispatch_session_subject_of_event(new.type, new.payload) is not null then
-    perform pg_advisory_xact_lock_shared(hashtext('dispatch-session-key'),
-      hashtext(public.dispatch_session_subject_of_event(new.type, new.payload)));
   end if;
   select s.subject_project, s.subject_owner, s.subject_parties
   into new.subject_project, new.subject_owner, new.subject_parties
@@ -192,6 +218,8 @@ declare
   event_owner text;
   event_parties text[];
 begin
+  perform public.dispatch_lock_event_session(e.project_key, e.issue_key, e.artifact_id, e.type, e.payload)
+  from public.events e where e.id = new.event_id;
   perform 1 from public.events e join public.issues i on i.key = e.issue_key
   where e.id = new.event_id
   for key share of i;

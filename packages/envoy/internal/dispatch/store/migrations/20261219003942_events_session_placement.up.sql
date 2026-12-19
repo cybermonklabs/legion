@@ -22,19 +22,22 @@
 -- dispatch_rekey_document_events does. A message's events take their message's key, which a
 -- session's placement re-keys with the message (slice 6k), so this leaves them out.
 --
--- An event of a session's own inserted while the session is placed or tied must not keep the key the
--- session had: its key trigger reads the session under its snapshot, and the placement's re-key
--- cannot see the uncommitted event. dispatch_lock_session_key, run BEFORE each placement and tie,
--- takes an advisory lock on the session exclusive (pg_advisory_xact_lock on
--- hashtext('dispatch-session-key') and the session's hashtext), which dispatch_keys_of_event
--- (20261219003933) takes shared for a session's own event before it reads the session's key. So an
--- insert that came first makes the placement wait until it commits, and the placement's re-key then
--- sees the event; a placement that came first makes the insert wait, and the insert then reads the
--- placed session. A row lock `for key share` cannot do this: a first placement inserts the session's
--- row, which no insert of an event could lock beforehand, and a tie inserts into session_owners. The
--- lock is the session's alone, so it holds up no write of another session, and only a placement or
--- a tie of that session waits on an insert. A file's events rest on the file's row lock and on the
--- key-fill driver's repair pass (plan ledger H96).
+-- An event whose key derives from a session, inserted while the session is placed or tied, must not
+-- keep the key the session had: its key trigger reads the session under its snapshot, and the
+-- placement's re-key cannot see the uncommitted event. Such an event is a session's own, an event of
+-- one of its conversation files, or a references.published event that names one, and the copy
+-- expiries of all three. dispatch_lock_session_key, run BEFORE each placement and tie, takes an
+-- advisory lock on the session exclusive (pg_advisory_xact_lock on hashtext('dispatch-session-key')
+-- and the session's hashtext), which dispatch_lock_event_session (20261219003933) takes shared in
+-- each event key trigger before it locks any row or reads the key. So an insert that came first
+-- makes the placement wait until it commits, and the placement's re-key then sees the event; a
+-- placement that came first makes the insert wait, and the insert then reads the placed session. A
+-- row lock `for key share` cannot do this: a first placement inserts the session's row, which no
+-- insert of an event could lock beforehand, a tie inserts into session_owners, and a tie re-keys a
+-- file's parties alone, a write that `for key share` does not wait on. The lock is the session's
+-- alone, so it holds up no write of another session, and only a placement or a tie of that session
+-- waits on an insert. The key-fill driver's repair pass (plan ledger H96) is the backstop for a
+-- document's or an issue's move alone.
 --
 -- dispatch_rekey_session_events runs both re-keys. Each trigger's argument names the column of the
 -- written row that holds the session's id. The triggers here fire on agent_sessions before (the
