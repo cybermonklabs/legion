@@ -371,32 +371,3 @@ func holding(lines []string, parts ...string) []string {
 		return slices.ContainsFunc(parts, func(part string) bool { return !strings.Contains(line, part) })
 	})
 }
-
-// proofModules are the module notes of the proof's fixtures: an order with lib, a platform, a
-// domain module with its family and events file, a module that owns a file of a shared directory,
-// and app and loadtest.
-func proofModules() map[string]*moduleSpec {
-	return map[string]*moduleSpec{
-		"lib":      {nil, []string{claimPath("text"), tables.WireRoot, tables.WireRoot + "/events"}},
-		"platform": {[]string{"dispatch-lib"}, []string{claimPath("outbox")}},
-		"projects": {[]string{"dispatch-lib", "dispatch-platform"}, []string{claimPath("access"), tables.WireRoot + "/projects", tables.WireRoot + "/events/projects.go"}},
-		"asks":     {[]string{"dispatch-lib", "dispatch-platform", "dispatch-projects"}, []string{claimPath("asks"), tables.WireRoot + "/asks", tables.WireRoot + "/events/asks.go"}},
-		"deploys":  {[]string{"dispatch-lib"}, []string{tables.EnvoyTree + "/internal/cistore/reader.go"}},
-		"app":      {[]string{"dispatch-lib", "dispatch-platform", "dispatch-projects", "dispatch-asks", "dispatch-deploys"}, []string{claimPath("app"), tables.EnvoyTree + "/cmd/dispatch"}},
-		"loadtest": {[]string{"dispatch-lib"}, []string{tables.EnvoyTree + "/loadtest"}},
-	}
-}
-
-func proofFiles() map[string]string {
-	return map[string]string{
-		claimPath("text/text.go"):                         "package text\n",
-		claimPath("outbox/outbox.go"):                     "package outbox\n",
-		claimPath("access/access.go"):                     "package access\n",
-		claimPath("asks/asks.go"):                         "package asks\n",
-		claimPath("app/app.go"):                           "package app\n",
-		tables.EnvoyTree + "/cmd/dispatch/main.go":        "package main\n",
-		tables.EnvoyTree + "/loadtest/loadtest.go":        "package loadtest\n",
-		tables.EnvoyTree + "/internal/cistore/reader.go":  "package cistore\n",
-		tables.EnvoyTree + "/internal/cistore/cistore.go": "package cistore\n",
-	}
-}
