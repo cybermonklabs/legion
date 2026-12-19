@@ -131,7 +131,7 @@ func (kv KeyValue) DefaultWait() time.Duration {
 // It is the JetStream MaxWait the listener and Dispatch open their legacy handles
 // with, so a read moved off the legacy handle waits no longer than it did there, and no less,
 // whatever MaxWait the legacy handle carries. A start that sends a request again because the
-// server left it unanswered takes that bound once per send (SentAgain, wrapKeyValue for a
+// server left it unanswered takes that bound once per send (sentAgain, wrapKeyValue for a
 // start's caller), so the bound is one send's and not one step's: what a step of EnsureKeyValue
 // costs is counted in that function's doc. A deadline the bus arms from it runs on the clock of
 // the client that owns the connection (WithClock, clientOwning), through clock.WithShownTimeout so
@@ -260,7 +260,7 @@ func WrapKeyValue(conn *nats.Conn, kv nats.KeyValue) (KeyValue, error) {
 
 // startSendsAgain and oneSend are wrapKeyValue's sendAgain, named at the call so the two readings
 // of an unanswered handle open are told apart where they are chosen: a program's start sends the
-// open again (SentAgain), and every other caller sends it once.
+// open again (sentAgain), and every other caller sends it once.
 const (
 	startSendsAgain = true
 	oneSend         = false
@@ -1761,7 +1761,7 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 // made during a handshake under a ctx that ends sooner answers once ConnLockWait has passed. A read
 // left running when Bounded returns ends when nats.go lets the lock go, and changes nothing.
 //
-// A start's waits on the cluster pass a nil conn (SentAgain, limitedRead, updateStream and the
+// A start's waits on the cluster pass a nil conn (sentAgain, limitedRead, updateStream and the
 // stream ensure's migrate and purge): their requests go through a JetStream context that names a
 // send nats.go refuses while it reconnects (namedRequests), so such a send fails at once as
 // ErrReconnecting, and the step ends on that answer as it ends on any answer that is not a silence

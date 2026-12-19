@@ -361,7 +361,7 @@ func clockOwning(conn *nats.Conn) clock.Clock {
 // request's whole wait, RequestTimeout for a start, on a request refused at once.
 //
 // A request the connection's grant does not cover is refused however often it is sent, so naming
-// the refusal is also what keeps it from being sent again: SentAgain stops at the first answer
+// the refusal is also what keeps it from being sent again: sentAgain stops at the first answer
 // that is not unanswered, so a step wrapped in this makes one send and ends with an error naming
 // the subject the server refused. send is one request, and subjects are the subjects that request
 // can be sent to, each matched as it is sent (deniedPublishOf). A call that makes several requests

@@ -131,7 +131,7 @@ func raiseAsAnotherProgram(t *testing.T, ctx context.Context, js nats.JetStreamC
 
 // rowRead reads stream until a read is answered. Each read takes a context of its own, cut to
 // RequestTimeout and to ctx, the row's deadline, and ends with it, so a read the server leaves
-// unanswered (a member answers some reads with nothing at all, SentAgain) ends before the next is
+// unanswered (a member answers some reads with nothing at all, sentAgain) ends before the next is
 // sent, and is logged. An answer that is an error, or the end of ctx, fails the row.
 func rowRead(t *testing.T, ctx context.Context, js nats.JetStreamContext, stream string) *nats.StreamInfo {
 	t.Helper()
@@ -386,7 +386,7 @@ func TestAStartThatFindsAJustRaisedStreamAnswersOnceItHasALeader(t *testing.T) {
 // out under a context the row ends the moment creates, a listener on the same connection, sees the
 // create reach the server, and it answers context.DeadlineExceeded, as a send whose wait ran out
 // does, whatever the server sent back. So the server has taken the first create, its answer never
-// reaches the start, and the start sends the create again (SentAgain), on any machine. It records
+// reaches the start, and the start sends the create again (sentAgain), on any machine. It records
 // whether an answer the start took for a create sent again named no leader (answeredNoLeader).
 type earlyAnswerJetStream struct {
 	nats.JetStreamContext

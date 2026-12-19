@@ -130,7 +130,7 @@ func waitClockOf(ctx context.Context) clock.Clock {
 //
 // bucketAppliedInterval is short against that 206 ms, so the wait ends within a small fraction of
 // the catch-up it waits out, and each miss is one STREAM.INFO a member answers from memory. It is
-// also the pause between two sends of a request the server left unanswered (SentAgain) and between
+// also the pause between two sends of a request the server left unanswered (sentAgain) and between
 // two reads of a raised stream's copies (awaitReplicasCurrent).
 const bucketAppliedInterval = 25 * time.Millisecond
 
@@ -214,7 +214,7 @@ func awaitStreamLeader(ctx context.Context, logger *slog.Logger, js nats.JetStre
 // member that has not yet applied a create, which answers "stream not found" for it
 // (bucketAppliedInterval): after a create (streamStep.awaitsApply) that answer is read again. A
 // read the server leaves unanswered (unanswered) says nothing of the stream, so it is read again,
-// as SentAgain sends a request again. A read the connection's loss cut off
+// as sentAgain sends a request again. A read the connection's loss cut off
 // (ErrRequestLostWithConnection), or one refused while it reconnects (ErrReconnecting), waits for
 // the connection before it reads again (awaitStreamReconnect). That wait's RequestTimeout cap ends
 // only that wait, not the start: the next read can wait again until ctx ends or the stream is
@@ -331,11 +331,10 @@ func awaitApplied[T any](ctx context.Context, logger *slog.Logger, what, waiting
 	}
 }
 
-// SentAgain is what send answers, sent again while the server leaves it unanswered (unanswered)
+// sentAgain is what send answers, sent again while the server leaves it unanswered (unanswered)
 // and ctx lasts, with request naming it in the line each further send logs to logger: the stream
-// read and the create of ensureStreamWithConfig, the handle open EnsureKeyValue makes,
-// EnsureKeyValue's lookup of a KV bucket and its create (kv_ensure.go), and each create and update
-// internal/topology's Apply sends (its write). A wait that runs out is
+// read and the create of ensureStreamWithConfig, the handle open EnsureKeyValue makes, and
+// EnsureKeyValue's lookup of a KV bucket and its create (kv_ensure.go). A wait that runs out is
 // either a request the server will never answer, on one of the paths listed below, or one it is
 // still working on, and either is safe to send again: a read changes nothing, and a second identical
 // create is deduplicated and carries the same id as the one that may have landed, so no second
@@ -343,10 +342,9 @@ func awaitApplied[T any](ctx context.Context, logger *slog.Logger, what, waiting
 // updateStream). The create of a stream of more than one copy is one the server is still working
 // on until that stream's group elects its first leader, and the server answers it then: how many
 // sends that takes depends on the election, so no count of sends, and no clock of its own, ends
-// this wait. ctx does, which every caller in this package bounds by the start's hang guard
-// (startHangGuard, unless WithStartHangGuard set another), so a bus that is not serving JetStream at
-// all ends the start at that guard, with an error that says how many sends drew no answer
-// (unansweredUntil); internal/topology's ctx is its command's, which an interrupt ends. Each send
+// this wait. ctx does, which every caller bounds by the start's hang guard (startHangGuard, unless
+// WithStartHangGuard set another), so a bus that is not serving JetStream at all ends the start at
+// that guard, with an error that says how many sends drew no answer (unansweredUntil). Each send
 // carries the wait of each request it makes, and a send in flight when ctx ends is abandoned and
 // its answer dropped (Bounded): a create that lands after that leaves a stream the next start
 // finds. Between two sends it pauses bucketAppliedInterval, so a request that a context of the
@@ -398,7 +396,7 @@ func awaitApplied[T any](ctx context.Context, logger *slog.Logger, what, waiting
 // A send the connection's loss cut off is sent again once the client is connected again, waiting
 // at most RequestTimeout on the run's clock each time (awaitReconnect). A send refused while the
 // connection is already reconnecting still answers ErrReconnecting at once.
-func SentAgain[T any](ctx context.Context, logger *slog.Logger, request string, send func() (T, error)) (T, error) {
+func sentAgain[T any](ctx context.Context, logger *slog.Logger, request string, send func() (T, error)) (T, error) {
 	var last T
 	var lastErr error
 	for sends := 1; ; sends++ {
@@ -432,7 +430,7 @@ func awaitReconnect(ctx context.Context, clk clock.Clock, err error) {
 	Reconnected(waitCtx, err)
 }
 
-// unansweredUntil is SentAgain's error once ended, its context's cause, stopped it: the sends it
+// unansweredUntil is sentAgain's error once ended, its context's cause, stopped it: the sends it
 // made with no answer and the last of those sends' errors, nats.ErrTimeout,
 // context.DeadlineExceeded or ErrRequestLostWithConnection, which unanswered() still reads through
 // it, beside ended. The caller names the request (namedRequest), as it names the server's answers.
@@ -551,16 +549,16 @@ func limitedRead[T any](ctx context.Context, limit *readLimit, read func() (T, e
 	return value, wait, answered, err
 }
 
-// readAgain is SentAgain for read, a read of a stream's state, each send of which is waited for
+// readAgain is sentAgain for read, a read of a stream's state, each send of which is waited for
 // up to its read limit (limitedRead) rather than up to the caller's whole wait: a read past its
-// limit is read again, as an unanswered one is. A create keeps the caller's wait (SentAgain): its
+// limit is read again, as an unanswered one is. A create keeps the caller's wait (sentAgain): its
 // first send is answered only at the stream's first leader election, seconds after it is sent.
 // Its callers are the reads a start makes: EnsureKeyValue's lookup, its read of a found bucket's
 // stream and its handle open (wrapKeyValue), the stream ensure's read (ensureStreamWithConfig),
 // SetKeyValueMaxAge's read and updateStream's read after an update that drew no answer; and the
 // keeper's first read of the stream (keepStream) and of each bucket it raises (readBucketStream).
 func readAgain[T any](ctx context.Context, logger *slog.Logger, request string, limit *readLimit, read func() (T, error)) (T, error) {
-	return SentAgain(ctx, logger, request, func() (T, error) {
+	return sentAgain(ctx, logger, request, func() (T, error) {
 		value, wait, answered, err := limitedRead(ctx, limit, read)
 		if !answered {
 			err = fmt.Errorf("no answer within %s: %w", wait, context.DeadlineExceeded)

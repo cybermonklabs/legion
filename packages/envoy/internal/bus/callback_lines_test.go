@@ -47,7 +47,7 @@ func recordsHandedBefore(t *testing.T, lines *callbackLines, logs *capturedLogs,
 // its sink (a file under write-back, a full pipe) does. Before holding is set it writes nothing and
 // returns at once, so a line of the row's setup, written on the row's own goroutine, does not hold
 // the setup: a start's request the server leaves unanswered for its wait is sent again with a WARN
-// line (SentAgain), and that line, held until the row's cleanup, held the bucket's open until the
+// line (sentAgain), and that line, held until the row's cleanup, held the bucket's open until the
 // test binary's deadline. It takes records at INFO and above, as slog's handlers do by default.
 type heldConnectionLines struct {
 	entered chan struct{}

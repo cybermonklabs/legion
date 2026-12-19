@@ -1,6 +1,3 @@
 package topology
 
-const (
-	RequestTimeout = requestTimeout
-	WriteSendWait  = writeSendWait
-)
+const RequestTimeout = requestTimeout

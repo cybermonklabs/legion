@@ -1134,7 +1134,7 @@ func (r *reconnectingJetStream) AddStream(cfg *natsgo.StreamConfig, opts ...nats
 	if r.at == "stream create" {
 		// The create lands and its answer is lost: the stream is made, the connection is dropped
 		// and held, and the send answers as one the server left unanswered, which the bus sends
-		// again (SentAgain). The send after it meets a connection that is reconnecting.
+		// again (sentAgain). The send after it meets a connection that is reconnecting.
 		info, err := r.JetStreamContext.AddStream(cfg, opts...)
 		if err != nil {
 			return info, err
@@ -1245,7 +1245,7 @@ func TestACreateWhoseConnectionReconnectsAfterItsLookupIsRefusedForNoServerVersi
 }
 
 // A create whose STREAM.CREATE lands and whose answer is lost says the bucket may be there, not
-// that it is not created. A create the server leaves unanswered is sent again (bus's SentAgain),
+// that it is not created. A create the server leaves unanswered is sent again (bus's sentAgain),
 // and that send ends at its first read of the server version, having sent nothing, when the
 // connection is reconnecting: the first send still made the stream. The bus marks the failure of
 // a create that sent a STREAM.CREATE (bus.ErrStreamCreateSent), and the run's line says so. Here
