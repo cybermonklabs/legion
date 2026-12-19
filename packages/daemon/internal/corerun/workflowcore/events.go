@@ -38,17 +38,35 @@ func NewEvents(runner EventsRunner, c Core) Events {
 // PullRequest applies the core's pull_request event under key to issue: pr, as the handler wrote
 // it, opened, reopened or moved, wherever task stands; the core alone judges where it stands and
 // whether pr is the task's own pull request. tells says that a head other than the commit of the
-// implementer's held completion is told to the architect. at is GitHub's clock of the fact that
-// observed pr, the event's source time.
-func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, at time.Time) error {
+// implementer's held completion is told to the architect. cause names the fact (S3's widened event:
+// the summary a notice of the round it settles carries); the core reads any cause as a change of the
+// pull request, at implementing as the implementing gate's own event and elsewhere as its review
+// round's. at is GitHub's clock of the fact that observed pr, the event's source time.
+func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, cause string, at time.Time) error {
 	stood, err := e.core.issue(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
 	read := e.core.pullRequestOf(stood, pr)
 	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(at), workflow.PullRequestEvent{Task: task, PullRequest: read,
-		Tells: tells}))); err != nil {
+		Tells: tells, Cause: cause}))); err != nil {
 		return fmt.Errorf("apply the pull request event of %s#%d to %s: %w", pr.Repo, pr.Number, issue, err)
+	}
+	return nil
+}
+
+// Review applies the core's widened pull_request event of a review of pr under key to issue (cause
+// review, INFRA-3570 S3): review is the review as the engine decoded it, task the task of the
+// scope pr is read on. The core alone judges who decides, of which run, and what (LEGION's Q5). Its
+// source time is the engine's clock (Engine.Now); the review's own submission time rides in review.
+func (e Events) Review(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, review workflow.Review) error {
+	stood, err := e.core.issue(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	event := workflow.PullRequestEvent{Task: task, PullRequest: e.core.pullRequestOf(stood, pr), Cause: workflow.CauseReview, Review: review}
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(e.core.flow.Now()), event))); err != nil {
+		return fmt.Errorf("apply the review %d of %s#%d to %s: %w", review.ID, pr.Repo, pr.Number, issue, err)
 	}
 	return nil
 }

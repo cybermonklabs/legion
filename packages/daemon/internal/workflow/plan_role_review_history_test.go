@@ -213,6 +213,9 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 	run := seedRunAt(t, pool, issue.Key, issue.Generation,
 		record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2}, wakeTokenOf(t, issue.Key, "critic"),
 		record.RunEntry{Entry: 9, Task: "Already stored work."}, stepClock, true)
+	// The review that follows is recorded by the workflow core since INFRA-3570 S3 (decideEach: the
+	// review App's review of the entry that stands writes the row's reviewed head and its own claim's
+	// read alone, so a retained head is never credited); the subtests below drive it end to end.
 	for _, owner := range []claim.Token{"", run.Claim} {
 		before := record.PhaseRow{Issue: issue.Key, Role: "critic", StepTask: "a", StepPlace: 2,
 			Claim: owner, Entry: 9, ReviewedHead: stepCommitX}
@@ -222,15 +225,6 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 		}
 		if len(row.Reviews) != 0 || row.ReviewedHead != "" || reviewRunRow(row, run).ReviewedHead != "" {
 			t.Fatalf("a newer current run attributed the retained head: %+v", row)
-		}
-		recorded := before
-		if err := recordReview(t.Context(), nil, nil, issue, &recorded, run, stepCommitY); err != nil {
-			t.Fatal(err)
-		}
-		if got := recorded.Reviews[run.Claim]; len(recorded.Reviews) != 1 ||
-			got.Head != stepCommitY || got.Entry != 9 || recorded.ReviewedHead != stepCommitY ||
-			recorded.Claim != before.Claim || recorded.Entry != before.Entry || run.Entry.Task != "Already stored work." {
-			t.Fatalf("the valid review lost its run or fabricated legacy history: %+v, run %+v", recorded, run)
 		}
 	}
 	stopped := run
@@ -329,9 +323,10 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 	})
 }
 
-// The unfolded row reaches recordReview so its new report cannot supply the old head's owner: the
-// builtin reviewer's legacy head stays uncredited, and the entering worker's review is recorded as
-// its own alone.
+// The unfolded row the engine's readers take (reviewHistoryRow) cannot supply the old head's owner
+// from the entering worker's run: the builtin reviewer's legacy head stays uncredited. The review
+// that follows is the workflow core's since INFRA-3570 S3, which records the reviewing claim's read
+// alone and reads no run's end record (decideEach), so the old run can credit nothing there either.
 func TestLegacyReviewHistoryDoesNotUseTheEnteringAgentsRun(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -355,19 +350,8 @@ func TestLegacyReviewHistoryDoesNotUseTheEnteringAgentsRun(t *testing.T) {
 		if len(row.Reviews) != 0 || row.ReviewedHead != "" {
 			t.Fatalf("the builtin reviewer's legacy head was credited: %+v", row)
 		}
-		recorded := before
-		if err := recordReview(t.Context(), tx, record.NewStore(), root, &recorded, entering, stepCommitY); err != nil {
-			return err
-		}
-		row = recorded
-		if _, exists := row.Reviews[old.Claim]; exists || len(row.Reviews) != 1 {
-			t.Fatalf("the new review credited the legacy head: %+v", row.Reviews)
-		}
-		if got := row.Reviews[entering.Claim]; got.Head != stepCommitY || got.Entry != entering.Entry.Entry || row.ReviewedHead != stepCommitY {
-			t.Fatalf("the new review lost its stored run's owner or entry: %+v", row)
-		}
 		if row.Entry != before.Entry || row.EntryTask != before.EntryTask || row.Claim != before.Claim {
-			t.Fatalf("recording review history changed phase metadata: got %+v, before %+v", row, before)
+			t.Fatalf("reading review history changed phase metadata: got %+v, before %+v", row, before)
 		}
 		return nil
 	})

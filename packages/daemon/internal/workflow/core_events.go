@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -19,9 +20,14 @@ type CoreEvents interface {
 	// PullRequest applies the core's pull_request event under key to issue: pr, as the handler wrote
 	// it, opened, reopened or moved, wherever task stands; the core alone judges where it stands and
 	// whether pr is the task's own pull request. tells says that a head other than the commit of the
-	// implementer's held completion is told to the architect. at is GitHub's clock of the fact, the
-	// event's source time.
-	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, at time.Time) error
+	// implementer's held completion is told to the architect. cause names the fact, the summary of a
+	// notice of the review round it settles (S3: byPush, byDraft, byMerge, byMergeState...). at is
+	// GitHub's clock of the fact, the event's source time.
+	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, cause string, at time.Time) error
+	// Review applies the core's widened pull_request event of a review of pr (cause review, INFRA-3570
+	// S3) under key to issue: review is the review as the engine decoded it, deciding nothing of it
+	// (LEGION's Q5). The core alone judges who decides, of which run, and what.
+	Review(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, review coreworkflow.Review) error
 	// Settle has the core settle what the fact left of issue's own objects (SettleFact): its
 	// attestations, its own runs that are over, its own retro held for its children, its own carried
 	// join waits, and the agents the fact freed.

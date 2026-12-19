@@ -451,7 +451,7 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 		return intake.Result{}, err
 	}
 	if fact.State == record.PullRequestOpen {
-		if _, err := e.recordDraft(ctx, tx, pr.Repo, pr.Number, fact.Draft, fact.UpdatedAt, nil); err != nil {
+		if _, err := e.recordDraft(ctx, tx, pr.Repo, pr.Number, fact.Draft, fact.UpdatedAt); err != nil {
 			return intake.Result{}, err
 		}
 	}
@@ -568,7 +568,7 @@ func (e *Engine) linkReadOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequ
 		return e.pullRequestSynchronized(ctx, tx, intake.PullRequestSynchronized{Repo: recorded.Repo, Number: recorded.Number, Branch: fact.Branch,
 			Base: fact.Base, HeadSHA: fact.HeadSHA, UpdatedAt: fact.UpdatedAt, Draft: &fact.Draft})
 	case fact.State == record.PullRequestOpen && recorded.State == record.PullRequestOpen:
-		_, err := e.recordDraft(ctx, tx, recorded.Repo, recorded.Number, fact.Draft, fact.UpdatedAt, &recorded)
+		_, err := e.recordDraft(ctx, tx, recorded.Repo, recorded.Number, fact.Draft, fact.UpdatedAt)
 		return intake.Result{}, err
 	}
 	return intake.Result{}, nil
@@ -591,7 +591,7 @@ func (e *Engine) linkReadOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequ
 // at it (judgeVerifyingSet); either way pr's check opens at a later read in verifying or at the
 // leave, beside the checks that stand. A pull request that is neither linked nor on a branch held
 // by the issue is none of its set, and its merge tells nobody.
-func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest) error {
+func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 	issue := s.issue
 	if !pr.Linked && !s.plan.HoldsBranch(issue, pr.Repo, pr.Branch) {
 		return nil
@@ -602,7 +602,7 @@ func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 			issue.Phase, issue.Key)}); err != nil {
 		return err
 	}
-	if err := e.reaskRound(ctx, tx, s, pr, prior, byMerge); err != nil {
+	if err := e.roundChanged(ctx, tx, s, "merged", *pr, byMerge); err != nil {
 		return err
 	}
 	_, err := e.judgeMergeWait(ctx, tx, issue.Key, pr, fmt.Sprintf("pull request %s merged", name))

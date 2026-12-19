@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,10 +42,12 @@ func reviewingWithoutAcceptance(t *testing.T, pool *pgxpool.Pool, engine *Engine
 	assertWalksAt(t, pool, engine, key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 }
 
-// approvesReviewOf settles key's review round as approved, as settleRound moves it: the
-// reviewer's phases row as the round left it, with the handoff the retro's task names written to
-// the store so a later read of the row finds it, and no reason (review.go's roundApproved).
-// The approval and ancestry evidence name the PR head; the report keeps its own handoff commit.
+// approvesReviewOf settles key's review round as approved through the workflow core (INFRA-3570
+// S3): the reviewer's phases row keeps the handoff the retro's task names, written to the store so
+// a later read of the row finds it; GitHub's merge state for the pull request's head reads clean, as
+// a merge-state read writes it, so the round ends on the approval; on a plan whose tasks attest, the
+// read of the head that found every input the task carries is written, as the join's read writes
+// it; and a person with write access approves the head, which the core decides, attests and moves.
 func approvesReviewOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	row := roleRowOf(t, pool, engine, key, claim.RoleReviewer)
@@ -54,20 +57,20 @@ func approvesReviewOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key stri
 		if err != nil {
 			return err
 		}
-		row.Decision = &record.ReviewDecision{State: "approved", Head: pr.HeadSHA}
+		if pr == nil {
+			t.Fatalf("%s has no pull request on its branch to approve", key)
+		}
 		if err := engine.store.PutPhase(ctx, tx, row); err != nil {
+			return err
+		}
+		read := engine.Now()
+		pr.MergeState, pr.Mergeability, pr.StateReadAt, pr.EvidenceReadAt = record.MergeStateClean, record.MergeabilityMergeable, read, read
+		if err := engine.putPullRequest(ctx, tx, *pr); err != nil {
 			return err
 		}
 		s, err := firstScope(ctx, tx, engine, issue)
 		if err != nil {
 			return err
-		}
-		ready, err := engine.approveAttestation(ctx, tx, s, row)
-		if err != nil {
-			return err
-		}
-		if !ready {
-			t.Fatal("the reviewer could not attest the current PR head")
 		}
 		if s.plan.TaskAttestations {
 			task, _ := s.plan.TaskOf(s.walk.Task)
@@ -88,15 +91,16 @@ func approvesReviewOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key stri
 			if err := engine.store.SetJoinedHeads(ctx, tx, key, issue.Generation, task.Task, pr.HeadSHA, task.JoinedInputs); err != nil {
 				return err
 			}
-			// The pass persists the scope's join snapshot, so read the ancestry evidence into it.
-			s, err = firstScope(ctx, tx, engine, issue)
-			if err != nil {
-				return err
-			}
 		}
-		return engine.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pr, "")
+		_, err = engine.review(ctx, tx, intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: approvalReviewID.Add(1),
+			State: "approved", CommitID: pr.HeadSHA, Author: "a-person", AuthorCanWrite: true, SubmittedAt: read})
+		return err
 	})
 }
+
+// approvalReviewID numbers the reviews approvesReviewOf submits, each newer than the last by GitHub's
+// order (the core takes the later of two deciding reviews of one run).
+var approvalReviewID atomic.Int64
 
 // heldBeforeItsRetro fails unless key stands held before its retro for its children
 // (record.HoldForChildren), its task held at its retro place for its children, accepted by nothing

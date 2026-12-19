@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -197,10 +198,11 @@ func (r *rangeRig) reviewStarts(what, task string, place int, reviewed string, n
 }
 
 // decides records the reviewer's own review of the entry of task's review step that stands, of
-// state at head, as the engine's review of it records it (Engine.review) on the reviewer's row
-// where task stands (phaseRowOn): the round's decision, at the head the daemon recorded with it
-// (reviewHead), and that head as the commit the review read, which a review of the entry that
-// stands moves (reviewedCommitStays). The review's handler then moves the task on its decision,
+// state at head, on the reviewer's row where task stands (phaseRowOn), as the workflow core records
+// it since INFRA-3570 S3 (decideEach, which Save persists): the round's decision, at the head the
+// daemon recorded with it (reviewHead), and, since the review App's review is of the entry that
+// stands (its submission names the run's entry), that head as the commit the review read and the
+// reviewing claim's read of it, alone. The review's handler then moves the task on its decision,
 // which the next startsAt of the test makes.
 func (r *rangeRig) decides(task, state, head string) {
 	r.t.Helper()
@@ -212,9 +214,6 @@ func (r *rangeRig) decides(task, state, head string) {
 	}
 	review := intake.PullRequestReview{State: state, Author: testReviewApp,
 		Body: "The review of " + task + ".", Submitted: submittedAt(reviewClaim, head, run.Entry.Entry)}
-	if why := reviewedCommitStays(review, run); why != "" {
-		r.t.Fatalf("the review of %s at %s moves no commit: %s", task, head, why)
-	}
 	run, _, err = r.records.Store.EndRun(r.t.Context(), r.records.tx, run.Ref, head)
 	if err != nil {
 		r.t.Fatal(err)
@@ -233,9 +232,12 @@ func (r *rangeRig) decides(task, state, head string) {
 		r.t.Fatal(err)
 	}
 	reviewer.Decision = &record.ReviewDecision{State: state, Body: review.Body, Head: r.engine.reviewHead(review)}
-	if err := recordReview(r.t.Context(), r.records.tx, r.records, s.issue, &reviewer, run, reviewer.Decision.Head); err != nil {
-		r.t.Fatal(err)
+	reviewer.ReviewedHead = reviewer.Decision.Head
+	reviewer.Reviews = maps.Clone(reviewer.Reviews)
+	if reviewer.Reviews == nil {
+		reviewer.Reviews = map[claim.Token]record.ReviewRead{}
 	}
+	reviewer.Reviews[reviewClaim] = record.ReviewRead{Head: reviewer.Decision.Head, Entry: run.Entry.Entry}
 	if err := r.records.PutPhase(context.Background(), nil, reviewer); err != nil {
 		r.t.Fatal(err)
 	}
