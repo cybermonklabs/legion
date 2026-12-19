@@ -792,6 +792,18 @@ export function useRenderedMarkdown(
       if (tracksDrawn.current) setDrawnReferences(references);
     }
 
+    /** Stops the paint still replacing what the element holds, and forgets it. */
+    function replacePaint(): void {
+      replacingPaint.current?.();
+      replacingPaint.current = undefined;
+    }
+
+    /** Stops the highlights, snippets and diagrams the paint before asked for, and forgets them. */
+    function stopDrawing(): void {
+      drawing.current?.();
+      drawing.current = undefined;
+    }
+
     function showSource(): void {
       element.replaceChildren(document.createTextNode(markdown));
       setAskHosts(NO_ASK_HOSTS);
@@ -802,11 +814,9 @@ export function useRenderedMarkdown(
       // An older source's answer the worker still owes lands after this one, and must find this
       // render ready so that it paints nothing over the emptied element.
       readyRender.current = render;
-      replacingPaint.current?.();
-      replacingPaint.current = undefined;
+      replacePaint();
       runner?.cancel();
-      drawing.current?.();
-      drawing.current = undefined;
+      stopDrawing();
       painted.current = "";
       paintedTree.current = undefined;
       blockPaint.current = undefined;
@@ -820,8 +830,7 @@ export function useRenderedMarkdown(
     }
 
     function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
-      drawing.current?.();
-      drawing.current = undefined;
+      stopDrawing();
       const replacesPending = wasPending.current;
       if (runner === undefined) wasPending.current = owed();
       const first =
@@ -1031,8 +1040,7 @@ export function useRenderedMarkdown(
           return;
         }
         readyRender.current = render;
-        replacingPaint.current?.();
-        replacingPaint.current = undefined;
+        replacePaint();
         if (runner === undefined) applyPaint(answer);
         else runner.accept(() => applyPaint(answer));
       },
