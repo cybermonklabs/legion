@@ -1226,33 +1226,38 @@ marked() {
 #             signal as it arrives and the stand-in needs only to be running); the runner's 2.5 s
 #             before its kill stays, so the step has that long to end after the last signal;
 #   deadline  the stalling stand-in, and no signal from outside: the step's own deadline alone;
-#   cap       the stalling stand-in; once it logs the deadline's SIGINT, SIGINT, then, once it
+#   cap       the stalling stand-in; once it logs the deadline's SIGINT, SIGINT, then, only once it
 #             logs that as its second, SIGTERM: three events, of which the step may forward two.
+#             Without that acknowledgement by `ends_by` no SIGTERM goes, and the case fails.
 # A case's `ends_by` is how many seconds after the step's launch it may take to end (25 by
 # default), and its `deadline_at`, where it holds the step to ci-leg.sh's deadline, is where that
-# deadline falls; every poll of such a case stops at `ends_by`, which is never past the 120 s step.
-# The end-wait runs from the launch, not from the stand-in's first sign of life, so a fast runner,
-# whose ci-leg.sh setup takes about a second, waits the same wall time as a loaded one, whose setup
-# takes 10 to 15 s. Each event is at least 2 s from the bound its checks hold it to.
+# deadline falls. In such a case the poll for the stand-in's start runs to 90 s and the poll for
+# its first SIGINT to 120 s after the launch, the step's length; the end-wait is `ends_by`, or
+# 30 s after a probe. The end-wait runs from the launch, not from the stand-in's first sign of
+# life, so a fast runner, whose ci-leg.sh setup takes about a second, waits the same wall time as a
+# loaded one, whose setup takes 10 to 15 s. Each event is at least 2 s from the bound its checks
+# hold it to.
 # In a case with `deadline_at`, a deadline whose SIGINT has not reached the stand-in 10 s after the
 # deadline, or after the stand-in started where that is later, is probed with one SIGINT from
 # outside ($probed): the stand-in cancels on it, the run ends, and ci-leg.sh's status names the
-# events in the order its trap took them, so deadline_step can tell a deadline that fired before
-# Bazel could take its SIGINT from one that never fired. A probed run gets none of <how>'s signals.
+# events in the order its trap took them, which deadline_step reads with the stand-in's start
+# time. A probed run gets none of <how>'s signals.
 # Then it reads which processes the step started are left before it kills them one by one. It
 # sets $status (the step's exit, or `running`), $ready (yes where the stalling stand-in wrote its
 # pid), $started_after (the seconds the harness polled from the launch until it saw that pid file;
 # the stand-in started no later), $sigint_after (the seconds until it saw the stand-in log its
 # first SIGINT, where it did before any probe), $probed (yes where it sent the probe; ended where
-# the step ended before its Bazel wrote its pid), $outlasted (in a case with `deadline_at`, why the
-# run shows nothing of the deadline: here, a stand-in that never started while the step still
-# ran; deadline_step sets it too), $signals (what the stand-in logged), $seen (1 when the marker is
+# the step ended before its Bazel wrote its pid), $term_alive (in a cap run, yes where the
+# stand-in still ran when the SIGTERM went), $outlasted (in a case with `deadline_at`, why the run
+# shows nothing of the deadline: here, a stand-in that never started while the step still ran;
+# deadline_step sets it too), $signals (what the stand-in logged), $seen (1 when the marker is
 # found on the running stand-in; a plain step can end before any read, so the stall cases show the
 # scan sees the step's processes) and $left.
 run_step() {
   local at=$1 how=$3 shell pid stall='' gap=${CI_LEG_TEST_GAP_SECONDS:-0.4} launched end_by ready_by
   local want_by
   mark=$RANDOM$RANDOM$RANDOM seen=0 outlasted='' started_after='' sigint_after='' probed='' ready=''
+  term_alive=''
   printf '%s\n' "$2" > "$temp/step.sh"
   rm -rf "$temp/stall"
   mkdir -p "$temp/stall"
@@ -1272,7 +1277,6 @@ run_step() {
   ready_by=$((launched + 90))
   if [ -n "${deadline_at:-}" ]; then
     [ "$end_by" -le $((launched + 120)) ] || end_by=$((launched + 120))
-    ready_by=$end_by
   fi
   if [ "$how" != plain ]; then
     until [ -s "$temp/stall/pid" ] || [ "$SECONDS" -ge "$ready_by" ] || ! kill -0 "$shell" 2> /dev/null; do
@@ -1294,7 +1298,7 @@ run_step() {
       # that ignores it, so the forward is counted and lost; one that never fires sends nothing.
       # Either way no SIGINT reaches the stand-in, and the probe says which it was.
       want_by=$((launched + 10 + (started_after > deadline_at ? started_after : deadline_at)))
-      [ "$want_by" -le "$end_by" ] || want_by=$end_by
+      [ "$want_by" -le $((launched + 120)) ] || want_by=$((launched + 120))
       until grep -qx 'SIGINT 1' "$temp/stall/signals" 2> /dev/null || [ "$SECONDS" -ge "$want_by" ]; do
         sleep 0.1
       done
@@ -1303,6 +1307,8 @@ run_step() {
       else
         kill -INT "$shell" 2> /dev/null || true
         probed=yes
+        # The probed run is given 30 s to end and write ci-leg.sh's status.
+        end_by=$((SECONDS + 30))
       fi
     fi
   fi
@@ -1316,13 +1322,18 @@ run_step() {
       ;;
     cap)
       # The deadline's SIGINT has reached the stand-in (above). The runner's SIGINT, and its SIGTERM
-      # once the stand-in has logged that SIGINT as its second, so the two cannot arrive together
-      # and a third forward would find the stand-in still running to log it.
+      # only once the stand-in has logged that SIGINT as its second, so the two cannot arrive
+      # together; the stand-in's cancel takes `STUB_CANCEL_SECONDS` after its first SIGINT, so it
+      # still runs to log a third forward, which $term_alive records.
       kill -INT "$shell" 2> /dev/null || true
       until grep -qx 'SIGINT 2' "$temp/stall/signals" 2> /dev/null || [ "$SECONDS" -ge "$end_by" ]; do
         sleep 0.1
       done
-      kill -TERM "$shell" 2> /dev/null || true
+      if grep -qx 'SIGINT 2' "$temp/stall/signals" 2> /dev/null; then
+        kill -TERM "$shell" 2> /dev/null || true
+        pid=$(cat "$temp/stall/pid" 2> /dev/null || true)
+        { [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null; } && term_alive=yes || term_alive=no
+      fi
       ;;
   esac
   while kill -0 "$shell" 2> /dev/null && [ "$SECONDS" -lt "$end_by" ]; do
@@ -1354,30 +1365,42 @@ run_step() {
 # deadline_step <checkout> <step text> <how>: run_step for a case that holds the step to ci-leg.sh's
 # deadline, `deadline_at` s after the launch on its 2-minute step (the case's
 # CI_LEG_DEADLINE_MARGIN_SECONDS before the step's limit). The case's checks are about what that
-# deadline does to a running Bazel, so a run where it could not reach one tests none of them: a
-# probed run (run_step) whose status names the deadline as its first event, where the deadline
-# fired while ci-leg.sh's setup still ran, as on an overloaded box; and, with `deadline_room`, a
-# run whose deadline reached Bazel fewer than that many seconds after the stand-in started, too
-# close for the case's wall-time bounds. Such a run is run again, with the deadline at the case's
-# own `deadline_at` plus the setup the harness measured on it ($started_after), `ends_by` later by
-# as much and the margin less by as much, so the next run's Bazel has about as long before its
-# deadline as the case means where its setup takes no longer; one that outlasts again runs again.
+# deadline does to a running Bazel, so a run where it could not reach one tests none of them. Such
+# a run is one whose Bazel started at or after the deadline: a probed run (run_step) whose status
+# names the deadline as its first event, or a run whose deadline's SIGINT still reached Bazel as
+# its setup ended; and, with `deadline_room`, a run whose deadline reached Bazel fewer than that
+# many seconds after the stand-in started, too close for the case's wall-time bounds. It is run
+# again, with the deadline at the case's own `deadline_at` plus the setup the harness measured on
+# it ($started_after), `ends_by` later by as much and the margin less by as much, so the next run's
+# Bazel has about as long before its deadline as the case means where its setup takes no longer.
 # Before it does, the processes of the run before must be gone, and the run's leg/ordinary and
-# Bazel log are cleared, so nothing of it can count for the next. A probed run whose status names
-# no deadline first is a deadline that never fired, and is not run again. It stops after 3 runs, or
-# where the deadline would pass 100 s of the 120 s step; $outlasted then says why the checks cannot
-# hold. $deadline_used is the deadline of the run the checks read.
+# Bazel log are cleared, so nothing of it can count for the next. A run whose deadline was wrong is
+# never run again, so the checks judge it: a SIGINT that reached Bazel more than 1 s before the
+# deadline (a timer that fires early), a probed run whose status names no deadline first (one that
+# never fired), and a probed run whose Bazel had started before the deadline (one whose SIGINT was
+# not forwarded). It stops after 3 runs, or where the deadline would pass 100 s of the 120 s step.
+# Where the checks cannot hold, it prints $outlasted, the reason, once. $deadline_used is the
+# deadline of the run the checks read.
 deadline_step() {
   local runs=1 orig_at=$deadline_at orig_by=${ends_by:-25} room=${deadline_room:-0} at by why
   at=$orig_at by=$orig_by
   while :; do
     deadline_at=$at ends_by=$by run_step "$@"
     deadline_used=$at
-    [ -z "$outlasted" ] || break
+    [ -z "$outlasted" ] || { echo "  $outlasted"; break; }
     why=''
-    if [ -n "$probed" ]; then
+    if [ -n "$sigint_after" ] && [ $((sigint_after + 1)) -lt "$at" ]; then
+      outlasted="the deadline's SIGINT reached Bazel $sigint_after s after the launch, before its $at s deadline"
+      echo "  $outlasted"
+      break
+    elif [ "$probed" = yes ] && [ $((started_after + 1)) -lt "$at" ]; then
+      outlasted="the deadline fired after Bazel started ($started_after s, deadline $at s) and its SIGINT never reached it; status \"$(cat "$temp/leg/ordinary/status" 2> /dev/null || echo none)\""
+      echo "  $outlasted"
+      break
+    elif [ -n "$probed" ]; then
       if ! grep -q "^[0-9]* cut: the leg's deadline, " "$temp/leg/ordinary/status" 2> /dev/null; then
         outlasted="the deadline's SIGINT never reached a running Bazel ($([ "$probed" = ended ] && echo "the step ended $started_after s after the launch, before its Bazel wrote its pid" || echo "the stand-in had none 10 s after the $at s deadline")), and the step's status, \"$(cat "$temp/leg/ordinary/status" 2> /dev/null || echo none)\", names no deadline first"
+        echo "  $outlasted"
         break
       fi
       why="ci-leg.sh's setup outlasted the deadline (an overloaded box): its Bazel started $started_after s after the step, and the deadline is $at s"
@@ -1390,6 +1413,7 @@ deadline_step() {
     [ -n "$why" ] || break
     if [ "$runs" -ge 3 ] || [ $((orig_at + started_after)) -gt 100 ]; then
       outlasted=$why
+      echo "  $outlasted"
       break
     fi
     local gone_by=$((SECONDS + 30))
@@ -1398,6 +1422,7 @@ deadline_step() {
     done
     if [ -n "$(marked)" ]; then
       outlasted="processes of run $runs outlived it, so no run after it could be judged alone: $(marked | paste -sd ' ' -)"
+      echo "  $outlasted"
       break
     fi
     rm -rf "$temp/leg/ordinary"
@@ -1452,9 +1477,9 @@ leg service test-arm64 1
 # start. Its setup (the manifest reads, the machine line, the Go ledger) takes 10 to 15 s on a
 # loaded runner, and ci-leg.sh's wall time starts after it. The wall-time bounds below need Bazel to
 # run 11 s before its deadline, so deadline_step runs the step again where it ran less, or where the
-# deadline fired during the setup. The case sends no signal, so its end-wait holds the whole
-# deadline: 40 s after the launch (later as the deadline is), which it uses only when the step does
-# not end.
+# deadline fired during the setup. The case sends no signal unless the deadline's SIGINT never
+# reaches Bazel, where run_step probes; its end-wait holds the whole deadline: 40 s after the
+# launch (later as the deadline is), which it uses only when the step does not end.
 export CI_LEG_DEADLINE_MARGIN_SECONDS=100 STUB_CANCEL_SECONDS=1
 deadline_at=20 ends_by=40 deadline_room=11 deadline_step "$root" "$step_text" deadline
 check "ci-leg.sh's setup finished before the deadline, so its SIGINT reached a running Bazel" \
@@ -1487,17 +1512,19 @@ select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].step_m
 leg service test-arm64 1
 # Times: the deadline's SIGINT by 10 s (this case reads no wall time, so its deadline is the short
 # one), the harness's SIGINT as soon as the stand-in logs it, its SIGTERM once the stand-in logs
-# that as its second. The client stays 6 s after its first SIGINT, so it is running for both, and
-# the step ends well inside the 40 s after the launch that `ends_by` allows, which holds the
-# deadline too. Where the deadline fired during the setup, deadline_step runs the step again with
-# both later.
-export CI_LEG_DEADLINE_MARGIN_SECONDS=110 STUB_CANCEL_SECONDS=6
+# that as its second. The client stays 15 s after its first SIGINT, so it still runs when the
+# SIGTERM goes and could log a third forward, and the step ends well inside the 40 s after the
+# launch that `ends_by` allows, which holds the deadline too. Where the deadline fired during the
+# setup, deadline_step runs the step again with both later.
+export CI_LEG_DEADLINE_MARGIN_SECONDS=110 STUB_CANCEL_SECONDS=15
 deadline_at=10 ends_by=40 deadline_step "$root" "$step_text" cap
 check "ci-leg.sh's setup finished before the deadline, so its SIGINT reached a running Bazel" \
   "$(is "$outlasted" '')"
 check "the stand-in Bazel got two SIGINTs, never the third that kills its server" \
   "$(is "${outlasted:-$signals}" $'SIGINT 1\nSIGINT 2')"
 check "the step ends 1" "$(is "${outlasted:-$status}" 1)"
+check "the stand-in Bazel still ran when the SIGTERM went, so a third forward would have reached it" \
+  "$(is "${outlasted:-$term_alive}" yes)"
 check "ordinary/status names all three events" \
   "$(is "$(cat "$temp/leg/ordinary/status" 2> /dev/null)" "8 cut: the leg's deadline, $CI_LEG_DEADLINE_MARGIN_SECONDS s before the step's limit, then SIGINT, then SIGTERM, and Bazel was interrupted")"
 check "no process the step started is left" "$(is "$left" '')"
@@ -1528,10 +1555,21 @@ new_case "control: with no deadline timer, nothing from outside cuts Bazel, and 
 select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].step_minutes = 2'
 leg service test-arm64 1
 # A working timer would have cut it by 10 s after the launch, and the client ends a second later;
-# this copy is still running when the 13 s window ends.
-export CI_LEG_DEADLINE_MARGIN_SECONDS=110 STUB_CANCEL_SECONDS=1
+# this copy is still running when the 13 s window ends. That holds only for a Bazel that was
+# running before that deadline, so where ci-leg.sh's setup ran past it, the control runs again
+# with the deadline and the window later by the setup it measured, up to 3 runs.
 broken_root no-timer $'    kill -USR1 "$$" 2> /dev/null || true\n' $'    :\n'
-ends_by=13 leftovers_by=1 run_step "$broken" "$step_text" deadline
+ctl_at=10 ctl_by=13 ctl_runs=1
+while :; do
+  export CI_LEG_DEADLINE_MARGIN_SECONDS=$((120 - ctl_at)) STUB_CANCEL_SECONDS=1
+  ends_by=$ctl_by leftovers_by=1 run_step "$broken" "$step_text" deadline
+  { [ "$ready" = yes ] && [ $((started_after + 1)) -lt "$ctl_at" ]; } && break
+  { [ "$ctl_runs" -lt 3 ] && [ $((10 + started_after)) -le 100 ]; } || break
+  echo "  control run $ctl_runs: its Bazel started $started_after s after the step, not before the $ctl_at s deadline; again, with the deadline at $((10 + started_after)) s"
+  ctl_at=$((10 + started_after)) ctl_by=$((13 + started_after)) ctl_runs=$((ctl_runs + 1))
+done
+check "the stand-in Bazel ran before the $ctl_at s deadline a working timer would have had" \
+  "$(is "$( [ "$ready" = yes ] && [ $((started_after + 1)) -lt "$ctl_at" ] && echo yes)" yes)"
 check "the stand-in Bazel ran, so a working timer had a client to cut" "$(is "$seen" 1)"
 check "the stand-in Bazel got no SIGINT" "$(is "$signals" '')"
 check "the step did not end" "$(is "$status" running)"
