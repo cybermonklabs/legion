@@ -13,6 +13,7 @@ import {
 } from "node:fs/promises";
 import { delimiter, isAbsolute, join, relative, resolve } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { timeLeft } from "@legion/test-fixtures/wait";
 import {
   CHANGED_FILE,
   CHANGED_STATUS,
@@ -621,13 +622,7 @@ async function run(options: Options): Promise<number> {
   }
   const tmpDir = await realpath(configuredTmp);
   await access(binary, constants.X_OK);
-  // The run's one deadline, which codegraph-text.sh sets and the helpers' shared waits (the natives
-  // cache lock) end by too.
-  const proof = process.env.LEGION_PROOF_DEADLINE_MS ?? "";
-  if (!/^[0-9]+$/.test(proof)) {
-    throw new Error(`LEGION_PROOF_DEADLINE_MS is "${proof}", not epoch milliseconds`);
-  }
-  const deadline = Number(proof) - performance.timeOrigin;
+  const deadline = performance.now() + timeLeft();
   const scratch = await mkdtemp(join(tmpDir, "codegraph-text."));
   const cleanup: Cleanup = [];
   const checks = new Checks();

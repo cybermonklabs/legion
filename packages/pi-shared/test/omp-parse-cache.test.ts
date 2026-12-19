@@ -136,7 +136,8 @@ test("concurrent keepers cannot replace a fuller snapshot with a shorter one", a
     await Promise.all([shorter, keepParseCache(${JSON.stringify(kept)}, ${JSON.stringify(fuller)})]);
   `;
   const child = Bun.spawn([process.execPath, "--eval", script], {
-    // The child is no `bun test`, so its lock wait (holdLock) ends at this row's deadline.
+    // The child is no `bun test`, so `settled` in its lock wait (holdLock) has no row deadline and
+    // refuses to start without one; this gives it the row's. The child's own timeout ends it first.
     env: { ...process.env, LEGION_PROOF_DEADLINE_MS: String(Date.now() + timeLeft()) },
     stdout: "pipe",
     stderr: "pipe",

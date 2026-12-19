@@ -21,10 +21,6 @@ set -euo pipefail
 if [[ -z ${LEGION_PROOF_DEADLINE_MS:-} ]]; then
   LEGION_PROOF_DEADLINE_MS=$(($(date +%s%3N) + 600000))
 fi
-if [[ ! $LEGION_PROOF_DEADLINE_MS =~ ^[0-9]+$ ]]; then
-  echo "fail setup: LEGION_PROOF_DEADLINE_MS is '$LEGION_PROOF_DEADLINE_MS', not epoch milliseconds" >&2
-  exit 1
-fi
 export LEGION_PROOF_DEADLINE_MS
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
