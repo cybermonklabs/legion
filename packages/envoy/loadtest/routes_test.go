@@ -2,10 +2,15 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 func TestRouteMixRendersEachPlaceholder(t *testing.T) {
@@ -363,5 +368,67 @@ func TestAMixLineNamesAPollsSource(t *testing.T) {
 		if got := rt.renderPolls(is, "LGA", ps, rng, ""); got != tc.wantPath {
 			t.Errorf("{%s}: renderPolls = %q, want %q", tc.placeholder, got, tc.wantPath)
 		}
+	}
+}
+
+// TestTheRosterPlaceholdersNamePositionsBeforeTheRequestsOwnTime: {roster_middle} and
+// {roster_end} fill, in each of render, renderPolls and renderLoop, with a position of
+// GET /api/v2/agents' after: the time the route's clock gives at that request less 45 s and less
+// 89 s, the middle and near the end of the roster front's heartbeat cycle, in RFC 3339 in UTC with
+// milliseconds, followed by a comma and no session id. A later request fills a later time. The
+// INFRA-7293 mix reads the list at its head and at both positions, at its weights, and at no
+// offset, which the server refuses above 0.
+func TestTheRosterPlaceholdersNamePositionsBeforeTheRequestsOwnTime(t *testing.T) {
+	mix, err := parseRouteMix("test", strings.Join([]string{
+		"1 browser person GET /api/v2/agents?limit=200&after={roster_middle}",
+		"1 browser person GET /api/v2/agents?limit=200&after={roster_end}",
+	}, "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk := clocktest.New(time.Date(2026, 12, 19, 10, 0, 0, 123_456_789, time.UTC))
+	ls := loopTestSeed(t)
+	is := seedIssue{Key: "LGA-1", ArtifactID: "spec-1"}
+	rng := rand.New(rand.NewPCG(1, 2))
+	for _, at := range []struct {
+		advance     time.Duration
+		middle, end string
+	}{
+		{0, "2026-12-19T09:59:15.123Z,", "2026-12-19T09:58:31.123Z,"},
+		{10*time.Second + 900*time.Millisecond, "2026-12-19T09:59:26.023Z,", "2026-12-19T09:58:42.023Z,"},
+	} {
+		clk.Advance(at.advance)
+		for i, position := range []string{at.middle, at.end} {
+			rt := mix.Routes[i]
+			rt.clock = clk
+			want := "/api/v2/agents?limit=200&after=" + position
+			for name, got := range map[string]string{
+				"render":      rt.render(is, "LGA", ""),
+				"renderPolls": rt.renderPolls(is, "LGA", &pollsSeed{}, rng, ""),
+				"renderLoop":  rt.renderLoop(ls, 0, rng, ""),
+			} {
+				if got != want {
+					t.Errorf("%s of %s at %s = %q, want %q", name, rt.Name, clk.Now().Format(time.RFC3339Nano), got, want)
+				}
+			}
+		}
+	}
+
+	lists, err := loadRouteMix(listsMixName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var agents []string
+	for _, rt := range lists.Routes {
+		if strings.HasPrefix(rt.Template, "/api/v2/agents") {
+			agents = append(agents, fmt.Sprintf("%g %s", rt.Weight, rt.Template))
+		}
+	}
+	if want := []string{
+		"0.34 /api/v2/agents?limit=200",
+		"0.33 /api/v2/agents?limit=200&after={roster_middle}",
+		"0.33 /api/v2/agents?limit=200&after={roster_end}",
+	}; !slices.Equal(agents, want) {
+		t.Errorf("%s reads GET /api/v2/agents as %q, want %q", listsMixName, agents, want)
 	}
 }

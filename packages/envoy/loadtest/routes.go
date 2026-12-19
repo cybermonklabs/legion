@@ -10,6 +10,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // defaultRouteMixName is the committed route mix a step uses when -route-mix is empty.
@@ -37,6 +40,9 @@ type route struct {
 	// the last piece follows the last hole, so a render is one pass with no replacer to build.
 	lits []string
 	need loopNeed
+	// clock is what the roster placeholders read the request's own time from. Nil, unless a test
+	// sets it, is clock.Real().
+	clock clock.Clock
 }
 
 // identity is who a route's request is sent as. A person's request names one of the people
@@ -110,9 +116,9 @@ func pollsSourceOf(name string) *pollsSource {
 // routePlaceholders are the template placeholders a route may use, in the order the refusal
 // lists them.
 var routePlaceholders = func() []string {
-	names := []string{"key", "project", "artifact_id", "key_ref", "event_head",
-		"part_artifact_id", "part_slug", "review_page_artifact_id", "review_index_artifact_id",
-		"search_term", "status_term"}
+	names := []string{"key", "project", "artifact_id", "key_ref", "event_head", "roster_middle",
+		"roster_end", "part_artifact_id", "part_slug", "review_page_artifact_id",
+		"review_index_artifact_id", "search_term", "status_term"}
 	for _, p := range pollsPlaceholders {
 		names = append(names, p.name)
 	}
@@ -123,6 +129,23 @@ var routePlaceholders = func() []string {
 // eventHead), which `loadgen run` reads once, before the warm-up, only for a mix that uses it: a
 // recent id, from which a tail of the log (GET /api/v1/events/log?after={event_head}) pages.
 const eventHeadHole = "event_head"
+
+// rosterMiddleHole and rosterEndHole are the placeholders of a position of GET /api/v2/agents'
+// after: the request's own time less rosterMiddleBack or rosterEndBack, in the middle and near the
+// end of the roster front's heartbeat cycle, so a page after either starts among the synthetic
+// sessions that last heartbeat that long ago. Each is filled at every request, not once at the
+// run's start: the roster's heartbeats move every session past a fixed time, and a page after it
+// would then hold none.
+const (
+	rosterMiddleHole = "roster_middle"
+	rosterEndHole    = "roster_end"
+	rosterMiddleBack = rosterFrontSpreadMs / 2 * time.Millisecond
+	rosterEndBack    = (rosterFrontSpreadMs - 1000) * time.Millisecond
+)
+
+// rosterPositionLayout is the time of a position of GET /api/v2/agents: RFC 3339 in UTC, with
+// milliseconds, the precision of a session's last_seen.
+const rosterPositionLayout = "2006-01-02T15:04:05.000Z07:00"
 
 // loopPlaceholders are the placeholders the loop's own seed fills from the proposal a request
 // lands on, each with what it needs of that proposal: a route that uses one is drawn onto a
@@ -329,19 +352,52 @@ func checkRouteMixPolls(m routeMix, ps *pollsSeed) error {
 	return nil
 }
 
-// render fills the template for one issue and one project, and {event_head} with eventHead.
+// render fills the template for one issue and one project, {event_head} with eventHead and the
+// roster placeholders from the route's clock. A placeholder only another seed fills stays as
+// written, so a path that holds one shows it.
 func (r route) render(is seedIssue, project, eventHead string) string {
-	return strings.NewReplacer(
-		"{key}", is.Key,
-		"{project}", project,
-		"{artifact_id}", is.ArtifactID,
-		"{key_ref}", url.QueryEscape("dispatch://"+is.Key),
-		"{"+eventHeadHole+"}", eventHead,
-	).Replace(r.Template)
+	var b strings.Builder
+	b.Grow(len(r.Template) + 64)
+	for i, lit := range r.lits {
+		b.WriteString(lit)
+		if i >= len(r.holes) {
+			break
+		}
+		switch name := r.holes[i]; name {
+		case "key":
+			b.WriteString(is.Key)
+		case "project":
+			b.WriteString(project)
+		case "artifact_id":
+			b.WriteString(is.ArtifactID)
+		case "key_ref":
+			b.WriteString(url.QueryEscape("dispatch://" + is.Key))
+		case eventHeadHole:
+			b.WriteString(eventHead)
+		case rosterMiddleHole:
+			b.WriteString(r.rosterPosition(rosterMiddleBack))
+		case rosterEndHole:
+			b.WriteString(r.rosterPosition(rosterEndBack))
+		default:
+			b.WriteString("{" + name + "}")
+		}
+	}
+	return b.String()
+}
+
+// rosterPosition is a position of GET /api/v2/agents' after: the time of the route's clock less
+// back, and an empty session id, which keeps every session last seen at that time.
+func (r route) rosterPosition(back time.Duration) string {
+	clk := r.clock
+	if clk == nil {
+		clk = clock.Real()
+	}
+	return clk.Now().Add(-back).UTC().Format(rosterPositionLayout) + ","
 }
 
 // renderPolls fills the template using seed.json placeholders and polls-seed.json placeholders,
-// drawing each polls placeholder uniformly from its class in ps, and {event_head} with eventHead.
+// drawing each polls placeholder uniformly from its class in ps, {event_head} with eventHead and
+// the roster placeholders from the route's clock.
 func (r route) renderPolls(is seedIssue, project string, ps *pollsSeed, rng *rand.Rand, eventHead string) string {
 	var b strings.Builder
 	b.Grow(len(r.Template) + 64)
@@ -362,6 +418,10 @@ func (r route) renderPolls(is seedIssue, project string, ps *pollsSeed, rng *ran
 			b.WriteString(url.QueryEscape("dispatch://" + is.Key))
 		case eventHeadHole:
 			b.WriteString(eventHead)
+		case rosterMiddleHole:
+			b.WriteString(r.rosterPosition(rosterMiddleBack))
+		case rosterEndHole:
+			b.WriteString(r.rosterPosition(rosterEndBack))
 		default:
 			if vals := ps.values(name); len(vals) > 0 {
 				b.WriteString(vals[rng.IntN(len(vals))])
@@ -373,11 +433,12 @@ func (r route) renderPolls(is seedIssue, project string, ps *pollsSeed, rng *ran
 
 // renderLoop fills the template on proposal at of a loop seed: its issue key, the seed's project,
 // and the part document, review page, review index or search term the request reads, each drawn
-// from that proposal's own records with rng, and {event_head} with eventHead. The proposal was
-// drawn for this route's need, so every placeholder the loop fills resolves: {artifact_id} names
-// a part of the proposal exactly as {part_artifact_id} does, and a record the proposal holds none
-// of belongs to no placeholder of this template. The four draws are made in this order whether or
-// not the template uses them, so one -rng-seed gives one schedule.
+// from that proposal's own records with rng, {event_head} with eventHead and the roster
+// placeholders from the route's clock. The proposal was drawn for this route's need, so every
+// placeholder the loop fills resolves: {artifact_id} names a part of the proposal exactly as
+// {part_artifact_id} does, and a record the proposal holds none of belongs to no placeholder of
+// this template. The four draws are made in this order whether or not the template uses them, so
+// one -rng-seed gives one schedule.
 func (r route) renderLoop(ls *loopSeed, at int, rng *rand.Rand, eventHead string) string {
 	pr := &ls.Proposals[at]
 	var part loopSeedPart
@@ -417,6 +478,10 @@ func (r route) renderLoop(ls *loopSeed, at int, rng *rand.Rand, eventHead string
 			b.WriteString(status)
 		case eventHeadHole:
 			b.WriteString(eventHead)
+		case rosterMiddleHole:
+			b.WriteString(r.rosterPosition(rosterMiddleBack))
+		case rosterEndHole:
+			b.WriteString(r.rosterPosition(rosterEndBack))
 		}
 	}
 	return b.String()

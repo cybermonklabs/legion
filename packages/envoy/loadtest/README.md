@@ -1776,6 +1776,12 @@ One route per line. Blank lines and lines that start with `#` are skipped.
   - `{event_head}`: the event log's newest id when the run began, which `loadgen run` reads from
     Postgres once, before the warm-up, and only for a mix that uses it: a recent id, from which a
     tail of the log pages (`GET /api/v1/events/log?after={event_head}&limit=1000`).
+  - `{roster_middle}` and `{roster_end}`: a position of `GET /api/v2/agents`' `after`, filled at
+    each request from that request's own time: the time less 45 s and less 89 s, in RFC 3339 in
+    UTC with milliseconds, then a comma and no session id (`2026-12-19T09:59:15.123Z,`), which keeps
+    every session last seen at that time. They assume the roster front's 90 s heartbeat cycle (The
+    roster front, below): the middle of the cycle and near its end, so a page after either starts
+    among the synthetic sessions that last heartbeat that long ago.
   - Six more resolve against the proposal the request landed on, and only the loop's own seed
     fills them (The spec loop's route mix, below): `{part_artifact_id}` and `{part_slug}`, the
     artifact id and the slug of one of the proposal's part documents;
@@ -1873,7 +1879,7 @@ holds the file to the plan's table, the identities it names and the list seed's 
 | `GET /api/v1/events/log` | 2.0 | `after={event_head}&limit=1000` |
 | `GET /api/v1/me/agents/state`, `GET /api/v1/me/state` | 1.6, 1.0 | a person, `person-0` to `person-6` |
 | `GET /api/v1/artifacts/{id}/comments` | 1.0 | the big document and the list seed's small one, half each |
-| `GET /api/v2/agents` | 1.0 | `limit=200` at `offset` 0, 11400 and 22800 |
+| `GET /api/v2/agents` | 1.0 | `limit=200` at the head of the list and after `{roster_middle}` and `{roster_end}`, a third each; a build that does not page by position answers those two 400 |
 | `GET /api/v2/me/marks` | 1.0 | no kind, `kind=agent` and `kind=issue` |
 | `GET /api/v2/issues/{key}/comments` | 1.0 | `LS-1` at `offset=0` and `offset=9950` |
 | `GET /api/v2/artifacts/{id}/comments`, `GET /api/v2/issues/{key}/events`, `GET /api/v2/events` | 1.0 each | the big document; `LS-1`; `limit=200` |
@@ -3975,8 +3981,9 @@ step, above). The probe needs `tokens.json`, which `stack.sh seed --corpus dispa
 [INFRA-7293](dispatch://INFRA-7293) measures the agents lists at 22,890 sessions, ten times
 production's roster. That many registrations would make as many JetStream consumers on one stack
 and measure the listener, so a front between Dispatch and the stack's listener pads the
-listener's session list instead, and keeps it the same for the whole run, so two builds read one
-roster:
+listener's session list instead, with synthetic sessions that heartbeat as the listener's sessions
+do, since the agents lists are judged on their reads of `agent_roster` after heartbeats move its
+rows:
 
 ```bash
 packages/envoy/loadtest/stack.sh loadgen roster-front -listen 127.0.0.1:<port> \
@@ -3990,9 +3997,14 @@ packages/envoy/loadtest/stack.sh loadgen roster-front -listen 127.0.0.1:<port> \
   `loadgen seed-lists` wrote) until the list holds `-pad`
   sessions; a listener that holds the pad or more gets none. Each synthetic session is a copy of a
   row of `testdata/rosterfront/sessions.json`, in turn, under its own id (its directory, title,
-  topics and tmux window renamed with it), its `last_seen` as far behind now as its row was behind
-  that file's newest, less a spread of up to 90 s, one heartbeat, so a copy of the unresponsive
-  row is unresponsive. The synthetic rows are encoded once, when the front starts.
+  topics and tmux window renamed with it).
+- Each synthetic session heartbeats once in every 90 s cycle (`contracts.SessionHeartbeat`), at a
+  phase of its own spread over the cycle. An answer gives it the `last_seen` of its latest
+  heartbeat, less as far as its row was behind that file's newest, so a copy of the unresponsive
+  row stays unresponsive, and moves its `updated_at` with it. Between two answers 90 s apart every
+  synthetic session's `last_seen` moves once, by 90 s; between two answers 5 s apart, about one in
+  18 does. The synthetic rows are encoded once, when the front starts, and each answer copies them
+  and writes its own times over them in place.
 - An answer of the listener other than 200 (a refill's 503 with its `Retry-After`, a refused
   bearer) passes through as it came; a listener that does not answer is a 502.
 - Every other request passes through unchanged, as it streams.

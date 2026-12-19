@@ -57,10 +57,15 @@
 0.5 pod agent GET /api/v1/artifacts/21c2af71-d459-6bcd-c48c-b194957c4759/comments
 0.5 pod agent GET /api/v1/artifacts/640f0a95-16f8-02d7-93df-597761621bad/comments
 
-# GET /api/v2/agents: 1.0, limit=200 at offset 0, 11400 and 22800
-0.34 browser person GET /api/v2/agents?limit=200&offset=0
-0.33 browser person GET /api/v2/agents?limit=200&offset=11400
-0.33 browser person GET /api/v2/agents?limit=200&offset=22800
+# GET /api/v2/agents: 1.0, limit=200 at the head of the list and after the positions
+# {roster_middle} and {roster_end}: the request's own time less 45 s and less 89 s, the middle and
+# near the end of the roster front's 90 s heartbeat cycle, each with an empty session id
+# (README.md, "Route mix"). The list pages by position and refuses an offset above 0. The base
+# build of the comparison (faa4b347) does not know after and answers those two reads 400, so the
+# check's negative control rests on the base's GET /api/v1/agents.
+0.34 browser person GET /api/v2/agents?limit=200
+0.33 browser person GET /api/v2/agents?limit=200&after={roster_middle}
+0.33 browser person GET /api/v2/agents?limit=200&after={roster_end}
 
 # GET /api/v2/me/marks: 1.0, no kind, kind=agent and kind=issue
 0.34 browser person GET /api/v2/me/marks
