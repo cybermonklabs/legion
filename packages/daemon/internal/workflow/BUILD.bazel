@@ -545,6 +545,7 @@ go_test(
         "verifying_tree_test.go",
         "view_task_test.go",
         "volume_test.go",
+        "waiting_attester_on_main_test.go",
         "waiting_line_band_test.go",
         "wake_backstop_test.go",
         "wake_integration_task_test.go",
