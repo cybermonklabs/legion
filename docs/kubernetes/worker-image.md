@@ -262,7 +262,7 @@ It carries:
 - WebKit's host libraries:
   the 56 Debian packages Playwright 1.64.1, the version `packages/dispatch` locks, names for WebKit on Debian 13, so a role runs the Dispatch browser suite's WebKit projects as the runtime user, which cannot run Playwright's `install-deps`.
   The image carries the libraries and not the browser, which `bun run e2e:install` downloads.
-  The build launches that Playwright's WebKit once ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes)), so a Playwright bump whose WebKit needs a library the image lacks fails `//packages/daemon/image:probes_test` in its merge group;
+  `packages/daemon/image/probes/40-webkit.sh` launches that Playwright's WebKit once in a container of the image ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes)), so a Playwright bump whose WebKit needs a library the image lacks fails `//packages/daemon/image:probes_test` in its merge group;
 
 - a generic toolchain for the repositories the workers work, specific to none of them:
   `uv` and `uvx`; `node`, `npm`, `npx` and `corepack` from Node 24 LTS, with `pnpm`, `pnpx`, `yarn` and `yarnpkg` linked to corepack's shims (the links `corepack enable` would write, which uid 1000 cannot);

@@ -30,7 +30,7 @@ On GKE Autopilot (measured 2026-10-16), the controller's pod and each `Guarantee
 — so a GKE deployment needs a larger `worker_boot_timeout_seconds` (for example 300) to keep that provisioning-plus-pull time from being counted as a launch failure.
 The image probe's own wait is derived from the same key:
 each attempt's budget is `slow_command_timeout_seconds` (300 s by default), or, when `worker_boot_timeout_seconds` plus a 60 s margin is larger, that instead (`ProbeBudget`, `packages/daemon/internal/daemon/kubernetes.go`)
-— so the capacity stop in [The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes) always has room, within one attempt, to see a probe pod's Unschedulable age pass the boot timeout.
+— so the capacity stop in [Issue sizing](issue-sizing-one-reservation-per-pod.md#issue-sizing-one-reservation-per-pod) ("The bound") always has room, within one attempt, to see a probe pod's Unschedulable age pass the boot timeout.
 From Sandbox creation through the probe container starting, the daemon allows a separate 300 s startup phase: the documented 213 s cold start fits that bound.
 Once it observes the probe container running, it starts the command phase for the attempt budget and gives `probe-image` a relative command budget 60 s shorter, leaving the command's deadline to report before the daemon collects its exit and log.
 Pod scheduling and image pull consume the startup phase, so the worst-case boot wait is the 300 s startup bound plus the attempt budget.

@@ -8,9 +8,9 @@
 # `chromium` on PATH, so neither downloads a browser of its own.
 #
 # `chromium --version`, that one argument alone, prints the pinned version and exits 0: it
-# downloads nothing and starts nothing. The image build's toolchain step and the browser row of
-# the capability check (packages/daemon/internal/capabilities/image.go) run it, so neither ever
-# fetches the browser.
+# downloads nothing and starts nothing. The image's toolchain probe
+# (packages/daemon/image/probes/30-toolchain.sh) and the browser row of the capability check
+# (packages/daemon/internal/capabilities/image.go) run it, so neither ever fetches the browser.
 #
 # Every other call runs the browser. Where the pod's install of the pin is there, the launcher
 # execs its chrome with the caller's arguments unchanged: it adds none, the sandbox flags among
