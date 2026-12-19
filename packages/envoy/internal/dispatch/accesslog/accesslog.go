@@ -63,7 +63,9 @@ const (
 	KindSession = "session"
 	// KindToken is a personal agent token with no session named, by its owner's email.
 	KindToken = "token"
-	// KindService is a verified Kubernetes service-account token, by its subject.
+	// KindService is a verified Kubernetes service-account token, by its subject, written
+	// `<issuer name>/<subject>` where Dispatch's service-token issuers are named
+	// (DISPATCH_OIDC_ISSUER), since two trusted clusters can each run a service account of one name.
 	KindService = "service"
 	// KindBrokerToken is an access token the secrets broker issued, presented under the DPoP
 	// scheme and proved against the key it is bound to, by the person its session acts for, by
@@ -429,7 +431,8 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 // wherever it resolves a caller, and the last resolution wins: a bearer is noted by what its
 // token proved and then by the session it named, which is the caller a reader wants. A session
 // named after a credential of its own keeps that credential as the line's `credential`:
-// `token:<owner>`, `service:<subject>`, `broker-token:<person>` (`broker-token:service:<service>`
+// `token:<owner>`, `service:<subject>` (`service:<issuer name>/<subject>` beside named issuers),
+// `broker-token:<person>` (`broker-token:service:<service>`
 // for a broker token that names no person) or `shared-token`. For the first
 // three that session is text the caller wrote, except under a broker-issued token, where the
 // token itself names it.
