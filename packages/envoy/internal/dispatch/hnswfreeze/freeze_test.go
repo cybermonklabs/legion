@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"slices"
@@ -586,7 +587,12 @@ func TestAnEmptyCatalogLogsAnEmptyInventoryOnlyOnce(t *testing.T) {
 		}
 	}
 	var output logtest.Buffer
-	w := Worker{Pool: db.Pool, Logger: slog.New(slog.NewTextHandler(&output, nil))}
+	// No relation qualifies at a threshold no age reaches. Since R5 the freeze judges every table,
+	// the database's own catalogs among them, so the server's threshold (autovacuum_freeze_max_age
+	// less Margin) would let a cluster old enough pass it: at 50,010,000 the threshold is 10,000, and
+	// a cloned template's information_schema tables read 74,999 (builds run
+	// 20261219T091723Z-353f8f57e3b0-f0b0).
+	w := Worker{Pool: db.Pool, Threshold: math.MaxInt32, Logger: slog.New(slog.NewTextHandler(&output, nil))}
 	w.Pass(ctx)
 	w.Pass(ctx)
 	if strings.Count(output.String(), `msg="dispatch: HNSW freeze inventory"`) != 1 ||
