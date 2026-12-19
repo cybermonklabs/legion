@@ -1,0 +1,344 @@
+package delivery
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/topology"
+)
+
+// The gap and lag watch (D6, "Gaps and lag" and "The stream's epoch"), at each bind and every
+// watchEvery while the intake runs, and the wait for a durable the hub does not hold yet.
+
+// recordingRegistry is a registry whose one handler of ciTestKind records each message.
+func recordingRegistry(calls *recordingCI) *cievents.Registry {
+	return cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_recording", calls, nil))
+}
+
+// publishOutsideFilters publishes n messages on a CI-lane subject outside the durable's filters.
+func (r *ciRig) publishOutsideFilters(n int) {
+	r.t.Helper()
+	for i := range n {
+		r.publish(ciEnvelope("cancel_cause", fmt.Sprintf("outside-%d-%d", time.Now().UnixNano(), i), `{}`))
+	}
+}
+
+// purge removes every message of the stream below seq ($JS.API.STREAM.PURGE with seq: NATS purges up
+// to and not including it).
+func (r *ciRig) purge(seq uint64) {
+	r.t.Helper()
+	if err := r.js.PurgeStream(topology.CIEventsStream, &natsgo.StreamPurgeRequest{Sequence: seq}); err != nil {
+		r.t.Fatalf("purge %s below %d: %v", topology.CIEventsStream, seq, err)
+	}
+}
+
+// awaitGaps waits until the watch has recorded n gap rows, and answers them.
+func (r *ciRig) awaitGaps(n int) []ciGap {
+	r.t.Helper()
+	return testwait.Until(r.t, fmt.Sprintf("%d gap rows", n), func() ([]ciGap, bool) {
+		gaps := r.gapRows()
+		return gaps, len(gaps) == n
+	})
+}
+
+// gapCounter is envoy_dispatch_ci_intake_gap_messages_total, 0 where it has no sample.
+func (r *ciRig) gapCounter() int {
+	value, _ := strconv.Atoi(r.metricValue("envoy_dispatch_ci_intake_gap_messages_total"))
+	return value
+}
+
+// The first bind, with no stored position and the stream's first sequence 1,000, records no gap and
+// no ERROR, and stores the durable's delivered sequence with the stream's epoch. Mutant: no position
+// read as 0 (a gap of 999; fails).
+func TestTheFirstBindRecordsNoGap(t *testing.T) {
+	t.Parallel()
+	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{noDurable: true})
+	r.publishOutsideFilters(999)
+	r.purge(1000)
+	if info, err := r.js.StreamInfo(topology.CIEventsStream); err != nil || info.State.FirstSeq != 1000 {
+		t.Fatalf("the stream after the purge = %+v, %v; want its first sequence 1,000", info, err)
+	}
+	r.makeDurable()
+	r.start()
+	r.awaitBound()
+	r.awaitFetches(1)
+	position, _ := r.position()
+	delivered := r.consumer().Delivered.Stream
+	if gaps := r.gapRows(); len(gaps) != 0 || len(r.logged(ciGapsLost)) != 0 {
+		t.Errorf("the first bind recorded gaps %+v and %d ERROR lines, want none", gaps, len(r.logged(ciGapsLost)))
+	}
+	if position.fetched != int64(delivered) || position.lastApplied != int64(delivered) || position.epoch != r.streamEpoch() {
+		t.Errorf("the first bind stored %+v, want the durable's delivered sequence %d with the stream's epoch %d", position, delivered, r.streamEpoch())
+	}
+}
+
+// Two watches in a row of a stream that has not changed, whose created time has nanosecond digits,
+// record no gap, write no ERROR and keep the stored position (the control of V9-1). Mutant: the epoch
+// stored as a timestamptz or compared in nanoseconds (the second watch reads a re-creation; fails).
+func TestTwoGapChecksOnAnUnchangedStreamRecordNoGap(t *testing.T) {
+	t.Parallel()
+	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{noDurable: true})
+	for range 10 {
+		info, err := r.js.StreamInfo(topology.CIEventsStream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Created.Nanosecond()%1000 != 0 {
+			break
+		}
+		if err := r.js.DeleteStream(topology.CIEventsStream); err != nil {
+			t.Fatal(err)
+		}
+		r.makeStream()
+	}
+	r.makeDurable()
+	var last uint64
+	for i := range 3 {
+		last = r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-%d", i), `{}`)
+	}
+	r.tuning.watchEvery = 100 * time.Millisecond
+	r.start()
+	r.awaitApplied(last)
+	watched := r.watches.Load()
+	testwait.Until(t, "two more watches", func() (int64, bool) { return r.watches.Load(), r.watches.Load() >= watched+2 })
+	position, _ := r.position()
+	if gaps := r.gapRows(); len(gaps) != 0 || len(r.logged(ciGapsLost)) != 0 {
+		t.Errorf("watches of an unchanged stream recorded gaps %+v and %d ERROR lines, want none", gaps, len(r.logged(ciGapsLost)))
+	}
+	if position.epoch != r.streamEpoch() || position.lastApplied != int64(last) || position.fetched != int64(last) {
+		t.Errorf("after the watches the position is %+v, want the stream's epoch %d and %d applied and fetched", position, r.streamEpoch(), last)
+	}
+}
+
+// insertRunAt stores check run id completed with conclusion at (epoch, seq), as an earlier stream's
+// delivery stored it.
+func (r *ciRig) insertRunAt(id int64, conclusion string, epoch int64, seq uint64) {
+	r.t.Helper()
+	at := time.Now().UTC().Add(-time.Hour)
+	if _, err := r.pool.Exec(context.Background(), `insert into ci_check_runs (check_run_id, repository_id, repo, head_sha, name,
+			app_id, app_slug, check_suite_id, status, conclusion, started_at, completed_at, html_url, output_title, output_summary,
+			first_stored_at, first_delivery_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
+		values ($1, 1, 'octo-org/octo-repo', 'abc123', 'build', 15368, 'github-actions', 77, 'completed', $2,
+			'2026-12-19T05:00:00Z', '2026-12-19T05:01:00Z', 'https://github.com/octo-org/octo-repo/runs/' || $1, 'done', 'all good',
+			$3, $3, $3, $3, $4, $5, 'delivery-earlier-stream')`, id, conclusion, at, int64(seq), epoch); err != nil {
+		r.t.Fatalf("store check run %d: %v", id, err)
+	}
+}
+
+// Sequences of a stream created again compare by their epoch: a run stored at (A, 5,000) is settled
+// by a repair answer whose boundary is (B, 10) in the new stream; a parked row and a gap row of
+// epoch B take the same sequences as rows of epoch A beside them. Mutant: raw sequences compared
+// (the answer leaves the run Unresolved, the parked insert collides; fails).
+func TestSequencesFromARecreatedStreamCompareByEpoch(t *testing.T) {
+	t.Parallel()
+	r := newCIRig(t, cievents.Default(), ciRigOptions{noDurable: true})
+	epochA := r.streamEpoch()
+	r.insertRunAt(903, "failure", epochA, 5000)
+	r.insertParked("check_suite", ciEnvelope("check_suite", "suite-a", `{}`), epochA, 5, time.Now())
+	if _, err := r.pool.Exec(context.Background(), `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
+		values ($1, 5, 5, now(), now())`, epochA); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.js.DeleteStream(topology.CIEventsStream); err != nil {
+		t.Fatal(err)
+	}
+	r.makeStream()
+	r.makeDurable()
+	epochB := r.streamEpoch()
+	if epochB == epochA {
+		t.Fatalf("the stream created again has the epoch %d of the one it replaced", epochA)
+	}
+	r.publishOutsideFilters(4)
+	if seq := r.publishDelivery("check_suite", "suite-b", `{"action":"completed","check_suite":{"id":7}}`); seq != 5 {
+		t.Fatalf("the new stream's check_suite landed at %d, want 5", seq)
+	}
+	r.publishOutsideFilters(5)
+	answer := r.publish(runRepair(903, "success", time.Now().UTC(), epochB, 10))
+	r.start()
+	r.awaitAckFloor(answer)
+	if run := r.readRun(903); run.unresolved || run.conclusion != "success" {
+		t.Errorf("after the answer with boundary (B, 10) the run stored at (A, 5,000) is %+v, want it settled by the read: success", run)
+	}
+	for _, epoch := range []int64{epochA, epochB} {
+		if row, ok := r.parked(epoch, 5); !ok || row.kind != "check_suite" {
+			t.Errorf("the parked row at (%d, 5) is %+v (held %t), want a check_suite row of each epoch", epoch, row, ok)
+		}
+	}
+	if _, err := r.pool.Exec(context.Background(), `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
+		values ($1, 5, 5, now(), now())`, epochB); err != nil {
+		t.Errorf("a gap row of epoch B at the sequences of one of epoch A: %v", err)
+	}
+}
+
+// A gap is recorded while the intake runs, within 30 s, and at a bind: (a) messages that expire from a
+// stream copy with MaxAge 1 s while the intake is blocked in a slow commit, (b) a purge by sequence
+// past messages not yet fetched, (c) the stream deleted and created again while Dispatch is stopped.
+// Each records one gap row starting at the fetched sequence + 1, one ERROR line, and counts the gap's
+// size (a re-creation counts 1, and resets the position to the new stream's last sequence). Mutants:
+// the watch at the bind alone (the running cases record nothing; fails); the acknowledgement floor
+// compared alone (b and c record nothing; fails).
+func TestAGapIsRecordedWhileTheIntakeRuns(t *testing.T) {
+	t.Parallel()
+	t.Run("messages expire", func(t *testing.T) {
+		t.Parallel()
+		r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: time.Second})
+		r.tuning.watchEvery = 200 * time.Millisecond
+		_, stop := r.start()
+		r.awaitBound()
+		release, reached := r.blockCommits(nil)
+		r.publishDelivery(ciTestKind, "delivery-fetched", `{}`)
+		testwait.Until(t, "the first batch to block in its commit", func() (int64, bool) { return reached(), reached() == 1 })
+		for i := range 20 {
+			r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-expiring-%d", i), `{}`)
+		}
+		began := time.Now()
+		gaps := r.awaitGaps(1)
+		if took := time.Since(began); took > 30*time.Second {
+			t.Errorf("the running watch took %s to record the gap, want within 30 s", took)
+		}
+		if gaps[0].firstSeq != 2 || gaps[0].lastSeq != 21 || r.gapCounter() != 20 || len(r.logged(ciGapsLost)) != 1 {
+			t.Errorf("the gap while running is %+v, counted %d, with %d ERROR lines; want sequences 2-21, 20, one line",
+				gaps[0], r.gapCounter(), len(r.logged(ciGapsLost)))
+		}
+		release()
+		stop()
+		for i := range 5 {
+			r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-while-stopped-%d", i), `{}`)
+		}
+		testwait.Until(t, "the messages published while stopped to expire", func() (uint64, bool) {
+			info, err := r.js.StreamInfo(topology.CIEventsStream)
+			return info.State.Msgs, err == nil && info.State.Msgs == 0
+		})
+		r.start()
+		gaps = r.awaitGaps(2)
+		if gaps[1].firstSeq != 22 || gaps[1].lastSeq != 26 || r.gapCounter() != 25 || len(r.logged(ciGapsLost)) != 2 {
+			t.Errorf("the gap at the bind is %+v, counted %d in all, with %d ERROR lines; want sequences 22-26, 25, two lines",
+				gaps[1], r.gapCounter(), len(r.logged(ciGapsLost)))
+		}
+	})
+	t.Run("a purge by sequence", func(t *testing.T) {
+		t.Parallel()
+		r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{})
+		r.tuning.watchEvery = 200 * time.Millisecond
+		_, stop := r.start()
+		r.awaitBound()
+		release, reached := r.blockCommits(nil)
+		r.publishDelivery(ciTestKind, "delivery-fetched", `{}`)
+		testwait.Until(t, "the first batch to block in its commit", func() (int64, bool) { return reached(), reached() == 1 })
+		var last uint64
+		for i := range 10 {
+			last = r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-purged-%d", i), `{}`)
+		}
+		r.purge(last + 1)
+		gaps := r.awaitGaps(1)
+		if gaps[0].firstSeq != 2 || gaps[0].lastSeq != last || r.gapCounter() != 10 || len(r.logged(ciGapsLost)) != 1 {
+			t.Errorf("the purge while running gave %+v, counted %d, with %d ERROR lines; want sequences 2-%d, 10, one line",
+				gaps[0], r.gapCounter(), len(r.logged(ciGapsLost)), last)
+		}
+		release()
+		stop()
+		for i := range 7 {
+			last = r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-purged-stopped-%d", i), `{}`)
+		}
+		r.purge(last + 1)
+		r.start()
+		gaps = r.awaitGaps(2)
+		if gaps[1].firstSeq != last-6 || gaps[1].lastSeq != last || r.gapCounter() != 17 || len(r.logged(ciGapsLost)) != 2 {
+			t.Errorf("the purge while stopped gave %+v, counted %d in all, with %d ERROR lines; want sequences %d-%d, 17, two lines",
+				gaps[1], r.gapCounter(), len(r.logged(ciGapsLost)), last-6, last)
+		}
+	})
+	t.Run("the stream created again", func(t *testing.T) {
+		t.Parallel()
+		calls := &recordingCI{}
+		r := newCIRig(t, recordingRegistry(calls), ciRigOptions{})
+		_, stop := r.start()
+		var last uint64
+		for i := range 3 {
+			last = r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-old-%d", i), `{}`)
+		}
+		r.awaitApplied(last)
+		oldEpoch := r.streamEpoch()
+		stop()
+		if err := r.js.DeleteStream(topology.CIEventsStream); err != nil {
+			t.Fatal(err)
+		}
+		r.makeStream()
+		r.makeDurable()
+		r.publishDelivery(ciTestKind, "delivery-new-0", `{}`)
+		r.publishDelivery(ciTestKind, "delivery-new-1", `{}`)
+		r.start()
+		gaps := r.awaitGaps(1)
+		if gaps[0].epoch != oldEpoch || gaps[0].firstSeq != 4 || gaps[0].lastSeq != 4 || r.gapCounter() != 1 || len(r.logged(ciGapsLost)) != 1 {
+			t.Errorf("the re-creation gave %+v, counted %d, with %d ERROR lines; want (%d, 4-4), 1, one line",
+				gaps[0], r.gapCounter(), len(r.logged(ciGapsLost)), oldEpoch)
+		}
+		if position, _ := r.position(); position.epoch != r.streamEpoch() || position.fetched < 2 {
+			t.Errorf("after the re-creation the position is %+v, want the new epoch %d from the new stream's last sequence 2", position, r.streamEpoch())
+		}
+		for i := range 2 {
+			last = r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-new-%d", i+2), `{}`)
+		}
+		r.awaitApplied(last)
+		if calls.count() != 7 {
+			t.Errorf("%d messages applied in all, want the old stream's 3 and the new stream's 4", calls.count())
+		}
+	})
+}
+
+// The intake exports the durable's pending count as its lag and the age of the last applied
+// message's publish while messages are pending, and both fall to 0 once it has caught up.
+func TestTheIntakeExportsItsLagAndOldestPendingAge(t *testing.T) {
+	t.Parallel()
+	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{})
+	r.tuning.watchEvery = 100 * time.Millisecond
+	r.start()
+	r.awaitBound()
+	release, reached := r.blockCommits(nil)
+	r.publishDelivery(ciTestKind, "delivery-blocked", `{}`)
+	testwait.Until(t, "the first batch to block in its commit", func() (int64, bool) { return reached(), reached() == 1 })
+	var last uint64
+	for i := range 50 {
+		last = r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-pending-%d", i), `{}`)
+	}
+	testwait.Until(t, "the lag to read 50 and the oldest pending age 2 s or more", func() (string, bool) {
+		lag, age := r.metricValue("envoy_dispatch_ci_intake_lag_messages"), r.metricValue("envoy_dispatch_ci_intake_oldest_pending_seconds")
+		seconds, _ := strconv.Atoi(age)
+		return lag + " " + age, lag == "50" && seconds >= 2
+	})
+	release()
+	r.awaitApplied(last)
+	testwait.Until(t, "the lag and the oldest pending age to fall to 0", func() (string, bool) {
+		lag, age := r.metricValue("envoy_dispatch_ci_intake_lag_messages"), r.metricValue("envoy_dispatch_ci_intake_oldest_pending_seconds")
+		return lag + " " + age, lag == "0" && age == "0"
+	})
+}
+
+// An intake started before its durable exists waits for it, saying so at WARN once a minute while it
+// tries every bindEvery, never exits for it, and delivers once the listener creates it.
+func TestAnIntakeWhoseDurableIsNotYetCreatedWaitsForIt(t *testing.T) {
+	t.Parallel()
+	calls := &recordingCI{}
+	r := newCIRig(t, recordingRegistry(calls), ciRigOptions{noDurable: true})
+	r.start()
+	testwait.Until(t, "the WARN of a durable not on the hub", func() (int, bool) {
+		return len(r.logged(ciDurableAbsent)), len(r.logged(ciDurableAbsent)) == 1
+	})
+	testwait.Span(t, 500*time.Millisecond, "ten tries of the bind, every 50 ms, which write no second WARN within the minute")
+	if warned := r.logged(ciDurableAbsent); len(warned) != 1 || warned[0]["level"] != "WARN" {
+		t.Errorf("after ten tries the intake logged %+v, want one WARN", warned)
+	}
+	r.makeDurable()
+	seq := r.publishDelivery(ciTestKind, "delivery-after-the-create", `{}`)
+	r.awaitAckFloor(seq)
+	if calls.count() != 1 {
+		t.Errorf("once the durable exists the intake applied %d messages, want 1", calls.count())
+	}
+}
