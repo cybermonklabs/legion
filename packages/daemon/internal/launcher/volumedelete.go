@@ -31,10 +31,7 @@ import (
 // and the open that follows it, or between two batches — has the recursion delete the link's
 // target: measured against the uncontained code on 2026-11-12, kernel 4.19.0-gvisor, under
 // go1.27.3, where the swap landed in the batch window in four trials of four and every one of
-// them deleted a file of another role's private directory, and again on 2026-11-14 with
-// Root.RemoveAll called in a test process, where the first trial deleted every bait
-// (TestTheDeletersRemovalFollowsNoLinkWithNoContainment, with followingRemoval in place of
-// removeEntryAt).
+// them deleted a file of another role's private directory.
 //
 // So the first bound is the removal itself: removeEntryAt (volumedir_linux.go) walks the entry
 // bottom up through descriptors, opening each directory as one element of the one it is in and
@@ -52,11 +49,9 @@ import (
 // an empty filesystem there too. The child's working directory is the root of its own namespace
 // (containDeletions). /legion is left as the container mounted it, since that is where the
 // deletions are made. A link a removal did follow would then reach only what the role that left
-// it could delete itself, as the same uid. The cases that hold this bound race a deleter that
-// removes with Root.RemoveAll (useFollowingContainedDeleter), since a removal that follows no link
-// reaches no cover at all: so raced, with the home's cover taken out of containDeletions and
-// nothing else changed, the swap case deleted the bait under the home at that path's trial, on
-// 2026-11-14, kernel 4.19.0-gvisor, under go1.27.3.
+// it could delete itself, as the same uid. The cases that hold this bound race a deleter whose
+// removal follows a link on every kernel (followingRemoval, useFollowingContainedDeleter,
+// volumedelete_test.go), since a removal that follows no link reaches no cover at all.
 //
 // What that bounds, exactly. Every role of an issue pod runs as one uid — the worker image's
 // unprivileged user, roleUID — so a role can already delete anything of /legion it can reach by
@@ -179,22 +174,27 @@ var errRemoverGone = errors.New("the sweep's deleter is gone")
 // start that fails is a sweep that deletes nothing (sweep, volumetrim.go). The deleter is the
 // launcher's own child and starts through guard, the launcher's pidGuard, so PID 1's reaper
 // leaves its exit to the remover's own wait (containedRemover.close). microVM is the launcher's
-// own Config.MicroVM, which decides the deleter's namespaces as it decides a role-init's.
-func startRemover(guard *pidGuard, microVM bool) func(RoleCover, []*sweepDir) (entryRemover, error) {
+// own Config.MicroVM, which decides the deleter's namespaces as it decides a role-init's, and
+// launch the launcher's own Config.trimDeleteLaunch, nil in a pod (trimDeleteLaunch).
+func startRemover(guard *pidGuard, microVM bool, launch trimDeleteLauncher) func(RoleCover, []*sweepDir) (entryRemover, error) {
 	return func(cover RoleCover, dirs []*sweepDir) (entryRemover, error) {
-		return startContainedRemover(guard, microVM, cover, dirs)
+		return startContainedRemover(guard, microVM, launch, cover, dirs)
 	}
 }
 
+// trimDeleteLauncher answers the command line and the extra environment that run one sweep's
+// deleter (trimDeleteLaunch).
+type trimDeleteLauncher func(cover RoleCover, microVM bool) (argv, env []string, err error)
+
 // trimDeleteLaunch is the command line and the extra environment that run one sweep's deleter:
 // this binary's own hidden subcommand, as roleInitLaunch runs role-init, with MicroVMFlag where
-// microVM says the pod runs in a GKE Sandbox microVM. A test replaces it with its re-entrant
-// helper, since a test binary is not `legion`.
+// microVM says the pod runs in a GKE Sandbox microVM. A test's launcher runs its re-entrant helper
+// in its place (Config.trimDeleteLaunch), since a test binary is not `legion`.
 //
 // The cover goes on the command line as role-init's own does and from the one table that writes
 // both (RoleCover.flags), so the deleter is told the whole of what the trimmer was given rather
 // than a part of it, and a directory added to the cover reaches this command line with it.
-var trimDeleteLaunch = func(cover RoleCover, microVM bool) (argv, env []string, err error) {
+func trimDeleteLaunch(cover RoleCover, microVM bool) (argv, env []string, err error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, nil, fmt.Errorf("find this binary: %w", err)
@@ -242,12 +242,15 @@ type containedRemover struct {
 // the deleter is told with MicroVMFlag) a user, mount and IPC namespace, since the guest kernel
 // refuses a procfs of a namespace's own there as it refuses role-init one, and the deleter runs in
 // the container's PID namespace.
-func startContainedRemover(guard *pidGuard, microVM bool, cover RoleCover, dirs []*sweepDir) (*containedRemover, error) {
+func startContainedRemover(guard *pidGuard, microVM bool, launch trimDeleteLauncher, cover RoleCover, dirs []*sweepDir) (*containedRemover, error) {
 	attr, err := roleNamespaceAttr(microVM)
 	if err != nil {
 		return nil, err
 	}
-	argv, extra, err := trimDeleteLaunch(cover, microVM)
+	if launch == nil {
+		launch = trimDeleteLaunch
+	}
+	argv, extra, err := launch(cover, microVM)
 	if err != nil {
 		return nil, err
 	}
