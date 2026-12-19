@@ -88,17 +88,8 @@ tree() {
   cp "$script_dir/check-go-work-sum.sh" "$script_dir/shell_commands.py" "$script_dir/workflow_paths.py" \
     "$root/.github/scripts/"
   printf 'go 1.21\n\nuse (\n\t./a\n\t./packages/envoy/infra\n)\n' > "$root/go.work"
-  cat > "$root/a/go.mod" <<'MOD'
-module example.com/a
-
-go 1.21
-
-require (
-	example.com/dep v1.1.0
-	example.com/other v1.0.0
-)
-MOD
-  printf 'package a\n\nimport (\n\t_ "example.com/dep"\n\t_ "example.com/other"\n)\n' > "$root/a/a.go"
+  printf 'module example.com/a\n\ngo 1.21\n\nrequire example.com/other v1.0.0\n' > "$root/a/go.mod"
+  printf 'package a\n\nimport _ "example.com/other"\n' > "$root/a/a.go"
   printf 'module example.com/infra\n\ngo 1.21\n' > "$root/packages/envoy/infra/go.mod"
   printf 'package infra\n' > "$root/packages/envoy/infra/infra.go"
   write_dockerfile "$root" "$DROP_RUN" '' "$DOWNLOAD_RUN"
@@ -114,8 +105,6 @@ MOD
 image_tree() {
   local root
   root=$(tree "$1")
-  printf 'module example.com/a\n\ngo 1.21\n\nrequire example.com/other v1.0.0\n' > "$root/a/go.mod"
-  printf 'package a\n\nimport _ "example.com/other"\n' > "$root/a/a.go"
   printf 'module example.com/infra\n\ngo 1.21\n\nrequire example.com/dep v1.1.0\n' > "$root/packages/envoy/infra/go.mod"
   printf 'package infra\n\nimport _ "example.com/dep"\n' > "$root/packages/envoy/infra/infra.go"
   (cd "$root" && GOMODCACHE="$work/seed-cache" GOSUMDB=off go mod download all >&2)
@@ -163,8 +152,6 @@ dropuse_tree() {
   local root
   root=$(tree "$1")
   printf 'go 1.21\n\nuse (\n\t./a\n\t./b\n\t./packages/envoy/infra\n)\n' > "$root/go.work"
-  printf 'module example.com/a\n\ngo 1.21\n\nrequire example.com/other v1.0.0\n' > "$root/a/go.mod"
-  printf 'package a\n\nimport _ "example.com/other"\n' > "$root/a/a.go"
   mkdir "$root/b"
   printf 'module example.com/b\n\ngo 1.21\n\nrequire example.com/dep v1.1.0\n' > "$root/b/go.mod"
   printf 'package b\n\nimport _ "example.com/dep"\n' > "$root/b/b.go"
@@ -259,7 +246,7 @@ for file in ./go.work /src/go.work ../src/go.work; do
   fails_dropping_b "$root"
 done
 
-echo "case 33: any other file is refused"
+echo "case 33: two files are refused"
 echo "  go work edit -dropuse=./b go.work extra"
 root=$(dropuse_tree two-files)
 write_dockerfile "$root" "$DROP_RUN" 'RUN go work edit -dropuse=./b go.work extra' "$DOWNLOAD_RUN"

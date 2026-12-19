@@ -385,6 +385,68 @@ class CandidateMeasurementTest(unittest.TestCase):
         self.assertEqual(server.answers, [])
         self.assertEqual(set_path.read_bytes(), payload)
 
+    def test_hook_runs_only_for_successful_nonempty_full_search(self):
+        from quality_run import run_set
+
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        qid = next(qid for n in range(1, 30) if not held_out(qid := f"A{n:03d}"))
+        payload = data(agent(qid, filters={"project": "ACME"}, pool={ITEM: 3},
+                             opened=[ITEM], unreadable=[]))
+        query_set = read_set(payload, ISSUE)
+        set_path, bearer = directory / "set.gz", directory / "bearer"
+        set_path.write_bytes(payload)
+        bearer.write_text("synthetic-search-token", encoding="utf-8")
+        hits = [
+            {"kind": "issue", "id": f"ACME-{number}",
+             "owner": {"key": f"ACME-{number}", "title": f"Parcel title {number}"},
+             "snippet": f"Parcel snippet {number}", "rank": number + .25,
+             "block_id": f"b-{number}"}
+            for number in (1, 2)
+        ]
+        failed_body = {"results": [hits[1]], "error": "PRIVATE_FAILED_SEARCH_BODY"}
+        cases = (
+            ("empty", "full", [(200, {"results": []})], [], []),
+            ("missing", "full", [(200, {})], [], []),
+            ("keywords", "keywords_only", [(200, {"results": hits})], [], [0, 1]),
+            ("failed", "full", [(503, failed_body), (503, failed_body)], [], []),
+            ("retry", "full", [(503, failed_body), (200, {"results": hits})],
+             [("parcel delivery", "ACME", hits)], [1, 0]),
+        )
+        server = self._search_server([])
+        for name, mode, answers, expected_calls, positions in cases:
+            with self.subTest(search=name), patch.dict(os.environ, no_proxy="127.0.0.1"):
+                calls = []
+
+                def result_hook(query, project, results):
+                    calls.append((query, project, list(results)))
+                    return list(reversed(results)), None
+
+                server.requests.clear()
+                server.answers = list(answers)
+                out = directory / f"{name}.gz"
+                live = run_set(set_path, f"http://127.0.0.1:{server.server_port}", bearer, mode, 0,
+                               "candidate", out, limit=2, retry_wait_s=0, half="tuning",
+                               set_issue=ISSUE, result_hook=result_hook)
+                saved = read_saved_run(out, query_set=query_set)
+                self.assertEqual(saved, live)
+                self.assertEqual(calls, expected_calls)
+                self.assertEqual([line["id"] for line in saved.lines], [qid])
+                self.assertEqual([request["status"] for request in saved.lines[0]["requests"]],
+                                 [status for status, _ in answers])
+                self.assertEqual(saved.lines[0]["results"], [
+                    {"kind": "issue", "id": f"ACME-{position + 1}", "owner": f"ACME-{position + 1}",
+                     "rank": rank, "score": position + 1.25, "block_id": f"b-{position + 1}"}
+                    for rank, position in enumerate(positions, 1)
+                ])
+                expected_query = {"q": ["parcel delivery"], "project": ["ACME"], "limit": ["2"]}
+                if mode == "keywords_only":
+                    expected_query["keywords_only"] = ["true"]
+                self.assertEqual([(path, query) for _, path, query, *_ in server.requests],
+                                 [("/api/v1/search/results", expected_query)] * len(answers))
+                self.assertEqual(server.answers, [])
+                self.assertNotIn(b"PRIVATE_FAILED_SEARCH_BODY", gzip.decompress(out.read_bytes()))
+        self.assertEqual(set_path.read_bytes(), payload)
+
     def test_candidate_transport_errors_restore_order_without_recording_text(self):
         import http.client
         import urllib.error
