@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
 	"github.com/sjawhar/legion/daemon/internal/store/outboxread"
@@ -37,33 +36,26 @@ func stringValues[T ~string](values []T) []string {
 }
 
 var enumeratedFields = func() []enumeratedField {
-	controllerKinds := append(stringValues(validNoticeKinds),
-		string(TriageNotice), string(SlotFreeNotice), string(TodoNotice), string(TickNotice),
-		string(ParkedDecisionNotice), string(UpdateStalledNotice), string(TreeStalledNotice),
-		string(ArchitectStalledNotice), string(PodWaitHeldNotice), string(MemoryGuardKillNotice),
-		string(ProjectPausedNotice), string(ProjectResumedNotice), string(IntakeGaveUpNotice),
-		string(ClosedCheckFailedNotice))
 	steps := stringValues(DesignSteps)
-	forwardSteps := stringValues(slices.Sorted(maps.Keys(mergeForwardRoles)))
 	return []enumeratedField{
 		{OutboxKindDispatchStatus, "$.kind", stringValues(StatusRowKinds), false},
 		{OutboxKindNotice, "$.kind", stringValues(validNoticeKinds), false},
-		{OutboxKindControllerNotice, "$.kind", controllerKinds, false},
+		{OutboxKindControllerNotice, "$.kind", stringValues(slices.Sorted(maps.Keys(controllerNoticeClasses))), false},
 		{OutboxKindControllerNotice, "$.decision", stringValues(validDecisionKinds), true},
 		{OutboxKindControllerNotice, "$.pause.by.kind", []string{PauseByController, PauseByOperator}, false},
-		{OutboxKindSupervise, "$.op", []string{"start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop"}, false},
-		{OutboxKindSupervise, "$.wakeKind", []string{pods.WakeDelivery, pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakeBackstop, pods.WakePause}, true},
-		{OutboxKindMergeForward, "$.step", forwardSteps, false},
+		{OutboxKindSupervise, "$.op", stringValues(validSuperviseOps), false},
+		{OutboxKindSupervise, "$.wakeKind", validWakeKinds, true},
+		{OutboxKindMergeForward, "$.step", stringValues(slices.Sorted(maps.Keys(mergeForwardRoles))), false},
 		{OutboxKindMergeForward, "$.why", []string{string(ConflictMergeNext), string(ConflictRulesUnread), string(ConflictRequiresCurrent), string(ConflictCheckNotGreen)}, true},
-		{OutboxKindStepRecord, "$.result", []string{steprecord.ResultPassed, steprecord.ResultFailed, steprecord.ResultStopped}, false},
+		{OutboxKindStepRecord, "$.result", stepRecordResults, false},
 		{OutboxKindPendingBasisSeed, "$.step", steps, false},
 		{OutboxKindGatedStepsPublish, "$.steps[*]", steps, false},
 		{OutboxKindDesignGatesPublish, "$.gates[*].step", append(slices.Clone(steps), "decisions"), false},
 		{OutboxKindMergeRead, "$.requester", stringValues(mergeReadRequesters), false},
-		{OutboxKindMergeRead, "$.progress.stage", []string{MergeReadStageLinks, MergeReadStageResults, MergeReadStageBases, MergeReadStageCandidates, MergeReadStageMetadata}, true},
-		{OutboxKindMergeRead, "$.progress.state", []string{MergeReadStateUnread, MergeReadStateStopped}, true},
-		{OutboxKindMergeRead, "$.progress.bases[*].source", []string{MergeReadSourceResults, MergeReadSourceProduction}, false},
-		{OutboxKindMergeRead, "$.progress.candidates[*].source", []string{MergeReadSourceLink, MergeReadSourceCleared, MergeReadSourceRetained, MergeReadSourceProduction, MergeReadSourceResults}, false},
+		{OutboxKindMergeRead, "$.progress.stage", mergeReadStages, true},
+		{OutboxKindMergeRead, "$.progress.state", mergeReadStates, true},
+		{OutboxKindMergeRead, "$.progress.bases[*].source", mergeReadBaseSources, false},
+		{OutboxKindMergeRead, "$.progress.candidates[*].source", mergeReadCandidateSources, false},
 		{OutboxKindStateChange, "$.changes[*].field", stringValues(stateevent.Fields), false},
 	}
 }()
@@ -79,7 +71,11 @@ var requiredKeys = map[requiredKeyScope][]string{
 	{Kind: OutboxKindSupervise, Discriminator: "op", Value: "retire_task"}:                           {"op", "role", "phase"},
 	{Kind: OutboxKindSupervise, Discriminator: "op", Value: "retire_look"}:                           {"op", "role", "checkLook", "checkOpenedAt"},
 	{Kind: OutboxKindSupervise, Discriminator: "op", Value: "pause_stop"}:                            {"op", "role", "pause"},
+	{Kind: OutboxKindSupervise, Discriminator: "wakeKind", Value: pods.WakePause}:                    {"pause"},
 	{Kind: OutboxKindTaskBranch}:                                                                     {"task"},
+	{Kind: OutboxKindTaskPullRequestsClose}:                                                          {"numbers", "comment"},
+	{Kind: OutboxKindTaskCopyRemove}:                                                                 {"task", "branch"},
+	{Kind: OutboxKindWaitDue}:                                                                        {"id"},
 	{Kind: OutboxKindPendingBasisSeed}:                                                               {"step", "artifactId", "basisArtifactId", "basisVersion", "ask", "generation", "registeredAt"},
 	{Kind: OutboxKindReparentSeed}:                                                                   {"parent", "tree", "ran"},
 	{Kind: OutboxKindCloseRead}:                                                                      {"generation"},
@@ -89,11 +85,16 @@ var requiredKeys = map[requiredKeyScope][]string{
 	{Kind: OutboxKindIssueRelease}:                                                                   {"tree", "generation", "treeGeneration"},
 	{Kind: OutboxKindWorkspaceRemove}:                                                                {"linger"},
 	{Kind: OutboxKindNotice}:                                                                         {"kind"},
+	{Kind: OutboxKindNotice, Discriminator: "kind", Value: string(AgentDecisionNotice)}:              {"agent_decision", "kind"},
 	{Kind: OutboxKindControllerNotice}:                                                               {"kind"},
 	{Kind: OutboxKindControllerNotice, Discriminator: "kind", Value: string(ParkedDecisionNotice)}:   {"actor", "decision", "kind", "ref", "root"},
 	{Kind: OutboxKindControllerNotice, Discriminator: "kind", Value: string(ProjectPausedNotice)}:    {"kind", "pause"},
+	{Kind: OutboxKindControllerNotice, Discriminator: "kind", Value: string(ProjectResumedNotice)}:   {"kind", "pause"},
 	{Kind: OutboxKindControllerNotice, Discriminator: "kind", Value: string(IntakeGaveUpNotice)}:     {"count", "giveUps", "kind"},
 	{Kind: OutboxKindControllerNotice, Discriminator: "kind", Value: string(ArchitectStalledNotice)}: {"kind", "reason"},
+	{Kind: OutboxKindControllerNotice, Discriminator: "kind", Value: string(UpdateStalledNotice)}:    {"kind", "update"},
+	{Kind: OutboxKindControllerNotice, Discriminator: "kind", Value: string(AgentQuestionNotice)}:    {"kind", "question"},
+	{Kind: OutboxKindControllerNotice, Discriminator: "kind", Value: string(AgentDecisionNotice)}:    {"agent_decision", "kind"},
 	{Kind: OutboxKindRoleMessage}:                                                                    {"role", "body"},
 	{Kind: OutboxKindGatedStepsPublish}:                                                              {"project"},
 	{Kind: OutboxKindDesignGatesPublish}:                                                             {"issue"},
@@ -118,6 +119,7 @@ var requiredKeys = map[requiredKeyScope][]string{
 	{Kind: OutboxKindPullRequestLinkRead}:                                                            {"repo", "number"},
 	{Kind: OutboxKindPullRequestBranchRead}:                                                          {"repo", "number", "generation", "branches"},
 	{Kind: OutboxKindMergeRead}:                                                                      {"issue", "generation", "requester", "request"},
+	{Kind: OutboxKindAgentMessage}:                                                                   {"role", "session", "text"},
 }
 
 // sqlCannotCheck names value checks that need a grammar, another field, or the row's issue.
@@ -127,7 +129,7 @@ var sqlCannotCheck = []string{
 	"state_admission:$.project", "state_boot:$.project", "state_change:$.issue", "state_change:$.project",
 	"step_record:$.id", "step_record:$.kind", "supervise:$.role",
 	"issue_bundle:$.role", "step_record:$.step", "merge_forward:$.why",
-	"supervise:$.op",
+	"supervise:$.op", "task_copy_remove:$.branch", "task_branch:$.heads.*",
 }
 
 func sqlLiteral(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }

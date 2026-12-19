@@ -3,6 +3,7 @@ package record
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
 func sqlReadable(t *testing.T, tx pgx.Tx, row OutboxRow) bool {
@@ -45,10 +47,45 @@ func sqlPredicate(t *testing.T, tx pgx.Tx, row OutboxRow, predicate string) bool
 	return readable
 }
 
+// controllerNoticeSample is a valid controller notice of kind, with the fields its kind requires.
+func controllerNoticeSample(kind NoticeKind, at time.Time) ControllerNotice {
+	switch kind {
+	case ParkedDecisionNotice:
+		return ControllerNotice{Kind: kind, Decision: DecisionAskAnswered, Root: "LEGION-1", Ref: "dispatch://LEGION-1/ask/a", Actor: "user:a"}
+	case ProjectPausedNotice:
+		return ControllerNotice{Kind: kind, Pause: &ProjectPause{ID: 7, By: PauseActor{Kind: PauseByOperator}, At: at, Reason: "provider unavailable"}}
+	case ProjectResumedNotice:
+		return ControllerNotice{Kind: kind, Pause: &ProjectPause{ID: 7, By: PauseActor{Kind: PauseByController, Session: "ses_controller"}, At: at}}
+	case UpdateStalledNotice:
+		return ControllerNotice{Kind: kind, Reason: "the round has waited 4h0m0s", Update: &UpdateStalled{Round: "pod:9d3f0c7a", Reasons: "image v2",
+			Waiting: []UpdateWaiting{{Claim: "legion-LEGION-208-implementer", Role: claim.RoleImplementer, State: "failed"}}}}
+	case AgentQuestionNotice:
+		return ControllerNotice{Kind: kind, Role: claim.RoleTester, Reason: "not_answered", Question: &AgentQuestion{ID: "q-1", Issue: "LEGION-208", Text: "Is PR 7 green?"}}
+	case AgentDecisionNotice:
+		return ControllerNotice{Kind: kind, Role: claim.RoleTester, AgentDecision: &AgentDecision{ID: "dispatch:c-9", Issue: "LEGION-208", Text: "Use B."}}
+	case IntakeGaveUpNotice:
+		return ControllerNotice{Kind: kind, Count: 1, GiveUps: []NoticeGiveUp{{ID: 41, Consumer: "consumer", Subject: "subject"}}}
+	}
+	return ControllerNotice{Kind: kind, Reason: "the reason the controller is told"}
+}
+
+// predicateSamples holds one valid payload of each kind, a controller notice of each kind the
+// controller reads, a supervise start of each wake kind, and the other branches whose keys a
+// discriminator requires.
 func predicateSamples(at time.Time) []OutboxPayload {
 	samples := make([]OutboxPayload, 0)
 	for _, payload := range OnePayloadOfEachKind("LEGION-208", at) {
 		samples = append(samples, payload)
+	}
+	for _, kind := range slices.Sorted(maps.Keys(controllerNoticeClasses)) {
+		samples = append(samples, controllerNoticeSample(kind, at))
+	}
+	for _, wake := range validWakeKinds {
+		start := SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Task: "a wake", WakeKind: wake}
+		if wake == pods.WakePause {
+			start.Pause = 7
+		}
+		samples = append(samples, start)
 	}
 	samples = append(samples,
 		SuperviseRequest{Op: "suspend"},
@@ -59,6 +96,8 @@ func predicateSamples(at time.Time) []OutboxPayload {
 		SuperviseRequest{Op: "retire_task", Role: claim.RoleTester, Phase: phase.Testing},
 		SuperviseRequest{Op: "retire_look", Role: claim.RoleTester, CheckLook: 1, CheckOpenedAt: at},
 		SuperviseRequest{Op: "pause_stop", Role: claim.RoleTester, Pause: 1},
+		Notice{Kind: AgentDecisionNotice, Role: claim.RoleTester, AgentDecision: &AgentDecision{ID: "dispatch:34", Issue: "LEGION-208", Text: "Selected: B"}},
+		TaskBranch{Generation: 2, Task: "b", Heads: map[string]string{"legion/LEGION-208.a": strings.Repeat("a", 40)}},
 	)
 	return samples
 }

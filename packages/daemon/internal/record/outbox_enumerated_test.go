@@ -3,6 +3,7 @@ package record
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,23 +20,49 @@ type jsonLeafStep struct {
 }
 
 type jsonStringLeaf struct {
-	path  string
 	steps []jsonLeafStep
 }
 
-func collectStringLeaves(value any, path string, steps []jsonLeafStep, into *[]jsonStringLeaf) {
+func collectStringLeaves(value any, steps []jsonLeafStep, into *[]jsonStringLeaf) {
 	switch value := value.(type) {
 	case map[string]any:
 		for key, item := range value {
-			collectStringLeaves(item, path+"."+key, append(steps, jsonLeafStep{key: key}), into)
+			collectStringLeaves(item, append(steps, jsonLeafStep{key: key}), into)
 		}
 	case []any:
 		for index, item := range value {
-			collectStringLeaves(item, path+"[*]", append(steps, jsonLeafStep{index: index, array: true}), into)
+			collectStringLeaves(item, append(steps, jsonLeafStep{index: index, array: true}), into)
 		}
 	case string:
-		*into = append(*into, jsonStringLeaf{path: path, steps: slices.Clone(steps)})
+		*into = append(*into, jsonStringLeaf{steps: slices.Clone(steps)})
 	}
+}
+
+// leafKeys is kind's key of leaf, followed by each key with one object member replaced by `*`, so
+// a check of every value of a map is named once (`task_branch:$.heads.*`).
+func leafKeys(kind OutboxKind, leaf jsonStringLeaf) []string {
+	path := func(wild int) string {
+		var built strings.Builder
+		built.WriteString("$")
+		for i, step := range leaf.steps {
+			switch {
+			case step.array:
+				built.WriteString("[*]")
+			case i == wild:
+				built.WriteString(".*")
+			default:
+				built.WriteString("." + step.key)
+			}
+		}
+		return string(kind) + ":" + built.String()
+	}
+	keys := []string{path(-1)}
+	for i, step := range leaf.steps {
+		if !step.array {
+			keys = append(keys, path(i))
+		}
+	}
+	return keys
 }
 
 func replaceStringLeaf(t *testing.T, raw []byte, leaf jsonStringLeaf, replacement string) json.RawMessage {
@@ -85,8 +112,6 @@ func enumeratedSamples(t *testing.T, at time.Time) map[OutboxKind][]OutboxRow {
 	for _, payload := range predicateSamples(at) {
 		add(payload)
 	}
-	add(ControllerNotice{Kind: ParkedDecisionNotice, Decision: DecisionAskAnswered, Root: "LEGION-1", Ref: "dispatch://LEGION-1/ask/a", Actor: "user:a"})
-	add(ControllerNotice{Kind: ProjectPausedNotice, Pause: &ProjectPause{ID: 7, By: PauseActor{Kind: PauseByOperator}, At: at, Reason: "provider unavailable"}})
 	add(SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Task: "inspect checks", WakeKind: pods.WakeChecks})
 	step := payloads[OutboxKindStepRecord].(StepRecord)
 	result := steprecord.ResultPassed
@@ -149,7 +174,7 @@ func TestEveryEnumeratedPayloadValueTheBuildDoesNotKnowLeavesTheRowUnread(t *tes
 					t.Fatal(err)
 				}
 				var leaves []jsonStringLeaf
-				collectStringLeaves(value, "$", nil, &leaves)
+				collectStringLeaves(value, nil, &leaves)
 				for _, leaf := range leaves {
 					candidate := row
 					candidate.Payload = replaceStringLeaf(t, row.Payload, leaf, unknown)
@@ -158,13 +183,14 @@ func TestEveryEnumeratedPayloadValueTheBuildDoesNotKnowLeavesTheRowUnread(t *tes
 						continue
 					}
 					leavesChecked++
-					key := string(kind) + ":" + leaf.path
+					keys := leafKeys(kind, leaf)
+					key := keys[0]
 					if _, enumerated := entries[key]; enumerated {
 						seen[key]++
 						if sqlReadable(t, tx, candidate) {
 							t.Errorf("%s admits unknown enumerated value: %s", key, candidate.Payload)
 						}
-					} else if !slices.Contains(sqlCannotCheck, key) {
+					} else if !slices.ContainsFunc(keys, func(key string) bool { return slices.Contains(sqlCannotCheck, key) }) {
 						t.Errorf("%s rejects the sentinel but is neither enumerated nor named as a SQL-inexpressible check", key)
 					}
 				}

@@ -1,19 +1,32 @@
 package store
 
 import (
+	"flag"
+	"fmt"
+	"os"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+var updateReadable = flag.Bool("update", false, "write outbox_readable.go from record.OutboxReadableSQL")
+
 func TestTheStoresReadablePredicateIsRecords(t *testing.T) {
 	t.Parallel()
-	got := string(outboxReadable)
 	want := record.OutboxReadableSQL()
-	if got == "" || want == "" {
-		t.Fatal("both readable predicates must be nonempty")
+	if want == "" {
+		t.Fatal("record's readable predicate is empty")
 	}
-	if got != want {
-		t.Fatalf("store's readable predicate differs from record's: got %d bytes, want %d", len(got), len(want))
+	if *updateReadable {
+		source := fmt.Sprintf("// Code generated from record.OutboxReadableSQL; DO NOT EDIT.\n\npackage store\n\nconst outboxReadable = %q\n", want)
+		if err := os.WriteFile("outbox_readable.go", []byte(source), 0o644); err != nil {
+			t.Fatalf("write the store's copy: %v", err)
+		}
+		t.Logf("wrote outbox_readable.go, %d bytes of predicate", len(want))
+		return
+	}
+	if outboxReadable != want {
+		t.Fatalf("store's readable predicate differs from record's: got %d bytes, want %d; regenerate it with go test ./internal/store -run '^TestTheStoresReadablePredicateIsRecords$' -update",
+			len(outboxReadable), len(want))
 	}
 }
