@@ -11,6 +11,7 @@ import {
   putArchitectureSource,
   syncArchitectureSource,
 } from "./api";
+import { expectFieldRow } from "./design-audits";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { openIssueDetails } from "./issue-details";
@@ -21,13 +22,6 @@ import { asUser } from "./users";
 async function expectTouchTarget(locator: Locator): Promise<void> {
   const box = await locator.boundingBox();
   expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
-}
-
-/** A part of the compact popover (`components/field-list.tsx`): a row of the field list at the
- *  bar's height with a finger, 36 px, as the approved panels design (4.2) sets. */
-async function expectFieldRow(locator: Locator): Promise<void> {
-  const box = await locator.boundingBox();
-  expect(Math.round(box?.height ?? 0)).toBe(36);
 }
 
 /** A 90-character component title: on a phone it must truncate, never widen the row or the page. */
@@ -313,6 +307,7 @@ test("the Architecture page keeps its titles inside their links and its Unassign
     const search = page.getByRole("combobox", { name: "Search components" });
     await expect(page.getByRole("option", { name: "web · Web" })).toBeVisible();
     await expectTouchTarget(attach);
+    // A row of the compact popover is the one control height with a finger (`expectFieldRow`).
     await expectFieldRow(search);
     await screenshot(page, testInfo.project.name, "architecture-unassigned-picker");
   } finally {

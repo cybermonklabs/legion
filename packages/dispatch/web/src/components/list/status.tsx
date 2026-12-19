@@ -38,13 +38,17 @@ function reactAttributes(shape: GlyphShape): Readonly<Record<string, string>> {
  *  image named by the status's words, in the status's colour. `decorative` is for a place whose
  *  words beside it say the status already - a status pill, the issue page's Details row, the
  *  icon of its Status row: the icon is hidden from assistive technology and takes its slot's
- *  colour, which a pill sets to the status's own (`TonedGlyph`). */
+ *  colour, which a pill sets to the status's own (`TonedGlyph`). `testId={false}` is for an icon
+ *  that stands for no issue's status - the Status row's label - so a row that finds a status by
+ *  its test id never reads it. */
 export function StatusGlyph({
   decorative = false,
   status,
+  testId = true,
 }: {
   readonly decorative?: boolean;
   readonly status: string;
+  readonly testId?: boolean;
 }): ReactNode {
   const shapes = statusShapes(status).map((shape, index) => {
     const Shape = shape.tag;
@@ -59,7 +63,7 @@ export function StatusGlyph({
       data-status-glyph={status}
       data-list-part="status"
       data-list-form="glyph"
-      data-testid={statusIconTestId(status)}
+      data-testid={testId ? statusIconTestId(status) : undefined}
       role={decorative ? undefined : "img"}
       viewBox={GLYPH_VIEW_BOX}
     >

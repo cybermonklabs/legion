@@ -379,10 +379,10 @@ test("the header holds its list and its limits at every width @phone", async ({ 
         await header.getByRole("combobox", { name: "Status" }).inputValue(),
         `the status reads otherwise at ${width} px`
       ).toBe("in_progress");
-      // The status draws its shape beside its word, as an svg that names the shape it draws.
+      // The status draws its rings icon beside its word, as an svg that names the status it draws.
       await expect(
         header.locator('label:has(> select[aria-label="Status"]) svg[data-status-glyph]'),
-        `the status draws another shape, or none, at ${width} px`
+        `the status draws another status's rings icon, or none, at ${width} px`
       ).toHaveAttribute("data-status-glyph", "in_progress");
       // Approve is filled with the page's ink, its words the paper's (row 17).
       expect(

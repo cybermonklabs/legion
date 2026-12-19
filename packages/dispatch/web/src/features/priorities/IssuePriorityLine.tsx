@@ -292,12 +292,14 @@ export function IssuePriorityLine({
       // A ghost control at the design language's one control height (`dsGhostControl`: 28 px
       // with a mouse, 36 px with a finger, with the 44 px press square of `ds-control`), never an
       // outlined 22 px square among ghost controls (the design's Part 5, rule 3). With no words
-      // it is the square its mark needs; where it starts the line with its words ("Add a
-      // priority", with no chip before it) it hangs its own padding outside the line, so its
-      // words stand on the value's column. On a phone, after the chips' group (`CappedGroup`,
-      // `data-layout-group="advances"`) when its last entry is a chip, it stands 8 px after that
-      // chip's edge (`PRIORITY_TRIGGER_AFTER_CHIP`). Inside `NoTooltips` it is the same control
-      // in the page's own colours, with no fill until the pointer is on it.
+      // it is the square its mark needs; where it draws its words ("Add a priority", in Details'
+      // add row on an issue that advances none) it hangs its own 8 px of padding outside its
+      // place in the line (triage fix 18), so its words stand where the line puts its next item.
+      // On a phone, after the chips' group (`CappedGroup`, `data-layout-group="advances"`) when
+      // its last entry is a chip, it stands 8 px after that chip's edge
+      // (`PRIORITY_TRIGGER_AFTER_CHIP`). Inside `NoTooltips` it is the same control in the page's
+      // own colours, with no fill until the pointer is on it, and none while a save holds it
+      // (`refused:`, `aria-disabled`).
       triggerClassName={
         page === null
           ? `${dsGhostControl} w-7 justify-center px-0 max-md:relative pointer-coarse:w-9 ${PRIORITY_TRIGGER_AFTER_CHIP}`

@@ -2,16 +2,17 @@
  *  The compact popover every list built on `MultiSelect` opens (`components/field-list.tsx`):
  *  the Issues list's Status filter and the issue page's label picker pass the design audits
  *  (`e2e/design-audits.ts`) at 1440, 1024 and 390 px; a popover whose choices scroll draws no
- *  choice under its Clear row; and a choice whose words wrap grows to hold them. The Board draws
- *  no Status picker of its own: its cards stand in their status's column, and its narrowings are
- *  chips of its Filters panel. Each row reads what the browser draws over one fixed answer, so
- *  each runs against a recording rather than against a harness
- *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The rows at 390 px are tagged
- *  `@phone @phone-only`, and run with a finger on the `stub-phone` project. */
+ *  choice under its Clear row; with a finger a press on the choice above Clear is that choice's;
+ *  and a choice whose words wrap grows to hold them. The Board draws no Status picker of its own:
+ *  its cards stand in their status's column, and its narrowings are chips of its Filters panel.
+ *  Each row reads what the browser draws over one fixed answer, so each runs against a recording
+ *  rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+ *  The rows at 390 px are tagged `@phone @phone-only`, and run with a finger on the `stub-phone`
+ *  project. The issue page's priority "+" takes its press square in `status-marks.stub.e2e.ts`. */
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { createIssue, createProject, patchIssue } from "./api";
-import { designFindings, expectDesignAudits } from "./design-audits";
+import { expectDesignAudits } from "./design-audits";
 import { filterPicker } from "./filters";
 import { withIssuePage } from "./issue-page-option";
 import { stubbed } from "./stub/stub-test";
@@ -120,24 +121,6 @@ test("the issue page's label picker opens the compact popover, which passes the 
   await expectDesignAudits(page, panel, "the issue page's label picker");
 });
 
-// A design control drawn by the page with the real stylesheet: the issue page's priority trigger
-// (`features/priorities/IssuePriorityLine.tsx`, `dsGhostControl`) inside Details at 390 px with a
-// finger, whose `ds-control` press square (`styles.css`) holds every press within 44 px of it.
-test("with a finger at 390 px, the issue page's priority trigger inside Details takes a press anywhere on its 44 px square @phone @phone-only @pr", async ({
-  page,
-  scene,
-}) => {
-  await page.goto(`/issues/${scene.issue}`);
-  await page.getByRole("button", { exact: true, name: "Details" }).click();
-  const trigger = page
-    .getByTestId("issue-details")
-    .getByRole("button", { name: "Edit priorities" });
-  await expect(trigger).toBeVisible();
-  await expect(trigger).toHaveClass(/\bds-control\b/);
-  await trigger.evaluate((button) => button.setAttribute("data-audit-root", ""));
-  expect(await designFindings(page, "[data-audit-root]", "presses")).toEqual([]);
-});
-
 /** What the open popover `panel` draws at its foot: whether its Clear row is drawn, whether its
  *  choices scroll, the choices whose boxes cross the band between the Clear row and the panel's
  *  inner foot, and the choice a press in that band's middle lands on. */
@@ -224,6 +207,82 @@ test("a compact popover whose choices scroll draws no choice under its Clear row
   scene,
 }) => {
   await expectFootClean(page, scene.project, "390 px");
+});
+
+/** Where one press lands, `up` px above the bottom edge of the last choice above Clear. */
+interface PressAboveClear {
+  readonly lands: "Clear" | "the choice" | "the foot";
+  readonly up: number;
+}
+
+/** Where a press lands on each of the last 4.5 px of the last choice drawn above the Clear row of
+ *  the open popover `panel`, at the choice's centre, from 0.5 px above its bottom edge up: on the
+ *  choice, on Clear, or on something else, such as the foot's own rule. */
+async function pressesAboveClear(page: Page, panel: string): Promise<PressAboveClear[] | null> {
+  return page.locator(panel).evaluate((element): PressAboveClear[] | null => {
+    const clear = [...element.querySelectorAll("button")].find((button) =>
+      (button.textContent ?? "").trim().startsWith("Clear")
+    );
+    const foot = clear?.parentElement?.getBoundingClientRect();
+    if (clear === undefined || foot === undefined) return null;
+    const last = [...element.querySelectorAll('[role="option"]')]
+      .filter((option) => {
+        const box = option.getBoundingClientRect();
+        return box.height > 0 && box.bottom <= foot.top + 0.5;
+      })
+      .at(-1);
+    if (last === undefined) return null;
+    const box = last.getBoundingClientRect();
+    return [0.5, 1.5, 2.5, 3.5, 4.5].map((up) => {
+      const hit = document.elementFromPoint(box.left + box.width / 2, box.bottom - up);
+      const lands =
+        hit !== null && last.contains(hit)
+          ? "the choice"
+          : hit !== null && clear.contains(hit)
+            ? "Clear"
+            : "the foot";
+      return { lands, up };
+    });
+  });
+}
+
+// The Clear row sticks to the popover's foot, a box that paints its rows in a stacking context of
+// its own, so Clear's 44 px press square with a finger is drawn over whatever the foot does not
+// hold in its own padding: the foot takes 4 px above its button, and a press on the last 4 px of
+// the choice above it is that choice's, never Clear's, which would empty the whole selection. Read
+// in the Labels filter, the Status filter scrolled to its end, and the issue page's label picker.
+test("with a finger at 390 px, a press on the foot of the choice above Clear lands on that choice @phone @phone-only @pr", async ({
+  page,
+  scene,
+}) => {
+  await page.goto(`/projects/${scene.project}/issues`);
+  await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
+  const labels = await openFilterWithClear(page, "Labels");
+  const read: [string, PressAboveClear[] | null][] = [
+    ["the Labels filter", await pressesAboveClear(page, labels)],
+  ];
+  await page.keyboard.press("Escape");
+  const status = await openFilterWithClear(page, "Status");
+  await page.locator(status).evaluate((element) => {
+    for (const box of [element, ...element.querySelectorAll("*")]) {
+      if (box.scrollHeight > box.clientHeight + 1) box.scrollTop = box.scrollHeight;
+    }
+  });
+  read.push(["the Status filter at its end", await pressesAboveClear(page, status)]);
+  await page.keyboard.press("Escape");
+  read.push([
+    "the issue page's label picker",
+    await pressesAboveClear(page, await openLabelPicker(page, scene.issue)),
+  ]);
+  for (const [where, presses] of read) {
+    expect(presses, `${where} draws a choice above its Clear row`).not.toBeNull();
+    for (const { lands, up } of presses ?? []) {
+      // The foot's own 1 px rule may take the lowest row; Clear never does.
+      expect
+        .soft(lands, `${where}: a press ${up} px above the choice's foot`)
+        .toBe(up === 0.5 && lands === "the foot" ? "the foot" : "the choice");
+    }
+  }
 });
 
 /** Opens the label picker in Details on the new issue page, inside `NoTooltips`, where a choice's

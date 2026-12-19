@@ -1,5 +1,6 @@
 /** @stack real label writes and a server-filtered list; writes labels, then reloads and measures */
 import { createIssue, createProject, getIssue, patchIssue } from "./api";
+import { expectFieldRow } from "./design-audits";
 import { filterPicker, pickFilterOption } from "./filters";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
@@ -7,14 +8,6 @@ import { asUser } from "./users";
 async function expectTouchTarget(locator: Locator): Promise<void> {
   const box = await locator.boundingBox();
   expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
-}
-
-/** A part of the compact popover (`components/field-list.tsx`): a row of the field list at the
- *  bar's height with a finger, 36 px, as the approved panels design (4.2) sets, the rows standing
- *  one under the other with no gap as a list's rows do. */
-async function expectFieldRow(locator: Locator): Promise<void> {
-  const box = await locator.boundingBox();
-  expect(Math.round(box?.height ?? 0)).toBe(36);
 }
 
 // @pr: A keyed write a person makes: labels edited from the multi-select, and the project list filtered by every one picked.
@@ -120,6 +113,7 @@ test("the label controls keep touch-sized targets and the filtered list fits the
     const labelSearch = page.getByRole("combobox", { name: "Search or create label" });
     await expect(labelSearch).toBeVisible();
     await expectTouchTarget(editLabels);
+    // A row of the compact popover is the one control height with a finger (`expectFieldRow`).
     await expectFieldRow(labelSearch);
     const shots = process.env.DISPATCH_LABEL_SCREENSHOT_DIR;
     if (shots !== undefined) {
@@ -134,6 +128,7 @@ test("the label controls keep touch-sized targets and the filtered list fits the
     await expect(page.getByText("Frontend documentation", { exact: true })).toBeVisible();
     await filterPicker(page, "Labels").click();
     await expectTouchTarget(filterPicker(page, "Labels"));
+    // Each row of the compact popover is the one control height with a finger.
     await expectFieldRow(page.getByRole("option", { exact: true, name: "docs, 1 issue" }));
     await expectFieldRow(page.getByRole("button", { name: "Clear labels" }));
     await expect(

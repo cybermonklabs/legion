@@ -2,10 +2,11 @@ import { expect, test } from "bun:test";
 import { render } from "@testing-library/react";
 
 import type { AskUrgency } from "../../api/types";
-import { dsRedText, textPrimaryOnSurface } from "../../theme/classes";
+import { NoTooltips } from "../../features/issue-page/NoTooltips";
+import { dsRedText, pageFailedText, textPrimaryOnSurface } from "../../theme/classes";
 import { pageInkText, pageMutedText, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
-import { UrgencyBadge, UrgencyHeadWord } from "./urgency";
-import { URGENCY_LABELS } from "./urgency-words";
+import { UrgencyBadge, UrgencyHeadWord, UrgencyNotch } from "./urgency";
+import { URGENCY_LABELS, urgencyAccent } from "./urgency-words";
 
 const URGENCIES: readonly AskUrgency[] = ["blocking", "high", "med", "low"];
 
@@ -66,6 +67,48 @@ test("a card's head names each urgency's word as the urgency, Blocking red and H
       view.unmount();
     }
   }
+});
+
+/** The text colour tokens of `classes`, its sizes aside. */
+function textColours(classes: Iterable<string>): string[] {
+  return [...classes].filter((name) => /^text-(?!\[|xs$|sm$)/u.test(name));
+}
+
+// An ask card's edge and a record's urgency notch are grey but for Blocking's red, on the main
+// canvas and inside `NoTooltips` alike (the design's Part 5, rule 7): High is no longer the
+// waiting orange, nor Medium the questions' blue.
+test("a card's edge and a record's notch draw urgency grey but for Blocking red, on both surfaces", () => {
+  expect(
+    URGENCIES.map((urgency) => [
+      urgency,
+      urgencyAccent(urgency, "main"),
+      urgencyAccent(urgency, "page"),
+    ])
+  ).toEqual([
+    ["blocking", "border-l-dot-danger", "border-l-page-failed"],
+    ["high", "border-l-ink-disabled", "border-l-page-hair"],
+    ["med", "border-l-ink-disabled", "border-l-page-hair"],
+    ["low", "border-l-ink-disabled", "border-l-page-hair"],
+  ]);
+  const notch = (urgency: AskUrgency, page: boolean) => {
+    const drawn = <UrgencyNotch ask={{ urgency }} inBlock={false} />;
+    const view = render(page ? <NoTooltips>{drawn}</NoTooltips> : drawn);
+    try {
+      return textColours(view.container.querySelector("[data-ask-urgency-notch]")?.classList ?? []);
+    } finally {
+      view.unmount();
+    }
+  };
+  expect({
+    main: { blocking: notch("blocking", false), high: notch("high", false) },
+    page: { blocking: notch("blocking", true), high: notch("high", true) },
+  }).toEqual({
+    main: {
+      blocking: textColours(dsRedText.split(" ")),
+      high: textColours(textPrimaryOnSurface.split(" ")),
+    },
+    page: { blocking: [pageFailedText], high: [pageInkText] },
+  });
 });
 
 test("a thread, which has no urgency, draws no word in a row", () => {

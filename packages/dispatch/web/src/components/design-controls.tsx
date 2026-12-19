@@ -3,6 +3,12 @@ import type { ReactNode } from "react";
 import { dsGhostHoverOnHead, dsGhostRefused } from "../theme/classes";
 import { focusVisibleRing, linkHoverText, linkText } from "../theme/shell-classes";
 
+/** The design language's one control height, set by the pointer and not the window's width: 28 px
+ *  with a mouse and 36 px with a finger, at every width. `dsMinHeight` is the same height as a
+ *  floor, for a control whose words may wrap. */
+export const dsHeight = "h-7 pointer-coarse:h-9";
+export const dsMinHeight = "min-h-7 pointer-coarse:min-h-9";
+
 /**
  * The design language's controls (the design's Part 3 and Part 5, rule 3): one height at every
  * width, set by the primary pointer, 28 px with a mouse and 36 px with a finger
@@ -12,12 +18,6 @@ import { focusVisibleRing, linkHoverText, linkText } from "../theme/shell-classe
  * keeps that height under the 44 px floor and gives a finger a 44 px press square that takes no
  * room in the layout (`styles.css`).
  */
-/** The design language's one control height, set by the pointer and not the window's width: 28 px
- *  with a mouse and 36 px with a finger, at every width. `dsMinHeight` is the same height as a
- *  floor, for a control whose words may wrap. */
-export const dsHeight = "h-7 pointer-coarse:h-9";
-export const dsMinHeight = "min-h-7 pointer-coarse:min-h-9";
-
 export const dsGhostControl = `ds-control inline-flex ${dsHeight} shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${dsGhostHoverOnHead} ${dsGhostRefused}`;
 
 /** A ghost control that starts a line: the same box, pulled left by its own 8 px of padding, so

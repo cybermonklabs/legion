@@ -234,6 +234,26 @@ test("with a finger at 390 px, a 36 px design control with its press square pass
     )
   );
   expect(await designFindings(page, ROOT, "presses")).toEqual([]);
+  // A press on a control's own drawn box is that control's: a sibling whose press square reaches
+  // 12 px past its own box, over the control, takes the presses there, though every press on the
+  // control's 44 px ring still lands on a control, and that fails the presses audit alone.
+  const reaching = `<style>
+  .reach::after { left: -12px; right: 0; width: auto; transform: translateY(-50%); }
+</style>`;
+  const covered = await read(
+    page,
+    narrow(
+      `${PRESS_SQUARE_STYLE}${reaching}${control.replace(
+        "Save</button>",
+        'Save</button><button class="ds-control reach" style="height: 36px" type="button">Undo</button>'
+      )}`
+    ),
+    audits
+  );
+  expect(fired(covered)).toEqual(["presses"]);
+  expect((covered.presses ?? []).join("\n")).toMatch(
+    /<button> "Save": \d+ presses on its own box land on <button> "Undo"'s press square/u
+  );
   // A part that draws no control has no press square to read, and the audit says so rather than
   // passing on nothing.
   await page.setContent(narrow(pageOf().replace(/<button [^>]*>Save<\/button>/u, "")));

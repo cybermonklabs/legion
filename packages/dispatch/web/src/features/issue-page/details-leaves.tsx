@@ -1,6 +1,7 @@
 import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
+import { StatusGlyph } from "../../components/list/status";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { IssueLine } from "./BlockedByControl";
@@ -241,9 +242,9 @@ export function PropertySection({
  *  other text glyph fits at the row's size, and each icon is drawn to the column. */
 export const SMALL_GLYPH = "⊘";
 
-/** The status whose icon the Status row draws as its shape: one in motion, as the prototype
- *  draws the row, through the page's one status icon (`StatusGlyph`). */
-export const STATUS_ROW_SHAPE = "in_progress";
+/** The Status row's own shape: a status in motion, as the prototype draws the row, through the
+ *  page's one status icon, with no status test id, since it names no issue's status. */
+export const STATUS_ROW_GLYPH = <StatusGlyph decorative status="in_progress" testId={false} />;
 
 /**
  * One row of Details (the prototype's `.frow`): a column of 112 px with the property's shape

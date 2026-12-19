@@ -1,19 +1,23 @@
 /** @stack stub
  *  The marks every stream draws (INFRA-6758 t-foundation; Verification c-fixes rows 4, 7 and 8,
- *  and triage fixes 17 and 32), each read at 1440 and 1024 px with a mouse and at 390 px with a
- *  finger: each issue status's rings icon (`components/list/status-glyph.ts`), 16 px square, one
- *  icon for each status, named and with no word beside it, as a reference in a comment draws it
- *  (`refs/RefLink.tsx`) and as the Issues list's Status column draws it in its pill; an issue in
- *  progress, under test, in review or in its retro in the page's yellow; in the Inbox's rows,
- *  priority grey and urgency grey but for Blocking's red; the Issues list's status bar in no
- *  blue; and the issue page's priority "+" a ghost control at the one control height. Each row
- *  reads what the page draws over one fixed answer, so it runs against a recording rather than
- *  against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The Board's
- *  cards draw no status mark of their own: a card stands in its status's column. */
+ *  and triage fixes 17, 18 and 32), each read at 1440 and 1024 px with a mouse and at 390 px with
+ *  a finger: each issue status's rings icon (`components/list/status-glyph.ts`), 16 px square,
+ *  one icon for each status, named and with no word beside it, as a reference in a comment draws
+ *  it (`refs/RefLink.tsx`) and as the Issues list's Status column draws it in its pill; an issue
+ *  in progress, under test, in review or in its retro in the page's yellow; in the Inbox's rows,
+ *  priority grey and urgency grey but for Blocking's red; an ask card's edge and a record's
+ *  urgency notch grey but for Blocking's red; the Issues list's status bar in no blue; the issue
+ *  page's priority "+" a ghost control at the one control height, which takes its press square
+ *  with a finger; and the new issue page's "Add a priority" with its padding hung outside its
+ *  place in the line. Each row reads what the page draws over one fixed answer, so it runs
+ *  against a recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The
+ *  stubbed layer"). The Board's cards draw no status mark of their own: a card stands in its
+ *  status's column. */
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { createAsk, createComment, createIssue, createProject, patchIssue } from "./api";
-import { CONTROL_HEIGHT } from "./design-audits";
+import { answerAsk, createAsk, createComment, createIssue, createProject, patchIssue } from "./api";
+import { CONTROL_HEIGHT, designFindings } from "./design-audits";
+import { withIssuePage } from "./issue-page-option";
 import { stubbed } from "./stub/stub-test";
 
 const agent = {
@@ -70,8 +74,9 @@ const TONES: Record<Shown, Tone> = {
   triage: "grey",
 };
 
-/** One issue in each status, a comment that names each of them, and in the Inbox one ask of
- *  each urgency on issues of P0 to P3. */
+/** One issue in each status, a comment that names each of them, in the Inbox one open ask of
+ *  each urgency on issues of P0 to P3, and on one more issue a High and a Blocking ask, each
+ *  answered, whose records draw the urgency notch. */
 const test = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   const targets: Partial<Record<Shown, string>> = {};
@@ -84,6 +89,7 @@ const test = stubbed(async () => {
   const named = SHOWN.map((status) => `dispatch://${targets[status]}`);
   await createComment(source.key, { body: `See ${named.join(", ")}.` }, agent);
   const asks: Record<string, string> = {};
+  const asked: Record<string, string> = {};
   for (const [urgency, priority] of [
     ["blocking", 0],
     ["high", 1],
@@ -94,10 +100,25 @@ const test = stubbed(async () => {
     await patchIssue(issue.key, { priority });
     const ask = await createAsk(issue.key, { question: `Ask ${urgency}`, urgency }, agent);
     asks[urgency] = ask.id;
+    asked[urgency] = issue.key;
+  }
+  const settled = await createIssue({ project: "CORE", title: "Answered asks" });
+  const records: Record<string, string> = {};
+  for (const urgency of ["blocking", "high"] as const) {
+    const ask = await createAsk(
+      settled.key,
+      { options: [{ label: "Ship" }, { label: "Hold" }], question: `Ship ${urgency}?`, urgency },
+      agent
+    );
+    await answerAsk(ask.id, { expected_edited_at: null, selected: ["Ship"] });
+    records[urgency] = ask.id;
   }
   return {
+    asked,
     asks,
     project: "CORE",
+    records,
+    settled: settled.key,
     source: source.key,
     targets: targets as Record<Shown, string>,
   };
@@ -118,7 +139,7 @@ interface Drawn {
 /** The colour `property` of `element` draws in. */
 async function drawnColour(
   element: Locator,
-  property: "backgroundColor" | "color"
+  property: "backgroundColor" | "borderLeftColor" | "color"
 ): Promise<Drawn> {
   return element.evaluate((node, name) => {
     const text = getComputedStyle(node)[name];
@@ -418,7 +439,8 @@ test("the Issues list's status bar draws no blue: grey before the work, yellow w
 // (`features/priorities/IssuePriorityLine.tsx`) is a ghost control at the design language's one
 // control height, which the pointer sets and not the window's width - 28 px with a mouse, in a
 // narrow window too, and 36 px with a finger, on a wide screen too - with no border and no fill
-// at rest, where `main` drew an outlined 22 px square among ghost controls.
+// at rest, where `main` drew an outlined 22 px square among ghost controls. With a finger it takes
+// a press anywhere on its 44 px square (`ds-control`, `styles.css`), drawn by the real stylesheet.
 async function expectGhostPlus(
   page: Page,
   issue: string,
@@ -454,6 +476,15 @@ async function expectGhostPlus(
   });
   const ground = await drawnColour(plus, "backgroundColor");
   expect.soft(ground.a, `${where}: the priority "+" has no fill at rest (${said(ground)})`).toBe(0);
+  if (height === CONTROL_HEIGHT.coarse) {
+    await plus.evaluate((button) => button.setAttribute("data-audit-root", ""));
+    expect
+      .soft(
+        await designFindings(page, "[data-audit-root]", "presses"),
+        `${where}: the priority "+" takes a press anywhere on its square`
+      )
+      .toEqual([]);
+  }
 }
 
 test(`the issue page's priority "+" is a ghost control of the one control height with a mouse at 1440 and 390 px @pr`, async ({
@@ -473,4 +504,125 @@ test(`the issue page's priority "+" is a ghost control of the one control height
   await expectGhostPlus(page, scene.source, CONTROL_HEIGHT.coarse, "390 px with a finger");
   await page.setViewportSize({ height: 768, width: 1024 });
   await expectGhostPlus(page, scene.source, CONTROL_HEIGHT.coarse, "1024 px with a finger");
+});
+
+// c-fixes row 7 on an ask's own card and record, as the grey ruling puts it: the left edge of an
+// open ask's card (`AskCard`) and the notch a High or a Blocking record hangs over its frame
+// (`UrgencyNotch`) are grey but for Blocking's red, on the issue's conversation.
+async function expectAskUrgencyGrey(
+  page: Page,
+  scene: {
+    asked: Record<string, string>;
+    asks: Record<string, string>;
+    records: Record<string, string>;
+    settled: string;
+  },
+  where: string
+): Promise<void> {
+  for (const [urgency, issue] of Object.entries(scene.asked)) {
+    await page.goto(`/issues/${issue}/conversation`);
+    const card = page.locator(`[data-turn] [data-ask-card="${scene.asks[urgency]}"]`);
+    await expect(card, `${where}: ${urgency}'s open card`).toBeVisible();
+    const edge = await drawnColour(card, "borderLeftColor");
+    expect
+      .soft(toneOf(edge), `${where}: ${urgency}'s card edge (${said(edge)})`)
+      .toBe(urgency === "blocking" ? "red" : "grey");
+  }
+  await page.goto(`/issues/${scene.settled}/conversation`);
+  for (const [urgency, id] of Object.entries(scene.records)) {
+    const notch = page.locator(`[data-ask-record="${id}"] [data-ask-urgency-notch]`).first();
+    await expect(notch, `${where}: ${urgency}'s record draws its notch`).toBeVisible();
+    const words = await drawnColour(notch, "color");
+    expect
+      .soft(toneOf(words), `${where}: ${urgency}'s notch words (${said(words)})`)
+      .toBe(urgency === "blocking" ? "red" : "grey");
+    const ground = await drawnColour(notch, "backgroundColor");
+    expect
+      .soft(toneOf(ground), `${where}: ${urgency}'s notch ground (${said(ground)})`)
+      .toBe("grey");
+  }
+}
+
+for (const [where, width] of DESKTOP) {
+  test(`an ask card's edge and a record's urgency notch are grey but for Blocking's red at ${where} @pr`, async ({
+    page,
+    scene,
+  }) => {
+    await page.setViewportSize({ height: 900, width });
+    await expectAskUrgencyGrey(page, scene, where);
+  });
+}
+
+test("an ask card's edge and a record's urgency notch are grey but for Blocking's red with a finger at 390 px @phone @phone-only @pr", async ({
+  page,
+  scene,
+}) => {
+  await expectAskUrgencyGrey(page, scene, "390 px");
+});
+
+// Triage fix 18 on the part this pull request draws: on the new issue page, an issue that
+// advances no priority draws "Add a priority" in Details' add row (`IssuePriorityLine.tsx`), a
+// ghost control that hangs its own 8 px of padding outside its place in the line (`-ml-2`), so
+// its words stand where the line puts its next item - the row's gap after the control before
+// it, or the row's own edge where nothing is before it - and its box starts 8 px left of them.
+async function expectAddPriority(page: Page, issue: string, where: string): Promise<void> {
+  await withIssuePage(page.context(), "alice");
+  await page.goto(`/issues/${issue}/conversation`);
+  await expect(page.locator("[data-issue-page]")).toHaveCount(1);
+  await expect(page.getByTestId("issue-column")).toBeVisible();
+  await page.keyboard.press("Shift+M");
+  const details = page.getByTestId("desktop-margin-shell");
+  await expect(details, `${where}: Shift+M opens Details`).toBeVisible();
+  const trigger = details.getByRole("button", { name: `Add a priority to ${issue}` });
+  await expect(trigger).toBeVisible();
+  const read = await trigger.evaluate((button) => {
+    const box = button.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(button);
+    const words = range.getBoundingClientRect().left;
+    const line = button.closest('[data-testid="issue-advances"]')?.parentElement;
+    if (line === undefined || line === null) return null;
+    const style = getComputedStyle(line);
+    const before = [...line.querySelectorAll("button")]
+      .filter((other) => other.closest('[data-testid="issue-advances"]') === null)
+      .map((other) => other.getBoundingClientRect())
+      .filter(
+        (other) =>
+          other.width > 0 &&
+          other.top < box.bottom &&
+          other.bottom > box.top &&
+          other.right <= words
+      );
+    const start =
+      before.length === 0
+        ? line.getBoundingClientRect().left + Number.parseFloat(style.paddingLeft)
+        : Math.max(...before.map((other) => other.right)) + Number.parseFloat(style.columnGap);
+    return { box: box.left, start, words };
+  });
+  expect(read, `${where}: "Add a priority" stands in Details' add row`).not.toBeNull();
+  const { box = 0, start = 0, words = 0 } = read ?? {};
+  const seen = JSON.stringify(read);
+  expect
+    .soft(Math.abs(words - start), `${where}: its words start where the line puts them (${seen})`)
+    .toBeLessThanOrEqual(0.5);
+  expect
+    .soft(Math.abs(words - box - 8), `${where}: its box starts 8 px left of its words (${seen})`)
+    .toBeLessThanOrEqual(0.5);
+}
+
+for (const [where, width] of DESKTOP) {
+  test(`on the new issue page "Add a priority" hangs its padding outside its place in Details' add row at ${where} @pr`, async ({
+    page,
+    scene,
+  }) => {
+    await page.setViewportSize({ height: 900, width });
+    await expectAddPriority(page, scene.source, where);
+  });
+}
+
+test(`on the new issue page "Add a priority" hangs its padding outside its place in Details' add row with a finger at 390 px @phone @phone-only @pr`, async ({
+  page,
+  scene,
+}) => {
+  await expectAddPriority(page, scene.source, "390 px");
 });
