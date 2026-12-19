@@ -182,8 +182,8 @@ var checkKinds = map[string]checkClass{
 		listed:       "one element that holds a comma, such as C12345678,G87654321, which the comma-joined match admits and slackChannel refuses",
 		listedReason: "access.SetSlackChannels refuses such an element with slackChannel before any write, so no stored row holds one",
 	},
-	"browser_principals.browser_principals_issuer_check":       testedBy("auth.Principal.Valid, which SignInPrincipal and SignInSubjectPrincipal (store/browser_principals.go) apply before binding", principalIssuerRows),
-	"browser_principals.browser_principals_subject_check":      testedBy("auth.Principal.Valid, which SignInPrincipal and SignInSubjectPrincipal (store/browser_principals.go) apply before binding", principalSubjectRows),
+	"browser_principals.browser_principals_issuer_check":       testedBy("auth.Principal.Valid, which SignInPrincipal and SignInSubjectPrincipal (store/peoplestore/browser_principals.go) apply before binding", principalIssuerRows),
+	"browser_principals.browser_principals_subject_check":      testedBy("auth.Principal.Valid, which SignInPrincipal and SignInSubjectPrincipal (store/peoplestore/browser_principals.go) apply before binding", principalSubjectRows),
 	"github_connections.github_connections_access_token_check": testedBy("githubTokenSeal.open refuses a stored token outside the sealed form (sealedGitHubTokenBody)", sealedTokenRows("access_token")),
 	"github_connections.github_connections_check1": testedBy(
 		"auth.Principal.Valid: a connection's issuer and subject are the verified browser principal the link routes take (routes/github_link.go's browserPrincipal), which a sign-in binds, and an IAP assertion names, only when Valid",
@@ -201,6 +201,7 @@ var checkKinds = map[string]checkClass{
 	"artifact_reviews.artifact_reviews_content_sha256_source_check":                   onlySQL("database triggers set review digest provenance during insert or backfill; Go reads it but does not validate the pairing"),
 	"artifact_reviews.artifact_reviews_event_seq_positive":                            numericInvariant,
 	"artifact_reviews.artifact_reviews_state_check":                                   onlySQL("the review routes map answers to state literals and give those to QueueReview; they have no state enum or validator"),
+	"artifact_version_counts.artifact_version_counts_version_count_check":             numericInvariant,
 	"artifacts.artifacts_kind_check":                                                  onlySQL("artifactKind detects the upload's kind and returns literals; it does not check a supplied kind"),
 	"artifacts.artifacts_one_owner":                                                   rowInvariant,
 	"artifacts.artifacts_primary_has_issue":                                           rowInvariant,
