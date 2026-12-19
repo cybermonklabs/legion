@@ -92,8 +92,12 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208",
 			record.RoleMessage{Role: string(token), Body: droppedForwardBody}, time.Now().Add(-time.Minute)))
 
-		if err := runner.RunOnce(ctx); err != nil {
-			t.Fatalf("drain the role message: %v", err)
+		// The role message's wake is the workflow's (roleMessageWake): the first run publishes the
+		// message and queues the role's start row, and the second runs that row.
+		for run := range 2 {
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatalf("run %d of the outbox: %v", run, err)
+			}
 		}
 
 		topic := notify.RoleTopicPrefix + string(token)
@@ -130,7 +134,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		}
 		sessionsTakeDelivered(t, runner, publisher.delivered(), time.Now())
 		if left := outboxRows(t, pool); left != 0 {
-			t.Fatalf("outbox rows left after Envoy's receipt = %d, want the message finished", left)
+			t.Fatalf("outbox rows left after Envoy's receipt = %d, want the message finished: %q", left, standingRows(t, pool))
 		}
 	})
 

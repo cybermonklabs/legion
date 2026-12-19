@@ -223,6 +223,27 @@ func outboxRows(t *testing.T, pool *store.Pool) int {
 	return rows
 }
 
+// standingRows names each row outboxRows counts, oldest first: its kind, its attempts and its last
+// error, for a failure that says what stands.
+func standingRows(t *testing.T, pool *store.Pool) []string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), "select kind, attempts, coalesce(last_error, '') from outbox where "+notStateRows+" order by id")
+	if err != nil {
+		t.Fatalf("list outbox rows: %v", err)
+	}
+	defer rows.Close()
+	var standing []string
+	for rows.Next() {
+		var kind, lastError string
+		var attempts int
+		if err := rows.Scan(&kind, &attempts, &lastError); err != nil {
+			t.Fatalf("read an outbox row: %v", err)
+		}
+		standing = append(standing, fmt.Sprintf("%s after %d attempts: %s", kind, attempts, lastError))
+	}
+	return standing
+}
+
 // isolatedOutboxPool is a pool on a database carrying every migration, cloned from the package's
 // template (testpg.ClonePool), as testDSN clones the database a test's daemons write in: each call
 // is a database of its own.

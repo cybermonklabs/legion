@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // firedHook is the row a hook of the deployment writes when it fires on a move back: the words of
@@ -407,17 +408,26 @@ func runnerIn(t *testing.T, at phase.Phase, status string, publisher outboxNotic
 
 // runnerOn is runnerIn over pool and records, for a caller that writes the issue's plan at
 // generation 1 first: an issue at a step of a role the deployment defines stands there only on a
-// plan that names that step (seedCheckerStep), which the seed of the issue then places.
+// plan that names that step (seedCheckerStep), which the seed of the issue then places. The runner
+// holds the workflow engine as the daemon builds it over the rig's pod tables (engineConfig), which
+// the notice core's start of a released role for a role message takes its wake through
+// (roleMessageWake).
 func runnerOn(t *testing.T, pool *store.Pool, records record.Store, at phase.Phase, status string, publisher outboxNotices, log *slog.Logger) (*outbox, *supervisor) {
 	t.Helper()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: at, Generation: 1, Status: status, Rank: "U", LastDispatchSeq: 5}
 	putOutboxIssue(t, pool, records, issue)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	trees := outboxTreeStore(t, pool, issue.Tree)
+	tables, err := trees.PodRecordsOf("LEGION")
+	if err != nil {
+		t.Fatalf("read the pod tables: %v", err)
+	}
 	runner := &outbox{
-		dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree),
+		dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: trees,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), notices: publisher,
 		now: time.Now, log: log, alerts: noTopicAlerts(t, log),
+		engine: workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Pods: tables, Clock: time.Now}, log),
 	}
 	return runner, sup
 }

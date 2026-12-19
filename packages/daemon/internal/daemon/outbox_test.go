@@ -1845,15 +1845,19 @@ func TestOutboxRoleMessageToAReleasedRoleEndsWithoutAWake(t *testing.T) {
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208",
 		record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute)))
 
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("drain the role message: %v", err)
+	// The role message's wake is the workflow's (roleMessageWake): the first run publishes the
+	// message and queues the role's start row, and the second runs that row, which resumes the claim.
+	for run := range 2 {
+		if err := runner.RunOnce(ctx); err != nil {
+			t.Fatalf("run %d of the outbox: %v", run, err)
+		}
 	}
 
 	if published := publisher.publishes(); len(published) != 1 || published[0].topic != notify.RoleTopicPrefix+string(token) || !published[0].keep {
 		t.Fatalf("publishes = %#v, want the one message published kept to %s", published, notify.RoleTopicPrefix+string(token))
 	}
 	if left := outboxRows(t, pool); left != 1 {
-		t.Fatalf("outbox rows left = %d, want the message's row held until a session takes it", left)
+		t.Fatalf("outbox rows left = %d, want the message's row alone, held until a session takes it", left)
 	}
 	if held := implementer.Claim(); held.Released() || podResumes(t, pool, "LEGION-208") != 1 {
 		t.Fatalf("the implementer is %s by %s with %d wakes recorded, want the role woken once for the message", held.State, held.SuspendedBy, podResumes(t, pool, "LEGION-208"))
@@ -1896,7 +1900,7 @@ func TestOutboxRoleMessageToAClaimNotReleasedIsPublished(t *testing.T) {
 	}
 	sessionsTakeDelivered(t, runner, publisher.delivered(), time.Now())
 	if left := outboxRows(t, pool); left != 0 {
-		t.Fatalf("outbox rows left = %d, want the message finished at Envoy's receipt", left)
+		t.Fatalf("outbox rows left = %d, want the message finished at Envoy's receipt: %q", left, standingRows(t, pool))
 	}
 }
 

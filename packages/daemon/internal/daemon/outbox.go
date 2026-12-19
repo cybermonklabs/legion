@@ -3043,7 +3043,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		return errors.New("role message executor has no claim supervisor")
 	}
 	token := claim.Token(payload.Role)
-	return r.runRoleNotice(ctx, row, roleNotice{token: token, role: r.recipientRole(token),
+	return r.runRoleNotice(ctx, row, roleNotice{token: token, role: r.recipientRole(token), wakeKind: pods.WakeRoleMessage,
 		what: row.Issue + "'s role message for " + payload.Role, message: payload.Body,
 		hold: func(ctx context.Context) error {
 			var older bool

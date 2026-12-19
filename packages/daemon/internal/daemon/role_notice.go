@@ -42,6 +42,10 @@ type roleNotice struct {
 	publish func(ctx context.Context, role string, keep time.Duration) (deliveryAnswer, error)
 	// startHold holds the start of a released role (a design gate); nil holds nothing.
 	startHold func(ctx context.Context) error
+	// wakeKind is the wake the core's start of a released role takes for the message: "" for the
+	// outbox's own delivery wake (wakeForDelivery), pods.WakeRoleMessage for a message to the role's
+	// topic whose wake is Envoy's report of a kept message, through the workflow (roleMessageWake).
+	wakeKind string
 	// taken records a publish a session took or Envoy kept; nil records nothing.
 	taken func(ctx context.Context, delivery notify.Delivery) error
 	// ended records how the message left the core, once the core holds it no more; nil records
@@ -102,5 +106,6 @@ func (r *outbox) runRoleNotice(ctx context.Context, row record.OutboxRow, m role
 		},
 		startHold: m.startHold,
 		wakeMark:  row.HeldByPause,
+		wakeKind:  m.wakeKind,
 	})
 }

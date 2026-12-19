@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -154,6 +155,10 @@ type noticeJob struct {
 	// design gate among them: a wait error leaves the start owed for the row's next attempt. nil
 	// holds nothing.
 	startHold func(ctx context.Context) error
+	// wakeKind is the wake the core's start of a role takes: "" for the outbox's own delivery wake
+	// (wakeForDelivery), pods.WakeRoleMessage for the workflow's wake of a role message
+	// (roleMessageWake).
+	wakeKind string
 }
 
 // deliveryAnswer is what the listener answered one publish of a notice core's deliver: what it
@@ -812,13 +817,18 @@ func (r *outbox) escalate(ctx context.Context, row record.OutboxRow, n record.No
 }
 
 // startTarget carries out the core's start of t: a released claim of a role, or of a controller
-// this daemon launches, is woken (wakeForDelivery). A start that cannot be taken now, a release of
-// the issue still standing among them, fails the attempt, and the start is carried out at the row's
-// next one.
+// this daemon launches, is woken. A role message's start takes the workflow's wake of a role
+// message (roleMessageWake), the wake Envoy's report of a kept message takes, whose start row gives
+// the role its task; every other start takes the outbox's own delivery wake (wakeForDelivery). A
+// start that cannot be taken now, a release of the issue still standing among them, fails the
+// attempt, and the start is carried out at the row's next one.
 func (r *outbox) startTarget(ctx context.Context, t notice.Target, job noticeJob) error {
 	token := claim.ControllerToken(r.project)
 	if !t.Controller() {
 		token = claim.Token(t.Role())
+	}
+	if job.wakeKind == pods.WakeRoleMessage && !t.Controller() {
+		return r.roleMessageWake(ctx, token, job.what)
 	}
 	_, _, err := r.wakeForDelivery(ctx, token, job.what, job.wakeMark)
 	return err
