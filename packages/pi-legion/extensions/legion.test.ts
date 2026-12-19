@@ -10298,12 +10298,7 @@ describe("the Legion plugin's inventory", () => {
       tool_result: 1,
       turn_end: 1,
     },
-    skills: [
-      "legion-fast-feedback",
-      "legion-plan-review",
-      "legion-retro",
-      "legion-stalled-work",
-    ],
+    skills: ["legion-fast-feedback", "legion-plan-review", "legion-retro", "legion-stalled-work"],
   };
 
   test("a phase worker's pane whose claim booted registers every tool, command, renderer and event handler of the inventory, and the package stages every skill of it", async () => {
