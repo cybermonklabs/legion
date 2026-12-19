@@ -1302,3 +1302,38 @@ func TestAHolderThatTurnsFromBackgroundWorkToATurnBetweenDecisionsKeepsTheBound(
 		t.Fatalf("the controller was told %+v four hours into holds no decision saw end, want one refusal of a hold since %s", told, start)
 	}
 }
+
+// A hold that never lets go, watched by a sweep every ten minutes, whose holder's background jobs
+// change every hour: a new report, still running, read five minutes after a sweep. The copy is
+// never free, so the send is refused at the bound, counted from the first report (the pull
+// request's review: dating each new report anew would never refuse it).
+func TestAHoldWhoseReportsChangeWhileTheCopyStaysHeldIsRefusedAtTheBound(t *testing.T) {
+	t.Parallel()
+	refusals := &adoptionRefusals{}
+	rig := newBackgroundRigWith(t, func(d *supervise.Deps) {
+		d.AdoptionBackgroundLimit, d.AdoptionRefused = 4*time.Hour, refusals.tell
+	})
+	start := rig.clock.Now()
+	launch := rig.writing.Claim().Generation
+	rig.reports.put(rig.implementer, launch, supervise.ActivityReport{At: start, Background: true, Kinds: []string{"subagent"}})
+	rig.deliverTesterTask()
+	rig.requireHeld("the implementer's subagent ran")
+	for hour := 1; hour <= 4; hour++ {
+		for range 5 {
+			rig.clock.advance(10 * time.Minute)
+			rig.wake()
+		}
+		rig.clock.advance(5 * time.Minute)
+		kinds := []string{"subagent"}
+		if hour%2 == 1 {
+			kinds = []string{"async-job", "subagent"}
+		}
+		rig.reports.put(rig.implementer, launch, supervise.ActivityReport{At: rig.clock.Now(), Background: true, Kinds: kinds})
+		rig.clock.advance(5 * time.Minute)
+		rig.wake()
+	}
+	rig.requireHeld("the implementer's jobs ran throughout")
+	if told := refusals.all(); len(told) != 1 || !told[0].refusal.FirstHeld.Equal(start) {
+		t.Fatalf("the controller was told %+v after four hours in which the copy was never free, want one refusal of a hold since %s", told, start)
+	}
+}
