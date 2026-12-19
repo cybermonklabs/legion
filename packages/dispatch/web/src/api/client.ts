@@ -1848,13 +1848,12 @@ export class DispatchApiClient {
     try {
       return await read({ referenced_by_count: form });
     } catch (error) {
-      // While a release rolls out, a page of this build can reach a Dispatch of the build before
-      // it, which takes `referenced_by_count` only left out or as `none` and refuses a stored form
-      // as `400 INVALID_QUERY`. The issue is then read once more in a form that build takes:
-      // `stored_or_live` with the form left out, which counts live, and `stored` as `none`, which
-      // answers no count, as a stored read does where none is stored. Nothing of the refusal is
-      // kept, since the next read can reach either build. Remove this in the release after this
-      // one, once no deployed Dispatch refuses the stored forms.
+      // While a release rolls out, and after a rollback, a page of this build can reach a Dispatch
+      // of a build before the stored forms, which takes `referenced_by_count` only left out or as
+      // `none` and refuses a stored form as `400 INVALID_QUERY`. The issue is then read once more
+      // in a form that build takes: `stored_or_live` with the form left out, which counts live,
+      // and `stored` as `none`, which answers no count, as a stored read does where none is
+      // stored. Nothing of the refusal is kept, since the next read can reach either build.
       if (error instanceof ApiError && error.status === 400 && error.code === "INVALID_QUERY") {
         return read(form === "stored" ? { referenced_by_count: "none" } : undefined);
       }

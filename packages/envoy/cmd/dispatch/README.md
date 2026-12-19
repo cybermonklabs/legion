@@ -2828,6 +2828,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The release that reads a new value or token shape ships before the release that sends or mints it.
   A reader that meets a value it does not know answers without it where it can:
   `GET /api/v1/references?kind=` answers no edges of a kind this build does not emit and lists that kind in `unknown_kinds`.
+  The issue read's count forms are an exception: the release that first reads `referenced_by_count=stored` and `referenced_by_count=stored_or_live` (`GET /api/v1/issues/{key}`) also ships the two issue pages that send them, today's page `stored_or_live` and the new page `stored`.
+  A process of a build before it refuses both values with `400 INVALID_QUERY`, and a page can reach one while the release rolls out and after a rollback to such a build.
+  So the page reads the issue once more in a form that build reads, today's page with the form left out and the new page with `none`, and draws what that read answers (`getIssue` in `web/src/api/client.ts`).
+  The pages keep that second read for as long as a rollback to a build before the stored forms is possible.
 
 - **History capability probes across builds.**
   Older processes reject query keys that their route does not declare with `400 QUERY_KEY_UNKNOWN` (Routes, below).
