@@ -68,37 +68,52 @@ func TestASecondTransactionTakesAFreeSlotPastTheRequestsWaitBound(t *testing.T) 
 // The deadline a body is read under is an idle one: a body that is slow but
 // always arriving is read to its end, however long the whole of it takes, while a body that stops
 // arriving is cut. One absolute deadline at the first read would cut this write - 41 bytes, three
-// at a time every 150 ms, 2.0 s in all against an idle deadline of 1 s - and answer it 400
+// at a time every 150 ms, 1.95 s in all against an idle deadline of 1 s - and answer it 400
 // INVALID_JSON, blaming the caller's JSON for a read the server ended.
+//
+// The 150 ms are the body's clock's (Deps.BodyDrainClock), a fake the test moves on between parts,
+// and the connection keeps each read deadline the server sets off its socket (deadlineConn). Before
+// each part a read of the server's must wait on the socket, every byte sent so far read, under
+// exactly the idle deadline from the fake's now (awaitWaitingAt): a deadline the last read did
+// not move on fails there by value, however loaded the machine, and the body read whole is
+// answered 201.
 func TestABodyThatArrivesSlowlyButSteadilyIsReadToItsEnd(t *testing.T) {
-	// Not parallel: a wall-clock bound, each 150 ms pause between parts held well inside the
-	// readIdleLimit of a second, which a machine loaded by the package's parallel tests can miss.
+	t.Parallel()
 	const idleLimit = time.Second
 	const part, pause = 3, 150 * time.Millisecond
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	bodyClock := clocktest.New(start)
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{bodyDrainClock: bodyClock})
 	served.readIdleLimit = idleLimit
-	server := httptest.NewServer(handler)
+	server := httptest.NewUnstartedServer(handler)
+	listener := &deadlineListener{Listener: server.Listener}
+	server.Listener = listener
+	server.Start()
 	testcleanup.Add(t, server.Close)
 	issue := createArtifactIssue(t, handler)
 	body := []byte(`{"body":"` + strings.Repeat("a", 30) + `"}`)
 	header := http.Header{}
 	header.Set("Content-Type", "application/json")
 	header.Set("X-Dispatch-User", "alice")
-	started := time.Now()
 	held := sendPartOfBody(t, server.Listener.Addr().String(), "/api/v1/issues/"+issue.Key+"/messages", header, len(body), body[:part])
+	conn := listener.of(t, held.connection.LocalAddr())
+	sentBytes := held.sent
 	for sent := part; sent < len(body); sent += part {
-		time.Sleep(pause)
-		held.send(body[sent:min(sent+part, len(body))])
+		conn.awaitWaitingAt(t, bodyClock.Now().Add(idleLimit), sentBytes)
+		bodyClock.Advance(pause)
+		next := body[sent:min(sent+part, len(body))]
+		held.send(next)
+		sentBytes += len(next)
 	}
 	response, answer := held.answer()
-	elapsed := time.Since(started)
-	t.Logf("a %d-byte body sent %d bytes every %s, under an idle deadline of %s, was answered %d %s after %s",
-		len(body), part, pause, idleLimit, response.StatusCode, answer, elapsed.Round(time.Millisecond))
+	elapsed := bodyClock.Now().Sub(start)
+	t.Logf("a %d-byte body sent %d bytes every %s of the body's clock, under an idle deadline of %s, was answered %d %s after %s",
+		len(body), part, pause, idleLimit, response.StatusCode, answer, elapsed)
 	if response.StatusCode != http.StatusCreated {
 		t.Fatalf("a body that was always arriving was answered %d %s, want 201", response.StatusCode, answer)
 	}
-	if elapsed < idleLimit {
-		t.Fatalf("the body arrived whole in %s, inside the %s bound, so this run says nothing about a body that outlasts it", elapsed, idleLimit)
+	if elapsed <= idleLimit {
+		t.Fatalf("the body arrived whole in %s of the body's clock, inside the %s bound, so this run says nothing about a body that outlasts it", elapsed, idleLimit)
 	}
 }
 
@@ -215,28 +230,41 @@ func (d *deadlineRecorder) SetReadDeadline(at time.Time) error {
 	return nil
 }
 
-// stoppingBody is a body whose parts arrive one a read, each a pause after the read asked for it,
-// and which then fails as a connection past its read deadline does (stoppedBody). It records when
-// each read began, and when each read that brought bytes returned them. The pause keeps every
-// deadline a read sets apart from the one before it, however coarse the clock.
+// stoppingBody is a body whose parts arrive one a read, and which then fails as a connection past
+// its read deadline does (stoppedBody). It records when each read began, and when each read that
+// brought bytes returned them, on clock where the server reads its deadlines off that fake (the
+// body's clock, Deps.BodyDrainClock), which each read that brings bytes moves on by pause, so every
+// deadline a read sets stands apart from the one before it; with no clock it records the wall
+// clock and moves nothing.
 type stoppingBody struct {
 	parts    [][]byte
+	clock    *clocktest.Fake
 	pause    time.Duration
 	began    []time.Time
 	returned []time.Time
 }
 
+// now is the time a read is recorded at: clock's, or the wall clock's where there is none.
+func (b *stoppingBody) now() time.Time {
+	if b.clock == nil {
+		return time.Now()
+	}
+	return b.clock.Now()
+}
+
 func (b *stoppingBody) Read(p []byte) (int, error) {
-	b.began = append(b.began, time.Now())
+	b.began = append(b.began, b.now())
 	if len(b.parts) == 0 {
 		return stoppedBody{}.Read(p)
 	}
-	time.Sleep(b.pause)
+	if b.clock != nil {
+		b.clock.Advance(b.pause)
+	}
 	n := copy(p, b.parts[0])
 	if b.parts[0] = b.parts[0][n:]; len(b.parts[0]) == 0 {
 		b.parts = b.parts[1:]
 	}
-	b.returned = append(b.returned, time.Now())
+	b.returned = append(b.returned, b.now())
 	return n, nil
 }
 
@@ -256,29 +284,35 @@ func (b *stoppingBody) Close() error { return nil }
 // process through its whole route, over a writer whose connection records every read deadline set
 // on it, which each writer the route wraps it in hands on to http.ResponseController (the access
 // log's, the /api/v1 Link writer's, the compression layer's and the drain's Unwrap). Its body sends
-// three parts a moment apart and then fails as a connection past its deadline does. The ceiling is
-// read the same way under an idle deadline set past it: readIdleLimit moves the idle deadline
-// alone, so every deadline the route sets is then the ceiling's.
+// three parts, each a moment of the body's clock (Deps.BodyDrainClock, a fake the body moves on as
+// it reads) after the one before, and then fails as a connection past its deadline does. The
+// ceiling is read the same way under an idle deadline set past it: readIdleLimit moves the idle
+// deadline alone, so every deadline the route sets is then the ceiling's. That bound is marked on
+// the wall clock (docs.WithCallerRequest), so that row records its reads on the wall clock, and the
+// fake is first moved up to the wall clock's now, which keeps a minute from the first read past
+// the bound.
 // TestABodyThatArrivesSlowlyButSteadilyIsReadToItsEnd and
 // TestARefusalOfACutBodyKeepsTheHeadersEveryAnswerCarries read and cut bodies over a socket.
 func TestAtTheDeployedBoundsABodysIdleDeadlineFollowsItsBytesUnderTheWriteRequestBound(t *testing.T) {
 	t.Parallel()
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	bodyClock := clocktest.New(time.Now())
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{bodyDrainClock: bodyClock})
 	if served.readIdleLimit != 0 {
 		t.Fatalf("readIdleLimit = %s, want the deployment's zero", served.readIdleLimit)
 	}
 	issue := createArtifactIssue(t, handler)
 	// serve posts a message whose body stops after three parts, and answers the writer the route
-	// answered it through, the body's record of its reads, and when the request was sent.
-	serve := func(t *testing.T) (*deadlineRecorder, *stoppingBody, time.Time) {
+	// answered it through, the body's record of its reads, and when the request was sent, each on
+	// clock, or on the wall clock where clock is nil.
+	serve := func(t *testing.T, clock *clocktest.Fake) (*deadlineRecorder, *stoppingBody, time.Time) {
 		t.Helper()
-		body := &stoppingBody{parts: [][]byte{[]byte(`{"body":"`), []byte("a"), []byte("a")}, pause: 20 * time.Millisecond}
+		body := &stoppingBody{parts: [][]byte{[]byte(`{"body":"`), []byte("a"), []byte("a")}, clock: clock, pause: 20 * time.Millisecond}
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", body)
 		request.ContentLength = 100
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("X-Dispatch-User", "alice")
 		writer := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
-		sent := time.Now()
+		sent := body.now()
 		handler.ServeHTTP(writer, request)
 		t.Logf("answered %d %s, under read deadlines set %v after the request was sent", writer.Code, strings.TrimSpace(writer.Body.String()), sinceEach(sent, writer.set))
 		if len(writer.set) == 0 {
@@ -287,7 +321,7 @@ func TestAtTheDeployedBoundsABodysIdleDeadlineFollowsItsBytesUnderTheWriteReques
 		return writer, body, sent
 	}
 	t.Run("the idle deadline, moved on by every read that brings bytes", func(t *testing.T) {
-		writer, body, sent := serve(t)
+		writer, body, sent := serve(t, bodyClock)
 		if writer.Code != http.StatusServiceUnavailable || refusalCode(writer.Body.Bytes()) != apicode.BodyStalled.V1Name() || !strings.Contains(writer.Body.String(), bodyIdleLimit.String()) {
 			t.Errorf("a message whose body stopped arriving was answered %d %s, want 503 %s naming its %s idle deadline", writer.Code, writer.Body.String(), apicode.BodyStalled.V1Name(), bodyIdleLimit)
 		}
@@ -310,7 +344,10 @@ func TestAtTheDeployedBoundsABodysIdleDeadlineFollowsItsBytesUnderTheWriteReques
 	t.Run("the ceiling, the caller's write-request bound, read under an idle deadline past it", func(t *testing.T) {
 		served.readIdleLimit = 2 * bodyDrainLimit
 		testcleanup.Add(t, func() { served.readIdleLimit = 0 })
-		writer, body, sent := serve(t)
+		if now := time.Now(); now.After(bodyClock.Now()) {
+			bodyClock.Set(now)
+		}
+		writer, body, sent := serve(t, nil)
 		if answer := writer.Body.String(); writer.Code != http.StatusServiceUnavailable || refusalCode(writer.Body.Bytes()) != apicode.BodyTooSlow.V1Name() ||
 			!strings.Contains(answer, "after the request arrived") || !strings.Contains(answer, docs.WriteRequestBound.String()) {
 			t.Errorf("a message whose body stopped arriving under an idle deadline past the ceiling was answered %d %s, want 503 %s naming the caller's %s write-request bound",
