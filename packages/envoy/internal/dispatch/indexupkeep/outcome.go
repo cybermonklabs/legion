@@ -20,14 +20,12 @@ const (
 	OutcomeFailure        Outcome = "failure"
 	OutcomeUnfinished     Outcome = "unfinished"
 	OutcomeUnknown        Outcome = "unknown"
-	OutcomeRunning        Outcome = "running"
 )
 
 // Evidence is what the server can read of a statement's end: the process that sent it reads its
 // response; otherwise a later pass reads the catalog and the record.
 type Evidence struct {
 	Statement            Statement
-	KeyHeld              bool  // a backend holds UPKP now
 	Responded            bool  // this process read the statement's response
 	Err                  error // the response's error, or a lost connection
 	InstanceStartChanged bool
@@ -36,8 +34,11 @@ type Evidence struct {
 }
 
 // Classify decides a statement's end by the Design's table "How a rebuild or a cleanup vacuum
-// ends", the first matching row deciding, with its added rows: a backend holding the key is a
-// running statement; a response's success is completed; SQLSTATE 57014, a give-way, the near-limit
+// ends", the first matching row deciding, with its added rows. The table's first row, a backend
+// holding the key is a running statement, is decided before Classify: a pass that finds a backend
+// holding UPKP starts and decides nothing (Upkeep.pass), and decideStarts takes a start whose
+// recorded backend still runs, by pid and backend_start, as running and classifies none of it.
+// Of the rest, a response's success is completed; SQLSTATE 57014, a give-way, the near-limit
 // cancel, an operator's cancel or the end of the caller's context, is cancelled (no maintenance
 // session sets a statement_timeout); class 57P or a lost connection is a restart where the
 // instance's start changed and a termination otherwise; any other error, 53100 from a build's
@@ -46,9 +47,6 @@ type Evidence struct {
 // completed_found; a cycle's cleanup whose table's vacuum_count rose is completed_found; otherwise a
 // rebuild is unfinished and a cleanup unknown.
 func Classify(e Evidence) Outcome {
-	if e.KeyHeld {
-		return OutcomeRunning
-	}
 	if e.Responded {
 		var pgErr *pgconn.PgError
 		switch {
