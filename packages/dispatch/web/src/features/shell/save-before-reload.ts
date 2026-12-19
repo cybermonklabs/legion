@@ -17,6 +17,14 @@ function answeredWithinBound(saving: Promise<SaveOutcome[]>): Promise<SaveOutcom
   return Promise.race([saving, bound.promise]).finally(() => window.clearTimeout(timer));
 }
 
+/** Runs `then` once the input of every open document is a saved row, or the store refused it, or
+ *  once `SAVE_BOUND_MS` has passed; with no document open, in the caller's task. */
+function afterSave<T>(then: () => T): Promise<T> {
+  const saving = saveEverySessionBeforeUnload();
+  if (saving === undefined) return Promise.resolve(then());
+  return answeredWithinBound(saving).then(then);
+}
+
 /**
  * Reloads the page once the input of every open document is a saved row, or the store refused it,
  * or once `SAVE_BOUND_MS` has passed: a reload the page cannot hold back (a chunk that failed to
@@ -24,12 +32,7 @@ function answeredWithinBound(saving: Promise<SaveOutcome[]>): Promise<SaveOutcom
  * document open it reloads in the caller's task, as that call did.
  */
 export function reloadAfterSave(): Promise<void> {
-  const saving = saveEverySessionBeforeUnload();
-  if (saving === undefined) {
-    window.location.reload();
-    return Promise.resolve();
-  }
-  return answeredWithinBound(saving).then(() => window.location.reload());
+  return afterSave(() => window.location.reload());
 }
 
 /**
@@ -39,12 +42,9 @@ export function reloadAfterSave(): Promise<void> {
  * (`UnsavedInput`); it answers whether it reloaded.
  */
 export function reloadUnlessUnsaved(): Promise<boolean> {
-  const reloadUnlessShown = (): boolean => {
+  return afterSave(() => {
     if (anyUnsavedInput()) return false;
     window.location.reload();
     return true;
-  };
-  const saving = saveEverySessionBeforeUnload();
-  if (saving === undefined) return Promise.resolve(reloadUnlessShown());
-  return answeredWithinBound(saving).then(reloadUnlessShown);
+  });
 }

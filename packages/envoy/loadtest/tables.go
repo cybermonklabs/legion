@@ -922,12 +922,20 @@ func editorsTable(md *markdown, steps []stepData) {
 // holdParts are the store wait's parts a build serves in dispatch_rooms.hold_ms, in order.
 var holdParts = []string{"queued", "locked", "committed", "released", "held"}
 
+// holdMs is the step's store wait parts (dispatch_rooms.hold_ms), nil on a build that serves none.
+func (s stepData) holdMs() map[string]map[string]uint64 {
+	if s.sum.Rooms == nil || s.sum.Rooms.Batches == nil {
+		return nil
+	}
+	return s.sum.Rooms.Batches.HoldMs
+}
+
 // holdPartsTable is each part of the store wait (dispatch_rooms.hold_ms) in the window, on a build
 // that serves them.
 func holdPartsTable(md *markdown, steps []stepData) {
 	served := false
 	for _, s := range steps {
-		served = served || (s.sum.Rooms != nil && s.sum.Rooms.Batches != nil && s.sum.Rooms.Batches.HoldMs != nil)
+		served = served || s.holdMs() != nil
 	}
 	if !served {
 		return
@@ -937,13 +945,14 @@ func holdPartsTable(md *markdown, steps []stepData) {
 	columns := append([]string{"step"}, holdParts...)
 	md.header(columns...)
 	for _, s := range steps {
-		if s.sum.Rooms == nil || s.sum.Rooms.Batches == nil || s.sum.Rooms.Batches.HoldMs == nil {
+		parts := s.holdMs()
+		if parts == nil {
 			md.emptyRow(s.label(), len(columns))
 			continue
 		}
 		cells := []string{s.label()}
 		for _, part := range holdParts {
-			cells = append(cells, holdPartText(s.sum.Rooms.Batches.HoldMs[part]))
+			cells = append(cells, holdPartText(parts[part]))
 		}
 		md.row(cells...)
 	}
@@ -1031,11 +1040,11 @@ const holdMinPairedMarkers = 1000
 // store wait - only keeps a judgment from passing: under it a pass reads UNKNOWN and a failure on
 // what was measured reads FAIL. A judgment with nothing measured reads UNKNOWN.
 func holdCheckTable(md *markdown, steps []stepData) {
-	any := false
+	withEditors := false
 	for _, s := range steps {
-		any = any || s.sum.Editors != nil
+		withEditors = withEditors || s.sum.Editors != nil
 	}
-	if !any {
+	if !withEditors {
 		return
 	}
 	md.line("\n## Hold check\n")
@@ -1070,8 +1079,8 @@ func holdCheckTable(md *markdown, steps []stepData) {
 			return "FAIL (" + detail + ")"
 		}
 		own := "UNKNOWN (no parts served)"
-		if r := s.sum.Rooms; r != nil && r.Batches != nil && r.Batches.HoldMs != nil {
-			released := r.Batches.HoldMs["released"]
+		if parts := s.holdMs(); parts != nil {
+			released := parts["released"]
 			if holdCount(released) == 0 {
 				own = "UNKNOWN (no message held)"
 			} else {

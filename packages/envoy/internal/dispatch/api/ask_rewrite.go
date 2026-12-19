@@ -842,7 +842,7 @@ func (s *server) rewriteDecisionBlock(ctx context.Context, tx pgx.Tx, ledger *do
 	if err != nil {
 		return model.Ask{}, nil, err
 	}
-	deletes, err := documentDeletesIn(ctx, tx, blockArtifact)
+	deletes, err := docs.DocumentDeletes(ctx, tx, blockArtifact)
 	if err != nil {
 		return model.Ask{}, nil, err
 	}

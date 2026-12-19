@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 )
 
@@ -62,11 +63,23 @@ func refuseStaleContent(ctx context.Context, tx pgx.Tx, room string) error {
 	if _, sent := ctx.Value(callerContentKey{}).(callerContent); !sent {
 		return nil
 	}
-	var deletes int64
-	if err := tx.QueryRow(ctx, `
-		select coalesce(max(delete_count), 0) from artifact_deletions where artifact_id = $1
-	`, room).Scan(&deletes); err != nil {
-		return fmt.Errorf("read the document's count of deletes: %w", err)
+	deletes, err := DocumentDeletes(ctx, tx, room)
+	if err != nil {
+		return err
 	}
 	return refuseStaleContentAt(ctx, deletes)
+}
+
+// DocumentDeletes is the document artifactID's count of deletes as q reads it
+// (artifact_deletions.delete_count), 0 for a document never deleted: the count a write Dispatch
+// makes itself from the document as it stands is made at, and the count a rebuild from a caller's
+// markdown is judged by (refuseStaleContent).
+func DocumentDeletes(ctx context.Context, q store.Queryer, artifactID string) (int64, error) {
+	var deletes int64
+	if err := q.QueryRow(ctx, `
+		select coalesce(max(delete_count), 0) from artifact_deletions where artifact_id = $1
+	`, artifactID).Scan(&deletes); err != nil {
+		return 0, fmt.Errorf("read the document's count of deletes: %w", err)
+	}
+	return deletes, nil
 }

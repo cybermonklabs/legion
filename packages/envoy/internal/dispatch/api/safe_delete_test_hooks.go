@@ -185,58 +185,25 @@ type socketPauseState struct {
 	Parked bool `json:"parked"`
 }
 
+func socketPauseBody(parked bool) any { return socketPauseState{Parked: parked} }
+
 // armSocketPause arms a pause of the next token step of a socket of the document on this process
 // at {point} (before-token or after-token-read). 204 once armed; 409 PAUSE_ARMED when one already
 // is.
 func (s *server) armSocketPause(w http.ResponseWriter, r *http.Request) {
-	hooks, ok := s.requireDocumentTestHooks(w, r)
-	if !ok {
-		return
-	}
-	if err := hooks.ArmSocketPause(r.PathValue("id"), docs.SocketPausePoint(r.PathValue("point"))); err != nil {
-		writeDocumentTestHookError(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	armPauseHook(s, w, r, documentTestHooks.ArmSocketPause)
 }
 
 // awaitSocketParked waits up to ?wait (pauseWait) for a token step to park at the armed pause and
 // answers {"parked": true}, or {"parked": false} when none did in that time.
 func (s *server) awaitSocketParked(w http.ResponseWriter, r *http.Request) {
-	hooks, ok := s.requireDocumentTestHooks(w, r)
-	if !ok {
-		return
-	}
-	wait, ok := pauseWait(w, r)
-	if !ok {
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), wait)
-	defer cancel()
-	err := hooks.AwaitSocketParked(ctx, r.PathValue("id"), docs.SocketPausePoint(r.PathValue("point")))
-	switch {
-	case err == nil:
-		WriteJSON(w, http.StatusOK, socketPauseState{Parked: true})
-	case errors.Is(err, context.DeadlineExceeded):
-		WriteJSON(w, http.StatusOK, socketPauseState{Parked: false})
-	default:
-		writeDocumentTestHookError(w, r, err)
-	}
+	awaitPauseHook(s, w, r, documentTestHooks.AwaitSocketParked, socketPauseBody)
 }
 
 // releaseSocketPause disarms the pause and lets the token step parked there go on, answering
 // {"parked": bool}: whether a token step had parked.
 func (s *server) releaseSocketPause(w http.ResponseWriter, r *http.Request) {
-	hooks, ok := s.requireDocumentTestHooks(w, r)
-	if !ok {
-		return
-	}
-	parked, err := hooks.ReleaseSocketPause(r.PathValue("id"), docs.SocketPausePoint(r.PathValue("point")))
-	if err != nil {
-		writeDocumentTestHookError(w, r, err)
-		return
-	}
-	WriteJSON(w, http.StatusOK, socketPauseState{Parked: parked})
+	releasePauseHook(s, w, r, documentTestHooks.ReleaseSocketPause, socketPauseBody)
 }
 
 // testEventInput is the body of POST /api/v1/issues/{key}/_test/events.

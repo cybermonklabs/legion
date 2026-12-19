@@ -50,7 +50,7 @@ const AUTHORSHIP_MARK = "proofAuthored";
 
 /** The most tokens one alignment compares once the common start and end are set aside. Past it,
  *  the change is not read from the document. */
-export const MAX_ALIGNED_TOKENS = 20_000;
+const MAX_ALIGNED_TOKENS = 20_000;
 
 /** The most edits one alignment looks for before it gives up, which bounds the Myers diff's time
  *  and the trace it keeps. */

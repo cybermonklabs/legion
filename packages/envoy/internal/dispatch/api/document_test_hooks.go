@@ -249,23 +249,28 @@ func (s *server) holdRoomPersistence(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// armLiveWritePause arms a pause of the document's next live write at {point}
-// (after-first-append or after-commit). 204 once armed; 409 PAUSE_ARMED when one already is.
-func (s *server) armLiveWritePause(w http.ResponseWriter, r *http.Request) {
+// The three handlers of a kind of pause - a live write's, a document socket's token step's
+// (safe_delete_test_hooks.go), a write of caller content's (write_pause_test_hooks.go) - differ
+// only in the point type they read {point} as, the hooks' method they call and the body they
+// answer, so each kind's are the three below with its own.
+
+// armPauseHook arms a pause of the document {id} at {point} through arm: 204 once armed; 409
+// PAUSE_ARMED when one already is.
+func armPauseHook[P ~string](s *server, w http.ResponseWriter, r *http.Request, arm func(documentTestHooks, string, P) error) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {
 		return
 	}
-	if err := hooks.ArmLiveWritePause(r.PathValue("id"), docs.LiveWritePausePoint(r.PathValue("point"))); err != nil {
+	if err := arm(hooks, r.PathValue("id"), P(r.PathValue("point"))); err != nil {
 		writeDocumentTestHookError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// awaitLiveWriteParked waits up to ?wait (pauseWait) for a write to park at the armed pause and
-// answers {"parked": true}, or {"parked": false} when none did in that time.
-func (s *server) awaitLiveWriteParked(w http.ResponseWriter, r *http.Request) {
+// awaitPauseHook waits up to ?wait (pauseWait) for a caller to park at the pause armed for {id}
+// and {point} through await, and answers state(true), or state(false) when none did in that time.
+func awaitPauseHook[P ~string](s *server, w http.ResponseWriter, r *http.Request, await func(documentTestHooks, context.Context, string, P) error, state func(parked bool) any) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {
 		return
@@ -276,30 +281,50 @@ func (s *server) awaitLiveWriteParked(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
-	err := hooks.AwaitLiveWriteParked(ctx, r.PathValue("id"), docs.LiveWritePausePoint(r.PathValue("point")))
+	err := await(hooks, ctx, r.PathValue("id"), P(r.PathValue("point")))
 	switch {
 	case err == nil:
-		WriteJSON(w, http.StatusOK, liveWritePauseState{Parked: true})
+		WriteJSON(w, http.StatusOK, state(true))
 	case errors.Is(err, context.DeadlineExceeded):
-		WriteJSON(w, http.StatusOK, liveWritePauseState{Parked: false})
+		WriteJSON(w, http.StatusOK, state(false))
 	default:
 		writeDocumentTestHookError(w, r, err)
 	}
 }
 
-// releaseLiveWritePause disarms the pause and lets the write parked there go on, answering
-// {"parked": bool}: whether a write had parked.
-func (s *server) releaseLiveWritePause(w http.ResponseWriter, r *http.Request) {
+// releasePauseHook disarms the pause armed for {id} and {point} through release, lets the caller
+// parked there go on, and answers state(parked): whether one had parked.
+func releasePauseHook[P ~string](s *server, w http.ResponseWriter, r *http.Request, release func(documentTestHooks, string, P) (bool, error), state func(parked bool) any) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {
 		return
 	}
-	parked, err := hooks.ReleaseLiveWritePause(r.PathValue("id"), docs.LiveWritePausePoint(r.PathValue("point")))
+	parked, err := release(hooks, r.PathValue("id"), P(r.PathValue("point")))
 	if err != nil {
 		writeDocumentTestHookError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, liveWritePauseState{Parked: parked})
+	WriteJSON(w, http.StatusOK, state(parked))
+}
+
+func liveWritePauseBody(parked bool) any { return liveWritePauseState{Parked: parked} }
+
+// armLiveWritePause arms a pause of the document's next live write at {point}
+// (after-first-append or after-commit). 204 once armed; 409 PAUSE_ARMED when one already is.
+func (s *server) armLiveWritePause(w http.ResponseWriter, r *http.Request) {
+	armPauseHook(s, w, r, documentTestHooks.ArmLiveWritePause)
+}
+
+// awaitLiveWriteParked waits up to ?wait (pauseWait) for a write to park at the armed pause and
+// answers {"parked": true}, or {"parked": false} when none did in that time.
+func (s *server) awaitLiveWriteParked(w http.ResponseWriter, r *http.Request) {
+	awaitPauseHook(s, w, r, documentTestHooks.AwaitLiveWriteParked, liveWritePauseBody)
+}
+
+// releaseLiveWritePause disarms the pause and lets the write parked there go on, answering
+// {"parked": bool}: whether a write had parked.
+func (s *server) releaseLiveWritePause(w http.ResponseWriter, r *http.Request) {
+	releasePauseHook(s, w, r, documentTestHooks.ReleaseLiveWritePause, liveWritePauseBody)
 }
 
 // readTaskProgressWorker answers what this process's task progress worker has done since the

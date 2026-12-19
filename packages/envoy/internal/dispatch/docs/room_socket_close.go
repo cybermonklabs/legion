@@ -24,9 +24,7 @@ func (storeHoldClose) CloseCode() (int, string) {
 
 // closeForStore closes the socket of the admission with the store hold's code, cause naming why.
 func (a *schemaAdmission) closeForStore(cause error) {
-	if a.cancel != nil {
-		a.cancel(storeHoldClose{cause: cause})
-	}
+	a.closeFor(storeHoldClose{cause: cause})
 }
 
 // awaitCloseFrames closes every socket of instance, which has failed, with the store hold's code

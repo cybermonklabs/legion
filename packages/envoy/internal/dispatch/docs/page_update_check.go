@@ -156,11 +156,9 @@ func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) 
 		}
 		// The room refuses at once a page's later update of a suffix refused here or elsewhere
 		// (refuseRefusedSuffixes); a room loaded from now on reads it from the store.
-		if live := s.srv.GetDoc(room); live != nil {
-			if instance := s.instanceOf(live); instance != nil {
-				for _, id := range refused {
-					instance.refuseSuffix(id.Client, id.Clock)
-				}
+		if instance := s.liveInstance(room); instance != nil {
+			for _, id := range refused {
+				instance.refuseSuffix(id.Client, id.Clock)
 			}
 		}
 		if s.afterGuardedRefusal != nil {
