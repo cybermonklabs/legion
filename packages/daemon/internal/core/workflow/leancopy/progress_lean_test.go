@@ -165,8 +165,11 @@ var progressModProgressCloseActs = leanlink.NewTheorems("../../lean", "Cores.Wor
 	"Workflow.Progress.Close.ActsControl.between_acts",
 	"Workflow.Progress.Close.ActsControl.acts_hold",
 	"Workflow.Progress.Close.ActsControl.acts_unoccupied",
+	"Workflow.Progress.Close.ActsControl.acts_release",
 	"Workflow.Progress.Close.ActsControl.acts_held_move",
-	"Workflow.Progress.Close.ActsControl.acts_progress")
+	"Workflow.Progress.Close.ActsControl.acts_progress",
+	"Workflow.Progress.Close.ActsControl.regression_ok",
+	"Workflow.Progress.Close.ActsControl.regression_hold")
 
 func TestLean_Progress_Close_ActsControl_midU_acts(t *testing.T) {
 	progressModProgressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.midU_acts")
@@ -196,12 +199,24 @@ func TestLean_Progress_Close_ActsControl_acts_unoccupied(t *testing.T) {
 	progressModProgressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.acts_unoccupied")
 }
 
+func TestLean_Progress_Close_ActsControl_acts_release(t *testing.T) {
+	progressModProgressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.acts_release")
+}
+
 func TestLean_Progress_Close_ActsControl_acts_held_move(t *testing.T) {
 	progressModProgressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.acts_held_move")
 }
 
 func TestLean_Progress_Close_ActsControl_acts_progress(t *testing.T) {
 	progressModProgressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.acts_progress")
+}
+
+func TestLean_Progress_Close_ActsControl_regression_ok(t *testing.T) {
+	progressModProgressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.regression_ok")
+}
+
+func TestLean_Progress_Close_ActsControl_regression_hold(t *testing.T) {
+	progressModProgressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.regression_hold")
 }
 
 var progressModProgressCloseAvail = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseAvail",
