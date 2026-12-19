@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -51,12 +52,14 @@ func TestARestartBetweenAStepsStartAndItsCompletion(t *testing.T) {
 		return newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 	}
 	t.Run("the restart", func(t *testing.T) {
+		t.Parallel()
 		r := rig(t)
 		if err := r.restartBetweenStartAndCompletion(func() {}); err != nil {
 			t.Fatal(err)
 		}
 	})
 	t.Run("control: the plan rows deleted before the second boot", func(t *testing.T) {
+		t.Parallel()
 		r := rig(t)
 		err := r.restartBetweenStartAndCompletion(r.deletePlanRows)
 		if err == nil {
@@ -125,14 +128,23 @@ func (r *ownerStepsRig) restartBetweenStartAndCompletion(between func()) error {
 		t.Fatalf("before the restart the implementer's run is %+v, want its exact claim and raised entry", beforeRun)
 	}
 
+	startedBefore := r.lastStartRows(r.key, claim.RoleImplementer)
 	r.restartWith(between)
-	// The boot's own resume by rule has run once its fact is applied, and a start it would make of
-	// the implementer is a launch of the second daemon's runtime, which is watched for a while.
+	// Every start the second boot makes is a supervise row that its facts write in their own
+	// transactions (waitBoots), and a launch follows only such a row through the outbox, whose run
+	// first records itself as its claim's newest start (supervise.Machine.StartedBy). Once those
+	// facts are applied, a start of the implementer is either still in the outbox or recorded on its
+	// claim, read in that order so that a row that runs between the two reads is seen at the second.
 	r.waitBoots(2)
-	for deadline := time.Now().Add(liveSettle); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-		if launches := r.launchesOfRole(claim.RoleImplementer); len(launches) != 0 {
-			return fmt.Errorf("the second boot launched %s's implementer again (%v), want no launch of a step whose run had started", r.key, launches)
-		}
+	if queued := r.startsQueued(r.key, claim.RoleImplementer); queued != 0 {
+		return fmt.Errorf("the second boot queued %d starts of %s's implementer, want none of a step whose run had started", queued, r.key)
+	}
+	if started := r.lastStartRows(r.key, claim.RoleImplementer); !maps.Equal(started, startedBefore) {
+		return fmt.Errorf("the second boot ran a start of %s's implementer (newest start rows %v, before %v), want none of a step whose run had started",
+			r.key, started, startedBefore)
+	}
+	if launches := r.launchesOfRole(claim.RoleImplementer); len(launches) != 0 {
+		return fmt.Errorf("the second boot launched %s's implementer again (%v), want no launch of a step whose run had started", r.key, launches)
 	}
 	if starts := r.stepStarts(); !reflect.DeepEqual(starts, oneStart) {
 		return &restartedStepStartsMismatch{issue: r.key, got: starts, want: oneStart}
@@ -179,18 +191,45 @@ func (r *ownerStepsRig) restartBetweenStartAndCompletion(between func()) error {
 	return nil
 }
 
-// waitBoots waits for the record to hold count boots' own facts as applied (intake.DaemonBooted):
-// each is a boot's resume by rule and its admission pass.
+// waitBoots waits for the record to hold count boots' own facts as applied: each boot's fact
+// (intake.DaemonBooted), which is its resume by rule and its admission pass, and the repair of the
+// owners' acceptances that the boot applies after it (intake.OwnersAcceptanceRepair).
 func (r *ownerStepsRig) waitBoots(count int) {
 	r.t.Helper()
-	var applied int
+	var boots, repairs int
 	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, fmt.Sprintf("%d boots of the daemon to apply their facts", count), func() bool {
-		if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from processed_events where source = 'daemon' and event_id like $1`,
-			"boot:"+r.cfg.Project+":%").Scan(&applied); err != nil {
+		if err := r.st.Pool().QueryRow(context.Background(), `select count(*) filter (where event_id like $1), count(*) filter (where event_id like $2)
+			from processed_events where source = 'daemon'`, "boot:"+r.cfg.Project+":%", "owners-acceptance-repair:"+r.cfg.Project+":%").Scan(&boots, &repairs); err != nil {
 			r.t.Fatalf("count the boots applied: %v", err)
 		}
-		return applied >= count
+		return boots >= count && repairs >= count
 	})
+}
+
+// lastStartRows is the newest start the outbox ran against each claim of key, by token
+// (claims.last_start_row, which supervise.Machine.StartedBy writes), of role alone where role is
+// set.
+func (r *ownerStepsRig) lastStartRows(key string, role claim.Role) map[string]int64 {
+	r.t.Helper()
+	rows, err := r.st.Pool().Query(context.Background(), `select token, last_start_row from claims
+		where issue = $1 and ($2 = '' or role = $2)`, key, string(role))
+	if err != nil {
+		r.t.Fatalf("read the newest start of each claim of %s: %v", key, err)
+	}
+	defer rows.Close()
+	started := map[string]int64{}
+	for rows.Next() {
+		var token string
+		var row int64
+		if err := rows.Scan(&token, &row); err != nil {
+			r.t.Fatalf("read the newest start of each claim of %s: %v", key, err)
+		}
+		started[token] = row
+	}
+	if err := rows.Err(); err != nil {
+		r.t.Fatalf("read the newest start of each claim of %s: %v", key, err)
+	}
+	return started
 }
 
 // The real boot: a task stopped at testing, whose tester the outbox has suspended
@@ -205,20 +244,25 @@ func (r *ownerStepsRig) waitBoots(count int) {
 func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 	t.Parallel()
 	t.Run("the boot", func(t *testing.T) {
+		t.Parallel()
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
 		stopped := r.stopAtTesting()
 		r.on(r.issues[1].key)
 		parent := r.holdForChildren()
+		startedBefore := map[string]map[string]int64{stopped: r.lastStartRows(stopped, ""), parent: r.lastStartRows(parent, "")}
 		r.restartWith(func() {})
+		// A start the second boot makes is a supervise row its facts write, which the outbox runs
+		// as its claim's newest start before any launch it asks (restartBetweenStartAndCompletion).
 		r.waitBoots(2)
-		for deadline := time.Now().Add(liveSettle); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-			for _, key := range []string{stopped, parent} {
-				if launches := r.issueLaunches(key); len(launches) != 0 {
-					t.Fatalf("the second boot launched %v on %s, want nothing: it is held", launches, key)
-				}
-				if starts := r.startsQueued(key); starts != 0 {
-					t.Fatalf("the second boot queued %d starts on %s, want none: it is held", starts, key)
-				}
+		for _, key := range []string{stopped, parent} {
+			if starts := r.startsQueued(key, ""); starts != 0 {
+				t.Fatalf("the second boot queued %d starts on %s, want none: it is held", starts, key)
+			}
+			if started := r.lastStartRows(key, ""); !maps.Equal(started, startedBefore[key]) {
+				t.Fatalf("the second boot ran a start on %s (newest start rows %v, before %v), want none: it is held", key, started, startedBefore[key])
+			}
+			if launches := r.issueLaunches(key); len(launches) != 0 {
+				t.Fatalf("the second boot launched %v on %s, want nothing: it is held", launches, key)
 			}
 		}
 		r.holds(stopped, record.HoldTaskStopped)
@@ -229,6 +273,7 @@ func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 	})
 
 	t.Run("control: the stop cleared before the second boot", func(t *testing.T) {
+		t.Parallel()
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 		stopped := r.stopAtTesting()
 		r.restartWith(func() {
@@ -311,12 +356,13 @@ func (r *ownerStepsRig) issueLaunches(key string) []string {
 	return slices.Clip(launches)
 }
 
-// startsQueued is how many supervise starts the daemon's outbox holds for key.
-func (r *ownerStepsRig) startsQueued(key string) int {
+// startsQueued is how many supervise starts the daemon's outbox holds for key, of role alone where
+// role is set.
+func (r *ownerStepsRig) startsQueued(key string, role claim.Role) int {
 	r.t.Helper()
 	var count int
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'supervise'
-		and payload->>'op' = 'start'`, key).Scan(&count); err != nil {
+		and payload->>'op' = 'start' and ($2 = '' or payload->>'role' = $2)`, key, string(role)).Scan(&count); err != nil {
 		r.t.Fatalf("count the starts queued for %s: %v", key, err)
 	}
 	return count
@@ -341,6 +387,7 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 		{name: "replacement task", task: "b", again: "c"},
 	} {
 		t.Run(selection.name, func(t *testing.T) {
+			t.Parallel()
 			for _, row := range []struct {
 				name               string
 				held, stops, taken bool
@@ -465,7 +512,7 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 						}
 						if row.held {
 							if after.issue.Phase != phase.AwaitingChildren || after.issue.ChildrenWait == nil ||
-								after.issue.ChildrenWait.Start != phase.Implementing || r.startsQueued(r.key) != 0 {
+								after.issue.ChildrenWait.Start != phase.Implementing || r.startsQueued(r.key, "") != 0 {
 								t.Fatalf("the %s held for %s = %+v, want awaiting_children holding implementing with no worker start queued", what, child, after.issue)
 							}
 							discloses("the "+what+"'s held task", after.issue.ChildrenWait.Task)
@@ -492,28 +539,19 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 						implementer.startTurn(prompt)
 						discloses("the "+what+"'s start task", prompt.Message)
 					}
-					implementerStarts := func() int {
-						t.Helper()
-						var queued int
-						if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'supervise'
-							and payload->>'op' = 'start' and payload->>'role' = $2`, r.key, string(claim.RoleImplementer)).Scan(&queued); err != nil {
-							t.Fatalf("count the implementer's starts queued for %s: %v", r.key, err)
-						}
-						return queued
-					}
 					if row.stops {
 						if row.taken {
 							take("first restart")
 							stopTask(selection.task)
 						} else {
-							if queued := implementerStarts(); queued != 1 {
+							if queued := r.startsQueued(r.key, claim.RoleImplementer); queued != 1 {
 								t.Fatalf("the implementer's starts queued before the second stop = %d, want the first restart's one", queued)
 							}
 							stopTask(selection.task)
 							r.heldOutbox.releaseKind(r.key, record.OutboxKindSupervise)
 						}
 						suspended(implementer)
-						testwait.Eventually(t, "the first restart's start to leave the outbox", func() bool { return implementerStarts() == 0 })
+						testwait.Eventually(t, "the first restart's start to leave the outbox", func() bool { return r.startsQueued(r.key, claim.RoleImplementer) == 0 })
 						if !row.taken && len(implementer.prompts) != 0 {
 							t.Fatalf("the implementer holds %d prompts after the second stop, want the first restart's start never sent", len(implementer.prompts))
 						}
