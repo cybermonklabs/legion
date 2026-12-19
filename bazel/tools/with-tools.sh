@@ -99,12 +99,15 @@ fi
 # join_closed_cgroup <cgroup>: moves this process, and with it the test and every process the test
 # starts, into the cgroup whose egress the runner closes (.github/actions/setup-bazel/test-docker.sh),
 # under the cgroup root, /sys/fs/cgroup, which WITH_TOOLS_CGROUP_ROOT names in this script's harness.
+# It names that cgroup, and the kernel's own record of this process's cgroup, on stderr, so the
+# test's log shows where the test ran.
 join_closed_cgroup() {
   local procs="${WITH_TOOLS_CGROUP_ROOT:-/sys/fs/cgroup}$1/cgroup.procs"
   if ! echo $$ > "$procs"; then
     echo "with-tools.sh: this test could not join $procs, so its network is not closed" >&2
     exit 2
   fi
+  echo "with-tools.sh: this test runs in the closed cgroup $1 (/proc/self/cgroup: $(tr '\n' ' ' < /proc/self/cgroup 2> /dev/null))" >&2
 }
 
 if [ -n "${LEGION_TEST_IMAGES:-}" ]; then
