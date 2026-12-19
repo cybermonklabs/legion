@@ -448,6 +448,16 @@ filegroup(
     ],
 )
 
+# answers-check.sh's cases (a fake dispatch on PATH answers each read from fixtures it writes; no
+# server).
+# keep
+harness_test(
+    name = "answers_check_test",
+    src = "answers-check.test.sh",
+    data = ["answers-check.sh"],
+    deadline = 300,
+)
+
 # Job test-x86_64: one run at a time for run-step.sh and run-series.sh and native Postgres root
 # safety (fakes go and PostgreSQL metadata; no stack).
 # keep

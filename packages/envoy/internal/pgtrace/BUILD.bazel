@@ -11,6 +11,10 @@ go_library(
 go_test(
     name = "pgtrace_test",
     srcs = ["untraced_test.go"],
+    # TestEveryUntracedSendIsTimed walks the non-test Go files of the module's server packages.
+    data = ["//packages/envoy:go_tree"],  # keep
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
         ":pgtrace",
         "//packages/envoy/internal/dispatch/deliveryaudit",

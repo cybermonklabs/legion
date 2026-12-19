@@ -323,6 +323,9 @@ go_test(
         "//packages/envoy/internal/dispatch/api:testdata/asof_corpus_derive.test.sql",  # keep
         "//packages/envoy/internal/dispatch/embedqueue:testdata/coverage_corpus.sql",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
+        # The statement timer's inventories walk the non-test Go files of internal/dispatch and
+        # cmd/dispatch (TestEveryBatchTheServerQueuesIsAStoreBatch, the owner walk's skip rules).
+        "//packages/envoy:go_tree",  # keep
         "@dispatch_migrations_base//:base",  # keep
     ],
     deadline = 1800,  # keep
