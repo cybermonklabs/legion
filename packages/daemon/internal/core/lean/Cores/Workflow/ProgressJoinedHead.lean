@@ -23,12 +23,46 @@ namespace Workflow
 namespace Progress
 namespace JoinedHead
 
-/-- The last step place of `u`'s line is an acceptance: a step place (`Heads.stepPlaced`, neither the retro nor the
-merge) at index `j` whose phase is accepting, after which no step place comes. It reads `u`'s line alone. -/
+/-- The step places of `u`'s line end at an acceptance: it has a step place, and each step place that no step place
+follows (`isStepPlace`: neither the retro nor the merge) stands at an accepting step. It reads `u`'s line alone. This is
+the place `passAttested` records at for a task that implements nothing (`lastStep`), so the head it records there is
+the joined head (`passHead`'s sign-off case). -/
 def LastAccept (u : Task) : Prop :=
-  ∃ j < u.line.length, Heads.stepPlaced (u.line.getD j default) = true ∧
-    (u.line.getD j default).phase = Accepting ∧
-    ∀ k < u.line.length, Heads.stepPlaced (u.line.getD k default) = true → k ≤ j
+  (∃ p, isStepPlace u p = true) ∧
+    ∀ p, isStepPlace u p = true → isStepPlace u (p + 1) = false → (stepAt u p).1.phase = Accepting
+
+/-- `LastAccept` from the line's indices, for a line of fewer than `2 ^ 62` steps. -/
+theorem lastAccept_of_nat {u : Task} (hN : u.line.length < 2 ^ 62)
+    (hex : ∃ k < u.line.length, Heads.stepPlaced (u.line.getD k default) = true)
+    (h : ∀ k < u.line.length, Heads.stepPlaced (u.line.getD k default) = true →
+      (k + 1 < u.line.length → Heads.stepPlaced (u.line.getD (k + 1) default) = false) →
+      (u.line.getD k default).phase = Accepting) : LastAccept u := by
+  refine ⟨?_, fun p hp hq => ?_⟩
+  · obtain ⟨k, hk, hs⟩ := hex
+    refine ⟨Int64.ofNat (k + 1), ?_⟩
+    rw [Heads.isStepPlace_eq, Rows.stepAt_place u hk hN]
+    simpa using hs
+  · rw [Heads.isStepPlace_eq] at hp
+    have h2 : (stepAt u p).2 = true := by
+      cases h' : (stepAt u p).2
+      · rw [h'] at hp; simp at hp
+      · rfl
+    obtain ⟨k, hk, rfl⟩ := Heads.stepAt_inv hN h2
+    rw [Rows.stepAt_place u hk hN] at hp ⊢
+    have hs : Heads.stepPlaced (u.line.getD k default) = true := by simpa using hp
+    refine h k hk hs fun hk1 => ?_
+    have e : Int64.ofNat (k + 1) + 1 = Int64.ofNat (k + 1 + 1) := (Int64.ofNat_add (k + 1) 1).symm
+    rw [e, Heads.isStepPlace_eq, Rows.stepAt_place u hk1 hN] at hq
+    simpa using hq
+
+/-- `LastAccept` reads the line alone. -/
+theorem lastAccept_line {u v : Task} (h : u.line = v.line) (hv : LastAccept v) : LastAccept u := by
+  have hs : ∀ p, stepAt u p = stepAt v p := fun p => by unfold stepAt; rw [h]
+  have hi : ∀ p, isStepPlace u p = isStepPlace v p := fun p => by unfold isStepPlace; rw [hs]
+  refine ⟨?_, fun p hp hq => ?_⟩
+  · obtain ⟨p, hp⟩ := hv.1
+    exact ⟨p, by rw [hi]; exact hp⟩
+  · rw [hs]; exact hv.2 p (by rw [← hi]; exact hp) (by rw [← hi]; exact hq)
 
 /-- `u` is a task the field reads, on a plan whose attests is `a`: the plan attests, `u` implements nothing and its last
 step place is an acceptance. It reads `a` and `u`'s line alone. -/
@@ -93,6 +127,30 @@ instance readsCommitDec : (acts : List Act) → Decidable (ReadsCommit acts)
 
 /-! ## The named gaps' routes -/
 
+/-- `JG` of a task whose conclusion holds. -/
+theorem jg_of {s : State} {u : Task}
+    (h : u.joinedHead ≠ "" ∨ (u.wait = WaitJoin ∧ ∀ r ∈ s.runs, r.task ≠ u.id)) : JG s u :=
+  fun _ _ _ _ _ _ => h
+
+/-- No `JG` of a task the field reads, past place 0, not ended, whose conclusion fails. -/
+theorem not_jg {s : State} {u : Task} (ha : s.attests = true) (hi : implements u = false) (hl : LastAccept u)
+    (h0 : u.«at» ≠ 0) (hd : u.state ≠ TaskDone) (hv : u.state ≠ TaskVerifying)
+    (hc : ¬ (u.joinedHead ≠ "" ∨ (u.wait = WaitJoin ∧ ∀ r ∈ s.runs, r.task ≠ u.id))) : ¬ JG s u :=
+  fun h => hc (h ha hi hl h0 hd hv)
+
+/-- `RunJ` where every task with a run has a joined head. -/
+theorem runJ_of_heads {a : Bool} {s : State} (h : ∀ r ∈ s.runs, ∀ u ∈ s.tasks, u.id = r.task → u.joinedHead ≠ "") :
+    RunJ a s :=
+  fun r hr u hu hid _ => h r hr u hu hid
+
+/-- `RunJ` on a plan that does not attest: the field reads no task. -/
+theorem runJ_of_false {s : State} : RunJ false s := fun _ _ _ _ _ hR => absurd hR.1 (by decide)
+
+/-- No `RunJ` where a task the field reads has a run and no joined head. -/
+theorem not_runJ {a : Bool} {s : State} {r : Run} {u : Task} (hr : r ∈ s.runs) (hu : u ∈ s.tasks)
+    (hid : u.id = r.task) (hR : Reads a u) (hj : u.joinedHead = "") : ¬ RunJ a s :=
+  fun h => h r hr u hu hid hR hj
+
 namespace Routes
 
 /-- The owner's acceptance. -/
@@ -106,6 +164,9 @@ def firstJoin : Task :=
   { (default : Task) with
     id := "x", line := [ReviewHandler.reviewStep, acceptStep], «at» := 1, state := TaskRunning, wait := WaitJoin,
     needs := ["a"], joinAttempt := 1 }
+
+theorem firstJoin_lastAccept : LastAccept firstJoin :=
+  lastAccept_of_nat (by decide) ⟨0, by decide, by decide⟩ (by decide)
 
 /-- An attesting plan: `a` implements, passed at `a1` (`ReviewHandler.inputA`); `x` waits for its first join; the
 issue's own pull request, of `x`, is open at `a1`; `a`'s implementer ran entry 1 and `x` has no run. -/
@@ -145,8 +206,10 @@ theorem fj_moves :
       ((Workflow.reviewHandler fjState 200 fjReview).1.tasks.getD 0 default).state = TaskRunning ∧
       ¬ JG (Workflow.reviewHandler fjState 200 fjReview).1
         ((Workflow.reviewHandler fjState 200 fjReview).1.tasks.getD 1 default) := by
-  refine ⟨by decide +kernel, ?_, by decide +kernel, by decide +kernel, by unfold JG LastAccept; decide +kernel,
-    by decide +kernel, by decide +kernel, by decide +kernel, by unfold JG LastAccept; decide +kernel⟩
+  refine ⟨by decide +kernel, ?_, by decide +kernel, by decide +kernel, jg_of (by decide +kernel),
+    by decide +kernel, by decide +kernel, by decide +kernel,
+    not_jg (by decide +kernel) (by decide +kernel) (lastAccept_line (by decide +kernel) firstJoin_lastAccept)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
   unfold RoundFresh
   intro _ _ _ _ himp
   exact absurd himp (by decide +kernel)
@@ -184,8 +247,10 @@ theorem joinWaitMove_breaks :
       ¬ JG stayedState stayed := by
   refine ⟨by decide +kernel, by decide +kernel, rfl, rfl, Or.inl (by decide +kernel),
     not_headRecordedAt_one _ rfl rfl, by decide +kernel, by unfold Unstarted; decide +kernel, by decide +kernel,
-    ⟨rfl, rfl, by decide +kernel⟩, rfl, rfl, by unfold JG LastAccept; decide +kernel, by decide +kernel,
-    by decide +kernel, by decide +kernel, by unfold JG LastAccept; decide +kernel⟩
+    ⟨rfl, rfl, by decide +kernel⟩, rfl, rfl, jg_of (by decide +kernel), by decide +kernel,
+    by decide +kernel, by decide +kernel,
+    not_jg (by decide +kernel) (by decide +kernel) (lastAccept_line (by decide +kernel) firstJoin_lastAccept)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
 
 namespace Routes
 
@@ -204,6 +269,9 @@ def tested : Task :=
   { (default : Task) with
     id := "x", line := [quietTest, acceptStep], «at» := 1, state := TaskRunning, needs := ["a"], joinedHead := "x1",
     joinedInputs := [{ key := "a", head := "a1" }], joinAttempt := 1 }
+
+theorem tested_lastAccept : LastAccept tested :=
+  lastAccept_of_nat (by decide) ⟨0, by decide, by decide⟩ (by decide)
 
 /-- An attesting plan: `x`'s tester runs entry 1 at its test. -/
 def rcState : State :=
@@ -241,8 +309,9 @@ theorem readHead_clears :
       ¬ JG (step rcState (NewReport 200 headlessRead)).1
         ((step rcState (NewReport 200 headlessRead)).1.tasks.getD 1 default) := by
   refine ⟨by decide +kernel, by unfold Heads.ReportOfStep; decide +kernel, by decide, by decide,
-    by unfold JG LastAccept; decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-    by unfold JG LastAccept; decide +kernel⟩
+    jg_of (by decide +kernel), by decide +kernel, by decide +kernel, by decide +kernel,
+    not_jg (by decide +kernel) (by decide +kernel) (lastAccept_line (by decide +kernel) tested_lastAccept)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
 namespace Routes
 
 /-- `x` before the version: not started, holding a joined head and, at its id, a run. -/
@@ -295,7 +364,9 @@ theorem replan_rerun_breaks :
         { rpState with tasks := rpTasks, rows := [], planRoles := [] } := by
   refine ⟨rfl, by decide +kernel, by unfold Unstarted; decide +kernel, by unfold Unstarted; decide +kernel,
     by decide +kernel, by decide +kernel, by unfold Unstarted; decide +kernel,
-    by unfold RunJ Reads LastAccept; decide +kernel, by unfold RunJ Reads LastAccept; decide +kernel⟩
+    runJ_of_heads (by decide +kernel),
+    not_runJ (r := rpState.runs.getD 0 default) (u := newX) (by decide +kernel) (by decide +kernel) rfl
+      ⟨rfl, by decide +kernel, lastAccept_line rfl tested_lastAccept⟩ rfl⟩
 
 open Routes in
 /-- **Route of `EngineWrite.runStarted`'s run clause.** The run's start recorded where a run of `x`, which waits for its
@@ -311,8 +382,9 @@ theorem runStarted_join_breaks :
       RunJ rsState.attests rsState ∧
       ¬ RunJ ({ rsState with attests := true } : State).attests { rsState with attests := true } := by
   refine ⟨rfl, by unfold Unstarted; decide +kernel, by unfold Unstarted; decide +kernel,
-    by unfold Unstarted; decide +kernel, by unfold RunJ Reads LastAccept; decide +kernel,
-    by unfold RunJ Reads LastAccept; decide +kernel⟩
+    by unfold Unstarted; decide +kernel, runJ_of_false,
+    not_runJ (r := rsState.runs.getD 0 default) (u := joiningX) (by decide +kernel) (by decide +kernel) rfl
+      ⟨rfl, by decide +kernel, lastAccept_line rfl tested_lastAccept⟩ rfl⟩
 
 
 end JoinedHead
