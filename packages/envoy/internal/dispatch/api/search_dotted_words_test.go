@@ -59,8 +59,10 @@ func (f dottedWordsFixture) search(t *testing.T, q, kind, mode string) displaymo
 //
 // Negative controls, each seen failing: with the trigger's words dropped, as the release before
 // answers, neither search finds its item. A part no item writes,
-// `"slub-flushwq-fallible.2"` and `"49755476315"`, finds
-// nothing, so the rows above are found by their own words and not by a match of any query.
+// `"slub-flushwq-fallible.2"` and `"49755476315"`, meets no item as the phrase it writes, so the
+// search answers nothing or, where its words alone find items and a search reads a question no
+// item meets again as plain words, with `query.broadened` true: the rows above are found by their
+// own words as the phrase, not broadened, and not by a match of any query.
 func TestAPartOfADottedIdentifierIsFoundByItsWords(t *testing.T) {
 	t.Parallel()
 	f := seedDottedWords(t)
@@ -69,16 +71,16 @@ func TestAPartOfADottedIdentifierIsFoundByItsWords(t *testing.T) {
 			{`"slub-flushwq-fallible.1"`, "issue", f.record},
 			{`"49755476314"`, "comment", f.run},
 		} {
-			if body := f.search(t, row.q, row.kind, mode); !slices.Contains(searchResultIDs(body), row.id) {
-				t.Errorf("keywords_only=%s: q=%q kind=%s answers %v; want %s", mode, row.q, row.kind, searchResultIDs(body), row.id)
+			if body := f.search(t, row.q, row.kind, mode); !slices.Contains(searchResultIDs(body), row.id) || body.Query.Broadened {
+				t.Errorf("keywords_only=%s: q=%q kind=%s answers %v, broadened %t; want %s, met as the phrase", mode, row.q, row.kind, searchResultIDs(body), body.Query.Broadened, row.id)
 			}
 		}
 		for _, row := range []struct{ q, kind string }{
 			{`"slub-flushwq-fallible.2"`, "issue"},
 			{`"49755476315"`, "comment"},
 		} {
-			if body := f.search(t, row.q, row.kind, mode); len(body.Results) != 0 || body.Total != 0 {
-				t.Errorf("keywords_only=%s: q=%q kind=%s answers %v (total %d); want nothing", mode, row.q, row.kind, searchResultIDs(body), body.Total)
+			if body := f.search(t, row.q, row.kind, mode); !body.Query.Broadened && (len(body.Results) != 0 || body.Total != 0) {
+				t.Errorf("keywords_only=%s: q=%q kind=%s answers %v (total %d), not broadened; want nothing met as the phrase", mode, row.q, row.kind, searchResultIDs(body), body.Total)
 			}
 		}
 	}
