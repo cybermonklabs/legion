@@ -180,17 +180,20 @@ func listDueParentPullRequests(ctx context.Context, pool *store.Pool, readBefore
 	return heads, nil
 }
 
-// parentRowCandidatesQuery is the rows moveParentPullRequests considers, $1 being
+// parentRowCandidatesSQL is each row moveParentPullRequests considers, $1 being
 // refs.PullRequestURLPattern: each row with no read_via whose url is a pull request URL with the
-// row's own number and a repository other than the row's, compared without case, and that
-// repository as the url spells it. A name of `.` or `..` is no repository (PullRequestURLPattern).
-const parentRowCandidatesQuery = `
-	select h.repo, h.number, m.part[1] || '/' || m.part[2]
+// row's own number and a repository other than the row's, compared without case, with that
+// repository as the url spells it (url_repo). A name of `.` or `..` is no repository
+// (PullRequestURLPattern). The move's recheck under the head locks reads the same text.
+const parentRowCandidatesSQL = `
+	select h.repo, h.number, m.part[1] || '/' || m.part[2] as url_repo
 	from pull_request_heads h
 	cross join lateral (select regexp_match(h.url, $1) as part) m
 	where h.read_via is null and m.part is not null and m.part[3]::int = h.number
 	  and m.part[2] not in ('.', '..')
-	  and lower(m.part[1] || '/' || m.part[2]) <> lower(h.repo)
+	  and lower(m.part[1] || '/' || m.part[2]) <> lower(h.repo)`
+
+const parentRowCandidatesQuery = parentRowCandidatesSQL + `
 	order by h.repo, h.number`
 
 type parentRowCandidate struct {
@@ -346,15 +349,11 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 		}
 	}
 	// The row the guard read passed may have been replaced since, by a write of the fork's own pull
-	// request of that number: it moves only while it still has no read_via and its url names the
-	// parent's pull request.
+	// request of that number: it moves only while it is still a candidate that names the same parent.
 	var stillUnmoved bool
-	if err := tx.QueryRow(ctx, `
-		select exists (
-			select 1 from pull_request_heads h cross join lateral (select regexp_match(h.url, $3) as part) m
-			where h.repo = $1 and h.number = $2 and h.read_via is null and m.part is not null and m.part[3]::int = h.number
-			  and lower(m.part[1] || '/' || m.part[2]) = lower($4)
-		)`, row.repo, row.number, refs.PullRequestURLPattern, row.urlRepo).Scan(&stillUnmoved); err != nil {
+	if err := tx.QueryRow(ctx, `select exists (select 1 from (`+parentRowCandidatesSQL+`) c
+		where c.repo = $2 and c.number = $3 and lower(c.url_repo) = lower($4))`,
+		refs.PullRequestURLPattern, row.repo, row.number, row.urlRepo).Scan(&stillUnmoved); err != nil {
 		return false, failed(err)
 	}
 	if !stillUnmoved {

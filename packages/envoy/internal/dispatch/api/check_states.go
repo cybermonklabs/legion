@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -347,13 +346,10 @@ type checkStatesComputed struct {
 }
 
 // checkStateExpiry is the expiry of the records one read of a subject found: the subject's
-// repository and commit, each pull request's (ciExpiry), and the repository each pull request's row
-// is keyed under where that is not the subject's (rowRepos, checkStatePullRequest.rowRepo), which
-// the expiry is stored on (recordCIExpiry).
+// repository and commit, and each pull request's (ciExpiry).
 type checkStateExpiry struct {
 	repo, head string
 	byPR       map[int]prExpiry
-	rowRepos   map[int]string
 }
 
 // checkStateSubject is one head the settler computes states at: a commit (head) of a repository
@@ -417,16 +413,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		}
 		reads[index].cis = cis
 		if len(expiry.byPR) > 0 {
-			var rowRepos map[int]string
-			for _, pr := range subject.pullRequests {
-				if pr.rowRepo != "" && !strings.EqualFold(pr.rowRepo, subject.repo) {
-					if rowRepos == nil {
-						rowRepos = map[int]string{}
-					}
-					rowRepos[pr.number] = pr.rowRepo
-				}
-			}
-			computed.expiries = append(computed.expiries, checkStateExpiry{repo: subject.repo, head: subject.head, byPR: expiry.byPR, rowRepos: rowRepos})
+			computed.expiries = append(computed.expiries, checkStateExpiry{repo: subject.repo, head: subject.head, byPR: expiry.byPR})
 		}
 		for block, read := range cis {
 			if read.result == nil {
@@ -632,7 +619,7 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 	var numbers []int
 	for _, head := range heads {
 		if head.Open {
-			rowRepo := cmp.Or(head.PullRepo, head.Repo)
+			rowRepo := head.RowRepo()
 			add(head.Repo, head.HeadSHA, head.Number, false, rowRepo)
 			repos, numbers, rowRepos = append(repos, head.Repo), append(numbers, head.Number), append(rowRepos, rowRepo)
 		}
@@ -773,9 +760,9 @@ func (p checkStatesPlacement) checksAt(repo string, checks []displaymodel.CheckB
 // head's pull request leave the CI bucket, on the pull request's row under every spelling of its
 // row's repository: pull_request_heads.ci_record_expires_at, moved later only (greatest), which the
 // CI reconcile pass reads to read a current head again once its record expires. The row is the one
-// the pull request is keyed under (checkStateExpiry.rowRepos), which for a pull request of a fork's
-// parent is the parent's while the record is the fork's, the subject's; for every other pull
-// request it is the subject's repository. It then sets
+// the pull request is keyed under (prExpiry.rowRepo), which for a pull request of a fork's parent is
+// the parent's while the record is the fork's, the subject's; for every other pull request it is
+// the subject's repository. It then sets
 // computed.expiresAt to the earliest expiry of a record that no write will mark once it goes: a
 // record of a former head, which no reconcile pass reads again; one of a pull request whose
 // record is under more than one key, of which one can go while another stays; one of a pull
@@ -787,7 +774,7 @@ func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *check
 		for number, pr := range subject.byPR {
 			givenUp := false
 			if !pr.isFormer && !pr.latest.IsZero() {
-				rowRepo := cmp.Or(subject.rowRepos[number], subject.repo)
+				rowRepo := pr.rowRepo
 				rows, err := c.pool.Query(ctx, `
 					update pull_request_heads
 					set ci_record_expires_at = greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3)
