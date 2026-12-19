@@ -645,8 +645,10 @@ func (n *noticeHub) runUntil(t *testing.T, atEnd func(func())) {
 		n.hub.Run(ctx)
 	}()
 	atEnd(func() {
-		cancel()
-		<-stopped
+		probeTimedStop("notice hub stop", func() {
+			cancel()
+			<-stopped
+		})
 	})
 	testwait.Receive(t, "the notice hub's first connection", n.connected)
 }

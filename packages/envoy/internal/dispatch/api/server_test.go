@@ -781,13 +781,13 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	// handler detached from its request, then the sockets, the hub, the relay and the test hooks'
 	// listener. A broadcast's deliveries and a keyed handler outlive the client that started them,
 	// so a test that did not wait for them would close its database under a worker still writing.
-	atEnd(func() { waitBackgroundOf(t, served) })
+	atEnd(func() { probeTimedStop("waitBackground", func() { waitBackgroundOf(t, served) }) })
 	// The outbox and the notice hub beside the server stop through atEnd too, registered after
 	// that step: atEnd runs its steps in the reverse of the order they were registered, for
 	// newRegisteredTestServer (t.Cleanup) and for a stoppable server's stop alike, so a stopped
 	// server's relay stops with it, as a process's end stops its own outbox.
 	if relaying {
-		notices.runUntil(test, atEnd)
+		probeTimedStop("notice hub start", func() { notices.runUntil(test, atEnd) })
 		publisher := options.outboxPublisher
 		if publisher == nil {
 			publisher = &recordingOutboxPublisher{}

@@ -288,8 +288,10 @@ func runRelayBesideUntil(served *server, publisher outbox.Publisher, atEnd func(
 		outbox.New(deps).Run(ctx)
 	}()
 	atEnd(func() {
-		cancel()
-		<-stopped
+		probeTimedStop("outbox stop", func() {
+			cancel()
+			<-stopped
+		})
 	})
 }
 
