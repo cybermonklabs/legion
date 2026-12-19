@@ -174,8 +174,8 @@ func TestACompletedJobTheLaneStoredLogsItsOutcomeAsPublished(t *testing.T) {
 // Each CI-lane delivery the lane stored, or found it already holds, names on its `github ci lane`
 // line the App whose webhook delivered it, as target_id, as a `github published` line does: the
 // GitHub lane publishes no workflow_job, and no workflow_run that names a pull request outside the
-// CI results workflow, so for those deliveries this line is the only publish line that can tell
-// two Apps' copies apart.
+// CI results workflows, so for those deliveries this line is the only publish line that can tell
+// two Apps' copies apart. A target that holds a quote is escaped, so it adds no field.
 func TestACILaneLineNamesTheAppThatDeliveredIt(t *testing.T) {
 	for _, tc := range []struct {
 		event, result string
@@ -187,18 +187,20 @@ func TestACILaneLineNamesTheAppThatDeliveredIt(t *testing.T) {
 		{contracts.GithubWorkflowRun, "stored", func(t *testing.T) []byte { return recordedRun(t, "completed") }, bus.StoredAck{Sequence: 8}},
 		{contracts.GithubWorkflowRun, "duplicate", func(t *testing.T) []byte { return recordedRun(t, "completed") }, bus.StoredAck{Sequence: 8, Duplicate: true}},
 	} {
-		t.Run(tc.event+" "+tc.result, func(t *testing.T) {
-			logged := captureLog(t)
-			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil),
-				WithCILane(answeringLane{ack: tc.ack}, metrics.New().NewCounter(ciLaneCounter, "test")))
-			delivery := uuid.NewString()
-			postDelivery(t, handler, tc.event, delivery, tc.body(t), appDelivery("5341240"))
-			want := fmt.Sprintf("github ci lane %s delivery=%q target_id=%q subject=notifications.ci.", tc.result, delivery, "5341240")
-			lines := linesStarting(logged.String(), "github ci lane ")
-			if len(lines) != 1 || !strings.HasPrefix(lines[0], want) {
-				t.Errorf("ci lane lines = %q; want one starting %q", lines, want)
-			}
-		})
+		for _, target := range []string{"5341240", `app id="202"`} {
+			t.Run(tc.event+" "+tc.result+" "+target, func(t *testing.T) {
+				logged := captureLog(t)
+				handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil),
+					WithCILane(answeringLane{ack: tc.ack}, metrics.New().NewCounter(ciLaneCounter, "test")))
+				delivery := uuid.NewString()
+				postDelivery(t, handler, tc.event, delivery, tc.body(t), appDelivery(target))
+				want := fmt.Sprintf("github ci lane %s delivery=%q target_id=%q subject=notifications.ci.", tc.result, delivery, target)
+				lines := linesStarting(logged.String(), "github ci lane ")
+				if len(lines) != 1 || !strings.HasPrefix(lines[0], want) {
+					t.Errorf("ci lane lines = %q; want one starting %q", lines, want)
+				}
+			})
+		}
 	}
 }
 
