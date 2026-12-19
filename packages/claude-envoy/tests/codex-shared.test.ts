@@ -73,7 +73,7 @@ afterEach(async () => {
   // the shared wait ends by this hook's own 60 s, naming what it waited for.
   useRowGuard(60_000)
   for (const stop of stops.splice(0).reverse()) await stop()
-})
+}, 60_000)
 
 const makeDirectory = temporaryDirectories("codex-shared")
 const makePreloadDirectory = temporaryDirectories("codex-read-preload", { root: bunModuleRoot() })
@@ -309,6 +309,8 @@ async function startSharedAppServer(
   let failed = false
   stops.push(async () => {
     let exitError: Error | undefined
+    // A failure after the exit's wait gave up goes with that error rather than replacing it.
+    const later: unknown[] = []
     try {
       toolCalls.abort()
       app.stdin.end()
@@ -329,42 +331,49 @@ async function startSharedAppServer(
         // /proc is read again at each turn of the event loop until SIGKILL has ended every one.
         for (const standby of standbysOf(app.pid, started)) killExact(standby)
         await app.exited
-        await appStderr
+        await appStderr.catch((error: unknown) => later.push(error))
         while (standbysOf(app.pid, started).length > 0) {
           const turn = Promise.withResolvers<void>()
           setImmediate(turn.resolve)
           await turn.promise
         }
-        throw exitError
+      } else {
+        await settled("the stand-in app server's exit", app.exited)
+        // A standby a plugin server started ends only after the app server has, and writes its last
+        // entry into the row's state as it ends (`state/codex-servers/<pid>`); the row's directory
+        // goes after it. With the app server gone nothing starts another, so /proc is read once and
+        // only those standbys are watched. One still running when the wait ends is killed, and the
+        // row fails.
+        const standbys = standbysOf(app.pid, started)
+        const running = (): number[] =>
+          standbys.filter((pid) => {
+            try {
+              const args = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")
+              return args.includes("--codex-standby") && args.includes(started)
+            } catch {
+              return false
+            }
+          })
+        if (failed) for (const standby of running()) killExact(standby)
+        try {
+          await until("the standbys of the stand-in app server to end", () =>
+            running().length === 0,
+          )
+        } finally {
+          for (const standby of running()) killExact(standby)
+        }
+        await settled("the stand-in app server's stderr to end", appStderr)
       }
-      await settled("the stand-in app server's exit", app.exited)
-      // A standby a plugin server started ends only after the app server has, and writes its last
-      // entry into the row's state as it ends (`state/codex-servers/<pid>`); the row's directory
-      // goes after it. With the app server gone nothing starts another, so /proc is read once and
-      // only those standbys are watched. One still running when the wait ends is killed, and the
-      // row fails.
-      const standbys = standbysOf(app.pid, started)
-      const running = (): number[] =>
-        standbys.filter((pid) => {
-          try {
-            const args = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")
-            return args.includes("--codex-standby") && args.includes(started)
-          } catch {
-            return false
-          }
-        })
-      if (failed) for (const standby of running()) killExact(standby)
-      try {
-        await until("the standbys of the stand-in app server to end", () => running().length === 0)
-      } finally {
-        for (const standby of running()) killExact(standby)
-      }
-      await settled("the stand-in app server's stderr to end", appStderr)
     } finally {
       listener.stop(true)
       // Past the row's deadline the hub's named wait would give up at once in place of the exit's.
       if (exitError === undefined) await settled("the stand-in NATS hub to stop", hub.stop())
-      else await hub.stop()
+      else await hub.stop().catch((error: unknown) => later.push(error))
+    }
+    if (exitError !== undefined) {
+      throw later.length === 0
+        ? exitError
+        : new AggregateError([exitError, ...later], exitError.message)
     }
   })
 
