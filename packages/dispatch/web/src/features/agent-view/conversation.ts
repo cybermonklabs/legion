@@ -483,16 +483,18 @@ const NO_ARGS: Readonly<Record<string, never>> = Object.freeze({});
 
 type ToolCallPart = Extract<AgentStreamMessage["parts"][number], { type: "tool-call" }>;
 
-/** A call's status: its result's, else what its result's error flag says, else `incomplete` once
- *  its turn ended with no result, else what its part last said, else `pending`. */
+/** A call's status: its result's, else what its result's error flag says, else what its part last
+ *  said, else `incomplete` once its turn ended with no result, else `pending`. So the view never
+ *  overrides a status its publisher sent: only an older publisher's call, which carries none, reads
+ *  a status the view decides. */
 function callStatus(
   part: ToolCallPart,
   result: AgentStreamToolResult | undefined,
   turnEnded: boolean
 ): AgentStreamToolStatus {
   if (result !== undefined) return result.status ?? (result.isError ? "failed" : "completed");
-  if (turnEnded) return "incomplete";
-  return part.status ?? "pending";
+  if (part.status !== undefined) return part.status;
+  return turnEnded ? "incomplete" : "pending";
 }
 
 /** A result's output as the view draws it, beside the result's images. The publisher writes a
@@ -554,9 +556,10 @@ interface CallSubagents {
 }
 
 /** The subagents of the call `toolCallId`: those that name it, then those `result` lists by id
- *  that name another call, and how many it lists that the slot does not hold or the result left
- *  out. Undefined where the session sent no `subagents` slot, whose children the view never
- *  draws. */
+ *  that name another call. Its count of children left out compares the ids `result` lists with the
+ *  ids the slot holds, and adds those the result itself left out: it counts what the frames hold,
+ *  not whether a child runs. Undefined where the session sent no `subagents` slot, whose children
+ *  the view never draws. */
 function callSubagents(
   toolCallId: string,
   result: AgentStreamToolResult | undefined,

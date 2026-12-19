@@ -201,6 +201,22 @@ function resultFrame(
   };
 }
 
+/** A person's message `id`, at `at`, which ends the turn before it. */
+function personFrame(seq: number, id: string, at: number): AgentStreamFrame {
+  return {
+    kind: "message",
+    message: {
+      at,
+      id,
+      parts: [{ text: "Stop there.", type: "text" }],
+      role: "user",
+      streaming: false,
+    },
+    seq,
+    v: 1,
+  };
+}
+
 /** The thread the frames build, as `AgentRuntimeThread` hands it over. */
 function threadOf(frames: unknown[]): KeyedMessage[] {
   return toThreadMessages(applyFrames(EMPTY_CONVERSATION, frames));
@@ -680,6 +696,31 @@ test("a subagent call's requested tasks are task cards with no state while no ch
   for (const id of Object.keys(stopped)) expect(callOf(id)).not.toHaveTextContent("pending");
 });
 
+// A session that sends no `subagents` slot never says how a child stands, so a call that started
+// children draws none of them and counts none left out, and its header says its result's status.
+test("with no subagents slot, a call that started children draws no task card and no left-out line, and reads as its result says", async () => {
+  const user = userEvent.setup();
+  render(
+    <Harness
+      messages={threadOf([
+        turnFrame(1, "a10", 10, [callPart("task", { kind: "subagent", title: "Starting two" })]),
+        resultFrame(2, "task", "Spawned 2 background agents", {
+          status: "in_progress",
+          view: { children: ["ChronicPerch", "DefiniteSparrow"], kind: "subagent", omitted: 1 },
+        }),
+      ])}
+    />
+  );
+  expect(within(headerOf("task")).getByText("in progress")).toBeTruthy();
+  expect(callOf("task")).toHaveAttribute("data-status", "in_progress");
+  await user.click(headerOf("task"));
+  expect(within(callOf("task")).getByTestId("agent-tool-result")).toHaveTextContent(
+    "Spawned 2 background agents"
+  );
+  expect(within(callOf("task")).queryByTestId("agent-task-card")).toBeNull();
+  expect(callOf("task")).not.toHaveTextContent("left out");
+});
+
 test("a capped list says how many it left out: a form's questions and choices, a call's children and a result's images", async () => {
   const user = userEvent.setup();
   render(
@@ -722,6 +763,28 @@ test("a capped list says how many it left out: a form's questions and choices, a
   expect(callOf("shot")).toHaveTextContent("4 more images left out");
 });
 
+// A call's count of children left out says what the frames hold, not whether a child runs: the ids
+// its result lists that the `subagents` slot does not hold.
+test("a call whose result lists three children, one of which the subagents slot holds, says two more were left out", () => {
+  render(
+    <Harness
+      messages={threadOf([
+        turnFrame(1, "a10", 10, [callPart("task", { kind: "subagent", title: "Starting three" })]),
+        resultFrame(2, "task", "Spawned 3 background agents", {
+          view: { children: ["Held", "Dropped", "Finished"], kind: "subagent" },
+        }),
+        { kind: "subagents", seq: 3, subagents: [subagent("Held", "task")], v: 1 },
+      ])}
+    />
+  );
+  expect(
+    within(callOf("task"))
+      .getAllByTestId("agent-task-card")
+      .map((card) => card.getAttribute("data-subagent-id"))
+  ).toEqual(["Held"]);
+  expect(callOf("task")).toHaveTextContent("2 more subagents left out");
+});
+
 test.each([
   ["pending", { status: "pending" }, [], "pending"],
   ["in progress", { status: "in_progress" }, [], "in progress"],
@@ -742,33 +805,36 @@ test.each([
   expect(header.matches(live) || header.querySelector(live) !== null).toBe(false);
 });
 
-// A call whose turn ended with no result never gets one: the session's `turn` frame says no turn
-// runs, or the person's later message ends the turn before it.
-test("a call with no result in a turn that ended reads incomplete, and one in the turn that runs reads as its part says", () => {
-  const running = callPart("running", { kind: "execute", status: "in_progress" });
+// An older publisher's call carries no status, so the view reads one from where its turn stands:
+// with no result, it is incomplete once the session's `turn` frame says no turn runs, or once the
+// person's later message ends the turn before it, and pending while its turn runs.
+test("an older publisher's call with no status and no result reads incomplete once its turn ended, and pending while its turn runs", () => {
   const frames = [
-    turnFrame(1, "a10", 10, [callPart("before", { kind: "read", status: "in_progress" })]),
-    {
-      kind: "message",
-      message: {
-        at: 20,
-        id: "u20",
-        parts: [{ text: "Stop there.", type: "text" }],
-        role: "user",
-        streaming: false,
-      },
-      seq: 2,
-      v: 1,
-    },
-    turnFrame(3, "a30", 30, [running], true),
+    turnFrame(1, "a10", 10, [callPart("before", { toolName: "read" })]),
+    personFrame(2, "u20", 20),
+    turnFrame(3, "a30", 30, [callPart("running", { toolName: "bash" })], true),
   ];
   const view = render(<Harness messages={threadOf(frames)} />);
   expect(within(headerOf("before")).getByText("incomplete")).toBeTruthy();
-  expect(within(headerOf("running")).getByText("in progress")).toBeTruthy();
+  expect(within(headerOf("running")).getByText("pending")).toBeTruthy();
 
-  const ended = { kind: "turn", reason: "No turn is running.", running: false, seq: 4 };
-  view.rerender(<Harness messages={threadOf([...frames, { ...ended, stoppable: false, v: 1 }])} />);
+  view.rerender(<Harness messages={threadOf([...frames, { ...ENDED, seq: 4 }])} />);
   expect(within(headerOf("running")).getByText("incomplete")).toBeTruthy();
+});
+
+// The view never overrides a status the publisher sent: a call whose part says it is in progress
+// reads so after the person's later message and once no turn runs, until its result says more.
+test("a call whose part says it is in progress reads in progress after the person's later message and once no turn runs", () => {
+  const frames = [
+    turnFrame(1, "a10", 10, [callPart("job", { kind: "execute", status: "in_progress" })]),
+    personFrame(2, "u20", 20),
+  ];
+  const view = render(<Harness messages={threadOf(frames)} />);
+  expect(within(headerOf("job")).getByText("in progress")).toBeTruthy();
+
+  view.rerender(<Harness messages={threadOf([...frames, { ...ENDED, seq: 3 }])} />);
+  expect(within(headerOf("job")).getByText("in progress")).toBeTruthy();
+  expect(headerOf("job")).not.toHaveTextContent("incomplete");
 });
 
 // A call that put its job in the background returns while the job runs, and its publisher shows
@@ -924,6 +990,63 @@ test("a subagent call draws one task card per child the subagents slot names for
   expect(within(callOf("task")).getByTestId("agent-tool-result")).toHaveTextContent(
     "Spawned 2 background agents"
   );
+});
+
+/** What `AgentRuntimeThread` hands the thread of `frames`: its turns, and the newest to-do list
+ *  and subagents the pinned bar draws. */
+function viewOf(
+  frames: unknown[]
+): Pick<ComponentProps<typeof Harness>, "messages" | "plan" | "subagents"> {
+  const state = applyFrames(EMPTY_CONVERSATION, frames);
+  return {
+    messages: toThreadMessages(state),
+    plan: state.plan?.plan,
+    subagents: state.subagents?.subagents,
+  };
+}
+
+// A `/clear` or a branch move ends the chain before it: its turns go, and with them its to-do list
+// and its subagents, so the pinned bar draws neither, nor a frame of either sent before the clear
+// that arrives after it. A `subagents` frame sent after the clear draws its own children alone.
+test("after a clear the pinned bar draws no to-do list and no subagent of before it, and a later subagents frame draws only its own", () => {
+  const before = [
+    turnFrame(1, "a10", 10, [callPart("task", { kind: "subagent", title: "Starting one" })]),
+    { kind: "plan", plan: PLAN, seq: 2, v: 1 },
+    { kind: "subagents", seq: 3, subagents: [subagent("Before", "task")], v: 1 },
+  ];
+  const view = render(<Harness {...viewOf(before)} />);
+  const bar = screen.getByTestId("agent-pinned-bar");
+  expect(within(bar).getByTestId("agent-pinned-plan")).toBeTruthy();
+  expect(within(bar).getByTestId("agent-pinned-subagents")).toHaveTextContent("The task of Before");
+
+  const cleared = [
+    ...before,
+    { kind: "conversation-cleared", seq: 10, v: 1 },
+    { kind: "plan", plan: PLAN, seq: 4, v: 1 },
+    { kind: "subagents", seq: 5, subagents: [subagent("Before", "task")], v: 1 },
+  ];
+  view.rerender(<Harness {...viewOf(cleared)} />);
+  expect(within(bar).queryByTestId("agent-pinned-plan")).toBeNull();
+  expect(within(bar).queryByTestId("agent-pinned-subagents")).toBeNull();
+  expect(document.querySelector('[data-tool-call-id="task"]')).toBeNull();
+
+  view.rerender(
+    <Harness
+      {...viewOf([
+        ...cleared,
+        turnFrame(11, "a20", 20, [callPart("again", { kind: "subagent", title: "Starting one" })]),
+        { kind: "subagents", seq: 12, subagents: [subagent("After", "again")], v: 1 },
+      ])}
+    />
+  );
+  expect(within(bar).queryByTestId("agent-pinned-plan")).toBeNull();
+  expect(within(bar).getByTestId("agent-pinned-subagents")).toHaveTextContent("The task of After");
+  expect(screen.getByTestId("agent-thread")).not.toHaveTextContent("The task of Before");
+  expect(
+    within(callOf("again"))
+      .getAllByTestId("agent-task-card")
+      .map((card) => card.getAttribute("data-subagent-id"))
+  ).toEqual(["After"]);
 });
 
 // An older Oh My Pi plugin's `ask` sends no kind: while it waits, its question is read from its

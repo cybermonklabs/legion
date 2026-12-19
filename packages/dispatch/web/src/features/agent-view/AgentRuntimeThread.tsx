@@ -474,6 +474,8 @@ function keepMessage(message: ThreadMessageLike): ThreadMessageLike {
   return message;
 }
 
+const NO_KEPT_CARDS: ReadonlySet<string> = new Set();
+
 /**
  * Everything that reads the conversation, in one component so a boundary can be put around it.
  *
@@ -574,11 +576,9 @@ export function AgentRuntimeThread({
   );
   const takes = useMemo(() => sendTakes(sessionId, viewer), [sessionId, viewer]);
   const [cardBoundPassed, setCardBoundPassed] = useState(false);
-  // The cards drawn before their stored read came, which each render reads and only the commit
-  // adds to.
-  const keptCardsRef = useRef<Set<string> | null>(null);
-  if (keptCardsRef.current === null) keptCardsRef.current = new Set();
-  const keptCards = keptCardsRef.current;
+  // The cards drawn before their stored read came. Only a commit adds to them, so a render React
+  // throws away keeps none.
+  const [keptCards, setKeptCards] = useState<ReadonlySet<string>>(NO_KEPT_CARDS);
   const cards = useMemo(
     () =>
       stored === undefined
@@ -617,8 +617,12 @@ export function AgentRuntimeThread({
   useLayoutEffect(() => {
     previous.current = { rows, transcript };
     takes.remember(merged.observedTakes);
-    for (const id of cards?.kept ?? []) keptCards.add(id);
-  }, [cards, keptCards, merged.observedTakes, rows, takes, transcript]);
+  }, [merged.observedTakes, rows, takes, transcript]);
+  const kept = cards?.kept;
+  useLayoutEffect(() => {
+    if (kept === undefined || kept.every((id) => keptCards.has(id))) return;
+    setKeptCards(new Set([...keptCards, ...kept]));
+  }, [kept, keptCards]);
   // A card waits for the first stored read no longer than the request deadline, the bound the app
   // puts on every wait for a read (`readWithinBound`): a read out that long may be paused offline
   // or failing, and until it lands every row it brings is missing as well.

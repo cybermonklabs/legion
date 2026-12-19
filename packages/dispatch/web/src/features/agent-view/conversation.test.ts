@@ -1544,15 +1544,17 @@ describe("a tool call as the thread hands it to its renderers", () => {
     });
   });
 
-  test("a call with no result is incomplete once its turn ended, and otherwise as its part says", () => {
+  test("a call with no result reads as its part says, past its turn's end too, and one whose part says nothing is incomplete once its turn ended, else pending", () => {
     const frames = [
       call(1, "a10", 10, { status: "in_progress" }),
-      person(2, "u20", 20),
-      call(3, "a30", 30, { status: "in_progress" }),
-      call(4, "a40", 40),
+      call(2, "a15", 15),
+      person(3, "u20", 20),
+      call(4, "a30", 30, { status: "in_progress" }),
+      call(5, "a40", 40),
     ];
     const running = applyFrames(EMPTY_CONVERSATION, frames);
-    expect(artifactOf(running, "a10-call")).toMatchObject({ status: "incomplete" });
+    expect(artifactOf(running, "a10-call")).toMatchObject({ status: "in_progress" });
+    expect(artifactOf(running, "a15-call")).toMatchObject({ status: "incomplete" });
     expect(artifactOf(running, "a30-call")).toMatchObject({ status: "in_progress" });
     expect(artifactOf(running, "a40-call")).toMatchObject({ status: "pending" });
 
@@ -1561,12 +1563,14 @@ describe("a tool call as the thread hands it to its renderers", () => {
         kind: "turn",
         reason: "No turn is running.",
         running: false,
-        seq: 5,
+        seq: 6,
         stoppable: false,
         v: 1,
       },
     ]);
-    for (const id of ["a10-call", "a30-call", "a40-call"]) {
+    expect(artifactOf(ended, "a10-call")).toMatchObject({ status: "in_progress" });
+    expect(artifactOf(ended, "a30-call")).toMatchObject({ status: "in_progress" });
+    for (const id of ["a15-call", "a40-call"]) {
       expect(artifactOf(ended, id)).toMatchObject({ status: "incomplete" });
     }
   });

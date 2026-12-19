@@ -44,8 +44,7 @@ import {
   textMutedOnCanvas,
 } from "../../../theme/classes";
 import { borderDefault, surfaceBg } from "../../../theme/shell-classes";
-import { codeLanguage } from "../../refs/code-languages";
-import { fileLanguage } from "../../refs/github-snippets";
+import { codeLanguage, fileLanguage } from "../../refs/code-languages";
 import { type DrawnLine, drawnHunks, sideSource, useCodeTokens } from "./code-diff-lines";
 
 const GUTTER: Readonly<Record<AgentStreamDiffLine["kind"], string>> = {
