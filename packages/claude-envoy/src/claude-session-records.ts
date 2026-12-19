@@ -172,7 +172,7 @@ export class ClaudeSessionRecords {
     })
     this.#subagents = new ClaudeSubagents({
       callResult: (call, toolCallId, failed, at, live) => {
-        this.#taskStopped(call, failed, at, !failed)
+        this.#taskStopped(call, failed, at)
         this.#taskResult(call, toolCallId, failed, at, undefined, live)
       },
       changed: () => {
@@ -385,7 +385,7 @@ export class ClaudeSessionRecords {
     const watch = call.name === CLAUDE_MONITOR_TOOL
     const task = failed ? undefined : stringOf(record?.[watch ? "taskId" : "backgroundTaskId"])
     if (task !== undefined) this.#jobStarted(toolCallId, { at, owner: undefined, task, watch })
-    this.#taskStopped(call, failed, at, record?.["task_type"] === "local_agent")
+    this.#taskStopped(call, failed, at, record)
     if (call.name === "SendMessage" && !failed) {
       this.#resumed(toolCallId, record?.["resumedAgentId"], at)
     }
@@ -437,21 +437,28 @@ export class ClaudeSessionRecords {
    * the call's own `task_id` names, at the result's time, since Claude Code writes no notice of a
    * job's stop a call asked for (2.1.310). A stop says nothing of how the work went, so the job
    * ends `incomplete`, as Claude Code's `killed` does. The result's words never name the task here.
-   * Where the result says it stopped an agent (`agent`) and the task is a child this session
-   * started, that child stopped, as `incomplete`: Claude Code hands over its notice of that stop
-   * only once the next call of the agent that stopped it returns. The session's result says so in
-   * its record (`toolUseResult`, `task_type: local_agent`), which only a stop that succeeded has:
-   * Claude Code 2.1.310 writes the record of a refused call as the words `Error: <message>`
-   * (binary bytes 250784626, 250785242 and 250796002), of a call that threw as `Error calling
-   * tool…` (byte 250785881, written to the record at 250786040), and of a stop as `{message,
-   * task_id, task_type, command}` (byte 255626524). A subagent's rows carry no record, so its
-   * result says so wherever it is no error, the task it names being a child this session started.
+   * Where the session's own result's record (`toolUseResult`) says it stopped an agent
+   * (`task_type: local_agent`) and the task is a child this session started, that child stopped,
+   * as `incomplete`: Claude Code hands the session its notice of that stop only once the session's
+   * running call returns. Only a stop that succeeded has such a record: Claude Code 2.1.310 writes
+   * the record of a refused call as the words `Error: <message>` (binary bytes 250784626,
+   * 250785242 and 250796002), of a call that threw as `Error calling tool…` (byte 250785881,
+   * written to the record at 250786040), and of a stop as `{message, task_id, task_type,
+   * command}` (byte 255626524). A subagent's result stops no agent: 2.1.310 lets a subagent stop
+   * only a task it owns (byte 245704208), and a background subagent's task is its own, so a
+   * subagent's `TaskStop` of a subagent it started is refused (`Task <id> is owned by <owner>;
+   * agent <caller> cannot stop it.`, byte 255620505).
    */
-  #taskStopped(call: CallRecord, failed: boolean, at: number | undefined, agent: boolean): void {
+  #taskStopped(
+    call: CallRecord,
+    failed: boolean,
+    at: number | undefined,
+    record?: Record<string, unknown>,
+  ): void {
     if (call.name !== "TaskStop") return
     const task = stringOf(fieldsOf(call.input)?.["task_id"])
     if (task === undefined) return
-    if (agent && this.#subagents.stopped(task, at)) return
+    if (record?.["task_type"] === "local_agent" && this.#subagents.stopped(task, at)) return
     const job = failed ? undefined : this.#taskCalls.get(task)
     if (job !== undefined) this.#work.ended(job, { state: "incomplete", ...when(at) })
   }
