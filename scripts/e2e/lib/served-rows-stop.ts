@@ -300,11 +300,13 @@ const ANSWER_HELD = {
 /**
  * Stop, the restart variant's other timing, on stop-writable's set-up: the seam bridge holds the
  * Stop's answer as the bridge comes to give it, after its records are durable and its cancel of F
- * is sent, and the bridge is killed there and restarted. A crash before the Stop's outcome leaves
- * its withdrawals standing: Dispatch answers that the Stop could not stop, and the view never shows
- * "The turn stopped."; the restarted bridge withdraws F for good, and F's card shows "Failed: Claude
- * Code did not run this message: the Legion bridge withdrew it (…). Send it again to run it." once,
- * never Delivered; F is not handed over again and never runs.
+ * is sent, and the bridge is killed there and restarted. Claude Code and claude-envoy end with the
+ * killed bridge, so Dispatch answers as for a whole-session crash before the Stop's outcome
+ * (crashAnswer), and the view shows that answer's words, never "The turn stopped."; the Stop's
+ * withdrawals stand: the restarted bridge withdraws F for good once the killed bridge's Claude Code
+ * has exited, and F's card shows "Failed: Claude Code did not run this message: the Legion bridge
+ * withdrew it (…). Send it again to run it." once, never Delivered; F is not handed over again and
+ * never runs.
  */
 export async function stopRestartBeforeAnswer(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored({
@@ -353,13 +355,20 @@ export async function stopRestartBeforeAnswer(ctx: RowContext): Promise<void> {
     )
     .catch(() => undefined);
   await view.shot("stop-restart-before-answer");
-  const restart = session
-    .lines(
-      new RegExp(
-        `the restart (takes|withdraws|keeps|leaves|hands) attempt ${String(handover.uuid)}`
-      )
-    )
-    .map((line) => line.line);
+  // The restart decides F only once the killed bridge's Claude Code has exited (recoverJournal),
+  // which can come after the old claude-envoy has posted the late withdrawal F's card shows.
+  const decision = new RegExp(
+    `the restart (takes|withdraws|keeps|leaves|hands) attempt ${String(handover.uuid)}`
+  );
+  const restart = await waitFor(
+    "the restart's decision of F",
+    () => {
+      const lines = session.lines(decision, restartedAt).map((line) => line.line);
+      return lines.length > 0 ? lines : undefined;
+    },
+    120_000,
+    200
+  ).catch((): string[] => []);
   const withdrawal = session
     .journalFile()
     .find(
@@ -379,11 +388,13 @@ export async function stopRestartBeforeAnswer(ctx: RowContext): Promise<void> {
       .journalFile()
       .filter((record) => record.kind === "handover" && record.message === sentF.id).length,
   };
+  const crash = crashAnswer(stop);
   Object.assign(ctx.facts, {
     pressedAt,
     log,
     restartedAt,
     stop,
+    answeredBy: crash?.by,
     outcome,
     lateAt,
     restart,
@@ -403,17 +414,20 @@ export async function stopRestartBeforeAnswer(ctx: RowContext): Promise<void> {
     "the bridge dies between the Stop's cancel and its answer: its records are durable before its cancel, and the seam holds its answer, which no line of the bridge gives before the kill",
     log
   );
+  // The restarted session's turn can reach the view before Dispatch's route wait ends, and the view
+  // then words the no-answer as an ended turn.
+  const words = crash?.by === "route-wait-end" ? [crash.shown, TURN_ENDED_SHOWN] : [crash?.shown];
   check(
-    stop.status === 200 &&
-      field(stop.body, "outcome") === "cannot_stop" &&
-      outcome !== null &&
-      !outcome.includes("The turn stopped."),
-    'Dispatch answers that the Stop could not stop the turn, and the view never shows "The turn stopped."',
-    { stop, outcome }
+    crash !== undefined && outcome !== null && words.includes(outcome),
+    `Dispatch answers the Stop as one it could not confirm: cannot_stop where the plugin's rejection on the bridge's socket closing came before claude-envoy ended with the killed bridge, or 409 AGENT_NO_ANSWER with cause timeout at the end of its ${AGENT_STREAM_INTERRUPT_ANSWER_MS / 1000} s route wait; the view shows that answer's words, or "${TURN_ENDED_SHOWN}" for the no-answer once it has seen the restarted session's turn, never "The turn stopped."`,
+    { stop, answeredBy: crash?.by, outcome }
   );
   check(
-    restart.some((line) => /hands attempt \S+ over no more|withdraws attempt/.test(line)) &&
-      withdrawal !== undefined,
+    restart.some((line) =>
+      /hands attempt \S+ over no more: the journal holds that a stop withdrew its Send|withdraws attempt \S+, which a stop targeted/.test(
+        line
+      )
+    ) && withdrawal !== undefined,
     "the restarted bridge withdraws F for good: the journal holds the Stop's withdrawal of F",
     { restart, withdrawal }
   );

@@ -116,6 +116,8 @@ async function stream(
       100
     );
     sent = i;
+    // A failure ends the stream by its throw, so the count so far is kept as it grows.
+    ctx.facts[`${label}Sent`] = sent;
   }
   return sent;
 }
@@ -223,7 +225,7 @@ export async function loadStream(ctx: RowContext): Promise<void> {
       // A Send that never gets past F ends its wait here, so the claim below is what fails.
       pastF = await stream(ctx, session, view, "past", PAST_F).catch((error: unknown) => {
         ctx.facts.pastError = String(error);
-        return 0;
+        return Number(ctx.facts.pastSent ?? 0);
       });
       const firstHanded = session.lines(
         /Envoy delivery \S+ goes to Claude Code once its client records its handoff/,
