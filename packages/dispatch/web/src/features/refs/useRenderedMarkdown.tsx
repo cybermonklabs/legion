@@ -1336,10 +1336,10 @@ const LazyTableFrames = lazy(() =>
   }))
 );
 
-/** The controls of `hosts`' frames: a complete paint's, or an editor's
- *  (`editor-table-frames.tsx`). Until their chunk is in, each frame shows the line and the header
- *  slots its paint drew, and nothing in it mounts; the controls then mount into them. */
-export function tableFrames(hosts: readonly MarkdownTableFrameHost[]): ReactNode {
+/** The controls of a complete paint's frames (`hosts`). Until their chunk is in, each frame shows
+ *  the line and the header slots its paint drew, and nothing in it mounts; the controls then
+ *  mount into them. */
+function tableFrames(hosts: readonly MarkdownTableFrameHost[]): ReactNode {
   return (
     <Suspense fallback={null} key="tables">
       <LazyTableFrames hosts={hosts} />
@@ -1349,10 +1349,10 @@ export function tableFrames(hosts: readonly MarkdownTableFrameHost[]): ReactNode
 
 /** A `RefLink` portal into each reference anchor, and a `DispatchPicture` portal in the shape
  *  `variant` names into each Dispatch picture's placeholder: a painted body's
- *  (`useRenderedMarkdown`), and an editor table's copied rows' (`editor-table-frames.tsx`). Each
- *  is keyed by its anchor's key after `keyPrefix`, or, where the paint keeps its nodes
- *  (`retained`), by the element it mounts into, so a kept outlet keeps its component even when a
- *  new sibling changes its ordinal. */
+ *  (`useRenderedMarkdown`), and an editor table's copied rows'
+ *  (`editor-table-frames-part.tsx`). Each is keyed by its anchor's key after `keyPrefix`, or,
+ *  where the paint keeps its nodes (`retained`), by the element it mounts into, so a kept outlet
+ *  keeps its component even when a new sibling changes its ordinal. */
 export function anchorPortals(
   references: readonly ReferenceAnchor[],
   pictures: readonly PictureAnchor[],
