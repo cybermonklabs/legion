@@ -4178,10 +4178,11 @@ test("an approval entry's a approves its own document when an earlier entry also
 
 // The shell's status corner keeps off what stands beside the page, and with Details open beside
 // the new page Details stands there: Pending changes, holding a change Dispatch refused, with the
-// update banner up, stands left of Details and covers none of it, nor the icon rail, at five
-// widths, and inside the page with Details shut. On a phone Details is a dialog over the whole
-// page, so it is not read there.
-// SLOW(>=2s): a change refused on the issues table, and the new page read at five widths with
+// update banner up, stands left of Details and covers none of it, nor the icon rail, at six
+// widths - 800 px, where the page between the rail and Details is narrowest, and five desktops'
+// - and inside the page with Details shut. On a phone Details is a dialog over the whole page, so
+// it is not read there.
+// SLOW(>=2s): a change refused on the issues table, and the new page read at six widths with
 // Details shut and open.
 test("Pending changes stands left of Details open beside the new issue page, at every width", async ({
   browser,
@@ -4202,7 +4203,7 @@ test("Pending changes stands left of Details open beside the new issue page, at 
     };
     const problems: string[] = [];
     for (const details of ["shut", "open"] as const) {
-      for (const width of COLUMN_WIDTHS) {
+      for (const width of [800, ...COLUMN_WIDTHS]) {
         await resizeTo(page, { height: 900, width });
         if (details === "open") await openDetails(page);
         problems.push(
