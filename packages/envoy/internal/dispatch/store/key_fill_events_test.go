@@ -330,7 +330,7 @@ func TestTheEventsOfASessionFollowItsPlacementAndTies(t *testing.T) {
 // rows the fill holds and, once the fill commits, writes PRIV over the fill's key, so both rows hold
 // PRIV. A re-key that skipped a row holding no key would pass over both rows without waiting and
 // leave the fill's old key for good. It calls the helper itself, so no trigger stands between them;
-// TestAConversationFilesEventsFollowItsSession holds the triggers that call it.
+// TestTheEventsOfASessionFollowItsPlacementAndTies holds the triggers that call it.
 //
 // Control: dispatch_rekey_document_events skipping rows that hold no key fails it at the event's
 // keys.
