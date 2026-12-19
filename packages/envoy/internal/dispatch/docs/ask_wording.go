@@ -4,9 +4,9 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The bound an ask's wording stands inside, in one place for the two doors into it: a document's
@@ -61,9 +61,9 @@ func validateAskBlocks(tree *pmdoc.Node, content func(*pmdoc.Node) error) error 
 // between them. An ask written in a document and one opened through a route are measured the
 // same way, so neither can carry a wording the other would refuse.
 func AskWordingUnits(question string, options []model.AskOption) int {
-	units := itemblocks.Units16(question)
+	units := text.Units16(question)
 	for _, option := range options {
-		units += itemblocks.Units16(option.Label) + itemblocks.Units16(option.Description)
+		units += text.Units16(option.Label) + text.Units16(option.Description)
 	}
 	return units
 }
