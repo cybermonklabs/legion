@@ -369,6 +369,12 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	if st.counting {
 		total = `0`
 	}
+	delay := ``
+	if !st.counting {
+		// control: a fixed delay in the page read, longer than its margin over the reads it
+		// replaces, so the page gate must fail (not for merge).
+		delay = `pg_sleep(0.35) is not null and `
+	}
 	head := `
 	select now(), pg_current_snapshot()::text, ` + total + `,
 	       ` + asksWaiting + `::int, ` + threadsUnread + `::int,
@@ -383,6 +389,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	ctes += `,
 	paged as materialized (
 		select e.kind, e.id, e.type, e.at from entries e
+		where ` + delay + `true
 		order by e.at desc, e.id desc
 	)`
 	columns := []string{`array(select row(p.kind, p.id, p.type, p.at) from paged p order by p.at desc, p.id desc)`}
