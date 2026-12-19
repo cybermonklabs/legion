@@ -168,3 +168,30 @@ func TestRegisterFailsARunWithMoreRefusalsThanItKeepsInFlight(t *testing.T) {
 		t.Fatalf("the failed run sent all %d of its registrations, want it stopped at its failure", sent)
 	}
 }
+
+// A worker begins no registration it receives once the run has failed (stop closed), though the
+// sender's select can still hand it one, since that select picks at random among its ready cases.
+// The control is the same jobs with stop open, which are all registered, in order.
+func TestAWorkerBeginsNoRegistrationOnceTheRunHasFailed(t *testing.T) {
+	jobsOf := func() chan registerJob {
+		jobs := make(chan registerJob, 2)
+		jobs <- registerJob{recordSet{name: "a"}, 0}
+		jobs <- registerJob{recordSet{name: "a"}, 1}
+		close(jobs)
+		return jobs
+	}
+	var begun []int
+	register := func(j registerJob) { begun = append(begun, j.index) }
+
+	failed := make(chan struct{})
+	close(failed)
+	registerJobs(jobsOf(), failed, register)
+	if len(begun) != 0 {
+		t.Fatalf("a worker began registrations %v after the run failed, want none", begun)
+	}
+
+	registerJobs(jobsOf(), make(chan struct{}), register)
+	if !slices.Equal(begun, []int{0, 1}) {
+		t.Fatalf("control: a worker of a run that has not failed began %v, want [0 1]", begun)
+	}
+}

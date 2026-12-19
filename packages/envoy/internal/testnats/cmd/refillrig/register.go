@@ -49,9 +49,9 @@ const (
 // @sjawhar/pi-envoy 14.1.0 or later, which the rig does not name, and writes nothing for it. The
 // epoch is the string a plugin mints for one NATS connection, and one run of this command is one
 // such connection, so every registration of it sends the same one. The body is the listener's own
-// type (listenerwire.SubscribeRequest). The first registration that fails stops the run: no
-// registration is sent after it. A run that sent any registration again says how many, and quotes
-// the first refusal.
+// type (listenerwire.SubscribeRequest). Once a registration fails, the run begins no other: the
+// registrations already sent finish, each within its retry window, and the run fails with the first
+// failure. A run that sent any registration again says how many, and quotes the first refusal.
 func runRegister(args []string) error {
 	flags := flag.NewFlagSet("register", flag.ContinueOnError)
 	url := flags.String("url", "", "listener URL")
@@ -65,11 +65,7 @@ func runRegister(args []string) error {
 	if err != nil {
 		return err
 	}
-	type job struct {
-		set   recordSet
-		index int
-	}
-	jobs := make(chan job)
+	jobs := make(chan registerJob)
 	client := &http.Client{Timeout: 30 * time.Second}
 	delivery := &listenerwire.SubscribeDelivery{Consumer: true, Epoch: fmt.Sprintf("refillrig-%d", os.Getpid())}
 	var (
@@ -105,7 +101,7 @@ func runRegister(args []string) error {
 	var wg sync.WaitGroup
 	for range *workers {
 		wg.Go(func() {
-			for j := range jobs {
+			registerJobs(jobs, stop, func(j registerJob) {
 				body, _ := json.Marshal(listenerwire.SubscribeRequest{
 					SessionID:      sessionID(j.set.name, j.index),
 					Dir:            sessionDir(j.set.name, j.set.variant),
@@ -117,7 +113,7 @@ func runRegister(args []string) error {
 				if err := registerOne(client, *url, sessionID(j.set.name, j.index), body, time.Now, time.Sleep, onRefused); err != nil {
 					fail(err)
 				}
-			}
+			})
 		})
 	}
 	started := time.Now()
@@ -126,7 +122,7 @@ send:
 	for _, set := range sets {
 		for index := range set.count {
 			select {
-			case jobs <- job{set, index}:
+			case jobs <- registerJob{set, index}:
 				n++
 			case <-stop:
 				break send
@@ -143,6 +139,26 @@ send:
 		fmt.Printf("%d of them were refused with an answer that says to ask again and registered on a later send; the first such answer: %s\n", refused, firstSeen)
 	}
 	return nil
+}
+
+// registerJob is one registration of runRegister: the session at index in set.
+type registerJob struct {
+	set   recordSet
+	index int
+}
+
+// registerJobs registers each job it receives until stop closes, and drops each it receives after
+// that. The sender's select can hand an idle worker a job after stop closed, since it picks at random
+// among its ready cases, so a closed stop is read before each job is begun.
+func registerJobs(jobs <-chan registerJob, stop <-chan struct{}, register func(registerJob)) {
+	for j := range jobs {
+		select {
+		case <-stop:
+			continue
+		default:
+		}
+		register(j)
+	}
 }
 
 // registerOne sends one registration until the listener answers it 200. After a refusal that says
