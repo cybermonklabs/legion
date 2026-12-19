@@ -9,6 +9,9 @@ each issue's pod (every role of it alike) and the image probe's.
   The loader accepts the key with a warning, and the next release refuses it as an unknown key, so remove it from `legion.yaml`.
   [No limit on a session's GitHub REST calls](../deployment.md#no-limit-on-a-sessions-github-rest-calls) says what a pod of an earlier release still refuses.
 
+- **`controller_only_exchange`** changes nothing: it gave the daemon-launched controller alone a broker-traded Dispatch credential while the daemon and the issue pods kept the shared bearer, and under `dispatch_token_broker: true`, which a daemon with a `dispatch_url` needs to boot, every session already trades for a credential of its own ([The daemon's own Dispatch credential](the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker)).
+  The loader accepts the key with a warning, which boot logs and `legion config check` prints after its OK line, and reads no value from it, so remove it from `legion.yaml`.
+
 - **The project's repositories** come from Dispatch: each issue's repository is the one Dispatch resolves for it (its own, else its nearest ancestor's in its own project, else the project's default repository, which is set in Dispatch);
   `legion.yaml`'s `projects.<KEY>` names none and refuses `repo`.
   The daemon boots for any project, and at boot fills a record without its repository columns (one read each, bounded at 15 s; a failure leaves the record for the refresher);

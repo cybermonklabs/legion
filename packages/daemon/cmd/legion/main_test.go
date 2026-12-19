@@ -1590,29 +1590,35 @@ func TestConfigCheckNamesTheBrokenKey(t *testing.T) {
 	}
 }
 
-// max_fix_attempts is the other kind: a setting that no longer exists and that the daemon accepts
-// all the same, since nothing reads it and a refusal here would stop a deployment over a word in
-// a file. `legion config check` exits 0 and prints one warning line, naming the key, after Config
-// OK and before the project's production-check line and the capability gaps; the warning's words
-// are the loader's own (config's warnedKeys). The refused keys of TestConfigCheckNamesTheBrokenKey
-// (worker_cap, resync_interval_seconds) are the control that the two kinds stay apart.
+// max_fix_attempts and controller_only_exchange are the other kind: settings that no longer exist
+// and that the daemon accepts all the same, since nothing reads them and a refusal here would stop
+// a deployment over a word in a file. `legion config check` exits 0 and prints one warning line,
+// naming the key, after Config OK and before the project's production-check line and the
+// capability gaps; the warning's words are the loader's own (config's warnedKeys). The refused
+// keys of TestConfigCheckNamesTheBrokenKey (worker_cap, resync_interval_seconds) are the control
+// that the two kinds stay apart.
 func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState).
 	legionState(t)
-	config, marker := workflowConfig(t, 13370, "max_fix_attempts: 3\n")
+	for _, key := range []struct{ name, line string }{
+		{"max_fix_attempts", "max_fix_attempts: 3\n"},
+		{"controller_only_exchange", "controller_only_exchange: true\n"},
+	} {
+		config, marker := workflowConfig(t, 13370, key.line)
 
-	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+		var out, errb bytes.Buffer
+		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-	head, tail := "Config OK: project=DEMO design-gate-steps=spec\n", demoProjectLines+modelsNoneLine+tmuxCapabilityGaps+tmuxPauseUnavailable
-	warning, opens := strings.CutPrefix(out.String(), head)
-	warning, closes := strings.CutSuffix(warning, tail)
-	if code != 0 || !opens || !closes || strings.Count(warning, "\n") != 1 || !strings.HasSuffix(warning, "\n") ||
-		!strings.Contains(warning, "max_fix_attempts") || errb.Len() != 0 {
-		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q, one warning line naming max_fix_attempts, then %q", code, out.String(), errb.String(), head, tail)
-	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatalf("the private_key_command ran (marker stat: %v)", err)
+		head, tail := "Config OK: project=DEMO design-gate-steps=spec\n", demoProjectLines+modelsNoneLine+tmuxCapabilityGaps+tmuxPauseUnavailable
+		warning, opens := strings.CutPrefix(out.String(), head)
+		warning, closes := strings.CutSuffix(warning, tail)
+		if code != 0 || !opens || !closes || strings.Count(warning, "\n") != 1 || !strings.HasSuffix(warning, "\n") ||
+			!strings.Contains(warning, key.name) || errb.Len() != 0 {
+			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q, one warning line naming %s, then %q", code, out.String(), errb.String(), head, key.name, tail)
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatalf("the private_key_command ran (marker stat: %v)", err)
+		}
 	}
 }
 
