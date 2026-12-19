@@ -733,7 +733,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	//   - options.notices, the test's own hub: the test runs it and the outbox itself;
 	//   - a benchmark, which measures the time of its own work and whose relay nothing stops.
 	test, isTest := t.(*testing.T)
-	relaying := isTest && !options.noRelay && options.notices == nil
+	relaying := isTest && !options.noRelay && options.notices == nil && os.Getenv("PROBE_RELAY_OFF") == ""
 	var notices *noticeHub
 	if relaying {
 		notices = newNoticeHub(database)
