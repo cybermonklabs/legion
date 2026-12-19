@@ -324,7 +324,7 @@
 #                             no further pull (cmd_judge_omp, cmd_judge_image)
 #   SKILL_SCENARIOS_JUDGE_IMAGE  the Docker judge's image, in place of judge_image's digest: the
 #                             tag a Docker that cannot pull holds it under once a loader put it
-#                             there (//packages/pi-legion:bun_test_external, whose loader's tag
+#                             there (//packages/pi-legion:bun_test_judge, whose loader's tag
 #                             bazel/images/tags.bzl gives), so judge_image_present finds it and
 #                             pulls nothing
 #   SKILL_SCENARIOS_JUDGE_GRACE  seconds a judge under bubblewrap gets past SKILL_SCENARIOS_TIMEOUT

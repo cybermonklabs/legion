@@ -126,7 +126,7 @@ oci.pull(
 )
 
 # The ubuntu-534baea6 row: rig.sh's judge_image, the judge container
-# //packages/pi-legion:bun_test_external starts.
+# //packages/pi-legion:bun_test_judge starts.
 oci.pull(
     name = "ci_ubuntu_24_04",
     digest = "sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55",

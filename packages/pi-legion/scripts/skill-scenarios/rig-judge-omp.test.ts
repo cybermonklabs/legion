@@ -14,8 +14,8 @@ import {
 } from "./test-limit";
 
 // The rows of rig.sh judge-omp that start its Docker container, which
-// //packages/pi-legion:bun_test_external runs as a requires-docker test, on the Docker CI gives such
-// a test, with the judges' image loaded (judgeImage); the rows of judge-omp that start no container
+// //packages/pi-legion:bun_test_judge runs as a requires-docker test, on the Docker CI gives such a
+// test, with the judges' image loaded (judgeImage); the rows of judge-omp that start no container
 // (bwrap, the refusals) stay in rig.test.ts. Each row waits for
 // the bounds of a judge (JUDGE_OMP: the row's measured normal work and one Docker call's bound,
 // since a stalled call ends the row at once), and each row's wait ends before that limit

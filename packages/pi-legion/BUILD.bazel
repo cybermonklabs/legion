@@ -69,8 +69,8 @@ _SUITE_GO = [
 # Job test-x86_64: the package's test script, two `bun run`s. `test:main` runs in the lanes below,
 # each a copy that holds only its own test files: bun_test_plugin, the files that run no Go;
 # bun_test, the files that build or run Go (the rig and the Dispatch server); bun_test_replay, the
-# replay files; bun_test_controller_p0; and bun_test_external, the file that needs the runner's
-# Docker. `test:score` is bun_test_score. Each lane's `before` holds the script to those two
+# replay files; bun_test_controller_p0; and bun_test_judge, the file that starts the judges'
+# containers. `test:score` is bun_test_score. Each lane's `before` holds the script to those two
 # `bun run`s, so a command the script gains fails here rather than running in no target; then it
 # commits its copy (below).
 _LANES_BEFORE = same_test_script(
@@ -78,10 +78,9 @@ _LANES_BEFORE = same_test_script(
     "bun run test:main && bun run test:score",
 ) + "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'"
 
-# The test file of `test:main` that reads what no sandbox reaches: rig.sh judge-omp's judges start
-# containers on the runner's Docker (rig-judge-omp.test.ts). bun_test_external runs it, and no other
-# lane's copy holds it.
-_EXTERNAL_TESTS = ["scripts/skill-scenarios/rig-judge-omp.test.ts"]
+# The test file of `test:main` whose judges start containers (rig.sh judge-omp, in
+# rig-judge-omp.test.ts). bun_test_judge runs it, and no other lane's copy holds it.
+_JUDGE_TESTS = ["scripts/skill-scenarios/rig-judge-omp.test.ts"]
 
 _CONTROLLER_P0_TESTS = ["scripts/skill-scenarios/controller-p0-run.test.ts"]
 
@@ -99,7 +98,7 @@ _REPLAY_TESTS = [
 # bun_test runs them, and no other lane's copy holds them.
 _GO_TESTS = glob(
     ["scripts/skill-scenarios/**/*.test.ts"],
-    exclude = ["scripts/skill-scenarios/score.test.ts"] + _EXTERNAL_TESTS + _CONTROLLER_P0_TESTS + _REPLAY_TESTS,
+    exclude = ["scripts/skill-scenarios/score.test.ts"] + _JUDGE_TESTS + _CONTROLLER_P0_TESTS + _REPLAY_TESTS,
 ) + [
     "extensions/controller-start-omp-handover.test.ts",
     "extensions/controller-start-omp-records.test.ts",
@@ -433,16 +432,16 @@ bun_test(
     ],
 )
 
-# The rest of `test:main`: _EXTERNAL_TESTS, the judge rows that start rig.sh judge-omp's container.
+# The rest of `test:main`: _JUDGE_TESTS, the judge rows that start rig.sh judge-omp's container.
 # A requires-docker test (bazel/sh/defs.bzl): it runs in the sandbox on the Docker CI's runner gives
 # such a test and is cached, keyed on the judges' image, which its loader puts in that Docker under
 # the tag rig.sh starts (SKILL_SCENARIOS_JUDGE_IMAGE), so no judge pulls. Its file is in no other
 # lane's copy.
 bun_test(
-    name = "bun_test_external",
-    srcs = _EXTERNAL_TESTS,
+    name = "bun_test_judge",
+    srcs = _JUDGE_TESTS,
     before = _LANES_BEFORE + "\n" + GEN_API + "\n",
-    bun_args = _EXTERNAL_TESTS,
+    bun_args = _JUDGE_TESTS,
     data = _RIG_DATA,
     deadline = 1200,
     env = {"SKILL_SCENARIOS_JUDGE_IMAGE": IMAGE_TAGS["//bazel/images:ci_ubuntu_24_04"]},

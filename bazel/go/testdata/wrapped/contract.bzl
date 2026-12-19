@@ -347,9 +347,11 @@ _OTHER_IMAGE = "//bazel/images:ci_nats_2_10"
 def docker_contract():
     """requires-docker (bazel/sh/defs.bzl): a Go test that starts containers names its images and
     runs under with-tools.sh, which loads them; it stays in the sandbox and cacheable; a part starts
-    its base's images, or none with images = []; and docker_refusal refuses each declaration the
-    macros fail on. manual: a machine with no Docker fails the two that load an image, with nothing
-    wrong; CI's selection keeps manual tests, so a test leg runs them."""
+    its base's images, or none with images = []; a shared part, which runs its base's one binary,
+    does the same, and starts the images it names over a base that starts none; and docker_refusal
+    refuses each declaration the macros fail on. manual: a machine with no Docker fails the tests
+    that load an image, with nothing wrong; CI's selection keeps manual tests, so a test leg runs
+    them."""
     go_test(
         name = "docker_test",
         srcs = ["pipeline_test.go"],
@@ -395,6 +397,77 @@ def docker_contract():
     _require(not [tag for tag in no_images["tags"] if tag in [REQUIRES_DOCKER, "requires-network", "external"] or tag.startswith(IMAGE_TAG)], "docker_no_images_part_test kept its base's Docker tags, got %r" % (no_images["tags"],))
     _require("LEGION_TEST_IMAGES" not in (no_images.get("env") or {}), "docker_no_images_part_test loads its base's images")
     _require(not [variable for variable in DOCKER_ENV if variable in no_images["env_inherit"]], "docker_no_images_part_test inherits the test Docker's settings, got %r" % (no_images["env_inherit"],))
+
+    # The shared parts: one of a requires-docker base, which starts its base's images; one of the
+    # same base with images = [], which starts none; and one that names its images over a base that
+    # starts none (shared_tools_base_test), as //packages/daemon/internal/daemon's real-server grant
+    # part does over daemon_test. Each runs its base's inner binary, compiled once.
+    go_test(
+        name = "docker_shared_base_test",
+        srcs = ["pipeline_test.go"],
+        args = ["-test.run", "^TestDocker$$"],
+        deadline = 65,
+        env = {
+            "WRAPPER_USER_ENV": "kept",
+            "WRAPPER_DOCKER_IMAGE": IMAGE_TAGS[_DOCKER_IMAGE],
+        },
+        images = [_DOCKER_IMAGE],
+        shared_inner = True,
+        tags = [
+            "manual",
+            REQUIRES_DOCKER,
+        ],
+    )
+    go_test_part(
+        name = "docker_shared_part_test",
+        of = "docker_shared_base_test",
+        args = ["-test.run", "^TestDocker$$"],
+        shared = True,
+    )
+    go_test_part(
+        name = "docker_shared_no_images_part_test",
+        of = "docker_shared_base_test",
+        args = ["-test.run", "^TestNoTools$$"],
+        images = [],
+        shared = True,
+    )
+    go_test_part(
+        name = "docker_shared_named_part_test",
+        of = "shared_tools_base_test",
+        args = ["-test.run", "^TestDocker$$"],
+        env = {
+            "WRAPPER_USER_ENV": "kept",
+            "WRAPPER_DOCKER_IMAGE": IMAGE_TAGS[_DOCKER_IMAGE],
+        },
+        images = [_DOCKER_IMAGE],
+        shared = True,
+        tags = [
+            "manual",
+            REQUIRES_DOCKER,
+        ],
+    )
+    for name, base in [("docker_shared_part_test", "docker_shared_base_test"), ("docker_shared_named_part_test", "shared_tools_base_test")]:
+        public = native.existing_rule(name)
+        tags = public["tags"]
+        _require(str(public["srcs"][0]).endswith("//bazel/sh:deadline.sh"), name + " lost its outer deadline")
+        _require(public["env"].get("LEGION_WRAPPED_TEST") == "$(rlocationpath :%s_inner)" % base, "%s does not run %s's binary under with-tools.sh, which loads its images, got %r" % (name, base, public["env"].get("LEGION_WRAPPED_TEST")))
+        _require(not native.existing_rule(name + "_inner"), name + " compiled a binary of its own")
+        _require(REQUIRES_DOCKER in tags and "requires-network" in tags, "%s lost requires-docker or the requires-network it brings, got %r" % (name, tags))
+        _require(not [tag for tag in tags if tag in ["external", "block-network", "no-sandbox", "local"]], "%s is external or leaves the sandbox, but its images are its inputs, got %r" % (name, tags))
+        _require(public["env"].get("LEGION_TEST_IMAGES") in ["$(rlocationpath %s)" % label for label in [_DOCKER_IMAGE, str(Label(_DOCKER_IMAGE))]], "%s does not load its image, got %r" % (name, public["env"]))
+        _require(public["env"].get("TESTCONTAINERS_RYUK_DISABLED") == "true", name + " starts Testcontainers' reaper, an image no target loads")
+        _require(public["env"].get("WRAPPER_USER_ENV") == "kept", name + " lost the user's env")
+        _require([variable for variable in DOCKER_ENV if variable in public["env_inherit"]] == DOCKER_ENV, "%s does not inherit the test Docker's settings, got %r" % (name, public["env_inherit"]))
+        _require([tag for tag in tags if tag.startswith(IMAGE_TAG)] == [IMAGE_TAG + str(Label(_DOCKER_IMAGE))], "%s names its images in no image= tag a part can read, got %r" % (name, tags))
+        _require(any([str(label).endswith(_DOCKER_IMAGE) for label in public["data"]]), name + " does not hold its image's loader in data")
+        _require(any([str(label).endswith("//.github/actions/setup-bazel:test-docker.sh") for label in public["data"]]), name + " does not hold test-docker.sh in data, so the rules that close its network are in no key of it")
+    shared_none = native.existing_rule("docker_shared_no_images_part_test")
+    _require(str(shared_none["srcs"][0]).endswith("//bazel/sh:deadline.sh"), "docker_shared_no_images_part_test lost its outer deadline")
+    _require("LEGION_WRAPPED_TEST" not in shared_none["env"], "docker_shared_no_images_part_test starts no image and names no tool, yet runs under with-tools.sh")
+    _require("LEGION_TEST_IMAGES" not in shared_none["env"], "docker_shared_no_images_part_test loads its base's images")
+    _require(not [tag for tag in shared_none["tags"] if tag in [REQUIRES_DOCKER, "requires-network", "external"] or tag.startswith(IMAGE_TAG)], "docker_shared_no_images_part_test kept its base's Docker tags, got %r" % (shared_none["tags"],))
+    _require(not [variable for variable in DOCKER_ENV if variable in shared_none["env_inherit"]], "docker_shared_no_images_part_test inherits the test Docker's settings, got %r" % (shared_none["env_inherit"],))
+    _require(not [label for label in shared_none["data"] if str(label).endswith("setup-bazel:test-docker.sh")], "docker_shared_no_images_part_test starts no image, yet holds test-docker.sh")
 
     for what, tags, images, services, env, refused in [
         ("a requires-docker test", [REQUIRES_DOCKER], [_DOCKER_IMAGE], [], {}, ""),
