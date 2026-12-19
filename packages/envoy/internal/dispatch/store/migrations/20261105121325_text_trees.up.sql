@@ -10,8 +10,10 @@
 -- (pmdoc.DisplayCacheBytes), which a restart loses. A tree stored here outlives the process.
 -- API writes that call `api.storeTreesDetached` hand its insert to background work after
 -- commit and answer without waiting. Document-version writes collected by `docs.Ledger`
--- instead attempt the insert synchronously after the version transaction commits, before
--- `Ledger.Commit` returns. Tree storage is optional: a read missing its tree from both the
+-- instead attempted the insert synchronously after the version transaction committed, before
+-- `Ledger.Commit` returned, until a later release (PR #10284) took the tree store out of the
+-- Ledger: a version's tree is stored by its first display read (api/text_trees.go,
+-- displayTreeReader.storeOf). Tree storage is optional: a read missing its tree from both the
 -- cache and the table parses the markdown and answers the same bytes.
 --
 --   sum         the SHA-256 of the text, exactly as pmdoc keys its own cache of the trees it reads
@@ -52,6 +54,7 @@
 -- replaces: 20261105121325_text_trees.up.sql sha256:5a92152c866e561ea2552ba94e88b59c2c000bb2d605bdd651be04855e3bbf1d
 -- replaces: 20261105121325_text_trees.up.sql sha256:4d3ca98493724a36464bdd7000e139a20c7367652e9f17e6fe38e4b22e8f82cc
 -- replaces: 20261105121325_text_trees.up.sql sha256:851a754aad280ad2ca3591d3de95d733b55e77781d72c01eb3e9e921a86cf35f
+-- replaces: 20261105121325_text_trees.up.sql sha256:ce4ea4c02064c45791c000374b90e8bd644482d8e454ccefea29a90cbc9772b5
 create table text_trees (
     sum bytea not null,
     mode smallint not null,

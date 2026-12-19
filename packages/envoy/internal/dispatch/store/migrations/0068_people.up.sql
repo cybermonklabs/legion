@@ -12,16 +12,17 @@
 -- signed-in person. The proxy reads GitHub as the App now, and no sign-in stores a GitHub token,
 -- so the table and its rows are dropped.
 -- replaces: 0068_people.up.sql sha256:ed7daa5c57457951af0e34b4e3c34a779a387000b132b340df8597b62b16aa2d
+-- replaces: 0068_people.up.sql sha256:788de8cfae7fe6eba5e48177019e45bd96830a3927e18e68a792e95d0155fcf0
 --
 -- The migration takes `ACCESS EXCLUSIVE` on `users` for the drop; `people` is new.
 --
 -- No migration retires the refresh tokens that `0068`'s release stored in plain text: every boot
--- does (`store.PgPeopleStore.RetirePlainRefreshTokens`), since a task of that release could write
--- one during the roll, or after a rollback, once every migration had run, and a token written after
--- a boot waits for the next one. So once the last task of the earlier release is gone, the deployer
--- restarts Dispatch once and checks three things: that boot logged `failed=0`; no `a sign-in
--- replaced a refresh token the pool did not revoke` line has appeared since the roll began (each
--- one names a person to sign out at the pool); and the following query answers `0`:
+-- does (`peoplestore.PgPeopleStore.RetirePlainRefreshTokens`), since a task of that release could
+-- write one during the roll, or after a rollback, once every migration had run, and a token written
+-- after a boot waits for the next one. So once the last task of the earlier release is gone, the
+-- deployer restarts Dispatch once and checks three things: that boot logged `failed=0`; no `a
+-- sign-in replaced a refresh token the pool did not revoke` line has appeared since the roll began
+-- (each one names a person to sign out at the pool); and the following query answers `0`:
 --
 --     select count(*) from people
 --     where refresh_token is not null and refresh_token not like 'v1:%';

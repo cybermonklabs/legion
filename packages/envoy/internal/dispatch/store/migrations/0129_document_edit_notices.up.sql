@@ -28,10 +28,12 @@
 --
 -- A settlement of a closed issue's document opens no `document_edit_notices` row, and when it
 -- writes a version it deletes the document's row, so neither a reopen inside the quiet time nor the
--- first notice after the reopen reports the edits it saved (`docs/settlement.go`). The migration
+-- first notice after the reopen reports the edits it saved (`docs/settlement_version.go`,
+-- versionWrite.closedIssue; `docs/edit_notices.go`, dropEditNotice). The migration
 -- also adds nullable `doc_settlements_pending.last_person`, the known latest person sender of the
 -- pending edits.
 -- replaces: 0129_document_edit_notices.up.sql sha256:6e9e522823424e212f4ceaa72ecbce78b38451778d5b1a4d3103b248709104f8
+-- replaces: 0129_document_edit_notices.up.sql sha256:8f3eb238610f8090c391cfe4745a3ddb3cd751a807aeb946e081cc997c02970a
 create table document_edit_notices (
   artifact_id uuid primary key references artifacts(id) on delete cascade,
   from_version integer not null,
