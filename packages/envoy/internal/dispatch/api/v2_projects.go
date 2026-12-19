@@ -663,6 +663,11 @@ type prioritiesV2 struct {
 	PriorityWorkInBacklogOrIcebox priorityWorkInBacklogOrIceboxV2 `json:"priority_work_in_backlog_or_icebox"`
 	// Empty is the sentence saying why the list is empty, where no priority is live.
 	Empty string `json:"empty,omitempty"`
+
+	// PriorityWorkParked repeats PriorityWorkInBacklogOrIcebox under the field's name before
+	// dispatch://INFRA-2017, for a tab or a `dispatch priorities` of an older build, which reads
+	// only the old name (displaymodel.Priorities.PriorityWorkParked says why and when it goes).
+	PriorityWorkParked *priorityWorkInBacklogOrIceboxV2 `json:"priority_work_parked,omitempty"`
 }
 
 // workUnderNoPriorityV2 is the first fault (model.WorkUnderNoPriority): its count, its counts by
@@ -725,6 +730,7 @@ func (s *server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 		answer.WorkUnderNoPriority.Issues = &body.WorkUnderNoPriority.Issues
 		answer.PriorityWorkInBacklogOrIcebox.Issues = &body.PriorityWorkInBacklogOrIcebox.Issues
 	}
+	answer.PriorityWorkParked = &answer.PriorityWorkInBacklogOrIcebox
 	WriteJSON(w, http.StatusOK, answer)
 }
 

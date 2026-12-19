@@ -847,8 +847,12 @@ func compareReadsWithMergeBase(t *testing.T, database *store.Store, over string,
 			if err != nil {
 				t.Fatalf("read %s with the read below this change over %s: %v", target, over, err)
 			}
+			// The handler also sends the transition field an older build reads
+			// (displaymodel.Priorities.PriorityWorkParked), which the read itself does not fill.
+			sent := want
+			sent.PriorityWorkParked = &sent.PriorityWorkInBacklogOrIcebox
 			encoded := httptest.NewRecorder()
-			WriteJSON(encoded, http.StatusOK, want)
+			WriteJSON(encoded, http.StatusOK, sent)
 			wanted := encoded.Body.Bytes()
 			for _, path := range paths {
 				response := dispatchRequest(t, path.handler, http.MethodGet, target, nil, "alice")

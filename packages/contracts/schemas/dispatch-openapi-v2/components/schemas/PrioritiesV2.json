@@ -22,6 +22,9 @@
     "priority_work_in_backlog_or_icebox": {
       "$ref": "#/components/schemas/PriorityWorkInBacklogOrIceboxV2"
     },
+    "priority_work_parked": {
+      "$ref": "#/components/schemas/PriorityWorkInBacklogOrIceboxV2"
+    },
     "total": {
       "type": "integer"
     },

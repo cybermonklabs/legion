@@ -60,6 +60,14 @@ type Priorities struct {
 	WorkUnderNoPriority           model.WorkUnderNoPriority           `json:"work_under_no_priority"`
 	PriorityWorkInBacklogOrIcebox model.PriorityWorkInBacklogOrIcebox `json:"priority_work_in_backlog_or_icebox"`
 	Empty                         string                              `json:"empty,omitempty"`
+
+	// PriorityWorkParked repeats PriorityWorkInBacklogOrIcebox under the field's name before
+	// dispatch://INFRA-2017, for a tab of an older build: in a rolling release such a tab asks a
+	// server of this build, and its rail reads only the old name. Main's two-builds rows
+	// (packages/dispatch/e2e/two-builds.multiprocess.e2e.ts) hold that such a tab still draws.
+	// The handler sets it (listPriorities). It goes, as INFRA-2017's own remaining step, once
+	// every tab and every `dispatch priorities` has rolled to a build that reads the new name.
+	PriorityWorkParked *model.PriorityWorkInBacklogOrIcebox `json:"priority_work_parked,omitempty"`
 }
 
 // PriorityRow is one priority as the priorities page draws it: the priority itself and the work

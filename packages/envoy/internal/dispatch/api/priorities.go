@@ -173,6 +173,9 @@ func (s *server) listPriorities(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.readPriorityTrees(r, body.Priorities)
+	// The answer carries the transition field an older build reads
+	// (displaymodel.Priorities.PriorityWorkParked).
+	body.PriorityWorkParked = &body.PriorityWorkInBacklogOrIcebox
 	WriteJSON(w, http.StatusOK, body)
 }
 
