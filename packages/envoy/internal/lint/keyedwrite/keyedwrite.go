@@ -142,6 +142,13 @@ var Stops = []Exception{
 	// always rolls back (probeHeldInsert), so it writes nothing that stays, and the write that
 	// follows runs in a transaction of the shared pool with ctx's commit step.
 	{Function: Function{"internal/dispatch/store/hold.go", "Pool.WaitForRefusedTry"}, Reason: "probes a refused try's statement in transactions it always rolls back, which write nothing that stays"},
+	// The first round trip of a try outside its caller's transaction (store.BeginTry): one batch on
+	// the try's own connection of BEGIN and a select of set_config calls local to that transaction,
+	// the try's bounds and its application_name, so they are in force before the try's statement is
+	// parsed. The batch writes no row; the rule refuses every bare SendBatch whatever it sends, so it
+	// stops here. The statement each caller then sends on that connection is judged where it is
+	// sent.
+	{Function: Function{"internal/dispatch/store/hold.go", "BeginTry"}, Reason: "begins a try's own transaction with its local bounds, which writes no row"},
 	// A document's newest version at a cut, read in one batch of one or two selects on the bare
 	// pool (versionAtTheCut), only where the context carries a cut: by the text read
 	// (documentText), which the answers of PATCH /api/v2/artifacts/{id} and of the /api/v2
