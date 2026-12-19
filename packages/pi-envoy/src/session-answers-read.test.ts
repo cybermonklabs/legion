@@ -1196,7 +1196,7 @@ test.each(["failed", "off"] as const)(
           session,
           dispatch:
             mode === "off"
-              ? { enabled: false, error: null, notice: "Dispatch is off", commandNotRun: false }
+              ? { enabled: false, error: null, notice: "Dispatch is off" }
               : { enabled: true, url, credential: bearerCredential("token") },
           env: { DISPATCH_STATE_DIR: stateDir() },
           fetchImpl,

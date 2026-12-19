@@ -424,10 +424,12 @@ async function readOutput(file: FileHandle): Promise<string> {
   return output.toString("utf-8", 0, read);
 }
 
+/** Runs `command` with its stdout to `file`, which it closes before it answers. */
 async function runCommand(
   command: string,
   env: EnvoyConfigEnvironment,
-  cwd: string
+  cwd: string,
+  file: FileHandle
 ): Promise<CommandOutcome> {
   const timeoutMs = commandTimeoutMs(env);
   const childEnv: Record<string, string> = {};
@@ -436,7 +438,6 @@ async function runCommand(
   }
   // stdout goes to a file, so the wait is for the shell alone: a pipe would be held open by any
   // process the command left running, until the timeout.
-  const file = await unnamedFile();
   try {
     let watched: WatchedCommand<number, "ignore">;
     try {
@@ -491,18 +492,44 @@ async function runCommand(
   }
 }
 
+/**
+ * The outcome of the run of `command` under `key` that a read awaits: the one under way, or else
+ * one it starts, once it has made the command's output file (`unnamedFile`), unless a read that
+ * began meanwhile started one. A function given as `commands` is asked only there, just before the
+ * command would start, so a caller on a deadline answers with the time that work left; undefined
+ * where it answers `kept`.
+ */
+async function commandRun(
+  key: string,
+  command: string,
+  env: EnvoyConfigEnvironment,
+  cwd: string,
+  commands: "run" | (() => CommandMode)
+): Promise<KeptOutcome | undefined> {
+  const running = commandRuns.get(key);
+  if (running !== undefined) return running;
+  const file = await unnamedFile();
+  const started = commandRuns.get(key);
+  if (started !== undefined || (commands !== "run" && commands() === "kept")) {
+    await file.close();
+    return started;
+  }
+  // No await comes between the look above and this entry, so one run serves every read.
+  const run = runCommand(command, env, cwd, file)
+    .then((ran) => {
+      const kept = { ...ran, at: Date.now() };
+      commandOutcomes.set(key, kept);
+      return kept;
+    })
+    .finally(() => commandRuns.delete(key));
+  commandRuns.set(key, run);
+  return run;
+}
+
 /** Whether reading a `!` value may run its command: `run`, as every read does by default, or
  * `kept`, which only takes the outcome a run already kept in this process and never runs one, for a
- * caller on a deadline that a 10 s command would blow (the per-request feed of people's answers). A
- * read takes it as a value, or as a function it calls at the moment it would start the command,
- * after every file read, for a caller whose deadline those reads spend too (the Codex hook). */
+ * caller on a deadline that a 10 s command would blow (the per-request feed of people's answers). */
 export type CommandMode = "run" | "kept";
-
-/** What a read of a `!` value rejects with where its mode was `kept` and no outcome a run kept in
- *  this process answered, so a caller can tell a command it did not run from one that failed. */
-export class CommandNotRunError extends Error {
-  override readonly name = "CommandNotRunError";
-}
 
 /**
  * A value from the chosen file: as written, or, for one starting with `!`, its command's trimmed
@@ -524,9 +551,11 @@ export class CommandNotRunError extends Error {
  * since it cannot be sent as one bearer. No error carries the value or either stream.
  *
  * With `commands: "kept"` the command never runs: the kept outcome answers, a kept failure rejects
- * as above however old it is, and a command with no kept outcome rejects with `CommandNotRunError`.
- * A function given as `commands` is called only where the read would start the command, and its
- * answer decides there.
+ * as above however old it is, and a command with no kept outcome rejects saying it has not run.
+ * `commands` may also be a function, for a caller whose deadline the reads before the command
+ * spend too (the Codex hook): a read that would start the command asks it just before the start,
+ * once the command's output file is made, and takes `kept` there as above. A read that finds the
+ * command running awaits that run without asking.
  */
 export async function fileValue(
   value: string,
@@ -549,21 +578,11 @@ export async function fileValue(
     outcome === undefined ||
     ("failure" in outcome && !outcome.timedOut && Date.now() - outcome.at >= FAILURE_KEPT_MS)
   ) {
-    if ((typeof commands === "function" ? commands() : commands) === "run") {
-      let run = commandRuns.get(key);
-      if (run === undefined) {
-        run = runCommand(command, env, cwd)
-          .then((ran) => {
-            const kept = { ...ran, at: Date.now() };
-            commandOutcomes.set(key, kept);
-            return kept;
-          })
-          .finally(() => commandRuns.delete(key));
-        commandRuns.set(key, run);
-      }
-      outcome = await run;
-    } else if (outcome === undefined) {
-      throw new CommandNotRunError(
+    let ran: KeptOutcome | undefined;
+    if (commands !== "kept") ran = await commandRun(key, command, env, cwd, commands);
+    if (ran !== undefined) outcome = ran;
+    else if (outcome === undefined) {
+      throw new Error(
         `${filePath}: ${field}'s command has not run in this process yet, and this read does not run it`
       );
     }

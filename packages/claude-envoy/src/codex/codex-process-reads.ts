@@ -16,8 +16,15 @@ interface PsProcess {
 }
 
 /** Each `ps` that `psLater` started and that has not exited. Nothing else bounds such a `ps`, so
- *  the process that started it ends it as it stops (`endPsReads`). */
+ *  the process that started it ends it as its stop begins (`stopPsReads`). */
 const runningPs = new Set<PsProcess>()
+
+/** Once the stop has begun (`stopPsReads`), the end of every `ps` it found running. */
+let psReadsStopped: Promise<void> | undefined
+
+/** What `psLater` answers once the stop has begun. It says nothing of the process asked about, so
+ *  no caller takes it for that process gone. */
+const STOPPING: PsOutcome = { failure: "the process is stopping" }
 
 /** How the Codex plugin runs `ps` where there is no /proc (`processReads.hasProc`): `ps`, through
  *  `spawn` (without holding the event loop) or `spawnSync`. A test points these elsewhere to run the
@@ -53,9 +60,13 @@ export function psNow(field: string, pid: number, psTimeoutMs = PS_TIMEOUT_MS): 
 }
 
 /** Runs `ps -o <field>= -p <pid>` for a caller with no deadline: without holding the event loop,
- *  given as long as it takes, until the process stops (`endPsReads`). A `ps` that cannot be started
+ *  given as long as it takes, until the stop begins (`stopPsReads`). From then on it starts no `ps`
+ *  and answers `STOPPING` at once, as does a read the stop ended. A `ps` that cannot be started
  *  (`ENOENT`, `EAGAIN`, `EMFILE`) is a failure named, never a rejection. */
 export async function psLater(field: string, pid: number): Promise<PsOutcome> {
+  // No await comes between this check and `runningPs.add`, so the stop's kill reaches every `ps`
+  // started before it, and none starts after it.
+  if (psReadsStopped !== undefined) return STOPPING
   const gone = noProcEntry(pid)
   if (gone !== undefined) return gone
   try {
@@ -63,6 +74,7 @@ export async function psLater(field: string, pid: number): Promise<PsOutcome> {
     runningPs.add(ps)
     try {
       const [stdout, status] = await Promise.all([new Response(ps.stdout).text(), ps.exited])
+      if (psReadsStopped !== undefined) return STOPPING
       return psOutcome(status, stdout, undefined, undefined)
     } finally {
       runningPs.delete(ps)
@@ -74,13 +86,55 @@ export async function psLater(field: string, pid: number): Promise<PsOutcome> {
   }
 }
 
-/** Ends each `ps` that `psLater` started and that still runs, and waits until each has exited: the
- *  server and the standby call it as they stop, so no `ps` outlives them. A read it ends answers
- *  as a `ps` that failed. */
-export async function endPsReads(): Promise<void> {
-  const running = [...runningPs]
-  for (const ps of running) ps.kill("SIGKILL")
-  await Promise.all(running.map((ps) => ps.exited))
+/** Closes `psLater` to new starts and kills each `ps` it started that still runs, at once, and
+ *  answers once each has exited. A later call kills nothing more and answers the same. */
+export function stopPsReads(): Promise<void> {
+  if (psReadsStopped === undefined) {
+    const running = [...runningPs]
+    for (const ps of running) ps.kill("SIGKILL")
+    psReadsStopped = Promise.all(running.map((ps) => ps.exited)).then(() => undefined)
+  }
+  return psReadsStopped
+}
+
+const processStop = new AbortController()
+
+/** Begins this process's stop: `stopPsReads` first, then each step `onStop` was given. Answers
+ *  `stopPsReads`'s promise; a later call does nothing more. The close holds for the process's life:
+ *  a process runs one server or one standby (`runCodexEnvoyServer`, `runCodexEnvoyStandby`). */
+export function beginStop(): Promise<void> {
+  const psEnded = stopPsReads()
+  processStop.abort()
+  return psEnded
+}
+
+/** Runs `step` once this process's stop begins (`beginStop`), or now where it has begun. */
+export function onStop(step: () => void): void {
+  if (processStop.signal.aborted) step()
+  else processStop.signal.addEventListener("abort", step, { once: true })
+}
+
+/**
+ * Makes SIGTERM, SIGINT and SIGHUP stop this process from now until it exits. The first begins the
+ * stop (`beginStop`). One that comes once the stop has begun waits only for every `ps` to exit
+ * (`stopPsReads`), then takes its handler off and raises its signal again: a teardown that hangs
+ * still ends, no `ps` outlives the process, and the exit status names the signal, as the signal's
+ * default action gives it, where `process.exit` would give a code.
+ */
+export function stopOnSignals(): void {
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
+    const handle = (): void => {
+      if (!processStop.signal.aborted) {
+        void beginStop()
+        return
+      }
+      void stopPsReads().then(() => {
+        process.off(signal, handle)
+        process.kill(process.pid, signal)
+      })
+    }
+    process.on(signal, handle)
+  }
 }
 
 /** What `ps` gave from its exit, output and error. */

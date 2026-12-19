@@ -84,7 +84,7 @@ import {
   unregisterServer,
   waitForOwnership,
 } from "./codex-owner"
-import { endPsReads, processStarted, processStartedLater } from "./codex-process-reads"
+import { beginStop, onStop, processStarted, processStartedLater } from "./codex-process-reads"
 import {
   type CodexSessionRecord,
   codexEndedFile,
@@ -722,13 +722,13 @@ function observe<T>(fact: Promise<T>): Observed<T> {
   return observed
 }
 
-/** The Codex plugin's MCP server. It ends each `ps` it left running before it returns
- *  (`endPsReads`). */
+/** The Codex plugin's MCP server. However it ends, its stop has begun (`beginStop`), and every
+ *  `ps` it started has exited, before it returns. */
 export async function runCodexEnvoyServer(): Promise<void> {
   try {
     await serveCodex()
   } finally {
-    await endPsReads()
+    await beginStop()
   }
 }
 
@@ -756,6 +756,7 @@ async function serveCodex(): Promise<void> {
   let legacy: CodexThreadRuntime | undefined
   let notReady = "this session's Envoy side starts at its first prompt"
   const stopping = new AbortController()
+  onStop(() => stopping.abort())
   // The server's tell gate over its stop (`stop`, R24 of dispatch://INFRA-3589): once the stop
   // has begun, a warning of its own is written nowhere. The session reads the same stop from
   // `startSignal`, and the client's stop gate from `stopping.signal` too.
@@ -892,10 +893,8 @@ async function serveCodex(): Promise<void> {
     return { text: `${output}${output.endsWith("\n") || output === "" ? "" : "\n"}[exit ${code}]` }
   }
 
-  const stop = (): void => stopping.abort()
-  const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const
+  const stop = (): void => void beginStop()
   process.stdin.once("end", stop)
-  for (const signal of signals) process.once(signal, stop)
 
   try {
     await server.connect(new StdioServerTransport())
@@ -954,9 +953,11 @@ async function serveCodex(): Promise<void> {
       await legacy.done
     }
   } finally {
+    // Every way out begins the stop before the rest of the teardown, so a signal during that
+    // teardown finds no `ps` left to outlive the process.
+    void beginStop()
     clearInterval(recheck)
     process.stdin.off("end", stop)
-    for (const signal of signals) process.off(signal, stop)
     if (self !== undefined) await unregisterServer(serversDirectory, self).catch(() => undefined)
     await server.close().catch(() => undefined)
   }
@@ -964,7 +965,8 @@ async function serveCodex(): Promise<void> {
 
 /** A shared app server can stop its sole MCP child while other threads are loaded. The detached
  *  standby leaves MCP stdio to Codex's own children and takes over the existing owner election.
- *  It ends each `ps` it left running before it returns (`endPsReads`). */
+ *  However it ends, its stop has begun (`beginStop`), and every `ps` it started has exited, before
+ *  it returns. */
 export async function runCodexEnvoyStandby(
   codexPid: number,
   appServerStart: string,
@@ -973,7 +975,7 @@ export async function runCodexEnvoyStandby(
   try {
     await standBy(codexPid, appServerStart, fromHook)
   } finally {
-    await endPsReads()
+    await beginStop()
   }
 }
 
@@ -990,63 +992,65 @@ async function standBy(codexPid: number, appServerStart: string, fromHook: boole
     bundlePath: resolve(pluginRoot, process.argv[1] ?? ""),
     warn: (text) => void process.stderr.write(`envoy-channel: ${text}\n`),
   }
-  if (!appServerRuns(codexPid, appServerStart)) {
+  const stopping = new AbortController()
+  onStop(() => stopping.abort())
+  const stop = (): void => void beginStop()
+  let entry: CodexServerEntry | undefined
+  let lifetime: ReturnType<typeof setInterval> | undefined
+  /** Whether an owner that accepts threads was found before the election: the threads'
+   *  registrations are that owner's to keep or delete. */
+  let leftToOwner = false
+  try {
     // A stop can overtake a standby's start: the app server unloaded every thread, and the owner
     // may not have lived to deregister them.
-    await deregisterAfterAppServerExit(options, appServerStart)
-    return
-  }
-  if (fromHook) {
-    // SessionStart can run while Codex is still starting its normal MCP server.
-    await delay(RECORD_POLL_MS)
-    if ((await acceptingCodexOwner(serversDirectory)) !== undefined) return
-    if (!appServerRuns(codexPid, appServerStart)) {
-      await deregisterAfterAppServerExit(options, appServerStart)
-      return
+    if (!appServerRuns(codexPid, appServerStart)) return
+    if (fromHook) {
+      // SessionStart can run while Codex is still starting its normal MCP server.
+      await delay(RECORD_POLL_MS)
+      if (stopping.signal.aborted) return
+      if ((await acceptingCodexOwner(serversDirectory)) !== undefined) {
+        leftToOwner = true
+        return
+      }
+      if (!appServerRuns(codexPid, appServerStart)) return
     }
-  }
-  const stopping = new AbortController()
-  const stop = (): void => stopping.abort()
-  const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const
-  for (const signal of signals) process.once(signal, stop)
-  let entry: CodexServerEntry | undefined
-  let waiting = true
-  let checking = false
-  let emptySince: number | undefined
-  const checkLifetime = async (): Promise<void> => {
-    if (!appServerRuns(codexPid, appServerStart)) {
-      stop()
-      return
-    }
-    if (!waiting || checking || stopping.signal.aborted) return
-    checking = true
-    try {
-      if (fromHook) {
-        const owner = await acceptingCodexOwner(serversDirectory)
-        if (waiting && owner !== undefined && owner.pid !== process.pid) {
-          stop()
-          return
+    if (stopping.signal.aborted) return
+    let waiting = true
+    let checking = false
+    let emptySince: number | undefined
+    const checkLifetime = async (): Promise<void> => {
+      if (!appServerRuns(codexPid, appServerStart)) {
+        stop()
+        return
+      }
+      if (!waiting || checking || stopping.signal.aborted) return
+      checking = true
+      try {
+        if (fromHook) {
+          const owner = await acceptingCodexOwner(serversDirectory)
+          if (waiting && owner !== undefined && owner.pid !== process.pid) {
+            stop()
+            return
+          }
         }
+        const state = await readSharedCodexState(stateDirectory, codexPid, appServerStart)
+        if (!waiting) return
+        if (state.live.size > 0) emptySince = undefined
+        else {
+          emptySince ??= performance.now()
+          if (
+            state.endedRegistrations.length === 0 ||
+            performance.now() - emptySince >= STANDBY_EMPTY_GRACE_MS
+          )
+            stop()
+        }
+      } catch {
+        // A read failure does not establish that Codex unloaded its threads.
+      } finally {
+        checking = false
       }
-      const state = await readSharedCodexState(stateDirectory, codexPid, appServerStart)
-      if (!waiting) return
-      if (state.live.size > 0) emptySince = undefined
-      else {
-        emptySince ??= performance.now()
-        if (
-          state.endedRegistrations.length === 0 ||
-          performance.now() - emptySince >= STANDBY_EMPTY_GRACE_MS
-        )
-          stop()
-      }
-    } catch {
-      // A read failure does not establish that Codex unloaded its threads.
-    } finally {
-      checking = false
     }
-  }
-  const lifetime = setInterval(() => void checkLifetime(), STANDBY_LIFETIME_POLL_MS)
-  try {
+    lifetime = setInterval(() => void checkLifetime(), STANDBY_LIFETIME_POLL_MS)
     const owner = await waitForOwnership(
       serversDirectory,
       process.pid,
@@ -1064,10 +1068,12 @@ async function standBy(codexPid: number, appServerStart: string, fromHook: boole
     waiting = false
     await runSharedCodexOwner(serversDirectory, owner, options, stopping.signal, appServerStart)
   } finally {
+    // Every way out begins the stop before the rest of the teardown, so a signal during that
+    // teardown finds no `ps` left to outlive the process.
+    void beginStop()
     clearInterval(lifetime)
-    for (const signal of signals) process.off(signal, stop)
     if (entry !== undefined) await unregisterServer(serversDirectory, entry).catch(() => undefined)
-    await deregisterAfterAppServerExit(options, appServerStart)
+    if (!leftToOwner) await deregisterAfterAppServerExit(options, appServerStart)
   }
 }
 

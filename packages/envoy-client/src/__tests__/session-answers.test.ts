@@ -1504,7 +1504,7 @@ describe("readSessionAnswers", () => {
     const env = envAt(stateDir());
     const failed = await readSessionAnswers({
       session: newSession(),
-      dispatch: { enabled: false, notice: null, error: notRun, commandNotRun: true },
+      dispatch: { enabled: false, notice: null, error: notRun },
       env,
       fetchImpl,
     });
@@ -1515,7 +1515,7 @@ describe("readSessionAnswers", () => {
     });
     const off = await readSessionAnswers({
       session: newSession(),
-      dispatch: { enabled: false, notice: "Dispatch is off", error: null, commandNotRun: false },
+      dispatch: { enabled: false, notice: "Dispatch is off", error: null },
       env,
       fetchImpl,
     });
@@ -1532,7 +1532,7 @@ describe("readSessionAnswers", () => {
     const { fetchImpl } = fakeDispatchFetch({ handler: () => listed(recent) });
     await readSessionAnswers({ session, dispatch: a, env, fetchImpl, now: () => NOW });
     const notRun = "dispatch.token's command has not run in this process yet";
-    const off = { enabled: false, notice: null, error: notRun, commandNotRun: true } as const;
+    const off = { enabled: false, notice: null, error: notRun } as const;
     const readAt = new Date(NOW).toISOString();
     const fromA: SessionAnswersRead = {
       text: renderSessionAnswers(recent, { now: NOW, cached: { readAt, reason: notRun } }).text,

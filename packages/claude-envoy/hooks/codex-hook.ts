@@ -250,21 +250,23 @@ async function sessionStart(raw: unknown): Promise<void> {
 
   const chosen = sessionConfigFile("codex", process.env)
   // A `!` command may run for its whole bound, so it starts only while that and the asks read
-  // still fit at the moment it would start, after the config reads: with less left, the read takes
+  // still fit just before it would start, after the config reads: with less left, the read takes
   // only an outcome this process already has, and says when it has none.
+  let commandKept = false
   const { dispatch, warnings } = await sessionDispatchSettings(chosen, process.env, {
     cwd: input.cwd,
     session: input.session_id,
-    commands: () =>
-      timeLeft(deadline) >= commandTimeoutMs(process.env) + OPEN_ASKS_TIMEOUT_MS ? "run" : "kept",
+    commands: () => {
+      if (timeLeft(deadline) >= commandTimeoutMs(process.env) + OPEN_ASKS_TIMEOUT_MS) return "run"
+      commandKept = true
+      return "kept"
+    },
   })
   for (const warning of warnings) process.stdout.write(`envoy: ${warning}\n`)
   if (!dispatch.enabled) {
     if (dispatch.error !== null) {
       // Only a command the budget kept from running is the budget's doing.
-      const why = dispatch.commandNotRun
-        ? " (too little of this hook's time was left to run a command)"
-        : ""
+      const why = commandKept ? " (too little of this hook's time was left to run a command)" : ""
       process.stdout.write(`Dispatch authored-ask summary unavailable${why}: ${dispatch.error}\n`)
     }
     return

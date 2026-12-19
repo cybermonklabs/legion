@@ -112,7 +112,7 @@ import { isDeepStrictEqual } from "node:util"
 import { deviceLoginFile, loginLockHeldBy } from "@legion/cipher-client/device-login-file"
 import { scrubProcessStreams } from "@legion/contracts/held-secrets"
 import { urlForText } from "@legion/contracts/log-text"
-import { type ActiveDispatchConfig, dispatchOff } from "@legion/envoy-client/dispatch-config"
+import type { ActiveDispatchConfig } from "@legion/envoy-client/dispatch-config"
 import { formatOpenAsksSummary, linkBaseOf } from "@legion/envoy-client/dispatch-execute"
 import {
   dispatchFirstSkillFile,
@@ -754,7 +754,7 @@ async function answersMessage(
     if (dispatchUrl !== undefined) {
       const refreshed = await refreshedAnswers(session, cwd, dispatchUrl, startedAt, by)
       if ("text" in refreshed) return answersAfterTakes(refreshed, session)
-      dispatch = dispatchOff(offWithError(refreshed.reason))
+      dispatch = offWithError(refreshed.reason)
     }
   }
   const read = await readSessionAnswers({

@@ -589,6 +589,7 @@ describe("a shared owner's standby startup failures", () => {
         import * as owners from ${modulePath("codex-owner")}
         import * as records from ${modulePath("codex-session-record")}
         import * as standbys from ${modulePath("codex-standby")}
+        import { stopOnSignals } from ${modulePath("codex-process-reads")}
         import { runCodexEnvoyServer, runCodexEnvoyStandby } from ${modulePath("codex-server")}
         import { exitProcess } from ${JSON.stringify(resolve(import.meta.dir, "../src/process-exit.ts"))}
 
@@ -598,6 +599,8 @@ describe("a shared owner's standby startup failures", () => {
         spyOn(fs, "readFileSync").mockImplementation((path, ...rest) =>
           path === "/proc/${process.pid}/cmdline" ? "codex\\0app-server\\0" : readFile(path, ...rest),
         )
+        // As bin/envoy-channel.ts does in both modes, before the server or the standby starts.
+        stopOnSignals()
         if (process.argv[2] === "--codex-standby") {
           await runCodexEnvoyStandby(Number(process.argv[3]), process.argv[4], false)
         } else {
