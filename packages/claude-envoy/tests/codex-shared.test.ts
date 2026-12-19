@@ -301,18 +301,16 @@ async function startSharedAppServer(
   // The signal of every tool call a row makes through this fixture, aborted at its stop.
   const toolCalls = new AbortController()
   // Set when one of this fixture's waits gave up (`failedWith`): its stop then ends its processes
-  // at once, rather than after the grace a healthy stop gives them.
+  // at once, rather than first waiting for them to exit, as a healthy stop does.
   let failed = false
   stops.push(async () => {
     try {
       toolCalls.abort()
       app.stdin.end()
       if (!failed) {
-        // Each plugin server reads the end of its MCP pipe and stops; a healthy stop waits 10 s.
-        const grace = Promise.withResolvers<void>()
-        const timer = setTimeout(grace.resolve, 10_000)
-        await Promise.race([app.exited, grace.promise])
-        clearTimeout(timer)
+        // Each plugin server reads the end of its MCP pipe and stops, and the stand-in exits after
+        // them. A wait that gives up at the row's deadline leaves them running, so they are killed.
+        await settled("the stand-in app server's exit", app.exited).catch(() => undefined)
       }
       killNow(app)
       await settled("the stand-in app server's exit", app.exited)
