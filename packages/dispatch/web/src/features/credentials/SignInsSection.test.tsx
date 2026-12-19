@@ -11,6 +11,7 @@ test("Sign-ins names the agent-secrets login command as code in its description,
   const list = spyOn(api, "getSignIns").mockResolvedValue({
     signins: [
       {
+        approve: false,
         created_at: "2026-10-03T12:00:00Z",
         last_used_at: "2026-10-03T12:30:00Z",
         machine: "devbox.example.com",
