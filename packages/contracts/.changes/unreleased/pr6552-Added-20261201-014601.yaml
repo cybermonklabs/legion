@@ -10,4 +10,4 @@ body: |-
   absent or differs from the number it shows.
 time: 2026-12-01T01:46:01Z
 custom:
-    Issue: pr6552
+    Issue: INFRA-7290
