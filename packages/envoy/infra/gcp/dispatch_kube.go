@@ -722,6 +722,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		meta, strategy := metadata(name), dispatchStrategyFor(replicas, maxSurge)
 		if creator && s.replaceUnderHold {
 			strategy = heldReplacement(meta)
+			if strings.HasSuffix(name, "-worker") {
+				meta.Annotations = nil
+			}
 		}
 		var replicaCount pulumi.IntPtrInput
 		if !autoscaled {
