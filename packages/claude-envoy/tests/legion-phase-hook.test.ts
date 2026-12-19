@@ -120,6 +120,11 @@ async function harness(
     readonly activity?: (init: RequestInit | undefined) => Response | Promise<Response>
     /** The bound of a task whose result is owed (`UNREPORTED_TASK_BOUND_MS` when absent). */
     readonly unreportedTaskBoundMs?: number
+    /** The clock the owed bound reads (`Date.now` when absent). */
+    readonly now?: () => number
+    /** Whether the claim stays unregistered until `boot` runs, as the channel server builds the
+     * endpoint before the claim boots. */
+    readonly claimAfterBoot?: boolean
   } = {},
 ): Promise<Harness> {
   const directory = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-"))
@@ -158,9 +163,12 @@ async function harness(
   const reports: ActivityInput[] = []
   let turnsStarted = 0
   const booted = Promise.withResolvers<void>()
+  // The channel server builds the endpoint before the claim registers; a case that holds the claim
+  // back until `boot` reads it as production does.
+  let claimed = options.claimAfterBoot !== true
   const endpoint = createPhaseHookEndpoint({
     stateFile: file,
-    claim: () => options.claim,
+    claim: () => (claimed ? options.claim : undefined),
     booted: booted.promise,
     firstTurnStarted: () => {
       turnsStarted += 1
@@ -191,6 +199,7 @@ async function harness(
     ...(options.unreportedTaskBoundMs === undefined
       ? {}
       : { unreportedTaskBoundMs: options.unreportedTaskBoundMs }),
+    ...(options.now === undefined ? {} : { now: options.now }),
   })
   return {
     endpoint,
@@ -205,7 +214,10 @@ async function harness(
     answersOwed: (answer) => {
       owed = answer
     },
-    boot: booted.resolve,
+    boot: () => {
+      claimed = true
+      booted.resolve()
+    },
     turnsStarted: () => turnsStarted,
     stateDirectory,
     lines,
@@ -902,16 +914,74 @@ test("a message that quotes a task notification ends nothing the worker is owed"
   }
 })
 
+/** The warning the endpoint logs when an owed task's bound passes. */
+const BOUND_PASSED = "never reached this worker within its bound"
+const boundWarnings = (lines: readonly string[]): number =>
+  lines.filter((line) => line.includes(BOUND_PASSED)).length
+
 // The bound is the limit of a result whose hook call never came: past it, the task holds the
 // working copy no more, and the endpoint tells the daemon so at once, since no turn may come whose
-// `Stop` would. The control is a task still running at the turn end, whose bound does not start.
+// `Stop` would. The controls are a task still running and a task still to start at the turn end,
+// which `${background_tasks}` lists, and whose bounds do not start.
 test("a task owed past its bound since a turn end found it ended no longer holds the working copy", async () => {
-  const bound = 50
   const { endpoint, reports, lines, close } = await harness({
     record: recorded("active", 0),
     claim: implementer,
     owed: owesNothing,
-    unreportedTaskBoundMs: bound,
+    unreportedTaskBoundMs: 50,
+  })
+  try {
+    for (const id of ["b8k2m4q1x", "b3running", "b4pending"]) {
+      await endpoint.handle({
+        event: "PostToolUse",
+        toolName: "Bash",
+        agentId: "",
+        backgroundTaskId: id,
+      })
+    }
+    // The first task ended inside the turn; the second runs and the third waits to start at its end.
+    await endpoint.handle({
+      event: "Stop",
+      lastAssistantMessage: "WAITING.",
+      backgroundTasks: JSON.stringify([
+        { id: "b3running", type: "local_bash", status: "running" },
+        { id: "b4pending", type: "local_bash", status: "pending" },
+      ]),
+    })
+    const atStop = reports.length
+    await waitFor(
+      async () => boundWarnings(lines) >= 1 && reports.length > atStop,
+      "the ended task's bound",
+    )
+    // The two listed tasks are still owed, with no bound running, so the report still names
+    // background work, and no second warning follows.
+    expect(reports.at(-1)?.activity.backgroundWork).toEqual({
+      running: true,
+      kinds: ["claude-background-task"],
+    })
+    expect(boundWarnings(lines)).toBe(1)
+    // Both then end inside a later turn: their bounds start at that turn's end.
+    await endpoint.handle({
+      event: "Stop",
+      lastAssistantMessage: "WAITING.",
+      backgroundTasks: "[]",
+    })
+    await waitFor(async () => boundWarnings(lines) === 3, "the later tasks' bounds")
+    await waitFor(
+      async () => reports.at(-1)?.activity.backgroundWork.running === false,
+      "a report naming no background work",
+    )
+  } finally {
+    await close()
+  }
+})
+
+test("a turn that ends in StopFailure starts the bound of a task it owes", async () => {
+  const { endpoint, lines, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    owed: owesNothing,
+    unreportedTaskBoundMs: 50,
   })
   try {
     await endpoint.handle({
@@ -920,50 +990,18 @@ test("a task owed past its bound since a turn end found it ended no longer holds
       agentId: "",
       backgroundTaskId: "b8k2m4q1x",
     })
-    await endpoint.handle({
-      event: "PostToolUse",
-      toolName: "Bash",
-      agentId: "",
-      backgroundTaskId: "b3running",
-    })
-    // The first task ended inside the turn; the second still runs at its end.
-    await endpoint.handle({
-      event: "Stop",
-      lastAssistantMessage: "WAITING.",
-      backgroundTasks: JSON.stringify([{ id: "b3running", type: "local_bash", status: "running" }]),
-    })
-    expect(reports.at(-1)?.activity.backgroundWork).toEqual({
-      running: true,
-      kinds: ["claude-background-task"],
-    })
-    const before = reports.length
-    await Bun.sleep(bound * 4)
-    // The ended task's bound passed and a report went (the reminder's own timer may send one
-    // too); the running one is still owed, with no bound running, so the report still names
-    // background work.
-    expect(reports.length).toBeGreaterThan(before)
-    expect(reports.at(-1)?.activity.backgroundWork).toEqual({
-      running: true,
-      kinds: ["claude-background-task"],
-    })
-    expect(
-      lines.filter((line) => line.includes("never reached this worker within its bound")),
-    ).toHaveLength(1)
-    // The running task then ends inside a later turn: its bound starts at that turn's end.
-    await endpoint.handle({
-      event: "Stop",
-      lastAssistantMessage: "WAITING.",
-      backgroundTasks: "[]",
-    })
-    await Bun.sleep(bound * 4)
-    expect(reports.at(-1)?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
+    await endpoint.handle({ event: "StopFailure", lastAssistantMessage: "API Error: 529" })
+    await waitFor(async () => boundWarnings(lines) === 1, "the bound StopFailure started")
   } finally {
     await close()
   }
 })
 
+// The channel server builds the endpoint before the claim registers, so the bound of a task the
+// predecessor recorded is run on at the claim's boot, and one already past is dropped before the
+// boot's report names it.
 test("a server Claude Code restarts runs on the bound of a task its predecessor recorded", async () => {
-  const { reports, lines, close } = await harness({
+  const { reports, lines, boot, close } = await harness({
     record: recorded("active", 0, {
       backgroundReading: {
         generation: implementer.generation,
@@ -975,13 +1013,50 @@ test("a server Claude Code restarts runs on the bound of a task its predecessor 
     claim: implementer,
     owed: owesNothing,
     unreportedTaskBoundMs: 50,
+    claimAfterBoot: true,
   })
   try {
-    await Bun.sleep(200)
-    expect(
-      lines.filter((line) => line.includes("never reached this worker within its bound")),
-    ).toHaveLength(1)
+    // The recorded bound is already past, so a timer armed for it at construction is due at once;
+    // a timer of the same delay set now runs after it, so the claim boots after that bound came
+    // due with no claim to read, as a server whose claim boots late meets it.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    boot()
+    await waitFor(async () => boundWarnings(lines) === 1, "the recorded task's bound at the boot")
+    await waitFor(async () => reports.length > 0, "the boot's report")
     expect(reports.at(-1)?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
+  } finally {
+    await close()
+  }
+})
+
+// A task a launch before this one owed is no task of this launch's (`readingOf`), so its recorded
+// bound arms nothing: before the claim read the reading as its own, it armed a timer that found
+// nothing to drop and armed itself again at once, for ever.
+test("a relaunch arms no bound of a task the launch before it owed", async () => {
+  let clockReads = 0
+  const { lines, boot, close } = await harness({
+    record: recorded("active", 0, {
+      backgroundReading: {
+        generation: implementer.generation,
+        backgroundWork: false,
+        toolSince: false,
+        unreported: [{ id: "b8k2m4q1x", owedSince: Date.now() - 1_000 }],
+      },
+    }),
+    claim: { ...implementer, generation: implementer.generation + 1 },
+    owed: owesNothing,
+    unreportedTaskBoundMs: 50,
+    now: () => {
+      clockReads += 1
+      return Date.now()
+    },
+  })
+  try {
+    boot()
+    // Nothing is to happen, so the wait is a fixed one, as this file's other quiet cases wait.
+    await Bun.sleep(300)
+    expect(boundWarnings(lines)).toBe(0)
+    expect(clockReads).toBeLessThan(10)
   } finally {
     await close()
   }

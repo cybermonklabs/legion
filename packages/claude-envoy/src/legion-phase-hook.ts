@@ -112,26 +112,28 @@ const backgroundTaskList = z.array(
 )
 
 /** What a `Stop`'s `${background_tasks}` shows of this session's own background work: whether a
- * task still runs, and the ids of those that do. */
+ * task still runs, and the ids of every task it lists, running or still to start. */
 interface BackgroundTasks {
   readonly running: boolean
-  readonly runningIds: ReadonlySet<string>
+  readonly listedIds: ReadonlySet<string>
 }
 
 /**
  * Whether the turn now ending leaves background work of this session's own still running, from
- * `${background_tasks}` in the `Stop` hook's input, and which tasks those are. Claude Code
+ * `${background_tasks}` in the `Stop` hook's input, and which tasks it lists. Claude Code
  * substitutes it as that JSON array rendered to text, and as `[]` when there are none; measured
  * on 2.1.310 against a `Bash` call with `run_in_background: true`, whose task reads
- * `"status":"running"` at the `Stop` of the turn that started it.
+ * `"status":"running"` at the `Stop` of the turn that started it. Claude Code 2.1.311 lists every
+ * task still in flight, a pending one beside a running one, so each id listed is a task that has
+ * not ended, whatever its status.
  *
  * A task that finished inside the turn is gone from the list (measured on 2.1.311), so this reads
- * only what still runs; what the worker is still owed of a finished task is the launch's reading
- * (`BackgroundReading.unreported`). An argument an older binary does not substitute at all is read
- * as no background work, which is the behaviour before this field existed.
+ * only what has not ended; what the worker is still owed of a finished task is the launch's
+ * reading (`BackgroundReading.unreported`). An argument an older binary does not substitute at all
+ * is read as no background work, which is the behaviour before this field existed.
  */
 function readBackgroundTasks(tasks: string | undefined): BackgroundTasks {
-  const none: BackgroundTasks = { running: false, runningIds: new Set() }
+  const none: BackgroundTasks = { running: false, listedIds: new Set() }
   if (tasks === undefined || tasks.trim() === "") return none
   let parsed: unknown
   try {
@@ -141,10 +143,9 @@ function readBackgroundTasks(tasks: string | undefined): BackgroundTasks {
   }
   const list = backgroundTaskList.safeParse(parsed)
   if (!list.success) return none
-  const running = list.data.filter((task) => task.status === "running")
   return {
-    running: running.length > 0,
-    runningIds: new Set(running.flatMap((task) => (task.id === undefined ? [] : [task.id]))),
+    running: list.data.some((task) => task.status === "running"),
+    listedIds: new Set(list.data.flatMap((task) => (task.id === undefined ? [] : [task.id]))),
   }
 }
 
@@ -584,24 +585,28 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     clearTimeout(owedTimer)
     owedTimer = undefined
   }
-  /** Arms the one timer that ends the earliest owed task's bound, and answers it: what the task
-   * held is dropped and a report goes, since no turn may come whose `Stop` would carry it. */
+  /** Arms the one timer that ends the earliest owed task's bound of the claim's own launch, and
+   * answers it: what the task held is dropped and a report goes, since no turn may come whose
+   * `Stop` would carry it. It arms nothing before the claim is known, nor for a reading of another
+   * launch, which `readingOf` reads as none: the boot arms it once the claim registers. */
   const armOwedBound = (): void => {
     dropOwedBound()
-    const due = reading?.unreported.flatMap((task) =>
+    const claim = deps.claim()
+    if (closed || claim === undefined) return
+    const due = readingOf(claim).unreported.flatMap((task) =>
       task.owedSince === undefined ? [] : [task.owedSince + unreportedBound],
     )
-    if (closed || due === undefined || due.length === 0) return
+    if (due.length === 0) return
     owedTimer = setTimeout(
       () => {
         owedTimer = undefined
-        const claim = deps.claim()
-        if (closed || claim === undefined) return
-        const before = readingOf(claim)
+        const current = deps.claim()
+        if (closed || current === undefined) return
+        const before = readingOf(current)
         const unreported = expired(before.unreported, now())
         if (unreported.length !== before.unreported.length) {
-          keepReading(claim, { ...before, unreported })
-          void sendActivity(claim, reportedWork(readingOf(claim)), reportActivityBetweenTurns)
+          keepReading(current, { ...before, unreported })
+          void sendActivity(current, reportedWork(readingOf(current)), reportActivityBetweenTurns)
         }
         armOwedBound()
       },
@@ -714,6 +719,12 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
   void deps.booted.then(async () => {
     const claim = deps.claim()
     if (claim === undefined) return
+    // An owed task whose bound passed while no server ran is dropped before the boot's report, so
+    // the report does not name it, and the rest are armed now that the claim is known.
+    const owed = readingOf(claim)
+    const unreported = expired(owed.unreported, now())
+    if (unreported.length !== owed.unreported.length) keepReading(claim, { ...owed, unreported })
+    armOwedBound()
     sendRecreatedNotice(claim.issue)
     // D10: a worker the daemon relaunched is reminded from a timer, since nothing else would wake
     // it, and the daemon's answer when it is due says whether anything is owed. The guard drops
@@ -730,20 +741,26 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
   })
 
   // Neither StopFailure nor an operator's Stop carries a current background-task reading.
-  // A tool since the previous reading may have started a task that survives the turn.
+  // A tool since the previous reading may have started a task that survives the turn, which keeps
+  // the report naming background work; an owed task's bound starts here as at a `Stop`.
   const retainBackgroundReading = (claim: ClaimCapability): boolean => {
     const before = readingOf(claim)
+    const at = now()
     const next = {
       backgroundWork: before.backgroundWork || before.toolSince,
       toolSince: false,
-      unreported: before.unreported,
+      unreported: before.unreported.map((task) =>
+        task.owedSince === undefined ? { id: task.id, owedSince: at } : task,
+      ),
     }
     keepReading(claim, next)
+    armOwedBound()
     return reportedWork(next)
   }
   let closed = false
   // A server Claude Code restarted inside the same `claude` process reads the owed tasks its
-  // predecessor recorded, and their bounds run on from the moment that predecessor started them.
+  // predecessor recorded, and their bounds run on from the moment that predecessor started them:
+  // armed here where the claim is already known, and at the boot where it is not yet.
   armOwedBound()
 
   return {
@@ -812,12 +829,13 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
           // report says background work.
           const before = readingOf(claim)
           const tasks = readBackgroundTasks(event.backgroundTasks)
-          // An owed task this `Stop` finds no longer running starts its bound here; one still
-          // running has none yet, since its result is not due until it ends.
+          // An owed task this `Stop` no longer lists has ended, and starts its bound here; one it
+          // lists, running or still to start, has none yet, since its result is not due until it
+          // ends.
           const at = now()
           const unreported = expired(
             before.unreported.map((task) =>
-              tasks.runningIds.has(task.id)
+              tasks.listedIds.has(task.id)
                 ? { id: task.id }
                 : { id: task.id, owedSince: task.owedSince ?? at },
             ),
