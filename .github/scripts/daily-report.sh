@@ -97,13 +97,17 @@ elif [ -n "${GITHUB_RUN_ID:-}" ] && [ "$(jq -r '.run_id' "$selection")" != "$GIT
 else
   meta=$(jq -c '{run_id, run_attempt, head_sha, route}' "$selection")
   # actions/download-artifact extracts a pattern's lone match into its path, with no directory of
-  # the artifact's name; with one leg owed, an artifact there and no named one is that leg's.
+  # the artifact's name. With one leg owed, an artifact there and no named one is that leg's only
+  # where the labels its ordinary run's test results name are that leg's labels: an empty leg's
+  # artifact, which ran no test, and another leg's are no artifact of the owed leg.
   lone=
-  owed=$(jq -r '.legs | to_entries[] | .key as $job | .value | to_entries[]
-    | select(.value.labels | length > 0) | "bazel-bep-\($job)-\(.key)"' "$selection")
-  if [ -n "$owed" ] && [ "$(wc -l <<< "$owed")" -eq 1 ] && [ -n "$(ls -A "$legs" 2> /dev/null)" ] \
-    && ! compgen -G "$legs/bazel-bep-*" > /dev/null; then
-    lone=$owed
+  owed=$(jq -c '[.legs | to_entries[] | .key as $job | .value | to_entries[] | select(.value.labels | length > 0)
+    | {artifact: "bazel-bep-\($job)-\(.key)", labels: (.value.labels | unique)}]' "$selection")
+  if [ "$(jq length <<< "$owed")" -eq 1 ] && [ -f "$legs/ordinary/test-results.jsonl" ] \
+    && ! compgen -G "$legs/bazel-bep-*" > /dev/null \
+    && jq -e -R -s --argjson owed "$owed" '[split("\n")[] | fromjson? | .id.label | strings] | unique == $owed[0].labels' \
+      "$legs/ordinary/test-results.jsonl" > /dev/null; then
+    lone=$(jq -r '.[0].artifact' <<< "$owed")
   fi
   while IFS= read -r line; do
     leg_record "$(jq -r .job <<< "$line")" "$(jq -r .leg <<< "$line")" "$(jq -c .entry <<< "$line")"

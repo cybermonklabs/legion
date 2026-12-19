@@ -32,6 +32,7 @@
 #   * a job no route starts (only the work jobs below can be named);
 #   * two-builds-previous beside a job, on main, or on a train dispatch;
 #   * a job on a train dispatch, which starts every job, so the job would select nothing;
+#   * labels with no job: labels names tests of the named job's class, which no other route reads;
 #   * a refs/heads/force-march/ dispatch by any other actor that names no job;
 #   * any other dispatch off main that names neither a job nor two-builds-previous.
 #
@@ -42,6 +43,8 @@
 # Inputs, from the runner and from the step's env:
 #   GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_TRIGGERING_ACTOR   as Actions sets them;
 #   CI_JOB                 the dispatch's `job` input, empty or unset elsewhere;
+#   CI_LABELS              the dispatch's `labels` input, empty or unset elsewhere; a blank one is
+#                          no labels, as targets.py reads it;
 #   TWO_BUILDS_PREVIOUS    the dispatch's `two-builds-previous` input, empty or unset elsewhere.
 # Stdout holds the route and nothing else; the line that says why goes to stderr.
 #
@@ -59,6 +62,7 @@ event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
 ref=${GITHUB_REF:?GITHUB_REF must name the ref the run is of}
 actor=${GITHUB_TRIGGERING_ACTOR:-}
 job=${CI_JOB:-}
+labels=${CI_LABELS:-}
 previous=${TWO_BUILDS_PREVIOUS:-}
 
 refuse() {
@@ -103,6 +107,9 @@ if [ -n "$job" ]; then
   [ -z "$train" ] || refuse "a dispatch of $ref by $actor is the train, which starts every job; dispatch it without job '$job'"
   route named "job $job, dispatched on $ref"
 fi
+
+[[ ! $labels =~ [^[:space:]] ]] ||
+  refuse "labels is read only beside job, the class its tests are of: name a job (one of ${WORK_JOBS[*]}) beside labels '$labels', or leave labels empty"
 
 if [ -n "$previous" ]; then
   [ "$ref" != refs/heads/main ] || refuse "two-builds-previous runs the release comparison at a release's tag or a branch, not on refs/heads/main"

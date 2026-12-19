@@ -2,10 +2,10 @@
 
 query_lines and query run `bazel query`, QueryFailed says why one gave no answer, expression writes
 ordered target patterns as one query, path_of reads a source label as a file's path, flag_value
-reads a scalar flag of a test's args, Graph reads target patterns against labels already queried,
-values reads a rule's attribute as RuleGraph's query prints it, entries a string dictionary
-attribute's pairs, and RuleGraph reads what reaches what in the main repository from one query of
-every rule.
+reads a scalar flag of a test's args, PATTERN_NAMES are the target names that make a target pattern
+of a label, Graph reads target patterns against labels already queried, values reads a rule's
+attribute as RuleGraph's query prints it, entries a string dictionary attribute's pairs, and
+RuleGraph reads what reaches what in the main repository from one query of every rule.
 """
 
 import json
@@ -14,6 +14,9 @@ import re
 import subprocess
 import tempfile
 from collections import defaultdict, namedtuple
+
+# The target names that make a target pattern of a label: each stands for every target of its package.
+PATTERN_NAMES = ("all", "*", "all-targets")
 
 
 class QueryFailed(Exception):
@@ -120,7 +123,7 @@ class Graph:
             return None
         path, colon, target = pattern[2:].partition(":")
         if path == "..." or path.endswith("/..."):
-            if target not in ("", "all", "*", "all-targets"):
+            if target not in ("", *PATTERN_NAMES):
                 return None
             root = path[: -len("...")].rstrip("/")
             return {
@@ -133,7 +136,7 @@ class Graph:
             return None
         if not colon:
             target = path.rsplit("/", 1)[-1]
-        if target in ("all", "*", "all-targets"):
+        if target in PATTERN_NAMES:
             return set(self.packages.get(path, ()))
         label = f"//{path}:{target}"
         return {label} & self.labels

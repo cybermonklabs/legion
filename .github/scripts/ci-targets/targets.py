@@ -55,10 +55,11 @@ select --route <route> [--job <job>] [--labels <labels>] --execution <file> [--i
      keeps only the named job's class, slow and merge-group-placement included. A ci-step test is
      kept or left out by the same rules, by its own tags. --labels, space-separated test labels,
      makes the named route's population exactly those tests: each must be a label of this
-     repository written //<package>:<name>, no target pattern, of a test or a ci-step test the
-     route keeps (a test_suite is no test, and the tests it holds are not named by it). One that
-     is not refuses the selection, which names each such label and why. --labels on any other
-     route refuses too; an empty or blank one is no labels, so ci.yaml passes it on every route.
+     repository written //<package>:<name> in letters, digits and LABEL_PUNCTUATION, no target
+     pattern, of a test or a ci-step test the route keeps (a test_suite is no test, and the tests
+     it holds are not named by it). One that is not refuses the selection, which names each such
+     word and why. --labels on any other route refuses too; an empty or blank one is no labels,
+     so ci.yaml passes it on every route, as one argument, --labels=<value>.
   4. The legs of each class and its partition across them, which decide only where a test runs,
      never whether. Each test's estimate: with .github/ci/test-times.json, its uncached_seconds; a
      test without a row runs, estimated at the nearest-rank 90th percentile of the job's selected
@@ -145,6 +146,11 @@ import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+# The checkout's bazel/bazel_patterns.py, imported without writing a __pycache__ into the checkout.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "bazel"))
+from bazel_patterns import PATTERN_NAMES  # noqa: E402
+
 # The test jobs of ci.yaml, each the class it runs and the most legs its matrix may take. A job's
 # matrix is the leg numbers this program writes for it (the output `legs`), 1 to the count its
 # selection needs, never more than this: 12, 15 and 7, the fixed counts every run took before the
@@ -171,8 +177,11 @@ SHARED_IMAGE_TAG = "ci-shared-image"
 HELD_TAGS = ("ci-inner", "ci-service-inner")
 # The skill-scenario rig runs these executables with its own selection.
 RIG_RULE = "rig_binaries"
-# The target names that make a target pattern of a label: each stands for every target of its package.
-PATTERN_NAMES = ("all", "all-targets", "*")
+RIG_EXECUTABLES = f'labels(binaries, kind("^{RIG_RULE} rule$", //...))'
+# The punctuation of a word Bazel's query reads unquoted, beside letters and digits. A label of
+# --labels holds nothing else, so it is one word of the query quoted_set writes of it, where a
+# quote, a parenthesis, a comma, an operator or a space would change that query.
+LABEL_PUNCTUATION = "*/@.-_:$~[]"
 TIMES = Path(".github/ci/test-times.json")
 # The leg allows unprivileged user namespaces before running tests with this tag.
 USERNS_TAG = "requires-userns"
@@ -371,7 +380,7 @@ def population(universe):
     held = "".join(f'except attr(tags, "\\b{tag}\\b", $t) ' for tag in HELD_TAGS)
     return query_xml(f'let t = tests({pattern}) in $t {held}'
                      'except attr(tags, "\\bci-step\\b", $t) '
-                     f'except labels(binaries, kind("^{RIG_RULE} rule$", //...))')
+                     f'except {RIG_EXECUTABLES}')
 
 
 def left_out(tags, route, job="", event=None):
@@ -439,13 +448,18 @@ def cannot_run(job, reasons):
 
 def read_labels(words):
     """The labels of --labels' words, as this repository's labels, sorted and each once, and why
-    each other word is none. A target pattern stands for many targets, and a package's shorthand
-    (//<package>) for a target the query names otherwise, so neither keeps the population exactly
-    the labels named."""
+    each other word is none: one that holds a character but letters, digits and LABEL_PUNCTUATION,
+    which would change the query that names it, before any query; a target pattern, which stands
+    for many targets; and a package's shorthand (//<package>), for a target the query names
+    otherwise."""
     labels, refused = set(), []
     for word in words:
+        odd = sorted({c for c in word if not (c.isascii() and c.isalnum()) and c not in LABEL_PUNCTUATION})
         label = main_repository_label(word)
-        if label is None:
+        if odd:
+            refused.append(f"{word} is no label: it holds {', '.join(map(repr, odd))}, where a label --labels reads "
+                           f"holds letters, digits and {LABEL_PUNCTUATION} alone")
+        elif label is None:
             refused.append(f"{word} is no label of this repository")
         elif "..." in label or label.partition(":")[2] in PATTERN_NAMES:
             refused.append(f"{word} is a target pattern, not one test's label")
@@ -459,7 +473,7 @@ def read_labels(words):
 def known_labels(labels):
     """labels without those the graph holds no target for, and why each of those is none. With
     --keep_going Bazel's query names every missing label and package (query_failure); a failed query
-    that names none of labels refuses as it is."""
+    that names none of labels raises its QueryFailed."""
     if not labels:
         return labels, []
     expression = quoted_set(labels)
@@ -482,31 +496,48 @@ def known_labels(labels):
     return known, refused
 
 
-def labelled(labels, tests, steps, job, refused):
-    """The rules of tests and steps (population and step_tests over labels) that labels names, the
-    named route's population: a test_suite's tests are not named by it. Each label the route of job
-    cannot run refuses the selection, in one refusal with refused, the reasons of the stages before
-    (read_labels, known_labels), each named with why: one it leaves out (another class's, a graph
-    audit, a shared image), one that is no test, a held inner and a rig's executable."""
-    tests = {label: rule for label, rule in tests.items() if label in labels}
-    steps = {label: rule for label, rule in steps.items() if label in labels}
+def rig_executables(labels):
+    """Those of labels a rig_binaries collector holds (RIG_EXECUTABLES), which population leaves out."""
+    if not labels:
+        return set()
+    expression = f"{quoted_set(labels)} intersect {RIG_EXECUTABLES}"
+    result = run_query(expression, output=("--output=label",))
+    if result.returncode != 0:
+        raise query_failure(result, expression)
+    return set(result.stdout.split())
+
+
+def labelled(words, job):
+    """The named route's tests and steps where --labels names words: the rules of population and
+    step_tests over the labels that the labels name (a test_suite's tests are not named by it).
+    Each word the route of job cannot run refuses the selection, in one refusal that names each with
+    why, whichever stage finds it: no label or a pattern (read_labels), no target (known_labels, whose
+    failure that names none of the labels joins that refusal), left out of the route (another
+    class's, a graph audit, a shared image), no test, a held inner, or a rig collector's executable."""
+    labels, refused = read_labels(words)
+    try:
+        labels, missing = known_labels(labels)
+    except QueryFailed as failure:
+        raise cannot_run(job, refused + [str(failure)]) from failure
+    refused += missing
+    tests = {label: rule for label, rule in population(labels).items() if label in labels}
+    steps = {label: rule for label, rule in step_tests(labels).items() if label in labels}
     why = {}
     for label, rule in {**tests, **steps}.items():
         reason = left_out(rule["tags"], "named", job)
         if reason:
             why[label] = f"{label} is left out of the route ({reason})"
-    missing = [label for label in labels if label not in tests and label not in steps]
-    rules = query_xml(quoted_set(missing)) if missing else {}
-    for label in missing:
+    absent = [label for label in labels if label not in tests and label not in steps]
+    rules = query_xml(quoted_set(absent)) if absent else {}
+    rig = rig_executables([label for label in absent if label in rules])
+    for label in absent:
         rule = rules.get(label)
         held = [tag for tag in HELD_TAGS if rule and tag in rule["tags"]]
         if rule is None:
             why[label] = f"{label} is no test, nor any rule"
         elif held:
             why[label] = f"{label} is tagged {held[0]}, so only the test that holds it runs it"
-        elif rule["kind"].endswith("_test"):
-            # population leaves a test out for a held tag, a ci-step tag (step_tests holds those) or
-            # a rig collector, and Bazel gives every test rule, and no other, a kind ending in _test.
+        elif label in rig:
             why[label] = (f"{label} is an executable a {RIG_RULE} collector holds, which the skill-scenario rig runs "
                           f"with its own selection")
         else:
@@ -758,6 +789,10 @@ def select(args):
     daily_pair = os.environ.get("CI_DAILY_PAIR", "")
     if daily_pair not in ("", "true", "false"):
         raise Refusal(f"CI_DAILY_PAIR is {daily_pair!r}; want true, false or empty")
+    # //... on every route but pull_request and a labelled dispatch: group (a merge group, the train
+    # or the merge bot's push) requests every required test, as full does, and Bazel's test cache
+    # answers the ones the change did not touch: root R6.
+    universe = None
     changed = set()
     if args.route == "pull_request":
         if not args.impacted or not args.base:
@@ -774,18 +809,10 @@ def select(args):
             print("select: the change adds, removes or edits an option line of .bazelrc, which can change what "
                   "any test runs, so every test is selected", file=sys.stderr)
             universe = None
-    elif words:
-        labels, refused = read_labels(words)
-        universe, missing = known_labels(labels)
-        refused += missing
-    else:
-        # group (a merge group, the train or the merge bot's push) requests every required
-        # test, as full does, and Bazel's test cache answers the ones the change did not touch: root R6.
-        universe = None
-    tests = population(universe)
-    steps = step_tests(universe)
     if words:
-        tests, steps = labelled(universe, tests, steps, args.job, refused)
+        tests, steps = labelled(words, args.job)
+    else:
+        tests, steps = population(universe), step_tests(universe)
     if args.route == "pull_request" and not tests and changed:
         # Every tracked file is data of a //:tree check (//.github/scripts:check_private_names among
         # them), so a change always reaches a test: an empty answer means bazel-diff saw less than

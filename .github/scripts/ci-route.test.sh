@@ -264,6 +264,18 @@ CASES = [
          route="named", job="test-browser"),
     Case("named job on a force-march ref by another actor", "workflow_dispatch", "refs/heads/force-march/x",
          actor="someone", inputs={"job": "test-x86_64"}, route="named", job="test-x86_64"),
+    Case("named test-arm64 with labels", "workflow_dispatch", "refs/heads/feature",
+         inputs={"job": "test-arm64", "labels": "//a:x_test //b:y_test"}, route="named", job="test-arm64"),
+    # labels names tests of the named job's class: a dispatch that names no job reads it on no route.
+    Case("labels without a job on main", "workflow_dispatch", "refs/heads/main",
+         inputs={"migration-base": "1" * 40, "labels": "//a:x_test"}, refusal="labels is read only beside job"),
+    Case("labels beside two-builds-previous", "workflow_dispatch", "refs/heads/feature",
+         inputs={"two-builds-previous": "2" * 40, "labels": "//a:x_test"}, refusal="labels is read only beside job"),
+    Case("labels on the train", "workflow_dispatch", "refs/heads/force-march/train-1", actor="sjawhar",
+         inputs={"labels": "//a:x_test"}, refusal="labels is read only beside job"),
+    # A blank labels is no labels, as targets.py reads it.
+    Case("dispatch of main with blank labels", "workflow_dispatch", "refs/heads/main",
+         inputs={"migration-base": "1" * 40, "labels": " \t"}, route="full"),
     Case("dispatch off main naming nothing", "workflow_dispatch", "refs/heads/feature",
          refusal="must name a job (one of"),
     Case("unknown job off main", "workflow_dispatch", "refs/heads/feature", inputs={"job": "lint"},
@@ -1031,7 +1043,8 @@ class Shape(unittest.TestCase):
         "bypass check's dispatch of main": 36, "release at a tag": 16, "release on a branch": 16,
         "named test-arm64 on a branch": 13, "named test-browser on a branch": 8,
         "named test-x86_64 on a branch": 16, "named job on main": 8,
-        "named job on a force-march ref by another actor": 16,
+        "named job on a force-march ref by another actor": 16, "named test-arm64 with labels": 13,
+        "dispatch of main with blank labels": 36,
         "merge bot staging push": 37, "merge bot staging push re-run": 36,
     }
 

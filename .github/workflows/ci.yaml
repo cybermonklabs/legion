@@ -141,6 +141,7 @@ jobs:
         id: route
         env:
           CI_JOB: ${{ inputs.job }}
+          CI_LABELS: ${{ inputs.labels }}
           TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
         run: |
           mkdir -p "$RUNNER_TEMP/ci-targets"
@@ -219,7 +220,7 @@ jobs:
             impacted=(--impacted "$RUNNER_TEMP/ci-targets/impacted.txt" --base "$base")
           fi
           bazel run //tools/bazelci/cmd/ci-executed -- --workspace "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/ci-targets/ci-executed.json"
-          .github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" --labels "$CI_LABELS" --execution "$RUNNER_TEMP/ci-targets/ci-executed.json" "${impacted[@]}" --out "$RUNNER_TEMP/ci-targets"
+          .github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" --labels="$CI_LABELS" --execution "$RUNNER_TEMP/ci-targets/ci-executed.json" "${impacted[@]}" --out "$RUNNER_TEMP/ci-targets"
       # A re-run of targets uploads the selection again in the same run, where an artifact of
       # that name stays from the attempt before; overwrite deletes it first, as upload-artifact
       # refuses a name the run already holds. The legs and ci-ok then read the one left, this

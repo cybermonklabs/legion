@@ -34,10 +34,14 @@
 # before it; with no such test there is no image leg; every selected label is in exactly one leg; and
 # a reader outside the x86_64 class refuses.
 # The named route's labels: a dispatch that names labels selects exactly them, partitioned as
-# usual; one refusal names each label it cannot run and why, whichever stage finds it: a target
+# usual; one refusal names each label it cannot run and why, whichever stage finds it: a word that
+# holds query syntax (a quote, a parenthesis, a comma, an operator), before any query, a target
 # pattern, a label of no target or no package (read from Bazel's own report), a label of another
-# class, one that is no test, a held inner, a graph audit or a rig executable; it refuses labels on
-# any other route; an empty or blank labels writes, on every route, the same files as no labels at all.
+# class, one that is no test, a held inner, a graph audit or a rig executable (a binary of a rig
+# collector, whatever its kind); a label query that fails naming no label keeps the reasons found
+# before it; a labels value that starts with - is refused by name, passed as ci.yaml passes it
+# (--labels=<value>); it refuses labels on any other route; an empty or blank labels writes, on
+# every route, the same files as no labels at all.
 # The slow tag alone keeps a test off pull requests: the table places no test.
 # impacted: bazel-diff's invocation over a worktree of the base, the worktree removed after, the
 # whole graph where the commits name different Bazel versions, and the head job's actual home rc
@@ -64,9 +68,10 @@ IMPACTED = HERE / "impacted.sh"
 FAKE_BAZEL = textwrap.dedent(r'''
     #!/usr/bin/env python3
     """A `bazel query --output=xml --query_file=<file>` over the fixture graph in FAKE_GRAPH,
-    answering the shapes targets.py sends (and --output=label for the CI tools' dependencies), and
-    logging each query to FAKE_LOG. Where FAKE_STDERR names a file, it prints that file and exits
-    FAKE_EXIT, as a real job's query did."""
+    answering the shapes targets.py sends (and --output=label for the CI tools' dependencies, the
+    labels --labels names and the rig executables among them), and logging each query to FAKE_LOG.
+    Where FAKE_STDERR names a file, it prints that file and exits FAKE_EXIT, as a real job's query
+    did."""
     import json, os, re, sys
     from xml.sax.saxutils import quoteattr
     args = sys.argv[1:]
@@ -86,6 +91,7 @@ FAKE_BAZEL = textwrap.dedent(r'''
     failed = 3 if keep_going else 7
     def is_test(label):
         return graph[label]["kind"].endswith("_test")
+    rig = {item for rule in graph.values() if rule["kind"] == "rig_binaries" for item in rule.get("binaries", [])}
     def listed(expression):
         return re.findall(r'"([^"]+)"', expression)
     def report_missing(missing):
@@ -98,6 +104,10 @@ FAKE_BAZEL = textwrap.dedent(r'''
                              f"'{package}' defined by /work/{package}/BUILD.bazel\n")
         sys.exit(failed)
     if "--output=label" in args:
+        rig_of = re.fullmatch(r'(set\(.*\)) intersect labels\(binaries, kind\("\^rig_binaries rule\$", //\.\.\.\)\)', text)
+        if rig_of:
+            print("\n".join(sorted(set(listed(rig_of.group(1))) & rig)))
+            sys.exit(0)
         match = re.fullmatch(r'kind\("source file", deps\((set\(.*\))\)\) \+ buildfiles\(deps\(\1\)\)', text)
         if not match and not text.startswith("set("):
             sys.exit(f"fake bazel: unexpected label query {text!r}")
@@ -119,7 +129,6 @@ FAKE_BAZEL = textwrap.dedent(r'''
     if match:
         labels = universe_tests(match.group(1))
         labels = [label for label in labels if not ({"ci-inner", "ci-service-inner", "ci-step"} & set(graph[label].get("tags", [])))]
-        rig = {item for rule in graph.values() if rule["kind"] == "rig_binaries" for item in rule.get("binaries", [])}
         labels = [label for label in labels if label not in rig]
     elif steps:
         labels = [label for label in universe_tests(steps.group(1)) if "ci-step" in graph[label].get("tags", [])]
@@ -340,7 +349,8 @@ class Graph:
         if job:
             args += ["--job", job]
         if labels is not None:
-            args += ["--labels", labels]
+            # One argument, as ci.yaml's targets job passes it, so a value that starts with - is a value.
+            args += [f"--labels={labels}"]
         if impacted is not None:
             path = self.tmp / "impacted.txt"
             path.write_text("".join(f"{line}\n" for line in impacted))
@@ -757,7 +767,8 @@ class Labels(unittest.TestCase):
         fixture = dict(GRAPH)
         fixture["//a:service_test_run"] = {"kind": "sh_test", "tags": ["manual", "ci-service-inner"]}
         fixture["//a:rig_binary"] = {"kind": "go_test", "tags": ["manual"]}
-        fixture["//a:rig_test_binaries"] = {"kind": "rig_binaries", "binaries": ["//a:rig_binary"]}
+        fixture["//a:rig_tool"] = {"kind": "go_binary"}
+        fixture["//a:rig_test_binaries"] = {"kind": "rig_binaries", "binaries": ["//a:rig_binary", "//a:rig_tool"]}
         fixture["//a:suite"] = {"kind": "test_suite"}
         fixture["//a:fixture.json"] = {"kind": "source file"}
         fixture["//packages/envoy:smoke_image"] = {"kind": "sh_test",
@@ -780,6 +791,10 @@ class Labels(unittest.TestCase):
             ("test-arm64", "//a:graph_audit_test", "//a:graph_audit_test is left out of the route (graph-audit)"),
             ("test-x86_64", "//packages/envoy:smoke_image", "//packages/envoy:smoke_image is left out of the route (ci-shared-image)"),
             ("test-arm64", "//a:rig_binary", "//a:rig_binary is an executable a rig_binaries collector holds"),
+            ("test-arm64", "//a:rig_tool", "//a:rig_tool is an executable a rig_binaries collector holds"),
+            ("test-arm64", '//a:arm_test"+"//x:x86_test', "//a:arm_test\"+\"//x:x86_test is no label: it holds '\"', '+'"),
+            ("test-arm64", "set(//a:arm_test)", "set(//a:arm_test) is no label: it holds '(', ')'"),
+            ("test-arm64", "//a:x,y", "//a:x,y is no label: it holds ','"),
         ):
             with self.subTest(label=label):
                 graph = Graph(fixture)
@@ -800,6 +815,49 @@ class Labels(unittest.TestCase):
             self.assertIn(why, mixed.stderr)
         self.assertNotIn("//a:arm_test is", mixed.stderr)
         self.assertEqual(mixed.stderr.count("::error::"), 1, mixed.stderr)
+
+    def test_a_word_of_query_syntax_is_no_label_and_runs_no_query(self):
+        # Each label goes into the query between double quotes (quoted_set): a quote, a parenthesis,
+        # a comma or an operator in a word would change that query, so such a word is refused by
+        # name before any query runs.
+        graph = Graph()
+        result = self.named(graph, "test-arm64", '//a:arm_test"+"//x:x86_test //a:x)')
+        self.assertEqual(result.returncode, 1, graph.stderr)
+        self.assertIn("//a:arm_test\"+\"//x:x86_test is no label: it holds '\"', '+'", graph.stderr)
+        self.assertIn("//a:x) is no label: it holds ')'", graph.stderr)
+        self.assertEqual(graph.stderr.count("::error::"), 1, graph.stderr)
+        self.assertEqual(graph.queries(), [])
+
+    def test_a_label_query_that_names_no_label_keeps_the_reasons_found_before_it(self):
+        # The label query fails on a BUILD file error that names no label: the one refusal holds
+        # Bazel's error beside the reason read_labels found first.
+        graph = Graph()
+        stderr = graph.tmp / "label-query.stderr"
+        stderr.write_text("ERROR: /work/a/BUILD.bazel:3:1: name 'oops' is not defined\n"
+                          "ERROR: Evaluation of query \"set(\\\"//a:arm_test\\\")\" failed due to BUILD file errors\n")
+        saved = dict(os.environ)
+        os.environ.update(FAKE_STDERR=str(stderr), FAKE_EXIT="7")
+        try:
+            result = self.named(graph, "test-arm64", "//a:all //a:arm_test")
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+        self.assertEqual(result.returncode, 1, graph.stderr)
+        line = next(line for line in graph.stderr.splitlines() if line.startswith("::error::"))
+        self.assertIn("--labels names what a dispatch of test-arm64 cannot run: //a:all is a target pattern", line)
+        self.assertIn('bazel query exited 7 on set("//a:arm_test"): ERROR: /work/a/BUILD.bazel:3:1: name \'oops\' is '
+                      'not defined', line)
+        self.assertEqual(graph.stderr.count("::error::"), 1, graph.stderr)
+
+    def test_labels_that_start_with_a_dash_are_refused_by_name(self):
+        # ci.yaml passes the input as --labels=<value>, so a value that starts with - reaches
+        # read_labels rather than argparse, which would read it as an option and exit 2 with no
+        # ::error::.
+        graph = Graph()
+        result = self.named(graph, "test-arm64", "-//a:arm_test")
+        self.assertEqual(result.returncode, 1, graph.stderr)
+        self.assertIn("::error::--labels names what a dispatch of test-arm64 cannot run: -//a:arm_test is no label "
+                      "of this repository", graph.stderr)
 
     def test_bazels_own_report_of_a_missing_target_and_package_names_each(self):
         graph = Graph()
