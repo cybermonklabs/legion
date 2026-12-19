@@ -1,0 +1,24 @@
+-- token_write is the id of the write that last set a hold's token: the take's, or a SetToken's
+-- (duty.Hold.SetToken). A token write lands only while the row records the id of a write of its own
+-- hold that it expects, the last one it saw land or one that got no answer, so a statement the
+-- holder gave up on that the database runs after a later write or a later take finds another id
+-- and changes nothing, whatever token that later write recorded. A compare on the token's value
+-- alone let such a statement in where the later write put back the very token it expected, and a
+-- delivery intake's late record of its deliver subject then erased the take-over start in it. Null
+-- is no write of a hold that takes with this column, as every row written before it has; a holder
+-- writes only rows it took, and its take sets the id.
+--
+-- A nullable column with no default: adding it rewrites no row and holds ACCESS EXCLUSIVE on
+-- duty_holds only for the catalog write. The release before this one names its columns in every
+-- statement on the table, so it neither reads nor writes token_write, which is what a rolling update
+-- requires of a migration (cmd/dispatch/README.md, "Database migrations"); a holder of that release
+-- and a holder of this one are different holders, which the holder guard keeps apart.
+--
+-- Rolling Dispatch back past it is an image rollback alone. By hand, with no process of a release
+-- that carries it serving, the column goes with
+--   alter table duty_holds drop column token_write;
+--   delete from schema_migrations where version = 20261219060036;
+-- after which a late token write of a hold can land on a later write of the same hold again. With
+-- the version row deleted, the next boot of a release that carries this migration adds the column
+-- again, empty.
+alter table duty_holds add column token_write uuid;

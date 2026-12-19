@@ -636,6 +636,90 @@ func TestARenewalThatLandsAfterALapseLeavesTheNameFree(t *testing.T) {
 	mustTakeHold(t, second.Pool, uuid.New(), standby)
 }
 
+// lateTokenWrite is a hold's pool whose first token write (SetToken's statement) reaches the
+// database only once the test lets it go, after the holder has given it up: SetToken is answered
+// with its context's end as soon as that context ends, and the statement is sent afterwards on a
+// context of its own, as one the holder had sent before its cancel and the database ran later.
+// landed carries that send's error. All other statements reach the database at once.
+type lateTokenWrite struct {
+	duty.Holds
+	reached, release chan struct{}
+	landed           chan error
+	once             sync.Once
+}
+
+func (l *lateTokenWrite) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	held := false
+	if sql == duty.SetHoldToken {
+		l.once.Do(func() { held = true })
+	}
+	if !held {
+		return l.Holds.Exec(ctx, sql, args...)
+	}
+	close(l.reached)
+	go func() {
+		<-l.release
+		_, err := l.Holds.Exec(context.Background(), sql, args...)
+		l.landed <- err
+	}()
+	<-ctx.Done()
+	return pgconn.CommandTag{}, ctx.Err()
+}
+
+// A token write the holder gave up on can still reach the database after later writes of the same
+// hold: a try of a delivery intake's record of its deliver subject that ran out of its bound while
+// its statement was on its way, and then the record of a take-over's start. The late write must not
+// replace the start: the next holder would read no start and create its durable after the stream's
+// last message. The test gives up the hold's first write and lets it reach the database last, after
+// the rows' later writes. In the second row the later write puts back the very token the hold took
+// with, as a take-over does when a binding's every record got no answer and the take-over after it
+// computes the same start (d.recorded is not advanced): a late write that compared tokens by value
+// would still find a token it expected.
+func TestATokenWriteAHoldGaveUpLeavesTheTokenItWroteLater(t *testing.T) {
+	t.Parallel()
+	const took = "deliver.old start=3"
+	for _, row := range []struct {
+		name  string
+		later []string
+	}{
+		{"a later start", []string{"deliver.new", "deliver.new start=7"}},
+		{"the token the hold took with, written back", []string{took}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			db := &lateTokenWrite{Holds: database.Pool, reached: make(chan struct{}), release: make(chan struct{}), landed: make(chan error, 1)}
+			// The hold renews on a fake clock the test never moves, so only the test's statements write.
+			opts := duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second, Token: took, Clock: clocktest.New(tickDue)}
+			ctx := context.Background()
+			hold := mustTakeHold(t, db, uuid.New(), opts)
+
+			abandoned, giveUp := context.WithCancel(ctx)
+			gaveUp := make(chan error, 1)
+			go func() { gaveUp <- hold.SetToken(abandoned, "deliver.new") }()
+			testwait.Receive(t, "the hold's first token write to reach the wrapper", db.reached)
+			giveUp()
+			if err := testwait.Receive(t, "the given-up token write to answer", gaveUp); err == nil {
+				t.Fatal("control: the given-up token write answered no error, so it was not given up")
+			}
+			for _, token := range row.later {
+				if err := hold.SetToken(ctx, token); err != nil {
+					t.Fatalf("write %q: %v", token, err)
+				}
+			}
+			last := row.later[len(row.later)-1]
+
+			close(db.release)
+			if err := testwait.Receive(t, "the given-up token write to reach the database", db.landed); err != nil {
+				t.Fatalf("the late token write: %v", err)
+			}
+			if _, token, _ := holdRow(t, database.Pool); token != last {
+				t.Fatalf("token = %q after the given-up write landed last, want %q, which the hold wrote after it", token, last)
+			}
+		})
+	}
+}
+
 // The token the take records reads back, SetToken replaces it, and SetToken on a row another holder
 // has taken changes nothing and reports the loss. The TTL is testwait.PastTheRun, so the hold is
 // live for the first SetToken however long a loaded machine starves its renewals.

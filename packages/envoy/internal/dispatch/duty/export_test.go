@@ -24,6 +24,9 @@ const (
 	// RenewHold is a hold's renewal statement, so a test can pick it out among the statements
 	// a hold sends.
 	RenewHold = renewHold
+	// SetHoldToken is a hold's token write (SetToken), so a test can pick it out among the
+	// statements a hold sends.
+	SetHoldToken = setHoldToken
 	// ReadPeriod is the SQL statement that reads whether a period has been served.
 	ReadPeriod = readPeriod
 )
