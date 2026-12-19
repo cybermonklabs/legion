@@ -86,8 +86,8 @@ func TestAJobWorkflowPathEndsAtTheLastBranchMark(t *testing.T) {
 // result entry's workflow at the default branch reads with its workflow named as the job's,
 // <repository>/<path>@refs/heads/main, and the commit of that file the job ran, which is not the
 // commit the run tested. The defect it catches: a run whose workflow is read as the branch's own
-// copy of the file, the copy no job ran. A run whose job's workflow commit is missing or not 40
-// lowercase hex digits is refused naming job_workflow_sha, and one whose job's workflow is at a
+// copy of the file, the copy no job ran. A run whose job's workflow commit is missing or not a whole
+// commit id is refused naming job_workflow_sha, and one whose job's workflow is at a
 // commit rather than a branch is refused naming job_workflow_ref.
 func TestARunCarriesTheJobsWorkflowAtTheCommitThatRan(t *testing.T) {
 	const (
@@ -112,7 +112,7 @@ func TestARunCarriesTheJobsWorkflowAtTheCommitThatRan(t *testing.T) {
 	for name, sha := range map[string]string{"no job_workflow_sha": "", "a short job_workflow_sha": ran[:7], "an upper-case job_workflow_sha": "89ABCDEF0123456789ABCDEF0123456789ABCDEF"} {
 		spoiled := run
 		spoiled.JobWorkflowSHA = sha
-		if _, err := oauthwire.ParseCIRun(spoiled); err == nil || !strings.Contains(err.Error(), "job_workflow_sha claim is not 40 lowercase hex digits") {
+		if _, err := oauthwire.ParseCIRun(spoiled); err == nil || !strings.Contains(err.Error(), "job_workflow_sha claim is not 40 lowercase hex characters") {
 			t.Errorf("ParseCIRun(a run with %s) = %v, want a refusal naming job_workflow_sha", name, err)
 		}
 	}
