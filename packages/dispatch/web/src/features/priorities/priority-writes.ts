@@ -10,9 +10,9 @@ import { isConflict } from "../writes/conflicts";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { EVERY_WRITE } from "../writes/write-groups";
 import {
   defineWriteKind,
-  EVERY_WRITE,
   ofKind,
   useWriteSelection,
   useWrites,

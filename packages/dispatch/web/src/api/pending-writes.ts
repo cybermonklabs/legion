@@ -31,6 +31,23 @@ export interface KeyedMutationFilters {
  *  is `pending` (`KeyedMutationFilters`). */
 export type PendingMutationFilters = Omit<KeyedMutationFilters, "status">;
 
+/** The part of a reader's filters that says whose mutations it reads (`KeyedMutationFilters`):
+ *  the index finds them by it alone (`placeOf`). */
+type KeyFilters = Pick<KeyedMutationFilters, "exact" | "mutationKey">;
+
+/** Where the index holds the mutations a reader reads (`placeOf`): under the key whose hash is
+ *  `hash`, or with `exact` at that key alone. */
+interface Place {
+  readonly exact: boolean;
+  readonly hash: string;
+}
+
+/** Where the index holds the mutations `filters` name: the one place a reader's key is hashed
+ *  (`hashKey`) and its `exact` read. */
+function placeOf({ exact, mutationKey }: KeyFilters): Place {
+  return { exact: exact ?? false, hash: hashKey(mutationKey) };
+}
+
 /** One key of the index (`MutationsByKey`): the mutations under it, and their readers. */
 interface Bucket {
   /** Each mutation whose key begins with this key, a mutation of this key itself included, in
@@ -79,25 +96,24 @@ class MutationsByKey {
     cache.subscribe((event) => this.#heard(event));
   }
 
-  /** The mutations under the key whose hash is `keyHash` (`hashKey`), or with `exact` the
-   *  mutations of that key alone, in the order the cache made them: the one way a reader of
-   *  pending writes reads them. */
-  read(keyHash: string, exact: boolean): ReadonlySet<Mutation> {
-    const bucket = this.#buckets.get(keyHash);
+  /** The mutations held at `place` (`placeOf`), in the order the cache made them: the one way a
+   *  reader of pending writes reads them. */
+  read({ exact, hash }: Place): ReadonlySet<Mutation> {
+    const bucket = this.#buckets.get(hash);
     if (bucket === undefined) return NONE;
     return exact ? bucket.at : bucket.under;
   }
 
-  /** Tells `reader` of every change of a mutation that `read(keyHash, exact)` gives, after the
-   *  index has taken the change: each that comes into the cache or leaves it, and each change of
-   *  its state or of its observers. */
-  subscribe(keyHash: string, exact: boolean, reader: () => void): () => void {
-    const bucket = this.#bucket(keyHash);
+  /** Tells `reader` of every change of a mutation that `read(place)` gives, after the index has
+   *  taken the change: each that comes into the cache or leaves it, and each change of its state
+   *  or of its observers. */
+  subscribe({ exact, hash }: Place, reader: () => void): () => void {
+    const bucket = this.#bucket(hash);
     const readers = exact ? bucket.atReaders : bucket.underReaders;
     readers.add(reader);
     return () => {
       readers.delete(reader);
-      this.#dropIfEmpty(keyHash, bucket);
+      this.#dropIfEmpty(hash, bucket);
     };
   }
 
@@ -208,8 +224,9 @@ const indexes = new WeakMap<QueryClient, MutationsByKey>();
 
 /** The index of `client`'s mutation cache by key: one per client, made as it is first read, as
  *  the holds through reads are (`boundHoldsOf`), and kept while the client lives, hearing every
- *  change of its cache. A listener of the cache that reads pending writes as it hears a change
- *  makes the index first, so the index has taken each change before that listener reads it. */
+ *  change of its cache. A reader reads it through the functions below, and a listener of the
+ *  cache that reads pending writes as it hears a change subscribes through
+ *  `subscribeToMutationCache`. */
 export function mutationsByKeyOf(client: QueryClient): MutationsByKey {
   let index = indexes.get(client);
   if (index === undefined) {
@@ -217,6 +234,29 @@ export function mutationsByKeyOf(client: QueryClient): MutationsByKey {
     indexes.set(client, index);
   }
   return index;
+}
+
+/** Tells `reader` of every change of a mutation of `client` that `filters` name, after the index
+ *  has taken the change: each that comes into the cache or leaves it, and each change of its
+ *  state or of its observers. */
+export function subscribeToPendingMutations(
+  client: QueryClient,
+  filters: KeyFilters,
+  reader: () => void
+): () => void {
+  return mutationsByKeyOf(client).subscribe(placeOf(filters), reader);
+}
+
+/** Tells `listener` of every change of `client`'s mutation cache from now on, each after the
+ *  index of the cache by key has taken it: the index is made first, so it hears each change
+ *  before `listener` does, and a read of pending writes inside `listener` reads them as the
+ *  change left them. */
+export function subscribeToMutationCache(
+  client: QueryClient,
+  listener: (event: MutationCacheNotifyEvent) => void
+): () => void {
+  mutationsByKeyOf(client);
+  return client.getMutationCache().subscribe(listener);
 }
 
 /** What `select` makes of each mutation of `entries` in `status` that `predicate` keeps, in their
@@ -251,20 +291,14 @@ function anyPendingIn(
 /** The mutations of `client` that `filters` keep, in the order the cache made them, read now: what
  *  `getMutationCache().findAll(filters)` answers, read through the index. */
 export function findMutations(client: QueryClient, filters: KeyedMutationFilters): Mutation[] {
-  const entries = mutationsByKeyOf(client).read(
-    hashKey(filters.mutationKey),
-    filters.exact ?? false
-  );
+  const entries = mutationsByKeyOf(client).read(placeOf(filters));
   return selected(entries, filters, (mutation) => mutation);
 }
 
 /** Whether any mutation of `client` that `filters` keep is pending now: what
  *  `isMutating(filters) > 0` answers, read through the index. */
 export function anyPendingMutation(client: QueryClient, filters: PendingMutationFilters): boolean {
-  const entries = mutationsByKeyOf(client).read(
-    hashKey(filters.mutationKey),
-    filters.exact ?? false
-  );
+  const entries = mutationsByKeyOf(client).read(placeOf(filters));
   return anyPendingIn(entries, filters.predicate);
 }
 
@@ -272,9 +306,9 @@ export function anyPendingMutation(client: QueryClient, filters: PendingMutation
  *  them, kept by a subscription of the reading's own. A reader drawn for another key makes a
  *  reading of that key, so no render changes what another key's subscription reads. */
 interface Reading<T> {
-  readonly exact: boolean;
-  readonly hash: string;
   readonly index: MutationsByKey;
+  /** Where `index` holds the key's mutations. */
+  readonly place: Place;
   /** What the newest committed render makes of the key's mutations. */
   read: (entries: ReadonlySet<Mutation>) => T;
   /** What `read` made of the key's mutations last, as `useSyncExternalStore` reads it. */
@@ -284,31 +318,28 @@ interface Reading<T> {
   readonly subscribe: (onStoreChange: () => void) => () => void;
 }
 
-/** The reading of the mutations under the key whose hash is `hash`, or of that key alone with
- *  `exact`, in `index`, as `read` makes them now. */
+/** The reading of the mutations `index` holds at `place`, as `read` makes them now. */
 function keyedReading<T>(
   index: MutationsByKey,
-  hash: string,
-  exact: boolean,
+  place: Place,
   read: (entries: ReadonlySet<Mutation>) => T
 ): Reading<T> {
   // What `read` made last, sharing each part that did not change with what it made before
   // (`replaceEqualDeep`).
-  let value = read(index.read(hash, exact));
+  let value = read(index.read(place));
   const reading: Reading<T> = {
-    exact,
-    hash,
     index,
+    place,
     read,
     snapshot: () => value,
     subscribe: (onStoreChange) => {
       const refresh = () => {
-        const next = replaceEqualDeep(value, reading.read(index.read(hash, exact)));
+        const next = replaceEqualDeep(value, reading.read(index.read(place)));
         if (next === value) return;
         value = next;
         notifyManager.schedule(onStoreChange);
       };
-      const unsubscribe = index.subscribe(hash, exact, refresh);
+      const unsubscribe = index.subscribe(place, refresh);
       // A change between the render that read the key and this subscription told no one.
       refresh();
       return unsubscribe;
@@ -318,12 +349,12 @@ function keyedReading<T>(
 }
 
 /**
- * What `read` makes of the mutations under `mutationKey`, or of that key alone with `exact`, as
- * `useMutationState` gives it: made again only as one of those mutations changes, sharing each
- * part that did not change with what it made before, and drawn again through TanStack's
- * `notifyManager` where it changed. It is read as the hook is first drawn and as the key changes.
- * A change of `read` alone shows from the next change of one of the key's mutations, as a change
- * of `useMutationState`'s options does.
+ * What `read` makes of the mutations `filters` name (`placeOf`), as `useMutationState` gives it:
+ * made again only as one of those mutations changes, sharing each part that did not change with
+ * what it made before, and drawn again through TanStack's `notifyManager` where it changed. It is
+ * read as the hook is first drawn and as the key changes. A change of `read` alone shows from the
+ * next change of one of those mutations, where `useMutationState` takes changed options at the
+ * next change of any mutation in the cache.
  *
  * A render drawn for another key makes a reading of its own, and the reading of the last
  * committed render, with its subscription, goes on as it was until React commits the new one. A
@@ -331,22 +362,18 @@ function keyedReading<T>(
  * reader hearing and showing its own key, as `useMutationState` does, which takes its options
  * only from a committed render.
  */
-function useKeyedRead<T>(
-  mutationKey: MutationKey,
-  exact: boolean,
-  read: (entries: ReadonlySet<Mutation>) => T
-): T {
+function useKeyedRead<T>(filters: KeyFilters, read: (entries: ReadonlySet<Mutation>) => T): T {
   const index = mutationsByKeyOf(useQueryClient());
-  const hash = hashKey(mutationKey);
+  const place = placeOf(filters);
   const ref = useRef<Reading<T> | null>(null);
   const committed = ref.current;
   const reading =
     committed !== null &&
     committed.index === index &&
-    committed.hash === hash &&
-    committed.exact === exact
+    committed.place.hash === place.hash &&
+    committed.place.exact === place.exact
       ? committed
-      : keyedReading(index, hash, exact, read);
+      : keyedReading(index, place, read);
   // The render's reading and `read` become the reader's as React commits the render, before every
   // layout effect of that commit: a render React throws away changes neither.
   useInsertionEffect(() => {
@@ -365,15 +392,11 @@ export function useKeyedMutationState<TResult>({
   readonly filters: KeyedMutationFilters;
   readonly select: (mutation: Mutation) => TResult;
 }): TResult[] {
-  return useKeyedRead(filters.mutationKey, filters.exact ?? false, (entries) =>
-    selected(entries, filters, select)
-  );
+  return useKeyedRead(filters, (entries) => selected(entries, filters, select));
 }
 
 /** Whether any mutation that `filters` keep is pending: what `useIsMutating(filters) > 0` gives,
  *  read through the index (`useKeyedRead`). */
 export function useAnyPendingMutation(filters: PendingMutationFilters): boolean {
-  return useKeyedRead(filters.mutationKey, filters.exact ?? false, (entries) =>
-    anyPendingIn(entries, filters.predicate)
-  );
+  return useKeyedRead(filters, (entries) => anyPendingIn(entries, filters.predicate));
 }

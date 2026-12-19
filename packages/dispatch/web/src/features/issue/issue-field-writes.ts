@@ -9,7 +9,11 @@ import {
 
 import { issuePatchRequest, type WriteRequest } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
-import { anyPendingMutation, findMutations, mutationsByKeyOf } from "../../api/pending-writes";
+import {
+  anyPendingMutation,
+  findMutations,
+  subscribeToMutationCache,
+} from "../../api/pending-writes";
 import { boardMoveMutationKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Issue, IssuePriority } from "../../api/types";
@@ -799,10 +803,7 @@ function begin(client: QueryClient, writes: Writes): Watch {
     });
   });
   writes.onOutcome((outcome) => ended(client, watch, outcome));
-  // The index of the cache by key, made first, takes each change of the cache before this
-  // listener reads the board moves through it (`pendingMoves`, `moving`).
-  mutationsByKeyOf(client);
-  client.getMutationCache().subscribe((event) => {
+  subscribeToMutationCache(client, (event) => {
     // An observer's change of options names no mutation while the observer has made none,
     // whatever the event's type says.
     const move: BoardMove | undefined = event.mutation;

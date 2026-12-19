@@ -21,7 +21,8 @@ import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { SendExpiredError, SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
-import { EVERY_WRITE, useWriteSelection, useWrites } from "../writes/write-store";
+import { EVERY_WRITE } from "../writes/write-groups";
+import { useWriteSelection, useWrites } from "../writes/write-store";
 import { DISCARD_LABEL } from "../writes/write-words";
 import {
   type BroadcastSend,

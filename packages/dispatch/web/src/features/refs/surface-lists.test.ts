@@ -2425,16 +2425,10 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "text",
   },
   {
-    file: `${FEATURES}/writes/write-store.ts`,
+    file: `${FEATURES}/writes/write-groups.ts`,
     holds:
-      "the surface subject a reader picks writes by (`WritePick`), the dashboard's own key for a surface such as `answer:<ask id>`, which the store names the group of those writes by (`groupOf`), drawn nowhere",
+      "the surface subject a reader picks writes by (`WritePick`), the dashboard's own key for a surface such as `answer:<ask id>`, which names the group of those writes (`groupOf`), drawn nowhere",
     written: "pick.subject",
-  },
-  {
-    file: `${FEATURES}/writes/write-store.ts`,
-    holds:
-      "the surface subject a write is drawn for (`WriteSpec.subject`), the dashboard's own key for a surface such as `answer:<ask id>`, which the store names one group the write sits in by (`groupsOf`), drawn nowhere",
-    written: "write.subject",
   },
 ];
 

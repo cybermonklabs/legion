@@ -34,14 +34,8 @@ import {
 } from "./keyed-write";
 import { StopTrying } from "./StopTrying";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
-import {
-  EVERY_WRITE,
-  ofKind,
-  useWriteSelection,
-  useWrites,
-  type Write,
-  writeDraft,
-} from "./write-store";
+import { EVERY_WRITE } from "./write-groups";
+import { ofKind, useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
 import { DISCARD_LABEL } from "./write-words";
 
 /** A legacy edit only reads on take-up and retry. Even if its kept presentation is the shell's,

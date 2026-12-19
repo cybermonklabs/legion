@@ -12,6 +12,7 @@ import { createElement, type ReactNode } from "react";
 
 import { signedInClient } from "../__tests__/reloaded-write";
 import { ApiError, api } from "../api/client";
+import { mutationsByKeyOf } from "../api/pending-writes";
 import { heldSends, useHeldSendsTo, useHeldSendsUnder } from "../features/conversation/held-sends";
 import { useComposerSend } from "../features/conversation/useComposerSend";
 import { useAsksTakenOut } from "../features/inbox/outstanding-answers";
@@ -27,13 +28,11 @@ import { useSending } from "./useSending";
 // reader of held comment edits each thread card has (`useHeldSendsUnder`), and each session's
 // reader of its held sends (`useHeldSendsTo`).
 //
-// The file imports only modules that a build whose readers search the whole cache
-// (`MutationCache.findAll`) has too, so it measures such a build unchanged: the index those
-// readers read through instead (`api/pending-writes.ts`) is loaded where the build has one
-// (`loadPendingWrites`). So too a build whose store hands each of its readers every write it
-// holds: its readers are counted through that list alone, where a store that hands each reader
-// only the writes it picks is counted through its picks too, and through each write its lookup
-// for a pick reads (`countStoreReads`).
+// The readers of pending writes are counted through the index they read (`api/pending-writes.ts`),
+// and through each search of the whole cache (`MutationCache.findAll`) beside it. The store's
+// readers are counted through the whole list (`Writes.rows`), through their picks
+// (`Writes.picked`), and through each write the store's lookup for a pick reads
+// (`countStoreReads`).
 
 /** The holder whose write the first row settles: the first one pressed, whose request goes out
  *  while every later press waits its turn behind it (`KeyedWriteHolder`). */
@@ -119,29 +118,6 @@ function withClient(client: QueryClient) {
     createElement(QueryClientProvider, { client }, children);
 }
 
-/** The module of the index of the mutation cache by key that the readers of pending writes read
- *  through, or `undefined` in a build that has none, whose readers search the whole cache. Named
- *  by an inline type import, so that each module the file imports at its top is one such a build
- *  has too. */
-type PendingWrites = typeof import("../api/pending-writes") | undefined;
-
-/** Loads `PendingWrites`. The import is dynamic because a build without the module must still
- *  run this file, and a static import would fail it as it loads. Any other failure to load the
- *  module fails the row. */
-async function loadPendingWrites(): Promise<PendingWrites> {
-  try {
-    return await import("../api/pending-writes");
-  } catch (error) {
-    const absent =
-      typeof error === "object" &&
-      error !== null &&
-      "code" in error &&
-      error.code === "ERR_MODULE_NOT_FOUND";
-    if (absent) return undefined;
-    throw error;
-  }
-}
-
 /** The mutation records the readers read while the cache tells its listeners of one event. */
 interface Reads {
   /** The mutations of the cache each `findAll` read: all of them, at each call. */
@@ -179,9 +155,9 @@ function isSettleOf(event: MutationCacheNotifyEvent, index: number): boolean {
  * tells of from now on, until `stop`. A subscriber of the cache records each event. The count of
  * an event is what is read while the cache tells its listeners of it (`notify`), which they do in
  * that call: each mutation of the cache that a `findAll` reads, and each mutation that the index
- * by key (`pendingWrites`, where the build has one) gives a reader.
+ * by key (`mutationsByKeyOf`) gives a reader.
  */
-function countReads(client: QueryClient, pendingWrites: PendingWrites) {
+function countReads(client: QueryClient) {
   const cache = client.getMutationCache();
   const told: Told[] = [];
   /** The count of the event the cache is telling of now. */
@@ -202,15 +178,13 @@ function countReads(client: QueryClient, pendingWrites: PendingWrites) {
     if (open !== undefined) open.findAll += cache.getAll().length;
     return findAll.call(cache, filters);
   };
-  const index = pendingWrites?.mutationsByKeyOf(client);
-  const read = index?.read;
-  if (index !== undefined && read !== undefined) {
-    index.read = (keyHash, exact) => {
-      const entries = read.call(index, keyHash, exact);
-      if (open !== undefined) open.index += entries.size;
-      return entries;
-    };
-  }
+  const index = mutationsByKeyOf(client);
+  const read = index.read;
+  index.read = (place) => {
+    const entries = read.call(index, place);
+    if (open !== undefined) open.index += entries.size;
+    return entries;
+  };
   const stopListening = cache.subscribe((event) => {
     if (open === undefined) throw new Error("the cache told of an event outside its notify");
     // The count itself, not a copy: a listener the cache tells after this one adds to it.
@@ -222,7 +196,7 @@ function countReads(client: QueryClient, pendingWrites: PendingWrites) {
       stopListening();
       cache.notify = notify;
       cache.findAll = findAll;
-      if (index !== undefined && read !== undefined) index.read = read;
+      index.read = read;
     },
     told,
   };
@@ -245,7 +219,7 @@ interface SettleCost {
  * (`useSending`), answers the request of the first press, and counts what the readers read during
  * each event the cache tells of until the press that waited behind it is out in its place.
  */
-async function costOfSettle(holders: number, pendingWrites: PendingWrites): Promise<SettleCost> {
+async function costOfSettle(holders: number): Promise<SettleCost> {
   const client = signedInClient();
   const wrapper = withClient(client);
   const presses: ((name: string) => void)[] = [];
@@ -278,7 +252,7 @@ async function costOfSettle(holders: number, pendingWrites: PendingWrites): Prom
     readers = render(createElement(PendingReaders, { count: holders, readings }), { wrapper });
     expect(readings).toEqual(Array.from({ length: holders }, () => true));
 
-    const counted = countReads(client, pendingWrites);
+    const counted = countReads(client);
     try {
       await act(async () => {
         requests.get(SETTLED)?.resolve({ name: "renamed" });
@@ -309,7 +283,7 @@ function describeReads(reads: Reads): string {
 
 /** Builds the cached mutations without React holders, so the incoming consumers are the phase's
  *  only mutation readers and any read it counts is a scan of mutations they do not read. */
-async function expectIncomingReadersSkipUnrelated(pendingWrites: PendingWrites): Promise<void> {
+async function expectIncomingReadersSkipUnrelated(): Promise<void> {
   const client = signedInClient();
   const cache = client.getMutationCache();
   const first = Promise.withResolvers<Renamed>();
@@ -332,7 +306,7 @@ async function expectIncomingReadersSkipUnrelated(pendingWrites: PendingWrites):
       Array.from({ length: 1000 }, () => "pending")
     );
     expect(readings).toEqual([{ preparing: false, sending: false, takenOut: false }]);
-    const counted = countReads(client, pendingWrites);
+    const counted = countReads(client);
     try {
       await act(async () => {
         first.resolve({ name: "renamed" });
@@ -365,14 +339,8 @@ async function expectIncomingReadersSkipUnrelated(pendingWrites: PendingWrites):
 }
 
 test("one mutation-cache event with N write holders, N readers of pending writes and N cached mutations makes the readers read at most 2.5 times as many mutations at N = 1,000 as at N = 500", async () => {
-  const pendingWrites = await loadPendingWrites();
-  console.log(
-    pendingWrites === undefined
-      ? "readers read the cache through findAll: this build has no index of pending writes"
-      : "readers read through the index of pending writes (api/pending-writes.ts)"
-  );
-  const small = await costOfSettle(500, pendingWrites);
-  const large = await costOfSettle(1000, pendingWrites);
+  const small = await costOfSettle(500);
+  const large = await costOfSettle(1000);
   for (const { holders, reads, told } of [small, large]) {
     const each = told.map((one) => `${describeEvent(one.event)}: ${describeReads(one.reads)}`);
     console.log(
@@ -406,7 +374,7 @@ test("one mutation-cache event with N write holders, N readers of pending writes
     expect(events.filter((event) => !options.includes(event))).toEqual(changed);
     expect([...options].sort()).toEqual(optionsOf);
   }
-  await expectIncomingReadersSkipUnrelated(pendingWrites);
+  await expectIncomingReadersSkipUnrelated();
 });
 
 /** What the readers of a write store read while it told them of one change. */
@@ -420,10 +388,6 @@ interface StoreReads {
   lookedUp: number;
 }
 
-/** The store's read of the writes one pick picks (`Writes.picked`), or `undefined` in a build
- *  whose store has no picks and hands each of its readers every write it holds (`Writes.rows`). */
-type PickedRead = Writes["picked"] | undefined;
-
 /**
  * Counts the write records `writes`'s readers read from now on, until `stop`. A read is a write
  * record read for a reader, by its selection or by the store's lookup for it.
@@ -431,8 +395,8 @@ type PickedRead = Writes["picked"] | undefined;
  * A reader runs its selection over what the store hands it, so each hand-out counts whole, for
  * each call that makes it, even where the reader runs no selection over it, as one whose writes
  * did not change does with the array it read before: the whole list each `rows()` call hands
- * back, which a reader of every write reads, as each reader does in a build whose store has no
- * picks, and the writes each pick hands back (`Writes.picked`), where the build has picks.
+ * back, which a reader of every write reads, and the writes each pick hands back
+ * (`Writes.picked`).
  *
  * The lookup that finds a pick's writes may read writes it does not hand back, so it is counted
  * from outside the store, however it finds them, as
@@ -480,28 +444,26 @@ function countStoreReads(writes: Writes) {
       return every;
     },
   });
-  const picked = writes.picked as PickedRead;
-  if (picked !== undefined) {
-    writes.picked = (pick) => {
-      if (lookup !== undefined) return picked.call(writes, pick);
-      for (const record of rows()) instrument(record);
-      const read = new Set<Write>();
-      lookup = read;
-      try {
-        const some = picked.call(writes, pick);
-        reads.picked += some.length;
-        reads.lookedUp += read.size;
-        return some;
-      } finally {
-        lookup = undefined;
-      }
-    };
-  }
+  const picked: Writes["picked"] = writes.picked;
+  writes.picked = (pick) => {
+    if (lookup !== undefined) return picked.call(writes, pick);
+    for (const record of rows()) instrument(record);
+    const read = new Set<Write>();
+    lookup = read;
+    try {
+      const some = picked.call(writes, pick);
+      reads.picked += some.length;
+      reads.lookedUp += read.size;
+      return some;
+    } finally {
+      lookup = undefined;
+    }
+  };
   return {
     reads,
     stop: () => {
       Object.defineProperty(writes, "rows", { configurable: true, value: rows });
-      if (picked !== undefined) Reflect.deleteProperty(writes, "picked");
+      Reflect.deleteProperty(writes, "picked");
       for (const [record, fields] of instrumented) {
         for (const [field, value] of Object.entries(fields)) {
           Object.defineProperty(record, field, {

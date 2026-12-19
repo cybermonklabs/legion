@@ -1,7 +1,6 @@
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import {
-  hashKey,
   infiniteQueryOptions,
   keepPreviousData,
   type QueryFunctionContext,
@@ -22,7 +21,7 @@ import {
 } from "./client";
 import { ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
-import { anyPendingMutation, mutationsByKeyOf } from "./pending-writes";
+import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import type {
   DeliveryLiveView,
   DeliveryMeasuresResponse,
@@ -493,10 +492,9 @@ function boardMovesSettled(context: QueryFunctionContext, project: string): Prom
     stop();
     settled.reject(signal.reason);
   };
-  // Told of each change of a board move on the project alone (`mutationsByKeyOf`), which is
-  // every change that can leave none of them pending.
-  const index = mutationsByKeyOf(client);
-  const unsubscribe = index.subscribe(hashKey(filters.mutationKey), false, () => {
+  // Told of each change of a board move on the project alone, which is every change that can
+  // leave none of them pending.
+  const unsubscribe = subscribeToPendingMutations(client, filters, () => {
     if (!anyPendingMutation(client, filters)) {
       stop();
       settled.resolve();

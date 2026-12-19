@@ -32,8 +32,9 @@ import {
   WriteBoundError,
   WriteDiscardedError,
 } from "./keyed-write";
+import type { WritePick } from "./write-groups";
 import { KEPT_SEND_RESUME_MS, type KeptState } from "./write-storage";
-import { defineWriteKind, plainWrite, type Write, type WritePick, Writes } from "./write-store";
+import { defineWriteKind, plainWrite, type Write, Writes } from "./write-store";
 
 /** A page's query client, signed in: the store stamps every write with this login at its press
  *  and resumes only this login's, as the app's does. */

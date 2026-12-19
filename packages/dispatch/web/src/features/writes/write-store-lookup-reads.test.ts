@@ -4,7 +4,8 @@ import type { MutationKey } from "@tanstack/react-query";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { ApiError } from "../../api/client";
 import { heldSends } from "../conversation/held-sends";
-import { plainWrite, type Write, type WritePick, type Writes, writesOf } from "./write-store";
+import type { WritePick } from "./write-groups";
+import { plainWrite, type Write, type Writes, writesOf } from "./write-store";
 
 // A reader of one subject or one key prefix reads only the writes it picks on a change of the
 // store: a read is every write record read for it, by its selection or by the store's lookup for

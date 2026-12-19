@@ -33,6 +33,7 @@ import {
   SendStoppedError,
   stoppedWriteNote,
 } from "./keyed-write";
+import type { WritePick } from "./write-groups";
 import {
   isLive,
   plainWrite,
@@ -40,7 +41,6 @@ import {
   useWrites,
   type Write,
   type WriteKind,
-  type WritePick,
 } from "./write-store";
 
 /** A write a surface makes for the reader: `useMutation`'s options, but for `mutationFn`, which

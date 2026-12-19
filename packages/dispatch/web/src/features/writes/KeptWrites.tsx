@@ -8,7 +8,8 @@ import {
 } from "../../theme/shell-classes";
 import { discardWrite } from "./discard-write";
 import { SendInterruptedError, SendStoppedError } from "./keyed-write";
-import { EVERY_WRITE, useWriteSelection, useWrites, type Write } from "./write-store";
+import { EVERY_WRITE } from "./write-groups";
+import { useWriteSelection, useWrites, type Write } from "./write-store";
 import { DISCARD_LABEL, notConfirmedRowText } from "./write-words";
 
 /** The writes a signed-out page still keeps for their person: every one they can see that
