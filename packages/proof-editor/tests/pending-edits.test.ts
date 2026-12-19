@@ -421,7 +421,7 @@ test("a key IndexedDB holds and this tab's memory holds parked is listed once an
   const update = edit(84, "kept twice");
   await writer.record(update).written;
   const key = newFormKey(artifact, 84, 1);
-  await keepInMemory(artifact, [{ key, update }], 0, alice);
+  await keepInMemory(artifact, [{ key, mayBeStored: true, update }], 0, alice);
 
   const read = await readKeptRows(artifact, "alice");
   const listed = (await listKeptDocuments("alice")).find((entry) => entry.artifactId === artifact);
@@ -440,7 +440,7 @@ test("a tally read while a Discard runs counts no kept edit once the Discard has
   const update = edit(85, "discarded");
   await writer.record(update).written;
   const key = newFormKey(artifact, 85, 1);
-  await keepInMemory(artifact, [{ key, update }], 0, alice);
+  await keepInMemory(artifact, [{ key, mayBeStored: true, update }], 0, alice);
   const reader = await open(artifact, 9, 0, alice);
   expect(await reader.tally()).toEqual({ count: 0, kept: 1, oldestAt: undefined });
 
@@ -460,7 +460,7 @@ test("a v36.7.0 row this tab keeps in memory under one login is listed and count
   const update = edit(86, "kept by alice");
   await putOldFormRow({ artifactId: artifact, at: 1, clientId: 86, seq: 1, update });
   const key: PendingKey = [artifact, 86, 1];
-  await keepInMemory(artifact, [{ key, update }], 0, alice);
+  await keepInMemory(artifact, [{ key, mayBeStored: true, update }], 0, alice);
 
   const read = await readKeptRows(artifact, bob.login);
   const reader = await open(artifact, 9, 0, bob);
@@ -496,6 +496,31 @@ test("discarding deletes exactly the keys it is given, in either form", async ()
     [true, 91, 1],
     [true, 92, 1],
   ]);
+});
+
+// A Discard whose open the browser refuses deletes nothing in IndexedDB: a row only IndexedDB
+// holds stays, so the Discard says it removed nothing rather than resolve as if it had.
+test("a Discard while IndexedDB refuses to open rejects for a row only IndexedDB holds, and the row stays", async () => {
+  const artifact = artifactId();
+  const store = await open(artifact, 96, 0, alice);
+  await store.record(edit(96, "stored")).written;
+  const key = newFormKey(artifact, 96, 1);
+  const real = globalThis.indexedDB;
+  const refusing = {
+    open() {
+      throw new DOMException("The backing store failed.", "UnknownError");
+    },
+  };
+  const logged = spyOn(console, "error").mockImplementation(() => {});
+  Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: refusing });
+  try {
+    await expect(discardPendingEdits([key])).rejects.toThrow("IndexedDB refused to open.");
+  } finally {
+    Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: real });
+    logged.mockRestore();
+  }
+
+  expect((await readKeptRows(artifact, "alice")).map((row) => row.key)).toEqual([key]);
 });
 
 // A page reports its count after every row it stores and every row the server acknowledges, so a

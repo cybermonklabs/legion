@@ -1157,13 +1157,19 @@ export function startPendingSync({
     );
     const recoveryParks = restoredRows.filter((row) => row.recovery && touches(row.sent));
     // An edit the store gave no seq has no key to keep it under, and goes with the document's copy
-    // of it.
+    // of it. IndexedDB may hold a restored row, and an edit whose write committed.
     const keptEdits = [
-      ...droppedRestored.map((row) => ({ key: row.key, update: row.sent })),
+      ...droppedRestored.map((row) => ({ key: row.key, mayBeStored: true, update: row.sent })),
       ...[...droppedRecorded].flatMap((entry) =>
         entry.seq === undefined
           ? []
-          : [{ key: newFormKey(artifactId, doc.clientID, entry.seq), update: entry.update }]
+          : [
+              {
+                key: newFormKey(artifactId, doc.clientID, entry.seq),
+                mayBeStored: entry.stored === true,
+                update: entry.update,
+              },
+            ]
       ),
     ];
     const kept = [
@@ -1171,6 +1177,7 @@ export function startPendingSync({
       ...recoveryParks.map((row) => ({
         key: row.key,
         kind: "recovery" as const,
+        mayBeStored: true,
         update: row.sent,
       })),
     ];
@@ -1383,7 +1390,13 @@ export function startPendingSync({
         // holds that key. An edit the store gave no seq goes with the document's copy of it.
         const unwritten = [...droppedUnstored].flatMap((entry) =>
           entry.stored === false && entry.seq !== undefined
-            ? [{ key: newFormKey(artifactId, doc.clientID, entry.seq), update: entry.update }]
+            ? [
+                {
+                  key: newFormKey(artifactId, doc.clientID, entry.seq),
+                  mayBeStored: false,
+                  update: entry.update,
+                },
+              ]
             : []
         );
         let replaced = true;
@@ -1405,10 +1418,11 @@ export function startPendingSync({
           // failed is in no row, and the recovery row that held it did not commit: the recovery
           // update is kept in memory for that admission, which sends what it adds.
           const keptRows = [
-            ...parkedRows.map((row) => ({ key: row.key, update: row.update })),
+            ...parkedRows.map((row) => ({ key: row.key, mayBeStored: true, update: row.update })),
             ...recoveryParks.map((row) => ({
               key: row.key,
               kind: "recovery" as const,
+              mayBeStored: true,
               update: storedRecovery.get(keyText(row.key)) ?? row.sent,
             })),
           ];

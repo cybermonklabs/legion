@@ -1519,6 +1519,46 @@ test("a Discard while IndexedDB refuses to open removes the rows a page whose st
   }
 });
 
+// An edit whose write failed is in no row of IndexedDB, so the copy this tab keeps of it is all
+// there is of it, and a Discard while opens keep failing removes it.
+test("a Discard while IndexedDB refuses to open removes a refused edit whose write failed, which IndexedDB never held", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const client = 9231;
+  const logged = quietConsoleError();
+  try {
+    const page = await writerPage(artifact, client, server, (store) =>
+      failingWrites(store, artifact, client, () => true)
+    );
+    await admit(page.sync, false);
+    const refusedAt = Y.getState(page.doc.store, client);
+    changeOf(page.doc, (doc) => appendParagraph(doc, "refused"));
+    expect(await refuse(page.sync, [[client, refusedAt]])).toEqual(outcome(1, true, 1, 1));
+    const key = newFormKey(artifact, client, 1);
+    const kept = async () =>
+      (await readKeptRows(artifact, keptWriter.login))
+        .filter((row) => row.parked)
+        .map((row) => row.key);
+    expect(await kept()).toEqual([key]);
+    page.sync.destroy();
+
+    const refusing = spyOn(
+      Object.getPrototypeOf(indexedDB) as IDBFactory,
+      "open"
+    ).mockImplementation(() => {
+      throw new DOMException("The backing store failed.", "UnknownError");
+    });
+    try {
+      await discardPendingEdits([key]);
+    } finally {
+      refusing.mockRestore();
+    }
+    expect(await kept()).toEqual([]);
+  } finally {
+    logged.mockRestore();
+  }
+});
+
 test("a refusal keeps, in its recovery row, the content a relay brought that the refused update deleted, and the next restore applies that row before the row typed after the relay", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);

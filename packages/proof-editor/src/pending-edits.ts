@@ -588,6 +588,12 @@ export async function openPendingEdits(
  * unsent edit of a page with no IndexedDB. */
 const memoryRows = new Map<string, PendingRow[]>();
 
+/** The edits this tab keeps in memory whose row IndexedDB may hold too, unparked: a refused edit
+ *  whose stored row a refusal could not park, or whose store it could not read (`keepInMemory`).
+ *  While that row may stay, the copy is what keeps the next admission of this tab from sending it,
+ *  so a Discard drops such a copy only once IndexedDB has deleted the row. A page whose store is in
+ *  memory adds none: its rows never were in IndexedDB, so they are no copies, and a Discard of them
+ *  needs no IndexedDB. Nor does an edit whose write failed, which no row of IndexedDB holds. */
 const copiesOfStored = new Set<string>();
 
 function sameKey(row: PendingRow, [storedId, clientId, seq]: PendingKey): boolean {
@@ -610,23 +616,32 @@ function editText([storedId, clientId, seq]: PendingKey): string {
  * that parks: no page sends it, the person can read and discard it, and a reload loses it. An
  * edit this tab already keeps is left as it is. Each row names `deleteCount` and what `writer`
  * names, as `openPendingEdits` writes them, and each store of the document reads its rows again.
- * IndexedDB may hold the same edit, unparked: the writable admission of a page of this tab parks
- * that row and does not send it (`parkedInMemory`).
+ * `mayBeStored` says whether IndexedDB may hold the same edit, unparked, as it may unless the
+ * edit's write failed: the writable admission of a page of this tab parks that row and does not
+ * send it (`parkedInMemory`), and a Discard drops the copy only once IndexedDB has deleted the
+ * row (`copiesOfStored`).
  */
 export function keepInMemory(
   artifactId: string,
-  rows: readonly { key: PendingKey; update: Uint8Array; kind?: PendingRowKind }[],
+  rows: readonly {
+    key: PendingKey;
+    update: Uint8Array;
+    kind?: PendingRowKind;
+    mayBeStored: boolean;
+  }[],
   deleteCount: number | undefined,
   writer: RowWriter
 ): Promise<void> {
   const kept = memoryRows.get(artifactId) ?? [];
   const held = new Set(kept.map((row) => editText([row.artifactId, row.clientId, row.seq])));
-  for (const { key, update, kind } of rows) {
+  for (const { key, update, kind, mayBeStored } of rows) {
     if (held.has(editText(key))) {
       continue;
     }
     held.add(editText(key));
-    copiesOfStored.add(editText(key));
+    if (mayBeStored) {
+      copiesOfStored.add(editText(key));
+    }
     kept.push({ ...newRow(key, update, kind, deleteCount, writer), parked: true });
   }
   memoryRows.set(artifactId, kept);
@@ -898,7 +913,10 @@ export async function readKeptRows(
  *  row deletes the new-form row of its edit. A copy a refusal kept of an edit IndexedDB may hold
  *  (`copiesOfStored`) goes only once IndexedDB has deleted the rows: while its stored row may stay,
  *  the copy is what keeps the next admission of this tab from sending it, so a Discard of such an
- *  edit whose delete or open the browser refuses removes nothing and rejects. */
+ *  edit whose delete or open the browser refuses removes nothing and rejects. A Discard whose open
+ *  the browser refuses deletes nothing in IndexedDB, so it removes the rows of this tab's memory
+ *  and resolves only where this tab's memory holds every edit it names in a row IndexedDB cannot
+ *  hold; otherwise it removes nothing and rejects. */
 export function discardPendingEdits(keys: readonly PendingKey[]): Promise<void> {
   const documents = new Set(keys.map(([storedId]) => documentOf(storedId)));
   const named = new Set(keys.map(editText));
@@ -920,7 +938,17 @@ export function discardPendingEdits(keys: readonly PendingKey[]): Promise<void> 
     await committed(transaction);
     return true;
   }).then((deleted) => {
-    if (!deleted && [...named].some((edit) => copiesOfStored.has(edit))) {
+    const inMemory = new Set(
+      [...documents].flatMap((artifactId) =>
+        (memoryRows.get(artifactId) ?? []).map((row) =>
+          editText([row.artifactId, row.clientId, row.seq])
+        )
+      )
+    );
+    if (
+      !deleted &&
+      [...named].some((edit) => copiesOfStored.has(edit) || !inMemory.has(edit))
+    ) {
       throw new Error("IndexedDB refused to open.");
     }
     for (const edit of named) {
