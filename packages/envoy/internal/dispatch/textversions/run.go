@@ -147,8 +147,8 @@ func (c Config) releaseBound() time.Duration {
 
 // Run fills search_text_versions under fillHoldName until ctx ends. It waits for cfg.Serving
 // (the server is listening and cmd/dispatch's joinRegistry admitted it); it neither writes
-// during migrations nor takes a hold in a refused process. A hold rather than a pass lease
-// keeps the writing process the same one whose answer reads the fill watches.
+// during migrations nor takes a hold in a refused process. The hold lets one process of all
+// those serving the database write at a time.
 //
 // A standby tries immediately, on cfg.Released (dispatch_duty_holds) and at standbyRetry
 // by default. The holder runs a pass immediately and on cfg.Events (dispatch_events). Each pass
