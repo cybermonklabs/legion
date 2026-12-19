@@ -12,13 +12,33 @@
  * The connection marks the series from the protocol. The server writes a Stateless message whose
  * payload is `DOCUMENT_ANSWER_START_MESSAGE` first in its answer to the page's SyncStep1, in the
  * same write as the answer's parts, so nothing comes between it and the first part, and the
- * series begins there. ygo joins the page's socket to the room's broadcasts as it opens, so live
- * Updates of other writers can come after the page's SyncStep1 and before the marker; no series
- * runs then, and each is read on its own, as a live frame. The series ends at the first of: the
- * SyncStep2, once applied; the page's next SyncStep1; that socket's close, or the open of the
- * page's next socket where it comes first, as where the provider replaces a socket it found
- * silent before that socket's close event. A server that writes no marker starts no series: the
- * page reads each message of its answer on its own, as at `main`.
+ * series begins there. A marker counts only while the page's SyncStep1 on its socket is
+ * unanswered, so one a server of the release before relays from a peer after the answer begins
+ * nothing (`marked`). The series ends at the first of: the SyncStep2, once applied; the page's
+ * next SyncStep1; that socket's close, or the open of the page's next socket where it comes
+ * first, as where the provider replaces a socket it found silent before that socket's close
+ * event. A server that writes no marker starts no series.
+ *
+ * ygo joins the page's socket to the room's broadcasts as it opens, so another writer's live
+ * Update can reach the page before the answer that brings what it was built on. From the socket's
+ * open the series holds every Update that socket brings unapplied (`takes`): the join window. One
+ * held before the page's SyncStep1 stays out of the state vector it sends, so the answer brings
+ * it. The window ends at the marker on that socket, at that socket's close, at the open of the
+ * page's next socket, and, where no marker comes, at the answer's SyncStep2, which the page cannot
+ * tell apart from a live Update until then. After a marker the series reads the answer, and the
+ * held frames wait for the series' end: where its last part ends it, the series applies them in
+ * the order they came, each read alone, once that part's carry has been written, so one the room
+ * applied before it encoded the answer integrates nothing, and one it applied after comes after
+ * the answer, as a live frame would. At an unmarked SyncStep2 the series applies them, an unmarked
+ * answer's own parts among them, and then that SyncStep2, each read alone where it may lack what
+ * it was built on, so the carry plans nothing for an element one of them deletes (`suppresses`),
+ * which then reads as at `main`. At `ANSWER_BOUND_MS` after the page's SyncStep1 where neither a
+ * marker nor a SyncStep2 came (`overdue`), it releases the held frames the same way, then applies
+ * each later Update of that socket as it comes, still read alone, until its marker or SyncStep2.
+ * A marked answer that comes after the bound reads as its series. Every other end drops the held
+ * frames and ends that reading: the socket's close, the next open, the series' other ends and the
+ * page's close. The page never applied a dropped frame, so the answer to its next SyncStep1 brings
+ * each, after what it was built on, from the server that then serves the page.
  *
  * From the page's SyncStep1 until a marker, the page records what each message of the connection
  * added up to the answer's SyncStep2, or, where the socket closes first, up to the SyncStep2 of
@@ -121,6 +141,17 @@ interface Unmarked {
   dropped: boolean;
 }
 
+/**
+ * A join window: the socket it holds the frames of; each frame it holds, as the connection's
+ * apply of it, in the order they came; and whether the marker came on that socket, after which it
+ * holds no more and its frames wait for the end of the series that marker began.
+ */
+interface Held {
+  readonly socket: unknown;
+  readonly frames: (() => void)[];
+  marked: boolean;
+}
+
 /** Records into `added` the clocks `transaction` added. */
 function recordAdded(added: Added, transaction: Y.Transaction): void {
   for (const [client, to] of transaction.afterState) {
@@ -183,6 +214,12 @@ export interface AnswerSeriesReader {
    */
   earlierCopies(transaction: Y.Transaction): ((id: ItemId) => boolean) | undefined;
   /**
+   * Whether `transaction` applies a frame that a join window with no marker held, the SyncStep2
+   * that ended it, or a frame its socket brought after the bound until its marker or SyncStep2:
+   * read alone, where the page may lack what that frame was built on.
+   */
+  suppresses(transaction: Y.Transaction): boolean;
+  /**
    * Calls `listener` each time a series ends, with whether the next series begins with what it
    * recorded. Answers what removes it.
    */
@@ -200,6 +237,23 @@ export function answerSeriesOf(doc: Y.Doc): AnswerSeriesReader | undefined {
 function nothing(): Recorded {
   return { added: new Map(), deletes: [], messages: 0, syncKeeps: new Set() };
 }
+
+/**
+ * How long a join window holds after the page's SyncStep1 for a marker or a SyncStep2 before it
+ * ends as at an unmarked SyncStep2, so a server that never answers holds no live Update for ever.
+ * packages/envoy/internal/dispatch/docs/answer_latency_measure_test.go measures the server side
+ * on loopback, one joining page at a time on a freshly seeded document, with three writers typing.
+ * On a build Job of 8 CPUs under gVisor, 462 reconnects of documents up to the 1 MiB cap, from
+ * empty and stale state vectors, each got the marker at most 19 ms after the page's SyncStep1,
+ * and the answer's SyncStep2 at most 214 ms after it. 10 s is over 500 times the first and over
+ * forty times the second, and a third of the 30 s after which the provider closes a silent socket
+ * (Hocuspocus's `messageReconnectTimeout`). On a real link an unmarked answer's whole transfer
+ * counts toward the bound too, so a large answer on a slow link can pass it; a marked answer stops
+ * it at its marker, which comes first. Past the bound each frame the page applies, until the
+ * marker or the SyncStep2, reads with no carry for an element it deletes, as at `main`, never
+ * worse.
+ */
+export const ANSWER_BOUND_MS = 10_000;
 
 export class AnswerSeries implements AnswerSeriesReader {
   /** The series that runs, if one does. */
@@ -223,6 +277,20 @@ export class AnswerSeries implements AnswerSeriesReader {
   /** The last transaction to begin while `cleaning` is set, where it is local with no origin. */
   private cleanup: Y.Transaction | undefined;
   private readonly endListeners = new Set<(kept: boolean) => void>();
+  /** The join window, or its frames while they wait for the end of the series its marker began. */
+  private held: Held | undefined;
+  /**
+   * The socket whose join window ended at the bound: its frames apply as they come, each read
+   * alone, until its marker, its SyncStep2, its close, the next socket's open or the page's close.
+   */
+  private afterBound: unknown;
+  /** The socket the page's SyncStep1 went out on while the server has not answered it. */
+  private awaiting: unknown;
+  /** Whether the series is applying a frame read alone (`suppresses`). */
+  private suppressing = false;
+  private destroyed = false;
+  /** The timer of `ANSWER_BOUND_MS` that runs from the SyncStep1 of a window's socket. */
+  private bound: ReturnType<typeof setTimeout> | undefined;
 
   /**
    * `origin` is the origin of the transactions that apply the connection's messages, and
@@ -242,11 +310,20 @@ export class AnswerSeries implements AnswerSeriesReader {
   }
 
   /**
-   * The server marked where its answer starts on `socket`: the series begins with what a series
-   * kept at its socket's close, and answers for each answer it answered for, and for each answer
-   * with no marker whose socket closed before its SyncStep2 that the connection's record goes on
-   * from; any earlier series ends, and so does that record, with what the messages before the
-   * marker added, which read as live frames.
+   * The server's answer-start marker came on `socket`: it begins a series only while the page's
+   * SyncStep1 on that socket is unanswered. Any other marker begins none, such as a copy of a
+   * peer's that a server of the release before relays.
+   */
+  marked(socket: unknown): void {
+    if (socket === this.awaiting) this.opened(socket);
+  }
+
+  /**
+   * The series begins on `socket` with what a series kept at its socket's close, and answers for
+   * each answer it answered for, and for each answer with no marker whose socket closed before its
+   * SyncStep2 that the connection's record goes on from; any earlier series ends, and so does that
+   * record, with what the messages before the marker added, which read as live frames. The join
+   * window of `socket` holds no more, and its frames wait for this series' end.
    */
   opened(socket: unknown): void {
     this.closed();
@@ -260,28 +337,65 @@ export class AnswerSeries implements AnswerSeriesReader {
     this.kept = undefined;
     this.unmarked = undefined;
     this.unmarkedEnding = false;
+    this.awaiting = undefined;
+    this.afterBound = undefined;
+    const held = this.held;
+    if (held !== undefined && held.socket === socket) {
+      held.marked = true;
+      this.stopBound();
+    }
   }
 
   /**
-   * `socket` opened: a series or a record of another socket's messages ends as that socket's
-   * close ends it, since the provider can open the next socket before the close event of the one
-   * it replaced, which then ends nothing.
+   * `socket` opened: a series, a record of messages or a join window of another socket ends as
+   * that socket's close ends it, since the provider can open the next socket before the close
+   * event of the one it replaced, which then ends nothing; and the join window of `socket` opens.
    */
   socketOpened(socket: unknown): void {
     const running = this.running;
     if (running !== undefined && running.socket !== socket) this.socketClosed(running.socket);
     const unmarked = this.unmarked;
     if (unmarked !== undefined && unmarked.socket !== socket) this.socketClosed(unmarked.socket);
+    if (this.held !== undefined && this.held.socket !== socket) this.socketClosed(this.held.socket);
+    if (this.afterBound !== socket) this.afterBound = undefined;
+    if (this.awaiting !== socket) this.awaiting = undefined;
+    this.held ??= { frames: [], marked: false, socket };
+  }
+
+  /**
+   * A sync message that `socket` brought, an Update or, where `last`, the SyncStep2, before the
+   * connection applies it, and `apply`, which applies it as the connection does. Answers whether
+   * the series takes it: it then calls `apply` at most once. The join window of `socket` holds
+   * it until the window ends; an unmarked SyncStep2 applies the frames it held, then itself, each
+   * read alone (`suppresses`). After the bound the series applies it now, read alone, until the
+   * marker or the SyncStep2 of `socket`.
+   */
+  takes(socket: unknown, last: boolean, apply: () => void): boolean {
+    if (this.afterBound === socket) {
+      if (last) this.afterBound = undefined;
+      this.apply([apply], true);
+      return true;
+    }
+    const held = this.held;
+    if (held === undefined || held.socket !== socket || held.marked) return false;
+    held.frames.push(apply);
+    if (last) {
+      this.held = undefined;
+      this.stopBound();
+      this.apply(held.frames, true);
+    }
+    return true;
   }
 
   /**
    * The page wrote its SyncStep1 on `socket`: the series that runs ends, and the page records the
-   * messages of the connection until the answer's SyncStep2, or until a marker comes. The record
-   * goes on from one whose socket closed before its SyncStep2, apart from what this socket's
-   * messages add.
+   * messages of the connection until the answer's SyncStep2, or until a marker comes, which then
+   * counts on that socket alone. The record goes on from one whose socket closed before its
+   * SyncStep2, apart from what this socket's messages add.
    */
   syncStep1Written(socket: unknown): void {
     this.closed();
+    this.awaiting = socket;
     const last = this.unmarked;
     this.unmarked = {
       added: new Map(),
@@ -290,46 +404,80 @@ export class AnswerSeries implements AnswerSeriesReader {
       ended: false,
       socket,
     };
+    const held = this.held;
+    if (held !== undefined && held.socket === socket && !held.marked && this.bound === undefined) {
+      this.bound = setTimeout(() => this.overdue(socket), ANSWER_BOUND_MS);
+    }
+  }
+
+  /**
+   * Neither a marker nor a SyncStep2 came on `socket` within `ANSWER_BOUND_MS` of the page's
+   * SyncStep1: its join window ends as at an unmarked SyncStep2, its frames applied in the order
+   * they came, each read alone (`suppresses`). The page holds no more of that socket's frames, but
+   * reads each alone as it comes until the marker or SyncStep2 of that socket: until then it can
+   * lack what such a frame was built on.
+   */
+  overdue(socket: unknown): void {
+    this.bound = undefined;
+    const held = this.held;
+    if (held === undefined || held.socket !== socket || held.marked) return;
+    this.held = undefined;
+    this.afterBound = socket;
+    this.apply(held.frames, true);
   }
 
   /**
    * A sync message the provider is about to apply: an Update, or the SyncStep2 when `last`. A
-   * SyncStep2 with no series running ends an answer that came with no marker, and with it the wait
-   * of a kept set.
+   * SyncStep2 answers the page's SyncStep1, so no marker counts after it; with no series running it
+   * ends an answer that came with no marker, and with it the wait of a kept set.
    */
   arriving(last: boolean): void {
+    if (last) this.awaiting = undefined;
     if (this.running !== undefined) this.running.applying = last ? "last" : "part";
     else if (last) this.unmarkedEnding = true;
   }
 
-  /** The series ended otherwise than by its socket's close: none runs, and nothing is kept. */
+  /**
+   * The series ended otherwise than by its socket's close: none runs, and nothing is kept. The
+   * frames its marker's join window held are dropped: the page never applied them, so the answer
+   * to its next SyncStep1 brings them.
+   */
   closed(): void {
     const running = this.running;
     if (running === undefined) return;
     this.running = undefined;
     this.end(running.recorded, false);
+    if (this.held?.marked === true) this.held = undefined;
   }
 
   /**
    * `socket` closed: the series that came on it ends, and what it recorded, a kept set included,
    * is kept for the next connection's series, once a message of it has been applied, with what
-   * each answer it answered for added, a close before any part included. Another socket's close,
-   * such as an older one's that closes late, ends nothing.
+   * each answer it answered for added, a close before any part included. The frames its join
+   * window held are dropped, as at a series' other ends. Another socket's close, such as an older
+   * one's that closes late, ends nothing.
    */
   socketClosed(socket: unknown): void {
+    if (this.afterBound === socket) this.afterBound = undefined;
+    if (this.awaiting === socket) this.awaiting = undefined;
     const unmarked = this.unmarked;
     if (unmarked !== undefined && unmarked.socket === socket && !unmarked.ended) {
       unmarked.dropped = true;
     }
     const running = this.running;
-    if (running === undefined || running.socket !== socket) return;
-    this.running = undefined;
-    const { dropped, recorded } = running;
-    const kept = recorded.messages > 0 ? recorded : undefined;
-    const answered =
-      kept === undefined || dropped.includes(kept.added) ? dropped : [...dropped, kept.added];
-    if (answered.length > 0) this.kept = { dropped: answered, recorded: kept };
-    this.end(recorded, kept !== undefined);
+    if (running !== undefined && running.socket === socket) {
+      this.running = undefined;
+      const { dropped, recorded } = running;
+      const kept = recorded.messages > 0 ? recorded : undefined;
+      const answered =
+        kept === undefined || dropped.includes(kept.added) ? dropped : [...dropped, kept.added];
+      if (answered.length > 0) this.kept = { dropped: answered, recorded: kept };
+      this.end(recorded, kept !== undefined);
+    }
+    if (this.held?.socket === socket) {
+      this.held = undefined;
+      this.stopBound();
+    }
   }
 
   onEnd(listener: (kept: boolean) => void): () => void {
@@ -337,7 +485,13 @@ export class AnswerSeries implements AnswerSeriesReader {
     return () => this.endListeners.delete(listener);
   }
 
+  /** The page closed: the series drops what it holds, the frames of a join window included. */
   destroy(): void {
+    this.destroyed = true;
+    this.held = undefined;
+    this.afterBound = undefined;
+    this.stopBound();
+    this.awaiting = undefined;
     this.closed();
     this.kept = undefined;
     this.unmarked = undefined;
@@ -432,6 +586,10 @@ export class AnswerSeries implements AnswerSeriesReader {
     return addedIn(transaction, [...(this.kept?.dropped ?? []), ...(this.running?.dropped ?? [])]);
   }
 
+  suppresses(transaction: Y.Transaction): boolean {
+    return this.suppressing && transaction.origin === this.origin;
+  }
+
   /** Takes the last transaction to begin while a message's format cleanup may begin (`cleanup`). */
   private readonly began = (transaction: Y.Transaction): void => {
     if (this.cleaning === undefined) return;
@@ -487,7 +645,13 @@ export class AnswerSeries implements AnswerSeriesReader {
     const last = running.applying === "last";
     running.applying = "no";
     running.recorded.messages += 1;
-    if (last) this.closed();
+    if (!last) return;
+    const held = this.held?.marked === true ? this.held : undefined;
+    if (held !== undefined) this.held = undefined;
+    this.closed();
+    // In a task after this part's, as a live frame after the answer comes, once the carry this
+    // part planned, which the editor writes in a microtask, has been written.
+    if (held !== undefined) queueMicrotask(() => this.apply(held.frames, false));
   };
 
   /**
@@ -505,6 +669,36 @@ export class AnswerSeries implements AnswerSeriesReader {
       if (!recorded.syncKeeps.has(deleteSet)) {
         Y.tryGc(deleteSet, this.doc.store, this.doc.gcFilter);
       }
+    }
+  }
+
+  /** Stops the timer of `ANSWER_BOUND_MS`, whose window ended otherwise. */
+  private stopBound(): void {
+    clearTimeout(this.bound);
+    this.bound = undefined;
+  }
+
+  /**
+   * Applies `frames` in the order they came, each read alone where `suppressed`, unless the page
+   * closed. A frame whose apply throws throws again from a microtask, and the frames after it still
+   * apply, as each frame from the socket applies on its own.
+   */
+  private apply(frames: readonly (() => void)[], suppressed: boolean): void {
+    if (this.destroyed) return;
+    const outer = this.suppressing;
+    this.suppressing = suppressed;
+    try {
+      for (const frame of frames) {
+        try {
+          frame();
+        } catch (error) {
+          queueMicrotask(() => {
+            throw error;
+          });
+        }
+      }
+    } finally {
+      this.suppressing = outer;
     }
   }
 }

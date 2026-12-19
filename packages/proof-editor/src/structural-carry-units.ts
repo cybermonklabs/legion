@@ -115,14 +115,18 @@ export class ReplacedUnits {
 
   /**
    * `earlierCopy`, where given, answers whether an earlier message of an answer the page cannot
-   * read in one frame added an item (`AnswerSeriesReader.earlierCopies`).
+   * read in one frame added an item (`AnswerSeriesReader.earlierCopies`). `suppressed` says that
+   * the transaction applies a frame that a join window with no marker held, the SyncStep2 that
+   * ended it, or a frame its socket brought after the bound until its marker or SyncStep2, read
+   * alone where the page may lack what it was built on (`AnswerSeriesReader.suppresses`).
    */
   constructor(
     private readonly reading: Reading,
     private readonly own: ReadonlySet<number>,
     private readonly log: DeletionLog,
     private readonly pending: PendingMoves,
-    private readonly earlierCopy?: (id: ItemId) => boolean
+    private readonly earlierCopy?: (id: ItemId) => boolean,
+    private readonly suppressed = false
   ) {}
 
   private fresh(item: Y.Item): boolean {
@@ -136,9 +140,11 @@ export class ReplacedUnits {
   /**
    * Whether this transaction deleted `type`, which was visible before it, and no earlier message
    * of an answer the page cannot read in one frame brought its copy outside this reading
-   * (`copiedEarlier`).
+   * (`copiedEarlier`). None is, where the transaction is `suppressed`: it names no replacer the
+   * page can read, so the plan carries nothing for the elements it deletes, as at `main`.
    */
   replaced(type: Y.XmlElement): boolean {
+    if (this.suppressed) return false;
     const item = type._item;
     if (item === null || !item.deleted || !shownBefore(this.reading, item)) return false;
     return !this.copiedEarlier(type);

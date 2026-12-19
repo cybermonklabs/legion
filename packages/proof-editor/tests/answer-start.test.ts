@@ -25,9 +25,10 @@ import {
   writeVarUint,
   writeVarUint8Array,
 } from "lib0/encoding";
-import { messageYjsUpdate } from "y-protocols/sync";
+import { messageYjsSyncStep1, messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
 import { AnswerSeries, answerSeriesOf } from "../src/answer-series";
+import { syncMessageOf } from "../src/sync-wire";
 import {
   createDocumentConnection,
   type DocumentConnection,
@@ -81,8 +82,9 @@ function connection() {
 }
 
 describe("the answer-start marker", () => {
-  test("a marker before any series runs begins one and ends nothing: no end is reported, and an Update before it is no message of a series, where one after it is", () => {
+  test("a marker after the page's SyncStep1, before any series runs, begins one and ends nothing: no end is reported, and an Update before it is no message of a series, where one after it is", () => {
     const { clock, ends, series, types } = connection();
+    series.syncStep1Written(SOCKET);
     types("ab");
     expect(series.addedFrom(WRITER, clock())).toBe(clock());
     readAnswerFrame(series, marker(), SOCKET);
@@ -92,17 +94,23 @@ describe("the answer-start marker", () => {
     expect(series.addedFrom(WRITER, clock())).toBe(from);
   });
 
-  test("a second marker inside a series ends that series, as the page's next SyncStep1 would, and begins the next with nothing: a server writes one marker for each answer, first, so none comes inside one", () => {
-    const { clock, ends, series, types } = connection();
-    readAnswerFrame(series, marker(), SOCKET);
-    types("ab");
-    readAnswerFrame(series, marker(), SOCKET);
-    expect(ends).toEqual([false]);
-    expect(series.addedFrom(WRITER, clock())).toBe(clock());
+  test("a second marker inside a series, after the SyncStep1 it answers, begins nothing: the series runs on; on a page that counts every marker (a control), it ends that series and begins the next with nothing", () => {
+    const read = (guarded: boolean) => {
+      const { clock, ends, series, types } = connection();
+      if (!guarded) spyOn(series, "marked").mockImplementation((socket) => series.opened(socket));
+      series.syncStep1Written(SOCKET);
+      readAnswerFrame(series, marker(), SOCKET);
+      types("ab");
+      readAnswerFrame(series, marker(), SOCKET);
+      return { clock: clock(), ends: [...ends], from: series.addedFrom(WRITER, clock()) };
+    };
+    expect(read(true)).toEqual({ clock: 2, ends: [], from: 0 });
+    expect(read(false)).toEqual({ clock: 2, ends: [false], from: 2 });
   });
 
   test("a frame of another type, such as a stateless message that is no marker, begins no series and ends none", () => {
     const { clock, ends, series, types } = connection();
+    series.syncStep1Written(SOCKET);
     readAnswerFrame(series, marker(), SOCKET);
     types("ab");
     readAnswerFrame(
@@ -209,5 +217,97 @@ describe("the page's connection", () => {
       await server?.stop(true);
       for (const spy of spies) spy.mockRestore();
     }
+  });
+
+  /**
+   * A connection to a server that sends another writer's Update the moment the page's socket
+   * opens, and answers the page's SyncStep1 with the marker, where `marked`, and a SyncStep2 that
+   * brings the room's text; with the page's join window lifted where `held` is false (a control).
+   * Answers, for each transaction that applied a message, the page's two texts and whether the
+   * series read it as a frame a window with no marker held.
+   */
+  const servedWith = async (marked: boolean, held: boolean) => {
+    const writer = new Y.Doc();
+    writer.clientID = WRITER;
+    writer.getText("u").insert(0, "a");
+    const room = new Y.Doc();
+    room.clientID = WRITER + 1;
+    room.getText("t").insert(0, "x");
+    const update = frameOf(MessageType.Sync, (encoder) => {
+      writeVarUint(encoder, messageYjsUpdate);
+      writeVarUint8Array(encoder, Y.encodeStateAsUpdate(writer));
+    });
+    const answer = frameOf(MessageType.Sync, (encoder) => {
+      writeVarUint(encoder, messageYjsSyncStep2);
+      writeVarUint8Array(encoder, Y.encodeStateAsUpdate(room));
+    });
+    const lift = held ? undefined : spyOn(AnswerSeries.prototype, "takes").mockReturnValue(false);
+    const seen: [string, string, boolean][] = [];
+    let server: Bun.Server<undefined> | undefined;
+    let connection: DocumentConnection | undefined;
+    try {
+      server = Bun.serve({
+        fetch: (request, at) =>
+          at.upgrade(request) ? undefined : new Response("no upgrade", { status: 400 }),
+        hostname: "127.0.0.1",
+        port: 0,
+        websocket: {
+          open: (socket) => {
+            socket.send(update);
+          },
+          message: (socket, data) => {
+            if (typeof data === "string" || syncMessageOf(data) !== messageYjsSyncStep1) return;
+            if (marked) socket.send(marker());
+            socket.send(answer);
+          },
+        },
+      });
+      connection = createDocumentConnection({
+        artifactId: NAME,
+        callbacks: {
+          deleteCount: undefined,
+          onAdmission: () => {},
+          onDeletedSinceOpened: () => {},
+          onOutsideSchema: () => {},
+          onPending: () => {},
+          onStatus: () => {},
+          onSynced: () => {},
+          onUpdateRefused: () => {},
+          schemaCreatable: 0,
+          schemaVersion: 1,
+          writer: { document: undefined, login: undefined },
+        },
+        reconnectDelayMs: () => 0,
+        url: `ws://127.0.0.1:${server.port}`,
+      });
+      const { doc } = connection;
+      const series = answerSeriesOf(doc);
+      doc.on("afterTransaction", (transaction: Y.Transaction) => {
+        if (transaction.local) return;
+        const read = series?.suppresses(transaction) === true;
+        seen.push([doc.getText("t").toString(), doc.getText("u").toString(), read]);
+      });
+      await until("both texts", () => seen.length === 2);
+    } finally {
+      connection?.destroy();
+      await server?.stop(true);
+      lift?.mockRestore();
+    }
+    return seen;
+  };
+
+  test("holds a sync Update its socket brings from its open, before the page's SyncStep1, through the provider's own apply: after a marked answer it applies after the answer, not suppressed; with no marker it applies first at the SyncStep2, both read alone, suppressed; with the window lifted (a control), it applies as it comes, before the answer, and nothing is suppressed", async () => {
+    expect(await servedWith(true, true)).toEqual([
+      ["x", "", false],
+      ["x", "a", false],
+    ]);
+    expect(await servedWith(false, true)).toEqual([
+      ["", "a", true],
+      ["x", "a", true],
+    ]);
+    expect(await servedWith(true, false)).toEqual([
+      ["", "a", false],
+      ["x", "a", false],
+    ]);
   });
 });

@@ -102,7 +102,11 @@ const NONE_ABSENT: ReadonlyMap<number, number> = new Map();
  * the plan would make such a placement, or keeps a record whose paste may. `earlierCopy` answers,
  * where given, whether an earlier message of an answer the page cannot read in one frame added an
  * item: the plan carries nothing for an element whose copy one did and `transaction`, which may be
- * a view of a reconnect's answer so far, did not (`ReplacedUnits.replaced`).
+ * a view of a reconnect's answer so far, did not (`ReplacedUnits.replaced`). Where `suppressed`,
+ * `transaction` applies a frame that a join window with no marker held, the SyncStep2 that ended
+ * it, or a frame its socket brought after the bound until its marker or SyncStep2, read alone
+ * where the page may lack what that frame was built on (`AnswerSeriesReader.suppresses`): the
+ * plan carries nothing for an element it deletes.
  */
 export function planCarry(
   transaction: Y.Transaction,
@@ -111,7 +115,8 @@ export function planCarry(
   pendingMoves: PendingMoves,
   unwritten: Iterable<ItemRange> = NOTHING_UNWRITTEN,
   parksMore?: () => boolean,
-  earlierCopy?: (id: ItemId) => boolean
+  earlierCopy?: (id: ItemId) => boolean,
+  suppressed = false
 ): CarryPlan | undefined {
   if (transaction.local) return undefined;
   let deletesOwn = false;
@@ -131,7 +136,8 @@ export function planCarry(
     pendingMoves,
     unwrittenItems,
     parksMore,
-    earlierCopy
+    earlierCopy,
+    suppressed
   ).plan();
 }
 
@@ -206,10 +212,11 @@ class Carry {
     pending: PendingMoves,
     unwritten: ItemRangeSet,
     private readonly parks: (() => boolean) | undefined,
-    earlierCopy: ((id: ItemId) => boolean) | undefined
+    earlierCopy: ((id: ItemId) => boolean) | undefined,
+    suppressed: boolean
   ) {
     this.reading = { transaction, unwritten };
-    this.units = new ReplacedUnits(this.reading, own, log, pending, earlierCopy);
+    this.units = new ReplacedUnits(this.reading, own, log, pending, earlierCopy, suppressed);
   }
 
   plan(): CarryPlan | undefined {
