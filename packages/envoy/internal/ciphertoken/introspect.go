@@ -26,6 +26,10 @@ const IntrospectPath = "/v1/oauth/introspect"
 // check waits no longer than that for the broker.
 const introspectTimeout = 5 * time.Second
 
+// IntrospectTimeout is introspectTimeout, for a caller that bounds a request around this check:
+// the Envoy listener's bound on a stop whose caller has gone (cmd/listener's stopRequestBound).
+const IntrospectTimeout = introspectTimeout
+
 // maxIntrospectionBytes caps the answer read from the broker. The answer is a dozen short fields,
 // so anything larger is not the broker's own and is refused rather than held.
 const maxIntrospectionBytes = 64 << 10
