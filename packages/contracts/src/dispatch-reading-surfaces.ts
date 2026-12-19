@@ -1139,7 +1139,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "document-version-body",
   },
   {
-    files: ["packages/dispatch/web/src/features/inbox/PaneDocument.tsx"],
+    files: ["packages/dispatch/web/src/features/inbox/early-decision.tsx"],
     reach: "/, a retired document's current text around the selected decision",
     reason: `${EDITOR_REASON} A retired document opens no editor: proof-editor's display entry draws its current text read-only, as the editor draws it.`,
     record: true,
