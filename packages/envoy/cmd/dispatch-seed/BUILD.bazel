@@ -9,6 +9,7 @@ go_library(
         "plan.go",
         "report.go",
         "run.go",
+        "search_plan.go",
         "settle.go",
         "sizes.go",
         "term_statistics.go",
@@ -34,6 +35,7 @@ go_library(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/metrics",
         "//packages/envoy/internal/dispatch/model",
@@ -49,7 +51,6 @@ go_library(
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/pgdsn",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
 

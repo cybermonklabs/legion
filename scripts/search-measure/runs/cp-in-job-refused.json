@@ -8,7 +8,7 @@
   "builds": [
     {
       "name": "main",
-      "commit": "main",
+      "commit": "bf4425b4ff86f7543edae36a2d0a1f8d8e92c103",
       "production_model": true,
       "rows": {
         "DISPATCH_EMBEDDER": "azure",
