@@ -33,8 +33,11 @@ const maxPages = 100
 // (cistore's Writer.CarriesHead), which can leave uncarried a head one record carries, and names
 // the stop of a stopped record under the asked key. ReadHead reads the record under the one key the
 // pass's writes go to, before them and after them, for the repair log (noteRepair), and the start
-// read's records (readStart), each judged alone (cistore's HeadRecord); ReadMarks is what the pass
-// asks as it begins, to tell the listener it runs beside (Pass). HasRecord is whether the bucket
+// read's records (readStart), each judged alone (cistore's HeadRecord). ReadHeadFromLeader reads
+// that record after the writes from the bucket's leader where the answer could stamp the head,
+// since that read decides the stamp and a copy of the bucket can answer a direct get one write
+// behind (takeUpHead). ReadMarks is what the pass asks as it begins, to tell the listener it runs
+// beside (Pass). HasRecord is whether the bucket
 // holds a record of a head at all, and when its newest key was put, and MaxAge how long after its
 // latest put the bucket keeps a key: from the two the pass keeps when a head's record expires
 // (ci_record_expires_at, checkExpired), and a head whose record is gone marks its issues

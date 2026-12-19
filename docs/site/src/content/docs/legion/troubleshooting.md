@@ -3171,11 +3171,11 @@ tells nothing: that completion decides the issue.
     check run or suite names the head's pull request in no webhook of the repository (one that
     lists pull requests but not the head's with the repository read as its base, whatever its head
     branch, or one that lists none and is in no `refs/pull/<number>/head` suite, as for a fork's
-    pull request whose CI has started), GitHub answered commit statuses alone, the head's CI still
-    runs, a commit status is pending, its status listing failed or a verify stop holds it;
-    otherwise it stamps the head, also where GitHub
-    answered nothing at all, a fork's head included, and writes `ci reconcile stamped a head from
-    its read` with `answer` and `expires`, the time it reads the head again. A fork's CI that starts
+    pull request whose CI has started), GitHub answered commit statuses alone where its token holds
+    Commit statuses, the head's CI still runs, a commit status is pending, its status listing
+    failed or a verify stop holds it; otherwise it stamps the head, also where GitHub answered
+    nothing at all, a fork's head included, and writes `ci reconcile stamped a head from its read`
+    with `answer` and `expires`, the time it reads the head again. A fork's CI that starts
     after such a stamp with no push reaches the record at that time. A head it does read itself it
     reads 10 minutes after its first read and then on a wait that doubles up to 6 hours, and writes
     `ci reconcile reads a head again later: its record carries nothing on by itself` with

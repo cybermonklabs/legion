@@ -16,8 +16,9 @@ body: |-
   The stamp's deadline is the record's expiry, or, where the bucket holds no record, the database's
   `now()` plus the bucket's `MaxAge` (seven days where the bucket keeps records for ever), so the
   head is read once more at that deadline and survives a restart. A fork's head whose answer holds
-  a run or a suite that names no pull request, a head named only by another repository's pull
-  request, a head whose CI still runs, and a head with a pending status, a failed status listing or
+  a run or a suite that names no pull request, a head whose run or suite lists only other pull
+  requests, a head named only by another repository's pull request, a head whose CI still runs, and
+  a head with a pending status, a failed status listing or, where the token holds Commit statuses,
   statuses alone keep the wait; a fork's head GitHub answered nothing for is stamped, so a run that
   starts on it later with no push is read at the deadline. Each stamp writes `ci reconcile stamped
   a head from its read` at INFO with `repository`, `pr`, `sha`, `answer` (`names_pull_request` or

@@ -26,13 +26,15 @@
 //     head's later check runs, or GitHub answered nothing at all. Its deadline is the record's
 //     expiry, or, where the bucket holds no record, the database's now() plus the bucket's MaxAge,
 //     seven days where the bucket keeps records for ever (stampAnswered), when the pass reads it
-//     again. Any other head whose record no webhook has
-//     marked (cistore's State.Webhook) -- a fork's head whose answer holds CI that names no pull
-//     request, a head named only by another repository's pull request, a head whose CI still runs
-//     or posts statuses, and a head whose record a listener that does not mark records wrote last,
-//     until a webhook of the head marks it -- is
-//     read again while its pull request is open at that commit (waits.go), on a schedule set by the
-//     listener the pass runs beside, which it tells by the newest webhook mark the CI bucket's
+//     again. Any other head whose record no webhook has marked (cistore's State.Webhook) -- a
+//     fork's head whose answer holds CI that names no pull request, a head whose CI lists only
+//     other pull requests, a head named only by another repository's pull request, a head whose
+//     CI still runs, a head whose answer holds a pending status or whose CI posts commit statuses
+//     alone where the token holds Commit statuses, a head whose status listing failed, and a head
+//     whose record a listener that does not mark records wrote last, until a webhook of the head
+//     marks it -- is read again while its pull request is open at that commit (waits.go), on a
+//     schedule set by the listener the pass runs beside, which it tells by the newest webhook mark
+//     the CI bucket's
 //     records hold, with no setting (besideMarks). Beside a listener that marks records, which
 //     marks every record it writes and asks for reads of the heads it holds (below), such a head is
 //     read on the pass's own doubling wait. Beside a

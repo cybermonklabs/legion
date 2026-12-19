@@ -662,10 +662,11 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 // ever (stampAnswered), so such a head costs one read each such time while its pull request stays
 // open at that commit (checkExpired). The heads it does not stamp are a fork's head whose answer
 // holds a run or a suite that names no pull request, since its webhooks name none (a fork's head
-// GitHub answered nothing for is stamped), a head named only by another repository's pull request,
-// a head whose CI still runs, whose status is pending or whose CI posts statuses alone, a head
-// whose status listing failed, and a head whose record a listener that does not mark records wrote
-// last, until a webhook of the head marks it. The pass cannot tell such a
+// GitHub answered nothing for is stamped), a head whose run or suite lists only other pull
+// requests, a head named only by another repository's pull request, a head whose CI still runs,
+// whose status is pending or, where the token holds Commit statuses, whose CI posts statuses
+// alone, a head whose status listing failed, and a head whose record a listener that does not
+// mark records wrote last, until a webhook of the head marks it. The pass cannot tell such a
 // record from one only Dispatch's reads change, so it reads the head again, and when depends on the
 // listener it runs beside, which it tells, with no setting, by the newest webhook mark the
 // bucket's records hold as the pass begins (readMarks, besideMarks, waits.go). Beside a listener

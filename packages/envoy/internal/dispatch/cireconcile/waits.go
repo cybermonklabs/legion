@@ -27,11 +27,13 @@ import (
 //     and holds no verify stop, and whose answer holds no pending status. So the heads whose record
 //     no webhook marks that stay unread after every read are: a fork's head whose answer holds a
 //     run or a suite that names no pull request, since those runs' webhooks name none, so the
-//     listener makes them no record, never holds them or asks for a read of them; a head named only
-//     by another repository's pull request, as a parent's pull request a fork's suites list; a head
-//     whose CI still runs, whose answer holds a pending status, or whose CI posts commit statuses
-//     alone, which no webhook carries; a head whose status listing failed; and a head whose record
-//     a listener that does not mark records wrote last, until a webhook of the head marks it. A
+//     listener makes them no record, never holds them or asks for a read of them; a head whose run
+//     or suite lists only other pull requests, whose deliveries the listener records under those;
+//     a head named only by another repository's pull request, as a parent's pull request a fork's
+//     suites list; a head whose CI still runs, whose answer holds a pending status, or whose CI
+//     posts commit statuses alone where the token holds Commit statuses, which no webhook carries;
+//     a head whose status listing failed; and a head whose record a listener that does not mark
+//     records wrote last, until a webhook of the head marks it. A
 //     fork's head GitHub answered nothing for is stamped, so a run that starts on it later with no
 //     push reaches its record at the stamp's deadline.
 //   - a current named-pull read permitted a verify-stop clear, but the record no longer matched

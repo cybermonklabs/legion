@@ -37,9 +37,12 @@ type counts struct {
 	failed int
 	gaveUp int
 	// waiting counts the heads the pass read whose record carries nothing after the read -- no
-	// webhook writes it, as for a fork's head, or it holds no check run -- which it left unread to
-	// read again (waits.go). held counts the heads it left out of this pass because they wait
-	// still.
+	// webhook writes it, as for a fork's head, or it holds no check run -- and whose answer stamped
+	// nothing, which it left unread to read again (waits.go). answered counts those whose record
+	// carries nothing after the read but whose answer shows later CI reaching the head without a
+	// read, so the pass stamped them (takeUpHead, stampAnswered): beside a listener that marks
+	// records, an answer that holds no check run, suite or status at all is one. held counts the
+	// heads it left out of this pass because they wait still.
 	waiting  int
 	answered int
 	held     int
