@@ -129,9 +129,9 @@ const agentDirVariable = "PI_CODING_AGENT_DIR"
 // it sets controller_only_exchange and the runtime sets it in the controller's pod: a deployment
 // that sets neither keeps the name the operator's.
 // OMP_CONFIG_ROOT (ompdirs.ConfigRootVariable) and PI_CODING_AGENT_DIR (agentDirVariable) are
-// named beside the session store's variables though nothing of Legion's sets either: from the
-// pinned Oh My Pi on the first replaces the config root the agent directory and a session's path
-// key sit under, and the second moves that agent directory itself, so both are refused like them.
+// named beside the session store's variables though nothing of Legion's sets either: the first
+// replaces the config root the agent directory and a session's path key sit under, and the second
+// moves that agent directory itself, so both are refused like them.
 // runtime.GitBaseURLVariable is refused whether or not the daemon has a base, as
 // runtime.PaneVariableRefusal refuses it in a pane: a role's leak guard and a pod reviewer's
 // role-init read it, so an operator's value would name an origin the daemon was not configured
