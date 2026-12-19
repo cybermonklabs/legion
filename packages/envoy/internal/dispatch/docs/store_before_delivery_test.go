@@ -1623,7 +1623,10 @@ func TestAwaitAppendedTellsStoredFromDropped(t *testing.T) {
 		answered := ask(ctx, instance, class)
 		requireWaiting(answered, "while its class was listed")
 		instance.unstoredMu.Lock()
-		time.Sleep(50 * time.Millisecond)
+		testwait.Quiet(t, "awaitAppended's answer while its class is listed", answered, 50*time.Millisecond,
+			"a look the wait must never make has no state or later action to show it: 50 ms is many of the "+
+				"clock ticks a wait that looked again would take, so such a wait is by then blocked on the "+
+				"instance's lock this row holds, and the context's end below cannot reach it")
 		cancel()
 		select {
 		case err := <-answered:
