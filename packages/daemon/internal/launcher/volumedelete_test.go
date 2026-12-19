@@ -125,14 +125,20 @@ func launchTestDeleter(t *testing.T, plan trimDeleteHelperPlan) trimDeleteLaunch
 //
 // The os package makes a Root of no descriptor already open, and a microVM pod's deleter has no
 // /proc to name one by (containDeletions), so the Root is opened at `.` with the deleter standing
-// in dir for that one open. It stands at the root of its own namespace again before it removes
-// anything, as containDeletions left it (TestTheDeletersInheritedWorkingDirectoryIsNoWayPastACover).
+// in dir for that one open. It goes back to the directory it stood in before, through a handle it
+// opened there, so it removes from where containDeletions left it: a fixed `/` would hide a
+// deleter left standing anywhere else (TestTheDeletersInheritedWorkingDirectoryIsNoWayPastACover).
 func followingRemoval(dir *os.File, name string, _ []byte) error {
+	stood, err := os.Open(".")
+	if err != nil {
+		return err
+	}
+	defer stood.Close()
 	if err := dir.Chdir(); err != nil {
 		return err
 	}
 	root, err := os.OpenRoot(".")
-	if back := os.Chdir("/"); back != nil {
+	if back := stood.Chdir(); back != nil {
 		if err == nil {
 			_ = root.Close()
 		}
