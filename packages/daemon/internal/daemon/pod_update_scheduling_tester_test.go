@@ -38,7 +38,8 @@ func TestPodUpdateSchedulingTesterLateRolesLive(t *testing.T) {
 	const p = "SCHED-1"
 	const q = "SCHED-2"
 	a, b, c := schedulingRoles.A, schedulingRoles.B, schedulingRoles.C
-	d := claim.RoleReviewer
+	// A reviewer's launch needs a recorded pull request, which this rig has none of.
+	d := claim.RoleArchitect
 	lateRoles := map[string][]claim.Role{p: {c}, q: {c, d}}
 	r := newSchedulingRig(t, true, map[string][]claim.Role{p: {a, b, c}, q: {a, b, c, d}})
 	for _, issue := range []string{p, q} {
@@ -273,7 +274,7 @@ func TestPodUpdateSchedulingTesterNearBoundLive(t *testing.T) {
 	fixtureenv.Live(t)
 	const issue = "SCHED-10"
 	a, b, c := schedulingRoles.A, schedulingRoles.B, schedulingRoles.C
-	d := claim.RoleReviewer
+	d := claim.RoleArchitect
 	roles := []claim.Role{a, b, c, d}
 	r := newSchedulingRig(t, true, map[string][]claim.Role{issue: roles})
 	for _, role := range roles {
