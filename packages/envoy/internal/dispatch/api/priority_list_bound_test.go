@@ -184,7 +184,8 @@ func cpuArmStops(t *testing.T) {
 // reads, measured the same way, must be over the bound at the 90th percentile. It stops where the
 // arm does (cpuArmStops).
 func TestTheListsBoundFailsAPlanThatScansEveryIssue(t *testing.T) {
-	// Not parallel, for the reason the bound's own test is not.
+	// Not parallel: a read's CPU time counts every goroutine of this process (cputest.Process), so
+	// it holds only while no other test of the package runs beside it, as in the bound's own test.
 	cpuArmStops(t)
 	corpus := seedListCorpus(t)
 	forced := newForcedPlan(t, corpus.database, "force_custom_plan")
@@ -514,7 +515,7 @@ func (c listCorpus) indexTables(t *testing.T, indexes []string) map[string]strin
 // reads, and a read of every issue under a page of 50. Each must fail the arm by the table it
 // reads beyond its shape, or, for TOAST, by what no scan of a table counts.
 func TestTheListsBufferBoundFailsEachPlantedRead(t *testing.T) {
-	// Not parallel, for the reason the bound's own test is not.
+	t.Parallel()
 	corpus := seedListCorpus(t)
 	forced := newForcedPlan(t, corpus.database, "force_custom_plan")
 	// Each wrap selects the planted read's column, so the planner cannot drop the read as unused.
@@ -561,7 +562,7 @@ func TestTheListsBufferBoundFailsEachPlantedRead(t *testing.T) {
 // planted row is a read that takes a conflicting lock: the list's statement run in a transaction
 // that first takes SHARE on issues. The arm must name that lock.
 func TestAPriorityListAnswersWhileAWriterHoldsItsTables(t *testing.T) {
-	// Not parallel, for the reason the bound's own test is not.
+	t.Parallel()
 	corpus := seedListCorpus(t)
 	forced := newForcedPlan(t, corpus.database, "force_custom_plan")
 	for _, request := range priorityListRequests {
