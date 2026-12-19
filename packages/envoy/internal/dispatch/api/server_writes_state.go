@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // serverWriteState holds keyed-write configuration, write-only test seams and the log of callers
@@ -20,11 +19,6 @@ type serverWriteState struct {
 	// held, while it sends a second write, to read whether the second waits for the first
 	// (TestTwoPriorityWritesOnOneTreeEndWithRightEvents).
 	afterIssueLoad func(ctx context.Context, key string)
-	// unguardedReplacements counts the document replacements stored naming no token
-	// (noteUnguardedReplacement), and unguardedFileReplacements the file and picture ones
-	// (noteUnguardedFileReplacement); nil, which counts nothing, where Deps.Metrics is nil.
-	unguardedReplacements     *metrics.Counter
-	unguardedFileReplacements *metrics.Counter
 	// inboxStatementBound overrides the statement_timeout of the mark-all's and the dismissal's
 	// transactions (boundInboxStatements); zero, which every server the deployment builds leaves
 	// it, means inboxReadStatementTimeout. Only a test sets it (testServerOptions'

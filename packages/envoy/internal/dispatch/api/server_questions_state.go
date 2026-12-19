@@ -31,3 +31,8 @@ type serverQuestionsState struct {
 	// runs beside the others.
 	graphExcerptLogs *slog.Logger
 }
+
+func registerQuestionsState(s *server, deps Deps) {
+	s.questionMapSeal = newQuestionMapETagSeal(deps.QuestionMapETagKeys)
+	s.questionBlocksCache = refs.DefaultQuestionBlocksCache()
+}

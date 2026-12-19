@@ -6,3 +6,7 @@ type serverIssueMapsState struct {
 	// A test sets a lower bound on its own server rather than changing a package variable.
 	issueMapWalkLimit int
 }
+
+func registerIssueMapsState(s *server) {
+	s.issueMapWalkLimit = issueMapWalkBound
+}

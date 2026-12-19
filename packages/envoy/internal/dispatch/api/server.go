@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,7 +41,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -530,6 +528,9 @@ type server struct {
 	serverIssueMapsState
 	serverBroadcastState
 	serverGitHubState
+	serverDocumentsState
+	serverAgentsState
+	serverGoingState
 }
 
 // warnedProductionRun keys server.warnedUnmatchedRuns: one deploy run under one configured set of
@@ -857,29 +858,6 @@ func (h *relatedMeaningSlot) release() {
 	h.slots.relatedWork.Release(1)
 }
 
-const (
-	deliveryAcceptSeconds  = "envoy_dispatch_delivery_accept_seconds"
-	agentFrameRelaySeconds = "envoy_dispatch_agent_frame_relay_seconds"
-)
-
-func registerDeliveryAcceptLatency(registry *metrics.Registry) *metrics.Histogram {
-	if registry == nil {
-		return nil
-	}
-	return registry.NewHistogram(
-		deliveryAcceptSeconds, "Seconds from a Dispatch delivery attempt's creation to acceptance.",
-		[]float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60})
-}
-
-func registerAgentFrameRelayLatency(registry *metrics.Registry) *metrics.Histogram {
-	if registry == nil {
-		return nil
-	}
-	return registry.NewHistogram(
-		agentFrameRelaySeconds, "Seconds from a session publishing live output to Dispatch relaying it over a live socket.",
-		[]float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10})
-}
-
 // register is Register, answering the server it mounted, whose delivery hub and event stream
 // relay a test waits out before its database closes. It is also called with an empty Deps, as
 // TestTheDeploymentsRelatedCheckAllowanceIsTheDocumentedBound does, so it must stay cheap and must
@@ -895,38 +873,29 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	memory := memorybudget.Limit()
 	s := &server{
 		deps: deps, lifetime: lifetime,
-		listAnswers:  newListAnswerCache(memorybudget.Share(memory, listAnswerCacheBytes, memorybudget.Ceiling)),
-		commentLists: newCommentListCache(memorybudget.Share(memory, commentListCacheBytes, memorybudget.Ceiling)),
+		listAnswers: newListAnswerCache(memorybudget.Share(memory, listAnswerCacheBytes, memorybudget.Ceiling)),
 		rosters: rosterCache{
 			ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
 		}}
-	s.issueMapWalkLimit = issueMapWalkBound
-	s.questionMapSeal = newQuestionMapETagSeal(deps.QuestionMapETagKeys)
-	s.questionBlocksCache = refs.DefaultQuestionBlocksCache()
-	s.checkStatesSchedule = checkStatesProduction
+	registerCommentListsState(s, memory)
+	registerIssueMapsState(s)
+	registerQuestionsState(s, deps)
+	registerCheckStatesState(s)
 	s.natsExit.ctx, s.natsExit.expire = context.WithCancel(context.Background())
 	s.sourceMapReads = semaphore.NewWeighted(maxSourceMapReads)
-	// The search log key, made once for this server: crypto/rand.Read answers no error, since it
-	// ends the process when the system's source fails.
-	s.searchLogKey = make([]byte, 32)
-	_, _ = rand.Read(s.searchLogKey)
-	// Every input of the search pipeline's version is fixed for the process's life, so it is
-	// computed once here; it reads the embedder's identity, a string, and nothing else of Deps.
-	s.searchPipeline = searchPipelineVersion(searchPipelineInputsOf(deps))
+	registerSearchState(s, deps)
 	s.liveKinds = map[string]liveKind{
 		liveEventsView: {resumes: true, start: s.startEventsView},
 		liveAgentView:  {start: s.startAgentView},
 	}
 	s.eventRelay = newEventStreamRelay(s, lifetime)
 	s.takeBootMark()
-	s.mentions = s.startMentionSender()
-	s.registerHeldGauges(deps.Metrics)
-	s.unguardedReplacements = registerUnguardedReplacements(deps.Metrics)
-	s.unguardedFileReplacements = registerUnguardedFileReplacements(deps.Metrics)
-	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
-	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
-	s.deliveryAcceptLatency = registerDeliveryAcceptLatency(deps.Metrics)
-	s.agentFrameRelayLatency = registerAgentFrameRelayLatency(deps.Metrics)
+	registerMentionsState(s, deps)
+	registerDocumentsState(s, deps)
+	registerResultsMetrics(s, deps)
+	registerSearchMetrics(s, deps)
+	registerDeliveryAcceptState(s, deps)
+	registerAgentsState(s, deps)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)
@@ -952,20 +921,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	// refused a table it does not map onto; the refusal's wording is read from those rows.
 	s.resultsRefusal = resultsOnlyRefusal(routes)
 	s.approveRefusal = approveOnlyRefusalFor(routes)
-	for _, version := range []apiVersion{apiV1, apiV2} {
-		going, err := buildGoingCatalogue(routes, version)
-		if err != nil {
-			// A catalogue entry naming a row this table does not hold at its version or does not
-			// class as a write, a placeholder no argument of the tool fills, or a relation named in
-			// neither edge family, is refused rather than mounted (going_catalogue.go).
-			panic("api.Register: the route table holds a row the going catalogue cannot hold: " + err.Error())
-		}
-		if version == apiV2 {
-			s.goingV2 = going
-		} else {
-			s.going = going
-		}
-	}
+	registerGoingState(s, routes)
 	if shapeless := shapelessRoutes(routes); len(shapeless) > 0 {
 		// A row with no shape is a row the generated OpenAPI document would leave out, so the
 		// one definition of the API would stop being one; the table is refused rather than

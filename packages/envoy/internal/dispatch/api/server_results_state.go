@@ -137,3 +137,11 @@ func (s *server) storedHeadsReadOn(ctx context.Context, repo, sha string) contex
 	}
 	return s.storedHeadsReadContext(ctx, repo, sha)
 }
+
+func registerCheckStatesState(s *server) {
+	s.checkStatesSchedule = checkStatesProduction
+}
+
+func registerResultsMetrics(s *server, deps Deps) {
+	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
+}
