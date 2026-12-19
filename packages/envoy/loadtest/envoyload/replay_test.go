@@ -182,7 +182,7 @@ func TestTheFixtureCorpusIsTheCommittedFixturesByteForByte(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.Source != "fixtures" || len(got.Deliveries) != 35 || !bytes.Equal(files["manifest.json"], raw) {
+		if got.Source != "fixtures" || len(got.Deliveries) != len(manifest.Deliveries) || !bytes.Equal(files["manifest.json"], raw) {
 			t.Fatal("optional byte counts or unknown metadata changed the corpus")
 		}
 		file := manifest.Deliveries[0].BodyFile
@@ -402,18 +402,20 @@ func TestTheReplaySignsEachDeliveryWithTheRunsSecret(t *testing.T) {
 	}))
 	defer server.Close()
 	seenIDs := make(map[string]bool)
-	for _, foreignCount := range []int{0, len(manifest.Deliveries), 7} {
+	// One second at a rate of the corpus's size sends each delivery once.
+	sent := len(manifest.Deliveries)
+	for _, foreignCount := range []int{0, sent, 7} {
 		clock := &replayTestClock{now: time.Now().UTC()}
 		result, err := ReplayCorpus(context.Background(), dir, ReplayConfig{
 			BaseURL: server.URL, GitHubSecret: githubSecret, SlackSecret: slackSecret,
 			ForeignSecret: foreignSecret, ForeignSecretCount: foreignCount,
-			RatePerSec: 35, Duration: time.Second, Seed: 17, Client: server.Client(),
+			RatePerSec: float64(sent), Duration: time.Second, Seed: 17, Client: server.Client(),
 			Now: clock.Now, Sleep: clock.Sleep,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result.CorpusName != manifest.Name || result.Sent != 35 || result.ForeignSecretSent != foreignCount || result.ForeignSecret401Count != foreignCount || result.ByStatus[200] != 35-foreignCount || result.ByStatus[401] != foreignCount || result.ByRoute["/webhook/github"] != 30 || result.ByRoute["/webhook/slack"] != 5 || result.LatencySummary.Count != 35 {
+		if result.CorpusName != manifest.Name || result.Sent != sent || result.ForeignSecretSent != foreignCount || result.ForeignSecret401Count != foreignCount || result.ByStatus[200] != sent-foreignCount || result.ByStatus[401] != foreignCount || result.ByRoute["/webhook/github"] != len(GitHubFixtureEvents) || result.ByRoute["/webhook/slack"] != len(SlackFixtureEvents) || result.LatencySummary.Count != sent {
 			t.Fatalf("foreign count %d: %+v", foreignCount, result)
 		}
 		mu.Lock()
