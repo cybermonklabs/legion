@@ -119,14 +119,22 @@ func TestReadKeepsTheViewersProjects(t *testing.T) {
 		return slices.ContainsFunc(page.Asks, func(row inbox.AskRow) bool { return row.ID == id })
 	}
 	coreOnly := access.VisibilityArgument(model.Viewer{Open: true, Sees: []string{"CORE"}})
+	// Each viewer twice: as a request that tests every row's project, and, where it sees every row
+	// there is, as one whose statements test none (SeesEveryProject). The second reads what the
+	// first does, since every row passes the test it leaves out.
 	for _, waitingOn := range []string{inbox.WaitingOnAnyone, bob} {
 		for _, test := range []struct {
-			name   string
-			viewer []byte
-			sees   bool
-		}{{"a viewer that sees only CORE", coreOnly, false}, {"a viewer that sees every project", request(alice, "", "").Viewer, true}} {
+			name             string
+			viewer           []byte
+			seesEveryProject bool
+			sees             bool
+		}{
+			{"a viewer that sees only CORE", coreOnly, false, false},
+			{"a viewer that sees every project, tested", request(alice, "", "").Viewer, false, true},
+			{"a viewer that sees every project, untested", request(alice, "", "").Viewer, true, true},
+		} {
 			r := request(alice, waitingOn, inbox.StateInbox)
-			r.Viewer = test.viewer
+			r.Viewer, r.SeesEveryProject = test.viewer, test.seesEveryProject
 			page := read(t, s.db.Pool, r)
 			if holdsAsk(page, secretAsk) != test.sees || holdsThread(page, secretThread) != test.sees {
 				t.Fatalf("%s, waiting on %s: SECRET's ask held %t, its thread held %t; want %t", test.name, waitingOn,
@@ -145,13 +153,18 @@ func TestReadKeepsTheViewersProjects(t *testing.T) {
 		"question": "Hidden for you?", "asked_of": alice, "actor": sessionActor,
 	}, ""))
 	for _, test := range []struct {
-		name        string
-		viewer      []byte
-		asksWaiting int
-	}{{"a viewer that sees only CORE", coreOnly, 2}, {"a viewer that sees every project", request(alice, "", "").Viewer, 3}} {
+		name             string
+		viewer           []byte
+		seesEveryProject bool
+		asksWaiting      int
+	}{
+		{"a viewer that sees only CORE", coreOnly, false, 2},
+		{"a viewer that sees every project, tested", request(alice, "", "").Viewer, false, 3},
+		{"a viewer that sees every project, untested", request(alice, "", "").Viewer, true, 3},
+	} {
 		for _, countsOnly := range []bool{false, true} {
 			r := request(alice, inbox.WaitingOnMe, inbox.StateInbox)
-			r.Viewer, r.CountsOnly = test.viewer, countsOnly
+			r.Viewer, r.SeesEveryProject, r.CountsOnly = test.viewer, test.seesEveryProject, countsOnly
 			if counts := read(t, s.db.Pool, r).Counts; counts.AsksWaiting != test.asksWaiting {
 				t.Fatalf("%s, counts only %t: %d asks waiting, want %d (%+v)", test.name, countsOnly, counts.AsksWaiting, test.asksWaiting, counts)
 			}

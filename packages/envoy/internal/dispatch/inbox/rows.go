@@ -49,6 +49,12 @@ type Request struct {
 	// thread entry, and the unread count, the threads of projects it sees (inboxsql.ThreadVisible).
 	// A request with none sees no project.
 	Viewer []byte
+	// SeesEveryProject is a viewer that sees every row there is (api's viewerSeesEveryRow: the
+	// server's own viewer, and an open viewer of a deployment with no private project, which is
+	// every reader of production today). Its statements test no row's project, since every row
+	// passes: the test costs one jsonb lookup for each ask the counts scan and each thread the
+	// reader has.
+	SeesEveryProject bool
 	// State is StateInbox or StateUnread. It narrows the thread and agent entries; every ask
 	// entry is kept.
 	State string

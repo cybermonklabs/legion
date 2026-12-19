@@ -122,7 +122,9 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	request := inbox.Request{
-		Reader: model.CanonicalLogin(caller.ID), Who: caller, Viewer: access.VisibilityArgument(viewer), State: query.State,
+		Reader: model.CanonicalLogin(caller.ID), Who: caller, Viewer: access.VisibilityArgument(viewer),
+		// A viewer that sees every row there is tests no row's project (inbox.Request.SeesEveryProject).
+		SeesEveryProject: viewerSeesEveryRow(viewer), State: query.State,
 		Types: query.Type, Issue: issue,
 		CountsOnly: query.Shape == meInboxShapeCounts, Trees: wantsDisplayTrees(r), RewriteBound: askRewriteBound(),
 	}

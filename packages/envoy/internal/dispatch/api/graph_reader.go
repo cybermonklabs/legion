@@ -264,3 +264,10 @@ func (s *server) requestReader(r *http.Request) model.Actor {
 //     a root alike for each person whose request or approval it judges, and a reopen keeps its
 //     findings as the reason of a request that every reader of the issue reads.
 var everyReader = model.Actor{}
+
+// viewerSeesEveryRow is whether viewer sees every row there is: the server's own viewer, and an
+// open viewer of a deployment that holds no private project, which is every reader where nobody
+// made one. A read of such a viewer needs no project test, since every row passes it.
+func viewerSeesEveryRow(viewer model.Viewer) bool {
+	return viewer.All || viewer.Open && !viewer.AnyPrivate
+}

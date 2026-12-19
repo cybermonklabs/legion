@@ -75,12 +75,16 @@ type shape struct {
 	mine bool
 	// narrowed is a request that names an issue or an artifact, which reads no agent conversation.
 	narrowed bool
+	// everyProject is a request whose viewer sees every row there is (Request.SeesEveryProject),
+	// whose statements test no row's project.
+	everyProject bool
 }
 
 func shapeOf(r Request, which half) shape {
 	return shape{
 		which: which, counting: r.CountsOnly, unread: r.State == StateUnread, trees: r.Trees,
 		mine: waitingOf(r) == any(r.Reader), narrowed: r.Issue != "" || r.Artifact != "",
+		everyProject: r.SeesEveryProject,
 	}
 }
 
@@ -231,6 +235,16 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = `+login
 	}
 	var ctes, entries, needing, asksWaiting, threadsUnread string
+	// projectViewer is the viewer the statements test each row's project against, and empty where
+	// the viewer sees every row there is (shape.everyProject), which tests no project: a test
+	// every row passes still costs a jsonb lookup for each ask the counts scan and for each of
+	// the reader's threads, and the counts are the Inbox number's own read.
+	projectViewer := func() string {
+		if sh.everyProject {
+			return ""
+		}
+		return viewer()
+	}
 	if asks && st.counting && !atCut {
 		// A statement that counts reads the asks waiting on the reader and nothing of the others':
 		// the open asks on open issues (InboxOpenAsk, the part of the list's filter that reads no
@@ -247,7 +261,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		from asks a
 		left join issues i on i.key = a.issue_key` + inboxsql.LastReplyJoin + snoozeJoin + `
 		where ` + inboxsql.InboxOpenAsk + `
-		  and ` + inboxsql.ProjectVisible("coalesce(i.project_key, (select ar.project_key from artifacts ar where ar.id = a.artifact_id))", viewer()) + `
+		  and ` + inboxsql.ProjectVisible("coalesce(i.project_key, (select ar.project_key from artifacts ar where ar.id = a.artifact_id))", projectViewer()) + `
 		  and ` + inboxsql.AskedOfPersonLookup + ` = ` + login + `
 		  and ` + inboxsql.WaitingOnExpression + ` = 'human'
 		  and (` + snoozeColumn + ` is null or ` + snoozeColumn + ` <= now())
@@ -255,7 +269,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		needing = `select w.type from waiting_asks w`
 		asksWaiting, threadsUnread = `(select count(*) from waiting_asks)`, `0`
 	} else if asks {
-		listed := inboxsql.InboxListedAsks(`''`, viewer())
+		listed := inboxsql.InboxListedAsks(`''`, projectViewer())
 		// open_asks is every open ask the Inbox lists, with whom it waits on, whose turn it is and
 		// the reader's snooze, read once for the entries and for the counts, which are the reader's
 		// whole Inbox whatever the request narrows. Where the entries are the reader's own asks too
@@ -298,7 +312,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	unread_threads as materialized (
 		select coalesce((select ` + askType + ` from asks a where u.kind = 'ask' and a.id = u.thread_id), 'thread') as type
 		` + bindFragment(inboxsql.MyRepliesUnread, login, `''`, `null`) + `
-		  and ` + inboxsql.ThreadVisible(viewer()) + `
+		  and ` + inboxsql.ThreadVisible(projectViewer()) + `
 	),
 	unread_agents as materialized (
 		` + bindFragment(inboxsql.MyAgentUnreadRoots, login, rawID(), `null`) + `
@@ -314,7 +328,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	thread_rows as materialized (
 		select u.thread_id, u.kind, u.replied_at
 		` + bindFragment(threadRows, login, issue(), artifactParam()) + `
-		  and ` + inboxsql.ThreadVisible(viewer()) + `
+		  and ` + inboxsql.ThreadVisible(projectViewer()) + `
 	),
 	thread_entries as (
 		select 'thread'::text as kind, t.thread_id::text as id,

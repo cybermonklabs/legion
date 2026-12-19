@@ -208,15 +208,25 @@ func InboxListedAsks(project, viewer string) string {
 
 // ProjectVisible passes a row of the project projectExpr names when the viewer bound at viewer
 // (access.VisibilityArgument) sees that project, and a row of no project when that viewer is open,
-// as access's rules let a viewer read (access.ProjectClause, access.OpenClause).
+// as access's rules let a viewer read (access.ProjectClause, access.OpenClause). An empty viewer
+// passes every row and binds nothing: a caller whose viewer sees every row there is
+// (api's viewerSeesEveryRow) names it so, since a test every row passes still costs a jsonb
+// lookup for each row read.
 func ProjectVisible(projectExpr, viewer string) string {
+	if viewer == "" {
+		return `true`
+	}
 	return `(` + access.ProjectClause(projectExpr, viewer) + ` or (` + projectExpr + ` is null and ` + access.OpenClause(viewer) + `))`
 }
 
-// ThreadVisible passes a thread row u (user_threads) of a project the viewer bound at viewer sees.
-// Every row names its project (user_threads.project_key is not null), so a thread of a project the
-// reader lost, or never saw, keeps no subject and no newest reply on their Inbox.
+// ThreadVisible passes a thread row u (user_threads) of a project the viewer bound at viewer sees,
+// and every row for an empty viewer, as ProjectVisible does. Every row names its project
+// (user_threads.project_key is not null), so a thread of a project the reader lost, or never saw,
+// keeps no subject and no newest reply on their Inbox.
 func ThreadVisible(viewer string) string {
+	if viewer == "" {
+		return `true`
+	}
 	return access.ProjectClause("u.project_key", viewer)
 }
 
