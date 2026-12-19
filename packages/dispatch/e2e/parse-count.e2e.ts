@@ -1478,7 +1478,7 @@ interface SurfaceWalk {
  * Opens a page of `context`, shows `surface` on it and answers what it parsed and drew.
  *
  * The surface names itself in whatever showing it fails with, and the walk goes on past it: each
- * walk below is one test over fifty pages, so the surface that drew nothing has to be in the
+ * walk below is one test over fifty-two pages, so the surface that drew nothing has to be in the
  * failure itself and not only in the line number under it, and a page that drew nothing must not
  * hide what the pages after it did. And the stored text has to stand in place of the document
  * rather than beside an apology for it: a view that gave up and drew its error can still leave the
@@ -1538,7 +1538,8 @@ test.beforeEach(async () => {
   await resetDatabase();
 });
 
-// SLOW(>=2s): the seed's fifty-seven writes and fifty page loads, each waiting for what it draws.
+// SLOW(>=2s): the seed's fifty-seven writes and fifty-two page loads, each waiting for what it
+// draws.
 test("no page that draws stored text parses markdown in either browser engine", async ({
   browser,
 }, testInfo) => {
@@ -1553,11 +1554,11 @@ test("no page that draws stored text parses markdown in either browser engine", 
     // its page, or a surface dropped from `surfaces`, leaves the comparison below green over
     // what remains, so the count the claim rests on is pinned here and moves only deliberately,
     // and the names are the inventory's, which holds every route and view to a surface.
-    expect(pages).toHaveLength(50);
+    expect(pages).toHaveLength(52);
     expect(pages.map((surface) => surface.name)).toEqual([...storedTextSurfaces]);
     const walked = await walk(alice, pages);
-    // One comparison over all fifty, so a page that parses, or that drew nothing, is named
-    // beside the forty-nine that do not rather than stopping the walk at the first.
+    // One comparison over all fifty-two, so a page that parses, or that drew nothing, is named
+    // beside the fifty-one that do not rather than stopping the walk at the first.
     expect(walked.map((one) => one.parses)).toEqual(
       pages.map((surface) => ({
         display: 0,
@@ -1583,7 +1584,7 @@ test("no page that draws stored text parses markdown in either browser engine", 
   }
 });
 
-// SLOW(>=2s): the seed's fifty-seven writes and two walks of fifty page loads, one of them
+// SLOW(>=2s): the seed's fifty-seven writes and two walks of fifty-two page loads, one of them
 // parsing every stored text it draws.
 test("the counter sees the parse a text served with no reading costs", async ({
   browser,
@@ -1595,7 +1596,7 @@ test("the counter sees the parse a text served with no reading costs", async ({
   // The same list the row above walks, pinned the same way: the control is what says each of
   // those pages falls back to the markdown, so a surface missing from one list is missing from
   // both.
-  expect(pages).toHaveLength(50);
+  expect(pages).toHaveLength(52);
   expect(pages.map((surface) => surface.name)).toEqual([...storedTextSurfaces]);
   const servedContext = await asUser(browser, "alice");
   await countParses(servedContext);
