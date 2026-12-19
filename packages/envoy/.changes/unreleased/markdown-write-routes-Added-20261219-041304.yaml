@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Dispatch serves `POST /api/v2/body-checks`, which checks the body of a delayed comment or message
+  with the posting routes' own body rules and stores nothing: 200 `{}` for a body they take, and
+  their status, code and words for a body they refuse. It also serves `POST /api/v2/markdown-writes`,
+  which decodes a client's ProseMirror tree with the production decoder (`pmdoc.FromJSON`, which was
+  test code) and answers the Markdown the server's renderer writes for it, storing nothing: 400
+  `INVALID_MARKDOWN` for a tree outside the schema or nested past 100 blocks or 32 typed blocks, and
+  413 `REQUEST_TOO_LARGE` where that Markdown would pass the 1 MiB one document holds. Both take
+  only a credential that may write. Nothing calls them yet: a Legion daemon that writes and checks
+  through them follows once a Dispatch build that serves them runs in every process.
+time: 2026-12-19T04:13:04Z
+custom:
+  Issue: markdown-write-routes

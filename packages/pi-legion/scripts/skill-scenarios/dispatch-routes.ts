@@ -47,7 +47,8 @@ const COMMENT = ["body", "suggestion.replace_with"];
 const REPLY = ["body", "error"];
 
 // The third column says how the route can tie a text to an issue. A handoff is a record for the
-// workflow, not a text to the owner on X; direct agent messages and broadcasts have no issue.
+// workflow, not a text to the owner on X; direct agent messages and broadcasts have no issue, and
+// neither has a body check, which reads the body of a comment or message a daemon will post later.
 export const TEXT_ROUTES = [
   ["POST", "/api/v1/agents/{session_id}/messages", "none", BODY],
   ["POST", "/api/v1/artifacts/{id}/asks", "document", ASK],
@@ -66,6 +67,7 @@ export const TEXT_ROUTES = [
   ["POST", "/api/v2/artifacts/{id}/asks", "document", ASK],
   ["POST", "/api/v2/artifacts/{id}/comments", "document", COMMENT],
   ["PATCH", "/api/v2/asks/{id}", "text", ASK],
+  ["POST", "/api/v2/body-checks", "none", BODY],
   ["POST", "/api/v2/broadcasts", "none", BODY],
   ["PATCH", "/api/v2/comments/{id}", "text", BODY],
   ["PUT", "/api/v2/comments/{id}/body", "text", BODY],

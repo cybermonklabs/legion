@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The controller-p0 skill scenario's credential judge reads the `body` of Dispatch's new
+  `POST /api/v2/body-checks` as text a person reads, tied to no issue: it is the body of a comment
+  or message that a daemon checks there before it posts it.
+time: 2026-12-19T04:13:04Z
+custom:
+  Issue: markdown-write-routes

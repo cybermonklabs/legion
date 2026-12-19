@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch's `/api/v2` OpenAPI document describes `POST /api/v2/body-checks` and
+  `POST /api/v2/markdown-writes`: their input and answer shapes (`BodyCheckInput`,
+  `BodyCheckAnswer`, `MarkdownWriteInput`), authentication, write scope and refusals.
+time: 2026-12-19T04:13:04Z
+custom:
+  Issue: markdown-write-routes

@@ -115,9 +115,15 @@ type renderer struct {
 	bareEmptyCode, wroteBlankEmptyCode bool
 	// spanBudget is how many more empty cells the tables' spans may add: maxSpanCells, or none in
 	// a spanless render (renderSpanless).
-	spanBudget   int
-	err          error
-	blockOffsets []BlockOffset
+	spanBudget int
+	// byteLimit is RenderBuiltTree's bound (pastByteLimit), and 0 in every other render and while
+	// a run's spellings are searched (inlineWithEscapes), whose writings are not the markdown.
+	// blankSlack is how many bytes more than the fences alone the empty code blocks written with a
+	// line between their fences wrote: render writes such a document again with the fences alone
+	// (bareEmptyCode), so only a rendering past the limit by more than that is past it.
+	byteLimit, blankSlack int
+	err                   error
+	blockOffsets          []BlockOffset
 	// layout, when the render records one (RenderWithLayout), is what it records of the
 	// document's top-level blocks as it writes them.
 	layout *Layout
@@ -190,7 +196,7 @@ func (d ValidDocument) RenderWithBlockOffsets() (string, []BlockOffset, error) {
 }
 
 func renderWithBlockOffsets(doc *Node, validate bool) (string, []BlockOffset, error) {
-	r, err := renderDocument(doc, maxSpanCells, validate, false)
+	r, err := renderDocument(doc, maxSpanCells, validate, false, 0)
 	if err != nil {
 		return "", nil, err
 	}
@@ -198,14 +204,15 @@ func renderWithBlockOffsets(doc *Node, validate bool) (string, []BlockOffset, er
 }
 
 func render(doc *Node, spanCells int) (*renderer, error) {
-	return renderDocument(doc, spanCells, true, false)
+	return renderDocument(doc, spanCells, true, false, 0)
 }
 
 // renderDocument is render, validating doc first only when validate says so and recording the
 // renderer's layout as well when recordLayout says so: ValidDocument's rendering passes false for
-// the tree it validated once already. A nil or non-doc tree is refused either way, every refusal
-// of the renderer's own runs either way, and a panic is an ErrPanic either way.
-func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
+// the tree it validated once already. byteLimit bounds the markdown's bytes where it is positive
+// (renderer.byteLimit). A nil or non-doc tree is refused either way, every refusal of the
+// renderer's own runs either way, and a panic is an ErrPanic either way.
+func renderDocument(doc *Node, spanCells int, validate, recordLayout bool, byteLimit int) (r *renderer, err error) {
 	// The renderer reads back what it writes (blockKinds, parseInlineWithDefinitions).
 	defer recoverPanic(&r, &err, "rendering a document")
 	if doc == nil || doc.Type != "doc" {
@@ -234,14 +241,14 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 		return r, nil
 	}
 	labels := definedFootnoteLabels(doc)
-	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout)
+	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout, byteLimit)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	// An empty code block in a typed block in a spread list item is written with a line between its
 	// fences, as the writer before sjawhar/legion#1464 wrote it, except in a document holding a
 	// shape this parser reads only as the browser editor does, where that line is refused
 	// (emptyCodeWrittenBare): there the document is written again with the fences alone.
 	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
-		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout)
+		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout, byteLimit)
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -252,8 +259,8 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	return r, nil
 }
 
-func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
-	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
+func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool, byteLimit int) *renderer {
+	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, byteLimit: byteLimit}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}
@@ -438,9 +445,18 @@ func (r *renderer) block(n *Node, prefix string) {
 	case "code_block":
 		language := attrsOf[CodeBlockAttrs](n.Attrs.Core).Language.Value()
 		fence := codeBlockFence(n)
-		if emptyCode(n) && r.emptyCodeWrittenBare() {
+		bare, blank := false, false
+		if emptyCode(n) {
+			bare, blank = r.emptyCodeWrittenBare()
+		}
+		if bare {
 			r.writeSyntax(fence + language + "\n" + prefix + fence)
 			return
+		}
+		from := r.b.Len()
+		if blank {
+			// The line between the fences: its prefix and its line feed.
+			r.blankSlack += len(prefix) + 1
 		}
 		r.writeSyntax(fence + language + "\n")
 		var text strings.Builder
@@ -456,6 +472,9 @@ func (r *renderer) block(n *Node, prefix string) {
 			r.writeCodeText(child, prefix)
 		}
 		r.writeSyntax("\n" + prefix + fence)
+		if blank {
+			r.blankSlack += r.b.Len() - from - len(fence+language+"\n"+prefix+fence) - (len(prefix) + 1)
+		}
 	case "hr":
 		if r.asteriskRule {
 			r.writeSyntax("***")

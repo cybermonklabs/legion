@@ -14,11 +14,15 @@ var ErrPanic = errors.New("panic")
 
 // recoverPanic, deferred around an entry point that reads or writes markdown, turns a panic in it
 // into an ErrPanic, so the bug fails that one call rather than the process, and logs the panic with
-// its stack.
+// its stack. pastByteLimit, a bounded render's stop (RenderBuiltTree), is the call's error, unlogged.
 func recoverPanic[T any](result *T, err *error, reading string) {
 	if recovered := recover(); recovered != nil {
 		var zero T
 		*result = zero
+		if recovered == pastByteLimit {
+			*err = pastByteLimit
+			return
+		}
 		*err = fmt.Errorf("%w: %s: %v", ErrPanic, reading, recovered)
 		slog.Error("pmdoc: "+reading+" panicked", "panic", recovered, "stack", string(debug.Stack()))
 	}

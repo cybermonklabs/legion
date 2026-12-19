@@ -24,6 +24,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -43,6 +44,13 @@ type tourRefusal struct {
 // tourRefusals are the refusals of tourRefusal by the route their step calls, "<method>
 // /api/v2<pattern>". Each is listed in its operation's x-refusal-codes at its status, with a declared response body.
 var tourRefusals = map[string][]tourRefusal{
+	"POST /api/v2/body-checks": {
+		{Name: "a body of more blocks than one body holds", Change: refusalBody("body", strings.TrimSuffix(strings.Repeat("y\n\n", contracts.DispatchItemBlocks+1), "\n\n")), Code: apicode.CapExceeded},
+		{Name: "a body holding an ask block", Change: refusalBody("body", theDecisionBlock+"\n"), Code: apicode.DecisionBlockInBody},
+	},
+	"POST /api/v2/markdown-writes": {
+		{Name: "a tree outside the schema", Change: refusalBody("doc", map[string]any{"type": "doc", "content": []any{map[string]any{"type": "no_such_node"}}}), Code: apicode.InvalidMarkdown},
+	},
 	"GET /api/v2/deploy-runs/{id}": {
 		{Name: "an id that is not a positive integer", Change: refusalPath("id", "0"), Code: apicode.RunIDInput},
 		{Name: "no delivery settings", Change: withoutDeliverySettings, Code: apicode.DeliveryNotConfigured},

@@ -86,7 +86,19 @@ import (
 // of its segments, each chosen as the search would choose it for that segment alone
 // (spellBySegment), and kept where that reads back under inlineMarkdown. Where it does not, or the
 // run holds no space it can be cut at, the first writing is kept.
+//
+// The writings a search makes are not the markdown, so a bounded render (renderer.byteLimit) holds
+// only the writing kept to its limit (spellRun).
 func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlineContext) {
+	limit := r.byteLimit
+	r.byteLimit = 0
+	r.spellRun(nodes, prefix, context)
+	r.byteLimit = limit
+	r.checkByteLimit()
+}
+
+// spellRun writes the run in the first of its spellings that reads back, as inlineWithEscapes says.
+func (r *renderer) spellRun(nodes []*Node, prefix string, context inlineContext) {
 	from := r.b.Len()
 	fused := r.writeInlineRun(nodes, prefix, context, runSpelling{})
 	needs := runNeedsOf(nodes, context, fused, r.misflanked(from))
