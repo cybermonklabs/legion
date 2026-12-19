@@ -51,11 +51,10 @@ func ResolveSessionTitles(ctx context.Context, q store.Queryer, sessionIDs []str
 }
 
 // QueueSessionTitles reads the same stored titles as ResolveSessionTitles in a caller's batch.
-// The returned map is populated when the batch runs and can be read after the batch closes.
+// The returned map is populated when the batch runs and can be read after the batch closes. It
+// queues the statement for an empty list too, so a page's batch holds the same statements
+// whatever the number of sessions it names.
 func QueueSessionTitles(batch *pgx.Batch, sessionIDs []string) map[string]string {
-	if len(sessionIDs) == 0 {
-		return nil
-	}
 	titles := make(map[string]string, len(sessionIDs))
 	batch.Queue(resolveSessionTitlesQuery, sessionIDs).Query(func(rows pgx.Rows) error {
 		_, err := scanSessionTitles(rows, titles)

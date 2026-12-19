@@ -20,9 +20,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/dispatchwire/search"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -1355,7 +1355,7 @@ func TestCoverageOfAnEmptyBacklogHasNoOldestAge(t *testing.T) {
 
 // notIndexedCountsOf is the report's uncovered kinds as kind to items, holding the list to
 // notIndexedKinds: every one of them, once, in the order the report declares.
-func notIndexedCountsOf(t *testing.T, report model.SearchCoverage) map[string]int64 {
+func notIndexedCountsOf(t *testing.T, report search.SearchCoverage) map[string]int64 {
 	t.Helper()
 	if len(report.NotIndexed) != len(notIndexedKinds) {
 		t.Fatalf("not_indexed = %+v, want one row for each of the %d kinds the report covers nothing of",

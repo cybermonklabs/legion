@@ -1,0 +1,47 @@
+[
+ {
+  "session_id": "00000123-4567-89ab-0000-000000000001",
+  "machine_id": "machine-1",
+  "dir": "/work/example",
+  "topics": [
+   "notifications.agent.00000123-4567-89ab-0000-000000000001"
+  ],
+  "updated_at": 1796265748785,
+  "last_seen": 1796265838814
+ },
+ {
+  "session_id": "00000123-4567-89ab-0000-000000000003",
+  "machine_id": "machine-1",
+  "dir": "/work/example",
+  "topics": [
+   "notifications.agent.00000123-4567-89ab-0000-000000000003",
+   "notifications.dispatch.issue.ACME-1",
+   "notifications.dispatch.issue.ACME-1.>",
+   "notifications.dispatch.issue.ACME-2",
+   "notifications.dispatch.issue.ACME-2.>",
+   "notifications.dispatch.issue.ACME.ACME-1"
+  ],
+  "updated_at": 1796265880586,
+  "last_seen": 1796265880590
+ },
+ {
+  "session_id": "00000123-4567-89ab-0000-000000000007",
+  "machine_id": "machine-1",
+  "dir": "/work/example",
+  "topics": [
+   "notifications.agent.00000123-4567-89ab-0000-000000000007"
+  ],
+  "updated_at": 1796265589729,
+  "last_seen": 1796265532156
+ },
+ {
+  "session_id": "00000123-4567-89ab-0000-000000000008",
+  "machine_id": "machine-1",
+  "dir": "/work/example",
+  "topics": [
+   "notifications.agent.00000123-4567-89ab-0000-000000000008"
+  ],
+  "updated_at": 1796265423913,
+  "last_seen": 1796265383014
+ }
+]

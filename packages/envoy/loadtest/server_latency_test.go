@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -119,6 +120,25 @@ func serverLatencyOver(t *testing.T, log string, args ...string) latencyResult {
 	return latencyResult{out: out.String(), rows: reportRows(out.String()), err: err}
 }
 
+// serverLatencyTo runs server-latency with args and --out, and reads the report it wrote there.
+func serverLatencyTo(t *testing.T, out string, args ...string) latencyResult {
+	t.Helper()
+	err := serverLatency(slices.Concat(args, []string{"--out", out}), io.Discard, io.Discard)
+	b, readErr := os.ReadFile(out)
+	if readErr != nil {
+		t.Fatalf("server-latency wrote no report (%v): %v", err, readErr)
+	}
+	return latencyResult{out: string(b), rows: reportRows(string(b)), err: err}
+}
+
+func writeLatencyInput(t *testing.T, path, text string) string {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func readTestdata(t *testing.T, name string) string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("testdata", name))
@@ -223,9 +243,11 @@ func pollsLog(t *testing.T, qmap, answers map[int]int) string {
 }
 
 // TestTheServerLatencyReducerReadsCapturedRequestLines holds loadgen server-latency to Dispatch's
-// request lines as two logs wrote them, production's and a stack's (testdata/request-lines-*.txt,
-// each with its capture command), and to the generator's schedule a step's summary.json holds
-// (testdata/summary-polls.json, captured from the polls capture step).
+// request lines as two logs wrote them, production's and a stack's
+// (testdata/request-lines-production.txt and request-lines-stack.txt, each with its capture
+// command), to production's lines of the read-limits routes
+// (testdata/request-lines-production-reads.txt), and to the generator's schedule a step's
+// summary.json holds (testdata/summary-polls.json, captured from the polls capture step).
 func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 	from := latencyWindowStart.Format(time.RFC3339Nano)
 	both := []string{questionMapRoute, answersRoute}
@@ -471,5 +493,227 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 		r.wantCells(t, answersRoute, map[string]string{"scheduled": "0"})
 		r.wantCells(t, twin, map[string]string{"scheduled": "0"})
 		r.wantVerdict(t, questionMapRoute, "pass")
+	})
+
+	reads := readTestdata(t, "request-lines-production-reads.txt")
+	firstRead, _, _ := strings.Cut(reads, "\n")
+
+	t.Run("production's read lines reduce to their routes", func(t *testing.T) {
+		lg, err := readLatencyLog(strings.NewReader(reads), time.Time{}, time.Time{}, nil)
+		if err != nil || len(lg.malformed) != 0 {
+			t.Fatalf("read the fixture: %v, malformed lines %v", err, lg.malformed)
+		}
+		// n, p50, p95, p99, max, >= 1000 ms, 5xx, 503, non-429 4xx.
+		want := map[string][9]int{
+			"GET /api/v1/asks/{id}":                            {3, 75, 262, 262, 262, 0, 0, 0, 0},
+			"GET /api/v1/references":                           {4, 400, 1152, 1152, 1152, 2, 0, 0, 0},
+			"GET /api/v1/inbox":                                {2, 742, 870, 870, 870, 0, 0, 0, 0},
+			"GET /api/v1/comments/{id}":                        {2, 18, 84, 84, 84, 0, 0, 0, 0},
+			"GET /api/v1/search":                               {4, 16397, 16878, 16878, 16878, 4, 3, 3, 1},
+			"GET /api/v1/agents/{session_id}/answers":          {1, 81, 81, 81, 81, 0, 0, 0, 1},
+			"GET /api/v1/issues/{key}":                         {2, 7725, 24500, 24500, 24500, 2, 0, 0, 2},
+			"GET /api/v1/issues/{key}/artifacts/{slug}/blocks": {1, 12, 12, 12, 12, 0, 0, 0, 1},
+			"GET unmatched":                                    {2, 0, 0, 0, 0, 0, 0, 0, 2},
+			"POST /api/v1/issues/{key}/comments":               {1, 1000, 1000, 1000, 1000, 1, 0, 0, 0},
+		}
+		if len(lg.routes) != len(want) {
+			t.Errorf("got %d routes, want %d", len(lg.routes), len(want))
+		}
+		for key, rl := range lg.routes {
+			s := rl.stats()
+			if got := [9]int{s.Count, s.P50, s.P95, s.P99, s.Max, s.Slow, s.ServerErrors, s.Unavailable, s.ClientErrors}; got != want[key.String()] {
+				t.Errorf("%s: got %v, want %v", key, got, want[key.String()])
+			}
+		}
+	})
+
+	t.Run("production's read lines are judged by the time window's rules", func(t *testing.T) {
+		r := serverLatencyOver(t, reads, "--from", "2026-12-01T00:00:00Z")
+		r.wantFail(t)
+		r.wantVerdict(t, "GET /api/v1/asks/{id}", "pass")
+		r.wantVerdict(t, "GET /api/v1/comments/{id}", "pass")
+		r.wantVerdict(t, "GET /api/v1/references", "FAIL", "p95 1152 ms > 300 ms", "p99 1152 ms > 1,000 ms")
+		r.wantVerdict(t, "GET /api/v1/search", "FAIL", "p95 16878 ms", "p99 16878 ms", "3 of 4 answers are 5xx, over")
+		r.wantVerdict(t, "GET unmatched", "pass")
+	})
+
+	t.Run("without --window a 429 is no error and the table has no 429 column", func(t *testing.T) {
+		var b strings.Builder
+		at := latencyWindowStart
+		logLines(&b, &at, fixtureRequestLine(t, "request-lines-stack.txt", "/api/v1/references/questions"), 1, 429, 5)
+		r := serverLatencyOver(t, b.String(), "--from", from)
+		r.wantPass(t)
+		r.wantCells(t, questionMapRoute, map[string]string{"count": "1", "5xx": "0"})
+		if _, ok := r.rows[questionMapRoute]["429"]; ok {
+			t.Errorf("a report without --window has a 429 column:\n%s", r.out)
+		}
+	})
+
+	for _, tc := range []struct{ name, line, why string }{
+		{"a read line cut in the middle of a field is malformed", strings.Replace(firstRead, `user_agent="loadgen/1"`, `user_agent="loadgen/1`, 1),
+			"malformed request line 1: field user_agent has an unterminated quoted value"},
+		{"a read line with no route is malformed", strings.Replace(firstRead, " route=/api/v1/asks/{id}", "", 1),
+			"malformed request line 1: no route"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			serverLatencyOver(t, tc.line+"\n", "--from", "2026-12-01T00:00:00Z").wantFail(t, tc.why)
+		})
+	}
+
+	t.Run("a listed route with no line of the window fails", func(t *testing.T) {
+		dir := t.TempDir()
+		log := writeLatencyInput(t, filepath.Join(dir, "dispatch.log"), strings.Replace(firstRead, `"loadgen/1"`, `"loadgen/1 s1 41"`, 1)+"\n")
+		window := writeLatencyInput(t, filepath.Join(dir, "window-requests.txt"), "41 shared GET /api/v1/asks/{ask_id}\n")
+		r := serverLatencyTo(t, filepath.Join(dir, "latency.md"), "--log", log, "--window", window,
+			"--routes", routesFile(t, "GET /api/v1/asks/open"))
+		r.wantFail(t, "GET /api/v1/asks/open: no request line in the window")
+		r.wantCells(t, "GET /api/v1/asks/open", map[string]string{"count": "0"})
+		r.wantVerdict(t, "GET /api/v1/asks/{id}", "not listed")
+	})
+
+	t.Run("with --window a 429 counts against the error limit and an unmatched route is not judged", func(t *testing.T) {
+		v := newVerdictWitness(t)
+		v.request(askMixName, askPattern, 429, 1, false, true)
+		v.request("plain GET /api/v1/unrouted", "GET "+unmatchedRoute, 404, 1, false, true)
+		writeLatencyInput(t, v.window, v.windowText.String())
+		writeLatencyInput(t, v.log, v.logText.String())
+		r := serverLatencyTo(t, v.latency, "--log", v.log, "--window", v.window)
+		r.wantFail(t)
+		r.wantCells(t, askPattern, map[string]string{"429": "1", "5xx": "0"})
+		r.wantVerdict(t, askPattern, "FAIL", "1 of 1 answers are 5xx or 429")
+		r.wantVerdict(t, "GET "+unmatchedRoute, "not judged")
+	})
+
+	t.Run("the subscriber routes reported are not judged", func(t *testing.T) {
+		v := newVerdictWitness(t)
+		v.request("browser GET /api/v1/issues/{key}/subscribers", v1SubscriberPattern, 503, 1001, false, true)
+		writeLatencyInput(t, v.window, v.windowText.String())
+		writeLatencyInput(t, v.log, v.logText.String())
+		r := serverLatencyTo(t, v.latency, "--log", v.log, "--window", v.window,
+			"--routes", routesFile(t, v2SubscriberPattern), "--subscribers", "reported")
+		r.wantPass(t)
+		r.wantVerdict(t, v1SubscriberPattern, "report-only")
+		r.wantVerdict(t, v2SubscriberPattern, "report-only")
+	})
+}
+
+// TestTheReducerMatchesTheWindowsRequestsOneForOne holds --window to a stack's request lines of
+// one step's window (testdata/request-lines-window.txt, whose last line is another step's) and that
+// window's requests (testdata/window-requests.txt): each request is read once, by the sequence
+// number of its user agent, a request with no line takes the verdict away and is named in the
+// data block, and a second line of one request stops the reduction.
+func TestTheReducerMatchesTheWindowsRequestsOneForOne(t *testing.T) {
+	log := readTestdata(t, "request-lines-window.txt")
+	dir := t.TempDir()
+	logPath, out := filepath.Join(dir, "dispatch.log"), filepath.Join(dir, "latency.md")
+	args := []string{"--log", logPath, "--window", filepath.Join("testdata", "window-requests.txt")}
+	run := func(text string) (latencyResult, latencyReport) {
+		t.Helper()
+		writeLatencyInput(t, logPath, text)
+		r := serverLatencyTo(t, out, args...)
+		report, err := readLatencyReport(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r, report
+	}
+	r, report := run(log)
+	r.wantPass(t)
+	routes := []string{"GET /api/v1/asks/open", "GET /api/v1/asks/{id}", "GET /api/v1/references", "GET /api/v2/asks"}
+	if report.Step != "s1" || len(report.Routes) != len(routes) {
+		t.Fatalf("report: %+v", report)
+	}
+	lines := strings.Split(log, "\n")
+	for i, path := range routes {
+		if s := report.Routes[path]; s.Count != 1 {
+			t.Errorf("%s: %d requests, want one", path, s.Count)
+		}
+		without := strings.Join(append(lines[:i:i], lines[i+1:]...), "\n")
+		short, shortReport := run(without)
+		short.wantFail(t, "verdict: none: request")
+		found := false
+		for _, route := range shortReport.Window {
+			found = found || route.Missing == uint64(41+i)
+		}
+		if !found {
+			t.Errorf("report does not name missing request %d: %+v", 41+i, shortReport)
+		}
+	}
+	first, _, _ := strings.Cut(log, "\n")
+	writeLatencyInput(t, logPath, log+first+"\n")
+	if err := serverLatency(slices.Concat(args, []string{"--out", out}), io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "duplicate request 41") {
+		t.Fatalf("a second line of request 41: %v, want a refusal naming it", err)
+	}
+}
+
+// TestTheServerLatencyReducerCountsPoolWaits holds the report's one line of the run's waits for a
+// pooled connection (db_wait_ms) to the request lines it reduces: a wait of 100 ms counts and one of
+// 99 does not, across routes, beside the longest wait; and a line with no db_wait_ms leaves no count.
+func TestTheServerLatencyReducerCountsPoolWaits(t *testing.T) {
+	const end = "2026-12-03T08:00:01.500Z"
+	windowed := func(t *testing.T, v *verdictWitness, log string) (latencyResult, latencyReport) {
+		t.Helper()
+		writeLatencyInput(t, v.window, v.windowText.String())
+		writeLatencyInput(t, v.log, log)
+		r := serverLatencyTo(t, v.latency, "--log", v.log, "--window", v.window)
+		report, err := readLatencyReport(v.latency)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r, report
+	}
+
+	t.Run("with --window, waits of 100 ms or more across routes and the longest", func(t *testing.T) {
+		v := newVerdictWitness(t)
+		for _, w := range []struct {
+			name, pattern string
+			waitMs        int
+		}{
+			{askMixName, askPattern, 0},
+			{askMixName, askPattern, 99},
+			{"plain GET /api/v1/asks/open", "GET /api/v1/asks/open", 100},
+			{"plain GET /api/v1/asks/open", "GET /api/v1/asks/open", 7001},
+		} {
+			v.request(w.name, w.pattern, 200, 0, false, false)
+			v.logRequestAt(end, v.n, w.pattern, 200, w.waitMs+5, w.waitMs)
+		}
+		r, report := windowed(t, v, v.logText.String())
+		if want := (poolWaits{Waited: 2, LongestMs: 7001}); report.PoolWaits != want {
+			t.Errorf("data block pool waits %+v, want %+v", report.PoolWaits, want)
+		}
+		if !strings.Contains(r.out, "\nPool waits: 2 requests waited 100 ms or more for a pool connection; the longest waited 7,001 ms.\n") {
+			t.Errorf("the report does not give 2 waits of 100 ms or more and the longest of 7,001 ms:\n%s", r.out)
+		}
+	})
+
+	t.Run("with --window, a line with no db_wait_ms is named and leaves no count", func(t *testing.T) {
+		v := newVerdictWitness(t)
+		for _, waitMs := range []int{150, 0} {
+			v.request(askMixName, askPattern, 200, 0, false, false)
+			v.logRequestAt(end, v.n, askPattern, 200, 10, waitMs)
+		}
+		r, report := windowed(t, v, strings.Replace(v.logText.String(), " db_wait_ms=150", "", 1))
+		r.wantPass(t)
+		r.wantCells(t, askPattern, map[string]string{"count": "2"})
+		if want := (poolWaits{NoDBWait: 1}); report.PoolWaits != want {
+			t.Errorf("data block pool waits %+v, want %+v", report.PoolWaits, want)
+		}
+		if !strings.Contains(r.out, "request line 1 has no db_wait_ms") || strings.Contains(r.out, "waited 100 ms or more") {
+			t.Errorf("want request line 1 named for its missing db_wait_ms and no count of waits:\n%s", r.out)
+		}
+	})
+
+	t.Run("without --window, a line with no db_wait_ms is reduced and leaves no count", func(t *testing.T) {
+		base := fixtureRequestLine(t, "request-lines-stack.txt", "/api/v1/references/questions")
+		var b strings.Builder
+		at := latencyWindowStart
+		logLines(&b, &at, base, 2, 200, 5)
+		logLines(&b, &at, strings.Replace(base, " db_wait_ms=0", "", 1), 1, 200, 5)
+		r := serverLatencyOver(t, b.String(), "--from", latencyWindowStart.Format(time.RFC3339Nano), "--routes", routesFile(t, questionMapRoute))
+		r.wantPass(t)
+		r.wantCells(t, questionMapRoute, map[string]string{"count": "3"})
+		if !strings.Contains(r.out, "1 request line with no db_wait_ms") || strings.Contains(r.out, "waited 100 ms or more") {
+			t.Errorf("want the line with no db_wait_ms counted and no count of waits:\n%s", r.out)
+		}
 	})
 }

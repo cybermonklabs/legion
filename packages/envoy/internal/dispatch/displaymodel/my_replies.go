@@ -61,7 +61,7 @@ type MyReplyRow struct {
 	// RootAuthor is the actor who wrote the thread's root, in the shape of Reply.Author and as it
 	// is stored: an ask's asker, a comment thread's root comment's author or a message thread's
 	// root message's author, so a root the Legion daemon wrote reads as its session,
-	// legion-daemon:<PROJECT>. Only the Reply scan sets it (readMyReplyRows, api/replies.go); an
+	// legion-daemon:<PROJECT>. Only the Reply scan sets it (scanMyReplyRows, api/replies.go); an
 	// Agent row, whose root is always the caller's own message, carries none.
 	RootAuthor *model.Actor `json:"root_author,omitempty"`
 	// ReadThrough is the caller's read mark on the thread (user_threads.read_through), absent on
@@ -86,7 +86,7 @@ type MyReplyRow struct {
 	// Version is a Reply row's user_threads.version, which counts the writes somebody else has
 	// made in the thread: a dismissal of the row carries it back and the route writes the mark
 	// only while the row still holds it, so a press can bury no write the page never drew. Only
-	// the Reply scan sets it (readMyReplyRows, api/replies.go), so an Agent row - which has no
+	// the Reply scan sets it (scanMyReplyRows, api/replies.go), so an Agent row - which has no
 	// user_threads row and no version at all - sends no version key, and a Reply row's own 0
 	// still goes out. What a dismissal of an Agent row carries instead is the reply it drew and
 	// the ids it drew as unread (api/inbox_dismiss.go).

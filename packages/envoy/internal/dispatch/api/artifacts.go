@@ -26,6 +26,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -2693,17 +2694,22 @@ func artifactIDs(artifacts []*model.Artifact) []string {
 // a read at a cut reads the open approval requests as they stood then (queueApprovals). A /api/v2
 // read queues each artifact's head in place of its versions (queueArtifactHeads).
 func queueArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact) func() {
-	versions := map[string][]model.Version{}
-	if ids := artifactIDs(artifacts); len(ids) > 0 {
-		b.Queue(artifactVersionsStatement, ids).Query(func(rows pgx.Rows) error {
-			return scanVersionsByArtifact(rows, versions)
-		})
-	}
+	versions := queueArtifactVersions(b, artifactIDs(artifacts))
 	approvals := queueApprovals(ctx, b, artifacts, newestListedVersion)
 	return func() {
 		applyVersions(artifacts, versions)
 		approvals()
 	}
+}
+
+func queueArtifactVersions(b *pgx.Batch, ids []string) map[string][]model.Version {
+	versions := map[string][]model.Version{}
+	if len(ids) != 0 {
+		b.Queue(artifactVersionsStatement, ids).Query(func(rows pgx.Rows) error {
+			return scanVersionsByArtifact(rows, versions)
+		})
+	}
+	return versions
 }
 
 // loadArtifactDetails sends queueArtifactDetails's statements as a batch of their own on q, for a
@@ -3255,9 +3261,7 @@ func scanArtifactOrNotFound(row pgx.Row, extra ...any) (model.Artifact, error) {
 // The id is a whole one: the prefix layer resolved a short one into the path before the handler
 // saw it (resolveIDPrefixes), and parseArtifactID answers the same 404 as a row that is not
 // there for anything that is no uuid. It answers that 404 too, reading nothing, for the document
-// ctx marks as one its request's caller does not read (hidesDocument): every read of a document by
-// the id a route's path names starts here, which is how the hidden-document rule holds the
-// handler's answers (withinSeenDocument).
+// ctx marks as one its request's caller does not read (hidesDocument).
 func loadArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artifact, error) {
 	return loadArtifactRowByIDWith(ctx, q, id, "")
 }
@@ -3274,14 +3278,20 @@ func loadArtifactRowByIDWith(ctx context.Context, q queryer, id, columns string,
 	if hidesDocument(ctx, parsed) {
 		return model.Artifact{}, artifactNotFound()
 	}
-	if columns != "" {
-		columns = ", " + columns
+	if columns == "" {
+		return scanArtifactOrNotFound(q.QueryRow(ctx, artifactByIDStatement, parsed))
 	}
 	return scanArtifactOrNotFound(q.QueryRow(ctx, `
-		select `+docs.ArtifactColumns+columns+`
+		select `+docs.ArtifactColumns+`, `+columns+`
 		from artifacts`+docs.ArtifactDeletionJoin+` where id = $1
 	`, parsed), targets...)
 }
+
+// artifactByIDStatement reads one artifact's own row, $1 its id, with its deleted mark.
+const artifactByIDStatement = `
+		select ` + docs.ArtifactColumns + `
+		from artifacts` + docs.ArtifactDeletionJoin + ` where id = $1
+	`
 
 // loadLiveArtifactRowByID is loadArtifactRowByID for a route that reads or writes the document
 // itself and takes its row alone: it refuses a document its delete marked, 410 ARTIFACT_DELETED
@@ -3507,10 +3517,10 @@ func artifactKind(mediaType, declared string, content []byte) (kind, storedType 
 }
 
 // documentRole is the role a document takes when its row is created: an issue's markdown
-// document whose slug model.RoleDocumentSlugs names plays that role; every other new artifact
-// plays none. The slug decides, not the name, because the slug is the unique key the upload
-// already took within the owner (nextArtifactSlug), so a second document whose name gives a slug
-// already in use - verification-md-2 - plays no role rather than colliding with the one that
+// document whose slug documentwire.RoleDocumentSlugs names plays that role; every other new
+// artifact plays none. The slug decides, not the name, because the slug is the unique key the
+// upload already took within the owner (nextArtifactSlug), so a second document whose name gives a
+// slug already in use - verification-md-2 - plays no role rather than colliding with the one that
 // holds it. The role is written once, as is_primary is: a later upload of the same name is that
 // document's next version, under the row this made, and the only write that ever sets it
 // afterwards is the repair of a row the rolling deploy left with none (storeArtifact).
@@ -3518,7 +3528,7 @@ func documentRole(target artifactTarget, kind, slug string) *string {
 	if target.IssueKey == nil || kind != "doc" {
 		return nil
 	}
-	if role := model.RoleOfDocumentSlug(slug); role != "" {
+	if role := documentwire.RoleOfDocumentSlug(slug); role != "" {
 		return &role
 	}
 	return nil
@@ -3536,10 +3546,10 @@ func documentRole(target artifactTarget, kind, slug string) *string {
 // by its role and the routes that judge the document in hand — agrees about the same row.
 func documentPlays(artifact model.Artifact, role string) bool {
 	return artifact.Role == role ||
-		(artifact.Role == "" && !artifact.Retired && artifact.IssueKey != nil && artifact.Slug == model.RoleDocumentSlugs[role])
+		(artifact.Role == "" && !artifact.Retired && artifact.IssueKey != nil && artifact.Slug == documentwire.RoleDocumentSlugs[role])
 }
 
-// documentRoleOf is the part a document plays: the role of model.RoleDocumentSlugs that
+// documentRoleOf is the part a document plays: the role of documentwire.RoleDocumentSlugs that
 // documentPlays answers true for, asked of the row as every other reader asks it. A row plays at
 // most one of them - a row that carries a role carries one of them, and an issue's row that
 // carries none falls back to its slug, which the map pairs with a single role - so the order this
@@ -3548,7 +3558,7 @@ func documentPlays(artifact model.Artifact, role string) bool {
 // which is the state a rolling deploy leaves behind. A document that plays none of them answers
 // "", which omits the field of a report that carries it (movedApprovalDocument).
 func documentRoleOf(artifact model.Artifact) string {
-	for role := range model.RoleDocumentSlugs {
+	for role := range documentwire.RoleDocumentSlugs {
 		if documentPlays(artifact, role) {
 			return role
 		}
@@ -3577,18 +3587,18 @@ func documentRolePredicate(alias, role string) string {
 		alias += "."
 	}
 	return `(` + alias + `role = '` + role + `' or (` + alias + `role is null and not exists (select 1 from artifact_retirements r where r.artifact_id = ` + table + `.id) and ` +
-		alias + `issue_key is not null and ` + alias + `slug = '` + model.RoleDocumentSlugs[role] + `'))`
+		alias + `issue_key is not null and ` + alias + `slug = '` + documentwire.RoleDocumentSlugs[role] + `'))`
 }
 
 // verificationRolePredicate is documentRolePredicate for the Verification document of a query
 // that names no alias, since the queries that hold a row to it are written as string literals.
-var verificationRolePredicate = documentRolePredicate("", model.ArtifactRoleVerification)
+var verificationRolePredicate = documentRolePredicate("", documentwire.ArtifactRoleVerification)
 
 // aliasedVerificationRole and aliasedPlanRole are the same predicate for a query whose artifacts
 // table is aliased `a`: the issue read, the coverage read and the check resolver all join it that
 // way.
-var aliasedVerificationRole = documentRolePredicate("a", model.ArtifactRoleVerification)
-var aliasedPlanRole = documentRolePredicate("a", model.ArtifactRolePlan)
+var aliasedVerificationRole = documentRolePredicate("a", documentwire.ArtifactRoleVerification)
+var aliasedPlanRole = documentRolePredicate("a", documentwire.ArtifactRolePlan)
 
 // decisionsAreNodes is the 409 refusing an upload or a create named name, on an issue, whose slug
 // is the slug of a decisions document, and any write of new text to an issue's decisions document
@@ -3599,7 +3609,7 @@ var aliasedPlanRole = documentRolePredicate("a", model.ArtifactRolePlan)
 // finds an issue's decisions document that still stands is that document's next version, which
 // the decisions step converts, and is never refused.
 func decisionsAreNodes(target artifactTarget, name string) error {
-	if target.IssueKey == nil || model.ArtifactSlug(name) != refs.RetiredDecisionsSlug {
+	if target.IssueKey == nil || documentwire.ArtifactSlug(name) != refs.RetiredDecisionsSlug {
 		return nil
 	}
 	return errorf(apicode.DecisionsAreNodes,
@@ -3688,10 +3698,10 @@ func blankWriteToADocumentThatExists(name string, artifact model.Artifact) error
 }
 
 // createRoleNameRefusal is the 400 refusing a create with no content whose minted slug is the
-// slug of one of the documents Dispatch makes itself (model.RoleDocumentSlugs): a person who types
-// `Plan.md` as a title means that document, which Dispatch writes with its own content. The slug
-// is read, not the title, so every spelling that gives it reads the same refusal, and a title
-// whose slug the owner already holds - which mints `plan-md-2` - is a document of its own.
+// slug of one of the documents Dispatch makes itself (documentwire.RoleDocumentSlugs): a person
+// who types `Plan.md` as a title means that document, which Dispatch writes with its own content.
+// The slug is read, not the title, so every spelling that gives it reads the same refusal, and a
+// title whose slug the owner already holds - which mints `plan-md-2` - is a document of its own.
 func createRoleNameRefusal(name, slug, role string) error {
 	return errorf(apicode.ArtifactRoleName,
 		"%q gives the slug %s, the slug of the issue's %s document, which Dispatch makes itself; give this document another name",
@@ -3700,13 +3710,13 @@ func createRoleNameRefusal(name, slug, role string) error {
 
 // fileUnderRoleNameRefusal is the 400 ARTIFACT_ROLE_NAME refusing a file or an image (kind) that
 // an upload stores under name on target, an issue, where the slug it lands on belongs to one of
-// the documents that play a role there (model.RoleDocumentSlugs): found, the artifact the name or
-// the slug finds, plays one (documentRoleOf), or, where the name finds none, minted, the slug a
-// new artifact takes (nextArtifactSlug), is a role's. Such a document holds Markdown, and a file
-// stored there would read as the issue's plan or Verification document to the readers that find
-// it by its slug while holding no text either of them reads. A project's or a session's artifact
-// plays no role (documentPlays), and a slug the owner already holds mints another (plan-md-2),
-// which plays none either, so both answer nil, as a document upload does.
+// the documents that play a role there (documentwire.RoleDocumentSlugs): found, the artifact the
+// name or the slug finds, plays one (documentRoleOf), or, where the name finds none, minted, the
+// slug a new artifact takes (nextArtifactSlug), is a role's. Such a document holds Markdown, and a
+// file stored there would read as the issue's plan or Verification document to the readers that
+// find it by its slug while holding no text either of them reads. A project's or a session's
+// artifact plays no role (documentPlays), and a slug the owner already holds mints another
+// (plan-md-2), which plays none either, so both answer nil, as a document upload does.
 // The places that refuse an upload ask it before they compare kinds (refuseUploadBeforeItsObject,
 // storeArtifact), so a file under the name of a role document that is already a document reads
 // this refusal and not ARTIFACT_KIND_MISMATCH.
@@ -3856,7 +3866,7 @@ func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markW
 }
 
 func (s *server) nextArtifactSlug(ctx context.Context, q queryer, target artifactTarget, name string) (string, error) {
-	base := model.ArtifactSlug(name)
+	base := documentwire.ArtifactSlug(name)
 	for suffix := 1; ; suffix++ {
 		candidate := base
 		if suffix > 1 {

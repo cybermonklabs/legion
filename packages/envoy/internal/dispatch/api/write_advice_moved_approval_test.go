@@ -7,7 +7,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 )
 
 // The report a document write carries when its version took an open approval request back from
@@ -79,7 +79,7 @@ func TestMovedApprovalRequestNamesTheAskTheOwnerAndEveryDocument(t *testing.T) {
 	}
 	want := []movedApprovalDocument{
 		{ArtifactID: state.spec, Name: "spec.md", Primary: true, RequestedVersion: 1, Version: 1},
-		{ArtifactID: state.verification, Name: "verification.md", Role: model.ArtifactRoleVerification, RequestedVersion: 1, Version: 2},
+		{ArtifactID: state.verification, Name: "verification.md", Role: documentwire.ArtifactRoleVerification, RequestedVersion: 1, Version: 2},
 	}
 	if !reflect.DeepEqual(moved.Documents, want) {
 		t.Fatalf("moved_approval_request = %#v, want the documents %#v", moved, want)
@@ -105,7 +105,7 @@ func TestMovedApprovalRequestReadsTheRoleTheSlugDecides(t *testing.T) {
 		t.Fatalf("advice = %#v, want the moved request and the two documents it names", advice)
 	}
 	verification := moved.Documents[1]
-	if verification.ArtifactID != state.verification || verification.Role != model.ArtifactRoleVerification ||
+	if verification.ArtifactID != state.verification || verification.Role != documentwire.ArtifactRoleVerification ||
 		verification.Primary || verification.RequestedVersion != 1 || verification.Version != 2 {
 		t.Fatalf("moved_approval_request = %#v, want %s in the verification role at version 2, requested at 1",
 			moved, state.verification)
@@ -137,7 +137,7 @@ func TestMovedApprovalRequestComesFromTheReplaceRoute(t *testing.T) {
 	}
 	want := []movedApprovalDocument{
 		{ArtifactID: state.spec, Name: "spec.md", Primary: true, RequestedVersion: 1, Version: 1},
-		{ArtifactID: state.verification, Name: "verification.md", Role: model.ArtifactRoleVerification, RequestedVersion: 1, Version: 2},
+		{ArtifactID: state.verification, Name: "verification.md", Role: documentwire.ArtifactRoleVerification, RequestedVersion: 1, Version: 2},
 	}
 	if !reflect.DeepEqual(moved.Documents, want) {
 		t.Fatalf("moved_approval_request = %#v, want the documents %#v", moved, want)
@@ -183,7 +183,7 @@ func TestMovedApprovalRequestRidesTheUploadAdviceWhenIssueAdviceFails(t *testing
 	}
 	want := []movedApprovalDocument{
 		{ArtifactID: state.spec, Name: "spec.md", Primary: true, RequestedVersion: 1, Version: 1},
-		{ArtifactID: state.verification, Name: "verification.md", Role: model.ArtifactRoleVerification, RequestedVersion: 1, Version: 2},
+		{ArtifactID: state.verification, Name: "verification.md", Role: documentwire.ArtifactRoleVerification, RequestedVersion: 1, Version: 2},
 	}
 	if !reflect.DeepEqual(moved.Documents, want) {
 		t.Fatalf("moved_approval_request = %#v, want the documents %#v", moved, want)
@@ -401,7 +401,7 @@ func TestMovedApprovalRequestNamesTheDocumentACarryLeftBehind(t *testing.T) {
 	}
 	want := []movedApprovalDocument{
 		{ArtifactID: issue.PrimaryArtifactID, Name: "spec.md", Primary: true, RequestedVersion: 2, Version: 3},
-		{ArtifactID: verification.Artifact.ID, Name: "verification.md", Role: model.ArtifactRoleVerification, RequestedVersion: 1, Version: 2},
+		{ArtifactID: verification.Artifact.ID, Name: "verification.md", Role: documentwire.ArtifactRoleVerification, RequestedVersion: 1, Version: 2},
 	}
 	if !reflect.DeepEqual(moved.Documents, want) {
 		t.Fatalf("moved_approval_request = %#v, want the documents %#v", moved, want)
@@ -431,7 +431,7 @@ func TestMovedApprovalRequestNamesThePrimaryDocumentAndTheVerificationRole(t *te
 			moved, state.spec)
 	}
 	second := moved.Documents[1]
-	if second.ArtifactID != state.verification || second.Primary || second.Role != model.ArtifactRoleVerification ||
+	if second.ArtifactID != state.verification || second.Primary || second.Role != documentwire.ArtifactRoleVerification ||
 		second.RequestedVersion != 1 || second.Version != 1 {
 		t.Fatalf("moved_approval_request = %#v, want %s second, in the verification role and still at version 1",
 			moved, state.verification)

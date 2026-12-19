@@ -29,8 +29,8 @@ import (
 	"strings"
 	"time"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const (
@@ -1274,9 +1274,9 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 const replayedFileSuffix = " (replayed file)"
 
 // replayFileName is the name the replay sends a recorded file or image under: its recorded name,
-// except where that name's slug (model.ArtifactSlug) is the slug of an issue's role document
-// (model.RoleOfDocumentSlug), where replayedFileSuffix follows it: plan.md is sent as
-// "plan.md (replayed file)", slug plan-md-replayed-file, which names no role. Dispatch refuses a
+// except where that name's slug (documentwire.ArtifactSlug) is the slug of an issue's role
+// document (documentwire.RoleOfDocumentSlug), where replayedFileSuffix follows it: plan.md is sent
+// as "plan.md (replayed file)", slug plan-md-replayed-file, which names no role. Dispatch refuses a
 // file or an image under the name or the slug of an issue's plan or Verification document (400
 // ARTIFACT_ROLE_NAME, R15 of dispatch://INFRA-4071/spec), and production
 // holds such files from before that refusal (dispatch://BET-1328's plan-md was stored as a file),
@@ -1285,7 +1285,7 @@ const replayedFileSuffix = " (replayed file)"
 // The file's bytes, size and type stay as recorded, so the load
 // is the same.
 func replayFileName(recorded string) string {
-	if model.RoleOfDocumentSlug(model.ArtifactSlug(recorded)) == "" {
+	if documentwire.RoleOfDocumentSlug(documentwire.ArtifactSlug(recorded)) == "" {
 		return recorded
 	}
 	return recorded + replayedFileSuffix
