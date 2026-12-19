@@ -289,6 +289,15 @@ export interface SparedLetter extends ItemId {
 }
 
 /**
+ * A placement the relay-race guard (`planCarry`'s `parksMore`) kept the carry from making, by
+ * item: a `letter`, a logged character of the page's it did not place, or a `node`, an inline node
+ * of the page's it did not read as one the copy cannot hold.
+ */
+export interface Withheld extends ItemId {
+  readonly kind: "letter" | "node";
+}
+
+/**
  * The work `planCarry` has done since `resetCarryWork`, for tests: the transactions that passed
  * its fast path, the items of the document it walked, the structs a transaction added that it
  * scanned for block ids, and the elements it aligned, by their whole table or a band, leaving out
@@ -296,10 +305,11 @@ export interface SparedLetter extends ItemId {
  * spare copy of them, each with the pool the copy came from: every authored letter, and a letter
  * its Undo put back where the copy came from `unlike`; for each run it carried, in the order of
  * the plan's runs, the page's own items the run carries, in the run's order; the logged
- * characters that `explainLogged` explained, and the placed ones it refused, each by item; and the
- * work of the log of deliberate deletes (./structural-carry-log.ts): the structs of a delete set
- * it scanned, and the textblocks it read. The lists are kept only after a `resetCarryWork`, so a
- * page that never resets them, as a page in use does not, holds no list that grows with its edits.
+ * characters that `explainLogged` explained, and the placed ones it refused, each by item; the
+ * placements the relay-race guard withheld; and the work of the log of deliberate deletes
+ * (./structural-carry-log.ts): the structs of a delete set it scanned, and the textblocks it read.
+ * The lists are kept only after a `resetCarryWork`, so a page that never resets them, as a page in
+ * use does not, holds no list that grows with its edits.
  */
 export const carryWork = {
   alignments: 0,
@@ -312,6 +322,7 @@ export const carryWork = {
   scanned: 0,
   spared: undefined as SparedLetter[] | undefined,
   walked: 0,
+  withheld: undefined as Withheld[] | undefined,
 };
 
 export function resetCarryWork(): void {
@@ -325,4 +336,5 @@ export function resetCarryWork(): void {
   carryWork.passed = 0;
   carryWork.scanned = 0;
   carryWork.walked = 0;
+  carryWork.withheld = [];
 }

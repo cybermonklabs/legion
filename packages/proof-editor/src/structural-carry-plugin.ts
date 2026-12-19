@@ -31,6 +31,7 @@ import { ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { deleteItemRanges, type ItemId, type ItemRange } from "./item-ranges";
+import { type Parked, parkedOf, parksMore } from "./parked-updates";
 import { addPromotionRange, PROMOTION_YIELD_META, PromotionYield } from "./promotion-yield";
 import { dispatchPartsAsOwnUndoStep, type EditPart, PartTargetGone } from "./shared-undo";
 import { planCarry } from "./structural-carry";
@@ -183,6 +184,8 @@ export class StructuralCarry {
   /** Work whose target the progressive build has not drawn yet. */
   private waitingWork: CarryWork[] = [];
   private readonly carets = new WeakMap<Y.Transaction, Caret>();
+  /** What the store parked as each remote transaction began, for the relay-race guard. */
+  private readonly parked = new WeakMap<Y.Transaction, Parked>();
 
   constructor(
     readonly view: EditorView,
@@ -271,9 +274,14 @@ export class StructuralCarry {
     if (carries.get(this.view) === this) carries.delete(this.view);
   }
 
-  /** Notes where the caret stood before a remote transaction: a carry may move it after its run. */
+  /**
+   * Notes where the caret stood before a remote transaction, since a carry may move it after its
+   * run, and what the store parked then, which the relay-race guard compares with what it parks
+   * after (`planCarry`).
+   */
   private readonly beforeTransaction = (transaction: Y.Transaction): void => {
     if (transaction.local || this.view.isDestroyed) return;
+    this.parked.set(transaction, parkedOf(this.doc));
     const { selection } = this.view.state;
     if (!(selection instanceof TextSelection) || !selection.empty) return;
     const { $head } = selection;
@@ -318,12 +326,15 @@ export class StructuralCarry {
   private carry(transaction: Y.Transaction): void {
     const caret = this.carets.get(transaction);
     this.carets.delete(transaction);
+    const parked = this.parked.get(transaction);
+    this.parked.delete(transaction);
     const plan = planCarry(
       transaction,
       this.ownClients,
       this.log,
       this.pendingMoves,
-      this.unwrittenDeletes()
+      this.unwrittenDeletes(),
+      parked === undefined ? undefined : () => parksMore(parked, this.doc)
     );
     if (plan === undefined) return;
     for (const [element, target] of plan.fallbacks) {

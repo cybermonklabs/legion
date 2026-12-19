@@ -5,6 +5,7 @@ import { ySyncPluginKey } from "y-prosemirror";
 import { messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
 
+import { addsPendingDeletes } from "./parked-updates";
 import {
   memoryPendingEdits,
   type PendingEdits,
@@ -181,46 +182,6 @@ function keyText(key: PendingKey): string {
 
 function equals(left: Uint8Array, right: Uint8Array): boolean {
   return left.length === right.length && left.every((byte, index) => byte === right[index]);
-}
-
-function covers(
-  ranges: readonly { clock: number; len: number }[],
-  clock: number,
-  len: number
-): boolean {
-  let cursor = clock;
-  const end = clock + len;
-  for (const range of ranges) {
-    if (range.clock > cursor) {
-      return false;
-    }
-    cursor = Math.max(cursor, range.clock + range.len);
-    if (cursor >= end) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/** Whether applying an update added a parked delete that the live document did not already hold. */
-function addsPendingDeletes(before: Uint8Array | null, after: Uint8Array | null): boolean {
-  if (after === null) {
-    return false;
-  }
-  if (before === null) {
-    return true;
-  }
-  const beforeDeletes = Y.decodeUpdateV2(before).ds.clients;
-  const afterDeletes = Y.decodeUpdateV2(after).ds.clients;
-  for (const [client, afterRanges] of afterDeletes) {
-    const beforeRanges = beforeDeletes.get(client) ?? [];
-    for (const range of afterRanges) {
-      if (!covers(beforeRanges, range.clock, range.len)) {
-        return true;
-      }
-    }
-  }
-  return false;
 }
 
 /** A copy of `doc` to test restored rows on, so the live document never takes a row that parks. */

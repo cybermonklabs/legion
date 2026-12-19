@@ -304,6 +304,7 @@ async function typedUpdates(room: Room, edit: number, draws: () => number): Prom
     scanned: UPDATES_PER_EDIT,
     spared: [],
     walked: 0,
+    withheld: [],
   });
   expect(promotionYieldWork.reads).toBe(0);
   expect(draws()).toBe(0);

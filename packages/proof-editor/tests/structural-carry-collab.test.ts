@@ -43,6 +43,7 @@ import {
   type ProofEditorHandle,
 } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless";
+import * as parkedReading from "../src/parked-updates";
 import { endOfTask } from "../src/progressive-build";
 import {
   PROMOTION_META,
@@ -1237,6 +1238,32 @@ async function deleteBesideATab(
   }
   await room.settle();
   return unitId;
+}
+
+/**
+ * Hands what `from` wrote that Alice lacks to Alice and the server alone, by hand at the Yjs level,
+ * and leaves its frame held for Bob, whom the room's next relay hands it: the order a send path
+ * that does not keep commit order can give, such as one process's fan-out that stalls between
+ * Alice and Bob, or a browser's relay against a batch the room applied but has not sent.
+ */
+function relayPastBob(room: Room, from: Page): void {
+  const update = Y.encodeStateAsUpdate(from.doc, Y.encodeStateVector(room.alice.doc));
+  Y.applyUpdate(room.server, update, RELAY);
+  Y.applyUpdate(room.alice.doc, update, RELAY);
+}
+
+/**
+ * Runs `run` with the relay-race guard lifted, a control: no frame reads as leaving the page
+ * parking what it did not park before (`parksMore`), so the carry places as it would without the
+ * guard.
+ */
+async function withoutTheGuard(run: () => Promise<void>): Promise<void> {
+  const lift = spyOn(parkedReading, "parksMore").mockReturnValue(false);
+  try {
+    await run();
+  } finally {
+    lift.mockRestore();
+  }
 }
 
 /**
@@ -2982,9 +3009,7 @@ describe("a letter Bob deleted, where Alice typed an equal letter before it unse
         writers.send(carol);
         return;
       }
-      const carols = Y.encodeStateAsUpdate(carol.doc, Y.encodeStateVector(writers.alice.doc));
-      Y.applyUpdate(writers.server, carols, RELAY);
-      Y.applyUpdate(writers.alice.doc, carols, RELAY);
+      relayPastBob(writers, carol);
     };
 
   // Alice types b after b, then gets Carol's b before her Tab. Bob's own b, typed after b and
@@ -3042,85 +3067,93 @@ describe("a letter Bob deleted, where Alice typed an equal letter before it unse
   }
 });
 
-describe("the single-process fan-out gap: a copy that reaches Bob before an update it depends on can delete a letter of another writer, the replacer's included, where the copy's order or its one exact embedding places his delete", () => {
+describe("the single-process fan-out gap: a copy that reaches Bob before an update it depends on leaves his page parking a delete of Carol's b, so the relay-race guard places none of his logged letters in it, and every b stays, as at main; with the guard lifted, the copy's order or its one exact embedding deletes Alice's own b", () => {
   const SEED = "by human:seed";
-  // v34 rests the placement of a copy, by its order and by its one exact embedding into Bob's
-  // element, on causal delivery and names this gap: one process relays each update to its peers
-  // one after another once it applied it, so Carol's b can reach Alice, and Alice's Tab reach Bob,
-  // before Carol's b does. The delivery is built here by hand, at the Yjs level, so a fix of that
-  // fan-out cannot change what these rows read. Alice deleted the b Bob deleted too, and her copy
-  // holds Carol's b, which Bob's element lacks. Where Bob's break left characters Yjs collected in
-  // his element, the copy embeds in more than one way, the counts balance, and in order his
-  // deleted b pairs with her own b's copy. Without the break the copy embeds in one way, her two
-  // b's taking his deleted b and her own b in order: his b pairs with her own b's copy again. Each
-  // row pins that stated loss: Alice's own b is deleted, and Carol's stays.
+  // One process relays each update to its peers one after another once it applied it, so Carol's
+  // b can reach Alice, and Alice's Tab reach Bob, before Carol's b does. The delivery is built
+  // here by hand, at the Yjs level, so a fix of that fan-out cannot change what these rows read.
+  // Alice deleted the b Bob deleted too, and her copy holds Carol's b, which Bob's element lacks.
+  // Her frame deletes the replaced element, Carol's b with it, which Bob's page does not hold, so
+  // his store parks that delete and the guard places none of his logged letters in that frame:
+  // her own b and Carol's both stay. With the guard lifted, where Bob's break left characters Yjs
+  // collected in his element, the copy embeds in more than one way, the counts balance, and in
+  // order his deleted b pairs with her own b's copy; without the break the copy embeds in one
+  // way, her two b's taking his deleted b and her own b in order, and his b pairs with her own b's
+  // copy again: the page deletes Alice's own b.
   const EDITS = [
     ["puts a hard break before z and deletes it, then deletes b", bobEdits(["break", 4], 4, 1)],
     ["deletes b", bobEdits(1)],
   ] as const;
   for (const [edits, remove] of EDITS) {
     for (const order of ORDERS) {
-      test(`in xbayz Carol types b after b; Bob ${edits}; Alice, stale, types b after b, deletes the first b, gets Carol's b and Tabs; Carol's b reaches Bob after Alice's Tab; ${order}, through the sender relay, one merged frame: xbayz, Alice's own b deleted`, async () => {
-        const options = {
-          author: SEED_AUTHOR,
-          carol: true,
-          clients: { alice: 3, bob: 4, carol: 2 },
-          relay: "sender" as const,
-        };
-        await withRoom("- first\n- xbayz\n- last\n", options, async (room) => {
-          const { carol } = room;
-          if (carol === undefined) throw new Error("the room has no Carol");
-          typesAs(carol.view, textblockId(carol.view.state.doc, "xbayz"), 2, "b", "human:carol");
-          const unitId = await deleteBesideATab(
-            room,
-            remove,
-            "xbayz",
-            "sender",
-            "one merged frame",
-            order,
-            [
-              (writers, id) => typesAs(writers.alice.view, id, 2, "b", "human:alice"),
-              (writers, id) => deletesAt(writers.alice.view, id, 1),
-              (writers) => {
-                const carols = Y.encodeStateAsUpdate(
-                  carol.doc,
-                  Y.encodeStateVector(writers.alice.doc)
-                );
-                Y.applyUpdate(writers.server, carols, RELAY);
-                Y.applyUpdate(writers.alice.doc, carols, RELAY);
-              },
-              alicePresses("Tab"),
-            ]
-          );
-          expectHeld(room, unitId, { text: "xbayz" });
-          for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
-            expect(liveTokens(doc, unitId).map(({ look }) => describeLook(look))).toEqual([
-              `x (${SEED})`,
-              "b (by human:carol)",
-              `a (${SEED})`,
-              `y (${SEED})`,
-              `z (${SEED})`,
-            ]);
-          }
+      for (const guarded of [true, false]) {
+        test(`in xbayz Carol types b after b; Bob ${edits}; Alice, stale, types b after b, deletes the first b, gets Carol's b and Tabs; Carol's b reaches Bob after Alice's Tab; ${order}, through the sender relay, one merged frame: ${guarded ? "xbbayz, Alice's own b and Carol's stay, as at main" : "with the guard lifted (a control), xbayz, Alice's own b deleted"}`, async () => {
+          const options = {
+            author: SEED_AUTHOR,
+            carol: true,
+            clients: { alice: 3, bob: 4, carol: 2 },
+            relay: "sender" as const,
+          };
+          const play = () =>
+            withRoom("- first\n- xbayz\n- last\n", options, async (room) => {
+              const { carol } = room;
+              if (carol === undefined) throw new Error("the room has no Carol");
+              typesAs(
+                carol.view,
+                textblockId(carol.view.state.doc, "xbayz"),
+                2,
+                "b",
+                "human:carol"
+              );
+              const unitId = await deleteBesideATab(
+                room,
+                remove,
+                "xbayz",
+                "sender",
+                "one merged frame",
+                order,
+                [
+                  (writers, id) => typesAs(writers.alice.view, id, 2, "b", "human:alice"),
+                  (writers, id) => deletesAt(writers.alice.view, id, 1),
+                  (writers) => relayPastBob(writers, carol),
+                  alicePresses("Tab"),
+                ]
+              );
+              expectHeld(room, unitId, { text: guarded ? "xbbayz" : "xbayz" });
+              for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+                expect(liveTokens(doc, unitId).map(({ look }) => describeLook(look))).toEqual([
+                  `x (${SEED})`,
+                  ...(guarded ? ["b (by human:alice)"] : []),
+                  "b (by human:carol)",
+                  `a (${SEED})`,
+                  `y (${SEED})`,
+                  `z (${SEED})`,
+                ]);
+              }
+            });
+          await (guarded ? play() : withoutTheGuard(play));
         });
-      });
+      }
     }
   }
 });
 
-describe("a copy that reaches Bob before another writer's update it holds deletes that writer's letter where the copy's one exact embedding places his delete", () => {
+describe("a copy that reaches Bob before another writer's update it holds leaves his page parking a delete of that writer's letter, so the relay-race guard places none of his logged letters in it, as at main; with the guard lifted, the copy's one exact embedding places his delete on that letter", () => {
   const SEED = "by human:seed";
   // A send path that does not keep commit order, such as one process's fan-out or a browser's
   // relay against a batch the room applied but has not sent, can bring Bob a copy that holds
   // Carol's b before Carol's b itself. The delivery is built here by hand, at the Yjs level, so no
   // server's ordering can change what these rows read. Alice's page stands for the copy's writer:
   // it holds Carol's b and, where Bob's delete reached it first, his delete, and writes the copy
-  // in one transaction (a Tab). Holding his delete, the copy lacks his b and holds Carol's, which
-  // his element lacks: the copy embeds in his element in one way, Carol's b taking his deleted b,
-  // and the page deletes Carol's b. Delivered in causal order, Carol's b stands in his element, the
-  // copy embeds in two ways, nothing places his delete, and her b stays. A copy made before his
-  // delete holds his b, whose look takes his delete whichever comes first. The first row pins the
-  // stated loss; the others keep Carol's b.
+  // in one transaction (a Tab). Ahead of Carol's b, the copy's frame deletes the replaced element,
+  // Carol's b with it, which Bob's page does not hold, so his store parks that delete, and the
+  // guard places none of his logged letters in that frame. Holding his delete, the copy lacks his
+  // b and holds Carol's: with the guard lifted, it embeds in his element in one way, Carol's b
+  // taking his deleted b, and the page deletes Carol's b. A copy made before his delete holds his
+  // b, whose look takes his delete: the page places it right, unless the guard withholds it, and
+  // his b then comes back, as at main: the guard's cost. Delivered in causal order, nothing parks:
+  // Carol's b stands in his element, the copy embeds in two ways where it lacks his b, and
+  // nothing places his delete; where it holds his b, the page deletes it.
   const CASES = [
     ["Bob's delete reaches the writer before its copy", true],
     ["the writer copies before Bob's delete reaches it", false],
@@ -3128,47 +3161,62 @@ describe("a copy that reaches Bob before another writer's update it holds delete
   const DELIVERIES = ["after the copy", "before the copy"] as const;
   for (const [when, held] of CASES) {
     for (const delivery of DELIVERIES) {
-      const lost = held && delivery === "after the copy";
-      const text = lost ? "xayz, Carol's b deleted" : "xbayz";
-      test(`in xbayz Carol types b after b, which the writer gets and Bob does not; Bob deletes b; ${when}; the writer Tabs; Carol's b reaches Bob ${delivery}, through the sender relay: ${text}`, async () => {
-        const options = {
-          author: SEED_AUTHOR,
-          carol: true,
-          clients: { alice: 3, bob: 4, carol: 2 },
-          relay: "sender" as const,
-        };
-        await withRoom("- first\n- xbayz\n- last\n", options, async (room) => {
-          const { alice, bob, carol } = room;
-          if (carol === undefined) throw new Error("the room has no Carol");
-          const unitId = textblockId(bob.view.state.doc, "xbayz");
-          typesAs(carol.view, unitId, 2, "b", "human:carol");
-          const carols = Y.encodeStateAsUpdate(carol.doc, Y.encodeStateVector(alice.doc));
-          Y.applyUpdate(room.server, carols, RELAY);
-          Y.applyUpdate(alice.doc, carols, RELAY);
-          deletesAt(bob.view, unitId, 1);
-          if (held) room.send(bob);
-          alicePresses("Tab")(room, unitId);
-          if (delivery === "before the copy") room.send(carol);
-          room.send(alice);
-          room.send(bob);
-          await room.settle();
-          expectHeld(room, unitId, { text: lost ? "xayz" : "xbayz" });
-          for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
-            expect(liveTokens(doc, unitId).map(({ look }) => describeLook(look))).toEqual([
-              `x (${SEED})`,
-              ...(lost ? [] : ["b (by human:carol)"]),
-              `a (${SEED})`,
-              `y (${SEED})`,
-              `z (${SEED})`,
-            ]);
-          }
+      const race = delivery === "after the copy";
+      for (const guarded of race ? [true, false] : [true]) {
+        // The letters every page reads after x: the seed's b, where Bob's delete is not placed in a
+        // copy that holds it, and Carol's b, unless the page deletes it.
+        const kept =
+          held && race && !guarded ? [] : !held && race && guarded ? ["b", "carol"] : ["carol"];
+        const read = `x${"b".repeat(kept.length)}ayz`;
+        const outcome = !race
+          ? read
+          : held
+            ? guarded
+              ? `${read}, Carol's b kept, as at main`
+              : `with the guard lifted (a control), ${read}, Carol's b deleted`
+            : guarded
+              ? `${read}, the guard's cost: Bob's delete lost, as at main`
+              : `with the guard lifted (a control), ${read}, Bob's delete placed`;
+        test(`in xbayz Carol types b after b, which the writer gets and Bob does not; Bob deletes b; ${when}; the writer Tabs; Carol's b reaches Bob ${delivery}, through the sender relay: ${outcome}`, async () => {
+          const options = {
+            author: SEED_AUTHOR,
+            carol: true,
+            clients: { alice: 3, bob: 4, carol: 2 },
+            relay: "sender" as const,
+          };
+          const play = () =>
+            withRoom("- first\n- xbayz\n- last\n", options, async (room) => {
+              const { alice, bob, carol } = room;
+              if (carol === undefined) throw new Error("the room has no Carol");
+              const unitId = textblockId(bob.view.state.doc, "xbayz");
+              typesAs(carol.view, unitId, 2, "b", "human:carol");
+              relayPastBob(room, carol);
+              deletesAt(bob.view, unitId, 1);
+              if (held) room.send(bob);
+              alicePresses("Tab")(room, unitId);
+              if (!race) room.send(carol);
+              room.send(alice);
+              room.send(bob);
+              await room.settle();
+              expectHeld(room, unitId, { text: read });
+              for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+                expect(liveTokens(doc, unitId).map(({ look }) => describeLook(look))).toEqual([
+                  `x (${SEED})`,
+                  ...kept.map((author) => (author === "b" ? `b (${SEED})` : "b (by human:carol)")),
+                  `a (${SEED})`,
+                  `y (${SEED})`,
+                  `z (${SEED})`,
+                ]);
+              }
+            });
+          await (guarded ? play() : withoutTheGuard(play));
         });
-      });
+      }
     }
   }
 });
 
-describe("a copy that reaches Bob before another writer's update it holds deletes that writer's letter where the window's count places his delete", () => {
+describe("a copy that reaches Bob before another writer's update it holds leaves his page parking a delete of that writer's letter, so the relay-race guard places none of his logged letters in it, as at main; with the guard lifted, the window's count places his delete on that letter", () => {
   const SEED = "by human:seed";
   // Every placement of a logged letter rests on causal delivery, the window's count rule too: it
   // checks no evidence, and it decides alone wherever no members are built. A replacement
@@ -3176,54 +3224,293 @@ describe("a copy that reaches Bob before another writer's update it holds delete
   // it holds. The delivery is built here by hand, at the Yjs level. Bob and Alice each delete
   // Carol's a, and Carol, who has Alice's delete, types a again there, which Alice gets; Alice's
   // z, typed and deleted, reaches Bob collected, so he builds no members. Ahead of Carol's update,
-  // his window between x and y holds only Alice's copy of Carol's new a, one candidate for his one
-  // logged a, and it is deleted: the stated loss. In commit order, Carol's a stands in his
-  // element, the alignment takes Alice's copy of it, and it stays.
+  // the copy's frame deletes Carol's new a with the replaced element, which Bob's page does not
+  // hold, so his store parks that delete and the guard places nothing: Carol's a stays, as at main.
+  // With the guard lifted, his window between x and y holds only Alice's copy of Carol's new a,
+  // one candidate for his one logged a, and it is deleted. In commit order, nothing parks, Carol's
+  // a stands in his element, the alignment takes Alice's copy of it, and it stays.
   for (const order of ["Alice's copy first", "Carol's a first"] as const) {
-    const lost = order === "Alice's copy first";
-    test(`in xy Carol types a, and every page has it; Bob deletes it; Alice deletes it too and types and deletes z; Carol, who has Alice's delete, types a again there, which Alice gets; Alice Tabs; ${order} reaches Bob, through the room relay: ${lost ? "xy, Carol's a deleted" : "xay"}`, async () => {
+    const race = order === "Alice's copy first";
+    for (const guarded of race ? [true, false] : [true]) {
+      const lost = race && !guarded;
+      const outcome = !race
+        ? "xay"
+        : guarded
+          ? "xay, Carol's a kept, as at main"
+          : "with the guard lifted (a control), xy, Carol's a deleted";
+      test(`in xy Carol types a, and every page has it; Bob deletes it; Alice deletes it too and types and deletes z; Carol, who has Alice's delete, types a again there, which Alice gets; Alice Tabs; ${order} reaches Bob, through the room relay: ${outcome}`, async () => {
+        const options = {
+          author: SEED_AUTHOR,
+          carol: true,
+          clients: { alice: 3, bob: 4, carol: 2 },
+          relay: "room" as const,
+        };
+        const play = () =>
+          withRoom("- first\n- xy\n- last\n", options, async (room) => {
+            const { alice, bob, carol } = room;
+            if (carol === undefined) throw new Error("the room has no Carol");
+            const unitId = textblockId(bob.view.state.doc, "xy");
+            typesAs(carol.view, unitId, 1, "a", "human:carol");
+            room.sync();
+            await room.settle();
+            deletesAt(bob.view, unitId, 1);
+            deletesAt(alice.view, unitId, 1);
+            typesAs(alice.view, unitId, 2, "z", "human:alice");
+            deletesAt(alice.view, unitId, 2);
+            Y.applyUpdate(
+              carol.doc,
+              Y.encodeStateAsUpdate(alice.doc, Y.encodeStateVector(carol.doc)),
+              RELAY
+            );
+            typesAs(carol.view, unitId, 1, "a", "human:carol");
+            const carols = Y.encodeStateAsUpdate(carol.doc, Y.encodeStateVector(alice.doc));
+            Y.applyUpdate(room.server, carols, RELAY);
+            Y.applyUpdate(alice.doc, carols, RELAY);
+            alicePresses("Tab")(room, unitId);
+            if (!race) Y.applyUpdate(bob.doc, carols, RELAY);
+            room.send(alice, true);
+            if (race) Y.applyUpdate(bob.doc, carols, RELAY);
+            room.send(carol);
+            room.send(bob);
+            await room.settle();
+            expectHeld(room, unitId, { text: lost ? "xy" : "xay" });
+            for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+              expect(liveTokens(doc, unitId).map(({ look }) => describeLook(look))).toEqual([
+                `x (${SEED})`,
+                ...(lost ? [] : ["a (by human:carol)"]),
+                `y (${SEED})`,
+              ]);
+            }
+          });
+        await (guarded ? play() : withoutTheGuard(play));
+      });
+    }
+  }
+});
+
+describe("the relay race: a copy that reaches Bob before another writer's update it was built on leaves his page parking a delete of that writer's letter, so the relay-race guard reads none of his hard breaks absent from it, and his break, which the copy's writer had, reads once, as at main; with the guard lifted, his page writes it a second time", () => {
+  // Bob puts a hard break at the start of c, a break and y, and Alice then deletes the seed's c and
+  // break; every page has both. Carol types c before Bob's break, which reaches Alice and the
+  // server, and Bob only after Alice's copy. Alice Tabs. Her frame deletes the replaced element,
+  // Carol's c with it, which Bob's page does not hold, so his store parks that delete and the guard
+  // reads none of his breaks absent: her copy's break pairs with his, as at main. With the guard
+  // lifted, her copy holds Carol's c, which Bob's element lacks, so every way of the copy into his
+  // element takes the seed's deleted c for Carol's, and her copy of his break for the seed's deleted
+  // break after it: no way holds his break, so his page reads it as one her copy cannot hold and
+  // writes it again at the one place the ways leave, the start. Delivered in order, nothing parks,
+  // Carol's c stands in his element, a way pairs her copy of his break with his, and it reads once.
+  for (const delivery of ["after the copy", "before the copy"] as const) {
+    const race = delivery === "after the copy";
+    for (const guarded of race ? [true, false] : [true]) {
+      const doubled = race && !guarded;
+      const outcome = !race
+        ? "his break reads once, Alice's copy of it"
+        : guarded
+          ? "his break reads once, Alice's copy of it, as at main"
+          : "with the guard lifted (a control), his break reads twice, once written by his page";
+      test(`in c, a break and y, Bob puts a break at the start and Alice deletes the seed's c and break, which every page has; Carol types c before his break, which Alice gets; Alice Tabs; Carol's c reaches Bob ${delivery}, through the sender relay: ${outcome}`, async () => {
+        const options = {
+          author: SEED_AUTHOR,
+          carol: true,
+          clients: { alice: 3, bob: 4, carol: 2 },
+          relay: "sender" as const,
+        };
+        const play = () =>
+          withRoom(listSeed("c\ny", { last: true }), options, async (room) => {
+            const { alice, bob, carol } = room;
+            if (carol === undefined) throw new Error("the room has no Carol");
+            const unitId = textblockId(bob.view.state.doc, "c\ny");
+            bobWrites(["break", 0])(bob.view, unitId);
+            room.send(bob);
+            await room.settle();
+            bobWrites(["delete", 1, 2])(alice.view, unitId);
+            room.send(alice);
+            await room.settle();
+            typesAs(carol.view, unitId, 0, "c", "human:carol");
+            if (race) relayPastBob(room, carol);
+            else room.send(carol);
+            expect(textOf(elementById(alice.doc, unitId))).toBe("c<hardbreak>y");
+            alicePresses("Tab")(room, unitId);
+            room.send(alice, true);
+            await room.settle();
+            expectHeld(room, unitId, {
+              text: doubled ? "<hardbreak>c<hardbreak>y" : "c<hardbreak>y",
+            });
+            for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+              expect(breakWriters(doc, unitId)).toEqual(doubled ? [4, 3] : [3]);
+            }
+          });
+        await (guarded ? play() : withoutTheGuard(play));
+      });
+    }
+  }
+});
+
+describe("the relay race, which the relay-race guard cannot see: a letter of Bob's that another writer deleted in a way the copy's writer saw comes back where that delete reaches Bob after the copy", () => {
+  // Bob types q in xy, and every page has it. Carol deletes it, which reaches Alice and the
+  // server, and Bob only after Alice's copy. Alice, who saw the delete, Tabs: her copy lacks q,
+  // and nothing shows that she had it, so Bob's page reads it as a letter she never had and writes
+  // it into her copy. Carol's delete then removes the original, not the carried one. The missing
+  // update only deletes, and the copy's frame names nothing Bob's page lacks, so it parks nothing
+  // and the guard does not act. Delivered in order, q is deleted on Bob's page before the copy,
+  // and it stays deleted.
+  const SEED = "by human:seed";
+  for (const delivery of ["after the copy", "before the copy"] as const) {
+    const race = delivery === "after the copy";
+    test(`in xy Bob types q after x, which every page has; Carol deletes it, which Alice gets; Alice Tabs; Carol's delete reaches Bob ${delivery}, through the sender relay: ${race ? "the relay race's result, which the guard cannot see, xqy, his q written by his page" : "xy"}`, async () => {
       const options = {
         author: SEED_AUTHOR,
         carol: true,
         clients: { alice: 3, bob: 4, carol: 2 },
-        relay: "room" as const,
+        relay: "sender" as const,
       };
-      await withRoom("- first\n- xy\n- last\n", options, async (room) => {
+      await withRoom(listSeed("xy", { last: true }), options, async (room) => {
         const { alice, bob, carol } = room;
         if (carol === undefined) throw new Error("the room has no Carol");
         const unitId = textblockId(bob.view.state.doc, "xy");
-        typesAs(carol.view, unitId, 1, "a", "human:carol");
-        room.sync();
-        await room.settle();
-        deletesAt(bob.view, unitId, 1);
-        deletesAt(alice.view, unitId, 1);
-        typesAs(alice.view, unitId, 2, "z", "human:alice");
-        deletesAt(alice.view, unitId, 2);
-        Y.applyUpdate(
-          carol.doc,
-          Y.encodeStateAsUpdate(alice.doc, Y.encodeStateVector(carol.doc)),
-          RELAY
-        );
-        typesAs(carol.view, unitId, 1, "a", "human:carol");
-        const carols = Y.encodeStateAsUpdate(carol.doc, Y.encodeStateVector(alice.doc));
-        Y.applyUpdate(room.server, carols, RELAY);
-        Y.applyUpdate(alice.doc, carols, RELAY);
-        alicePresses("Tab")(room, unitId);
-        if (!lost) Y.applyUpdate(bob.doc, carols, RELAY);
-        room.send(alice, true);
-        if (lost) Y.applyUpdate(bob.doc, carols, RELAY);
-        room.send(carol);
+        typesAs(bob.view, unitId, 1, "q", "human:bob");
         room.send(bob);
         await room.settle();
-        expectHeld(room, unitId, { text: lost ? "xy" : "xay" });
+        const [, typed] = liveTokens(bob.doc, unitId);
+        deletesAt(carol.view, unitId, 1);
+        if (race) relayPastBob(room, carol);
+        else room.send(carol);
+        expect(textOf(elementById(alice.doc, unitId))).toBe("xy");
+        alicePresses("Tab")(room, unitId);
+        room.send(alice, true);
+        expect(parkedReading.parkedOf(bob.doc)).toEqual({ deletes: null, structs: null });
+        await room.settle();
+        expectHeld(room, unitId, { text: race ? "xqy" : "xy" });
+        for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+          const tokens = liveTokens(doc, unitId);
+          expect(tokens.map(({ look }) => describeLook(look))).toEqual([
+            `x (${SEED})`,
+            ...(race ? ["q (by human:bob)"] : []),
+            `y (${SEED})`,
+          ]);
+          if (race) expect(tokens[1].id).not.toBe(typed.id);
+        }
+      });
+    });
+  }
+});
+
+describe("the relay-race guard reads only what each frame adds to what the page parks: a gap one frame leaves, whether a reconnect's state answer fills it or it stays open, keeps no later replacement from placing", () => {
+  const SEED = "by human:seed";
+  // Carol's b reaches Alice and the server, and Bob only after Alice's Tab, whose frame deletes it
+  // with the replaced element: Bob's page parks that delete, and the guard places none of his
+  // logged letters there, so Carol's b stays. Where Bob then reconnects, the server's state answer
+  // brings Carol's b and the parked delete applies. Either way Bob deletes z, and Alice, who has
+  // not seen that, Shift-Tabs: her frame parks nothing it did not park before, so his page places
+  // his delete of z in her copy.
+  for (const gap of ["a reconnect fills the gap", "the gap stays open"] as const) {
+    const fills = gap === "a reconnect fills the gap";
+    test(`in xbayz Carol types b after b, which Alice gets and Bob does not; Bob deletes b, which Alice gets; Alice Tabs, which reaches Bob before Carol's b; ${gap}${fills ? "" : " (a control)"}; Bob deletes z; Alice, stale, Shift-Tabs, through the sender relay: Carol's b stays and z stays deleted, xbay`, async () => {
+      const options = {
+        author: SEED_AUTHOR,
+        carol: true,
+        clients: { alice: 3, bob: 4, carol: 2 },
+        relay: "sender" as const,
+      };
+      await withRoom("- first\n- xbayz\n- last\n", options, async (room) => {
+        const { alice, bob, carol } = room;
+        if (carol === undefined) throw new Error("the room has no Carol");
+        const unitId = textblockId(bob.view.state.doc, "xbayz");
+        typesAs(carol.view, unitId, 2, "b", "human:carol");
+        relayPastBob(room, carol);
+        const [, seedB] = liveTokens(bob.doc, unitId);
+        deletesAt(bob.view, unitId, 1);
+        room.send(bob);
+        alicePresses("Tab")(room, unitId);
+        resetCarryWork();
+        room.send(alice);
+        expect(carryWork.withheld?.map((each) => [itemKey(each), each.kind])).toEqual([
+          [seedB.id, "letter"],
+        ]);
+        expect(parkedReading.parkedOf(bob.doc).deletes).not.toBeNull();
+        if (fills) {
+          room.disconnect(bob);
+          room.sync();
+          room.reconnect(bob);
+          expect(parkedReading.parkedOf(bob.doc)).toEqual({ deletes: null, structs: null });
+        }
+        await endOfTask();
+        expect(textOf(elementById(bob.doc, unitId))).toBe("xbayz");
+        const z = liveTokens(bob.doc, unitId)[4];
+        deletesAt(bob.view, unitId, 4);
+        alicePresses("Shift-Tab")(room, unitId);
+        resetCarryWork();
+        room.send(alice);
+        expect(carryWork.withheld).toEqual([]);
+        expect(carryWork.explained?.map(itemKey)).toEqual([z.id]);
+        expect(parkedReading.parkedOf(bob.doc).deletes === null).toBe(fills);
+        room.send(bob);
+        await room.settle();
+        expectHeld(room, unitId, { text: "xbay" });
         for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
           expect(liveTokens(doc, unitId).map(({ look }) => describeLook(look))).toEqual([
             `x (${SEED})`,
-            ...(lost ? [] : ["a (by human:carol)"]),
+            "b (by human:carol)",
+            `a (${SEED})`,
             `y (${SEED})`,
           ]);
         }
+        expect(parkedReading.parkedOf(bob.doc)).toEqual({ deletes: null, structs: null });
       });
+    });
+  }
+});
+
+describe("the relay-race guard withholds only the placements of the frame that parks: the page's logged letters and its absent inline nodes; the rest of the carry runs", () => {
+  const SEED = "by human:seed";
+  // Bob deletes b, which Alice gets, and types Q at the end, which she does not; Carol's b reaches
+  // Alice and the server, and Bob only after Alice's Tab. Her frame parks Carol's b's delete on his
+  // page: the guard withholds the placement of his logged b, and the same plan carries his Q into
+  // her copy. With the guard lifted, the plan places his b on Carol's and carries Q the same way.
+  for (const guarded of [true, false]) {
+    test(`in xbayz Carol types b after b, which Alice gets and Bob does not; Bob deletes b, which Alice gets, and types Q at the end; Alice Tabs, which reaches Bob before Carol's b, through the sender relay: ${guarded ? "his b's placement withheld and his Q carried in one plan, xbayzQ" : "with the guard lifted (a control), his b placed on Carol's and his Q carried, xayzQ"}`, async () => {
+      const options = {
+        author: SEED_AUTHOR,
+        carol: true,
+        clients: { alice: 3, bob: 4, carol: 2 },
+        relay: "sender" as const,
+      };
+      const play = () =>
+        withRoom("- first\n- xbayz\n- last\n", options, async (room) => {
+          const { alice, bob, carol } = room;
+          if (carol === undefined) throw new Error("the room has no Carol");
+          const unitId = textblockId(bob.view.state.doc, "xbayz");
+          typesAs(carol.view, unitId, 2, "b", "human:carol");
+          relayPastBob(room, carol);
+          const [, seedB] = liveTokens(bob.doc, unitId);
+          deletesAt(bob.view, unitId, 1);
+          room.send(bob);
+          typesAs(bob.view, unitId, 4, "Q", "human:bob");
+          const q = liveTokens(bob.doc, unitId)[4];
+          alicePresses("Tab")(room, unitId);
+          resetCarryWork();
+          room.send(alice);
+          const placed = [[seedB.id, "letter"]];
+          expect(carryWork.withheld?.map((each) => [itemKey(each), each.kind])).toEqual(
+            guarded ? placed : []
+          );
+          expect(carryWork.explained?.map(itemKey)).toEqual(guarded ? [] : [seedB.id]);
+          expect(carryWork.carried?.map((run) => run.map(itemKey))).toEqual([[q.id]]);
+          room.send(bob);
+          await room.settle();
+          expectHeld(room, unitId, { text: guarded ? "xbayzQ" : "xayzQ" });
+          for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+            expect(liveTokens(doc, unitId).map(({ look }) => describeLook(look))).toEqual([
+              `x (${SEED})`,
+              ...(guarded ? ["b (by human:carol)"] : []),
+              `a (${SEED})`,
+              `y (${SEED})`,
+              `z (${SEED})`,
+              "Q (by human:bob)",
+            ]);
+          }
+        });
+      await (guarded ? play() : withoutTheGuard(play));
     });
   }
 });

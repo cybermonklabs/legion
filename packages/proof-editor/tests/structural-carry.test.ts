@@ -36,6 +36,7 @@ import * as Y from "yjs";
 import { type ItemId, ItemRangeSet } from "../src/item-ranges";
 import { createHeadlessProof, withBlockIds } from "../src/lib-headless";
 import { moveOutlineRange, moveSelectedOutline } from "../src/outliner-structure";
+import { type Parked, parkedOf, parksMore } from "../src/parked-updates";
 import { planCarry } from "../src/structural-carry";
 import * as absent from "../src/structural-carry-absent";
 import * as alignment from "../src/structural-carry-alignment";
@@ -131,9 +132,10 @@ class Books {
 
 /**
  * Plans the carry of each remote transaction `doc` applies, inside `afterTransaction` as the page
- * does, with every client id the document has had as its own. With `books`, it settles each plan
- * into the pending records and the log's moves, and then reads each transaction into the log as
- * the page does; without, it reads an empty log and no pending record.
+ * does, with every client id the document has had as its own and the relay-race guard's reading
+ * of what the document parked as the transaction began. With `books`, it settles each plan into the
+ * pending records and the log's moves, and then reads each transaction into the log as the page
+ * does; without, it reads an empty log and no pending record.
  */
 function watchCarry(doc: Y.Doc, books?: Books): Watch {
   const watch: Watch = {
@@ -143,10 +145,19 @@ function watchCarry(doc: Y.Doc, books?: Books): Watch {
     own: new Set([doc.clientID]),
     plans: [],
   };
+  const parked = new WeakMap<Y.Transaction, Parked>();
   const planned = (transaction: Y.Transaction): void => {
     const state = Y.encodeStateAsUpdate(doc);
     const log = books?.log ?? NO_LOG;
-    const plan = planCarry(transaction, watch.own, log, books?.pending ?? NO_PENDING);
+    const before = parked.get(transaction);
+    const plan = planCarry(
+      transaction,
+      watch.own,
+      log,
+      books?.pending ?? NO_PENDING,
+      [],
+      before === undefined ? undefined : () => parksMore(before, doc)
+    );
     if (!Buffer.from(state).equals(Buffer.from(Y.encodeStateAsUpdate(doc)))) watch.mutated = true;
     if (plan === undefined) return;
     watch.fallbacks.push(...plan.fallbacks);
@@ -158,6 +169,9 @@ function watchCarry(doc: Y.Doc, books?: Books): Watch {
       watch.plans.push({ plan, state });
     }
   };
+  doc.on("beforeTransaction", (transaction: Y.Transaction) => {
+    if (!transaction.local) parked.set(transaction, parkedOf(doc));
+  });
   doc.on("afterTransaction", (transaction: Y.Transaction) => {
     watch.own.add(doc.clientID);
     if (!transaction.local) planned(transaction);
@@ -1901,6 +1915,7 @@ describe("no work for an ordinary transaction", () => {
       scanned: 0,
       spared: [],
       walked: 0,
+      withheld: [],
     });
   });
 

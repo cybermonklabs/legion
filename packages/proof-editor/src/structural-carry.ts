@@ -93,14 +93,19 @@ const NONE_ABSENT: ReadonlyMap<number, number> = new Map();
  * without them. Answers undefined when the transaction took nothing from the page, touched none
  * of its books and sent no element to the fallback above the alignment's size bound; a plan whose
  * `pending` or `taken` is not empty changes the pending records (`PendingMoveStore.settle`) even
- * when it carries nothing.
+ * when it carries nothing. `parksMore` is the relay-race guard: it answers whether the page's Yjs
+ * store parks a struct or a delete it did not park before `transaction`, which a frame built on
+ * an update the page has not received leaves it; where it does, the plan places no logged
+ * character and reads no inline node absent from a copy, as at `main`, and carries the rest.
+ * It is asked only where the plan would make such a placement.
  */
 export function planCarry(
   transaction: Y.Transaction,
   ownClients: ReadonlySet<number>,
   deletionLog: DeletionLog,
   pendingMoves: PendingMoves,
-  unwritten: Iterable<ItemRange> = NOTHING_UNWRITTEN
+  unwritten: Iterable<ItemRange> = NOTHING_UNWRITTEN,
+  parksMore?: () => boolean
 ): CarryPlan | undefined {
   if (transaction.local) return undefined;
   let deletesOwn = false;
@@ -113,7 +118,14 @@ export function planCarry(
   if (!deletesOwn && !touchesTheRecords(transaction, deletionLog, pendingMoves)) return undefined;
   carryWork.passed += 1;
   const unwrittenItems = new ItemRangeSet(unwritten);
-  return new Carry(transaction, ownClients, deletionLog, pendingMoves, unwrittenItems).plan();
+  return new Carry(
+    transaction,
+    ownClients,
+    deletionLog,
+    pendingMoves,
+    unwrittenItems,
+    parksMore
+  ).plan();
 }
 
 /**
@@ -170,6 +182,7 @@ class Carry {
   private readonly reading: Reading;
   private readonly units: ReplacedUnits;
   private collectedArrival: boolean | undefined;
+  private parkedArrival: boolean | undefined;
   private readonly evidence = new Map<number, Evidence[]>();
   /**
    * The same evidence of every other writer's items, which only the pairing by order reads
@@ -184,7 +197,8 @@ class Carry {
     private readonly own: ReadonlySet<number>,
     private readonly log: DeletionLog,
     pending: PendingMoves,
-    unwritten: ItemRangeSet
+    unwritten: ItemRangeSet,
+    private readonly parks: (() => boolean) | undefined
   ) {
     this.reading = { transaction, unwritten };
     this.units = new ReplacedUnits(this.reading, own, log, pending);
@@ -308,7 +322,9 @@ class Carry {
    * where the transaction that brought the copy, and for a paste the cut's too, brought no struct
    * its sender had collected: one may hold what the copy holds, anywhere, so where one arrived no
    * node is shown absent, the copy's equal node pairs with the page's as it always did, and the
-   * page's node is lost, as at `main`.
+   * page's node is lost, as at `main`. None is shown absent either where the relay-race guard
+   * reads that the transaction left the page parking what it did not park before: the copy may
+   * then hold an item of an update the page lacks, which no member stands for.
    */
   private absentNodes(input: AlignmentInput): ReadonlyMap<number, number> {
     const { replacer, targetTokens, tokens } = input;
@@ -349,6 +365,13 @@ class Carry {
       const place = places.get(member);
       if (place !== undefined) absent.set(at, place);
     }
+    if (absent.size > 0 && this.parkedMore()) {
+      for (const at of absent.keys()) {
+        const { client, clock } = tokens[at];
+        carryWork.withheld?.push({ client, clock, kind: "node" });
+      }
+      return NONE_ABSENT;
+    }
     return absent;
   }
 
@@ -377,11 +400,12 @@ class Carry {
    * alignment left over (`explainLogged`), once every unit's evidence is read. A fallback explains
    * no logged delete: with no match, a logged delete could explain only within a gap that spans
    * the whole unit, where nothing places it and another writer's equal character would go in its
-   * stead.
+   * stead. None is explained either where the relay-race guard reads that the transaction left the
+   * page parking what it did not park before: the copy may then hold an update the page lacks.
    */
   private explain(input: MatchedUnit): AlignedUnit {
     const { copyClock, fallback, logged, matches, replacer, target, targetTokens, tokens } = input;
-    const explained =
+    let explained =
       fallback !== undefined || logged.length === 0 || replacer === undefined
         ? []
         : explainLogged(
@@ -395,6 +419,12 @@ class Carry {
             (client) => this.boundary(replacer, copyClock, client),
             carryWork.refused
           );
+    if (explained.length > 0 && this.parkedMore()) {
+      carryWork.withheld?.push(
+        ...explained.map(({ logged: { id } }) => ({ ...id, kind: "letter" as const }))
+      );
+      explained = [];
+    }
     carryWork.explained?.push(...explained.map(({ logged: entry }) => entry.id));
     const deletes = explained.map(
       ({ range: { id, length } }): CarryDelete => ({ id, kind: "fresh-character", length })
@@ -421,6 +451,16 @@ class Carry {
   private collectedArrived(): boolean {
     this.collectedArrival ??= collectedArrived(this.transaction);
     return this.collectedArrival;
+  }
+
+  /**
+   * The relay-race guard's reading, once for the transaction: whether the page's store parks a
+   * struct or a delete it did not park before it, so the copy was built on an update the page has
+   * not received. A planner given no reading places as if none was left.
+   */
+  private parkedMore(): boolean {
+    this.parkedArrival ??= this.parks?.() ?? false;
+    return this.parkedArrival;
   }
 
   /**
