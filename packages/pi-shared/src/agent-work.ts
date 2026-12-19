@@ -58,6 +58,9 @@ interface Work {
   message: string | undefined;
   /** When the newest event that named its state was dated. */
   stateAt: number | undefined;
+  /** When the process that ended it with no record of its end ended (`processGone`): no record
+   *  from that process or undated runs it again. */
+  goneAt: number | undefined;
 }
 
 /** The work one call started. */
@@ -153,6 +156,7 @@ export class AgentWork<T> {
     const work: Work = {
       child: true,
       endedAt: undefined,
+      goneAt: undefined,
       id,
       message: undefined,
       owner: undefined,
@@ -172,16 +176,20 @@ export class AgentWork<T> {
   /**
    * The child or job `id` runs, from `at`: a pending child starts, and one that had ended works
    * again (it waits on work of its own, or its records go on past its end), so its end and the
-   * message of its end are gone. Whether its state changed.
+   * message of its end are gone. Work the process's end ended runs again only by a record dated
+   * after that end, since a record of the ended process may be read after it, from another file.
+   * Whether its state changed.
    */
   running(id: string, at?: number): boolean {
     const work = this.#work(id);
     if (work === undefined || older(work, at)) return false;
+    if (work.goneAt !== undefined && (at === undefined || at <= work.goneAt)) return false;
     work.stateAt = at ?? work.stateAt;
     if (work.state === "running") return false;
     work.startedAt ??= at;
     work.endedAt = undefined;
     work.message = undefined;
+    work.goneAt = undefined;
     this.#become(work, "running");
     this.#report();
     return true;
@@ -203,6 +211,7 @@ export class AgentWork<T> {
     const work: Work = {
       child: false,
       endedAt: undefined,
+      goneAt: undefined,
       id,
       message: undefined,
       owner,
@@ -265,18 +274,19 @@ export class AgentWork<T> {
     return this.#kept.has(id) || this.#remembered.get(id)?.child === true;
   }
 
-  /** The session's process ended: every child and job with no end, kept or forgotten, its id
-   *  remembered or not, ends `incomplete`. Whether any had no end. */
-  processGone(): boolean {
+  /** The session's process ended at `at`: every child and job with no end, kept or forgotten, its
+   *  id remembered or not, ends `incomplete`, and no later record dated at or before `at`, nor an
+   *  undated one, runs it again (`running`); with no `at`, none does. Whether any had no end. */
+  processGone(at?: number): boolean {
+    const goneAt = at ?? Number.POSITIVE_INFINITY;
     let changed = false;
-    for (const { work } of this.#kept.values()) {
+    for (const work of [
+      ...Array.from(this.#kept.values(), (kept) => kept.work),
+      ...this.#remembered.values(),
+    ]) {
       if (agentStreamSubagentEnded(work.state)) continue;
       this.#end(work, "incomplete", undefined, undefined);
-      changed = true;
-    }
-    for (const work of this.#remembered.values()) {
-      if (agentStreamSubagentEnded(work.state)) continue;
-      this.#end(work, "incomplete", undefined, undefined);
+      work.goneAt = goneAt;
       changed = true;
     }
     for (const [toolCallId, { counts }] of this.#calls) {

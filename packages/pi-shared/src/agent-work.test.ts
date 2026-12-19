@@ -32,6 +32,8 @@ type Step =
    *  characters, fitted to the frame's bound. */
   | { readonly fit: number }
   | "processGone"
+  /** The process ended at this time. */
+  | { readonly processGone: number }
   | "clear";
 
 interface Row {
@@ -94,6 +96,7 @@ function apply(work: AgentWork<Facts>, step: Step): unknown {
     return work.ended(step.ended, { at, message, state });
   }
   if ("linked" in step) return work.linked(step.linked);
+  if ("processGone" in step) return work.processGone(step.processGone);
   return fit(work, step.fit);
 }
 
@@ -342,6 +345,38 @@ const ROWS: readonly (readonly [string, Row])[] = [
         c1: { endedAt: 9, startedAt: 1, state: "completed" },
         j1: { endedAt: 9, startedAt: 2, state: "completed" },
       },
+    },
+  ],
+  [
+    "a record of the ended process read after its end leaves the work it ended incomplete",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { processGone: 10 },
+        { at: 5, running: "c1" },
+        { running: "c1" },
+      ],
+      returned: [true, true, false, false],
+      calls: { A: "incomplete" },
+      states: { c1: { startedAt: 1, state: "incomplete" } },
+    },
+  ],
+  [
+    "a record of the next process runs the work the last one's end ended",
+    {
+      steps: [{ at: 1, call: "A", child: "c1" }, { processGone: 10 }, { at: 12, running: "c1" }],
+      returned: [true, true, true],
+      calls: { A: "in_progress" },
+      states: { c1: { startedAt: 1, state: "running" } },
+    },
+  ],
+  [
+    "work a process's end of no known time ended runs again by no record",
+    {
+      steps: [{ at: 1, call: "A", child: "c1" }, "processGone", { at: 99, running: "c1" }],
+      returned: [true, true, false],
+      calls: { A: "incomplete" },
+      states: { c1: { startedAt: 1, state: "incomplete" } },
     },
   ],
   [
