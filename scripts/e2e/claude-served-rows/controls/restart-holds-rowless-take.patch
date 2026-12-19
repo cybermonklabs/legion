@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -1293,9 +1293,6 @@ func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
+ 	}
+ 	s.outcome = recoveredTaken
+ 	b.recordDecided(s, d, whole && read.holds(row))
+-	if s.marked && d.receipts && !read.holds(row) {
+-		b.recordUnsynced(JournalAttempt{ID: d.id, UUID: d.uuid}, unsyncedRestored)
+-	}
+ }
+ 
+ // incompleteTake is the report of attempt a's take, s, which a restart takes with its turn

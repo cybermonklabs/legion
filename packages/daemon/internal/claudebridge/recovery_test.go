@@ -4297,3 +4297,143 @@ func TestARestartReportsATakeWithItsTurnIncomplete(t *testing.T) {
 		})
 	}
 }
+
+// shownTurnSeed is the journal of the Send's turn that Claude Code showed on its stdout
+// (observedSeed), with mark, the record of what its client was answered before the crash, a model
+// response and the output record of its Bash call after the handover, and the turn's own result
+// where ended.
+func shownTurnSeed(t *testing.T, mark rawRecord, ended bool) []rawRecord {
+	t.Helper()
+	seed := observedSeed(t)
+	head, take, observed, sealed := seed[:2], seed[2], seed[3:len(seed)-1], seed[len(seed)-1]
+	lines := slices.Clone(head)
+	if mark["kind"] == JournalUndecided {
+		lines = append(lines, mark, take)
+	} else {
+		lines = append(lines, take, mark)
+	}
+	lines = append(lines, observed...)
+	lines = append(lines,
+		rawRecord{"kind": JournalResponse, "capture_id": "capture", "request": 1, "bytes": 2, "data": []byte("{}")},
+		rawRecord{"kind": JournalOutput, "handovers": []JournalAttempt{{ID: "send", UUID: dispatchUUID}}, "message_id": "assistant-one",
+			"tool_use_ids": []string{"assistant-one-0"}, "tool_names": []string{"Bash"}})
+	if ended {
+		lines = append(lines, sealed)
+	}
+	return lines
+}
+
+// The marks a client's line of the Send can leave: owed, where its take was answered
+// take_unrecorded, and undecided, where its frame was answered undecided before its take.
+var (
+	owedMarkLine      = rawRecord{"kind": JournalOwed, "id": "send", "uuid": dispatchUUID, "message": "dispatch-send", "receipt_required": true}
+	undecidedMarkLine = rawRecord{"kind": JournalUndecided, "id": "send", "uuid": dispatchUUID}
+)
+
+// forkedRestore is a restored transcript whose chain forks at repairParent, the row Claude Code
+// showed before the Send's turn: a start cannot tell which row that turn continues, so it writes
+// none of the turn's rows and its repair stays owed.
+func forkedRestore() string {
+	return claudeRow(repairParent, "") +
+		neverShownRow("attachment", neverShownAttachment, repairParent, "2026-12-16T09:00:01.000Z") +
+		neverShownRow("system", neverShownSystem, repairParent, "2026-12-16T09:00:02.000Z")
+}
+
+// A person's Send whose client holds its line for a receipts line (an owed or an undecided mark),
+// whose take a restart keeps though the restored transcript holds no row of it, gets its
+// transcript_unread line on a receipts connection, and no frame of it goes to Claude Code again:
+// the start's repairs come before the restart's read, so no sync of that start can cover the row
+// its settled line waits for. A turn a kill cut and a turn that reached its own result, whose rows
+// the start owes to write back, both read as taken with their turn incomplete, with the tools their
+// output records name; a take by a result naming it alone that a later row of Claude Code's
+// descends from, whose row no source keeps and no repair owes, reads as a take whose row is not
+// saved.
+func TestARestartSendsTheTranscriptUnreadLineOfATakeWhoseRowItLacks(t *testing.T) {
+	cut := takenReport{Reason: takenTurnIncomplete, Tools: []string{"Bash"}, ToolRecord: takenToolsNamed, HistoryLost: true}
+	ended := cut
+	ended.TurnEnded = true
+	descended := append(slices.Clone(observedSeed(t)[:2]),
+		rawRecord{"kind": JournalTake, "id": "send", "uuid": dispatchUUID, "evidence": JournalEvidenceResult}, owedMarkLine,
+		rawRecord{"kind": JournalResponse, "capture_id": "capture", "request": 1, "bytes": 2, "data": []byte("{}")})
+	incomplete := "the restart takes attempt " + dispatchUUID + ", with its turn incomplete"
+	for _, row := range []struct {
+		name     string
+		seed     []rawRecord
+		restored string
+		repair   bool
+		decided  string
+		want     takenReport
+	}{
+		{name: "a cut turn, an owed mark", seed: shownTurnSeed(t, owedMarkLine, false), restored: forkedRestore(), repair: true, decided: incomplete, want: cut},
+		{name: "a cut turn, an undecided mark", seed: shownTurnSeed(t, undecidedMarkLine, false), restored: forkedRestore(), repair: true, decided: incomplete, want: cut},
+		{name: "an ended turn, an owed mark", seed: shownTurnSeed(t, owedMarkLine, true), restored: forkedRestore(), repair: true, decided: incomplete, want: ended},
+		{name: "an ended turn, an undecided mark", seed: shownTurnSeed(t, undecidedMarkLine, true), restored: forkedRestore(), repair: true, decided: incomplete, want: ended},
+		{name: "a turn a later row descends from, an owed mark", seed: descended,
+			restored: claudeRow(repairParent, "") + claudeRow(observedCall, dispatchUUID),
+			decided:  "the restart takes attempt " + dispatchUUID + ": the journal holds a take of it, and the restored transcript holds it or a turn it began",
+			want:     takenReport{Reason: takenRowUnsaved}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := lostRig(t, nil, row.seed, func(config string) { writeRestored(t, restoredTranscript(config), row.restored) })
+			r.logged(row.decided)
+			if owed, done := r.journalOf(repairOwedKind), r.journalOf(repairDoneKind); (len(owed) == 1) != row.repair || len(owed) > 1 || len(done) != 0 {
+				t.Fatalf("the journal holds owed repairs %+v and done ones %+v, want owed %t and none done; the bridge logged:\n%s", owed, done, row.repair, r.log)
+			}
+			got := r.receiptsReading("receipts").receiptsOf(codeTranscriptUnread, "send")["send"]
+			if got.UUID != dispatchUUID || got.Taken == nil || !reflect.DeepEqual(*got.Taken, row.want) {
+				t.Fatalf("transcript_unread line = %+v with the report %+v, want the report %+v; the bridge logged:\n%s", got, got.Taken, row.want, r.log)
+			}
+			if n := r.writes(dispatchUUID); n != 0 {
+				t.Fatalf("a frame whose take the journal holds was handed over %d times", n)
+			}
+		})
+	}
+}
+
+// A later start whose repair writes back the turn of a take that a restart told its client
+// transcript_unread, which that client acknowledged, settles it once: its settled line goes out
+// once the row is synced, and no line tells the client of it again, nor does the later restart
+// record the take unsynced, so its client posts no second report of the take.
+func TestALaterStartsRepairSettlesATakeARestartToldUnsyncedOnce(t *testing.T) {
+	r := lostRig(t, nil, shownTurnSeed(t, owedMarkLine, true), func(config string) { writeRestored(t, restoredTranscript(config), forkedRestore()) })
+	r.logged("the restart takes attempt " + dispatchUUID + ", with its turn incomplete")
+	if got := r.acknowledgedOnce(codeTranscriptUnread, "send"); got.Taken == nil || got.Taken.Reason != takenTurnIncomplete {
+		t.Fatalf("the restart's transcript_unread line is %+v, want one with the report of a take with its turn incomplete", got)
+	}
+	second := r.restartedWith(func(config string) {
+		writeRestored(t, restoredTranscript(config), claudeRow(repairParent, "")+
+			neverShownRow("attachment", neverShownAttachment, repairParent, "2026-12-16T09:00:01.000Z"))
+	})
+	second.logged("the restart takes attempt " + dispatchUUID + ": the journal holds a take of it, and the restored transcript holds it or a turn it began")
+	if done := second.journalOf(repairDoneKind); len(done) != 1 {
+		t.Fatalf("the journal holds done repairs %+v, want the later start's one; the bridge logged:\n%s", done, second.log)
+	}
+	receipts := second.receiptsReading("receipts")
+	for {
+		if err := receipts.conn.SetReadDeadline(time.Now().Add(receiptWait)); err != nil {
+			t.Fatal(err)
+		}
+		data, err := receipts.answers.ReadBytes('\n')
+		if err != nil {
+			t.Fatalf("no settled line of send within %v: %v; the bridge logged:\n%s", receiptWait, err, second.log)
+		}
+		var line receiptLine
+		if err := json.Unmarshal(data, &line); err != nil {
+			t.Fatalf("the receipts connection sent %q: %v", data, err)
+		}
+		if line.ID != "send" {
+			continue
+		}
+		if line.Kind != JournalAckSettled {
+			t.Fatalf("the later start sent %+v, want only the settled line of send; the bridge logged:\n%s", line, second.log)
+		}
+		break
+	}
+	receipts.writeLine(map[string]string{"kind": "ack", "id": "send", "uuid": dispatchUUID, "of": JournalAckSettled})
+	second.logged("the settled line of Envoy delivery send is acknowledged")
+	receipts.noAnswer()
+	second.receiptsReading("after its ack").noAnswer()
+	if strings.Contains(second.log.String(), "Envoy delivery send is taken, but") {
+		t.Fatalf("the later restart recorded the take unsynced again; the bridge logged:\n%s", second.log)
+	}
+}

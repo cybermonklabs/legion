@@ -1257,7 +1257,13 @@ func (b *bridge) leaveUndecided(s *attemptState, d delivery, why string) {
 // began and no stop meant to withdraw it, or holds the stopped turn a start wrote of it
 // (repair.go). The log says why it is not handed over again. A person's Send whose client takes
 // receipts, taken with its turn incomplete and no row of it in read, gets the report of that take
-// (incompleteTake), which its cannot-tell answer and line carry.
+// (incompleteTake), which its cannot-tell answer and line carry. Where its client holds its line
+// for a receipts line (an owed or undecided mark) and read holds no row of it, the take is recorded
+// unsynced at once (recordUnsynced), whatever its turn reached and whether a repair of its rows is
+// owed: this start's repairs wrote before this read (Run), and the Claude Code it starts resumes
+// without the frame, so no sync of this start can cover the row the settled line waits for, and
+// only the transcript_unread line, with the report where there is one, tells that client. The
+// settled line stays owed for a later start whose repair writes the row.
 func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
 	why := b.replayBar(s, read)
 	if why == "" && s.stopTarget != nil {
@@ -1287,6 +1293,9 @@ func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
 	}
 	s.outcome = recoveredTaken
 	b.recordDecided(s, d, whole && read.holds(row))
+	if s.marked && d.receipts && !read.holds(row) {
+		b.recordUnsynced(JournalAttempt{ID: d.id, UUID: d.uuid}, unsyncedRestored)
+	}
 }
 
 // incompleteTake is the report of attempt a's take, s, which a restart takes with its turn

@@ -936,6 +936,8 @@ const CONTROLS: Record<string, string[]> = {
   "taken-ended-reads-stopped": ["taken-incomplete"],
   "taken-incomplete-reads-unsaved": ["taken-incomplete"],
   "taken-incomplete-unposted": ["taken-incomplete"],
+  "taken-stall-in-block": ["taken-incomplete"],
+  "restart-holds-rowless-take": ["taken-incomplete"],
 };
 
 // The rows a run on main's whole stack runs (claude-served-rows.sh --main-stack): past its anchor,

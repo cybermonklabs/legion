@@ -817,13 +817,14 @@ function toolRuns(marker: string): number {
  * One part of taken-incomplete: F, the person's Send in M0's Inbox thread, is taken from its echo
  * or its result while every append Claude Code makes to its transcript fails, so no row of it is
  * written and the bridge answers it take_unrecorded, and the plugin posts nothing of it. The whole
- * session is killed within the take's 30 s sync bound, with F's turn cut mid-answer (stopped) or
- * ended by its own result after a Bash call (ended), and started again with the transcript still
- * unwritable, a storage fault that outlasts the restart: otherwise the start's lost-row repair
- * writes F's turn back from the rows Claude Code showed on its stdout, and the restart takes F
- * whole from them, so a restart finds a take with its turn incomplete only where that repair
- * cannot write. The repair stays owed, the restart takes F with its turn incomplete, nothing
- * replays, the restarted plugin posts the restart's report once, and F's live row, card and
+ * session is killed within the take's 30 s sync bound, with F's turn cut mid-answer once the
+ * answer's first content block has ended (stopped) or ended by its own result after a Bash call
+ * (ended), and started again with the transcript still unwritable, a storage fault that outlasts
+ * the restart: otherwise the start's lost-row repair writes F's turn back from the rows Claude
+ * Code showed on its stdout, and the restart takes F whole from them, so a restart finds a take
+ * with its turn incomplete only where that repair cannot write. The repair stays owed, the restart
+ * takes F with its turn incomplete, nothing replays, the restart's report reaches the restarted
+ * plugin on F's transcript_unread line, the plugin posts it once, and F's live row, card and
  * Inbox thread read its words.
  */
 async function takenIncompletePart(
@@ -836,10 +837,13 @@ async function takenIncompletePart(
   const root = await inboxRoot(ctx, session, facts);
   const f = token("F");
   const marker = join(ctx.dir, `tool-runs-${f}`);
+  // Claude Code shows F's echo only with the answer's first assistant line, once that block has
+  // ended, and the unwritable transcript leaves no row to take F by: an answer stalled inside its
+  // first block would leave F with no take before the kill.
   ctx.provider.plan(
     f,
     turn === "stopped"
-      ? { kind: "stall" }
+      ? { kind: "stall", blockEnded: true }
       : { kind: "tool", command: `echo ran >> ${marker} # ${f}` }
   );
   const kept = session.failTranscriptWrites();
