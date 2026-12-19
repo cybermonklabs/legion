@@ -22,8 +22,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -138,6 +140,7 @@ type mergeBotRuntime struct {
 	database                                                               *store.Store
 	process                                                                *dispatchProcess
 	worker                                                                 *cmdtest.Process
+	broker                                                                 *accountsessiontest.Rig // the secrets broker and its airlock proxy
 	publisher                                                              *bus.Client
 	processes                                                              []*dispatchProcess
 	pulls                                                                  []runtimePull
@@ -175,6 +178,16 @@ func (h *mergeBotRuntime) repo() string {
 		return h.scenario.Repo
 	}
 	return runtimeRepo
+}
+
+// writerApp is the App GitHub names as the actor of the bot's writes: in a mode that writes, the
+// broker's App, whose token its profiles hold; else the stand-in's own App, the one the reads see.
+func (h *mergeBotRuntime) writerApp() (int64, string) {
+	switch h.mode {
+	case mergebot.ModeStage, mergebot.ModeLand, mergebot.ModeDrain:
+		return brokertokens.WriterAppID, brokertokens.WriterAppSlug
+	}
+	return 1, "runtime"
 }
 
 // runtimeSource is the checkout's root, which the staging proof builds its server and worker from
@@ -343,6 +356,10 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	_, h.pem = githubtest.Key(t)
 	github := githubtest.Serve(t, githubtest.Spec{Handle: h.serveGitHub})
 	h.githubURL = github.URL
+	// The bot's writes reach the stand-in through the broker's airlock proxy, which swaps each
+	// grant's placeholder for its profile's token.
+	h.broker = accountsessiontest.NewProcessRig(t, brokertokens.Account)
+	h.broker.Upstream(strings.TrimPrefix(github.URL, "http://"), http.HandlerFunc(h.serveGitHub))
 	worker := cmdtest.BuildCommand(t, cmdtest.Command{Name: "merge-window-runtime", Dir: "../merge-window", Flags: h.overlayFlags("worker")})
 	cmd := exec.Command(worker)
 	cmd.Env = append(h.origin.Environment(), "PATH="+os.Getenv("PATH"), "GOMAXPROCS=4", "MERGE_WINDOW_ORIGIN="+h.origin.URL(), "MERGE_WINDOW_GIT_DIR="+t.TempDir(), "MERGE_WINDOW_LISTEN=127.0.0.1:0", "MERGE_WINDOW_PARALLEL=2")
@@ -476,9 +493,9 @@ func (h *mergeBotRuntime) seedInactiveIntents() {
 	}
 }
 func (h *mergeBotRuntime) startServer() {
-	// Dispatch runs as the App the cutover's rules take merge-bot from, as in production: land
-	// mode posts and merges nothing as any other.
-	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": strconv.FormatInt(mergebot.MergeBotApp, 10), "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": h.repo(), "DISPATCH_MERGE_BOT_MODES": h.repo() + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": h.repo() + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s", "DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h"}
+	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": h.repo(), "DISPATCH_MERGE_BOT_MODES": h.repo() + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": h.repo() + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s", "DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h",
+		"DISPATCH_BROKER_URL": h.broker.BrokerURL, "DISPATCH_BROKER_PROXY_URL": h.broker.ProxyURL, "DISPATCH_BROKER_CA_FILE": h.broker.CAFile,
+		"DISPATCH_TEST_BROKER_IAM_URL": h.broker.IAMURL, "GCE_METADATA_HOST": h.broker.MetadataHost}
 	if h.fast {
 		env["DISPATCH_TEST_MERGE_BOT_FAST"] = "1"
 	}

@@ -1044,7 +1044,7 @@ func (s *server) checkBlockAttributes(ctx context.Context, artifactID, blockID s
 }
 
 // validCICheck reports whether check, a block the results read loaded with its results, is one
-// CI proves: it carries ci_check and keeps the four rules of such a check, the three of
+// CI proves: it carries ci_check and keeps the five rules of such a check, the four of
 // docs.CICheckRule and that no result is recorded against it, which holdsRecordedResult answers
 // from the rows the read loaded. Only such a check is CI's to the results routes; any other is
 // an ordinary check, whatever its ci_check says.

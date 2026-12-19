@@ -6,7 +6,13 @@
     "rules": [
       {
         "type": "pull_request",
-        "parameters": {}
+        "parameters": {
+          "allowed_merge_methods": ["squash"],
+          "required_approving_review_count": 1
+        }
+      },
+      {
+        "type": "required_linear_history"
       }
     ],
     "enforcement": "active"
@@ -14,8 +20,8 @@
   "ci_workflow": {
     "path": ".github/workflows/ci.yaml",
     "ref": "main",
-    "sha": "ac26fa9d764705add7cb6a0dcfdab86a08fdf9a2",
-    "text": "on:\n  pull_request:\n    types: [opened, reopened, synchronize, ready_for_review]\n  workflow_dispatch:\njobs:\n  ci-ok:\n    # A condition that names merge_group is not a trigger.\n    if: github.event_name != 'merge_group'\n    runs-on: ubuntu-24.04\n    steps:\n      - run: \"true\""
+    "sha": "958b0a80a9269d65f8d3b693de466e167ca5b95c",
+    "text": "on:\n  pull_request:\n    types: [opened, reopened, synchronize, ready_for_review]\n  merge_group:\n    types: [checks_requested]\n  workflow_dispatch:\njobs:\n  ci-ok:\n    # A condition that names merge_group is not a trigger.\n    if: github.event_name != 'merge_group'\n    runs-on: ubuntu-24.04\n    steps:\n      - run: \"true\""
   },
   "main_rules": [
     {
@@ -23,6 +29,14 @@
       "ruleset_id": 12331919,
       "parameters": {
         "required_status_checks": [
+          {
+            "context": "ci-ok",
+            "integration_id": 15368
+          },
+          {
+            "context": "private-names",
+            "integration_id": 15368
+          },
           {
             "context": "pr-title",
             "integration_id": 15368
@@ -33,11 +47,6 @@
           }
         ]
       }
-    },
-    {
-      "type": "merge_queue",
-      "ruleset_id": 12331919,
-      "parameters": {}
     }
   ],
   "main_protection": {
