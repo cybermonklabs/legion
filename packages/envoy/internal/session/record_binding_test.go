@@ -236,16 +236,20 @@ func TestASessionsOwnInterestRowReadsAbsentAtItsSessionKey(t *testing.T) {
 // row) store the forged key of both bodies that name no key.
 func TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	r := openBindingRegistry(t, client)
+	// Each registration below runs under the test's deadline, which -timeout 0 leaves out, and
+	// each call under it then waits its own default unless set: a direct get waits the registry's
+	// legacy handle's (WithSessionRequestWait), a marker read and a write the client's request wait
+	// (bus.WithRequestWait), and the leader read after a lost write the client's bucket-read bound
+	// (bus.WithBucketReadTimeout). Each waits until the test's give-up, not its 10 s default. No row
+	// here judges an age, so the registry sets no TTL that could expire a record a row needs.
+	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
+	r := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
 	now := strconv.FormatInt(time.Now().UnixMilli(), 10)
 	// unknownAfter registers sessionID over what the bucket holds and answers the stored record's
 	// value of key, "" when it holds none.
 	unknownAfter := func(t *testing.T, sessionID, key string) string {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}); err != nil {
+		if _, err := r.PutWithin(testwait.Context(t), sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}); err != nil {
 			t.Fatalf("register %s: %v", sessionID, err)
 		}
 		var stored map[string]json.RawMessage

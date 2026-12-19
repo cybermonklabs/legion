@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	session "github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // resolvedEntry is the session record a caller of session.Resolve reads first: the registry's
@@ -29,9 +29,7 @@ func resolvedEntry(t *testing.T, sessions *session.SessionRegistry, sessionID st
 // error otherwise.
 func readRecord(t *testing.T, sessions *session.SessionRegistry, sessionID string) error {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_, err := sessions.Refresh(ctx, sessionID)
+	_, err := sessions.Refresh(testwait.Context(t), sessionID)
 	return err
 }
 
@@ -42,7 +40,10 @@ func readRecord(t *testing.T, sessions *session.SessionRegistry, sessionID strin
 // message back and decides again.
 func TestHandleAgentMessageDecidesOnTheRowAndTheRecord(t *testing.T) {
 	t.Parallel()
-	sessions := newSessionRegistry(t)
+	// Each read waits its registry's legacy handle (WithSessionRequestWait) until the test's
+	// give-up, not its 10 s default, under a context that -timeout 0 leaves with no deadline. No row
+	// here judges an age, so the registry sets no TTL that could expire ses_recorded first.
+	sessions := newSessionRegistry(t, session.WithSessionTTL(0), session.WithSessionRequestWait(session.UntilGiveUp(t)))
 	// A record with no consumer of its own: the consumer the session's next registration starts
 	// delivers the message, so the record alone decides.
 	if err := sessions.Put("ses_recorded", session.SessionEntry{MachineID: "test-machine", Dir: "/test"}); err != nil {
@@ -52,6 +53,16 @@ func TestHandleAgentMessageDecidesOnTheRowAndTheRecord(t *testing.T) {
 	elsewhere := &store.Interest{SessionID: "ses_target", MachineID: "other-machine"}
 	stopped := &store.Interest{SessionID: "ses_target", Stopped: true}
 	unanswered := fmt.Errorf("read session ses_unread from the bucket: %w", context.DeadlineExceeded)
+	// A row elsewhere is that listener's whatever the read answered, so the outcome of those two
+	// rows would hold over a read that did not answer: each read is checked for its own answer.
+	recordElsewhere := readRecord(t, sessions, "ses_recorded")
+	if recordElsewhere != nil {
+		t.Fatalf("the read of ses_recorded for the row elsewhere answered %v, want a record", recordElsewhere)
+	}
+	unknownElsewhere := readRecord(t, sessions, "ses_unknown")
+	if !errors.Is(unknownElsewhere, nats.ErrKeyNotFound) {
+		t.Fatalf("the read of ses_unknown for the row elsewhere answered %v, want %v", unknownElsewhere, nats.ErrKeyNotFound)
+	}
 
 	for _, tc := range []struct {
 		name     string
@@ -61,10 +72,10 @@ func TestHandleAgentMessageDecidesOnTheRowAndTheRecord(t *testing.T) {
 	}{
 		{"a record and no row", nil, readRecord(t, sessions, "ses_recorded"), session.AgentHasRecord},
 		{"a record and a row here", here, readRecord(t, sessions, "ses_recorded"), session.AgentHasRecord},
-		{"a record and a row elsewhere", elsewhere, readRecord(t, sessions, "ses_recorded"), session.AgentOwnedElsewhere},
+		{"a record and a row elsewhere", elsewhere, recordElsewhere, session.AgentOwnedElsewhere},
 		{"no record and no row", nil, readRecord(t, sessions, "ses_unknown"), session.AgentNoRecord},
 		{"no record and a row here", here, readRecord(t, sessions, "ses_unknown"), session.AgentNoRecord},
-		{"no record and a row elsewhere", elsewhere, readRecord(t, sessions, "ses_unknown"), session.AgentOwnedElsewhere},
+		{"no record and a row elsewhere", elsewhere, unknownElsewhere, session.AgentOwnedElsewhere},
 		{"no record and a row naming no listener", &store.Interest{SessionID: "ses_target"}, readRecord(t, sessions, "ses_unknown"), session.AgentNoRecord},
 		{"a record and a stopped row", stopped, readRecord(t, sessions, "ses_recorded"), session.AgentHasRecord},
 		{"no record and a stopped row", stopped, readRecord(t, sessions, "ses_unknown"), session.AgentNoRecord},

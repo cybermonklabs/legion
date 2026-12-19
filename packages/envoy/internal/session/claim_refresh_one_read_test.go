@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // raceOnFirstWrite runs before once, just before the first write of a value through this handle,
@@ -97,8 +98,11 @@ func requireClearedClaimRefresh(t *testing.T, r *SessionRegistry, sessionID, wha
 // RePublish as a registration.
 func TestAClaimRefreshReplacesAServerWrittenRecordWithOneNamingItsKey(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	r := openBindingRegistry(t, client)
+	// Each call waits until the test's give-up, not its 10 s default, under a context that
+	// -timeout 0 leaves with no deadline (TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey
+	// names the option of each call); no row here judges an age.
+	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
+	r := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
 	const sessionID = "ses_refresh_server_written"
 	if err := r.Put(sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, Title: "own"}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
@@ -111,9 +115,7 @@ func TestAClaimRefreshReplacesAServerWrittenRecordWithOneNamingItsKey(t *testing
 	if _, own, err := r.StoredByWriter(context.Background(), sessionID); err != nil || own {
 		t.Fatalf("precondition: StoredByWriter(%s) over the RePublish = %t, %v; want false", sessionID, own, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	prior, own, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"})
+	prior, own, _, err := r.PutClearingGap(testwait.Context(t), sessionID, "edge-a", true, []string{"PRIV"})
 	if err != nil {
 		t.Fatalf("PutClearingGap(%s) over the record republished at %d: %v", sessionID, stored, err)
 	}
@@ -134,8 +136,11 @@ func TestAClaimRefreshReplacesAServerWrittenRecordWithOneNamingItsKey(t *testing
 // the first read found.
 func TestAServerWriteBetweenAClaimRefreshsReadAndItsWriteMakesItReadAgain(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	r := openBindingRegistry(t, client)
+	// Each call waits until the test's give-up, not its 10 s default, under a context that
+	// -timeout 0 leaves with no deadline (TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey
+	// names the option of each call); no row here judges an age.
+	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
+	r := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
 	const sessionID = "ses_refresh_raced_by_server"
 	if err := r.Put(sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, Title: "own", Delivery: DeliveryConsumer, Epoch: "e1", ConsumerStart: 4}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
@@ -145,9 +150,7 @@ func TestAServerWriteBetweenAClaimRefreshsReadAndItsWriteMakesItReadAgain(t *tes
 		raced = testnats.RepublishesKey(t, client.Conn, bus.SessionBucket, sessionID, forgedSessionBody(t, sessionID))
 	}}
 	useKV(t, r, seam)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if _, _, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"}); err != nil {
+	if _, _, _, err := r.PutClearingGap(testwait.Context(t), sessionID, "edge-a", true, []string{"PRIV"}); err != nil {
 		t.Fatalf("PutClearingGap(%s): %v", sessionID, err)
 	}
 	if raced == 0 {
@@ -157,7 +160,10 @@ func TestAServerWriteBetweenAClaimRefreshsReadAndItsWriteMakesItReadAgain(t *tes
 		t.Errorf("the refresh sent %d writes, want 2: the one the RePublish at %d made lose, and the one decided again from the leader's read", writes, raced)
 	}
 	requireClearedClaimRefresh(t, r, sessionID, "after the refresh raced by a RePublish")
-	after, _, _ := r.StoredByWriter(context.Background(), sessionID)
+	after, own, err := r.StoredByWriter(context.Background(), sessionID)
+	if err != nil || !own {
+		t.Fatalf("read %s after the refresh: StoredByWriter = %+v, %t, %v; want a writer's record", sessionID, after, own, err)
+	}
 	if after.Delivery != "" || after.ConsumerStart != 0 {
 		t.Errorf("the refresh carried the first read's delivery set over the RePublish it lost to: %+v", after)
 	}

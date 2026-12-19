@@ -10,6 +10,10 @@ import (
 // test NATS in an account of their own.
 var SetupNATS = setupNATS
 
+// UntilGiveUp is untilGiveUp for the package's external tests: the request wait a registry handle
+// takes (WithSessionRequestWait) where a row needs each of its calls answered.
+var UntilGiveUp = untilGiveUp
+
 // withKnownSessionRetry shortens the waits between the background repair's attempts, so a test
 // meets the attempt that repairs the store without waiting out the production schedule
 // (knownBucketRetryFirst, knownBucketRetryMax). It is test-only: no deployment changes them.

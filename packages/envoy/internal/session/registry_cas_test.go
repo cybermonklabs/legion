@@ -1,7 +1,6 @@
 package session
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +8,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // podRegistries opens the session registry twice on one bucket, each over its own NATS connection,
@@ -18,14 +18,14 @@ func podRegistries(t *testing.T) (a, b *SessionRegistry) {
 	open := func(name string) *SessionRegistry {
 		t.Helper()
 		client := setupNATS(t)
-		reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
+		// No row here judges an age: a TTL would let a record a row needs expire while a slow
+		// machine runs it.
+		reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0))
 		if err != nil {
 			t.Fatalf("open pod %s's session registry: %v", name, err)
 		}
 		t.Cleanup(reg.StopWatch)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := reg.WaitForCacheReady(ctx); err != nil {
+		if err := reg.WaitForCacheReady(testwait.Context(t)); err != nil {
 			t.Fatalf("warm pod %s's session cache: %v", name, err)
 		}
 		return reg
