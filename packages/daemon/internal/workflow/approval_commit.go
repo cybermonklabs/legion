@@ -58,17 +58,96 @@ func (e *Engine) storeApproval(ctx context.Context, tx pgx.Tx, pr *record.PullRe
 	return e.putPullRequest(ctx, tx, *pr)
 }
 
-// approving is decision where it is an approval that has not ended.
+// approving is decision where it is an approval that is yes (classify.Approved).
 func approving(decision *record.ReviewDecision) bool {
-	return decision != nil && decision.State == "approved" && decision.EndedReason == ""
+	return classify.Approved(decision)
+}
+
+// The resets that set an approval to no when they happen (spec v117 R13, and the owner's answer of
+// 2026-12-19), each the reason the record keeps (record.ReviewDecision.EndedReason): a move of the
+// head that is not a forward merge of the base, the approver's own commit, a dismissal and a later
+// request for changes. A change of the base branch resets nothing. A dismissal changes no work;
+// every other reset does (approvalWorkChanged).
+const (
+	resetDismissed  = "the approving review was dismissed"
+	resetChanges    = "a reviewer requested changes"
+	resetApprover   = "the approver pushed a commit since its approval"
+	resetUncompared = "the head moved, and with no base recorded the move cannot be judged"
+)
+
+// resetNotForward is the reset of a move to head that is not a forward merge of the base
+// (classify.ForwardMerge): a rebase, a plain commit, or new commits beside a merge.
+func resetNotForward(head string) string {
+	return fmt.Sprintf("the move to %s is not a merge of the base", head)
+}
+
+// resetEarlier is the reset of an approval given of head while the pull request stood at current:
+// the review read code the branch no longer holds.
+func resetEarlier(head, current string) string {
+	return fmt.Sprintf("it approves %s, not the head %s", head, current)
+}
+
+// resetApproval sets the live approval of pr to no for reason, where it is yes, and says whether it
+// did: the reset happens when its event does, and nothing later reads the approval back.
+func (e *Engine) resetApproval(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, reason string) (bool, error) {
+	decision, row, own, err := e.liveApproval(ctx, tx, s, *pr)
+	if err != nil || !approving(decision) {
+		return false, err
+	}
+	ended := *decision
+	ended.EndedReason = reason
+	return true, e.storeApproval(ctx, tx, pr, row, own, ended)
+}
+
+// resetForMore records that a move since the approved head is not a forward merge of the base: an
+// approval that is yes is set to no for reason, and one a reset that changes no work (a dismissal)
+// set to no after the move was owed its judgement now names the change of the work instead, so the
+// task returns to the step of its type that judges it (approvalWorkChanged). The move was owed while
+// the approval was yes, so its judgement is the judgement of that move.
+func (e *Engine) resetForMore(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, reason string) error {
+	decision, row, own, err := e.liveApproval(ctx, tx, s, *pr)
+	if err != nil || decision == nil || decision.State != "approved" || decision.EndedReason != "" && approvalWorkChanged(*decision) {
+		return err
+	}
+	ended := *decision
+	ended.EndedReason = reason
+	return e.storeApproval(ctx, tx, pr, row, own, ended)
+}
+
+// judgeMove makes the resets a move of pr's head from before makes at the move itself: the
+// approver's own commit (classify.ApproverPushed) and a move that cannot be judged, since the pull
+// request names no base. The merge-state read judges every other move (oweMoveRead,
+// classify.ForwardMerge), and a move that is not a forward merge of the base resets the approval
+// when its judgement arrives (judgeMoveReads).
+func (e *Engine) judgeMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, before string) error {
+	if before == "" || before == pr.HeadSHA {
+		return nil
+	}
+	decision, _, _, err := e.liveApproval(ctx, tx, s, *pr)
+	if err != nil || !approving(decision) {
+		return err
+	}
+	judged := *pr
+	judged.ReviewDecision = decision
+	reason := ""
+	switch {
+	case classify.ApproverPushed(judged, before):
+		reason = resetApprover
+	case pr.Base == "":
+		reason = resetUncompared
+	default:
+		return nil
+	}
+	_, err = e.resetApproval(ctx, tx, s, pr, reason)
+	return err
 }
 
 // decidePastReview takes decision, a deciding review of pr after the review, where the merge still
 // needs an approval (approvalCarries). A review given there outside a run of the review step decides
-// nothing, except a request for changes, which ends the approval (R13, R27's "A review at the
-// merge"): it replaces the live approval and is judged at once (revalidateApproval), so the merger
-// hears that no approval stands. An approval given there brings no ended approval back; a run of the
-// review step at the merge, which comes with the rerun of a stale step there, would take it.
+// nothing, except a request for changes, which is a reset (R13, R27's "A review at the merge"): it
+// replaces the live approval and is judged at once (revalidateApproval), so the merger hears that
+// no approval stands. An approval given there sets nothing to yes; a run of the review step at the
+// merge, which comes with the rerun of a stale step there, would.
 func (e *Engine) decidePastReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, decision record.ReviewDecision) error {
 	if decision.State != "changes_requested" {
 		return nil
@@ -80,6 +159,7 @@ func (e *Engine) decidePastReview(ctx context.Context, tx pgx.Tx, s TaskScope, p
 	if live != nil {
 		decision.MergeHold = live.MergeHold
 	}
+	decision.EndedReason = resetChanges
 	if err := e.storeApproval(ctx, tx, pr, row, own, decision); err != nil {
 		return err
 	}
@@ -92,7 +172,7 @@ func (e *Engine) dismissApproval(ctx context.Context, tx pgx.Tx, s TaskScope, pr
 		return err
 	}
 	ended := *decision
-	ended.State, ended.EndedReason = "dismissed", "the approving review was dismissed"
+	ended.State, ended.EndedReason = "dismissed", resetDismissed
 	if err := e.storeApproval(ctx, tx, pr, row, own, ended); err != nil {
 		return err
 	}
@@ -121,26 +201,16 @@ func dismisses(fact intake.PullRequestReview, head string, byApp bool, decision 
 	return !byApp && (decision.Login == "" || classify.SameLogin(fact.Author, decision.Login))
 }
 
-func (e *Engine) retargetApproval(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, base string) error {
-	decision, row, own, err := e.liveApproval(ctx, tx, s, *pr)
-	if err != nil || !approving(decision) {
-		return err
-	}
-	ended := *decision
-	if ended.Base == "" {
-		ended.Base = base
-	}
-	ended.EndedReason = "the pull request's base changed"
-	return e.storeApproval(ctx, tx, pr, row, own, ended)
-}
-
 // revalidateApproval judges the live approval of pr past the review, where its merge needs it
-// (approvalCarries). One that stands, or is pending (approvalPending), tells the merger so
-// (tellApprovalMerge). One that ended holds the merge: the merger is told no approval stands, once
-// for each head and cause. An end that changed the task's work (approvalWorkChanged) moves the task
-// back to the step of its type that judges it, from its merge too, so the steps after it run again
-// at the new head before the merge. An end that changed no work leaves the task where it stands:
-// the round is stuck, so the owner is told, once for each head and cause.
+// (approvalCarries). One that is yes and stands lets the merger merge; one that is yes while the
+// merge waits (classify.ApprovalWaits) holds the merge, and the merger is told each (tellApprovalMerge).
+// One that is yes at a move that is not a forward merge of the base is set to no here too, where the
+// judgement came before this release recorded the reset at its arrival. One that is no holds the merge:
+// the merger is told no approval stands, once for each head and cause. A reset that changed the
+// task's work (approvalWorkChanged) moves the task back to the step of its type that judges it, from
+// its merge too, so the steps after it run again at the new head before the merge. One that changed
+// no work leaves the task where it stands: the round is stuck, so the owner is told, once for each
+// head and cause.
 func (e *Engine) revalidateApproval(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 	if pr == nil || pr.State != record.PullRequestOpen || !approvalCarries(s) || s.reviewRoundOpen() {
 		return nil
@@ -149,31 +219,34 @@ func (e *Engine) revalidateApproval(ctx context.Context, tx pgx.Tx, s TaskScope,
 	if err != nil || decision == nil || decision.Head == "" {
 		return err
 	}
-	copy := *pr
-	copy.ReviewDecision = decision
-	if decision.State == "approved" && classify.ApprovalStands(copy, decision.Head) {
+	judged := *pr
+	judged.ReviewDecision = decision
+	ended := *decision
+	switch {
+	case approving(decision) && classify.ApprovalStands(judged):
 		if decision.MergeHold != "" {
 			return e.tellApprovalMerge(ctx, tx, s, pr, row, own, *decision, true)
 		}
 		return nil
-	}
-	if approvalPending(copy, *decision) {
+	case approving(decision) && classify.ApprovalWaits(judged):
 		return e.tellApprovalMerge(ctx, tx, s, pr, row, own, *decision, false)
+	case approving(decision):
+		ended.EndedReason = resetNotForward(pr.HeadSHA)
+	case ended.EndedReason == "" && ended.State == "changes_requested":
+		ended.EndedReason = resetChanges
+	case ended.EndedReason == "":
+		return nil
 	}
-	moves, why := approvalWorkChanged(copy, *decision)
-	ended := *decision
-	if ended.EndedReason == "" {
-		ended.EndedReason = why
-	}
+	moves := approvalWorkChanged(ended)
 	// The merger and the owner are told once for each head and cause: the mark names both.
 	mark := "ended " + pr.HeadSHA + ": " + ended.EndedReason
 	if ended.MergeHold != mark {
-		if err := e.tellMerger(ctx, tx, s, fmt.Sprintf("The approval of %s ended: %s. No approval stands at head %s on base %s. Do not merge until the daemon says an approval stands at head %s.",
-			decision.Head, ended.EndedReason, pr.HeadSHA, pr.Base, pr.HeadSHA)); err != nil {
+		if err := e.tellMerger(ctx, tx, s, fmt.Sprintf("The approval of %s is no: %s. No approval stands at head %s on base %s. Do not merge until the daemon says an approval stands at head %s.",
+			prName(pr.Repo, pr.Number), ended.EndedReason, pr.HeadSHA, pr.Base, pr.HeadSHA)); err != nil {
 			return err
 		}
 		if !moves {
-			if err := e.tellApprovalEnded(ctx, tx, s, pr, decision.Head, ended.EndedReason); err != nil {
+			if err := e.tellApprovalEnded(ctx, tx, s, pr, ended.EndedReason); err != nil {
 				return err
 			}
 		}
@@ -185,63 +258,29 @@ func (e *Engine) revalidateApproval(ctx context.Context, tx pgx.Tx, s TaskScope,
 	if !moves {
 		return nil
 	}
-	place, found := approvalReturn(s.walk, decision.State == "changes_requested")
+	place, found := approvalReturn(s.walk, ended.State == "changes_requested")
 	if !found {
 		return nil
 	}
 	return e.transition(ctx, tx, s, TriggerBackward, place, row, pr,
-		fmt.Sprintf("The approval of %s ended: %s. Approve head %s on base %s before merging.", decision.Head, ended.EndedReason, pr.HeadSHA, pr.Base))
+		fmt.Sprintf("The approval of %s is no: %s. Approve head %s on base %s before merging.", prName(pr.Repo, pr.Number), ended.EndedReason, pr.HeadSHA, pr.Base))
 }
 
-// approvalPending says whether decision, the live approval of pr (whose ReviewDecision it is),
-// is pending at pr's head rather than ended: an approval on pr's base, a push on its way to replace
-// that head (classify.CodeOnItsWay), or a forward read of the move from the approved head still on
-// its way (classify.ApprovalSetAside) or not yet queued (readMissing). The merge waits on it, and
-// the merger's task and messages say so; revalidateApproval and the merger's start text
-// (pullRequestPart) judge it the same way.
-func approvalPending(pr record.PullRequest, decision record.ReviewDecision) bool {
-	return approving(&decision) && (decision.Base == "" || decision.Base == pr.Base) &&
-		(classify.CodeOnItsWay(pr) || !classify.ApprovalSetAside(pr, decision.Head) || readMissing(pr, decision.Head))
-}
-
-// tellApprovalEnded tells the owner of s's task that the approval of reviewed ended for why, with
-// no change of the work, while the task stands past its review, so the round is stuck at pr's
-// head (R27's "A stuck round"): the merge waits for a reviewer's approval of that head, which only
-// the owner can now bring about. revalidateApproval's mark sends it once for each head and cause.
-func (e *Engine) tellApprovalEnded(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, reviewed, why string) error {
+// tellApprovalEnded tells the owner of s's task that the approval of pr was set to no for why, with
+// no change of the work, while the task stands past its review, so the round is stuck at pr's head
+// (R27's "A stuck round"): the merge waits for a reviewer's approval of that head, which only the
+// owner can now bring about. revalidateApproval's mark sends it once for each head and cause.
+func (e *Engine) tellApprovalEnded(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, why string) error {
 	return e.notice(ctx, tx, s.issue.Key, record.Notice{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: s.at(),
-		Summary: "the approval of " + reviewed + " ended",
-		Reason: fmt.Sprintf("The approval of %s on %s ended: %s. No approval stands at head %s, so the merge waits; the work did not change, so nothing moves back. Only a new run of the review step can approve head %s: return the task to that step.",
-			reviewed, prName(pr.Repo, pr.Number), why, pr.HeadSHA, pr.HeadSHA)})
+		Summary: "the approval of " + prName(pr.Repo, pr.Number) + " is no",
+		Reason: fmt.Sprintf("The approval of %s is no: %s. No approval stands at head %s, so the merge waits; the work did not change, so nothing moves back. Only a new run of the review step can approve head %s: return the task to that step.",
+			prName(pr.Repo, pr.Number), why, pr.HeadSHA, pr.HeadSHA)})
 }
 
-// approvalWorkChanged says whether an ended approval of pr, decision, ended because the task's work
-// changed, and why it ended: a request for changes, a commit by the approver, or commits
-// that Dispatch read as more than a merge of the base, a rebase onto a new base among them (it does
-// not descend from the approved head). A dismissal and a change of the base branch alone change no
-// work; nor does a move no answered read speaks of yet (readMissing), nor a comparison Dispatch could
-// not read, which is read again while the approval reads pending (classify's carryPending,
-// forwardMergeComputed).
-func approvalWorkChanged(pr record.PullRequest, decision record.ReviewDecision) (bool, string) {
-	read := classify.ForwardReadOf(pr, decision.Head)
-	switch {
-	case decision.State == "changes_requested":
-		return true, "a reviewer requested changes"
-	case decision.Head != pr.HeadSHA && classify.ApproverPushed(pr, decision.Head):
-		return true, "the approver pushed a commit since its approval"
-	case read != nil && read.Answer != nil && read.Answer.Read && !read.Answer.Carries():
-		return true, fmt.Sprintf("the commits since it do more than merge %s", pr.Base)
-	}
-	return false, "the head is not approved"
-}
-
-// readMissing says whether pr's head moved off reviewed with no forward read of that move recorded
-// (classify.ForwardReadOf) where one can be made: the read is queued with the move
-// (readForwardMerge), so until it is, the approval of reviewed reads pending, as while its answer is
-// on its way, and the merge waits. A pull request that names no base reads nothing, so no read is
-// on its way, and the approval is judged without one.
-func readMissing(pr record.PullRequest, reviewed string) bool {
-	return reviewed != pr.HeadSHA && pr.Base != "" && classify.ForwardReadOf(pr, reviewed) == nil
+// approvalWorkChanged says whether the reset that set decision to no changed the task's work: every
+// reset does but a dismissal.
+func approvalWorkChanged(decision record.ReviewDecision) bool {
+	return decision.State == "changes_requested" || decision.EndedReason != resetDismissed
 }
 
 // approvalReturn is the step an ended approval's change of the work moves s's task back to: for a
@@ -274,15 +313,17 @@ func (e *Engine) tellMerger(ctx context.Context, tx pgx.Tx, s TaskScope, body st
 	return e.enqueue(ctx, tx, s.issue.Key, record.RoleMessage{Role: string(worker), Body: body})
 }
 
+// tellApprovalMerge tells the merger of s's task what the approval of pr, decision, which is yes,
+// lets it do at pr's head: merge once the required checks pass where it stands, and wait where the
+// merge waits on the judgement of a move since the approved head or a push on its way (classify.ApprovalWaits).
+// decision.MergeHold marks the hold the merger was told, so each is told once.
 func (e *Engine) tellApprovalMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, row record.PhaseRow, own bool, decision record.ReviewDecision, stands bool) error {
 	mark := pr.HeadSHA
-	body := fmt.Sprintf("The approval of %s is pending at head %s. Do not merge %s. Wait until the daemon says the approval stands at this head.", decision.Head, pr.HeadSHA, prName(pr.Repo, pr.Number))
+	body := fmt.Sprintf("The approval of %s is yes, and its merge waits on the daemon's read of the move to head %s. Do not merge it until the daemon says it may merge head %s.",
+		prName(pr.Repo, pr.Number), pr.HeadSHA, pr.HeadSHA)
 	if stands {
 		mark = ""
-		body = fmt.Sprintf("The approval of %s stands at head %s after the forward-merge comparison passed. Merge only head %s once its required checks pass.", decision.Head, pr.HeadSHA, pr.HeadSHA)
-		if decision.Head == pr.HeadSHA {
-			body = fmt.Sprintf("The approval of %s stands. Merge only head %s once its required checks pass.", decision.Head, pr.HeadSHA)
-		}
+		body = fmt.Sprintf("The approval of %s stands. Merge only head %s once its required checks pass.", prName(pr.Repo, pr.Number), pr.HeadSHA)
 	}
 	if decision.MergeHold == mark {
 		return nil

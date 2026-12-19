@@ -7,7 +7,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestAnApprovalEndsWhenItsBaseChangesOrItIsDismissed(t *testing.T) {
+// A decision an earlier release stored holds the base it was given on. That base decides nothing
+// now: a change of the base branch is a reset the daemon stores when it happens (workflow's
+// retargetApproval), so the approval is yes or no as its state and reset say, on any base.
+func TestAnApprovalAnEarlierReleaseStoredWithItsBaseIsYesOrNoByItsState(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -15,10 +18,10 @@ func TestAnApprovalEndsWhenItsBaseChangesOrItIsDismissed(t *testing.T) {
 		state string
 		want  bool
 	}{
-		{"the approved head on its approved base", "main", "approved", true},
-		{"the same head on another base", "release", "approved", false},
-		{"the review was dismissed", "main", "dismissed", false},
-		{"another reviewer requested changes", "main", "changes_requested", false},
+		{"an approval, on the base it named", "main", "approved", true},
+		{"an approval, on another base", "release", "approved", true},
+		{"a dismissed review", "main", "dismissed", false},
+		{"a request for changes", "main", "changes_requested", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -27,8 +30,8 @@ func TestAnApprovalEndsWhenItsBaseChangesOrItIsDismissed(t *testing.T) {
 				t.Fatal(err)
 			}
 			pr := record.PullRequest{HeadSHA: "approved", Base: tc.base, ReviewDecision: &decision}
-			if got := ApprovalStands(pr, "approved"); got != tc.want {
-				t.Fatalf("approval of approved on main at head %s on %s after %s stands = %v, want %v", pr.HeadSHA, pr.Base, tc.state, got, tc.want)
+			if got := ApprovalStands(pr); got != tc.want {
+				t.Fatalf("a stored %s decision of approved on main at head %s on %s stands = %v, want %v", tc.state, pr.HeadSHA, pr.Base, got, tc.want)
 			}
 		})
 	}

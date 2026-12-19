@@ -28,7 +28,7 @@ func TestAnEditedEventChangesTheBaseAloneAndNeverTheHead(t *testing.T) {
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
 		Branch: "legion/LEGION-208", HeadSHA: headTwo, HeadUpdatedAt: at, Base: "main"})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim",
-		Decision: &record.ReviewDecision{State: "approved", Head: headTwo, Base: "main", ReviewID: 11}})
+		Decision: &record.ReviewDecision{State: "approved", Head: headTwo, ReviewID: 11}})
 	engine := mergingEngine()
 	var reads []PullRequestKey
 	engine.cfg.ReadMergeState = func(pr PullRequestKey) { reads = append(reads, pr) }

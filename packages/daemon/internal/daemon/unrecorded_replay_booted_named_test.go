@@ -120,11 +120,10 @@ func replayNamedSubtests(t *testing.T) {
 		if got := r.record(); got.Head != "live" || len(got.Kept) != 0 {
 			t.Fatalf("#%d = %+v, want it at the live synchronize's head and nothing kept", r.number, got)
 		}
-		pr, approved := r.approval()
-		if read := classify.ForwardReadOf(pr, approved); approved != r.moved || read == nil || read.Answer == nil || !read.Answer.Read ||
-			!classify.ApprovalSetAside(pr, approved) {
-			t.Fatalf("the approval of %s at %s with forward read %+v stands=%t, want the approval of moved set aside by Dispatch's read of moved..live: the live synchronize merges nothing of main",
-				r.named(approved), r.named(pr.HeadSHA), pr.ForwardRead, classify.ApprovalStands(pr, approved))
+		pr, approved, yes := r.approval()
+		if read := classify.ForwardReadOf(pr, approved); approved != r.moved || read == nil || read.Answer == nil || !read.Answer.Read || read.Answer.Carries() || yes {
+			t.Fatalf("the approval of %s at %s with forward read %+v is yes=%t, want it set to no by Dispatch's read of moved..live: the live synchronize merges nothing of main",
+				r.named(approved), r.named(pr.HeadSHA), pr.ForwardRead, yes)
 		}
 	})
 

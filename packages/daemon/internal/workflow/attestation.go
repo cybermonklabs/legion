@@ -243,19 +243,14 @@ func joinedCurrent(stored *record.StoredPlan, task record.PlanTask) bool {
 }
 
 // PassStandsAt is the head the last own-step pass of task stands at: the head the pass recorded
-// (record.PlanTask.JoinedHead), or pr's head where the record's forward read from that head to it,
-// or from an earlier approved head through it (record.ForwardMergeRead.Through), carries
-// (classify.ForwardReadOf, dispatch.ForwardMergeAnswer.Carries): a merge of the base after the pass
-// makes no pass stale and runs no step again (R13). It is where the task finishes
+// (record.PlanTask.JoinedHead), or pr's head where every move from that head to it is judged a
+// forward merge of the base (classify.ForwardMergesFrom): a merge of the base after the pass makes
+// no pass stale and runs no step again (R13, the owner's D12 answer). It is where the task finishes
 // (passedHeadCurrent) and the head its ancestry read reads (outbox's readTaskAttestations,
 // attestationJoined). The heads its dependents joined stay those the pass recorded.
 func PassStandsAt(task record.PlanTask, pr *record.PullRequest) string {
 	if pr != nil && task.JoinedHead != "" {
-		read := classify.ForwardReadOf(*pr, task.JoinedHead)
-		if read == nil && pr.ForwardRead != nil && pr.ForwardRead.Through == task.JoinedHead {
-			read = classify.ForwardReadOf(*pr, pr.ForwardRead.From)
-		}
-		if read != nil && read.Answer != nil && read.Answer.Carries() {
+		if decided, forward := classify.ForwardMergesFrom(*pr, task.JoinedHead); decided && forward {
 			return pr.HeadSHA
 		}
 	}

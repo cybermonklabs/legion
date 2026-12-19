@@ -2008,11 +2008,11 @@ func TestACarriedPassOfAMergingTaskCarriesAcrossTheNextMergeOfTheBase(t *testing
 }
 
 // The read a merge of the base queues for a task waiting for its attestations judges both its last
-// pass and its carried approval: d, `implementer reviewer tester`, approved at H0, passed its
-// tester at M1, a merge of main the record's read carried from H0, and waits for its attestation.
-// A merge of main to M2 queues one read from H0 through M1 (record.ForwardMergeRead.Through), and
-// its answer carries both d's pass and d's approval to M2. A read from M1 alone, the head the pass
-// recorded, would leave the approval of H0 set aside at M2.
+// pass and the move for its approval, which is yes: d, `implementer reviewer tester`, approved at
+// H0, passed its tester at M1, a merge of main the record's read judged, and waits for its
+// attestation. A merge of main to M2 queues one read from M1, the head d's pass recorded, and its
+// answer carries d's pass to M2 and judges the move a forward merge of the base, so d's approval,
+// still yes, stands at M2. Legion reads no earlier approval: the read never starts at H0.
 func TestTheReadAfterATasksLastPassJudgesItsPassAndItsCarriedApproval(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -2049,17 +2049,19 @@ func TestTheReadAfterATasksLastPassJudgesItsPassAndItsCarriedApproval(t *testing
 	mustTake(t, "the merge of main", apply("merged-d2", intake.PullRequestSynchronized{Repo: pr.Repo, Number: pr.Number,
 		Branch: pr.Branch, Base: "main", Before: "merged-d", HeadSHA: "merged-d2", Sender: "legion-implementer[bot]"}))
 	read := storedPullRequest(t, f.pool, pr.Repo, pr.Number).ForwardRead
-	if read == nil || read.From != "head-d" || read.Through != "merged-d" || read.Head != "merged-d2" || read.Answer != nil {
-		t.Fatalf("after the merge the forward read is %+v, want one pending from head-d, the approved head, through merged-d, where d's pass is recorded, to merged-d2", read)
+	if read == nil || read.From != "merged-d" || read.Head != "merged-d2" || read.Answer != nil {
+		t.Fatalf("after the merge the forward read is %+v, want one pending from merged-d, where d's pass is recorded, to merged-d2", read)
 	}
 	mustTake(t, "the read's answer", apply("answer-d2", intake.ForwardMergeComputed{Issue: f.issue.Key, Read: read.ForwardMergeRead,
-		Answer: dispatch.ForwardMergeAnswer{Read: true, Base: "b1", From: "head-d", To: "merged-d2", BaseMergesOnly: true, ConflictMerges: []string{}}}))
+		Answer: dispatch.ForwardMergeAnswer{Read: true, Base: "b1", From: "merged-d", To: "merged-d2", BaseMergesOnly: true, ConflictMerges: []string{}}}))
 	stored := storedPullRequest(t, f.pool, pr.Repo, pr.Number)
 	if at := PassStandsAt(tasksOf(t, f.pool, f.engine, f.issue.Key)["d"], stored); at != "merged-d2" {
 		t.Fatalf("after the answer d's pass stands at %q, want merged-d2", at)
 	}
-	if !classify.ApprovalStands(*stored, "head-d") {
-		t.Fatalf("after the answer the approval of head-d does not stand at merged-d2: read %+v", stored.ForwardRead)
+	judged := *stored
+	judged.ReviewDecision = &record.ReviewDecision{State: "approved", Head: "head-d"}
+	if !classify.ApprovalStands(judged) {
+		t.Fatalf("after the answer d's approval, which is yes, does not stand at merged-d2: read %+v", stored.ForwardRead)
 	}
 }
 

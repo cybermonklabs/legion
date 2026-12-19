@@ -119,14 +119,11 @@ func TestAnApprovalFollowsOnlyItsReviewedCommitLive(t *testing.T) {
 			approvalCommitFinishRetro(t, r, implementerAgent, f.head)
 			r.merger = r.claimant(claim.RoleMerger, "ses_merger")
 			mergerAgent := conflictFilesServe(r.merger)
-			task := mergerAgent.takeTask("Phase: merging")
-			if want := fmt.Sprintf("Approval of %s stands at head %s.", f.head, f.head); !strings.Contains(task.Message, want) {
-				t.Fatalf("merger's initial task = %q, want %q", task.Message, want)
-			}
+			mergerAgent.takeTask("Phase: merging")
 			r.merger.endTurn()
 			approved := approvalOf(r)
-			if approved == nil || approved.Head != f.head || approved.State != "approved" || approved.Base != conflictBase || approved.ReviewID != 1001 {
-				t.Fatalf("approval record = %+v, want review 1001 of H %s on main", approved, f.head)
+			if approved == nil || approved.Head != f.head || approved.State != "approved" || approved.EndedReason != "" || approved.ReviewID != 1001 {
+				t.Fatalf("approval record = %+v, want review 1001 of H %s, yes", approved, f.head)
 			}
 			before := conflictFilesRuns(r)
 			heard := len(r.notices.acceptedOn(r.roleTopic(r.key, claim.RoleMerger)))
@@ -163,7 +160,9 @@ func TestAnApprovalFollowsOnlyItsReviewedCommitLive(t *testing.T) {
 					"number": strconv.Itoa(r.number), "state": state, "commit_id": current, "head_sha": current, "author": author,
 					"review_id": id, "submitted_at": time.Now().UTC().Format(time.RFC3339), "body": "review no longer approves"})
 			}
-			if current != f.head {
+			// A move while the approval is yes is compared; the approver's own push is a reset at the
+			// push, so no comparison is made for it.
+			if current != f.head && name != "approver-push" {
 				testwait.Eventually(t, "the store's forward-merge read", func() bool {
 					read := r.pullRequestOf(r.key).ForwardRead
 					return read != nil && read.Head == current && (name == "conflicting-forward-merge" || read.Answer != nil)
@@ -180,20 +179,20 @@ func TestAnApprovalFollowsOnlyItsReviewedCommitLive(t *testing.T) {
 			}
 			if name == "conflicting-forward-merge" {
 				if read, decision := pr.ForwardRead, approvalOf(r); read == nil || read.Answer != nil || decision == nil || decision.Head != f.head || decision.EndedReason != "" {
-					t.Fatalf("approval during comparison = %+v, decision %+v, want pending, neither approved nor ended", read, decision)
+					t.Fatalf("approval during comparison = %+v, decision %+v, want the approval yes and the merge waiting on the comparison", read, decision)
 				}
-				conflictFilesApprovalMessage(r, heard, current, "Do not merge")
+				conflictFilesApprovalMessage(r, heard, current)
 				unhold()
 				testwait.Eventually(t, "approval carried after the real comparison", func() bool {
 					pr = r.pullRequestOf(r.key)
 					return pr.ForwardRead != nil && pr.ForwardRead.Answer != nil
 				})
-				conflictFilesApprovalMessage(r, heard, current, "stands at head "+current+" after the forward-merge comparison passed")
+				conflictFilesApprovalMessage(r, heard, current)
 				if !pr.ForwardRead.Answer.Carries() || len(pr.ForwardRead.Answer.ConflictMerges) != 1 {
 					t.Fatalf("conflict comparison = %+v, want only the conflict resolution carried to %s", pr.ForwardRead.Answer, current)
 				}
 				if decision := approvalOf(r); decision == nil || decision.Head != f.head || decision.State != "approved" || decision.EndedReason != "" || decision.MergeHold != "" {
-					t.Fatalf("carried approval = %+v, want original head %s approved with no merge hold", decision, f.head)
+					t.Fatalf("approval after the comparison = %+v, want yes with no merge hold", decision)
 				}
 				for role, run := range before {
 					if after := conflictFilesRuns(r)[role]; after.Ref != run.Ref {
@@ -201,18 +200,19 @@ func TestAnApprovalFollowsOnlyItsReviewedCommitLive(t *testing.T) {
 					}
 				}
 			} else {
+				moved := "the commits from " + f.head + " to " + current + " do more than merge " + conflictBase
 				wantReason := map[string]string{
-					"implementer-push":                  "the commits since it do more than merge " + conflictBase,
-					"same-tree-force-push":              "the commits since it do more than merge " + conflictBase,
-					"rebase-on-main":                    "the commits since it do more than merge " + conflictBase,
+					"implementer-push":                  moved,
+					"same-tree-force-push":              moved,
+					"rebase-on-main":                    moved,
 					"approver-push":                     "the approver pushed a commit since its approval",
 					"base-change":                       "the pull request's base changed",
 					"dismissal":                         "the approving review was dismissed",
 					"another-reviewer-requests-changes": "a reviewer requested changes",
 				}[name]
-				conflictFilesApprovalMessage(r, heard, current, "ended: "+wantReason+". No approval stands")
+				conflictFilesApprovalMessage(r, heard, current)
 				if decision := approvalOf(r); decision == nil || decision.Head != f.head || decision.EndedReason != wantReason {
-					t.Fatalf("approval ended after %s = %+v, want head %s, reason %q", name, decision, f.head, wantReason)
+					t.Fatalf("approval after %s = %+v, want the review of %s set to no for %q", name, decision, f.head, wantReason)
 				}
 				// The repository's rule carries an approval across a merge of the base whoever pushed
 				// it, so it would merge the approving App's own merge of main: there the merger's
@@ -274,17 +274,14 @@ func TestAnApprovalFollowsOnlyItsReviewedCommitLive(t *testing.T) {
 				}
 				reviewerAgent.takeTask("Phase: reviewing")
 				conflictFilesComplete(t, r.reviewer, current, "", "review")
-				conflictFilesApprovalMessage(r, heard, current, "No approval stands")
+				conflictFilesApprovalMessage(r, heard, current)
 				r.publishReviewAs(r.number, "approved", current, legionFooter(r.reviewer.session, current), 3, 3)
 				gate.approve(current)
 				approvalCommitFinishRetro(t, r, implementerAgent, current)
 				if decision := approvalOf(r); decision == nil || decision.Head != current || decision.State != "approved" || decision.EndedReason != "" {
 					t.Fatalf("fresh approval = %+v, want current head %s approved", decision, current)
 				}
-				task := mergerAgent.takeTask("Phase: merging")
-				if want := fmt.Sprintf("Approval of %s stands at head %s.", current, current); !strings.Contains(task.Message, want) {
-					t.Fatalf("merger's new task = %q, want %q", task.Message, want)
-				}
+				mergerAgent.takeTask("Phase: merging")
 				r.merger.endTurn()
 			}
 			if got := r.issue(r.key).Phase; got != phase.Merging {

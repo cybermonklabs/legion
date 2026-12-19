@@ -220,11 +220,13 @@ func TestConflictMergesCarryOnlyTheirConflictResolutionLive(t *testing.T) {
 			if read.Answer.Carries() != tc.carries {
 				t.Fatalf("real worker carry = %+v, want %t", read.Answer, tc.carries)
 			}
-			if classify.ApprovalStands(pr, head) != tc.carries {
-				t.Fatalf("approval of H stands at M = %t, want %t", classify.ApprovalStands(pr, head), tc.carries)
+			judged := pr
+			judged.ReviewDecision = approvalOf(r)
+			if classify.ApprovalStands(judged) != tc.carries {
+				t.Fatalf("the approval stands at M = %t, want %t: %+v", classify.ApprovalStands(judged), tc.carries, judged.ReviewDecision)
 			}
-			if decision := approvalOf(r); tc.carries && (decision == nil || decision.State != "approved" || decision.Head != head) {
-				t.Fatalf("the carried approval no longer names H: %+v", decision)
+			if decision := approvalOf(r); tc.carries && (decision == nil || decision.State != "approved" || decision.Head != head || decision.EndedReason != "") {
+				t.Fatalf("the approval after a merge of the base is %+v, want the review of H, yes", decision)
 			}
 			if !tc.carries {
 				// The merge that changed another file is changed work: the merger is told no approval
@@ -232,7 +234,7 @@ func TestConflictMergesCarryOnlyTheirConflictResolutionLive(t *testing.T) {
 				// stale, so both run again at M, and the merge waits for the reviewer's approval of M.
 				gate.settle(merged)
 				gate.attempt(merged, http.StatusMethodNotAllowed)
-				conflictFilesApprovalMessage(r, 0, merged, "ended: the commits since it do more than merge "+conflictBase+". No approval stands")
+				conflictFilesApprovalMessage(r, 0, merged)
 				r.waitFor("stale passes restart testing at M", func(got api.Issue) bool { return got.Phase == phase.Testing })
 				tester.takeTask("Phase: testing")
 				if run := conflictFilesRuns(r)[claim.RoleTester]; run.Ref.Starts() <= before[claim.RoleTester].Ref.Starts() || run.StartCommit != merged {
@@ -258,7 +260,7 @@ func TestConflictMergesCarryOnlyTheirConflictResolutionLive(t *testing.T) {
 				r.publishReviewAs(r.number, "approved", merged, legionFooter(r.reviewer.session, merged), 2, 2)
 				gate.approve(merged)
 			} else {
-				conflictFilesApprovalMessage(r, 0, merged, "stands at head "+merged+" after the forward-merge comparison passed")
+				conflictFilesApprovalMessage(r, 0, merged)
 				for role, previous := range before {
 					if now := conflictFilesRuns(r)[role]; now.Ref != previous.Ref {
 						t.Fatalf("%s ran again after a conflict-only resolution: before %+v, after %+v", role, previous, now)
@@ -292,9 +294,9 @@ func TestConflictMergesCarryOnlyTheirConflictResolutionLive(t *testing.T) {
 				approved = merged
 			}
 			decision := approvalOf(r)
-			judged := pr
+			judged = pr
 			judged.ReviewDecision = decision
-			if decision == nil || decision.State != "approved" || decision.Head != approved || !classify.ApprovalStands(judged, approved) {
+			if decision == nil || decision.State != "approved" || decision.Head != approved || !classify.ApprovalStands(judged) {
 				t.Fatalf("merger has no approval at %s: %+v", merged, decision)
 			}
 			gate.attempt(merged, http.StatusOK)

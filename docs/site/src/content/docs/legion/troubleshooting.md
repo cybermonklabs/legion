@@ -2371,13 +2371,14 @@ These arrive as messages on the Dispatch issue:
   repository permission`, naming the installation's owner: the review App's installation cannot
   read the repository's collaborators, so until it can, no review but the review App's decides a
   round.
-- **A review round stuck on an approval of an earlier head.** The architect is told `the reviewer
-  approved <sha> on pull request #<n>, which does not approve head <sha>: a push since may have
-  changed code, so only an APPROVE of <head> or a REQUEST_CHANGES ends the round`. The approval
-  counts for the head it names and no other, since any push may change code, and a push on its way
-  from that head leaves it undecided until the new head arrives. The remedy is the reviewer's
-  approval of the head itself, which ends the round once the record reaches that head and GitHub
-  reports that head one the issue may advance on.
+- **A review round stuck on an approval that is no.** The architect is told `the reviewer's approval
+  on pull request #<n> is no: <reason>, so only an APPROVE of <head> or a REQUEST_CHANGES ends the
+  round`. The reason is the reset that set the approval to no: a push that is not a forward merge of
+  the base (Dispatch's comparison of the move read more than a merge), the approver's own commit, a
+  change of the base branch, a dismissal, or a review of a head the pull request has left (`it
+  approves <sha>, not the head <sha>`). Legion reads no earlier approval, so nothing brings it back.
+  The remedy is the reviewer's approval of the head itself, which ends the round once the record
+  reaches that head and GitHub reports that head one the issue may advance on.
 - **A later review round reads the whole change, or from an older commit.** The reviewer's task of
   a later round names `Last reviewed commit: <sha>`, and the reviewer reads the difference from that
   commit to the head. A review moves that commit only when it is the reviewer's own (its Legion
@@ -2539,7 +2540,7 @@ completion is taken and its pass counts at the new head. A completion of a phase
 already left is recorded or refused as a completion behind its phase entry is
 ([Concepts](/legion/legion/concepts/#review-signalling)). A merge forward after the reviewer's
 approval asks no new review where Dispatch's comparison shows it only merged the base; one that
-does more ends the approval, and the tester and the reviewer run again at the new head. A red check
+does more sets the approval to no, and the tester and the reviewer run again at the new head. A red check
 sends nothing back from anywhere.
 
 That refusal compares heads by name, so one completion at `step` escapes it. A role the deployment

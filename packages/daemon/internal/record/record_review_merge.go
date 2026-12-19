@@ -7,7 +7,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// ReviewDecision records the review's state, commit, base and GitHub identity.
+// ReviewDecision records the review's state, the commit it read and its GitHub identity. An approval
+// is yes or no (spec v117 R13): yes from its review until a reset sets it to no, which EndedReason
+// names (classify.Approved). Head is the commit the review read, never a commit an approval is
+// judged against later.
 //
 // Person is whether the review came from an account with write access to the repository rather
 // than from the reviewer's own session of the review App (workflow's DecidesRound), which are the
@@ -47,7 +50,6 @@ type ReviewDecision struct {
 	State          string      `json:"state"`
 	Body           string      `json:"body,omitempty"`
 	Head           string      `json:"head,omitempty"`
-	Base           string      `json:"base,omitempty"`
 	ReviewID       int64       `json:"reviewId,omitempty"`
 	EndedReason    string      `json:"endedReason,omitempty"`
 	MergeHold      string      `json:"mergeHold,omitempty"`

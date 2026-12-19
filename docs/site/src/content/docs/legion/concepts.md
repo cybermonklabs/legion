@@ -661,13 +661,16 @@ Legion uses GitHub's own review mechanisms rather than labels:
   own word for the code it read, and a person's review, which carries no footer, decides by its
   webhook alone. A person's approval ends the round only once the reviewer has completed its round:
   an agent can approve on a person's account, so until the completion a review the reviewer
-  submits decides the round instead. An approval counts for the head it names, and for a later head
-  whose every commit over it is a forward merge of the base: the daemon asks Dispatch to prove that
-  from the approved head to the new one, and the round waits for the answer. Any other push may
-  change code, so a push on its way from that head leaves the approval undecided until the new head
-  arrives; anything else sets it aside, and only an approval of the head itself, an approval carried
-  to it, or a request for changes ends the round. An approval does not end it on its own:
-  the round ends once the record reaches the approved head and GitHub reports that head one the
+  submits decides the round instead. An approval is yes or no. It is yes from its review, and it
+  stays yes until a reset sets it to no: a push that is not a forward merge of the base, the
+  approver's own commit, a change of the base branch, a dismissal or a later request for changes.
+  Legion reads no earlier approval, and a review of a head the pull request has left is no. When the
+  head moves while the approval is yes, the daemon asks Dispatch whether every commit of the move
+  merges the base forward, and the round, and later the merge, wait for the answer; an answer of
+  more than a merge is a reset. A push on its way from the head leaves the round waiting until the
+  new head arrives. Only an approval that is yes and stands at the head, or a request for changes,
+  ends the round. An approval does not end it on its own:
+  the round ends once the record reaches the head and GitHub reports that head one the
   issue may advance on. A head GitHub holds blocked leaves the issue in `reviewing` while a check of
   it runs, while GitHub has not computed whether it merges, and while GitHub holds a review request
   open; once it is mergeable, nothing of it runs, its own checks have concluded and no review is
@@ -730,11 +733,11 @@ Legion uses GitHub's own review mechanisms rather than labels:
   Otherwise, and for a completion that names no head, it is refused (`HANDOFF_HEAD_MERGED_FORWARD`) and is made again at the new head.
   A completion at a head an earlier merge forward replaced is always refused.
   A completion of a phase the issue has already left is recorded or refused as the next item says. A merge forward after the reviewer's
-  approval asks no new review where Dispatch's comparison shows it only merged the base: the approval carries to the head the
+  approval asks no new review where Dispatch's comparison shows it only merged the base: the approval stays yes at the head the
   merge left, and in `merging` the merger merges that head once the daemon says the approval stands and the checks the
-  repository requires pass. A merge that does more is changed work: the approval ends, and the task returns to the step of
-  its type that judges it, so the tester and the reviewer run again at the new head before the merge. A reviewer step still
-  to come reviews the new head when it runs.
+  repository requires pass. A merge that does more is changed work: it sets the approval to no, and the task returns to the
+  step of its type that judges it, so the tester and the reviewer run again at the new head before the merge. A reviewer step
+  still to come reviews the new head when it runs.
 - **A completion behind its phase entry.** A move the role's completion did not make — a
   reviewer's own request for changes, which ends the round before the reviewer completes — keeps that role's
   turn, its background jobs, its process and its session. Only the entry of the phase the issue
@@ -869,11 +872,11 @@ waits; the window's success reaches it as a CI settlement. A pull request alread
 queue stays there. On
 an issue whose plan has no reviewer step and a base that requires an approving review, the merger
 also tells the architect which review is missing. The merger merges only a head at which the
-daemon says the approval stands: the approved head itself, or a head a merge of the base left where
-Dispatch's comparison shows the commits since the approved head only merge the base. The merger's
-own merge of the base, below, is no exception: where it only merges the base, its new head needs no
-new review, and the merger merges it once the daemon says the approval stands there and the checks
-the repository requires pass; where it does more, no approval stands, and the task's steps run
+daemon says the approval stands: the approval is yes, and where the head moved since the review,
+Dispatch's comparison of each move showed it only merged the base. The merger's own merge of the
+base, below, is no exception: where it only merges the base, its new head needs no new review, and
+the merger merges it once the daemon says the approval stands there and the checks the repository
+requires pass; where it does more, the approval is no, and the task's steps run
 again before the merge. Where the base's rules dismiss approvals on a push, GitHub's dismissal of
 the approval after the merger's push ends it: the merge waits, and the owner is told that only a
 new run of the review step can approve the head. Where the base's rules require an approval of the

@@ -56,7 +56,7 @@ func TestARetargetOrDismissalPastTheReviewEndsTheApprovalInPlace(t *testing.T) {
 			pool := migratedPool(t)
 			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "U"}, phase.Merging)
-			decision := record.ReviewDecision{State: "approved", Head: headOne, Base: "main", ReviewID: 11}
+			decision := record.ReviewDecision{State: "approved", Head: headOne, ReviewID: 11}
 			if tc.legacyID {
 				decision.ReviewID = 0
 			}
@@ -90,7 +90,7 @@ func TestAnApprovalThatEndsAtTheMergeHoldsItAndTellsTheOwnerOnce(t *testing.T) {
 	pool := migratedPool(t)
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "U"}, phase.Merging)
-	decision := record.ReviewDecision{State: "approved", Head: headOne, Base: "main", ReviewID: 11}
+	decision := record.ReviewDecision{State: "approved", Head: headOne, ReviewID: 11}
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
 		Branch: "legion/LEGION-208", HeadSHA: headOne, Base: "main"})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", Decision: &decision})
@@ -157,7 +157,7 @@ func TestAnEarlierRoundsApprovalIsNotRevivedInTheNextRound(t *testing.T) {
 			pool := migratedPool(t)
 			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "in_review", Rank: "U"}, phase.Reviewing)
-			earlier := record.ReviewDecision{State: "approved", Head: headOne, Base: "main", ReviewID: 11, EndedReason: "the head is not approved"}
+			earlier := record.ReviewDecision{State: "approved", Head: headOne, ReviewID: 11, EndedReason: "the head is not approved"}
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
 				Branch: "legion/LEGION-208", HeadSHA: headTwo, Base: "main", ReviewDecision: &earlier})
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim"})
@@ -169,40 +169,8 @@ func TestAnEarlierRoundsApprovalIsNotRevivedInTheNextRound(t *testing.T) {
 	}
 }
 
-func TestASharedHeadApprovalRecordsEachPullRequestsOwnBase(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedReview(t, pool, "green")
-	own := recordedPR(t, pool, "LEGION-208")
-	own.Base = "main"
-	seedPR(t, pool, own)
-	other := own
-	other.Number, other.Base, other.Branch = 43, "release", "contrib/shared-head"
-	seedPR(t, pool, other)
-	engine := mergingEngine()
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		pulls := roundPulls{own: &own, others: []record.PullRequest{other}}
-		if _, err := engine.decideEach(context.Background(), tx, &pulls, own,
-			record.ReviewDecision{State: "approved", Head: own.HeadSHA, Base: "main", ReviewID: 11}); err != nil {
-			return err
-		}
-		stored, err := engine.store.PullRequestByNumber(context.Background(), tx, other.Repo, other.Number)
-		if err != nil {
-			return err
-		}
-		if stored == nil || stored.ReviewDecision == nil {
-			t.Fatal("the shared head's other pull request has no approval")
-		}
-		if stored.ReviewDecision.Base != "release" {
-			t.Fatalf("the shared approval records base %q, want the other pull request's own base release", stored.ReviewDecision.Base)
-		}
-		return nil
-	})
-}
-
 // A linked pull request's review of the head the own pull request shares decides the own one too,
-// but decideEach writes the own pull request nothing: its one live record is the reviewer row,
-// which review writes with the own pull request's base.
+// but decideEach writes the own pull request nothing: its one live record is the reviewer row.
 func TestALinkedSharedHeadReviewDecidesTheOwnWithoutASecondRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -212,7 +180,7 @@ func TestALinkedSharedHeadReviewDecidesTheOwnWithoutASecondRecord(t *testing.T) 
 	seedPR(t, pool, own)
 	other := own
 	other.Number, other.Base, other.Branch = 43, "release", "contrib/shared-head"
-	other.ReviewDecision = &record.ReviewDecision{State: "approved", Head: other.HeadSHA, Base: "release", ReviewID: 11}
+	other.ReviewDecision = &record.ReviewDecision{State: "approved", Head: other.HeadSHA, ReviewID: 11}
 	seedPR(t, pool, other)
 	engine := mergingEngine()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -247,12 +215,12 @@ func TestAReadyLinkedPullRequestKeepsOnlyItsOwnApproval(t *testing.T) {
 			pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer,
 				Claim: seededClaim(t, claim.RoleReviewer), Entry: 1,
-				Decision: &record.ReviewDecision{State: "approved", Head: conflictHead, Base: "main"}})
+				Decision: &record.ReviewDecision{State: "approved", Head: conflictHead}})
 			linked := recordedPR(t, pool, "LEGION-208")
 			linked.Number, linked.Branch, linked.Linked, linked.Draft = 43, "contrib/linked", true, true
 			linked.HeadSHA, linked.ReviewDecision = forwardHead, nil
 			if approved {
-				linked.ReviewDecision = &record.ReviewDecision{State: "approved", Head: headEarlier, Base: "main", ReviewID: 12}
+				linked.ReviewDecision = &record.ReviewDecision{State: "approved", Head: headEarlier, ReviewID: 12}
 				linked.ForwardRead = &record.ForwardRead{ForwardMergeRead: record.ForwardMergeRead{
 					ID: "linked-read", Generation: 1, Task: linked.Task, Repo: linked.Repo, Number: linked.Number,
 					BaseBranch: "main", From: headEarlier, Head: forwardHead}}

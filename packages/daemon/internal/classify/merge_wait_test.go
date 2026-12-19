@@ -54,7 +54,14 @@ func TestARoundWaitsOnTheMergeStateOnlyWhereAnApprovalStandsOnAHeadGitHubWillNot
 		{"an issue with no pull request recorded", reviewing, approved(head), nil, false},
 		{"a round no review has decided", reviewing, reviewer(nil), pullRequest(record.MergeStateBehind), false},
 		{"a round a request for changes decided", reviewing, reviewer(&record.ReviewDecision{State: "changes_requested", Head: head}), pullRequest(record.MergeStateBehind), false},
-		{"an approval of a head the branch has left", reviewing, approved("h1"), pullRequest(record.MergeStateBehind), false},
+		// An approval is yes or no: a reset sets it to no when it happens, and a move of the head
+		// while it is yes waits on Dispatch's comparison of the move (ForwardMergeAt).
+		{"an approval a reset set to no", reviewing,
+			reviewer(&record.ReviewDecision{State: "approved", Head: "h1", EndedReason: "the approving review was dismissed"}), pullRequest(record.MergeStateBehind), false},
+		{"an approval whose move's comparison is on its way", reviewing, approved("h1"),
+			with(record.MergeStateBehind, func(pr *record.PullRequest) {
+				pr.ForwardRead = &record.ForwardRead{ForwardMergeRead: record.ForwardMergeRead{From: "h1", Head: head}}
+			}), false},
 		// The push event reached the daemon before the synchronize that moves the head, so the
 		// approval is of code on its way out (CodeOnItsWay).
 		{"an approval of a head a push is on its way from", reviewing, approved(head),
@@ -228,14 +235,13 @@ func TestAReaderReadsAgainOnlyForAnAnswerTheRoundCannotDecideOn(t *testing.T) {
 // A push to no commit (record.NoCommit) is GitHub's deletion of the branch. It names no code, so it
 // is never on its way (CodeOnItsWay), whether the record holds the pull request open or merged, and
 // the path does not run through it to a push that makes the branch again. A release before the
-// deletion guard stored the deletion as it stored any push. With nothing else on its way, an
-// approval of the head stands (ApprovalStands), and an approval of another head is set aside
-// (ApprovalSetAside), since nothing more is coming. A real push from the head is on its way in
-// either state, beside a deletion or not. A merged record holds one only where its merge did not
-// name the head, and that push can be the code that merged. While a push is on its way no approval
-// stands, and none is set aside, since the push's new head decides the round.
+// deletion guard stored the deletion as it stored any push. With nothing else on its way, a yes
+// approval stands (ApprovalStands). A real push from the head is on its way in either state, beside
+// a deletion or not. A merged record holds one only where its merge did not name the head, and that
+// push can be the code that merged. While a push is on its way the merge waits (ApprovalWaits), and
+// the approval stays yes.
 func TestAPushToNoCommitIsNeverCodeOnItsWay(t *testing.T) {
-	const head, other = "h2", "h1"
+	const head = "h2"
 	deletion := record.ClassifiedPush{SHA: record.NoCommit, Before: head, Sender: "author"}
 	madeAgain := record.ClassifiedPush{SHA: "h4", Before: record.NoCommit, Sender: "author"}
 	push := record.ClassifiedPush{SHA: "h3", Before: head, Sender: "author"}
@@ -256,86 +262,24 @@ func TestAPushToNoCommitIsNeverCodeOnItsWay(t *testing.T) {
 			[]record.ClassifiedPush{deletion, push}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pr := record.PullRequest{Issue: "LEGION-208", Number: 42, HeadSHA: head, State: tc.state, Pushes: tc.pushes}
+			pr := record.PullRequest{Issue: "LEGION-208", Number: 42, HeadSHA: head, State: tc.state, Pushes: tc.pushes,
+				ReviewDecision: &record.ReviewDecision{State: "approved", Head: head}}
 			if got := CodeOnItsWay(pr); got != tc.onItsWay {
 				t.Fatalf("CodeOnItsWay = %v, want %v", got, tc.onItsWay)
 			}
-			if got := ApprovalStands(pr, head); got != !tc.onItsWay {
-				t.Fatalf("ApprovalStands of the head = %v, want %v", got, !tc.onItsWay)
+			if got := ApprovalStands(pr); got != !tc.onItsWay {
+				t.Fatalf("ApprovalStands = %v, want %v", got, !tc.onItsWay)
 			}
-			if got := ApprovalSetAside(pr, head); got {
-				t.Fatal("ApprovalSetAside of the head = true, want false: the approval stands or waits on the push")
-			}
-			if got := ApprovalSetAside(pr, other); got != !tc.onItsWay {
-				t.Fatalf("ApprovalSetAside of another head = %v, want %v", got, !tc.onItsWay)
+			if got := ApprovalWaits(pr); got != tc.onItsWay {
+				t.Fatalf("ApprovalWaits = %v, want %v: the merge waits on the push", got, tc.onItsWay)
 			}
 		})
 	}
 }
 
-// An approval of one head stands at a later head whose every commit the base lacks merges the base
-// forward: the stored forward-merge read of that move, from the approved head to the head the pull
-// request stands at on its base, answered that the commits only merge the base, by either of the
-// worker's rules (base_merges_only, or forward_merge_only from a worker built before it). A read
-// still on its way is a wait, so the approval neither stands nor is set aside, and so is an answer
-// Dispatch could not make, which an earlier release stored (R13: an unread comparison ends
-// nothing). An answer that the commits do more, and a read of another approved head, another head
-// or another base leave the approval at its own head alone, set aside. A push on its way from the
-// head takes a carried approval back as it takes back any approval.
-func TestAnApprovalStandsAtAHeadThatOnlyMergesTheBaseForward(t *testing.T) {
-	const approved, merged = "h1", "h2"
-	answer := func(forwardMergeOnly, baseMergesOnly bool) *dispatch.ForwardMergeAnswer {
-		return &dispatch.ForwardMergeAnswer{Read: true, Base: "b1", From: approved, To: merged,
-			ForwardMergeOnly: forwardMergeOnly, BaseMergesOnly: baseMergesOnly, ConflictMerges: []string{}}
-	}
-	read := func(change func(*record.ForwardRead)) *record.ForwardRead {
-		r := &record.ForwardRead{ForwardMergeRead: record.ForwardMergeRead{ID: "obs", Generation: 1, Repo: "acme/widgets",
-			Number: 42, BaseBranch: "main", From: approved, Head: merged}, Answer: answer(false, true)}
-		change(r)
-		return r
-	}
-	keep := func(*record.ForwardRead) {}
-	for _, tc := range []struct {
-		name     string
-		read     *record.ForwardRead
-		pushes   []record.ClassifiedPush
-		stands   bool
-		setAside bool
-	}{
-		{name: "no read of the move", read: nil, setAside: true},
-		{name: "a merge of the base that resolved a conflict", read: read(keep), stands: true},
-		{name: "a clean merge, by a worker built before base_merges_only",
-			read: read(func(r *record.ForwardRead) { r.Answer = answer(true, false) }), stands: true},
-		{name: "a read still on its way", read: read(func(r *record.ForwardRead) { r.Answer = nil })},
-		{name: "commits that do more than merge the base",
-			read: read(func(r *record.ForwardRead) { r.Answer = answer(false, false) }), setAside: true},
-		{name: "a read Dispatch could not make", read: read(func(r *record.ForwardRead) {
-			r.Answer = &dispatch.ForwardMergeAnswer{From: approved, To: merged, Reason: "the conflict worker timed out"}
-		})},
-		{name: "a read from another approved head", read: read(func(r *record.ForwardRead) { r.From = "h0" }), setAside: true},
-		{name: "a pending read from another approved head",
-			read: read(func(r *record.ForwardRead) { r.From, r.Answer = "h0", nil }), setAside: true},
-		{name: "a read to a head the branch has left", read: read(func(r *record.ForwardRead) { r.Head = "h9" }), setAside: true},
-		{name: "a read on another base", read: read(func(r *record.ForwardRead) { r.BaseBranch = "release" }), setAside: true},
-		{name: "a carried approval with a push on its way from the head", read: read(keep),
-			pushes: []record.ClassifiedPush{{SHA: "h3", Before: merged}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pr := record.PullRequest{Issue: "LEGION-208", Repo: "acme/widgets", Number: 42, Base: "main", HeadSHA: merged,
-				State: record.PullRequestOpen, ForwardRead: tc.read, Pushes: tc.pushes}
-			if got := ApprovalStands(pr, approved); got != tc.stands {
-				t.Fatalf("ApprovalStands = %v, want %v", got, tc.stands)
-			}
-			if got := ApprovalSetAside(pr, approved); got != tc.setAside {
-				t.Fatalf("ApprovalSetAside = %v, want %v", got, tc.setAside)
-			}
-		})
-	}
-}
-
-// The round of an approval carried to the head across merges of the base waits on GitHub's answer
-// for that head, its own checks included, as the round of an approval of the head itself does: CI
-// runs again at the head the merge left, and only its answer ends the round.
+// The round of a yes approval after a forward merge of the base waits on GitHub's answer for the
+// head the merge left, its own checks included, as the round of an approval of that head itself
+// does: CI runs again at the head the merge left, and only its answer ends the round.
 func TestARoundWaitsOnTheMergeStateOfTheHeadAnApprovalIsCarriedTo(t *testing.T) {
 	const approved, merged = "h1", "h2"
 	reviewer := record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer,
@@ -366,33 +310,6 @@ func TestARoundWaitsOnTheMergeStateOfTheHeadAnApprovalIsCarriedTo(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			if got := RoundWaitsOnMergeState(phase.Reviewing, false, reviewer, tc.pr); got != tc.want {
 				t.Fatalf("RoundWaitsOnMergeState = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
-// A head the record held before the one it stands at is one of its moves' heads, or a head of its
-// open head run: the anchor's, or one an arrival still waiting for its push came from or reached.
-// The head it stands at, a head it has not reached and a head it never held are none.
-func TestLeftHeadIsAHeadTheRecordHeldBeforeItsOwn(t *testing.T) {
-	waiting := &record.HeadRun{Anchor: record.Judgement{HeadSHA: "h1"}, Steps: []record.RunStep{{Head: "h3", Before: "h2"}}}
-	for _, tc := range []struct {
-		name string
-		pr   record.PullRequest
-		head string
-		want bool
-	}{
-		{"the head a move left", record.PullRequest{HeadSHA: "h2", Moves: []record.Move{{Before: "h1", SHA: "h2"}}}, "h1", true},
-		{"a head of an earlier move", record.PullRequest{HeadSHA: "h3", Moves: []record.Move{{Before: "h1", SHA: "h2"}, {Before: "h2", SHA: "h3"}}}, "h1", true},
-		{"the head of an open run's anchor", record.PullRequest{HeadSHA: "h3", Run: waiting}, "h1", true},
-		{"the head an arrival of the run came from", record.PullRequest{HeadSHA: "h3", Run: waiting}, "h2", true},
-		{"the head it stands at", record.PullRequest{HeadSHA: "h2", Moves: []record.Move{{Before: "h1", SHA: "h2"}}}, "h2", false},
-		{"a head it never held", record.PullRequest{HeadSHA: "h3", Moves: []record.Move{{Before: "h1", SHA: "h2"}}, Run: waiting}, "h9", false},
-		{"no head", record.PullRequest{HeadSHA: "h2"}, "", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := LeftHead(tc.pr, tc.head); got != tc.want {
-				t.Fatalf("LeftHead(%s) = %v, want %v", tc.head, got, tc.want)
 			}
 		})
 	}

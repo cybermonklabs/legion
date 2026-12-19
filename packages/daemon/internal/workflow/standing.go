@@ -875,9 +875,9 @@ func pullRequestPart(at phase.Phase, pr *record.PullRequest, approval *record.Re
 		judged.ReviewDecision = approval
 		switch {
 		case approvalStands(judged):
-			text += fmt.Sprintf(" Approval of %s stands at head %s. After the required checks pass at head %s on base %s, merge only head %s.", approval.Head, pr.HeadSHA, pr.HeadSHA, pr.Base, pr.HeadSHA)
-		case approvalPending(judged, *approval):
-			text += fmt.Sprintf(" Until the daemon records the pushed head and comparison, do not merge head %s on base %s. Approval of %s is pending.", pr.HeadSHA, pr.Base, approval.Head)
+			text += fmt.Sprintf(" An approval stands at head %s. After the required checks pass at head %s on base %s, merge only head %s.", pr.HeadSHA, pr.HeadSHA, pr.Base, pr.HeadSHA)
+		case approving(approval) && classify.ApprovalWaits(judged):
+			text += fmt.Sprintf(" An approval is yes, and its merge waits on the daemon's read of the move to head %s: do not merge head %s on base %s until the daemon says it may.", pr.HeadSHA, pr.HeadSHA, pr.Base)
 		default:
 			text += fmt.Sprintf(" Until the daemon says an approval stands at head %s on base %s, do not merge it. No approval stands at this head.", pr.HeadSHA, pr.Base)
 		}
@@ -932,11 +932,10 @@ func linkedClause(outside bool) string {
 }
 
 // approvalStands says whether the decision pr holds of its own (record.PullRequest.ReviewDecision,
-// dispatch://INFRA-5910 decision 7) approves the code at pr's head (classify.ApprovalStands): what
+// dispatch://INFRA-5910 decision 7) is yes and lets pr's head merge (classify.ApprovalStands): what
 // the merger is told before it merges a linked pull request (pullRequestPart).
 func approvalStands(pr record.PullRequest) bool {
-	d := pr.ReviewDecision
-	return d != nil && d.State == "approved" && classify.ApprovalStands(pr, d.Head)
+	return classify.ApprovalStands(pr)
 }
 
 // stepsLine is ` Steps: 1 <role>, 2 <role>, ….`: each step of a task by its place, words, the steps

@@ -19,17 +19,16 @@ import (
 )
 
 // The reviewer approves head H, and its round waits on GitHub's answer for H. The implementer then
-// merges main forward, and the head moves to M. A push that leaves an approved head behind queues
-// a read of the commits M adds over H (readForwardMerge), and until that read answers, the approval
-// neither stands at M nor is set aside: the round waits and tells nobody. An answer that every
-// commit only merges the base, a resolved conflict among them, carries the approval to M: nothing
-// runs again and no review is asked, and the round waits on GitHub's answer for M, M's own checks
-// included. A read of M that finds a check running, and one that finds the rollup concluded before
-// CI settled M, keep it waiting; once M's checks settle, the read that finds M mergeable ends it.
-// An answer that M adds an ordinary commit leaves the approval at H alone: the round is stuck as
-// after any other push, and the architect is told once. An answer Dispatch could not read ends
-// nothing: the read is queued again, the round waits on it, and nobody is told until the owner's
-// notice after three such answers.
+// merges main forward, and the head moves to M. The approval stays yes, and the move queues a read
+// of the commits M adds over H (readForwardMerge); until that read answers, the round waits on it
+// and tells nobody. An answer that every commit only merges the base, a resolved conflict among
+// them, judges the move a forward merge: nothing runs again, no review is asked, and the round waits
+// on GitHub's answer for M, M's own checks included. A read of M that finds a check running, and
+// one that finds the rollup concluded before CI settled M, keep it waiting; once M's checks settle,
+// the read that finds M mergeable ends it. An answer that M adds an ordinary commit is a reset: the
+// approval is set to no, the round is stuck as after any other push, and the architect is told
+// once. An answer Dispatch could not read ends nothing: the read is queued again, the round waits on
+// it, and nobody is told until the owner's notice after three such answers.
 func TestAnApprovalStandsAcrossAMergeOfTheBaseAndItsRoundWaitsForTheNewHeadsChecks(t *testing.T) {
 	t.Parallel()
 	answer := func(read, forwardMergeOnly, baseMergesOnly bool, reason string, to string) dispatch.ForwardMergeAnswer {
@@ -72,13 +71,14 @@ func TestAnApprovalStandsAcrossAMergeOfTheBaseAndItsRoundWaitsForTheNewHeadsChec
 		waitsQuietly(t, pool, "the approval of a head GitHub answers blocked for")
 		return pool, step
 	}
-	// pendingRead is the read the push to head queued: of the move from H to head on main, the one
-	// read the outbox holds of the pull request's forward merges.
+	// pendingRead is the read the push to head queued: of the move to head on main, from H while a
+	// read of an earlier move is on its way, the one read the outbox holds of the pull request's
+	// forward merges.
 	pendingRead := func(t *testing.T, pool *pgxpool.Pool, head string) record.ForwardMergeRead {
 		t.Helper()
 		read := recordedPR(t, pool, "LEGION-208").ForwardRead
 		if read == nil || read.Answer != nil || read.From != headOne || read.Head != head || read.BaseBranch != "main" {
-			t.Fatalf("after the push to %s the forward read is %+v, want one pending from the approved head %s on main", head, read, headOne)
+			t.Fatalf("after the push to %s the forward read is %+v, want one pending from %s on main", head, read, headOne)
 		}
 		if queued := queuedForwardReads(t, pool); len(queued) == 0 || queued[len(queued)-1] != read.ForwardMergeRead {
 			t.Fatalf("the outbox holds forward reads %+v, want the last %+v", queued, read.ForwardMergeRead)
@@ -94,8 +94,8 @@ func TestAnApprovalStandsAcrossAMergeOfTheBaseAndItsRoundWaitsForTheNewHeadsChec
 		read := pendingRead(t, pool, headTwo)
 
 		step("answer", intake.ForwardMergeComputed{Issue: "LEGION-208", Read: read, Answer: answer(true, false, true, "", headTwo)})
-		if pr := recordedPR(t, pool, "LEGION-208"); !classify.ApprovalStands(pr, headOne) {
-			t.Fatalf("after the answer the approval of %s does not stand at %s", headOne, pr.HeadSHA)
+		if pr := recordedPR(t, pool, "LEGION-208"); !classify.ApprovalStands(withApproval(pr, phaseRowOf(t, pool, claim.RoleReviewer).Decision)) {
+			t.Fatalf("after the answer the approval does not stand at %s", pr.HeadSHA)
 		}
 		waitsQuietly(t, pool, "an approval carried to a head GitHub has not answered for")
 		step("blocked while running", readOf(headTwo, record.MergeStateBlocked, record.HeadChecksRunning))
@@ -233,7 +233,7 @@ func TestAForwardMergeAnswerThatCarriesAnApprovalAsksGitHubForTheHead(t *testing
 		asks           bool
 	}{
 		{name: "an answer that carries the approval", baseMergesOnly: true, asks: true},
-		{name: "an answer that sets the approval aside", asks: false},
+		{name: "an answer that resets the approval", asks: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -262,9 +262,9 @@ func TestAForwardMergeAnswerThatCarriesAnApprovalAsksGitHubForTheHead(t *testing
 }
 
 // In accepting the review has approved the task's work. A merge of the base pushed there moves
-// nothing and asks no review: the push queues the read of the commits since the approved head,
-// and its answer carries the approval to the new head while the task stays where it stands and
-// nothing else is queued.
+// nothing and asks no review: the push queues the read of the move, and its answer judges it a
+// forward merge, so the approval stays yes and stands at the new head while the task stays where
+// it stands and nothing else is queued.
 func TestAMergeOfTheBaseInAcceptingCarriesTheApprovalAndMovesNothing(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Accepting, PhaseStatus(phase.Accepting), settledGreen("lint"))
@@ -290,8 +290,8 @@ func TestAMergeOfTheBaseInAcceptingCarriesTheApprovalAndMovesNothing(t *testing.
 	if got := storedIssue(t, pool, "LEGION-208"); !reflect.DeepEqual(got, issueBefore) {
 		t.Fatalf("the answer changed the issue to %+v, want %+v", got, issueBefore)
 	}
-	if pr := recordedPR(t, pool, "LEGION-208"); !classify.ApprovalStands(pr, conflictHead) {
-		t.Fatalf("the approval of %s does not stand at %s after the answer", conflictHead, pr.HeadSHA)
+	if pr := recordedPR(t, pool, "LEGION-208"); !classify.ApprovalStands(withApproval(pr, phaseRowOf(t, pool, claim.RoleReviewer).Decision)) {
+		t.Fatalf("the approval does not stand at %s after the answer", pr.HeadSHA)
 	}
 }
 

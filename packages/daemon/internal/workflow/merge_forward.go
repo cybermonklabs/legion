@@ -966,7 +966,7 @@ func (e *Engine) clearMergeForwardWhere(ctx context.Context, tx pgx.Tx, issue st
 	}
 	var cleared []record.PullRequest
 	for _, pr := range prs {
-		if (pr.MergeForward == nil && pr.ForwardRead == nil) || !clears(pr) {
+		if (pr.MergeForward == nil && len(pr.MoveReads) == 0) || !clears(pr) {
 			continue
 		}
 		before := pr
@@ -981,10 +981,10 @@ func (e *Engine) clearMergeForwardWhere(ctx context.Context, tx pgx.Tx, issue st
 }
 
 func (e *Engine) dropMergeForward(ctx context.Context, tx pgx.Tx, pr *record.PullRequest) error {
-	if pr.MergeForward == nil && pr.ForwardRead == nil {
+	if pr.MergeForward == nil && len(pr.MoveReads) == 0 {
 		return nil
 	}
-	pr.MergeForward, pr.ForwardRead = nil, nil
+	pr.MergeForward, pr.MoveReads = nil, nil
 	return e.putPullRequest(ctx, tx, *pr)
 }
 
@@ -1520,15 +1520,14 @@ func mergedForwardRefusal(issue record.Issue, runs []record.Run, role claim.Role
 	return fence, true
 }
 
-// replacedCarries says whether Dispatch's comparison of replaced, a head a merge forward replaced,
-// with the head pr stands at answered that every commit between them only merges the base
-// (classify.ForwardReadOf, dispatch.ForwardMergeAnswer.Carries): a pass at replaced then counts at
-// the head the merge left (R27), so a completion at replaced is taken. The read is asked when the
-// merge lands (carryFrom); one still on its way, or one that does not carry, leaves the completion
-// refused.
+// replacedCarries says whether every move from replaced, the head the latest landed merge forward
+// replaced, to the head pr stands at is judged a forward merge of the base
+// (classify.ForwardMergesFrom): a pass at replaced then counts at the head the merge left (R27), so
+// a completion at replaced is taken. The move is owed its judgement when the merge lands
+// (oweMoveRead); one still owed, or one that is not a forward merge, leaves the completion refused.
 func replacedCarries(pr record.PullRequest, replaced string) bool {
-	read := classify.ForwardReadOf(pr, replaced)
-	return read != nil && read.Answer != nil && read.Answer.Carries()
+	decided, forward := classify.ForwardMergesFrom(pr, replaced)
+	return decided && forward
 }
 
 // mergedForwardRefusalOf weighs the completion on its canonical task and stored workers. Where

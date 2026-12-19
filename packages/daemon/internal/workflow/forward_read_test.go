@@ -22,10 +22,10 @@ import (
 )
 
 // An answer Dispatch could not read is never recorded and ends nothing: the read is queued again
-// after a growing wait, the approval it decides reads pending, so the merger keeps the hold it
-// had, and the owner is told once, after the third such answer, however many follow (R13: "The
-// approval reads pending while the comparison of a forward merge runs"). A later answer that reads
-// then decides the approval as any other.
+// after a growing wait, the approval stays yes while the merge waits on the comparison, so the
+// merger keeps the hold it had, and the owner is told once, after the third such answer, however
+// many follow. A later answer that reads then judges the move as any other. The comparison starts
+// at the head before the move, never at the head the approval was given at (spec v117 R13).
 func TestAnUnreadForwardMergeReadsAgainAndHoldsTheMerge(t *testing.T) {
 	t.Parallel()
 	const approvedHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -34,7 +34,7 @@ func TestAnUnreadForwardMergeReadsAgainAndHoldsTheMerge(t *testing.T) {
 		Decision: &record.ReviewDecision{State: "approved", Head: approvedHead}})
 	pushedInMerging(t, pool, 3*time.Minute, conflictHead, forwardHead)
 	pending := recordedPR(t, pool, "LEGION-208").ForwardRead.ForwardMergeRead
-	unread := dispatch.ForwardMergeAnswer{Read: false, From: approvedHead, To: forwardHead, Reason: "the conflict worker timed out"}
+	unread := dispatch.ForwardMergeAnswer{Read: false, From: conflictHead, To: forwardHead, Reason: "the conflict worker timed out"}
 	var waits []time.Duration
 	for answer := 1; answer <= 5; answer++ {
 		at := time.Duration(10*answer) * time.Minute
@@ -42,15 +42,15 @@ func TestAnUnreadForwardMergeReadsAgainAndHoldsTheMerge(t *testing.T) {
 		applyRefusingNothing(t, pool, readsAfter(at), intake.ForwardMergeComputed{Issue: "LEGION-208", Read: pending, Answer: unread})
 		pr := recordedPR(t, pool, "LEGION-208")
 		again := pr.ForwardRead
-		if again == nil || again.Answer != nil || again.ID == pending.ID || again.Attempt != answer || again.From != approvedHead || again.Head != forwardHead {
-			t.Fatalf("after unread answer %d the forward read = %+v, want a new read of attempt %d from %s with no answer", answer, again, answer, approvedHead)
+		if again == nil || again.Answer != nil || again.ID == pending.ID || again.Attempt != answer || again.From != conflictHead || again.Head != forwardHead {
+			t.Fatalf("after unread answer %d the forward read = %+v, want a new read of attempt %d from %s with no answer", answer, again, answer, conflictHead)
 		}
-		if classify.ApprovalSetAside(withApproval(pr, phaseRowOf(t, pool, claim.RoleReviewer).Decision), approvedHead) {
-			t.Fatalf("after unread answer %d the approval of %s is set aside, want it pending", answer, approvedHead)
+		if !classify.ApprovalWaits(withApproval(pr, phaseRowOf(t, pool, claim.RoleReviewer).Decision)) {
+			t.Fatalf("after unread answer %d the merge does not wait on the comparison", answer)
 		}
 		decision := phaseRowOf(t, pool, claim.RoleReviewer).Decision
 		if decision == nil || decision.EndedReason != "" {
-			t.Fatalf("after unread answer %d the approval = %+v, want it standing with no end reason", answer, decision)
+			t.Fatalf("after unread answer %d the approval = %+v, want it yes with no reset", answer, decision)
 		}
 		var queued []record.OutboxPayload
 		for _, payload := range payloadsSince(t, pool, mark) {
@@ -82,10 +82,10 @@ func TestAnUnreadForwardMergeReadsAgainAndHoldsTheMerge(t *testing.T) {
 		t.Fatalf("the owner was told of the unread comparison %q, want once, after the third answer", told)
 	}
 
-	carries := dispatch.ForwardMergeAnswer{Read: true, From: approvedHead, To: forwardHead, ForwardMergeOnly: true, BaseMergesOnly: true, ConflictMerges: []string{}}
+	carries := dispatch.ForwardMergeAnswer{Read: true, From: conflictHead, To: forwardHead, ForwardMergeOnly: true, BaseMergesOnly: true, ConflictMerges: []string{}}
 	applyRefusingNothing(t, pool, readsAfter(time.Hour), intake.ForwardMergeComputed{Issue: "LEGION-208", Read: pending, Answer: carries})
-	if pr := recordedPR(t, pool, "LEGION-208"); !classify.ApprovalStands(withApproval(pr, phaseRowOf(t, pool, claim.RoleReviewer).Decision), approvedHead) {
-		t.Fatalf("after a carrying answer the approval of %s does not stand at %s", approvedHead, pr.HeadSHA)
+	if pr := recordedPR(t, pool, "LEGION-208"); !classify.ApprovalStands(withApproval(pr, phaseRowOf(t, pool, claim.RoleReviewer).Decision)) {
+		t.Fatalf("after a carrying answer the approval does not stand at %s", pr.HeadSHA)
 	}
 }
 
@@ -109,6 +109,9 @@ func TestAForwardMergeReadRevalidatesApprovalAndTellsTheMerger(t *testing.T) {
 		Head: conflictHead, Landed: forwardHead, Base: "main",
 		Phase: phase.Merging, Repo: "sjawhar/legion", PullRequest: 42, Why: record.ConflictMergeNext,
 	}
+	// seedApproved records the reviewer's approval, which is yes: the pull request stands at
+	// conflictHead, and every comparison of a move starts at the head before it, never at the head
+	// the review read (spec v117 R13).
 	seedApproved := func(t *testing.T, pool *pgxpool.Pool) {
 		t.Helper()
 		seedPhase(t, pool, record.PhaseRow{
@@ -122,10 +125,10 @@ func TestAForwardMergeReadRevalidatesApprovalAndTellsTheMerger(t *testing.T) {
 	toMerger := record.RoleMessage{Role: "legion-legion-legion-208-merger"}
 
 	// An answer that carries tells the merger the approval stands. One Dispatch read as more than a
-	// merge of the base ends the approval: the merger is told no approval stands, and the work
-	// changed, so the task returns to its testing step, from its merge too, and the tester and the
-	// reviewer run again before the merge. One Dispatch could not read is never recorded
-	// (TestAnUnreadForwardMergeReadsAgainAndHoldsTheMerge).
+	// merge of the base is a reset: the approval is set to no when it arrives, the merger is told no
+	// approval stands, and the work changed, so the task returns to its testing step, from its merge
+	// too, and the tester and the reviewer run again before the merge. One Dispatch could not read is
+	// never recorded (TestAnUnreadForwardMergeReadsAgainAndHoldsTheMerge).
 	outcomes := []struct {
 		name    string
 		answer  dispatch.ForwardMergeAnswer
@@ -136,7 +139,7 @@ func TestAForwardMergeReadRevalidatesApprovalAndTellsTheMerger(t *testing.T) {
 		{
 			name: "a clean merge of the base",
 			answer: dispatch.ForwardMergeAnswer{
-				Read: true, Base: baseSHA, From: approvedHead, To: forwardHead,
+				Read: true, Base: baseSHA, From: conflictHead, To: forwardHead,
 				ForwardMergeOnly: true, BaseMergesOnly: true, ConflictMerges: []string{},
 			},
 			carries: true,
@@ -145,7 +148,7 @@ func TestAForwardMergeReadRevalidatesApprovalAndTellsTheMerger(t *testing.T) {
 		{
 			name: "a merge of the base that resolved a conflict",
 			answer: dispatch.ForwardMergeAnswer{
-				Read: true, Base: baseSHA, From: approvedHead, To: forwardHead,
+				Read: true, Base: baseSHA, From: conflictHead, To: forwardHead,
 				BaseMergesOnly: true, ConflictMerges: []string{conflictCommit},
 			},
 			carries: true,
@@ -154,10 +157,10 @@ func TestAForwardMergeReadRevalidatesApprovalAndTellsTheMerger(t *testing.T) {
 		{
 			name: "valid false answer with conflict inventory",
 			answer: dispatch.ForwardMergeAnswer{
-				Read: true, Base: baseSHA, From: approvedHead, To: forwardHead,
+				Read: true, Base: baseSHA, From: conflictHead, To: forwardHead,
 				ForwardMergeOnly: false, ConflictMerges: []string{conflictCommit},
 			},
-			reason: "the commits since it do more than merge main",
+			reason: "the commits from " + conflictHead + " to " + forwardHead + " do more than merge main",
 			phase:  phase.Testing,
 		},
 	}
@@ -204,7 +207,7 @@ func TestAForwardMergeReadRevalidatesApprovalAndTellsTheMerger(t *testing.T) {
 				// plan.DefaultTask, so its pull request's row and the read name that task.
 				wantPending := record.ForwardMergeRead{
 					ID: pending.ID, Generation: 1, Task: plan.DefaultTask, Repo: "sjawhar/legion",
-					Number: 42, BaseBranch: "main", From: approvedHead, Head: forwardHead,
+					Number: 42, BaseBranch: "main", From: conflictHead, Head: forwardHead,
 				}
 				if pending != wantPending || pr.ForwardRead.Answer != nil {
 					t.Fatalf("pending read = %+v, want %+v with nil answer", pr.ForwardRead, wantPending)
@@ -248,8 +251,8 @@ func TestAForwardMergeReadRevalidatesApprovalAndTellsTheMerger(t *testing.T) {
 				if got := pr.ForwardRead; got == nil || !reflect.DeepEqual(*got, wantStored) {
 					t.Fatalf("stored forward-merge read = %+v, want %+v", got, wantStored)
 				}
-				if got := classify.ApprovalStands(pr, approvedHead); got != outcome.carries {
-					t.Fatalf("the approval of %s stands at %s: %t, want %t", approvedHead, pr.HeadSHA, got, outcome.carries)
+				if got := classify.ApprovalStands(withApproval(pr, phaseRowOf(t, pool, claim.RoleReviewer).Decision)); got != outcome.carries {
+					t.Fatalf("the approval stands at %s: %t, want %t", pr.HeadSHA, got, outcome.carries)
 				}
 				if !reflect.DeepEqual(pr.MergeForward, askBefore) {
 					t.Fatalf("ForwardMergeComputed changed ask to %+v, want %+v", pr.MergeForward, askBefore)
@@ -263,7 +266,7 @@ func TestAForwardMergeReadRevalidatesApprovalAndTellsTheMerger(t *testing.T) {
 				decision := phaseRowOf(t, pool, claim.RoleReviewer).Decision
 				if decision == nil || decision.Head != approvedHead || decision.MergeHold != "" && outcome.carries ||
 					decision.EndedReason != outcome.reason || pr.ReviewDecision != nil {
-					t.Fatalf("revalidated approval = %+v (pull request's %+v), want original head %s, ended reason %q", decision, pr.ReviewDecision, approvedHead, outcome.reason)
+					t.Fatalf("revalidated approval = %+v (pull request's %+v), want the review's head %s, reset reason %q", decision, pr.ReviewDecision, approvedHead, outcome.reason)
 				}
 				if forwardReadOwed(t, pool, pending) {
 					t.Fatal("answered forward-merge read is still owed by ForwardMergeReadAt")
@@ -272,7 +275,7 @@ func TestAForwardMergeReadRevalidatesApprovalAndTellsTheMerger(t *testing.T) {
 				// Replay with an opposite answer writes nothing and enqueues nothing.
 				flipped := computed
 				flipped.Answer = dispatch.ForwardMergeAnswer{
-					Read: true, Base: baseSHA, From: approvedHead, To: forwardHead,
+					Read: true, Base: baseSHA, From: conflictHead, To: forwardHead,
 					ForwardMergeOnly: !outcome.carries, BaseMergesOnly: !outcome.carries, ConflictMerges: []string{},
 				}
 				mark = lastOutboxID(t, pool)
@@ -315,7 +318,7 @@ func TestAForwardMergeReadRevalidatesApprovalAndTellsTheMerger(t *testing.T) {
 		mark = lastOutboxID(t, pool)
 		stale := intake.ForwardMergeComputed{
 			Issue: "LEGION-208", Read: first,
-			Answer: dispatch.ForwardMergeAnswer{Read: true, Base: baseSHA, From: approvedHead, To: forwardHead, ForwardMergeOnly: true, ConflictMerges: []string{}},
+			Answer: dispatch.ForwardMergeAnswer{Read: true, Base: baseSHA, From: conflictHead, To: forwardHead, ForwardMergeOnly: true, ConflictMerges: []string{}},
 		}
 		applyRefusingNothing(t, pool, readsAfter(6*time.Minute), stale)
 		if got := payloadsSince(t, pool, mark); len(got) != 0 {
@@ -331,8 +334,14 @@ func TestAForwardMergeReadRevalidatesApprovalAndTellsTheMerger(t *testing.T) {
 		pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
 		seedApproved(t, pool)
 		pushedInMerging(t, pool, time.Minute, conflictHead, forwardHead)
+		first := recordedPR(t, pool, "LEGION-208").ForwardRead.ForwardMergeRead
+		applyRefusingNothing(t, pool, readsAfter(90*time.Second), intake.ForwardMergeComputed{Issue: "LEGION-208", Read: first,
+			Answer: dispatch.ForwardMergeAnswer{Read: true, Base: baseSHA, From: conflictHead, To: forwardHead, BaseMergesOnly: true, ConflictMerges: []string{}}})
 		pushedInMerging(t, pool, 2*time.Minute, forwardHead, conflictHead)
 		pending := recordedPR(t, pool, "LEGION-208").ForwardRead.ForwardMergeRead
+		if pending.From != forwardHead || pending.Head != conflictHead {
+			t.Fatalf("the read of the move back = %+v, want one from %s to %s", pending, forwardHead, conflictHead)
+		}
 		rules := &record.BaseRules{Required: []string{"ci"}}
 		applyRefusingNothing(t, pool, readsAfter(3*time.Minute), conflictingRead(rules))
 		applyRefusingNothing(t, pool, readsAfter(3*time.Minute+conflictConfirmWait), conflictingRead(rules))
@@ -346,15 +355,16 @@ func TestAForwardMergeReadRevalidatesApprovalAndTellsTheMerger(t *testing.T) {
 		if !forwardReadOwed(t, pool, pending) {
 			t.Fatal("the ask of the read's head left the read owed by nobody")
 		}
-		answer := dispatch.ForwardMergeAnswer{Read: true, Base: baseSHA, From: approvedHead, To: conflictHead,
+		answer := dispatch.ForwardMergeAnswer{Read: true, Base: baseSHA, From: forwardHead, To: conflictHead,
 			ForwardMergeOnly: false, ConflictMerges: []string{conflictCommit}}
 		applyRefusingNothing(t, pool, readsAfter(5*time.Minute), intake.ForwardMergeComputed{Issue: "LEGION-208", Read: pending, Answer: answer})
 		got := recordedPR(t, pool, "LEGION-208")
 		if !reflect.DeepEqual(got.MergeForward, pr.MergeForward) {
 			t.Fatalf("the answer after the ask left the record's merge forward %+v, want %+v", got.MergeForward, pr.MergeForward)
 		}
-		if read := got.ForwardRead; read == nil || read.Answer == nil || !reflect.DeepEqual(*read.Answer, answer) || classify.ApprovalStands(got, approvedHead) {
-			t.Fatalf("the answer after the ask left the record's forward read %+v, want %+v recorded, carrying no approval", read, answer)
+		if read := got.ForwardRead; read == nil || read.Answer == nil || !reflect.DeepEqual(*read.Answer, answer) ||
+			classify.ApprovalStands(withApproval(got, phaseRowOf(t, pool, claim.RoleReviewer).Decision)) {
+			t.Fatalf("the answer after the ask left the record's forward read %+v, want %+v recorded, and the approval no", read, answer)
 		}
 	})
 
@@ -373,8 +383,8 @@ func TestAForwardMergeReadRevalidatesApprovalAndTellsTheMerger(t *testing.T) {
 		})
 		pushedInMerging(t, pool, 3*time.Minute, forwardHead, newestHead)
 		pending := recordedPR(t, pool, "LEGION-208").ForwardRead.ForwardMergeRead
-		if pending.From != approvedHead || pending.Head != newestHead {
-			t.Fatalf("the read after a person's approval = %+v, want one from %s to %s", pending, approvedHead, newestHead)
+		if pending.From != forwardHead || pending.Head != newestHead {
+			t.Fatalf("the read after a person's approval = %+v, want one from the head before the move, %s, to %s", pending, forwardHead, newestHead)
 		}
 
 		applyRefusingNothing(t, pool, readsAfter(4*time.Minute), closedAt(newestHead, firstConflictRead.Add(4*time.Minute)))
@@ -384,7 +394,7 @@ func TestAForwardMergeReadRevalidatesApprovalAndTellsTheMerger(t *testing.T) {
 		mark := lastOutboxID(t, pool)
 		applyRefusingNothing(t, pool, readsAfter(5*time.Minute), intake.ForwardMergeComputed{
 			Issue: "LEGION-208", Read: pending,
-			Answer: dispatch.ForwardMergeAnswer{Read: true, Base: baseSHA, From: approvedHead, To: newestHead, BaseMergesOnly: true, ConflictMerges: []string{}},
+			Answer: dispatch.ForwardMergeAnswer{Read: true, Base: baseSHA, From: forwardHead, To: newestHead, BaseMergesOnly: true, ConflictMerges: []string{}},
 		})
 		if got := payloadsSince(t, pool, mark); len(got) != 0 {
 			t.Fatalf("closed-PR computed fact queued %#v, want no row", got)
@@ -579,51 +589,6 @@ func TestAReviewingRoundReopenedAtTheSameHeadDecidesOnItsRequeuedForwardRead(t *
 	}
 	if told := reviewStuckNotices(t, pool); len(told) != 0 {
 		t.Fatalf("the architect was told %+v, want nothing: the round ended on the approval", told)
-	}
-}
-
-// An approval that ended in place before the merge, by a dismissal in accepting, is still read
-// forward from at the next merge of the base: a read is queued from its head, and while it is on
-// its way the task stays where it stands. An answer that the merge only merged the base moves no
-// work back and brings no approval back (R13); one that it did more than merge the base is a change
-// of the work, which returns the task to testing.
-func TestAnApprovalThatEndedInPlaceIsReadForwardAtTheNextMergeOfTheBase(t *testing.T) {
-	t.Parallel()
-	const approvedHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	for _, tc := range []struct {
-		name    string
-		carries bool
-		want    phase.Phase
-	}{
-		{name: "a merge of the base that only merges it", carries: true, want: phase.Accepting},
-		{name: "a merge that also changed other code", want: phase.Testing},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool := seedConflictIssue(t, phase.Accepting, "needs_review", settledGreen("lint"))
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: seededClaim(t, claim.RoleReviewer), Entry: 1,
-				Decision: &record.ReviewDecision{State: "approved", Head: approvedHead, Base: "main", ReviewID: 11}})
-			applyRefusingNothing(t, pool, readsAfter(time.Minute), intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "dismissed"})
-			if got := phaseRowOf(t, pool, claim.RoleReviewer).Decision; got == nil || got.EndedReason == "" {
-				t.Fatalf("after the dismissal the approval is %+v, want it ended in place", got)
-			}
-			pushedInMerging(t, pool, 2*time.Minute, conflictHead, forwardHead)
-			read := recordedPR(t, pool, "LEGION-208").ForwardRead
-			if read == nil || read.From != approvedHead || read.Head != forwardHead || read.Answer != nil {
-				t.Fatalf("after the merge of the base the forward read is %+v, want one pending from the ended approval's head %s", read, approvedHead)
-			}
-			if got := issuePhase(t, pool); got != phase.Accepting {
-				t.Fatalf("with the read on its way the task is in %s, want accepting", got)
-			}
-			answer := dispatch.ForwardMergeAnswer{Read: true, From: approvedHead, To: forwardHead, ForwardMergeOnly: tc.carries, BaseMergesOnly: tc.carries, ConflictMerges: []string{}}
-			applyRefusingNothing(t, pool, readsAfter(3*time.Minute), intake.ForwardMergeComputed{Issue: "LEGION-208", Read: read.ForwardMergeRead, Answer: answer})
-			if got := issuePhase(t, pool); got != tc.want {
-				t.Fatalf("after the answer the task is in %s, want %s", got, tc.want)
-			}
-			if got := phaseRowOf(t, pool, claim.RoleReviewer).Decision; tc.carries && (got == nil || got.EndedReason == "") {
-				t.Fatalf("a carrying answer brought the ended approval back: %+v", got)
-			}
-		})
 	}
 }
 

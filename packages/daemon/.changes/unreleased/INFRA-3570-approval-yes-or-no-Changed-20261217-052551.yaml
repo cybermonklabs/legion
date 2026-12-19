@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  A pull-request approval is yes or no (spec v117 R13): it is yes from its review and stays yes until a reset sets it to no, and Legion reads no earlier approval. The reviewer's phase row is its one record; it keeps the commit the review read, the GitHub review ID and, for a person's review, the person's login.
+  The resets are a push that is not a forward merge of the base, the approver's own commit (the review App's push or synchronize for the App's approval, the approving person's own push for a person's), a change of the base branch, a dismissal of the approving review and a later request for changes. A review of a head the pull request has left is no.
+  When the head moves while the approval is yes, Legion asks Dispatch whether every commit of the move merges the base forward. The approval stays yes, and the review round and the merge wait for the answer, as for a required check; a move while a comparison is on its way is compared from that comparison's start. An answer of more than a merge sets the approval to no. Which moves are a forward merge is one rule (`classify.ForwardMergeAt`).
+  The merger is told when no approval stands. A reset that changed the work returns the task to the step of its type that judges it, from its merge too, so the tester and the reviewer run again at the new head before the merge. A dismissal or a base change leaves the task where it stands: the merge waits, and the owner is told the round is stuck, once for each head and cause. A review given at the merge outside a run of the review step decides nothing, except a request for changes or a dismissal. The merger's texts at a merged-forward head say to merge it only after the daemon says the approval stands there.
+  A comparison Dispatch could not read ends nothing: it is read again after a wait that grows from a minute to half an hour, the merge waits meanwhile, and the owner is told once after the third such answer.
+  The review list also resets an approval whose dismissal webhook did not arrive. A dismissal of another review leaves it unchanged; an approval an earlier release stored with no review ID is reset by the approver's dismissed review of the head it named.
+  Migration `20261219002610_approval_yes_or_no` sets to no, once, each approval an earlier release left at a head its open pull request has since left with no comparison of the move. Its way back deletes only its version row.
+  GitHub's `edited` event, a change of the title, the body or the base, no longer moves the recorded head.
+time: 2026-12-17T05:25:51Z
+custom:
+    Issue: INFRA-3570

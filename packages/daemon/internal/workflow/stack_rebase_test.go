@@ -16,13 +16,13 @@ import (
 
 // GitHub's server-side "Rebase stack", which it also runs by itself when the pull request below in
 // a stack merges, replaces the head of each pull request above with new commits and, where the
-// bottom one merged, retargets its base. A rebase is no merge of the base (R13), so past the review
-// it ends the approval of the old head, whether the synchronize comes alone, after its push or
-// before it. Until Dispatch answers whether the new commits only merge the base, the task holds
-// where it stands. On the answer that they do more, the work changed, so the task returns to the
-// step that tests it, from its merge too, and the tester and the reviewer run again at the new
-// head. No round is counted, and the daemon reads GitHub's merge state of the new head, as for
-// any moved head.
+// bottom one merged, retargets its base. The rebase is judged as a move while the approval is yes,
+// whether the synchronize comes alone, after its push or before it, and the base change it brings
+// is a reset too. Until Dispatch answers whether the new commits only merge the base, the task
+// holds where it stands. On the answer that they do more, the work changed, so the task returns to
+// the step that tests it, from its merge too, and the tester and the reviewer run again at the new
+// head. No round is counted, and the daemon reads GitHub's merge state of the new head, as for any
+// moved head.
 func TestAStackRebasePastTheReviewNeedsANewApproval(t *testing.T) {
 	t.Parallel()
 	rebase := intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
@@ -50,7 +50,7 @@ func TestAStackRebasePastTheReviewNeedsANewApproval(t *testing.T) {
 					CheckedHead: "head", CheckRuns: []record.AttemptRun{{Name: acceptingCheck, ID: 1}}, Failing: []string{}})
 				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", HandoffCommit: "head"})
 				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffRecord: "review-1",
-					HandoffVersion: 1, Summary: "reviewed", Decision: &record.ReviewDecision{State: "approved", Head: "head", Base: "legion/LEGION-207"}})
+					HandoffVersion: 1, Summary: "reviewed", Decision: &record.ReviewDecision{State: "approved", Head: "head"}})
 				engine := mergingEngine()
 				var reads []PullRequestKey
 				engine.cfg.ReadMergeState = func(pr PullRequestKey) { reads = append(reads, pr) }
@@ -58,7 +58,7 @@ func TestAStackRebasePastTheReviewNeedsANewApproval(t *testing.T) {
 				if !slices.Contains(reads, PullRequestKey{Repo: "sjawhar/legion", Number: 42}) {
 					t.Fatalf("after the rebase the daemon asked a merge-state read of %v, want sjawhar/legion#42", reads)
 				}
-				// Until Dispatch answers, the approval reads pending and the task holds where it stands.
+				// Until Dispatch answers, the task holds where it stands.
 				read := recordedPR(t, pool, "LEGION-208").ForwardRead
 				if read == nil || read.Answer != nil || read.From != "head" || read.Head != "rebased" {
 					t.Fatalf("after the rebase the forward read is %+v, want one on its way from head to rebased", read)

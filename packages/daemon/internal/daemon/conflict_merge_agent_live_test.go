@@ -92,7 +92,11 @@ func (a *conflictFilesAgent) takeTask(want string) shimwire.Prompt {
 	}
 }
 
-func conflictFilesApprovalMessage(r *carryLive, after int, head, want string) {
+// conflictFilesApprovalMessage fails r's test unless the merger was told of its approval at head
+// after the first after messages of its topic, once the outbox has published everything it held.
+// Which judgement the message carries is read from the record (approvalOf) and from GitHub's gate,
+// never from its words (docs/testing).
+func conflictFilesApprovalMessage(r *carryLive, after int, head string) {
 	r.t.Helper()
 	r.published(r.key)
 	messages := r.notices.acceptedOn(r.roleTopic(r.key, claim.RoleMerger))[after:]
@@ -102,8 +106,8 @@ func conflictFilesApprovalMessage(r *carryLive, after int, head, want string) {
 			last = message.Message
 		}
 	}
-	if !strings.Contains(last, want) {
-		r.t.Fatalf("merger's approval instruction at %s = %q, want %q; role topic received %+v", head, last, want, messages)
+	if last == "" {
+		r.t.Fatalf("the merger was told nothing of its approval at %s; role topic received %+v", head, messages)
 	}
 	r.t.Logf("merger's approval instruction: %s", last)
 }

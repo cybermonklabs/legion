@@ -424,9 +424,8 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		pr.HeadUpdatedAt = classify.LatestClock(recorded.HeadUpdatedAt, fact.UpdatedAt)
 		pr.MergeForward = recorded.MergeForward
 		pr.ReviewDecision = recorded.ReviewDecision
-		// An answered read remains valid at the same head; a pending read is requeued below because
-		// its outbox row may have ended while the pull request was closed.
-		pr.ForwardRead = recorded.ForwardRead
+		// The moves owed or judged stay: a judgement is a fact of its two commits.
+		pr.MoveReads = recorded.MoveReads
 		reopened = true
 	}
 	if s.plan != nil {
@@ -459,11 +458,6 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		}
 	}
 	if reopened {
-		if recorded.Base != "" && recorded.Base != pr.Base {
-			if err := e.retargetApproval(ctx, tx, s, &pr, recorded.Base); err != nil {
-				return intake.Result{}, err
-			}
-		}
 		// A head pushed while closed is the merge landing a synchronize would have recorded.
 		// Record it first so the reopen only requeues an ask and hold for a merge still owed. Both
 		// are read on the scope of the task whose branch the pull request is on
@@ -471,10 +465,11 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		if err := e.mergeForwardLanded(ctx, tx, s, &pr); err != nil {
 			return intake.Result{}, err
 		}
-		if recorded.HeadSHA != pr.HeadSHA || recorded.State != record.PullRequestOpen && pr.ForwardRead != nil && pr.ForwardRead.Answer == nil {
-			if err := e.readForwardMerge(ctx, tx, s, &pr); err != nil {
-				return intake.Result{}, err
-			}
+		if err := e.judgeMove(ctx, tx, s, &pr, recorded.HeadSHA); err != nil {
+			return intake.Result{}, err
+		}
+		if err := e.oweMoveRead(ctx, tx, s, &pr, recorded.HeadSHA); err != nil {
+			return intake.Result{}, err
 		}
 		if err := e.askAtReopen(ctx, tx, s, pr); err != nil {
 			return intake.Result{}, err
@@ -628,16 +623,17 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	if err != nil || !ok {
 		return intake.Result{}, err
 	}
-	if prior.Base != "" && prior.Base != pr.Base {
-		if err := e.retargetApproval(ctx, tx, s, pr, prior.Base); err != nil {
-			return intake.Result{}, err
-		}
-	}
+	// A move is owed its judgement (oweMoveRead), which the merge-state read the move asks for
+	// brings. A change of the base branch resets nothing (spec v117 R13, the owner's answer of
+	// 2026-12-19).
 	if moved {
 		if err := e.mergeForwardLanded(ctx, tx, s, pr); err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.readForwardMerge(ctx, tx, s, pr); err != nil {
+		if err := e.judgeMove(ctx, tx, s, pr, prior.HeadSHA); err != nil {
+			return intake.Result{}, err
+		}
+		if err := e.oweMoveRead(ctx, tx, s, pr, prior.HeadSHA); err != nil {
 			return intake.Result{}, err
 		}
 	}
