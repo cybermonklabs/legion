@@ -2805,7 +2805,6 @@ GROUPS = [
         "TestTheEndOfAJoinCarriesItsAttempt",
         "TestTheEndOfAJoinIsAppliedAsAFact",
         "TestTheEntrySweepAppliesNoFactWhileNoRoleIsBehindItsEntry",
-        "TestTheExchangeConfigurationsReachTheRuntimeAsTheyShould",
         "TestTheExecutorPublishesTheSessionOfARoleTheDeploymentDefines",
         "TestTheGateIsToldTheOperatorsSpendAttributesAlone",
         "TestTheGateProbesWithTheProviderKeysAPaneGets",
