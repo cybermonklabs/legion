@@ -116,9 +116,10 @@ func commonSuffix(a, b []byte) int {
 
 // copy makes the row's scratch copy of the snapshot at one path, so the build cache serves every
 // copy: packages/envoy for a Go row of the envoy module; for a Go row of another module go.work
-// uses (packages/daemon), that module and go.work beside packages/envoy, since it builds against
-// the envoy module through the workspace; and the whole tree (node_modules included) for a Bun
-// row.
+// uses (packages/daemon), go.work and every module it uses beside packages/envoy, since the row's
+// module builds against the envoy module through the workspace and the go command loads no
+// workspace one of whose modules is missing (tools/ is one); and the whole tree (node_modules
+// included) for a Bun row.
 func (g *gate) copy(r *row) (string, error) {
 	copyDir := filepath.Join(g.work, "copy")
 	if err := os.RemoveAll(copyDir); err != nil {
@@ -132,7 +133,16 @@ func (g *gate) copy(r *row) (string, error) {
 		}
 		paths = []string{"packages/envoy"}
 		if mod != "packages/envoy" {
-			paths = append(paths, mod, "go.work")
+			roots, err := workRoots(g.snapshot)
+			if err != nil {
+				return "", err
+			}
+			for _, root := range roots {
+				if root != "packages/envoy" && !strings.HasPrefix(root, "packages/envoy/") {
+					paths = append(paths, root)
+				}
+			}
+			paths = append(paths, "go.work")
 			if fileExists(filepath.Join(g.snapshot, "go.work.sum")) {
 				paths = append(paths, "go.work.sum")
 			}
