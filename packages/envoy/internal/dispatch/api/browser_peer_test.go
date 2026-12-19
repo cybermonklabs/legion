@@ -276,8 +276,8 @@ func (p *syncedPeer) appendToFirstParagraph(t *testing.T, text string) {
 }
 
 // replaceTextAsABrowserDoes can leave a stale unreadable block, unlike doc-edit.
-// The connected peer stays open until the test ends.
-func replaceTextAsABrowserDoes(t *testing.T, documentService *docs.Service, artifactID, find, with string) {
+// The connected peer stays open until the test ends, and is returned for a test that reads its tree.
+func replaceTextAsABrowserDoes(t *testing.T, documentService *docs.Service, artifactID, find, with string) *syncedPeer {
 	t.Helper()
 	peer := connectBrowserPeer(t, documentService, artifactID)
 	testcleanup.Add(t, peer.close)
@@ -288,6 +288,26 @@ func replaceTextAsABrowserDoes(t *testing.T, documentService *docs.Service, arti
 		return nil
 	})
 	peer.barrier(t)
+	return peer
+}
+
+// requireRefusedAsTheReleaseBeforeWritesIt fails t unless the peer's tree, written as the release
+// before writes it (pmdoc.LossyAsBaseBytes), is refused by the parser for reason. That release
+// stored such a tree as it stands; this build stores it in its nearest spelling (pmdoc.Spell), which
+// reads back, so the bytes a document of that release still holds are the release before's.
+func (p *syncedPeer) requireRefusedAsTheReleaseBeforeWritesIt(t *testing.T, reason string) {
+	t.Helper()
+	tree, err := pmdoc.Read(p.doc.GetXmlFragment("prosemirror"))
+	if err != nil {
+		t.Fatalf("read the browser peer's tree: %v", err)
+	}
+	base, err := pmdoc.LossyAsBaseBytes(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pmdoc.ParseForWrite(base, nil); err == nil || !strings.Contains(err.Error(), reason) {
+		t.Fatalf("the browser's text as the release before writes it, %q, returned %v, want its refusal for %q", base, err, reason)
+	}
 }
 
 func replaceInTextRun(node *pmdoc.Node, find, with string) bool {

@@ -576,8 +576,10 @@ func TestADocumentWriteStillTakesADecisionBlockTheBodyRoutesRefuse(t *testing.T)
 		http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 		map[string]any{"body": content}, "alice"), decisionRefusal(2, "ask"))
 
+	// The list's first body, a link reference definition, is a document's own reading: a document
+	// write spells each use inline. A block of HTML is refused in a document as in a body.
 	refused := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/DOCASK/artifacts",
-		map[string]any{"name": "refused.md", "content": decisionRefusedParse[0].body}, "alice")
+		map[string]any{"name": "refused.md", "content": decisionRefusedParse[1].body}, "alice")
 	body := decodeBody[apiErrorBody](t, refused)
 	if refused.Code != http.StatusBadRequest || body.Code == "DECISION_BLOCK_IN_BODY" {
 		t.Fatalf("the document write answered %d %s %q, want the markdown's own refusal",
