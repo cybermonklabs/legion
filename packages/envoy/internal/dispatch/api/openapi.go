@@ -943,7 +943,8 @@ var callerCodes = []apicode.Code{
 //   - every route: the query decoder's (QUERY_KEY_UNKNOWN, INVALID_QUERY, and INVALID_LIMIT and
 //     INVALID_OFFSET where the query pages), the parameter check's (NUL_CHARACTER, INVALID_UTF8,
 //     refuseUnstorableParameters), and the server's own fault (INTERNAL);
-//   - a route without CallerIntrospection that is outside the read class: READ_ONLY_TOKEN;
+//   - a route without CallerIntrospection that is outside the read class, or a read of the class
+//     whose Read.RefuseReadOnly is set: READ_ONLY_TOKEN;
 //     a read without that mark that holds no history (asOfNoHistory), which refuses a token
 //     that carries a cut: AS_OF_TOKEN_NOT_SERVED (the read of several records, asOfMemberReads,
 //     leaves that refusal in each member's body, not the envelope's code list); a route without

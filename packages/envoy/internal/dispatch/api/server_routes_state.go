@@ -4,12 +4,14 @@ import "net/http"
 
 // serverRouteState holds route declarations and the catalogs derived from them at registration.
 type serverRouteState struct {
-	// resultsRefusal and approveRefusal are the messages of every 403 RESULTS_ONLY_TOKEN and 403
-	// APPROVE_ONLY_TOKEN the limited-token gate answers (resultsOnlyRefusal,
-	// approveOnlyRefusalFor), one text for each list on every route that gives it, built by register
-	// from the mounted rows, the approve stamps among them, before any route's handler is.
-	resultsRefusal string
-	approveRefusal string
+	// resultsRefusal, approveRefusal and readOnlyRefusal are the messages of every 403
+	// RESULTS_ONLY_TOKEN, APPROVE_ONLY_TOKEN and READ_ONLY_TOKEN the limited-token gate answers
+	// (resultsOnlyRefusal, approveOnlyRefusalFor, readOnlyRefusalFor), one text for each on every
+	// route that gives it, built by register from the mounted rows, the approve stamps among them,
+	// before any route's handler is.
+	resultsRefusal  string
+	approveRefusal  string
+	readOnlyRefusal string
 	// routeIndex and routeIndexV2 are the routes GET /api/v1 and GET /api/v2 list: each version's
 	// own, rendered once at mount (register).
 	routeIndex   []routeIndexEntry

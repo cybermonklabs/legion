@@ -104,7 +104,7 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 
 	expect("a read-only token about a missing issue",
 		verdictOf("read-only", readOnlyCaller, planned(patch, stepPath{"key": missingIssue}, title)),
-		deniedStep(handlerRefusal{code: apicode.ReadOnlyToken.Name(), message: readOnlyRefusal}))
+		deniedStep(handlerRefusal{code: apicode.ReadOnlyToken.Name(), message: theReadOnlyRefusal}))
 	expect("a token that names its own project about a missing issue",
 		verdictOf("scoped", scoped, planned(patch, stepPath{"key": missingIssue}, title)), outsideScope)
 	expect("a person about a missing issue",
