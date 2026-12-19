@@ -1,35 +1,34 @@
 #!/usr/bin/env bash
 # pr-state: what a pull request's gate is decided from, read from GitHub when the run decides, not
 # from the copy its event carries (dispatch://INFRA-7964/spec#b-r-ci-gate). The `gate` job of
-# .github/workflows/ci.yaml runs it first on each pull_request run (gate.sh), and
-# .github/workflows/ci-approved.yaml after an approval; .github/scripts/ci-targets/gate.py decides
-# from what it writes, and cancel-runs.sh cancels from runs.json.
+# .github/workflows/ci.yaml runs it first on each pull_request run (gate.sh);
+# .github/scripts/ci-targets/gate.py decides from what it writes, and cancel-runs.sh cancels from
+# runs.json.
 #
 # It writes, under <dir>:
-#   pr-state.json   one GraphQL read: the pull request's head, labels, review decision (GitHub's
-#                   reading of its required review, which this repository keeps through later
-#                   pushes), draft flag and state; or {"unread": true, "why": ...} where the read
-#                   failed or answered less than all of it, and the run then tests as with no gate.
+#   pr-state.json   one GraphQL read: the pull request's head and labels; or
+#                   {"unread": true, "why": ...} where the read failed or answered less than all of
+#                   it, and the run then decides as with no gate.
 #   runs.json       one read: the runs of ci.yaml on the pull request's branch, of the pull_request
 #                   event, this repository and this pull request, each with its head, status and
 #                   attempt; or {"unread": true, "why": ...}.
-#   head-runs.json  with --head-runs, or where the pull request carries merge-window:held, and where
-#                   both reads above answered: each plain ci-ok verdict at the current head of a run
-#                   in runs.json, the newest attempt's (one read, `filter=latest`), with its
-#                   conclusion; and each other run of runs.json at that head with its gate decision,
-#                   read from the gate.json of its current attempt's ci-gate-<attempt> artifact
-#                   (never an earlier attempt's, which a re-run's gate replaces), else null;
-#                   or {"unread": true, "why": ...}.
+#   head-runs.json  where the pull request carries merge-window:held, and where both reads above
+#                   answered: each plain ci-ok verdict at the current head of a run in runs.json,
+#                   the newest attempt's (one read, `filter=latest`), with its conclusion; and each
+#                   other run of runs.json at that head with its gate decision, read from the
+#                   gate.json of its current attempt's ci-gate-<attempt> artifact (never an earlier
+#                   attempt's, which a re-run's gate replaces), else null; or
+#                   {"unread": true, "why": ...}.
 # Its API calls: two, and where it reads head-runs.json one more and, for each other run of the
 # head, its current attempt's ci-gate-<attempt> download (one call where it has none, two where it
 # has one). A gate decision of a completed attempt does not change, so it is kept under
 # <dir>/gate-cache and not fetched again.
 #
-# Inputs, from the environment: GH_TOKEN, GITHUB_REPOSITORY, GITHUB_EVENT_PATH (a pull_request or
-# pull_request_review event), GITHUB_RUN_ID, and JOB_TIMEOUT_MINUTES for gh-read.sh's wait. A read
-# that fails writes its unread record and a warning, and exits 0; a missing input exits 1.
+# Inputs, from the environment: GH_TOKEN, GITHUB_REPOSITORY, GITHUB_EVENT_PATH (a pull_request
+# event), GITHUB_RUN_ID, and JOB_TIMEOUT_MINUTES for gh-read.sh's wait. A read that fails writes
+# its unread record and a warning, and exits 0; a missing input exits 1.
 #
-# Usage: pr-state.sh [--head-runs] <dir>
+# Usage: pr-state.sh <dir>
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -42,13 +41,8 @@ source "$script_dir/../gh-read.sh"
 ACTIONS_APP=15368
 HELD_LABEL=merge-window:held
 
-head_runs=
-if [ "${1:-}" = --head-runs ]; then
-  head_runs=yes
-  shift
-fi
 if [ "$#" -ne 1 ]; then
-  echo "usage: $0 [--head-runs] <dir>" >&2
+  echo "usage: $0 <dir>" >&2
   exit 2
 fi
 out=$1
@@ -76,7 +70,7 @@ unread() {
 query='query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      headRefOid isDraft state reviewDecision
+      headRefOid
       labels(first: 100) { totalCount nodes { name } }
     }
   }
@@ -87,8 +81,7 @@ if answer=$(gh_read gh api graphql -f query="$query" -f owner="${GITHUB_REPOSITO
   if state=$(jq -e -c '.data.repository.pullRequest
     | select(.headRefOid | type == "string" and test("^[0-9a-f]{40}$"))
     | select(.labels.totalCount == (.labels.nodes | length))
-    | {head: .headRefOid, draft: .isDraft, state: .state, review_decision: .reviewDecision,
-       labels: [.labels.nodes[].name]}' <<< "$answer" 2> /dev/null); then
+    | {head: .headRefOid, labels: [.labels.nodes[].name]}' <<< "$answer" 2> /dev/null); then
     printf '%s\n' "$state" > "$out/pr-state.json"
   else
     state=
@@ -112,11 +105,10 @@ else
   unread runs.json "GitHub did not answer the list of ci.yaml runs on $branch (gh-read.sh exit $?)"
 fi
 
-held=
-if [ -n "$state" ] && jq -e --arg held "$HELD_LABEL" '.labels | index($held)' <<< "$state" > /dev/null; then held=yes; fi
-[ -n "$head_runs$held" ] || exit 0
-if [ -z "$state" ] || [ -z "$runs" ]; then
-  unread head-runs.json "the pull request's state or its runs could not be read, so its head's runs are not"
+# The head's runs are read only under a hold, which a state that could not be read never shows.
+if [ -z "$state" ] || ! jq -e --arg held "$HELD_LABEL" '.labels | index($held)' <<< "$state" > /dev/null; then exit 0; fi
+if [ -z "$runs" ]; then
+  unread head-runs.json "the pull request's runs could not be read, so its head's runs are not"
   exit 0
 fi
 head=$(jq -r '.head' <<< "$state")
@@ -131,8 +123,8 @@ verdicts=$(jq -c --argjson app "$ACTIONS_APP" --argjson runs "$runs" '[.check_ru
   | select(.run as $run | $runs | any(.id == $run))]' <<< "$checks")
 
 # decision <run> <attempt> <status>: the gate decision that attempt's ci-gate-<attempt> artifact
-# records, or null where it records none (no artifact: another label's run, or a gate job that has
-# not uploaded yet).
+# records, or null where it records none (no artifact: a run of the old workflow that started no
+# gate, or a gate job that has not uploaded yet).
 decision() {
   local cache="$out/gate-cache/$1-$2.json" record='{}' dir
   if [ -f "$cache" ]; then

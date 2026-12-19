@@ -66,8 +66,8 @@ control_mutation() {
       ;;
     guidance-in-generic-prompt)
       mutation_file=packages/daemon/internal/prompts/roles/implementer.md
-      mutation_sed='$s#$#\n\n- **CI lanes (the negative control).** Add a `lane:<output>` label only for a need that the body names.#'
-      mutation_mark='- **CI lanes (the negative control).**'
+      mutation_sed='$s#$#\n\n- **CI tests (the negative control).** A pull request'\''s run starts no test; the merge group or the merge bot'\''s train runs every test that the change reaches before the merge.#'
+      mutation_mark='- **CI tests (the negative control).**'
       mutation_count=1
       ;;
     *) return 1 ;;

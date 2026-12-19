@@ -61,8 +61,8 @@ const parkLockSite = "park"
 // literal's own (funcN, F-rangeN), one in a generic function, whose frame is F[...], or one
 // deferred or started on a goroutine, whose frame is the compiler's wrapper - fails it too, and so
 // do the mutex handed anywhere the guard cannot follow and a mu selected on a value whose type it
-// cannot read. A miss would otherwise make the model panic, and only in the claim model's own job,
-// which the lane:envoy_go_claim_model label gates. The controls in the same run read the same source with one fault
+// cannot read. A miss would otherwise make the model panic, and only in the claim model's own
+// target, api_claim_model_test. The controls in the same run read the same source with one fault
 // planted each - claimKnown renamed; a lock through a local alias; one in a function literal
 // inside a listed method; one in a plain function; the mutex handed to a helper that locks it; a
 // lock in a range over a function; a deferred lock; one in a generic function; and a lock on a

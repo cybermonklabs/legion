@@ -295,8 +295,7 @@ case "$mode" in
     # outer job's name or not), so the caller is read as a whole segment. A segment that merely
     # starts with the caller's id is another caller's,
     # `dispatch-browser-pr` being no `dispatch-browser`. After the caller's segment, the rest of the
-    # name must be one of this workflow's eight jobs, with a complete anchored suffix. The filter
-    # also passes `ask-card`, which no job of this workflow carries now.
+    # name must be one of this workflow's eight jobs, with a complete anchored suffix.
     #
     # `shard-share (3)` becomes `shard-3` and `alone-share (webkit-alone)` becomes `alone-webkit-alone`.
     # `multiprocess`, `verified-github`, `multiprocess-witness`, `embedder`, `visual` and `merge` are
@@ -321,7 +320,7 @@ case "$mode" in
         | select($segments[$at] == $caller) | $segments[$at + 1:] | join(" / ");
       [.[].jobs[]
         | first(.name | after_caller
-            | select(test("^(multiprocess|verified-github|multiprocess-witness|embedder|ask-card|visual|merge|shard-share \\([0-9]+\\)|alone-share \\([^)]*\\))$")))
+            | select(test("^(multiprocess|verified-github|multiprocess-witness|embedder|visual|merge|shard-share \\([0-9]+\\)|alone-share \\([^)]*\\))$")))
           as $job
         | {id, name, conclusion,
             leg: (($job | capture("^shard-share \\((?<n>[0-9]+)\\)$") | "shard-\(.n)")

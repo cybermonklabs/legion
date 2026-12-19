@@ -237,7 +237,6 @@ func TestStagingSetupUsesWorkflowStepIdentityNotMessageWords(t *testing.T) {
 		{"Run docker/login-action@dbcb813823bdd20940b903addbd779551569679f", true},
 		{"Restore the previous build", true},
 		{"Restore the first-rollout build", true},
-		{"Set up Bazel for the selector harnesses", true},
 		{"Install pinned Quint for model replay", true},
 		{"Run ./.github/actions/install-elan", true},
 		{"Check the cache setup contract", false},

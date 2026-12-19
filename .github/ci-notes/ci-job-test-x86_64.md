@@ -18,7 +18,7 @@ Other legs do not resolve or restore those builds.
 A release dispatch names `two-builds-previous` and starts `targets` and `test-x86_64`.
 Only `release-comparison` targets run, with the input inherited as `TWO_BUILDS_PREVIOUS`.
 The same-build scenario has no release-comparison tag and is not selected by this route.
-The two-build work keeps `merge-group-placement`, so it runs on a reached group selection, schedule or applicable dispatch, not a pull request.
+A merge group, train or daily run, and a dispatch of `main` or of `test-x86_64`, runs the two-build work where the graph reaches it; a pull request's run starts no test job.
 The [release workflow notes](release-envoy-listener.md#why-release_publish-dispatches-the-release-comparison-at-the-tag-it-pushed) explain why the explicit previous release is necessary.
 
 ## Why the legs restore go-envoy-test after go-daemon
@@ -37,13 +37,6 @@ Go leaves each module it extracts read-only, and the two entries can hold the sa
 The step between them makes the module cache writable; when the go-daemon restore missed, it does nothing.
 The build cache needs no such step: it is writable, and a build cache output file is named by the hash of its content, so a file both entries hold is the same in each.
 Each run's go-envoy-test restore log shows whether that held: no `Cannot open: File exists` line, and the key it restored.
-
-## Ask-card placement
-
-`//packages/dispatch:e2e_ask_card` is an x86_64 target with `merge-group-excluded`.
-It runs when reached on a pull request, on scheduled full and on named `test-x86_64` dispatches.
-It is excluded from merge groups and authorized trains, and from full runs started by a dispatch of main, including the bypass check's dispatch.
-No new route or label override admits it there.
 
 ## The listener image
 
@@ -66,7 +59,5 @@ No browser target reads the image.
 
 ## Other image builds
 
-The worker image target keeps `merge-group-placement`; the real-cluster sandbox rigs that need a head-built image also retain their group and daily placement.
-It is not a pull-request image build.
-Other image targets use their graph inputs and any separately recorded slow hold rather than inheriting the worker image's placement.
+The worker image target builds where the graph reaches it in a merge group, train or daily run, and on a dispatch of `main` or of `test-x86_64` ([where CI builds it](ci-job-worker-image.md#where-ci-builds-the-worker-image)); a pull request's run, which starts no test job, builds no image.
 CI builds and probes without publishing; the release workflows own publication and attestation.

@@ -6255,7 +6255,7 @@ No command, flag or Job takes its place.
 The standard guardrails hold each migration instead:
 
 - CI lints each `<version>_<name>.up.sql` file a pull request adds under a `migrations` directory of `packages/envoy`, outside `testdata`, with Squawk, a maintained PostgreSQL migration linter.
-  A finding fails the pull request.
+  A finding fails the merge group, so the pull request does not merge.
   CI lints no `.down.sql` file, which an operator runs by hand, and no migration the base already holds.
   `.github/scripts/squawk-migrations.sh` selects those files against the same base as the edited-migrations check.
   It lints a file whose first line is `-- pgmigrate:non-transactional` outside a transaction, and every other file inside one.

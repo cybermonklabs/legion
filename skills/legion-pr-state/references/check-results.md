@@ -30,6 +30,7 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
    Decide no check, review or acceptance there, and tell the architect responsible for independent acceptance.
    Judge implementation proof separately from independent evidence.
    A `ci_check` remains CI's: read its derived result, and never manually run or record it.
+   A `ci_check` names only a job, other than `ci-ok`, that runs on the pull request: one that names `ci-ok` or a test job counts as no result, and its words are wrong, so tell the architect.
    A CI-derived pass counts for both implementer and tester.
 
 3. **Record what the run observed.**
