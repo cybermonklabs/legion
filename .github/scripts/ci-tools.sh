@@ -1365,7 +1365,7 @@ ci_tools__ar_fetch() (
   { set +x; } 2>/dev/null
   local row=$1 dest=$2 kind=$3 base=$4
   local max_time digest registry package version member='' url token_url token token_file='' file='' archive=''
-  local answer status=0 location bytes report
+  local answer status=0 location bytes
   ci_tools__read max_time "$row" max_time || return 1
   ci_tools__read digest "$row" digest || return 1
   case "$kind" in
@@ -1435,10 +1435,10 @@ except (OSError, ValueError, KeyError, TypeError):
   bytes=$(wc -c < "$target") || { printf 'could not count downloaded bytes\n'; return 1; }
   bytes=${bytes//[[:space:]]/}
   if [ -n "$member" ]; then
-    report=$(ci_tools_extract "$archive" "$member" "$file" "$url" 2>/dev/null) || {
+    if ! ci_tools_extract "$archive" "$member" "$file" "$url" >/dev/null 2>&1; then
       printf 'remote archive did not yield the pinned member\n'
       return 1
-    }
+    fi
   fi
   if ! ci_tools__verify_as "$row" "$file" ar-remote "$digest" '' >/dev/null 2>&1; then
     printf 'remote bytes failed digest verification\n'
