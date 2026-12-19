@@ -157,6 +157,9 @@ func CheckNameKey(name string) string {
 
 var githubPullHeadRef = regexp.MustCompile(`^refs/pull/([1-9][0-9]*)/head$`)
 
+// ciNumbers is the pull requests a check run or check suite names: the numbers of its
+// pull_requests list, or, where that lists none, the number of a refs/pull/<n>/head head branch,
+// which a check suite GitHub runs on a pull request's head carries even where the list is empty.
 func ciNumbers(prs []GithubPullRequestRef, branch string) []string {
 	var numbers []string
 	for _, pr := range prs {
@@ -171,7 +174,23 @@ func ciNumbers(prs []GithubPullRequestRef, branch string) []string {
 	}
 	return numbers
 }
+
+// ciPullRequests is the pull requests a CI delivery's observations go under (ciNumbers), and
+// whether d maps the delivery at all: one that names a pull request where d maps for those pull
+// requests (GithubCIObservations), and one that names none where d is Unattributed
+// (GithubCIUnattributed).
+func (d githubDelivery) ciPullRequests(prs []GithubPullRequestRef, branch string) ([]string, bool) {
+	numbers := ciNumbers(prs, branch)
+	return numbers, (len(numbers) > 0) != d.Unattributed
+}
+
+// fanCI is obs under each pull request of numbers, or obs alone with Number "" where numbers is
+// empty, as for a delivery that names no pull request (GithubCIUnattributed).
 func fanCI(obs CIObservation, numbers []string) []CIObservation {
+	if len(numbers) == 0 {
+		obs.Number = ""
+		return []CIObservation{obs}
+	}
 	out := make([]CIObservation, 0, len(numbers))
 	for _, number := range numbers {
 		obs.Number = number

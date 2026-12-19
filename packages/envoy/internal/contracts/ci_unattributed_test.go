@@ -64,7 +64,7 @@ func TestGithubCIUnattributedMapsADeliveryThatNamesNoPullRequest(t *testing.T) {
 	// attributed is what GithubCIObservations maps body to for the one pull request it names.
 	attributed := func(t *testing.T, event string, body map[string]any) CIObservation {
 		t.Helper()
-		observations := GithubCIObservations(event, body, verdictApp)
+		observations := GithubCIObservations(event, testGithubEvent(event, body), verdictApp)
 		if len(observations) != 1 {
 			t.Fatalf("GithubCIObservations of the same delivery naming #7 = %+v, want one observation", observations)
 		}
@@ -74,7 +74,7 @@ func TestGithubCIUnattributedMapsADeliveryThatNamesNoPullRequest(t *testing.T) {
 		t.Parallel()
 		want := attributed(t, "check_run", unattributedRun(actionsApp, "feature/x", listed))
 		want.Number = ""
-		got, ok := GithubCIUnattributed("check_run", unattributedRun(actionsApp, "feature/x", []any{}), verdictApp)
+		got, ok := GithubCIUnattributed("check_run", testGithubEvent("check_run", unattributedRun(actionsApp, "feature/x", []any{})), verdictApp)
 		if !ok || got != want {
 			t.Fatalf("GithubCIUnattributed = %+v, %t, want %+v, true", got, ok, want)
 		}
@@ -83,7 +83,7 @@ func TestGithubCIUnattributedMapsADeliveryThatNamesNoPullRequest(t *testing.T) {
 		t.Parallel()
 		want := attributed(t, "check_run", unattributedRun(otherApp, "feature/x", listed))
 		want.Number = ""
-		got, ok := GithubCIUnattributed("check_run", unattributedRun(otherApp, "feature/x", []any{}), verdictApp)
+		got, ok := GithubCIUnattributed("check_run", testGithubEvent("check_run", unattributedRun(otherApp, "feature/x", []any{})), verdictApp)
 		if !ok || got != want {
 			t.Fatalf("GithubCIUnattributed = %+v, %t, want %+v, true", got, ok, want)
 		}
@@ -93,7 +93,7 @@ func TestGithubCIUnattributedMapsADeliveryThatNamesNoPullRequest(t *testing.T) {
 		want := attributed(t, "check_suite", unattributedSuite("completed", actionsApp, listed))
 		want.Number = ""
 		want.SuiteListsNoPullRequest = true
-		got, ok := GithubCIUnattributed("check_suite", unattributedSuite("completed", actionsApp, []any{}), verdictApp)
+		got, ok := GithubCIUnattributed("check_suite", testGithubEvent("check_suite", unattributedSuite("completed", actionsApp, []any{})), verdictApp)
 		if !ok || got != want {
 			t.Fatalf("GithubCIUnattributed = %+v, %t, want %+v, true", got, ok, want)
 		}
@@ -124,7 +124,7 @@ func TestGithubCIUnattributedMapsADeliveryThatNamesNoPullRequest(t *testing.T) {
 	for _, row := range none {
 		t.Run(row.name+" maps to nothing", func(t *testing.T) {
 			t.Parallel()
-			if got, ok := GithubCIUnattributed(row.event, row.body, verdictApp); ok {
+			if got, ok := GithubCIUnattributed(row.event, testGithubEvent(row.event, row.body), verdictApp); ok {
 				t.Fatalf("GithubCIUnattributed = %+v, true, want no observation", got)
 			}
 		})
@@ -133,7 +133,7 @@ func TestGithubCIUnattributedMapsADeliveryThatNamesNoPullRequest(t *testing.T) {
 		t.Parallel()
 		body := unattributedRun(actionsApp, "feature/x", []any{})
 		delete(body["check_run"].(map[string]any), "head_sha")
-		if got, ok := GithubCIUnattributed("check_run", body, verdictApp); ok {
+		if got, ok := GithubCIUnattributed("check_run", testGithubEvent("check_run", body), verdictApp); ok {
 			t.Fatalf("GithubCIUnattributed = %+v, true, want no observation", got)
 		}
 	})

@@ -21,8 +21,8 @@ import (
 // each one to its recorded payloads.
 
 // githubDelivery is one GitHub webhook delivery as a mapper reads it: the headers that name it, the
-// body's bytes as GitHub signed them, the ids the receiver gives its envelopes and the two settings
-// a mapper reads. A mapper decodes Body itself, into a struct of the fields it reads, so no mapper
+// body's bytes as GitHub signed them, the ids the receiver gives its envelopes and the settings a
+// mapper reads. A mapper decodes Body itself, into a struct of the fields it reads, so no mapper
 // takes a map[string]any.
 type githubDelivery struct {
 	// Event is the delivery's X-GitHub-Event.
@@ -43,6 +43,9 @@ type githubDelivery struct {
 	// VerdictAppID is the verdict App's id, which a CI observation mapper reads to leave out that
 	// App's own check suites and runs.
 	VerdictAppID string
+	// Unattributed has a CI observation mapper map a delivery that names no pull request to one
+	// observation with Number "", and one that names a pull request to none (GithubCIUnattributed).
+	Unattributed bool
 }
 
 // githubMapper is the function a declaration maps a delivery with: an envelopeMapper or an
@@ -62,7 +65,9 @@ func (envelopeMapper) kind() string { return "envelope" }
 
 // observationMapper maps a delivery to the CI observations the CI store records for it, one for
 // each pull request it names (as GithubCIObservations maps them), and to none for a delivery that
-// records nothing. An error says the body does not decode as the event's.
+// records nothing. For a delivery with Unattributed set it maps one that names no pull request to
+// one observation with Number "", and one that names a pull request to none (as
+// GithubCIUnattributed maps them). An error says the body does not decode as the event's.
 type observationMapper func(delivery githubDelivery) ([]CIObservation, error)
 
 func (observationMapper) kind() string { return "CI observation" }

@@ -172,17 +172,39 @@ func GithubEnvelope(input GithubEnvelopeInput) Envelope {
 	return Envelope{}
 }
 
-// GithubCIObservations extracts the CI observations declared for this decoded event.
+// GithubCIObservations extracts the CI observations declared for this decoded event: one for each
+// pull request the delivery names (ciNumbers). A delivery that names no pull request maps to none
+// here, and GithubCIUnattributed maps it for the records the listener already holds of its commit.
 func GithubCIObservations(event string, body GithubEvent, verdictAppID string) []CIObservation {
-	if body == nil {
+	return githubCIObservationsOf(githubDelivery{Event: event, Parsed: body, VerdictAppID: verdictAppID})
+}
+
+// GithubCIUnattributed maps a check_run or check_suite delivery that names no pull request
+// (neither its pull_requests list nor a refs/pull/<n>/head head branch) to the observation
+// GithubCIObservations would map it to for a pull request, under the same verdict and suite
+// rules, with Number "": the listener records it onto the records it already holds of that commit
+// (cistore.Store.RecordHeld). ok is false where the delivery names a pull request, which
+// GithubCIObservations takes, and where it carries nothing recordable.
+func GithubCIUnattributed(event string, body GithubEvent, verdictAppID string) (CIObservation, bool) {
+	items := githubCIObservationsOf(githubDelivery{Event: event, Parsed: body, VerdictAppID: verdictAppID, Unattributed: true})
+	if len(items) != 1 {
+		return CIObservation{}, false
+	}
+	return items[0], true
+}
+
+// githubCIObservationsOf maps d through the CI observation mapper its event declares, so both
+// mappings above apply the one set of rules that mapper holds.
+func githubCIObservationsOf(d githubDelivery) []CIObservation {
+	if d.Parsed == nil {
 		return nil
 	}
-	for _, d := range githubMappers[event] {
-		mapper, ok := d.Map.(observationMapper)
-		if !ok || !d.Actions.accepts(GithubAction(body)) {
+	for _, declaration := range githubMappers[d.Event] {
+		mapper, ok := declaration.Map.(observationMapper)
+		if !ok || !declaration.Actions.accepts(GithubAction(d.Parsed)) {
 			continue
 		}
-		items, _ := mapper(githubDelivery{Event: event, Parsed: body, VerdictAppID: verdictAppID})
+		items, _ := mapper(d)
 		return items
 	}
 	return nil
