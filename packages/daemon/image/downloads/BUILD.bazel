@@ -1,0 +1,552 @@
+# The worker image's downloaded tools and the files of this repository it ships beside them, one tar
+# per layer that //packages/daemon/image:image composes: layers 4, 5 but for the language servers,
+# 6, 11, 13, 14 and 17, and the downloads and links of layer 9. Each tool comes from its one home:
+# a row of .github/ci-tools.yaml, Oh My Pi's entry there, a row of
+# packages/daemon/image/image.MODULE.bazel, or the Go SDK go.work selects. A tree whose bytes come
+# from a sha256-pinned archive keeps the archive's modes (preserve_mode); every other file takes
+# the mode written here, since no action reads the mode of a file of this repository.
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files", "pkg_mkdirs", "pkg_mklink", "strip_prefix")
+load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
+load("//bazel/go:defs.bzl", "all_files")
+load("//bazel/image:testing.bzl", "tool_binary")
+load("//bazel/sh:defs.bzl", "harness_test")
+load("//packages/daemon/image:constants.bzl", "CHROMIUM_SHA256", "CHROMIUM_VERSION", "GH_EXTENSIONS_DIR")
+load(":defs.bzl", "tree_without")
+
+# The worker image is linux/amd64 only, so each of its targets is skipped on any other platform.
+_LINUX_AMD64 = [
+    "@platforms//os:linux",
+    "@platforms//cpu:x86_64",
+]
+
+_LAYER_VISIBILITY = ["//packages/daemon/image:__subpackages__"]
+
+_EXECUTABLE = pkg_attributes(mode = "0755")
+
+_DOCUMENT = pkg_attributes(mode = "0644")
+
+_BSDTAR = ["@bsd_tar_toolchains//:resolved_toolchain"]
+
+# Layer 4, /opt/go: the Go SDK go.work selects, from MODULE.bazel's worker_go_sdk repository: go,
+# gofmt, pkg/, LICENSE and the whole of src/, the standard library's tests and test data among
+# them, which `go test` of a standard-library package reads. The repository's files leave out the
+# rest of the SDK's root (api/, doc/, lib/, misc/, test/ and the documents at its top), which no go
+# command a role runs needs. go.env is the image's, which go-env.sh writes from the SDK's.
+pkg_files(
+    name = "go_sdk_tree_files",
+    srcs = [
+        "@worker_go_sdk//:LICENSE",
+        "@worker_go_sdk//:files",
+    ],
+    excludes = ["@worker_go_sdk//:go.env"],
+    prefix = "opt/go",
+    strip_prefix = strip_prefix.from_pkg(),
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_tar(
+    name = "go_sdk_tree",
+    srcs = [":go_sdk_tree_files"],
+    preserve_mode = True,
+    target_compatible_with = _LINUX_AMD64,
+)
+
+genrule(
+    name = "go_env",
+    srcs = [
+        "go-env.sh",
+        "@worker_go_sdk//:go.env",
+    ],
+    outs = ["go_env/go.env"],
+    cmd = "bash $(location go-env.sh) $(location @worker_go_sdk//:go.env) $@",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_files(
+    name = "go_env_file",
+    srcs = [":go_env"],
+    attributes = _DOCUMENT,
+    prefix = "opt/go",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_tar(
+    name = "toolchain_go",
+    srcs = [":go_env_file"],
+    target_compatible_with = _LINUX_AMD64,
+    visibility = _LAYER_VISIBILITY,
+    deps = [":go_sdk_tree"],
+)
+
+# Layer 5 but for the language servers, /opt/node: the node row's archive. Its three links are
+# written as links again, since Bazel reads a link of a repository as the file it names, and npm,
+# npx and corepack resolve their modules from where their script lies. The row's file group also
+# takes REPO.bazel, which Bazel writes at the root of every repository and the archive lacks.
+_NODE_LINKS = {
+    "bin/corepack": "../lib/node_modules/corepack/dist/corepack.js",
+    "bin/npm": "../lib/node_modules/npm/bin/npm-cli.js",
+    "bin/npx": "../lib/node_modules/npm/bin/npx-cli.js",
+}
+
+tree_without(
+    name = "node_archive",
+    paths = ["REPO.bazel"] + list(_NODE_LINKS),
+    target_compatible_with = _LINUX_AMD64,
+    tree = "@node_linux_amd64//:tree",
+)
+
+pkg_files(
+    name = "node_files",
+    srcs = [":node_archive"],
+    prefix = "opt/node",
+    strip_prefix = strip_prefix.from_pkg(),
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_tar(
+    name = "node_tree",
+    srcs = [":node_files"],
+    preserve_mode = True,
+    target_compatible_with = _LINUX_AMD64,
+)
+
+[
+    pkg_mklink(
+        name = "node_link_" + path.rpartition("/")[2],
+        link_name = "opt/node/" + path,
+        target = target,
+        target_compatible_with = _LINUX_AMD64,
+    )
+    for path, target in _NODE_LINKS.items()
+]
+
+pkg_tar(
+    name = "toolchain_node",
+    srcs = [":node_link_" + path.rpartition("/")[2] for path in _NODE_LINKS],
+    target_compatible_with = _LINUX_AMD64,
+    visibility = _LAYER_VISIBILITY,
+    deps = [":node_tree"],
+)
+
+# Layer 6, /opt/aws-cli: the layout the AWS CLI's own aws/install writes, read from the pinned zip,
+# under a directory named by the row's version: dist/ copied whole, bin/aws and bin/aws_completer
+# linked into it, v2/current linked to the version's directory by its absolute path, and the
+# install.json the installer writes, which names the directory it installed into and the one it
+# linked aws into, /usr/local/bin.
+_AWS_CLI_INSTALL = """
+set -eu
+version=$$(cat $(location @aws_cli_linux_amd64//:version))
+case "$$version" in
+  "" | *[!0-9.]*)
+    echo "aws_cli_install: the AWS CLI row's VERSION is '$$version', which is no version of digits and dots" >&2
+    exit 1
+    ;;
+esac
+v=opt/aws-cli/v2/$$version
+printf '%s\\n' "$$v" > $(location aws_cli_version_dir.txt)
+work=$$(mktemp -d)
+printf '{\\n  "install_dir": "/opt/aws-cli",\\n  "bin_dir": "/usr/local/bin"\\n}\\n' > $$work/install.json
+{
+  echo '#mtree'
+  for dir in opt/aws-cli opt/aws-cli/v2 $$v $$v/bin; do
+    echo "$$dir type=dir uid=0 gid=0 mode=0755 time=0"
+  done
+  for exe in aws aws_completer; do
+    echo "$$v/bin/$$exe type=link uid=0 gid=0 mode=0777 time=0 link=../dist/$$exe"
+  done
+  echo "$$v/dist/awscli/data/install.json type=file uid=0 gid=0 mode=0644 time=0 contents=$$work/install.json"
+  echo "opt/aws-cli/v2/current type=link uid=0 gid=0 mode=0777 time=0 link=/$$v"
+} > $$work/spec
+$(BSDTAR_BIN) -cf $(location aws_cli_install.tar) --format=gnutar @$$work/spec
+rm -r $$work
+"""
+
+genrule(
+    name = "aws_cli_install",
+    srcs = ["@aws_cli_linux_amd64//:version"],
+    outs = [
+        "aws_cli_install.tar",
+        "aws_cli_version_dir.txt",
+    ],
+    cmd = _AWS_CLI_INSTALL,
+    target_compatible_with = _LINUX_AMD64,
+    toolchains = _BSDTAR,
+)
+
+pkg_files(
+    name = "aws_cli_dist_files",
+    srcs = ["@aws_cli_linux_amd64//:dist"],
+    strip_prefix = strip_prefix.from_pkg("aws"),
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_tar(
+    name = "aws_cli_dist",
+    srcs = [":aws_cli_dist_files"],
+    package_dir_file = ":aws_cli_version_dir.txt",
+    preserve_mode = True,
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_tar(
+    name = "toolchain_aws",
+    target_compatible_with = _LINUX_AMD64,
+    visibility = _LAYER_VISIBILITY,
+    deps = [
+        ":aws_cli_dist",
+        ":aws_cli_install.tar",
+    ],
+)
+
+# Layer 9's downloads and links: uv and uvx, kubectl, yq, jq at /usr/bin where Debian's package put
+# it, agent-browser, the chromium launcher and its pin, and the /usr/local/bin link of each tool of
+# /opt but the language servers', which layer 5 holds, and az, which the azure-cli tar holds.
+pkg_files(
+    name = "small_programs",
+    srcs = [
+        "@kubectl_linux_amd64//file",
+        "@uv_linux_amd64//:uv",
+        "@uvx_linux_amd64//:uvx",
+        "@yq_linux_amd64//:yq",
+    ],
+    attributes = _EXECUTABLE,
+    prefix = "usr/local/bin",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_files(
+    name = "jq",
+    srcs = ["@jq_linux_amd64//:jq"],
+    attributes = _EXECUTABLE,
+    prefix = "usr/bin",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+# agent-browser finds its skills in the parent of its binary's directory, so the package's
+# skill-data/ and skills/ sit beside bin/.
+pkg_files(
+    name = "agent_browser_programs",
+    srcs = [
+        "//packages/daemon:docker/agent-browser/agent-browser",
+        "@agent_browser_linux_amd64//:agent-browser-linux-x64",
+    ],
+    attributes = _EXECUTABLE,
+    prefix = "opt/agent-browser/bin",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_files(
+    name = "agent_browser_package_files",
+    srcs = [
+        "@agent_browser_package//:LICENSE",
+        "@agent_browser_package//:skill_data",
+        "@agent_browser_package//:skills",
+    ],
+    attributes = _DOCUMENT,
+    prefix = "opt/agent-browser",
+    strip_prefix = strip_prefix.from_pkg(),
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_files(
+    name = "chromium_launcher",
+    srcs = [
+        "//packages/daemon:docker/chromium/chromium",
+        "//packages/daemon:docker/chromium/chromium-install",
+    ],
+    attributes = _EXECUTABLE,
+    prefix = "opt/chromium-launcher/bin",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+# The pin the launcher installs Chrome by on its first real launch, and the version probes read.
+write_file(
+    name = "chromium_pin",
+    out = "chromium-launcher/pin",
+    content = [
+        "CHROMIUM_VERSION=" + CHROMIUM_VERSION,
+        "CHROMIUM_SHA256=" + CHROMIUM_SHA256,
+        "",
+    ],
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_files(
+    name = "chromium_pin_file",
+    srcs = [":chromium_pin"],
+    attributes = pkg_attributes(mode = "0444"),
+    prefix = "opt/chromium-launcher",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+_TOOLCHAIN_LINKS = {
+    "agent-browser": "/opt/agent-browser/bin/agent-browser",
+    "aws": "/opt/aws-cli/v2/current/bin/aws",
+    "aws_completer": "/opt/aws-cli/v2/current/bin/aws_completer",
+    "bq": "/opt/google-cloud-sdk/bin/bq",
+    "chromium": "/opt/chromium-launcher/bin/chromium",
+    "corepack": "/opt/node/bin/corepack",
+    "gcloud": "/opt/google-cloud-sdk/bin/gcloud",
+    "go": "/opt/go/bin/go",
+    "gofmt": "/opt/go/bin/gofmt",
+    "node": "/opt/node/bin/node",
+    "npm": "/opt/node/bin/npm",
+    "npx": "/opt/node/bin/npx",
+    "pnpm": "/opt/node/lib/node_modules/corepack/dist/pnpm.js",
+    "pnpx": "/opt/node/lib/node_modules/corepack/dist/pnpx.js",
+    "yarn": "/opt/node/lib/node_modules/corepack/dist/yarn.js",
+    "yarnpkg": "/opt/node/lib/node_modules/corepack/dist/yarnpkg.js",
+}
+
+[
+    pkg_mklink(
+        name = "link_" + name,
+        link_name = "usr/local/bin/" + name,
+        target = target,
+        target_compatible_with = _LINUX_AMD64,
+    )
+    for name, target in _TOOLCHAIN_LINKS.items()
+]
+
+pkg_tar(
+    name = "toolchain_small_downloads",
+    srcs = [
+        ":agent_browser_package_files",
+        ":agent_browser_programs",
+        ":chromium_launcher",
+        ":chromium_pin_file",
+        ":jq",
+        ":small_programs",
+    ] + [":link_" + name for name in _TOOLCHAIN_LINKS],
+    target_compatible_with = _LINUX_AMD64,
+    visibility = _LAYER_VISIBILITY,
+)
+
+# Layer 11: Bun, jj, gh and its gh-stack extension, mise, and bazelisk as bazel with the Bazel
+# .bazelversion pins in /opt/bazelisk, bazelisk's home, which ~/.bazeliskrc names, laid out as
+# bazelisk reads it: downloads/sha256/<sha256>/bin/bazel, and
+# downloads/metadata/bazelbuild/bazel-<version>-linux-x86_64 holding that sha256, so bazelisk runs
+# that Bazel and downloads none. The tar writes no parent directory: /home/legion is the runtime
+# user's, at the base's home mode, and a parent entry here would give it to root.
+pkg_files(
+    name = "tools_programs",
+    srcs = [
+        "@bazelisk_linux_amd64//:bazelisk",
+        "@bun//:bun",
+        "@gh_linux_amd64//:bin/gh",
+        "@jj_linux_amd64//:jj",
+        "@mise_linux_amd64//:mise",
+    ],
+    attributes = _EXECUTABLE,
+    prefix = "usr/local/bin",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_mklink(
+    name = "bunx_link",
+    link_name = "usr/local/bin/bunx",
+    target = "bun",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_mklink(
+    name = "bazel_link",
+    link_name = "usr/local/bin/bazel",
+    target = "bazelisk",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+# gh-stack as gh lays out an extension it installs: a directory gh-stack holding the executable.
+pkg_mkdirs(
+    name = "gh_extensions_dirs",
+    dirs = [
+        GH_EXTENSIONS_DIR,
+        GH_EXTENSIONS_DIR + "/gh-stack",
+    ],
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_files(
+    name = "gh_stack",
+    srcs = ["@gh_stack_linux_amd64//:gh-stack"],
+    attributes = _EXECUTABLE,
+    prefix = GH_EXTENSIONS_DIR + "/gh-stack",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+write_file(
+    name = "bazeliskrc_content",
+    out = "bazeliskrc",
+    content = [
+        "BAZELISK_HOME=/opt/bazelisk",
+        "",
+    ],
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_files(
+    name = "bazeliskrc_file",
+    srcs = [":bazeliskrc_content"],
+    attributes = _DOCUMENT,
+    renames = {":bazeliskrc_content": "home/legion/.bazeliskrc"},
+    target_compatible_with = _LINUX_AMD64,
+)
+
+_BAZELISK_HOME = """
+set -eu
+read -r _ version digest < $(location @bazel_linux_amd64//:ci_tools_row.txt)
+case "$$digest" in
+  "" | *[!0-9a-f]*)
+    echo "bazelisk_home: the bazel row names '$$digest', which is no sha256" >&2
+    exit 1
+    ;;
+esac
+work=$$(mktemp -d)
+printf '%s' "$$digest" > $$work/sha256
+d=opt/bazelisk/downloads
+{
+  echo '#mtree'
+  for dir in opt/bazelisk $$d $$d/metadata $$d/metadata/bazelbuild $$d/sha256 $$d/sha256/$$digest $$d/sha256/$$digest/bin; do
+    echo "$$dir type=dir uid=0 gid=0 mode=0755 time=0"
+  done
+  echo "$$d/metadata/bazelbuild/bazel-$$version-linux-x86_64 type=file uid=0 gid=0 mode=0644 time=0 contents=$$work/sha256"
+  echo "$$d/sha256/$$digest/bin/bazel type=file uid=0 gid=0 mode=0755 time=0 contents=$(location @bazel_linux_amd64//:bazel)"
+} > $$work/spec
+$(BSDTAR_BIN) -cf $@ --format=gnutar @$$work/spec
+rm -r $$work
+"""
+
+genrule(
+    name = "bazelisk_home",
+    srcs = [
+        "@bazel_linux_amd64//:bazel",
+        "@bazel_linux_amd64//:ci_tools_row.txt",
+    ],
+    outs = ["bazelisk_home.tar"],
+    cmd = _BAZELISK_HOME,
+    target_compatible_with = _LINUX_AMD64,
+    toolchains = _BSDTAR,
+)
+
+pkg_tar(
+    name = "tools",
+    srcs = [
+        ":bazel_link",
+        ":bazeliskrc_file",
+        ":bunx_link",
+        ":gh_extensions_dirs",
+        ":gh_stack",
+        ":tools_programs",
+    ],
+    create_parents = False,
+    target_compatible_with = _LINUX_AMD64,
+    visibility = _LAYER_VISIBILITY,
+    deps = [":bazelisk_home"],
+)
+
+# Layer 13, /opt/omp: Oh My Pi's archive, which holds bin/omp alone.
+pkg_files(
+    name = "omp_files",
+    srcs = ["@omp_linux_amd64//:bin/omp"],
+    attributes = _EXECUTABLE,
+    prefix = "opt/omp",
+    strip_prefix = strip_prefix.from_pkg(),
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_tar(
+    name = "omp",
+    srcs = [":omp_files"],
+    target_compatible_with = _LINUX_AMD64,
+    visibility = _LAYER_VISIBILITY,
+)
+
+# Layer 14: the script the roles container's launcher runs, root's and read-only, like every
+# program on the image's PATH, so no role rewrites it.
+pkg_files(
+    name = "testpg_files",
+    srcs = ["//packages/daemon:docker/legion-testpg"],
+    attributes = pkg_attributes(mode = "0555"),
+    prefix = "usr/local/bin",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_tar(
+    name = "testpg",
+    srcs = [":testpg_files"],
+    target_compatible_with = _LINUX_AMD64,
+    visibility = _LAYER_VISIBILITY,
+)
+
+# Layer 17: Claude Code's pin, which a Claude role installs from at its launch; the image carries
+# no Claude Code.
+pkg_files(
+    name = "claude_code_pin_files",
+    srcs = [
+        "//packages/daemon:docker/claude-code/package-lock.json",
+        "//packages/daemon:docker/claude-code/package.json",
+    ],
+    attributes = _DOCUMENT,
+    prefix = "opt/legion/claude-code",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_tar(
+    name = "claude_code_pin",
+    srcs = [":claude_code_pin_files"],
+    target_compatible_with = _LINUX_AMD64,
+    visibility = _LAYER_VISIBILITY,
+)
+
+tool_binary(
+    name = "bsdtar",
+    tool = "bsdtar",
+)
+
+# go-env.sh over a go.env of the SDK's shape and a planted one with no GOPROXY= line.
+harness_test(
+    name = "go_env_test",
+    src = "go-env.test.sh",
+    data = ["go-env.sh"],
+)
+
+# Each layer against the paths, owners and modes the image has for them (layers.test.sh says
+# which), with the version and digest the AWS CLI and bazel rows give and the chromium pin of
+# constants.bzl.
+harness_test(
+    name = "layers_test",
+    src = "layers.test.sh",
+    args = [
+        "$(rlocationpath :bsdtar)",
+        "$(rlocationpath @aws_cli_linux_amd64//:version)",
+        "$(rlocationpath @bazel_linux_amd64//:ci_tools_row.txt)",
+        CHROMIUM_VERSION,
+        CHROMIUM_SHA256,
+        "$(rootpath :toolchain_go)",
+        "$(rootpath :toolchain_node)",
+        "$(rootpath :toolchain_aws)",
+        "$(rootpath :toolchain_small_downloads)",
+        "$(rootpath :tools)",
+        "$(rootpath :omp)",
+        "$(rootpath :testpg)",
+        "$(rootpath :claude_code_pin)",
+    ],
+    data = [
+        ":bsdtar",
+        ":claude_code_pin",
+        ":omp",
+        ":testpg",
+        ":toolchain_aws",
+        ":toolchain_go",
+        ":toolchain_node",
+        ":toolchain_small_downloads",
+        ":tools",
+        "@aws_cli_linux_amd64//:version",
+        "@bazel_linux_amd64//:ci_tools_row.txt",
+    ],
+    tags = ["x86_64"],
+    target_compatible_with = _LINUX_AMD64,
+)
+
+all_files()

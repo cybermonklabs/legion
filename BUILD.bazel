@@ -624,6 +624,7 @@ filegroup(
         "//packages/daemon/cmd/legion:all_files",
         "//packages/daemon/image:all_files",
         "//packages/daemon/image/apt:all_files",
+        "//packages/daemon/image/downloads:all_files",
         "//packages/daemon/image/go:all_files",
         "//packages/daemon/image/probes:all_files",
         "//packages/daemon/image/probes/testdata:all_files",
