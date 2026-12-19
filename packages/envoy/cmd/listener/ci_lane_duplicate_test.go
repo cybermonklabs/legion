@@ -401,7 +401,7 @@ func TestTheWebhookListenerReadsAStoredMessageOfTheCIEventsStreamAlone(t *testin
 			t.Fatalf("make %s: %v", name, err)
 		}
 	}
-	ack, err := hub.js.Publish(contracts.CITopicPrefix+"octo-org.octo-repo.workflow_job", []byte("held"), testnats.MaxWait(t))
+	ack, err := hub.js.Publish(contracts.CITopicPrefix+"octo-org.octo-repo.workflow_job", []byte("held"), natsgo.Context(testwait.Context(t)))
 	if err != nil {
 		t.Fatalf("store a message on %s: %v", ciLaneStreamName, err)
 	}

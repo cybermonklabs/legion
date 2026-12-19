@@ -129,13 +129,15 @@ func githubDeliveryGUID(delivery string) bool {
 // The stream's duplicate window also counts the copies the server stores from a direct get or a
 // pull delivery, which keep the headers their requester wrote, so a user that may not publish on
 // the lane can plant a delivery's GUID there, read from the GitHub lane's copy, before this
-// publish. So a duplicate acknowledgement that does not answer the bus's own resend (Resent) is
-// checked: the route reads the copy it names (ciLaneForeignCopy). Its own copy, an earlier attempt
-// of the delivery whose answer was lost, is a duplicate as before. Any other is logged at WARN, and
-// the envelope is published again under its republish id (contracts.CIRepublishMsgID), which
-// readers take as the envelope's own and dedupe by its key; a republish answered as a duplicate is
-// checked the same way, ciLaneChecks checks in all, after which the delivery fails maybe stored
-// (errCILaneUnsettled). A read that fails is a failed publish, answered 503.
+// publish. So every duplicate acknowledgement is checked, one that answers the bus's own resend
+// (Resent) among them, since a user can plant the id while the connection is down: the route reads
+// the copy it names (ciLaneForeignCopy). Its own copy is an earlier attempt of the delivery whose
+// answer was lost, a duplicate as before, or under Resent this publish's first send, stored. Any
+// other is logged at WARN, and the envelope is published again under its republish id
+// (contracts.CIRepublishMsgID), which readers take as the envelope's own and dedupe by its key; a
+// republish answered as a duplicate is checked the same way, ciLaneChecks checks in all, after
+// which the delivery fails maybe stored (errCILaneUnsettled). A read that fails is a failed
+// publish, answered 503.
 func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, delivery, event, action string, payload map[string]any, raw []byte) bool {
 	count := func(result string) {
 		o.ciCounted.Inc([2]string{"event", event}, [2]string{"action", action}, [2]string{"result", result})
@@ -167,7 +169,7 @@ func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter,
 		return false
 	}
 	msgID := item.SourceEventID
-	for checks := 1; ack.Duplicate && !ack.Resent; checks++ {
+	for checks := 1; ack.Duplicate; checks++ {
 		var why string
 		stored, err := o.ciLane.StoredCI(ctx, ack.Sequence)
 		switch {
@@ -180,7 +182,7 @@ func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter,
 			why = ciLaneForeignCopy(stored, item, msgID)
 		}
 		if why == "" {
-			if result != ciLaneRepublished {
+			if !ack.Resent && result != ciLaneRepublished {
 				result = ciLaneDuplicate
 			}
 			break
