@@ -68,6 +68,8 @@ WITH_INFRA=1 build_all || exit 70
 (cd "$ENVOY" && go build -o "$BIN/intake" ./loadtest/cmd/cilane-intake) || exit 70
 sha256sum "$BIN/envoy-dispatch" "$BIN/intake" | tee -a "$OUT/binaries.sha256"
 "$BIN/hub" schema -schema "$HERE/rates.schema.json" -file "$RATES" || exit 64
+# The replay: webhook-replay before #10669 moved it into cilanehub, cilanehub replay after.
+if [ -x "$BIN/replay" ]; then REPLAY=("$BIN/replay"); else REPLAY=("$BIN/hub" replay); fi
 
 if r -e '.corpus' > /dev/null; then
   (cd "$ENVOY" && "$BIN/corpus" -mix "$ENVOY/$(r .corpus.mix)" -seed "$(r '.corpus.seed // 1')" -out "$DATA/corpus") > "$OUT/corpus.log" 2>&1 || {
@@ -245,7 +247,7 @@ start_phase() {
   REPLAY_PID=0
   if [ ${#ARGS[@]} -gt 0 ]; then
     log "replay $phase: ${ARGS[*]} -duration $dur"
-    taskset -c "$RCPU" "$BIN/replay" -url "$URL" -secret-file "$DATA/secret" -duration "$dur" -concurrency "$(r '.concurrency // 512')" \
+    taskset -c "$RCPU" "${REPLAY[@]}" -url "$URL" -secret-file "$DATA/secret" -duration "$dur" -concurrency "$(r '.concurrency // 512')" \
       -sent "$DATA/$phase-sent.jsonl" "${ARGS[@]}" > "$OUT/$phase-replay.txt" 2>&1 &
     REPLAY_PID=$!
   else
@@ -279,15 +281,17 @@ end_phase() {
   mapfile -t KINDS < <(r --argjson p "$p" '[(.phases[$p].classes // [])[] | select(.lane != false) | .event] | unique | .[]')
   "$BIN/hub" verify -dir "$H/cfg" -sent "$sent" -bodies "$BODY_DIRS" -from-seq "$((CI0 + 1))" -start-bytes "$CB0" \
     -notif-from-seq "$((NO0 + 1))" -kinds "$(IFS=,; echo "${KINDS[*]}")" -out "$OUT/$phase-verify.json" | tee "$OUT/$phase-verify.txt"
-  jq -c '{stream_first_seq, stream_msgs, stream_bytes, phase_bytes, by_kind}' "$OUT/$phase-verify.json"
+  # The rig's verify writes its stream counts under .counts (#10669 before its replay moved into
+  # cilanehub) or .stream, and each kind's verdict under .verdicts or .kinds.
+  jq -c '(.stream // .counts) as $s | {stream_msgs: (.stream_msgs // $s.msgs), phase_bytes: (.phase_bytes // $s.phase_bytes), by_kind: (.by_kind // (.kinds | map_values({msgs, flood_msgs, verdict})))}' "$OUT/$phase-verify.json"
   for kind in "${KINDS[@]}"; do
-    gate "$p" "$kind-stored-once" "$(jq -r --arg k "$kind" '.verdicts[$k] // "UNKNOWN"' "$OUT/$phase-verify.json")" "$(grep "^verify: $kind: " "$OUT/$phase-verify.txt")"
+    gate "$p" "$kind-stored-once" "$(jq -r --arg k "$kind" '.kinds[$k].verdict // .verdicts[$k] // "UNKNOWN"' "$OUT/$phase-verify.json")" "$(grep "^verify: $kind: " "$OUT/$phase-verify.txt")"
   done
   if [ "$REPLAY_PID" != 0 ]; then
     gate "$p" no-5xx "$(! grep -qE '^status: .* (5[0-9][0-9]|error) ' "$OUT/$phase-stats.txt" && grep -q '^status: ' "$OUT/$phase-stats.txt"; echo $?)" "$(grep -E '^status:' "$OUT/$phase-stats.txt" | tr '\n' ';')"
     gate "$p" schedule "$rc" "the replay issued every scheduled send of each class and every answer was 2xx (exit $rc)"
   fi
-  gate "$p" no-stray-or-double "$(jq -e '.counts.stored_id_not_sent == 0 and .counts.ids_stored_more_than_once == 0' "$OUT/$phase-verify.json" > /dev/null; echo $?)" "$(jq -c '{stored_id_not_sent: .counts.stored_id_not_sent, stored_id_not_a_delivery: .counts.stored_id_not_a_delivery, ids_stored_more_than_once: .counts.ids_stored_more_than_once}' "$OUT/$phase-verify.json")"
+  gate "$p" no-stray-or-double "$(jq -e '(.stream // .counts) | .stored_id_not_sent == 0 and .ids_stored_more_than_once == 0' "$OUT/$phase-verify.json" > /dev/null; echo $?)" "$(jq -c '(.stream // .counts) | {stored_id_not_sent, stored_id_not_a_delivery, ids_stored_more_than_once}' "$OUT/$phase-verify.json")"
 }
 
 taskset -c "$RCPU" "$BIN/hub" sample -dir "$H/cfg" -out "$OUT/load-samples.jsonl" -listener-pid "$LPID" -nats-pids "$(join "${NPID[@]}")" -every 5s > "$OUT/load-sample.log" 2>&1 &
