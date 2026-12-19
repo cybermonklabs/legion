@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { ConversationPage, StoredSend } from "./live-conversation-browser";
 import { type Check, checkPhase, type Report } from "./live-conversation-check";
 import { type CodexDelivery, cardCase, personCase, userMessageOf } from "./live-conversation-codex";
-import { inboxItems } from "./live-conversation-hook-hold";
+import { inboxItems } from "./live-conversation-codex-inbox";
 import {
   type NativeCodex,
   type NativeCodexThread,

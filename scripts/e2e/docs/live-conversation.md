@@ -668,26 +668,6 @@ Always await `close()` in the owner's `finally` block: it stops all sockets and 
 Evidence appends are synchronous, so no writes remain buffered when it returns.
 Native voice stop closes only its socket; another native realtime session can connect until the owner closes the backend.
 
-### Two deliveries in one hook context
-
-Step 6 of c-sender-origin needs one PostToolUse context that carries both an agent's card and a person's Dispatch message, on the plugin built from `main` before #6995, which puts each delivery in the session's inbox as it comes.
-Codex runs a tool call's PostToolUse hook each time the call returns, and an `exec_command` returns at its yield even while its command runs, 10 s by default and never later than 30 s (`default_exec_yield_time_ms` in `codex-rs/core/src/tools/handlers/unified_exec.rs`, and `MAX_YIELD_TIME_MS`, to which `clamp_yield_time` clamps any `yield_time_ms`, in `codex-rs/core/src/unified_exec/mod.rs` at rust-v0.171.0).
-A delivery can take 15 to 45 s to reach the inbox, so the two can reach it on either side of a return, and each is then taken by a hook of its own.
-[`lib/live-conversation-hook-hold.ts`](../lib/live-conversation-hook-hold.ts) holds them for one hook, in attempts.
-`holdForOneHook({ inbox, rollout, gates, hold, deliver, note, signal })` takes the session's inbox directory (`<PLUGIN_DATA>/codex-inbox/<thread id, URI-encoded>`), the thread's rollout file, a directory for the gates, and three functions of the caller's.
-Attempt `n` calls `hold(<gates>/gate-<n>)`, which has the running session run `heldCommand(gate)` as one `exec_command` call with `yield_time_ms` 30000: a shell loop that ends once the file `gate` exists.
-Once the rollout holds that call, and only then, the attempt starts the two deliveries, `deliver.card` and `deliver.message`, each of which makes a new delivery and answers its id: the card's listener event id and the person's message's Dispatch message id.
-It starts first the one that took longer to reach the inbox in the attempt before.
-Where both wait in `<inbox>/waiting/` while no tool call of the turn has returned since the held call began, the attempt is reached: it writes the gate, the call returns, and the hook context Codex records for that call must hold the words of both, which the hook took into `<inbox>/taken/`.
-Codex records a PostToolUse hook's context inside the call's dispatch, before the call's output row (`record_additional_contexts` in `codex-rs/core/src/tools/registry.rs` at rust-v0.171.0), as every step-6 rollout of the tester's shows, so the context is the hook context between the held call's row and its own output row.
-Where a call returns first, the attempt is not reached, which counts neither as a pass nor as the defect: it writes the gate, waits until both deliveries have reached the inbox, to measure them, and the next attempt starts with a new gate and new deliveries, at most `HOLD_ATTEMPTS` (4).
-An attempt writes its gate whatever stops it, so a timeout or a stopped run leaves no held command running, and its wait for its deliveries' ids is bounded like its other waits.
-Each attempt, as it ends, goes to `note` and into the answer, with its gate, its held call, the order its deliveries started in, each delivery's id and, in ms from the held call's row, when it started and when it reached the inbox, when a call returned where one did, and whether it was reached, so a reading can tell which rows belong to which attempt.
-The verdict is `one context` where a reached attempt's context carried both, `split` where it did not, which is the defect, and `not reached`, with every attempt's timings, where no attempt had both waiting before its call returned; the answer also holds the reached attempt's items, its context's row, and how many of the two the context carried and the hook took.
-For the second context the caller calls it again.
-Before the next plugin runs, `removeTaken(inbox, { card, message }, destination)` moves out of `<inbox>/taken/` the files of that context's two deliveries, chosen by the card's event id and the message's Dispatch message id from its reached attempt, never by their words, so every earlier context's files stay.
-The rows of [`lib/live-conversation-sender-check.test.ts`](../lib/live-conversation-sender-check.test.ts) that begin `A tool call held on its gate`, `Holding a card and a person's message for one hook`, `An attempt whose call returned before both deliveries waited`, `An attempt that stops before its call returns`, `An attempt's wait for a delivery that never answers` and `A context's taken files are removed` run each verdict, an attempt not reached followed by one reached with the slower delivery first, the gate written when a run stops, the bounded wait, and the removal by ids, on a rollout and an inbox the test writes as Codex and the hook write them, each context before its call's output row.
-
 ### Step 6's driver
 
 [`lib/live-conversation-codex-stages.ts`](../lib/live-conversation-codex-stages.ts) drives step 6 as the `--codex-stages` mode of this driver, on a stack already served with `envoy-session-delivery.sh --serve --real-sessions --codex-plugins-from <first parent of #6995's merge>,<#6995's merge>`, whose banner names each input:
@@ -698,14 +678,21 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --codex-stages "$STA
   --codex-tmux "$TMUX -S $SOCKET" --codex-bin "$CODEX"  # expect exit 0
 ```
 
-`$STACK_EVIDENCE` is the served stack's evidence directory, where the mode finds the thread's rollout, the plugin's state directory and inbox, and writes `codex-next` and `codex-resume`; it takes no other step, starts no stack, and signs in as `--person`, `live-delivery` by default.
+`$STACK_EVIDENCE` is the served stack's evidence directory, where the mode finds the thread's rollout, the plugin's state directory and inbox (`<PLUGIN_DATA>/codex-inbox/<thread id, URI-encoded>`), and writes `codex-next` and `codex-resume`; it takes no other step, starts no stack, and signs in as `--person`, `live-delivery` by default.
 On `main`'s plugin it sends an agent's card, hand-runs `codex queue` of words W and, once that line's turn ended, sends a person's Dispatch message of W, recording the `.queued` records' `afterByte` and both lines' byte offsets.
-It then holds two hook contexts with `holdForOneHook`, each attempt a typed prompt that runs `heldCommand(gate)` once no turn runs, its deliveries an agent's card and a person's Dispatch message, and moves the second context's files out with `removeTaken` by its reached attempt's ids.
-It moves the thread to #6995's plugin (`codex-next`, then `codex-resume`, then Codex's prompt again), hand-runs `codex queue` and sends a card while idle; then to the head's, where it types a line, hand-runs `codex queue`, sends a card and a person's message, and hand-runs that message's words before and after it, each within 30 s of it.
+
+No plugin puts two deliveries in one hook context, since each writes a line only once a hook took the one before, so the step delivers pairs, each delivery in a hook context of its own.
+Codex 0.171.0 runs a call's PostToolUse hook when the call returns with its result, and none for an `exec_command` that yields while its command still runs (`core/src/tools/context.rs:493-496`, `unified_exec.rs:141` and `registry.rs:1025-1042` at rust-v0.171.0; a later `write_stdin` poll runs it once the command ends, `write_stdin.rs:148-153`).
+So a pair (`deliverPair`) types a prompt of six commands that each end inside the 30 s yield, `sleep 20; echo <label>-<n>`, and once the turn's first command is in the rollout sends the agent's card, waits until the inbox holds it waiting and then until a hook took it into `<inbox>/taken/`, and only then sends the person's Dispatch message and waits the same way, as the c-sender-origin run at `02ed0243` did, whose contexts carried card A, message A, card B and message B one each, at bytes 91186, 96040, 100658 and 105515.
+Each delivery is named by its id, the card by its listener event id and the message by its Dispatch message id, and its report records, in ms from the pair's prompt, when it was made, seen waiting and taken.
+Of the hook contexts Codex records in the pair's turn, exactly one must carry each delivery's words and none the other's (`pairContextProblems`); otherwise that delivery fails, naming its id, the contexts that carry it and its timings.
+There are two pairs on `main`'s plugin; before the next plugin runs, `removeTaken(inbox, { card, message }, destination)` moves out of `<inbox>/taken/` the files of the second pair only, chosen by its deliveries' ids, never by their words.
+
+It moves the thread to #6995's plugin (`codex-next`, then `codex-resume`, then Codex's prompt again), hand-runs `codex queue` and sends a card while idle.
+On the head's plugin it delivers one pair and removes that pair's `taken/` files before the reading, so the head plugin's own records name them; then it types a line, hand-runs `codex queue`, sends a card and a person's message, and hand-runs that message's words before and after it, each within 30 s of it.
 Last it pads past one replay with a typed prompt of 110 `exec_command` calls, and keeps the rows live, after a reload, whose replay must pass 200 messages or 512 KiB, and from "Load earlier turns" back to the session's start (`s1-live.json` to `s6-earlier.json`, with screenshots, and `step6.jsonl`) for the step's reading of each row's sender.
-Each hook context's verdict maps to the step as `holdProblems` says: `one context` lets the step go on, `split` fails it as the defect, and `not reached` fails it as no proof, with every attempt's timings.
-The mode exits 0 where both contexts were `one context`, every operation passed and the page logged no error, and 2 otherwise, and writes `codex-stages-report.json` and `codex-stages-trace.zip` in the directory it prints after `Evidence:`.
-`Step 6 goes on only from a hook context that carried both deliveries` in [`lib/live-conversation-sender-check.test.ts`](../lib/live-conversation-sender-check.test.ts) checks that mapping.
+The mode exits 0 where each delivery of the three pairs landed in a hook context of its own, every operation passed and the page logged no error, and 2 otherwise, and writes `codex-stages-report.json` and `codex-stages-trace.zip` in the directory it prints after `Evidence:`.
+`Each delivery of a step-6 pair lands in a hook context of its own` and `A pair's taken files are removed by its deliveries' ids` in [`lib/live-conversation-sender-check.test.ts`](../lib/live-conversation-sender-check.test.ts) check the verdict and the removal.
 
 ## The order of a person's Send
 

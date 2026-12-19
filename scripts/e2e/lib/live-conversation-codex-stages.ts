@@ -5,12 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { isAgentStreamEventId } from "@legion/contracts";
 import { type ConversationPage, withBrowser } from "./live-conversation-browser";
 import { failureStatus, type Report, replaySize } from "./live-conversation-check";
-import {
-  heldCommand,
-  holdForOneHook,
-  type OneHook,
-  removeTaken,
-} from "./live-conversation-hook-hold";
+import { hookContextParts, inboxItems, removeTaken } from "./live-conversation-codex-inbox";
 import { type Fields, fields, readObject, text, waitFor } from "./live-conversation-runtime";
 
 /**
@@ -34,37 +29,57 @@ export type ServedCodexStack = {
 type RolloutLine = { offset: number; row: Fields };
 
 /**
- * Why hook context `context` of step 6 fails, from its hold (`holdForOneHook`): only `one context`
- * lets the step go on; `split` is the defect, and `not reached` proves nothing, so both fail it,
- * the latter with every attempt's timings.
+ * One delivery of a step-6 pair to a running turn: an agent's card, named by its listener event
+ * id, or a person's Dispatch message, by its Dispatch message id; its words; and, in ms from the
+ * pair's prompt, when it was made, when the inbox first held it waiting, and when a hook took it.
  */
-export function holdProblems(context: number, found: OneHook): string[] {
-  if (found.verdict === "one context") return [];
-  if (found.verdict === "split") {
-    return [
-      `hook context ${context}: the hook carried ${found.carried} and took ${found.took} of the card and the person's message, not both in one context`,
-    ];
+export type PairDelivery = {
+  path: "card" | "message";
+  id: string;
+  words: string;
+  sent: number;
+  waited?: number;
+  taken?: number;
+};
+
+/**
+ * Why `delivery`'s hook context fails: of the hook contexts Codex recorded in the pair's turn
+ * (`contexts`, each by its rollout byte offset and its words), exactly one must carry the
+ * delivery's words, and that one no other delivery's of `pair`, since every plugin writes a line
+ * only once a hook took the one before. A failure names the delivery's id and its timings.
+ */
+export function pairContextProblems(
+  delivery: PairDelivery,
+  pair: readonly PairDelivery[],
+  contexts: readonly { offset: number; words: string }[]
+): string[] {
+  const named = `the ${delivery.path} ${delivery.id}`;
+  const timings = `made at ${delivery.sent} ms, waiting at ${delivery.waited ?? "never"} ms, taken at ${delivery.taken ?? "never"} ms`;
+  const carrying = contexts.filter(({ words }) => words.includes(delivery.words));
+  const [context] = carrying;
+  if (context === undefined || carrying.length > 1) {
+    return [`${named}: ${carrying.length} hook contexts carry it, not one (${timings})`];
   }
-  const timings = found.attempts.map(
-    ({ gate, card, message, returned }) =>
-      `${gate}: the card reached the inbox at ${card.arrived ?? "never"} ms, the message at ${message.arrived ?? "never"} ms, a call returned at ${returned ?? "none"} ms`
-  );
+  const others = pair.filter((other) => other !== delivery && context.words.includes(other.words));
+  if (others.length === 0) return [];
+  const also = others.map((other) => `the ${other.path} ${other.id}`).join(", ");
   return [
-    `hook context ${context}: no attempt had both deliveries waiting before its call returned (${timings.join("; ")})`,
+    `${named}: its hook context, at byte ${context.offset}, also carries ${also} (${timings})`,
   ];
 }
 
 /**
  * c-sender-origin step 6 on `stack`: one native Codex thread, with one state directory, on the
  * three plugins the stack installs in turn. On `main`'s: an agent's card, a hand-run `codex queue`
- * of words W and, once that line's turn ended, a person's Dispatch message of W; then two hook
- * contexts that each carry an agent's card and a person's message (`holdForOneHook`), and the
- * second context's `taken/` files removed (`removeTaken`). On #6995's: a hand-run `codex queue`
- * and a card put in while idle. On the head's: a typed message, a hand-run `codex queue`, a card,
- * a person's message, and that message's words hand-run before and after it within 30 s; then
- * padding past one replay. Each stage's rows are kept for the reading, live, after a reload and
- * from "Load earlier turns" back to the session's start; the hold's verdicts (`holdProblems`) and
- * each operation are judged here.
+ * of words W and, once that line's turn ended, a person's Dispatch message of W; then two pairs of
+ * an agent's card and a person's message while a turn runs, each delivery in a hook context of its
+ * own (`deliverPair`), and the second pair's `taken/` files removed (`removeTaken`). On #6995's: a
+ * hand-run `codex queue` and a card put in while idle. On the head's: a pair, its `taken/` files
+ * removed before the reading, a typed message, a hand-run `codex queue`, a card, a person's
+ * message, and that message's words hand-run before and after it within 30 s; then padding past
+ * one replay. Each stage's rows are kept for the reading, live, after a reload and from "Load
+ * earlier turns" back to the session's start; each pair's hook contexts
+ * (`pairContextProblems`) and each operation are judged here.
  */
 async function codexStages(
   view: ConversationPage,
@@ -255,41 +270,89 @@ async function codexStages(
     );
     await log("plugin moved", { to: label });
   };
-  // One hook context: each attempt's held call starts a turn of its own once none runs.
-  const contexts: OneHook[] = [];
-  const hookContext = async (number: number) => {
-    let attempt = 0;
-    const words = (what: string) => `SO6 CTX-${number}-${attempt} ${what}. No reply needed.`;
-    const held = await holdForOneHook({
-      inbox,
-      rollout,
-      gates: evidence,
-      hold: async (gate) => {
-        attempt++;
-        await whenIdle();
-        await type(
-          `SO6 HOLD-${number}-${attempt}. Run this shell command as one exec_command call with yield_time_ms 30000 and run no other tool: ${heldCommand(gate)} Then reply only ACK-HOLD.`
-        );
-      },
-      deliver: { card: () => card(words("card")), message: () => send(words("person message")) },
-      note: (tried) => {
-        void log("hold attempt", { context: number, ...tried });
-      },
-      signal,
-    });
-    contexts.push(held);
-    await log("hook context", { context: number, held });
-    const failures = holdProblems(number, held);
-    reports.push({
-      baseline: "shown",
-      evidence: { hold: held },
-      failures,
-      kind: `hook context ${number}`,
-      operation: "hold an agent's card and a person's message for one hook",
-      phase,
-      ...(failures.length === 0 && { verdict: "shown" as const }),
-    });
+  // A pair: while a turn runs commands that each end inside the 30 s yield, so that each one's
+  // PostToolUse hook runs as it returns, an agent's card and then, once a hook took the card's
+  // line, a person's message, each seen waiting before a later return lets a hook take it.
+  const pairCommands = 6;
+  const deliverPair = async (label: string): Promise<{ card: string; message: string }> => {
     await whenIdle();
+    const floor = (await lines()).at(-1)?.offset ?? -1;
+    const started = performance.now();
+    const at = () => Math.round(performance.now() - started);
+    const commands = Array.from(
+      { length: pairCommands },
+      (_, index) => `"sleep 20; echo ${label}-${index + 1}"`
+    );
+    await type(
+      `SO6 ${label}. Run these ${pairCommands} commands one after another, each as its own exec_command call, waiting for each to finish before the next: ${commands.join(", ")}. Use no other tool. Then reply only ACK-${label}.`
+    );
+    await waitFor(
+      `the ${label} turn's first command`,
+      async () =>
+        (await lines()).some((line) => line.offset > floor && payloadType(line) === "function_call")
+          ? true
+          : undefined,
+      120_000,
+      signal
+    );
+    const pair: PairDelivery[] = [];
+    let failure: string | undefined;
+    for (const path of ["card", "message"] as const) {
+      const words = `SO6 ${label} ${path === "card" ? "card" : "person message"}. No reply needed.`;
+      const sent = at();
+      const id = path === "card" ? await card(words) : await send(words);
+      const delivery: PairDelivery = { path, id, words, sent };
+      pair.push(delivery);
+      const ofIt = (item: Fields) =>
+        text(path === "card" ? item.eventId : item.dispatchMessageId) === id;
+      try {
+        await waitFor(
+          `the ${label} ${path} taken by a hook`,
+          async () => {
+            if (delivery.waited === undefined && (await inboxItems(inbox, "waiting")).some(ofIt)) {
+              delivery.waited = at();
+            }
+            if (!(await inboxItems(inbox, "taken")).some(ofIt)) return undefined;
+            delivery.taken = at();
+            return true;
+          },
+          180_000,
+          signal
+        );
+      } catch (error) {
+        signal.throwIfAborted();
+        failure = `the ${path} ${id}: ${failureStatus(error)}`;
+        break;
+      }
+    }
+    await idleAfter(`SO6 ${label}. Run`, 1, 600_000);
+    const contexts = (await lines()).flatMap((line) => {
+      const parts = line.offset > floor ? hookContextParts(line.row) : [];
+      return parts.length === 0
+        ? []
+        : [{ offset: line.offset, words: parts.map((part) => text(part.text)).join("\n") }];
+    });
+    await log("pair", { label, pair, contexts: contexts.map(({ offset }) => offset), failure });
+    for (const delivery of pair) {
+      const failures = [
+        ...(failure !== undefined && delivery === pair.at(-1) ? [failure] : []),
+        ...pairContextProblems(delivery, pair, contexts),
+      ];
+      reports.push({
+        baseline: "shown",
+        evidence: { delivery, contexts: contexts.map(({ offset }) => offset) },
+        failures,
+        kind: `${label} ${delivery.path} ${delivery.id} hook context`,
+        operation: `deliver the ${label} pair while a turn runs`,
+        phase,
+        ...(failures.length === 0 && { verdict: "shown" as const }),
+      });
+    }
+    const [cardDelivery, messageDelivery] = pair;
+    if (cardDelivery === undefined || messageDelivery === undefined) {
+      throw new Error(`the ${label} pair stopped at its card: ${failure}`);
+    }
+    return { card: cardDelivery.id, message: messageDelivery.id };
   };
 
   await view.open(stack.thread);
@@ -315,19 +378,15 @@ async function codexStages(
       queued,
     });
   });
-  await operation("main's plugin: the first hook context", () => hookContext(1));
-  await operation("main's plugin: the second hook context", () => hookContext(2));
-  await operation("main's plugin: the second context's taken files removed", async () => {
-    const second = contexts[1];
-    const reached = second?.verdict === "not reached" ? undefined : second?.attempts.at(-1);
-    if (reached === undefined)
-      throw new Error("no reached attempt names the second context's files");
-    const moved = await removeTaken(
-      inbox,
-      { card: reached.card.id, message: reached.message.id },
-      join(evidence, "removed-taken")
-    );
-    await log("removed taken", { moved });
+  await operation("main's plugin: the first pair", () => deliverPair("MAIN-1"));
+  let second: { card: string; message: string } | undefined;
+  await operation("main's plugin: the second pair", async () => {
+    second = await deliverPair("MAIN-2");
+  });
+  await operation("main's plugin: the second pair's taken files removed", async () => {
+    if (second === undefined) throw new Error("the second pair names no deliveries");
+    const moved = await removeTaken(inbox, second, join(evidence, "removed-taken-main"));
+    await log("removed taken", { pair: "MAIN-2", moved });
   });
   await operation("main's rows", () => snapshot("s1-live"));
   await operation("move to #6995's plugin", () => nextPlugin("#6995"));
@@ -340,6 +399,14 @@ async function codexStages(
   });
   await operation("#6995's rows", () => snapshot("s2-live"));
   await operation("move to the head's plugin", () => nextPlugin("head"));
+  await operation(
+    "the head's plugin: a pair, its taken files removed before the reading",
+    async () => {
+      const pair = await deliverPair("HEAD");
+      const moved = await removeTaken(inbox, pair, join(evidence, "removed-taken-head"));
+      await log("removed taken", { pair: "HEAD", moved });
+    }
+  );
   await operation("the head's plugin: typed, hand-run, card and person's message", async () => {
     await type("SO6 H typed line. Do not call a tool. Reply only ACK-HT.");
     await idleAfter("SO6 H typed line");
@@ -406,8 +473,9 @@ async function codexStages(
 /**
  * The `--codex-stages` mode of `live-conversation.ts`: c-sender-origin step 6 on the served
  * `stack` (`codexStages`), with one Chromium page, its trace and the step's evidence in a fresh
- * directory under `scratch`. Answers the exit status: 0 where both hook contexts carried both
- * deliveries, every operation passed and the page logged no error, 2 otherwise.
+ * directory under `scratch`. Answers the exit status: 0 where each delivery of the three pairs,
+ * two on `main`'s plugin and one on the head's, landed in a hook context of its own, every
+ * operation passed and the page logged no error, 2 otherwise.
  */
 export async function runCodexStages(
   stack: ServedCodexStack,
@@ -444,7 +512,7 @@ export async function runCodexStages(
   const valid =
     failures.length === 0 &&
     errors.length === 0 &&
-    reports.filter(({ kind }) => kind.startsWith("hook context")).length === 2 &&
+    reports.filter(({ kind }) => kind.endsWith("hook context")).length === 6 &&
     reports.every((report) => report.failures.length === 0);
   const verdict = valid ? "step driven" : "invalid proof";
   await writeFile(

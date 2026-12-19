@@ -1,13 +1,6 @@
 import { expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import {
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { join } from "node:path";
@@ -60,15 +53,8 @@ import {
   sessionStartContexts,
   settledOldPluginRefusals,
 } from "./live-conversation-codex";
-import { holdProblems } from "./live-conversation-codex-stages";
-import {
-  HOLD_ATTEMPTS,
-  type HoldAttempt,
-  heldCommand,
-  holdForOneHook,
-  inboxItems,
-  removeTaken,
-} from "./live-conversation-hook-hold";
+import { inboxItems, removeTaken } from "./live-conversation-codex-inbox";
+import { pairContextProblems } from "./live-conversation-codex-stages";
 import { nativeTurnEnd } from "./live-conversation-native-codex";
 import { appendixAnswer } from "./live-conversation-native-pi";
 import {
@@ -3368,145 +3354,6 @@ test("A native turn ends at its turn/completed, and at its rollout's task_comple
   ).toBeUndefined();
 });
 
-/**
- * A Codex session's rollout and inbox in `directory`, and what Codex and the plugin do there:
- * each attempt's held call becomes a tool call of the turn (`hold`), the plugin puts a delivery in
- * the inbox (`wait`), a PostToolUse hook takes deliveries into a context of their words (`hook`),
- * and a call returns (`returned`): its hook takes `taken`, and Codex records that hook's context
- * inside the call's dispatch, before the call's output row (`record_additional_contexts` in
- * `codex-rs/core/src/tools/registry.rs` at rust-v0.171.0). Attempt `n`'s deliveries are
- * `card-<n>`, named by its listener event, and `message-<n>`, a person's message named by its
- * Dispatch message, which came as an Envoy event too.
- */
-function heldTurn(directory: string) {
-  const inbox = join(directory, "inbox");
-  mkdirSync(join(inbox, "waiting"), { recursive: true });
-  mkdirSync(join(inbox, "taken"));
-  const rollout = join(directory, "rollout.jsonl");
-  writeFileSync(rollout, "");
-  const append = (row: Fields) => appendFileSync(rollout, `${JSON.stringify(row)}\n`);
-  const item = (name: string): Fields =>
-    name.startsWith("card")
-      ? { content: `Envoy message from another session: ${name} words`, eventId: `event-${name}` }
-      : {
-          content: `The person's ${name} words`,
-          dispatchMessageId: `dispatch-${name}`,
-          eventId: `event-carrying-${name}`,
-        };
-  const turn = {
-    inbox,
-    rollout,
-    gates: directory,
-    /** The attempt whose held call came last. */
-    attempt: 0,
-    gate: (attempt: number) => join(directory, `gate-${attempt}`),
-    hold: async (gate: string) => {
-      turn.attempt++;
-      append({
-        type: "response_item",
-        payload: {
-          type: "function_call",
-          name: "exec_command",
-          arguments: JSON.stringify({ cmd: heldCommand(gate) }),
-          call_id: `call-${turn.attempt}`,
-        },
-      });
-    },
-    wait: (name: string) =>
-      writeFileSync(join(inbox, "waiting", `${name}.json`), JSON.stringify(item(name))),
-    returned: (attempt: number, taken: string[] = []) => {
-      if (taken.length > 0) turn.hook(taken);
-      append({
-        type: "response_item",
-        payload: { type: "function_call_output", call_id: `call-${attempt}`, output: "" },
-      });
-    },
-    hook: (names: string[]) => {
-      for (const name of names) {
-        renameSync(join(inbox, "waiting", `${name}.json`), join(inbox, "taken", `${name}.json`));
-      }
-      append({
-        type: "response_item",
-        payload: {
-          type: "message",
-          role: "developer",
-          content: [
-            {
-              type: "input_text",
-              text: ["Delivered:", ...names.map((name) => text(item(name).content))].join("\n\n"),
-            },
-          ],
-          internal_chat_message_metadata_passthrough: {
-            content_item_kinds: ["hooks.additional_context"],
-          },
-        },
-      });
-    },
-    /** Deliveries the plugin puts in the inbox at once, answering their ids. */
-    promptly: {
-      card: async () => {
-        turn.wait(`card-${turn.attempt}`);
-        return `event-card-${turn.attempt}`;
-      },
-      message: async () => {
-        turn.wait(`message-${turn.attempt}`);
-        return `dispatch-message-${turn.attempt}`;
-      },
-    },
-  };
-  return turn;
-}
-
-test("A tool call held on its gate keeps an agent's card and a person's message waiting until one hook context carries both, and names the attempt's ids and timings", async () => {
-  const turn = heldTurn(temporary());
-  const codex = (async () => {
-    await until("the driver to write the gate", () => existsSync(turn.gate(1)));
-    turn.returned(1, ["card-1", "message-1"]);
-  })();
-  const noted: HoldAttempt[] = [];
-  const found = await holdForOneHook({
-    ...turn,
-    deliver: turn.promptly,
-    note: (attempt) => noted.push(attempt),
-    signal: new AbortController().signal,
-  });
-  await codex;
-  expect(found.verdict).toBe("one context");
-  expect(found.attempts).toEqual(noted);
-  expect(noted).toMatchObject([
-    {
-      gate: turn.gate(1),
-      call: { line: 1, callId: "call-1" },
-      order: ["card", "message"],
-      card: { id: "event-card-1" },
-      message: { id: "dispatch-message-1" },
-      reached: true,
-    },
-  ]);
-  expect(noted[0]?.returned).toBeUndefined();
-  expect(noted[0]?.card.arrived).toBeNumber();
-  expect(noted[0]?.message.arrived).toBeNumber();
-});
-
-test("Holding a card and a person's message for one hook fails as the defect where both waited and each takes a hook context of its own", async () => {
-  const turn = heldTurn(temporary());
-  const codex = (async () => {
-    await until("the driver to write the gate", () => existsSync(turn.gate(1)));
-    // The held call's hook takes the card alone, and a later call's hook the person's message.
-    turn.returned(1, ["card-1"]);
-    turn.hook(["message-1"]);
-  })();
-  const found = await holdForOneHook({
-    ...turn,
-    deliver: turn.promptly,
-    note: () => undefined,
-    signal: new AbortController().signal,
-  });
-  await codex;
-  expect(found).toMatchObject({ verdict: "split", carried: 1, context: { line: 2 } });
-  expect(found.attempts.map(({ reached }) => reached)).toEqual([true]);
-});
-
 test("An inbox directory the plugin has not made yet holds no delivery", async () => {
   const missing = join(temporary(), "codex-inbox", "a-thread");
   expect(await inboxItems(missing, "waiting")).toEqual([]);
@@ -3515,170 +3362,71 @@ test("An inbox directory the plugin has not made yet holds no delivery", async (
   expect(await inboxItems(missing, "waiting")).toEqual([{ eventId: "event-card" }]);
 });
 
-test("An attempt whose call returned before both deliveries waited is not reached, and the next starts the slower delivery first with a new gate", async () => {
-  const turn = heldTurn(temporary());
-  // Attempt 1's call returns, as a held command does at its yield, once the card waits and while
-  // the person's message is still on its way, which reaches the inbox only after the driver has
-  // given that attempt up and written its gate; the call's hook takes the card alone.
-  const deliver = {
-    card: async () => {
-      if (turn.attempt > 1) return turn.promptly.card();
-      turn.wait("card-1");
-      turn.returned(1, ["card-1"]);
-      return "event-card-1";
-    },
-    message: async () => (turn.attempt > 1 ? turn.promptly.message() : "dispatch-message-1"),
+test("Each delivery of a step-6 pair lands in a hook context of its own, or fails naming its id, the contexts and its timings", () => {
+  const card = {
+    path: "card" as const,
+    id: "ae2722629f376f55b8be9b274f7fd33c",
+    words: "SO6 MAIN-1 card. No reply needed.",
+    sent: 1500,
+    waited: 14000,
+    taken: 30000,
   };
-  const codex = (async () => {
-    await until("the driver to give attempt 1 up", () => existsSync(turn.gate(1)));
-    turn.wait("message-1");
-    await until("the driver to write attempt 2's gate", () => existsSync(turn.gate(2)));
-    turn.returned(2, ["card-2", "message-2"]);
-  })();
-  const found = await holdForOneHook({
-    ...turn,
-    deliver,
-    note: () => undefined,
-    signal: new AbortController().signal,
-  });
-  await codex;
-  expect(found.verdict).toBe("one context");
-  const [first, second] = found.attempts;
-  expect(first).toMatchObject({ gate: turn.gate(1), reached: false, order: ["card", "message"] });
-  expect(first?.returned).toBeNumber();
-  expect(first?.message.arrived).toBeGreaterThan(first?.card.arrived ?? Number.POSITIVE_INFINITY);
-  expect(second).toMatchObject({
-    gate: turn.gate(2),
-    call: { callId: "call-2" },
-    reached: true,
-    order: ["message", "card"],
-    card: { id: "event-card-2" },
-    message: { id: "dispatch-message-2" },
-  });
-});
-
-test("Holding a card and a person's message for one hook reports not reached, with each attempt's ids and timings, where every call returned before both waited", async () => {
-  const turn = heldTurn(temporary());
-  const found = await holdForOneHook({
-    ...turn,
-    // Each held call returns at once, before either delivery is put in.
-    hold: async (gate) => {
-      await turn.hold(gate);
-      turn.returned(turn.attempt);
-    },
-    deliver: turn.promptly,
-    note: () => undefined,
-    signal: new AbortController().signal,
-  });
-  expect(found.verdict).toBe("not reached");
-  expect(found.attempts.map(({ gate, reached }) => [gate, reached])).toEqual(
-    Array.from({ length: HOLD_ATTEMPTS }, (_, index) => [turn.gate(index + 1), false])
-  );
-  for (const [index, attempt] of found.attempts.entries()) {
-    expect(attempt).toMatchObject({
-      card: { id: `event-card-${index + 1}` },
-      message: { id: `dispatch-message-${index + 1}` },
-    });
-    expect(attempt.returned).toBeNumber();
-    expect(attempt.card.arrived).toBeNumber();
-    expect(attempt.message.arrived).toBeNumber();
-  }
-});
-
-test("An attempt that stops before its call returns still writes its gate, so the session's held command ends", async () => {
-  const turn = heldTurn(temporary());
-  const stop = new AbortController();
-  // Neither delivery reaches the inbox and the call never returns, so the attempt waits until
-  // the run stops it.
-  const nowhere = { card: async () => "event-card-1", message: async () => "dispatch-message-1" };
-  const held = holdForOneHook({
-    ...turn,
-    deliver: nowhere,
-    note: () => undefined,
-    signal: stop.signal,
-  });
-  await until("the attempt's held call", () => readFileSync(turn.rollout, "utf8") !== "");
-  stop.abort(new Error("the run stopped"));
-  await expect(held).rejects.toThrow("the run stopped");
-  expect(existsSync(turn.gate(1))).toBe(true);
-});
-
-test("An attempt's wait for a delivery that never answers its id ends with the run, not with the delivery", async () => {
-  const turn = heldTurn(temporary());
-  const stop = new AbortController();
-  // The held call returns at once, so the attempt writes its gate and then waits for its
-  // deliveries' ids, and the person's message never answers its own.
-  const held = holdForOneHook({
-    ...turn,
-    hold: async (gate) => {
-      await turn.hold(gate);
-      turn.returned(turn.attempt);
-    },
-    deliver: { card: turn.promptly.card, message: () => new Promise<string>(() => undefined) },
-    note: () => undefined,
-    signal: stop.signal,
-  });
-  await until("the driver to write the gate", () => existsSync(turn.gate(1)));
-  stop.abort(new Error("the run stopped"));
-  await expect(held).rejects.toThrow("the run stopped");
-});
-
-test("Step 6 goes on only from a hook context that carried both deliveries, and fails a split one and an unreached one with each attempt's timings", () => {
-  const attempt: HoldAttempt = {
-    gate: "/evidence/gate-1",
-    call: { line: 4, callId: "call-1" },
-    order: ["card", "message"],
-    card: { id: "event-card-1", started: 0, arrived: 1200 },
-    message: { id: "dispatch-message-1", started: 3 },
-    returned: 900,
-    reached: false,
+  const message = {
+    path: "message" as const,
+    id: "3bef1d7a-8259-433e-bf81-02dc48de8784",
+    words: "SO6 MAIN-1 person message. No reply needed.",
+    sent: 30500,
+    waited: 41000,
+    taken: 52000,
   };
-  const context = { line: 5, type: "response_item" };
-  const reached = { ...attempt, reached: true, returned: undefined };
+  const pair = [card, message];
+  const context = (offset: number, ...said: string[]) => ({
+    offset,
+    words: ["Messages delivered to this session while it worked:", ...said].join("\n\n"),
+  });
+  // The run at 02ed0243: the card's context at byte 91186 and the message's at 96040.
+  const apart = [context(91186, card.words), context(96040, message.words)];
+  expect(pairContextProblems(card, pair, apart)).toEqual([]);
+  expect(pairContextProblems(message, pair, apart)).toEqual([]);
+  // Both in one context.
+  expect(pairContextProblems(card, pair, [context(91186, card.words, message.words)])).toEqual([
+    "the card ae2722629f376f55b8be9b274f7fd33c: its hook context, at byte 91186, also carries the message 3bef1d7a-8259-433e-bf81-02dc48de8784 (made at 1500 ms, waiting at 14000 ms, taken at 30000 ms)",
+  ]);
+  // In no context, as where the turn ended first, and in two.
+  const late = { ...message, taken: undefined };
+  expect(pairContextProblems(late, pair, [context(91186, card.words)])).toEqual([
+    "the message 3bef1d7a-8259-433e-bf81-02dc48de8784: 0 hook contexts carry it, not one (made at 30500 ms, waiting at 41000 ms, taken at never ms)",
+  ]);
   expect(
-    holdProblems(1, {
-      verdict: "one context",
-      attempts: [reached],
-      held: [],
-      context,
-      carried: 2,
-      took: 2,
-    })
-  ).toEqual([]);
-  expect(
-    holdProblems(2, {
-      verdict: "split",
-      attempts: [reached],
-      held: [],
-      context,
-      carried: 1,
-      took: 2,
-    })
+    pairContextProblems(card, pair, [context(91186, card.words), context(96040, card.words)])
   ).toEqual([
-    "hook context 2: the hook carried 1 and took 2 of the card and the person's message, not both in one context",
-  ]);
-  expect(holdProblems(1, { verdict: "not reached", attempts: [attempt] })).toEqual([
-    "hook context 1: no attempt had both deliveries waiting before its call returned (/evidence/gate-1: the card reached the inbox at 1200 ms, the message at never ms, a call returned at 900 ms)",
+    "the card ae2722629f376f55b8be9b274f7fd33c: 2 hook contexts carry it, not one (made at 1500 ms, waiting at 14000 ms, taken at 30000 ms)",
   ]);
 });
 
-test("A context's taken files are removed by its deliveries' ids, never by their words", async () => {
-  const turn = heldTurn(temporary());
-  for (const name of ["card-1", "message-1", "card-2", "message-2"]) turn.wait(name);
-  turn.hook(["card-1", "message-1", "card-2", "message-2"]);
-  // An earlier context's card that quotes the second context's words stays.
-  writeFileSync(
-    join(turn.inbox, "taken", "quoting.json"),
-    JSON.stringify({ content: "card-2 words, message-2 words", eventId: "event-card-0" })
-  );
-  const removed = join(turn.gates, "removed-taken");
+test("A pair's taken files are removed by its deliveries' ids, never by their words", async () => {
+  const inbox = join(temporary(), "inbox");
+  mkdirSync(join(inbox, "taken"), { recursive: true });
+  const taken = (name: string, item: Fields) =>
+    writeFileSync(join(inbox, "taken", `${name}.json`), JSON.stringify(item));
+  for (const pair of [1, 2]) {
+    taken(`card-${pair}`, { content: `card-${pair} words`, eventId: `event-card-${pair}` });
+    taken(`message-${pair}`, {
+      content: `message-${pair} words`,
+      dispatchMessageId: `dispatch-message-${pair}`,
+      eventId: `event-carrying-message-${pair}`,
+    });
+  }
+  // An earlier pair's card that quotes the second pair's words stays.
+  taken("quoting", { content: "card-2 words, message-2 words", eventId: "event-card-0" });
+  const removed = join(inbox, "..", "removed-taken");
   const moved = await removeTaken(
-    turn.inbox,
+    inbox,
     { card: "event-card-2", message: "dispatch-message-2" },
     removed
   );
   expect(moved.sort()).toEqual(["card-2.json", "message-2.json"]);
-  expect(existsSync(join(turn.inbox, "taken", "quoting.json"))).toBe(true);
-  expect(existsSync(join(turn.inbox, "taken", "card-1.json"))).toBe(true);
+  expect(existsSync(join(inbox, "taken", "quoting.json"))).toBe(true);
+  expect(existsSync(join(inbox, "taken", "card-1.json"))).toBe(true);
   expect(existsSync(join(removed, "message-2.json"))).toBe(true);
 });
