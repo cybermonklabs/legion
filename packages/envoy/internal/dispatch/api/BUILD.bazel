@@ -1067,6 +1067,7 @@ go_test(
         "ask_anchor_artifact_test.go",
         "ask_anchor_fixtures_test.go",
         "ask_anchor_spelling_test.go",
+        "ask_answer_cases_test.go",
         "ask_answer_change_test.go",
         "ask_answer_parties_test.go",
         "ask_asked_of_test.go",
@@ -2069,6 +2070,7 @@ go_test(
         "//packages/envoy/cmd/cipher-refgen",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
+        "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         # inbox_dismissed_narrowing_test.go reads two of explaintest's captured plans.

@@ -76,6 +76,7 @@ go_test(
     srcs = [
         "ask_anchor_artifact_test.go",
         "ask_anchor_spelling_test.go",
+        "ask_answer_cases_test.go",
         "ask_blocks_test.go",
         "author_private_reads_test.go",
         "backlink_comment_blocks_cost_test.go",
@@ -152,6 +153,7 @@ go_test(
     ],
     data = [
         "//packages/envoy/internal/dispatch:tree",  # keep
+        "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":refs"],

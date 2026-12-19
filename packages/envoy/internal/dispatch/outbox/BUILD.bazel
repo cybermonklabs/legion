@@ -72,6 +72,7 @@ go_test(
     timeout = "eternal",  # keep
     srcs = [
         "answer_parties_test.go",
+        "ask_answer_cases_test.go",
         "ask_opened_test.go",
         "attempt_test.go",
         "claim_test.go",
@@ -154,6 +155,7 @@ go_test(
         # expects_reply_never_false_test.go walks every non-test Go file under internal/dispatch
         # (".."), which the runfiles hold only through this tree.
         "//packages/envoy/internal/dispatch:tree",  # keep
+        "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
     ],
     deadline = 3600,  # keep
     embed = [":outbox"],
