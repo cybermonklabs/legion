@@ -211,6 +211,15 @@
 #             requires leg/fresh/cache-hits.txt empty and the comparator's status 0.
 #   failed-targets
 #             After a failed verdict: leg-failed-targets.sh beside this file, under the frozen rc.
+#   exec      ci-leg.sh exec <job> <leg> -- <command> [<argument>...]: runs the command from the
+#             checkout's root, in place of this script, so its exit is the command's, with the
+#             environment the ordinary run gives its Bazel client: what validate's checks export
+#             (LEGION_BASE_SHA or the no-base fact CI_COMPARISON_KIND, the registry's mode and
+#             commits, LEGION_BROWSER_IDENTITY_FILE) and what prepare recorded (export_prepared). No
+#             step of ci.yaml calls it: it serves a caller outside a run of ci.yaml that sets a leg up
+#             with restores, validate and prepare and then runs its own command over it, such as a
+#             bazel test of one label, so that command runs as the ordinary run would. It runs the
+#             command over a validated empty part too: the caller chose it.
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,
@@ -225,10 +234,16 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict|failed-targets <job> <leg>, or ci-leg.sh evidence <job> <leg> <ordinary|fresh>'
+usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict|failed-targets <job> <leg>, ci-leg.sh evidence <job> <leg> <ordinary|fresh>, or ci-leg.sh exec <job> <leg> -- <command> [<argument>...]'
 command=${1:-}
 case "$command:$#" in
   restores:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | daily:3 | verdict:3 | failed-targets:3 | evidence:4) ;;
+  exec:*)
+    if [ "$#" -lt 5 ] || [ "$4" != -- ]; then
+      echo "::error::$usage" >&2
+      exit 2
+    fi
+    ;;
   *)
     echo "::error::$usage" >&2
     exit 2
@@ -1161,6 +1176,7 @@ case "$command" in
   validate) cmd_validate ;;
   verdict) cmd_verdict ;;
   failed-targets) cmd_failed_targets ;;
+  exec) exec "${@:5}" ;;
   *)
     if [ "${#labels[@]}" -eq 0 ]; then
       echo "ci-leg: $job leg $leg: a validated empty part, so $command runs nothing"

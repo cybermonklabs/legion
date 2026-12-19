@@ -339,8 +339,14 @@ class Graph:
             args += ["--impacted", str(path), "--base", self.base]
         return self.run(args, event=event, ref=ref, daily_pair=daily_pair)
 
-    def run(self, args, **env):
-        if args[0] == "select":
+    def select_labels(self, labels, *extra):
+        """select --labels over a file of labels, one a line, with no --execution unless extra gives one."""
+        path = self.tmp / "labels.txt"
+        path.write_text("".join(f"{label}\n" for label in labels))
+        return self.run(["select", "--labels", str(path), "--out", str(self.out), *extra], execution=False)
+
+    def run(self, args, execution=True, **env):
+        if args[0] == "select" and execution:
             args = [args[0], "--execution", str(self.execution), *args[1:]]
         result = subprocess.run([sys.executable, str(TARGETS), *args], cwd=self.root, env=self.env(**env),
                                 capture_output=True, text=True)
@@ -1736,6 +1742,98 @@ class LegCounts(unittest.TestCase):
             graph = Graph({"//d:docker_test": {"kind": "sh_test", "tags": tags + ["requires-docker"]}})
             self.assertEqual(graph.select("full", event="schedule").returncode, 0, graph.stderr)
             self.assertTrue(graph.selection()["legs"][job]["1"]["docker"], job)
+
+
+class Labels(unittest.TestCase):
+    """select --labels <file>: exactly the file's labels, with no route's filtering, one leg a class,
+    each leg's entry the one a route builds for a part that holds the same labels."""
+
+    PLAYWRIGHT = "//packages/dispatch:e2e_cross_build_previous"
+    # Tagged merge-group-placement, which the pull_request route leaves out, and reaching no
+    # Playwright data.
+    GO_ONLY = "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test"
+    # The control: an arm64 test whose part needs @bun_checkout's install and no browser.
+    CONTROL = "//a:api_test"
+    # Every test measured at LEG_SECONDS: a route then gives each test but the image's readers a
+    # leg of its own.
+    ALONE = {"targets": {label: {"uncached_seconds": 600} for label in EVERYTHING}}
+
+    def test_each_labels_entry_is_the_entry_a_route_builds_for_a_part_of_that_label_alone(self):
+        route = Graph(table=self.ALONE)
+        self.assertEqual(route.select("group", event="merge_group").returncode, 0, route.stderr)
+        entries = {}
+        for label, job in ((self.PLAYWRIGHT, "test-x86_64"), (self.GO_ONLY, "test-x86_64"), (self.CONTROL, "test-arm64")):
+            with self.subTest(label=label):
+                alone = [entry for entry in route.selection()["legs"][job].values() if entry["labels"] == [label]]
+                self.assertEqual(len(alone), 1, route.selection()["legs"][job])
+                graph = Graph(table=self.ALONE)
+                self.assertEqual(graph.select_labels([label]).returncode, 0, graph.stderr)
+                self.assertEqual(graph.selection()["legs"][job], {"1": alone[0]})
+                entries[label] = alone[0]
+        # The facts that tell the three apart, so the comparisons above are not of equal entries.
+        self.assertTrue(entries[self.PLAYWRIGHT]["playwright"] and entries[self.PLAYWRIGHT]["dispatch_host"])
+        self.assertFalse(entries[self.GO_ONLY]["playwright"] or entries[self.GO_ONLY]["dispatch_host"])
+        self.assertFalse(entries[self.CONTROL]["playwright"] or entries[self.CONTROL]["dispatch_host"])
+        self.assertTrue(entries[self.CONTROL]["bun_checkout"])
+        self.assertFalse(entries[self.PLAYWRIGHT]["bun_checkout"] or entries[self.GO_ONLY]["bun_checkout"])
+
+    def test_labels_apply_no_routes_filtering(self):
+        # The pull_request route leaves the two-build test out; --labels runs what the file names.
+        dropped = Graph()
+        self.assertEqual(dropped.select("pull_request", impacted=[self.GO_ONLY]).returncode, 0, dropped.stderr)
+        self.assertEqual(dropped.labels("test-x86_64"), [])
+        kept = ["//a:graph_audit_test", "//a:slow_test", "//x:x86_slow_test", "//packages/dispatch:e2e_ask_card",
+                self.GO_ONLY]
+        graph = Graph()
+        self.assertEqual(graph.select_labels(kept).returncode, 0, graph.stderr)
+        self.assertEqual(graph.labels("test-arm64"), ["//a:graph_audit_test", "//a:slow_test"])
+        self.assertEqual(graph.labels("test-x86_64"), sorted(kept[2:]))
+        self.assertEqual(graph.selection()["route"], "labels")
+
+    def test_labels_take_one_leg_a_class(self):
+        # A route packs these onto a leg each (the readers onto the image leg); --labels holds each
+        # class's labels in its one leg, and gives a class with none one empty leg.
+        wanted = [self.PLAYWRIGHT, self.GO_ONLY, "//x:x86_test", *IMAGE, self.CONTROL, "//a:arm_test"]
+        route = Graph(table=self.ALONE)
+        self.assertEqual(route.select("group", event="merge_group").returncode, 0, route.stderr)
+        self.assertGreater(len(route.selection()["legs"]["test-x86_64"]), 1)
+        graph = Graph(table=self.ALONE)
+        self.assertEqual(graph.select_labels(wanted).returncode, 0, graph.stderr)
+        legs = graph.selection()["legs"]
+        self.assertEqual(legs["test-x86_64"]["1"]["labels"], sorted([self.PLAYWRIGHT, self.GO_ONLY, "//x:x86_test", *IMAGE]))
+        self.assertEqual(legs["test-arm64"]["1"]["labels"], sorted([self.CONTROL, "//a:arm_test"]))
+        self.assertEqual(legs["test-browser"]["1"]["labels"], [])
+        self.assertEqual({job: list(entries) for job, entries in legs.items()}, {job: ["1"] for job in JOBS})
+        self.assertEqual(graph.leg_numbers(), {job: [1] for job in JOBS})
+        self.assertEqual((graph.out / "parts" / "test-arm64-1.txt").read_text(), "//a:api_test\n//a:arm_test\n")
+
+    def test_a_label_select_runs_in_no_part_refuses(self):
+        fixture = {**GRAPH, CANARY: {"kind": "sh_test", "tags": CANARY_TAGS}}
+        for label in ("//a:lib", "//a:arm2_test_inner", CANARY):
+            with self.subTest(label=label):
+                graph = Graph(fixture)
+                self.assertEqual(graph.select_labels(["//a:arm_test", label]).returncode, 1, graph.stderr)
+                self.assertIn(f"::error::the labels file names {label}, which select runs in no part", graph.stderr)
+                self.assertFalse((graph.out / "selection.json").exists())
+        empty = Graph()
+        self.assertEqual(empty.select_labels([]).returncode, 1, empty.stderr)
+        self.assertIn("names no label", empty.stderr)
+
+    def test_labels_take_no_route_inputs(self):
+        # --execution widens a pull request's impacted universe, and --job, --impacted and --base
+        # are a route's: a labels file names the universe whole.
+        for extra in (("--execution", "x.json"), ("--job", "test-x86_64"), ("--impacted", "i.txt"), ("--base", SHA)):
+            with self.subTest(extra=extra[0]):
+                graph = Graph()
+                self.assertEqual(graph.select_labels(["//a:arm_test"], *extra).returncode, 1, graph.stderr)
+                self.assertIn(f"--labels takes no {extra[0]}", graph.stderr)
+        both = Graph()
+        self.assertEqual(both.select_labels(["//a:arm_test"], "--route", "group").returncode, 2, both.stderr)
+        # A route still needs --execution.
+        route = Graph()
+        result = route.run(["select", "--route", "group", "--out", str(route.out)], execution=False)
+        self.assertEqual(result.returncode, 1, route.stderr)
+        self.assertIn("--route takes --execution", route.stderr)
 
 
 class SlowTag(unittest.TestCase):
