@@ -70,11 +70,12 @@
 --   a write that waited on the reference re-reads it. They come after the citing document's row
 --   lock: neither a re-read nor a placement of another session takes that row, and the citing
 --   document's own session it locked first.
--- - dispatch_share_item_targets(kinds, ids) takes, for each item of the list, its name lock shared
---   (dispatch_item_name, slice 2k's 20261217062945, the one name a citation and the write of the
---   item both lock, plan ledger H96), each name once and in order, and then the session-key lock
---   shared on each conversation file the items resolve through (dispatch_share_item_session_keys,
---   2k's), and answers true. The block index's delete of the references a version dropped takes
+-- - dispatch_share_item_targets(kinds, ids) takes, for each distinct name among the items of the
+--   list and in name order, its name lock shared through slice 2k's dispatch_share_item_name
+--   (20261217062945; dispatch_item_name is the one name a citation and the write of the item both
+--   lock, plan ledger H96), then the session-key lock shared on each conversation file the items
+--   resolve through (2k's dispatch_share_item_session_keys), and answers true. The block index's
+--   delete of the references a version dropped takes
 --   it on every target the version names before it deletes a row (store.DeleteDroppedBlockRefs),
 --   so an item's write that re-reads a dropped row cannot wait on that row while the version's
 --   insert waits on the write's lock; and the fill's one-time pass over write_suggestions takes it
@@ -138,16 +139,16 @@ create function public.dispatch_share_item_targets(item_kinds text[], item_ids t
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 declare
-  item_name text;
+  item record;
 begin
-  for item_name in
-    select distinct n.name_of
+  for item in
+    select distinct on (n.name_of) i.kind, i.id
     from unnest(item_kinds, item_ids) as i(kind, id)
     cross join lateral (select public.dispatch_item_name(i.kind, i.id) as name_of) n
     where n.name_of is not null
     order by n.name_of
   loop
-    perform pg_advisory_xact_lock_shared(hashtext('dispatch-item-name'), hashtext(item_name));
+    perform public.dispatch_share_item_name(item.kind, item.id);
   end loop;
   perform public.dispatch_share_item_session_keys(item_kinds, item_ids);
   return true;
