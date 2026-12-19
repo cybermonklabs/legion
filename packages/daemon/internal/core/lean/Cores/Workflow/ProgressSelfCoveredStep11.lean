@@ -643,7 +643,7 @@ theorem write_selfFrame {s s' : State} {Q R : List (String × Int64)} (hw : Engi
     have he' := hT k (by omega)
     rw [taskAt_eq, taskAt_eq] at he'
     rcases he' with h1 | ⟨-, h1⟩ <;> rw [h1] <;> exact clause_congr hc rfl rfl rfl rfl rfl rfl
-  | newRun s' st at' line rs hgen htasks hstate hrows hpulls hrs hmv he =>
+  | newRun s' st at' line rs hgen htasks hstate hrows hpulls hrs hmv _himp he =>
     refine frame_of_loader hC hL ?_
     have hat : s'.attests = false := by rw [he]
     intro u hu himp
@@ -709,16 +709,14 @@ theorem write_selfFrame {s s' : State} {Q R : List (String × Int64)} (hw : Engi
     obtain ⟨t, ht, rfl⟩ := List.mem_map.mp hu
     rcases written_mem_or_unstarted ht with hx | hs
     · have hc := hF.ind t hx
-      have e : (carriedOf t).state = (if t.state == TaskVerifying then TaskDone else t.state) := rfl
       by_cases hv : t.state = TaskVerifying
       · refine clause_congr (clause_endTask true hc) rfl rfl ?_ rfl (hfin t hx).2 rfl
-        rw [e]
+        dsimp only
         simp [hv]
       · refine clause_congr hc rfl rfl ?_ rfl rfl rfl
-        rw [e]
+        dsimp only
         have h' : (t.state == TaskVerifying) = false := by simpa using hv
-        rw [h']
-        rfl
+        simp only [h', Bool.false_eq_true, ↓reduceIte]
     · exact clause_unstarted (hC.1.2.2 _ hu) (carriedOf_unstarted hs)
   | versionKept v _ _ _ hfin _ _ =>
     refine frame_of_loader hC hL ?_
@@ -732,17 +730,19 @@ theorem write_selfFrame {s s' : State} {Q R : List (String × Int64)} (hw : Engi
     obtain ⟨t, ht, rfl⟩ := List.mem_map.mp hu
     rcases (hfin t ht).1 with hp | hd | hs
     · have hc := hF.ind t ht
-      have e : (carriedOf t).state = (if t.state == TaskVerifying then TaskDone else t.state) := rfl
       refine clause_congr hc rfl rfl ?_ rfl rfl rfl
-      rw [e, show (t.state == TaskVerifying) = false by rw [hp]; decide]
+      dsimp only
+      have h' : (t.state == TaskVerifying) = false := by rw [hp]; decide
+      simp only [h', Bool.false_eq_true, ↓reduceIte]
     · have hc := hF.ind t ht
-      have e : (carriedOf t).state = (if t.state == TaskVerifying then TaskDone else t.state) := rfl
       by_cases hv : t.state = TaskVerifying
       · refine clause_congr (clause_endTask true hc) rfl rfl ?_ rfl (hfin t ht).2 rfl
-        rw [e]
+        dsimp only
         simp [hv]
       · refine clause_congr hc rfl rfl ?_ rfl rfl rfl
-        rw [e, show (t.state == TaskVerifying) = false by simpa using hv]
+        dsimp only
+        have h' : (t.state == TaskVerifying) = false := by simpa using hv
+        simp only [h', Bool.false_eq_true, ↓reduceIte]
     · exact clause_unstarted (hC.1.2.2 _ hu) (carriedOf_unstarted hs)
   | engineMove i t merger ra hi hfields hpass hhead hahead hrec hown _hstart _hready _hfin hcase hmerger hsnap =>
     obtain ⟨ht1, ht2, ht3⟩ := moveWrite_fields s i t merger

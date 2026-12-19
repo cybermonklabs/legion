@@ -217,6 +217,9 @@ import Cores.Workflow.Faults.CarriedAttestListed
 import Cores.Workflow.SignOffRules
 import Cores.Workflow.Faults.SignOffRefused
 import Cores.Workflow.Faults.LaterStartsKept
+import Cores.Workflow.Faults.SignOffBeforeJoin
+import Cores.Workflow.FirstJoinRules
+import Cores.Workflow.Faults.FirstJoinStalls
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

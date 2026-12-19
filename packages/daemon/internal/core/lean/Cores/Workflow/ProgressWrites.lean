@@ -623,7 +623,7 @@ theorem ledger_openChange {P : List (String × Int64)} {s : State} {w : List Tas
   · obtain ⟨t, ht, rfl⟩ := hmap u hu
     rcases hw t ht with hx | hs
     · exact fun hp => Ledger.passed (t := t) hL hx (hback t hp)
-    · exact passedEnd_of_ne (by rw [(Heads.carriedOf_unstarted hs).1]; decide)
+    · exact passedEnd_of_ne (by rw [(carriedOf_unstarted hs).1]; decide)
   · obtain ⟨t, ht, rfl⟩ := hmap u hu
     rcases hw t ht with hx | hs
     · obtain ⟨hstate, hwt⟩ := hfin t hx
@@ -638,12 +638,14 @@ theorem ledger_openChange {P : List (String × Int64)} {s : State} {w : List Tas
         rw [hw'] at h
         exact absurd h (by decide)
       · exact carried_done (by rw [isDone_carriedOf]; exact hd) hwt
-      · exact carried_unstarted (Heads.carriedOf_unstarted hs)
-    · exact carried_unstarted (Heads.carriedOf_unstarted hs)
+      · exact carried_unstarted (carriedOf_unstarted hs)
+    · exact carried_unstarted (carriedOf_unstarted hs)
 
 /-- **The version a kept request writes** (`EngineWrite.versionKept`): each task it writes is a task of the plan in
-force, which carries what it must, or waits at no act. -/
-theorem ledger_versionKept {P : List (String × Int64)} {s : State} {v : VersionRules.Version} (hL : Ledger P s) :
+force, which carries what it must there and waits for nothing (so it holds no start), or waits at no act. -/
+theorem ledger_versionKept {P : List (String × Int64)} {s : State} {v : VersionRules.Version}
+    (hfin : ∀ t ∈ s.tasks, (t.state = TaskPassed ∨ isDone t = true ∨ Unstarted t) ∧ t.wait = "")
+    (hL : Ledger P s) :
     Ledger ((P ++ []).filter fun p => p ∉ ([] : List (String × Int64)))
       { s with tasks := VersionRules.written s v } := by
   refine ledger_intro (fun u hu => ?_) (fun u hu hnot => ?_)
@@ -651,7 +653,12 @@ theorem ledger_versionKept {P : List (String × Int64)} {s : State} {v : Version
     · exact Ledger.passed hL hx
     · exact passedEnd_of_ne (by rw [hs.1]; decide)
   · rcases written_mem_or_unstarted hu with hx | hs
-    · exact Ledger.carried hL hx ((not_mem_append_filter hnot).1)
+    · have hC := Ledger.carried hL hx ((not_mem_append_filter hnot).1)
+      unfold Carried at hC ⊢
+      obtain ⟨c1, c2, c3, c4, c5, c6, c7, c8, -⟩ := hC
+      refine ⟨c1, c2, c3, c4, c5, c6, c7, c8, fun _ hw => absurd hw ?_⟩
+      rw [(hfin u hx).2]
+      decide
     · exact carried_unstarted hs
 
 /-- The engine's ancestry read writes each task's `passedHeadOnMain` alone. -/
@@ -2410,7 +2417,7 @@ theorem writeKeeps : WriteKeeps := by
   | versionChange v _ _ _ _ hfin _ _ =>
     exact Writes.ledger_openChange (fun t ht => written_mem_or_unstarted ht)
       (fun t ht => ⟨(hfin t ht).1.imp id Or.inl, (hfin t ht).2⟩) hL
-  | versionKept v _ _ _ hfin _ _ => exact Writes.ledger_versionKept hL
+  | versionKept v _ _ _ hfin _ _ => exact Writes.ledger_versionKept hfin hL
   | keptChange _ _ _ _ hfin => exact Writes.ledger_openChange (fun t ht => Or.inl ht) hfin hL
   | newRun s' st a line rs _ htasks hcase =>
     exact Writes.ledger_newRun htasks (hcase.imp (fun h => ⟨h.1, h.2.1⟩) (fun h => h.1))

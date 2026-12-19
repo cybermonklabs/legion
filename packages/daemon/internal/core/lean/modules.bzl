@@ -514,6 +514,7 @@ MODULES = {
         "Cores.Workflow.Faults.FinishOwed",
         "Cores.Workflow.Faults.FinishedAttesterUncovered",
         "Cores.Workflow.Faults.FinishedOnMainRerun",
+        "Cores.Workflow.Faults.FirstJoinStalls",
         "Cores.Workflow.Faults.FirstStartRejoin",
         "Cores.Workflow.Faults.FlagOutlivesHead",
         "Cores.Workflow.Faults.GateAttesterUnreadWaits",
@@ -589,6 +590,7 @@ MODULES = {
         "Cores.Workflow.Faults.SettleStartOpens",
         "Cores.Workflow.Faults.SettleStartRetro",
         "Cores.Workflow.Faults.SiblingHeadsWait",
+        "Cores.Workflow.Faults.SignOffBeforeJoin",
         "Cores.Workflow.Faults.SignOffRefused",
         "Cores.Workflow.Faults.SilentAnswers",
         "Cores.Workflow.Faults.SilentRound",
@@ -605,6 +607,7 @@ MODULES = {
         "Cores.Workflow.Faults.VersionStartsEnded",
         "Cores.Workflow.Faults.WorkPointCloses",
         "Cores.Workflow.Faults.WorkUnstoodWaits",
+        "Cores.Workflow.FirstJoinRules",
         "Cores.Workflow.GateLackRules",
         "Cores.Workflow.GateRules",
         "Cores.Workflow.GateUnreadRules",
@@ -877,6 +880,9 @@ MODULES = {
         "Cores.Workflow.Faults.FinishedAttesterUncovered",
         "Cores.Workflow.OnMainRerun",
         "Cores.Workflow.StaleInputOnMain",
+    ],
+    "Cores.Workflow.Faults.FirstJoinStalls": [
+        "Cores.Workflow.FirstJoinRules",
     ],
     "Cores.Workflow.Faults.FirstStartRejoin": [
         "Cores.Workflow.Step",
@@ -1159,6 +1165,9 @@ MODULES = {
         "Cores.Workflow.AttestHeadScope",
         "Cores.Workflow.Witnesses.SiblingTesters",
     ],
+    "Cores.Workflow.Faults.SignOffBeforeJoin": [
+        "Cores.Workflow.Faults.SignOffRefused",
+    ],
     "Cores.Workflow.Faults.SignOffRefused": [
         "Cores.Workflow.SignOffRules",
     ],
@@ -1211,6 +1220,9 @@ MODULES = {
         "Cores.Workflow.Proofs",
         "Cores.Workflow.ReviewHandler",
         "Cores.Workflow.WorkUnstoodRules",
+    ],
+    "Cores.Workflow.FirstJoinRules": [
+        "Cores.Workflow.SettleAttest",
     ],
     "Cores.Workflow.GateLackRules": [
         "Cores.Workflow.GateUnreadRules",
@@ -1438,12 +1450,17 @@ MODULES = {
     "Cores.Workflow.ProgressHolds": [
         "Cores.Workflow.ProgressWrites",
     ],
+    "Cores.Workflow.ProgressJoinedHead": [
+        "Cores.Workflow.FirstJoinRules",
+        "Cores.Workflow.ProgressHeads",
+    ],
     "Cores.Workflow.ProgressKept": [
         "Cores.Workflow.ProgressPassHead",
         "Cores.Workflow.ProgressPassedNoMerge",
     ],
     "Cores.Workflow.ProgressKeptAll": [
         "Cores.Workflow.ProgressHeads",
+        "Cores.Workflow.ProgressJoinedHead",
         "Cores.Workflow.ProgressKept",
         "Cores.Workflow.ProgressSelfCoveredStep9",
     ],
@@ -1461,7 +1478,7 @@ MODULES = {
         "Cores.Workflow.C5Queue",
         "Cores.Workflow.LackingOnce",
         "Cores.Workflow.OwnHeadRead",
-        "Cores.Workflow.ProgressHeads",
+        "Cores.Workflow.ProgressJoinedHead",
         "Cores.Workflow.ProgressRelease2",
         "Cores.Workflow.ReportRuleSettle",
     ],

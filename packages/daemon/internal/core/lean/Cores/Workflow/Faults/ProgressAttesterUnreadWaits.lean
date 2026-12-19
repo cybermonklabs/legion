@@ -258,7 +258,7 @@ sorted, no act inside its close, and its result's lines
 of the shape. -/
 theorem acts_loads : Progress.FactLoads stepWith before acts 100 [] :=
   ⟨acts_okN stepWith (by unfold IdsPositive; decide +kernel) (by unfold IdsPositive; decide +kernel),
-    ⟨by decide +kernel, trivial⟩, trivial, by decide +kernel⟩
+    ⟨by decide +kernel, trivial⟩, trivial, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 /-- With the plant, `t` is open and has no next move, whatever notices reach: passed, so neither idle nor waiting for
 its agent or a join; no run of it stands in the generation, so no read is due; `a` is done and no other task attests. -/

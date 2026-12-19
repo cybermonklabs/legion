@@ -471,7 +471,7 @@ theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw :
       · refine passed_unheld ?_
         show (if u.state == TaskVerifying then TaskDone else u.state) = TaskPassed
         rw [hp]; decide
-      · exact isDone_unheld (by rw [isDone_carriedOf]; exact hd)
+      · exact isDone_unheld (show isDone (carriedOf u) = true by rw [isDone_carriedOf]; exact hd)
     · exact running_unheld (carriedOf_unstarted hs).1
   | versionKept v _ _ _ hfin _ _ =>
     intro t ht
@@ -485,7 +485,7 @@ theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw :
     · refine passed_unheld ?_
       show (if u.state == TaskVerifying then TaskDone else u.state) = TaskPassed
       rw [hp]; decide
-    · exact isDone_unheld (by rw [isDone_carriedOf]; exact hd)
+    · exact isDone_unheld (show isDone (carriedOf u) = true by rw [isDone_carriedOf]; exact hd)
     · exact running_unheld (carriedOf_unstarted hs).1
   | replan tasks rows planRoles _ _ hstart hnew hnd =>
     intro t' ht'

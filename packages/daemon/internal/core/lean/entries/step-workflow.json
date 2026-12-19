@@ -5956,6 +5956,12 @@
     { "name": "Workflow.Progress.join_run", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_join_run" },
     { "name": "Workflow.Progress.owed_entry_room", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_owed_entry_room" },
     { "name": "Workflow.Progress.noPlan_releases", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_noPlan_releases" },
+    { "name": "Workflow.Progress.readyMove_unjoined", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_readyMove_unjoined" },
+    { "name": "Workflow.Progress.JoinedHead.fj_moves", "module": "Cores.Workflow.ProgressJoinedHead", "test": "TestLean_Progress_JoinedHead_fj_moves" },
+    { "name": "Workflow.Progress.JoinedHead.joinWaitMove_breaks", "module": "Cores.Workflow.ProgressJoinedHead", "test": "TestLean_Progress_JoinedHead_joinWaitMove_breaks" },
+    { "name": "Workflow.Progress.JoinedHead.readHead_clears", "module": "Cores.Workflow.ProgressJoinedHead", "test": "TestLean_Progress_JoinedHead_readHead_clears" },
+    { "name": "Workflow.Progress.JoinedHead.replan_rerun_breaks", "module": "Cores.Workflow.ProgressJoinedHead", "test": "TestLean_Progress_JoinedHead_replan_rerun_breaks" },
+    { "name": "Workflow.Progress.JoinedHead.runStarted_join_breaks", "module": "Cores.Workflow.ProgressJoinedHead", "test": "TestLean_Progress_JoinedHead_runStarted_join_breaks" },
     { "name": "Workflow.SelfCovStep.step_selfFrame", "module": "Cores.Workflow.ProgressSelfCoveredStep8", "test": "TestLean_Progress_step_selfFrame" },
     { "name": "Workflow.SelfCovStep.reviewHandler_frame", "module": "Cores.Workflow.ProgressSelfCoveredStep8", "test": "TestLean_Progress_reviewHandler_frame" },
     { "name": "Workflow.SelfCovStep.roundSettle_frame", "module": "Cores.Workflow.ProgressSelfCoveredStep8", "test": "TestLean_Progress_roundSettle_frame" },
@@ -7419,6 +7425,76 @@
       "name": "Workflow.Faults.LaterStartsKept.probe_green",
       "module": "Cores.Workflow.Faults.LaterStartsKept",
       "test": "TestLean_Faults_LaterStartsKept_probe_green"
+    },
+    {
+      "name": "Workflow.SignOffRules.signsOff_not_joining",
+      "module": "Cores.Workflow.SignOffRules",
+      "test": "TestLean_SignOffRules_signsOff_not_joining"
+    },
+    {
+      "name": "Workflow.SignOffRules.join_wait_refused",
+      "module": "Cores.Workflow.SignOffRules",
+      "test": "TestLean_SignOffRules_join_wait_refused"
+    },
+    {
+      "name": "Workflow.SignOffRules.sign_off_rule",
+      "module": "Cores.Workflow.SignOffRules",
+      "test": "TestLean_SignOffRules_sign_off_rule"
+    },
+    {
+      "name": "Workflow.Faults.SignOffBeforeJoin.plant_moves",
+      "module": "Cores.Workflow.Faults.SignOffBeforeJoin",
+      "test": "TestLean_Faults_SignOffBeforeJoin_plant_moves"
+    },
+    {
+      "name": "Workflow.Faults.SignOffBeforeJoin.copy_refuses",
+      "module": "Cores.Workflow.Faults.SignOffBeforeJoin",
+      "test": "TestLean_Faults_SignOffBeforeJoin_copy_refuses"
+    },
+    {
+      "name": "Workflow.SettleAttest.unjoined_rejoins",
+      "module": "Cores.Workflow.SettleAttest",
+      "test": "TestLean_SettleAttest_unjoined_rejoins"
+    },
+    {
+      "name": "Workflow.FirstJoinRules.unjoined_in",
+      "module": "Cores.Workflow.FirstJoinRules",
+      "test": "TestLean_FirstJoinRules_unjoined_in"
+    },
+    {
+      "name": "Workflow.FirstJoinRules.fj_rejoins",
+      "module": "Cores.Workflow.FirstJoinRules",
+      "test": "TestLean_FirstJoinRules_fj_rejoins"
+    },
+    {
+      "name": "Workflow.FirstJoinRules.fj_settle_rejoins",
+      "module": "Cores.Workflow.FirstJoinRules",
+      "test": "TestLean_FirstJoinRules_fj_settle_rejoins"
+    },
+    {
+      "name": "Workflow.FirstJoinRules.joined_rejoins",
+      "module": "Cores.Workflow.FirstJoinRules",
+      "test": "TestLean_FirstJoinRules_joined_rejoins"
+    },
+    {
+      "name": "Workflow.FirstJoinRules.joined_waits_old_false",
+      "module": "Cores.Workflow.FirstJoinRules",
+      "test": "TestLean_FirstJoinRules_joined_waits_old_false"
+    },
+    {
+      "name": "Workflow.FirstJoinRules.not_ready_waits",
+      "module": "Cores.Workflow.FirstJoinRules",
+      "test": "TestLean_FirstJoinRules_not_ready_waits"
+    },
+    {
+      "name": "Workflow.Faults.FirstJoinStalls.plant_fixed",
+      "module": "Cores.Workflow.Faults.FirstJoinStalls",
+      "test": "TestLean_Faults_FirstJoinStalls_plant_fixed"
+    },
+    {
+      "name": "Workflow.Faults.FirstJoinStalls.never_rejoined",
+      "module": "Cores.Workflow.Faults.FirstJoinStalls",
+      "test": "TestLean_Faults_FirstJoinStalls_never_rejoined"
     }
   ],
   "faults": [
@@ -9785,6 +9861,26 @@
       "test": "TestLean_Faults_LaterStartsKept_refutes",
       "valid": "Workflow.Faults.LaterStartsKept.control",
       "valid_test": "TestLean_Faults_LaterStartsKept_control"
+    },
+    {
+      "id": "sign-off-before-join",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SignOffBeforeJoin",
+      "refutes": "Workflow.SignOffRules.sign_off_rule",
+      "witness": "Workflow.Faults.SignOffBeforeJoin.refutes",
+      "test": "TestLean_Faults_SignOffBeforeJoin_refutes",
+      "valid": "Workflow.Faults.SignOffBeforeJoin.control",
+      "valid_test": "TestLean_Faults_SignOffBeforeJoin_control"
+    },
+    {
+      "id": "first-join-stalls",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.FirstJoinStalls",
+      "refutes": "Workflow.FirstJoinRules.unjoined_in",
+      "witness": "Workflow.Faults.FirstJoinStalls.refutes",
+      "test": "TestLean_Faults_FirstJoinStalls_refutes",
+      "valid": "Workflow.Faults.FirstJoinStalls.control",
+      "valid_test": "TestLean_Faults_FirstJoinStalls_control"
     }
   ]
 }

@@ -1,6 +1,7 @@
 import Cores.Workflow.ProgressKept
 import Cores.Workflow.ProgressHeads
 import Cores.Workflow.ProgressSelfCoveredStep9
+import Cores.Workflow.ProgressJoinedHead
 
 /-!
 # The evidence's invariants and the loads a fact reads, together (INFRA-6532)
@@ -32,6 +33,8 @@ proofs' act contracts, and the shape of the lines the fact leaves:
   phase. A loader contract: the plan's line is its steps, then the retro, then the merge (`plan.Line`,
   `packages/daemon/internal/plan/plan.go:657-675`; `record.Line`, `record/plan.go:731-741`;
   `corerun/workflowcore/line.go:34-43, 174-176`), each step of its role's phase (`plan.RunsAs`, `plan.go:554-561`).
+- `readsCommit`: each report of the acts and of the close's acts whose read names a head names its commit as that head
+  (`JoinedHead.ReadsCommit`, an input contract: `api/attestation.go:67`, `api/handoff.go:548, 576-581`).
 
 `FactsLoads` is the same of each fact of a run, from the state the facts before it left.
 
@@ -87,6 +90,7 @@ structure FactLoads (stepFn : State → Event → State × List Effect) (s : Sta
   heads : ActsHeadsOf stepFn s acts
   closeHeads : ActsHeadsOf stepFn (stepFn (runActs stepFn s acts) (NewSettle «at»)).1 mid
   shapes : ∀ u ∈ (factOf stepFn s acts «at» mid).tasks, Heads.Shape u
+  readsCommit : JoinedHead.ReadsCommit acts ∧ JoinedHead.ReadsCommit mid
 
 /-- The loads of each fact of a run, from the state the facts before it left. -/
 def FactsLoads (stepFn : State → Event → State × List Effect) : State → List (List Act × Core.Time × List Act) → Prop

@@ -632,7 +632,7 @@ sorted, no act inside its close, and its result's lines
 of the shape. -/
 theorem acts_loads : Progress.FactLoads stepWith before acts 100 [] :=
   ⟨acts_okN stepWith (by unfold IdsPositive; decide +kernel) (by unfold IdsPositive; decide +kernel),
-    ⟨by decide +kernel, trivial⟩, trivial, by decide +kernel⟩
+    ⟨by decide +kernel, trivial⟩, trivial, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 /-- With the plant, `m` is open and has no next move, whatever notices reach: the planted gate keeps it waiting for
 attestation, so it is neither idle nor waiting for its agent or a join; its head's read stands, so none is due; `a`, the

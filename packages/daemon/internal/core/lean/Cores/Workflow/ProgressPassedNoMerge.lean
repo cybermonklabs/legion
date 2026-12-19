@@ -1738,11 +1738,10 @@ theorem write_passedNoMerge {s s' : State} {Q R : List (String × Int64)} (hw : 
     intro T hT hp
     obtain ⟨t, ht, rfl⟩ := List.mem_map.mp hT
     have hp' : t.state = TaskPassed := by
-      have e : (carriedOf t).state = (if t.state == TaskVerifying then TaskDone else t.state) := rfl
-      rw [show (carriedOf t).state = _ from e] at hp
-      split at hp
-      · exact absurd hp (by decide)
-      · exact hp
+      have hp2 : (if t.state == TaskVerifying then TaskDone else t.state) = TaskPassed := hp
+      split at hp2
+      · exact absurd hp2 (by decide)
+      · exact hp2
     exact h t ht hp'
   | _ => exact h
 

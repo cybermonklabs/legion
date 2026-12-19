@@ -54,7 +54,7 @@ def testStep : LineStep :=
 def stepZ : LineStep := { (default : LineStep) with phase := StepPhase, role := "z", claim := "LEG-7/z" }
 def stepY : LineStep := { (default : LineStep) with phase := StepPhase, role := "y", claim := "LEG-7/y" }
 
-def rankR (x : String) : Nat := if x = "t" then 2 else if x = "u" then 1 else 0
+def rankR (x : String) : Nat := if x = "t" then 3 else if x = "u" then 2 else if x = "w" then 1 else 0
 
 /-! ## r1: a version rewrites an unstarted input an attester reads through a done task -/
 
@@ -80,10 +80,15 @@ def before1 : State :=
     issue := "LEG-7", tree := "LEG-7", generation := 2, owner := "LEG-7/architect", attests := true,
     tasks := [doneU, unstartedW, waitingT], evidence := [failOfW], runningAgentsKnown := true }
 
-/-- The version's `w`: unstarted, its one step implementing nothing. -/
-def versionW : Task := { unstartedW with line := [stepY] }
+/-- The version's `w`: unstarted, its one step implementing nothing, needing the task `x` the version adds (a task with
+no implementer needs a task: `noImplementer`, `plan/validate_steps.go:105-108`, the plan contract of
+`EngineWrite.replan`; rebuilt 2026-12-19 when that contract was added). -/
+def versionW : Task := { unstartedW with line := [stepY], needs := ["x"] }
 
-def tasks1 : List Task := [doneU, versionW, waitingT]
+/-- The task `x` the version adds: it implements, needs nothing, and has not started. -/
+def addedX : Task := { (default : Task) with id := "x", line := [implStep], «at» := 0, state := TaskRunning }
+
+def tasks1 : List Task := [doneU, versionW, waitingT, addedX]
 
 def after1 : State := { before1 with tasks := tasks1, rows := before1.rows, planRoles := before1.planRoles }
 
@@ -96,7 +101,8 @@ theorem r1 :
   refine ⟨by heads_inv_dec rankR, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
     by decide +kernel, ?_, ?_, by decide +kernel, by decide +kernel, by decide +kernel⟩
   · exact ⟨_, _, EngineWrite.replan before1 tasks1 before1.rows before1.planRoles (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel)⟩
   · unfold Contract
     refine ⟨?_, ?_, ?_, ⟨rankR, ?_⟩, ?_⟩ <;> decide +kernel
 
@@ -119,9 +125,14 @@ def rank3 (x : String) : Nat := if x = "t" then 2 else if x = "v" then 1 else 0
 
 def before3 : State := { before1 with tasks := [passedA, unstartedV, waitingT3], evidence := [failOfA] }
 
-def versionV : Task := { unstartedV with needs := [] }
+/-- The version's `v`: its need `a` replaced by the task `y` the version adds (a task with no implementer needs a task:
+`noImplementer`, the plan contract of `EngineWrite.replan`; rebuilt 2026-12-19 when that contract was added). -/
+def versionV : Task := { unstartedV with needs := ["y"] }
 
-def tasks3 : List Task := [passedA, versionV, waitingT3]
+/-- The task `y` the version adds: it implements, needs nothing, and has not started. -/
+def addedY : Task := { (default : Task) with id := "y", line := [implStep], «at» := 0, state := TaskRunning }
+
+def tasks3 : List Task := [passedA, versionV, waitingT3, addedY]
 
 def after3 : State := { before3 with tasks := tasks3, rows := before3.rows, planRoles := before3.planRoles }
 
@@ -134,7 +145,8 @@ theorem r3 :
   refine ⟨by heads_inv_dec rank3, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
     by decide +kernel, ?_, ?_, by decide +kernel, by decide +kernel, by decide +kernel⟩
   · exact ⟨_, _, EngineWrite.replan before3 tasks3 before3.rows before3.planRoles (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel)⟩
   · unfold Contract
     refine ⟨?_, ?_, ?_, ⟨rank3, ?_⟩, ?_⟩ <;> decide +kernel
 
