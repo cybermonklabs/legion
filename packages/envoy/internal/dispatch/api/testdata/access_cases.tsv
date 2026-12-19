@@ -3,8 +3,8 @@ case	request	reader	verdict	slice
 1	GET /api/v1/comments/{id} (an id written short that the private project's comment alone carries)	bob	hidden	E1
 1	GET /api/v1/messages/{id} (an id written short that the private project's message alone carries)	bob	hidden	E1
 1	GET /api/v1/artifacts/{id} (an id written short that the private project's document alone carries)	bob	hidden	E1
-1	GET /api/v1/references/questions (an id written short that one ask of each project carries)	bob	leaks	F0
-1	GET /api/v2/comments/{id} (an id written short that a comment on the private project's document alone carries)	bob	hidden	E1
+1	GET /api/v1/references/questions (an id written short that one ask of each project carries)	bob	hidden	F0
+1	GET /api/v2/comments/{id} (an id written short that a comment on the private project's document alone carries)	bob	hidden	F0
 2	GET /api/v1/issues/{key}	bob	hidden	E1
 2	GET /api/v2/issues/{key}	bob	hidden	E1
 2	GET /api/v1/asks/{id}	bob	hidden	E1
@@ -37,11 +37,11 @@ case	request	reader	verdict	slice
 5	GET /api/v1/agents/{session_id}/answers	bob	leaks	5
 5	GET /api/v2/projects/{key}/asks/waiting-count	bob	hidden	E1
 10	POST /api/v1/issues/{key}/asks (asked of a person who does not read the project)	alice	leaks	5
-6	GET /api/v1/me/replies	bob	leaks	5
-6	GET /api/v1/me/replies (a thread on the private project's document)	bob	leaks	5
-6	GET /api/v2/me/threads	bob	leaks	5
-6	GET /api/v2/me/threads?artifact= (a document of the private project)	bob	leaks	5
-6	GET /api/v2/me/marks/{kind}/{id} (a thread of the private project)	bob	leaks	5
+6	GET /api/v1/me/replies	bob	leaks	2
+6	GET /api/v1/me/replies (a thread on the private project's document)	bob	leaks	2
+6	GET /api/v2/me/threads	bob	leaks	2
+6	GET /api/v2/me/threads?artifact= (a document of the private project)	bob	leaks	2
+6	GET /api/v2/me/marks/{kind}/{id} (a thread of the private project)	bob	leaks	2
 8	GET /api/v2/definitions/{id} (bob's own definition of the private project's ask)	bob	leaks	5
 8	GET /api/v2/me/definitions	bob	leaks	5
 7	GET /api/v1/events/log	bob	leaks	3
