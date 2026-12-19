@@ -3,8 +3,17 @@ package workflowcore_test
 import (
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
+
+// awaitAgent is the await_agent the workflow core emits for wait (agent_wait.go): it holds the
+// start from the project's time, here the rig's clock, which the engine's start keeps the step's
+// wait from.
+func awaitAgent(r *rig, wait workflow.Owe) workflow.Effect {
+	return workflow.Effect{Kind: workflow.EffectAwaitAgent, Owe: wait,
+		AgentWait: workflow.AgentWaitIdentity{Since: core.Time(r.clock.Now().UnixMilli())}}
+}
 
 // An await_agent is the workflow core's wait for the step's agent: its carrier starts nothing and
 // keeps the start whole on the task's row (the engine's awaitAgent), and the fact's settle hands
@@ -22,7 +31,7 @@ func TestAnAwaitAgentStartsOnceFromTheCoresWait(t *testing.T) {
 	wait := workflow.Owe{Claim: implementer, Role: "implementer", Task: "default", Place: 2, Phase: workflow.Implementing, Report: planned,
 		Reason: "its agent works task b"}
 	r.carry("busy", func(s *workflow.State) { s.Tasks[0].At, s.Tasks[0].Wait = 2, workflow.WaitAgent },
-		workflow.Effect{Kind: workflow.EffectAwaitAgent, Owe: wait}, waitOpens(wait),
+		awaitAgent(r, wait), waitOpens(wait),
 		workflow.Effect{Kind: workflow.EffectEndStep, Step: workflow.StepRecord{Task: "default", Place: 1, Role: "planner", Entry: 1,
 			Result: workflow.ResultPassed, Record: "rec-plan", Commit: "c1"}})
 	kept := r.keptIDs()
