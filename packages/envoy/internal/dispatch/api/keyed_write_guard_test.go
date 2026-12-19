@@ -18,9 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
 )
 
-// sqlFunctionDefinition is a migration's create function: its name, and its dollar-quoted body.
+// sqlFunctionDefinition is a migration's create function: its name, with or without the public
+// schema that qualifies it, and its dollar-quoted body.
 var sqlFunctionDefinition = regexp.MustCompile(
-	`(?is)create\s+(?:or\s+replace\s+)?function\s+([a-z_][a-z0-9_]*)\s*\(.*?\$\$(.*?)\$\$`)
+	`(?is)create\s+(?:or\s+replace\s+)?function\s+(?:public\.)?([a-z_][a-z0-9_]*)\s*\(.*?\$\$(.*?)\$\$`)
 
 // writingFunctions is every SQL function the module's migrations create whose body, as the latest
 // migration to define it leaves it, writes a row - a write statement of its own, or a call of
