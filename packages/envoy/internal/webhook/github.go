@@ -428,10 +428,20 @@ func githubDeliveryIdentity(event string, body map[string]any, raw []byte) (obje
 	case "pull_request_review":
 		object = get("review", "id")
 		change = join(get("review", "state"), get("review", "submitted_at"))
-	case "check_run", "check_suite", "workflow_job":
+	case "check_run", "check_suite":
 		object = get(event, "id")
 		if status := get(event, "status"); status != "" {
 			change = status + ":" + get(event, "conclusion")
+		}
+	case "workflow_job":
+		// A job that targets an environment is delivered queued twice, before and after its
+		// waiting delivery, and the two bodies differ only in the deployment's updated_at.
+		object = get("workflow_job", "id")
+		if status := get("workflow_job", "status"); status != "" {
+			change = status + ":" + get("workflow_job", "conclusion")
+			if updated := get("deployment", "updated_at"); updated != "" {
+				change += ":" + updated
+			}
 		}
 	case "merge_group":
 		object = get("merge_group", "head_sha")
