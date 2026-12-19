@@ -51,13 +51,14 @@
   Where this checkout's listener (`packages/envoy/cmd/listener`) does not give that answer, run `bash scripts/e2e/role-publishers-retry.sh --auth-only` instead, as [Auth-only proof and companions](#auth-only-proof-and-companions) says.
   Needs `go`, `bun`, `jj`, `curl`, `jq`, `flock`, `python3`, GNU coreutils and download access for Go and Bun dependencies.
   The rig refuses to start without `jj`, since the companion rows of `packages/pi-legion`'s `extensions/legion.test.ts` it runs skip without it.
-  The runner builds the listener, the route front and the e2e Go driver and installs the checkout's pinned `nats-server`; `ROLE_PUBLISH_NATS_BIN` may name an already built copy.
+  The runner builds the listener, the route front, `fixturebuckets` and the e2e Go driver and installs the checkout's pinned `nats-server`; `ROLE_PUBLISH_NATS_BIN` may name an already built copy.
   Only this script builds the listener with `-tags role_publishers_auth_clock`, which includes the fixture clock and its hold/release route.
   Ordinary builds pass `Now: nil` to `ciphertoken.New`, keep its `time.Now` default and register no fixture route; no setting, environment variable or flag enables the hook.
   Proof acceptance and the broker's `exp` stay on their existing real clocks in both builds.
   No Docker, model credential, shared NATS server or live sessions database is used.
   The NATS client, route and monitoring ports, the three route fronts (`dev-airlock-stands front`), the fault proxy, the control service and both listener HTTP sockets are kernel-chosen ports bound on loopback.
   All three members must name their routes at start, so each NATS member listens for routes on `127.0.0.1:-1`, reports its port in its log, and has its front, bound first, pointed at that port, while naming all three fronts in `routes`.
+  No listener creates a bucket it copies, so once the cluster forms, `fixturebuckets -replicas 3` creates them on it before any listener starts (`fixturebuckets.log`).
   The open listener starts once every member shows the listener's streams with their leaders and three replicas (`listener-streams.txt`).
   Session registration retries only the listener's retryable 503 answers, using its normal client pause within one live window or the driver's deadline.
 

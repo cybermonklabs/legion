@@ -108,6 +108,7 @@ go_low() {
 note "building this checkout's listener, route front and e2e control/daemon driver"
 (cd "$root/packages/envoy" && go_low build -tags role_publishers_auth_clock -o "$work/bin/listener" ./cmd/listener/) || fail "listener build"
 (cd "$root/packages/envoy" && go_low build -o "$work/bin/dev-airlock-stands" ./cmd/dev-proxy-stands/) || fail "dev-airlock-stands build"
+(cd "$root/packages/envoy" && go_low build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) || fail "fixturebuckets build"
 (cd "$root/packages/daemon" && go_low test -tags e2e -c -o "$work/bin/publishers.test" ./internal/daemon/) || fail "e2e driver build"
 # Every recorded auth response came from this listener binary. The external Job records the
 # immutable checkout/overlay inputs; this nonsensitive digest identifies the producer actually run.
@@ -204,6 +205,10 @@ EOF
     note "$name (role-publishers-$i): $(jq -c '{meta_leader: .meta_cluster.leader, cluster_size: .meta_cluster.cluster_size, peers: [.meta_cluster.replicas[] | {name, current}]}' "$evidence/$name-jsz.json")"
   done
   note "the JetStream cluster formed: route fronts ${route_fronts[*]}, clients through $nats_url"
+  # No listener creates a bucket it copies (lib/rig.sh, provision_fixture_buckets): the cluster
+  # holds them, at the listener's three copies, before any listener starts on it.
+  "$work/bin/fixturebuckets" -url "$nats_url" -replicas 3 >"$evidence/logs/fixturebuckets.log" 2>&1 ||
+    fail "fixturebuckets could not provision $nats_url with the buckets a listener copies; see $evidence/logs/fixturebuckets.log"
 }
 
 # start_load_sampler starts the rig's load sampler, a process of its own the cleanup stops first
@@ -436,10 +441,9 @@ listener_ready() {
 until_true 180 "the listener to serve its publish routes" listener_ready
 
 # The open listener starts only once every NATS member shows each stream the listener's start
-# made. A start finds or creates each of them: the stream its connect reconciles (openListenerBus),
-# the spent-proof bucket (brokerTokenAuth.open), the registry's interest and role-claim buckets
-# (store.Open) and the session bucket (session.OpenSessionRegistry), each of which ends the start
-# when it fails (packages/envoy/cmd/listener/main.go), and the Legion agent registry and the
+# reads: the stream its connect reconciles (openListenerBus), the spent-proof bucket
+# (brokerTokenAuth.open), the registry's interest and role-claim buckets and the session bucket,
+# which fixturebuckets made (boot_nats_cluster), and the Legion agent registry and the
 # known-session store, whose failed open is logged and retried. A start whose create meets the
 # other start's reads the stream again, and a member that has not yet applied that create answers
 # "stream not found", which ends the start (internal/bus/stream.go, ensureStreamWithConfig), so an
