@@ -49,12 +49,12 @@ func captureDatedLog(t *testing.T) *capturedLog {
 	return &logged
 }
 
-func postToLane(t *testing.T, handler http.Handler, delivery string) *httptest.ResponseRecorder {
+// postToLane posts body as a signed GitHub delivery of event under delivery to handler.
+func postToLane(t *testing.T, handler http.Handler, event, delivery string, body []byte) *httptest.ResponseRecorder {
 	t.Helper()
-	body := recordedJob(t, "completed")
 	req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(body))
 	req.Header.Set("X-GitHub-Delivery", delivery)
-	req.Header.Set("X-GitHub-Event", contracts.GithubWorkflowJob)
+	req.Header.Set("X-GitHub-Event", event)
 	req.Header.Set("X-Hub-Signature-256", githubSign("s", body))
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -66,59 +66,66 @@ func loggedLines(logged *capturedLog) []string {
 	return strings.Split(strings.TrimSpace(logged.String()), "\n")
 }
 
-// A CI-lane publish that failed logs the line the listener's publish-failure alarm counts,
-// `github publish failed: <error>`, at the delivery's first failure, and the uncounted
-// `redelivery <delivery>: …` line at each later one; GitHub is answered 503 `service unavailable`
-// and the lane's counter counts each failure. A publish still in process under an earlier publish
-// of the same delivery logs `github publish in process`, which no alarm counts.
+// A CI-lane publish that failed, of a workflow_job or a workflow_run, logs the line the listener's
+// publish-failure alarm counts, `github publish failed: <error>`, at the delivery's first failure,
+// and the uncounted `redelivery <delivery>: …` line at each later one; GitHub is answered 503
+// `service unavailable` and the lane's counter counts each failure under its event. A publish still
+// in process under an earlier publish of the same delivery logs `github publish in process`, which
+// no alarm counts.
 func TestACILanePublishFailureLogsTheLineThePublishFailureAlarmCounts(t *testing.T) {
 	logged := captureDatedLog(t)
 	failed := errors.New("nats: no response from stream")
 	inProcess := fmt.Errorf("%w: %w", bus.ErrDuplicateInProcess,
 		&nats.APIError{Code: 409, ErrorCode: 10158, Description: "duplicate message id is in process"})
-	for _, row := range []struct {
-		name            string
-		err             error
-		counted, result string
-		countedLines    int
-	}{
-		{"a publish that failed", failed, "failed", "failed", 1},
-		{"a publish still in process", inProcess, "in process", "in_process", 0},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			logged.Reset()
-			registry := metrics.New()
-			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil),
-				WithCILane(answeringLane{err: row.err}, registry.NewCounter(ciLaneCounter, "test")))
-			delivery := uuid.NewString()
-			for attempt := range 2 {
-				rec := postToLane(t, handler, delivery)
-				if rec.Code != http.StatusServiceUnavailable || strings.TrimSpace(rec.Body.String()) != "service unavailable" {
-					t.Fatalf("attempt %d answered %d %q, want 503 %q", attempt, rec.Code, rec.Body.String(), "service unavailable")
+	for _, event := range []string{contracts.GithubWorkflowJob, contracts.GithubWorkflowRun} {
+		body := recordedJob(t, "completed")
+		if event == contracts.GithubWorkflowRun {
+			body = recordedRun(t, "completed")
+		}
+		for _, row := range []struct {
+			name            string
+			err             error
+			counted, result string
+			countedLines    int
+		}{
+			{"a publish that failed", failed, "failed", "failed", 1},
+			{"a publish still in process", inProcess, "in process", "in_process", 0},
+		} {
+			t.Run(event+"/"+row.name, func(t *testing.T) {
+				logged.Reset()
+				registry := metrics.New()
+				handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil),
+					WithCILane(answeringLane{err: row.err}, registry.NewCounter(ciLaneCounter, "test")))
+				delivery := uuid.NewString()
+				for attempt := range 2 {
+					rec := postToLane(t, handler, event, delivery, body)
+					if rec.Code != http.StatusServiceUnavailable || strings.TrimSpace(rec.Body.String()) != "service unavailable" {
+						t.Fatalf("attempt %d answered %d %q, want 503 %q", attempt, rec.Code, rec.Body.String(), "service unavailable")
+					}
 				}
-			}
-			lines := loggedLines(logged)
-			var counted, named int
-			for _, line := range lines {
-				if countedAsAFailedPublish(line) {
-					counted++
+				lines := loggedLines(logged)
+				var counted, named int
+				for _, line := range lines {
+					if countedAsAFailedPublish(line) {
+						counted++
+					}
+					if strings.Contains(line, "github publish "+row.counted+": ") {
+						named++
+					}
 				}
-				if strings.Contains(line, "github publish "+row.counted+": ") {
-					named++
+				if counted != row.countedLines || named != 2 {
+					t.Fatalf("logged %d lines the publish-failure filter counts (want %d) and %d naming `github publish %s` (want 2):\n%s",
+						counted, row.countedLines, named, row.counted, strings.Join(lines, "\n"))
 				}
-			}
-			if counted != row.countedLines || named != 2 {
-				t.Fatalf("logged %d lines the publish-failure filter counts (want %d) and %d naming `github publish %s` (want 2):\n%s",
-					counted, row.countedLines, named, row.counted, strings.Join(lines, "\n"))
-			}
-			if !strings.Contains(lines[len(lines)-1], "redelivery "+delivery+": github publish "+row.counted) {
-				t.Fatalf("the second attempt logged %q, want the uncounted redelivery line", lines[len(lines)-1])
-			}
-			reg := ciLaneRegistryCount(registry, "completed", row.result)
-			if reg != 2 {
-				t.Fatalf("counted %d deliveries as %s, want 2:\n%s", reg, row.result, registry.Text(ciLaneCounter))
-			}
-		})
+				if !strings.Contains(lines[len(lines)-1], "redelivery "+delivery+": github publish "+row.counted) {
+					t.Fatalf("the second attempt logged %q, want the uncounted redelivery line", lines[len(lines)-1])
+				}
+				reg := ciLaneRegistryCount(registry, event, "completed", row.result)
+				if reg != 2 {
+					t.Fatalf("counted %d deliveries as %s under %s, want 2:\n%s", reg, row.result, event, registry.Text(ciLaneCounter))
+				}
+			})
+		}
 	}
 }
 
@@ -128,7 +135,7 @@ func TestACILaneDeliveryIDThatIsNoGUIDLogsTheLineTheRefusedAlarmCounts(t *testin
 	logged := captureDatedLog(t)
 	handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil),
 		WithCILane(answeringLane{}, metrics.New().NewCounter(ciLaneCounter, "test")))
-	if rec := postToLane(t, handler, "not-a-guid"); rec.Code != http.StatusUnprocessableEntity {
+	if rec := postToLane(t, handler, contracts.GithubWorkflowJob, "not-a-guid", recordedJob(t, "completed")); rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("answered %d %q, want 422", rec.Code, rec.Body.String())
 	}
 	var counted int
@@ -149,7 +156,7 @@ func TestACompletedJobTheLaneStoredLogsItsOutcomeAsPublished(t *testing.T) {
 	handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil),
 		WithCILane(answeringLane{ack: bus.StoredAck{Sequence: 1}}, metrics.New().NewCounter(ciLaneCounter, "test")))
 	delivery := uuid.NewString()
-	if rec := postToLane(t, handler, delivery); rec.Code != http.StatusOK {
+	if rec := postToLane(t, handler, contracts.GithubWorkflowJob, delivery, recordedJob(t, "completed")); rec.Code != http.StatusOK {
 		t.Fatalf("answered %d %q, want 200", rec.Code, rec.Body.String())
 	}
 	want := fmt.Sprintf("github delivery outcome delivery=%q", delivery)
@@ -164,7 +171,7 @@ func TestACompletedJobTheLaneStoredLogsItsOutcomeAsPublished(t *testing.T) {
 	t.Fatalf("logged no outcome line for %s:\n%s", delivery, logged.String())
 }
 
-func ciLaneRegistryCount(registry *metrics.Registry, action, result string) int {
+func ciLaneRegistryCount(registry *metrics.Registry, event, action, result string) int {
 	rig := &ciLaneRig{registry: registry}
-	return rig.counted(action, result)
+	return rig.counted(event, action, result)
 }

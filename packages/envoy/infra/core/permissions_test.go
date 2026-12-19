@@ -178,13 +178,17 @@ func TestListenerHostPermissions(t *testing.T) {
 }
 
 // The webhook listener's set is the listener-host set with GitHub's lane and the CI lane taken off
-// its deny, and the CI events stream's info and create last in its publish: the listener that
-// receives GitHub's webhook publishes every GitHub event and each workflow_job delivery, creates
-// that stream when it is absent and never changes it, and still publishes no Dispatch event.
+// its deny, and last in its publish the CI events stream's info and create and the info and creates
+// of ClickHouse's durable, the one the topology table declares on that stream: the listener that
+// receives GitHub's webhook publishes every GitHub event and each workflow_job and workflow_run
+// delivery, creates that stream and that durable when they are absent and never changes the
+// stream, and still publishes no Dispatch event.
 func TestWebhookListenerHostPermissions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{
-		Publish:   core.Rules{Allow: append(slices.Clone(listenerPublish), "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS"), Deny: []string{"notifications.dispatch.>"}},
+		Publish: core.Rules{Allow: append(slices.Clone(listenerPublish), "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
+			"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>"),
+			Deny: []string{"notifications.dispatch.>"}},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...), "notifications.>")},
 	}, core.WebhookListenerHostPermissions("example-host-a"))
 }

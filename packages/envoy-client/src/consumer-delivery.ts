@@ -242,8 +242,10 @@ export interface ConsumerDelivery {
   registration(): DeliveryRequest;
   /**
    * Takes the registration's answer. An answer that reports a gap, or names another stream than
-   * the resume the registration sent, tells the session once. Persists the snapshot when it
-   * changed.
+   * the resume the registration sent, tells the session once: a gap answered to a resume point of
+   * another stream is that replacement, told as `stream_recreated` alone, and a gap answered to a
+   * resume point above the consumer's start lowers the point to that start, less one, so the next
+   * registration is not answered the same gap. Persists the snapshot when it changed.
    */
   answered(answer: DeliveryAnswer): void;
   /**
@@ -392,6 +394,13 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   let registeredResume: ResumePoint | undefined;
   // A retention gap the registration answer told: the next frame's `Envoy-Gap` is the same one.
   let gapTold = false;
+  // Whether `stream_recreated` was told since the last `registration()`: the listener answers a
+  // resume point of another stream `gap: true`, which is that replacement, already told.
+  let replacedTold = false;
+  // The floor a gap answer lowered the resume point to, on the current stream (`answered`): a
+  // later answer that reports a gap to a registration resuming at exactly that floor reports the
+  // loss already told, until an answer reports no gap.
+  let gapFloor: number | undefined;
   let closed = false;
   // The snapshot the host last wrote (`persist`): an unchanged one is not offered again. A new
   // delivery holds nothing, which is what a host with no snapshot of its own stored.
@@ -430,8 +439,10 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     safely("log", () => host.log(`consumer delivery: ${message}`, error));
   const send = (reply: string, body: RelayReply | RefusedReply | RefusalSummary) =>
     safely(`reply ${body}`, () => options.publish(reply, body));
-  const tellGap = (kind: ConsumerGapNotice["kind"]) =>
+  const tellGap = (kind: ConsumerGapNotice["kind"]) => {
+    if (kind === "stream_recreated") replacedTold = true;
     safely("gap notice", () => host.gap({ kind, message: GAP_MESSAGES[kind] }));
+  };
 
   // `at` is the monotonic clock now, read once by a caller that refuses several frames at one
   // instant.
@@ -472,6 +483,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     streamID = id;
     held = new Set();
     written = undefined;
+    gapFloor = undefined;
     // The frames those keys named are gone with the stream.
     troubled.clear();
   };
@@ -800,6 +812,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     registration() {
       const resume = resumePoint();
       registeredResume = resume;
+      replacedTold = false;
       return {
         consumer: true,
         epoch: currentEpoch.id,
@@ -807,6 +820,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       };
     },
     answered(answer) {
+      // The resume the registration this answers sent, read before the switch below makes the
+      // answer's stream the current one.
+      const asked = registeredResume;
       if (answer.stream_id !== "" && answer.stream_id !== streamID) {
         // The stream the registration asked to resume on is not the one the listener answered:
         // that stream was replaced, so the resume point names no position in it — the consumer
@@ -818,17 +834,38 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         switchStream(answer.stream_id);
       }
       // The floor of the resume point: the start the listener created this session's consumer
-      // at, less one (`resumePoint`). It only ever rises — a point the session already holds
+      // at, less one (`resumePoint`). Here it only ever rises — a point the session already holds
       // is at or above the start of the consumer that delivered it — and `held` keeps its own
-      // frames. An answer of an earlier listener carries no start and moves nothing, and one
+      // frames; only a gap the answer reports lowers it (below).
+      // An answer of an earlier listener carries no start and moves nothing, and one
       // naming a stream this is not (`answer.stream_id` empty) says nothing about this one's
       // sequences; the switch above has already made a replaced stream the current one, so a
       // replacement's floor is its new consumer's own.
       const floor = (answer.consumer_start ?? 0) - 1;
       if (answer.stream_id === streamID && floor > (written ?? -1)) written = floor;
       if (answer.gap) {
-        tellGap("retention_gap");
+        // A gap answered to a resume point of this stream above the consumer's start: the
+        // stream's sequences went back under that point (a restore, or a loss that kept the
+        // stream's id), and the listener answers such a point a gap at every registration,
+        // wherever the consumer starts. The point names no position in the stream now, so it is
+        // lowered to the floor the consumer's start gives, and the next registration resumes
+        // there and is not answered that gap again. A message at or above the floor the session
+        // already wrote comes again only if its consumer is made again, and the ledger drops it.
+        // A registration that resumed at that floor and is answered a gap again (its consumer
+        // stands past the stream's end too) reports the loss already told.
+        const sameStream = asked !== undefined && asked.stream_id === streamID;
+        const repeated = sameStream && gapFloor !== undefined && asked.seq === gapFloor;
+        if (sameStream && floor >= 0 && asked.seq > floor) {
+          written = floor;
+          gapFloor = floor;
+        }
+        if (!replacedTold && !repeated) tellGap("retention_gap");
         gapTold = true;
+      } else {
+        // An answer with no gap ends the loss the floor named: a gap answered later, even at the
+        // same floor (its consumer removed while the session was away past the stream's age), is
+        // a new one and is told.
+        gapFloor = undefined;
       }
       persist();
     },
@@ -862,6 +899,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       streamID = restored.resume?.stream_id;
       held = new Set();
       written = restored.resume?.seq;
+      gapFloor = undefined;
       // What a host restored is already stored: only a change after it is written.
       persisted = JSON.stringify(snapshot());
     },

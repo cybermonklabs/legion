@@ -498,8 +498,7 @@ func belowFirst(decision record.RankDecision, holder string) bool {
 // JSON identifies the holders and the waiter, but does not say which holders it counted below.
 func (p *deliveryRankProof) checkHolderSlots(r *rankProject, first string, below int, holding ...string) api.State {
 	p.t.Helper()
-	url := "LEGION_DAEMON_URL=" + r.d.base
-	out := rankRun(p.t, p.root, "env", url, p.legion, "state", "--json")
+	out := p.legionState(r, "--json")
 	var state api.State
 	if err := json.Unmarshal([]byte(out), &state); err != nil {
 		p.t.Fatalf("legion state --json: %v", err)
@@ -526,7 +525,7 @@ func (p *deliveryRankProof) checkHolderSlots(r *rankProject, first string, below
 	if below == 1 {
 		reason = fmt.Sprintf("1 holder ranks below %s, which waits for a slot.", first)
 	}
-	text := rankRun(p.t, p.root, "env", url, p.legion, "state")
+	text := p.legionState(r)
 	prefix := fmt.Sprintf("slots: %d of %d in use (0 P0): ", len(holding), len(holding))
 	for line := range strings.SplitSeq(text, "\n") {
 		line = strings.TrimSpace(line)
@@ -545,9 +544,8 @@ func (p *deliveryRankProof) checkHolderSlots(r *rankProject, first string, below
 // and that `legion state --json` names no first waiter.
 func (p *deliveryRankProof) checkUncountedSlots(r *rankProject) {
 	p.t.Helper()
-	url := "LEGION_DAEMON_URL=" + r.d.base
 	var state api.State
-	if err := json.Unmarshal([]byte(rankRun(p.t, p.root, "env", url, p.legion, "state", "--json")), &state); err != nil {
+	if err := json.Unmarshal([]byte(p.legionState(r, "--json")), &state); err != nil {
 		p.t.Fatalf("legion state --json: %v", err)
 	}
 	slots := state.Admission.Slots
@@ -555,7 +553,7 @@ func (p *deliveryRankProof) checkUncountedSlots(r *rankProject) {
 		p.t.Fatalf("legion state --json slots = %+v, want no first waiter and no count without a current decision", slots)
 	}
 	const waits = "The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
-	text := rankRun(p.t, p.root, "env", url, p.legion, "state")
+	text := p.legionState(r)
 	for line := range strings.SplitSeq(text, "\n") {
 		if line = strings.TrimSpace(line); !strings.HasPrefix(line, "slots: ") {
 			continue

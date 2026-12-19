@@ -498,10 +498,11 @@ type Handover struct {
 func (f Handover) namedIssue() (string, bool) { return f.Issue, true }
 
 // ChildAdoption is an architect's release of children recorded outside its tree Tree, the root
-// key its grant names: each a root that queued in admission before a person made it a child of
-// Tree, under the Dispatch parent the release read. Admission adopts every one into Tree or, when
-// any cannot join it (workflow's AdoptionRefusal, or Tree is not live), refuses the whole fact and
-// writes nothing.
+// key its grant names, under the Dispatch parent the release read: each a root that queued in
+// admission before a person made it a child of Tree, or a member of a closed or a parked tree,
+// which a parked tree gives up with every record of it beneath that member. Admission adopts every
+// one into Tree or, when any cannot join it (workflow's AdoptionRefusal, or Tree is not live),
+// refuses the whole fact and writes nothing.
 type ChildAdoption struct {
 	Tree     string
 	Children []AdoptedChild

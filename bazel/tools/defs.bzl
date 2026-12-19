@@ -47,12 +47,12 @@ TOOLS = {
         data = ["//:bun_install_inputs"],
     ),
     "changie": struct(path = ["//bazel/tools:changie"]),
+    "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
+    "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "crane": struct(path = ["//bazel/tools:crane"]),
     # Docker Compose 2.12.2, the oldest release the deploy scripts support, as a plugin binary a
     # test hands docker itself.
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
-    "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
-    "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "go": struct(
         path = ["//bazel/tools:go"],
         files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
@@ -65,7 +65,7 @@ TOOLS = {
     "jq": struct(path = ["//bazel/tools:jq"]),
     # lean and lake of the toolchain lean-toolchain names, with its library beside them.
     "lean": struct(path = ["//bazel/tools:lean", "//bazel/tools:lake"], data = ["//bazel/tools:lean_toolchain"]),
-    # The two nats-server releases a test starts by version, each in its own variable, since
+    # The nats-server releases a test starts by version, each in its own variable, since
     # every release answers to one program name.
     "nats_servers": struct(files = {
         "TESTNATS_SERVER_2_10_29": "//bazel/tools:nats_server_2_10_29",
@@ -219,7 +219,10 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
     deadline, deadline_test puts the complete run, tool setup and checks included, under
     deadline.sh without creating another selectable test. services, among kwargs, go to
     deadline_test too: the servers start before with-tools.sh runs, and the deadline bounds their
-    startup and cleanup.
+    startup and cleanup. env_inherit names none of the variables the tools set: Bazel gives an
+    inherited variable the client's value over env when the client sets it, so a tool variable a
+    target inherits from its base (daemon_test's LEGION_TEST_OMP) would name the client's host path
+    where with-tools.sh reads a runfile.
 
     images, the oci_load targets (bazel/images) of a requires-docker test, which with-tools.sh runs
     before the test, each loading its image into the test's Docker; the test inherits DOCKER_ENV
@@ -234,6 +237,8 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
     test_env = dict(env)
     test_env.update(declared.env)
     test_env["LEGION_WRAPPED_TEST"] = "$(rlocationpath %s)" % test
+    if "env_inherit" in kwargs:
+        kwargs["env_inherit"] = [variable for variable in kwargs["env_inherit"] or [] if variable not in declared.env]
     if images:
         test_env["LEGION_TEST_IMAGES"] = " ".join(["$(rlocationpath %s)" % image for image in images])
         test_env["TESTCONTAINERS_RYUK_DISABLED"] = "true"
