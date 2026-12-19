@@ -141,32 +141,42 @@ func kindNames(kinds []OutboxKind) []string {
 	return names
 }
 
-// DueRows lists the rows a lane may run at now (outboxClaimable), oldest first, leasing none: a
-// lane reads what is due, then claims each by id (ClaimRow). Issue "" is every issue of project,
-// kinds nil every kind. The database is shared by the daemons of several projects, and a row
-// belongs to its issue's project: an issue key is `<project>-<n>`, and a project key has no hyphen
-// (the configuration's projects keys, claim.IsIssueKey). A project-level row — the deployment's
+// laneArgs is the three parameters of the lane rule (outboxOnLane): lane, the kinds whose rows
+// with no stored lane it lists, and the kinds it leaves out.
+func laneArgs(lane OutboxLane, except []OutboxKind) []any {
+	return []any{string(lane), kindNames(laneKinds[lane]), kindNames(except)}
+}
+
+// DueRows lists the rows of lane a lane may run at now (outboxClaimable), oldest first, leasing
+// none: a lane reads what is due, then claims each by id (ClaimRow). Issue "" is every issue of
+// project. Lane "" is every lane; a lane this build runs lists the rows that store it and the rows
+// with no stored lane of its kinds; LaneKindUnknown lists the rows with no stored lane whose kind
+// no lane of this build runs; and any other lane lists the rows that store it alone, so a lane of a
+// newer build lists none of this build's rows. Except leaves its kinds out, whatever lane they
+// store. The database is shared by the daemons of several projects, and a row belongs to its
+// issue's project: an issue key is `<project>-<n>`, and a project key has no hyphen (the
+// configuration's projects keys, claim.IsIssueKey). A project-level row — the deployment's
 // gated-steps publish — carries that bare project key in place of an issue, and the generated
-// project column scopes it to its own daemon. The scope is in the select, and ClaimRow
-// claims only an id a list gave it, because a lease taken on another project's row is what would
-// take it from its own daemon.
+// project column scopes it to its own daemon. The scope is in the select, and ClaimRow claims
+// only an id a list gave it, because a lease taken on another project's row is what would take it
+// from its own daemon.
 //
-// A list of one issue's rows of the state lane's kinds alone (onlyStateKinds) reads the lane's head
-// and nothing behind it (stateHeadSQL). The general list of one issue (dueRowsOfIssueSQL) offers
-// the same row, but it reads every state row the lane has queued and probes each for a state row
-// of its project with a lower sequence (outboxInOrder), to keep the lowest alone: each list costs
-// one probe for each queued row, so a lane that drains its backlog one message at a time spends a
-// number of probes that grows with the square of that backlog.
-func (s *Postgres) DueRows(ctx context.Context, tx pgx.Tx, project, issue string, kinds []OutboxKind, now time.Time) ([]OutboxRow, error) {
+// A list of one issue's state lane reads the lane's head and nothing behind it (stateHeadSQL).
+// The general list of one issue (dueRowsOfIssueSQL) offers the same row, but it reads every state
+// row the lane has queued and probes each for a state row of its project with a lower sequence
+// (outboxInOrder), to keep the lowest alone: each list costs one probe for each queued row, so a
+// lane that drains its backlog one message at a time spends a number of probes that grows with the
+// square of that backlog.
+func (s *Postgres) DueRows(ctx context.Context, tx pgx.Tx, project, issue string, lane OutboxLane, except []OutboxKind, now time.Time) ([]OutboxRow, error) {
 	var statement builtSQL
 	var args []any
 	switch {
 	case issue == "":
-		statement, args = dueRowsSQL, outboxDueArgs(now, project, kindNames(kinds))
-	case onlyStateKinds(kinds):
-		statement, args = stateHeadSQL, []any{now, project, issue, kindNames(kinds), stateKindNames}
+		statement, args = dueRowsSQL, outboxDueArgs(now, append([]any{project}, laneArgs(lane, except)...)...)
+	case lane == LaneState:
+		statement, args = stateHeadSQL, []any{now, project, issue, kindNames(except), stateKindNames}
 	default:
-		statement, args = dueRowsOfIssueSQL, outboxDueArgs(now, project, kindNames(kinds), issue)
+		statement, args = dueRowsOfIssueSQL, outboxDueArgs(now, append(append([]any{project}, laneArgs(lane, except)...), issue)...)
 	}
 	rows, err := tx.Query(ctx, string(statement), args...)
 	if err != nil {
@@ -187,27 +197,14 @@ func (s *Postgres) DueRows(ctx context.Context, tx pgx.Tx, project, issue string
 	return due, nil
 }
 
-func onlyStateKinds(kinds []OutboxKind) bool {
-	if len(kinds) == 0 {
-		return false
-	}
-	for _, kind := range kinds {
-		if !slices.Contains(laneKinds[LaneState], kind) {
-			return false
-		}
-	}
-	return true
-}
-
-// NextDue is the earliest moment after now one of issue's rows of kinds comes due: the least
-// next_at after now among the rows no live lease holds, so a lane with nothing to run sleeps until
-// it rather than polls. A row due already is not it, nor one another lane is running whose lease
-// outlasts its next_at. False is none; kinds nil is every kind.
-func (s *Postgres) NextDue(ctx context.Context, tx pgx.Tx, issue string, kinds []OutboxKind, now time.Time) (time.Time, bool, error) {
+// NextDue is the earliest moment after now one of issue's rows of lane comes due, less the kinds
+// of except (DueRows' lane rule): the least next_at after now among the rows no live lease holds,
+// so a lane with nothing to run sleeps until it rather than polls. A row due already is not it,
+// nor one another lane is running whose lease outlasts its next_at. False is none; lane "" is
+// every lane.
+func (s *Postgres) NextDue(ctx context.Context, tx pgx.Tx, issue string, lane OutboxLane, except []OutboxKind, now time.Time) (time.Time, bool, error) {
 	var next *time.Time
-	if err := tx.QueryRow(ctx, `select min(next_at) from outbox
-		where issue = $1 and (cardinality($2::text[]) = 0 or kind = any($2::text[]))
-		and next_at > $3 and (lease_until is null or lease_until <= $3)`, issue, kindNames(kinds), now).Scan(&next); err != nil {
+	if err := tx.QueryRow(ctx, string(nextDueSQL), append(append([]any{issue}, laneArgs(lane, except)...), now)...).Scan(&next); err != nil {
 		return time.Time{}, false, fmt.Errorf("read when %s's outbox is next due: %w", issue, err)
 	}
 	if next == nil {
@@ -332,14 +329,14 @@ func (s *Postgres) OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, k
 }
 
 // UnfinishedLanes is every lane of project's issues with a row still in the outbox — due, running,
-// backing off or held — by issue then lane: the lanes the runner needs an executor for. The kinds
-// left are read and sorted into lanes here (LaneOf), rather than mapped in SQL, so laneKinds stays
-// the one place a kind's lane is written down however many lanes there are. A kind this binary has
-// no lane for — a row a newer release's daemon queued, left in place across a rollback, or queued
-// in the seconds before this daemon's check found that daemon holding the project — is left out:
-// this daemon has no executor for it either, and a daemon of the release that wrote it runs it.
+// backing off or held — by issue then lane: the lanes the runner starts. Each row's lane is its
+// effective lane (EffectiveLane), read here from its stored lane and its kind rather than mapped
+// in SQL, so laneKinds stays the one place a kind's lane is written down. A row of a lane this
+// build does not run, or of a kind it does not know, has its lane too: the runner lists it there,
+// leaves it in place unrun and says so once (internal/daemon's outbox_unreadable.go), and that
+// lane holds no lane this build runs.
 func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project string) ([]LaneKey, error) {
-	rows, err := tx.Query(ctx, `select distinct issue, kind from outbox where project = $1`, project)
+	rows, err := tx.Query(ctx, `select distinct issue, kind, coalesce(lane, '') from outbox where project = $1`, project)
 	if err != nil {
 		return nil, fmt.Errorf("list the unfinished outbox lanes of %s: %w", project, err)
 	}
@@ -347,12 +344,12 @@ func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project strin
 	lanes := []LaneKey{}
 	seen := map[LaneKey]bool{}
 	for rows.Next() {
-		var issue, kind string
-		if err := rows.Scan(&issue, &kind); err != nil {
+		var issue, kind, lane string
+		if err := rows.Scan(&issue, &kind, &lane); err != nil {
 			return nil, fmt.Errorf("list the unfinished outbox lanes of %s: %w", project, err)
 		}
-		key := LaneKey{Issue: issue, Lane: LaneOf(OutboxKind(kind))}
-		if key.Lane == "" || seen[key] {
+		key := LaneKey{Issue: issue, Lane: EffectiveLane(OutboxRow{Kind: OutboxKind(kind), Lane: OutboxLane(lane)})}
+		if seen[key] {
 			continue
 		}
 		seen[key] = true
@@ -683,15 +680,15 @@ func (s *Postgres) PendingStatusWrites(ctx context.Context, tx pgx.Tx, project s
 // state row's, and read as zero there (OutboxRow.StateSeq).
 func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 	var out OutboxRow
-	var kind string
+	var kind, lane string
 	var payload []byte
 	var stateSeq, stateTx *int64
 	var stateAt *time.Time
 	if err := row.Scan(append([]any{&out.ID, &kind, &out.Issue, &payload, &out.Attempts, &out.NextAt, &out.LastError,
-		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &out.AwaitsPodSince, &stateSeq, &stateAt, &stateTx}, extra...)...); err != nil {
+		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &out.AwaitsPodSince, &stateSeq, &stateAt, &stateTx, &lane}, extra...)...); err != nil {
 		return OutboxRow{}, err
 	}
-	out.Kind = OutboxKind(kind)
+	out.Kind, out.Lane = OutboxKind(kind), OutboxLane(lane)
 	out.Payload = append(json.RawMessage(nil), payload...)
 	if stateSeq != nil {
 		out.StateSeq = *stateSeq

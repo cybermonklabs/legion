@@ -34,7 +34,7 @@ type boundDaemonSweepTrace struct {
 }
 
 func (s *boundDaemonSweepTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "select distinct issue, kind from outbox") && s.pause.Load() {
+	if strings.Contains(data.SQL, "select distinct issue, kind, coalesce(lane, '') from outbox") && s.pause.Load() {
 		select {
 		case s.blocked <- struct{}{}:
 		default:
@@ -44,7 +44,7 @@ func (s *boundDaemonSweepTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 		case <-ctx.Done():
 		}
 	}
-	if strings.Contains(data.SQL, "select distinct issue, kind from outbox") {
+	if strings.Contains(data.SQL, "select distinct issue, kind, coalesce(lane, '') from outbox") {
 		s.reads.Add(1)
 	}
 	return ctx

@@ -109,7 +109,7 @@ func TestAPausedProjectsHeldRowsAreNotClaimable(t *testing.T) {
 		t.Helper()
 		var out []int64
 		inTx(t, st, func(tx pgx.Tx) {
-			rows, err := records.DueRows(ctx, tx, project, "", nil, now)
+			rows, err := records.DueRows(ctx, tx, project, "", "", nil, now)
 			must(t, err)
 			for _, row := range rows {
 				out = append(out, row.ID)

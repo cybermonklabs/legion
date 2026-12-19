@@ -170,7 +170,7 @@ func claimDueOutboxRow(t *testing.T, pool *store.Pool, records record.Store, now
 	t.Helper()
 	var claimed record.OutboxRow
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		due, err := records.DueRows(context.Background(), tx, "LEGION", "", nil, now)
+		due, err := records.DueRows(context.Background(), tx, "LEGION", "", "", nil, now)
 		if err != nil {
 			return err
 		}
