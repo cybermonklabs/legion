@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/natsversion"
 )
@@ -850,6 +852,39 @@ func joinDeliveryLease(ctx context.Context, open leaseBucketOpen, replicas int, 
 		wait = step.logFailure(backoff, err)
 	}
 	return nil
+}
+
+// startLeaseJoin has receiver join its machine's delivery lease, for a pod whose grant refused the
+// listener state bucket at its start: it delivers without a lease, and joins the lease once a
+// grant lets it open the bucket through open, with no restart (joinDeliveryLease). What the start
+// built without the lease follows the join here: the keeper keeps the bucket, the role claim's
+// grace and the relays' wait for a former holder read the lease (podLease), the delivery ledger
+// becomes the machine's shared one (joining), and the lease judges this pod's receiving by the
+// receive loop's signal. The last-seen records are no part of the join: their bucket opens in a
+// loop of its own, which the join waits on no try of (startLastSeenBucket). The lease's first
+// rounds then take the record, or see another pod write it (lease.Contend), before anything this
+// pod delivers is given up: a dead holder's record, which nobody renews, they take once it has
+// stood unchanged for the ttl, and a live holder's they leave once its next renewal lands, within
+// leaseRenewEvery and one standby poll. Its loop starts, and the receive loop hands the term it
+// receives on to it, which takes that term as it stands or, when another pod holds the lease, ends
+// it (durableReceiver.join). The join runs under a context of the receiver's own, which the
+// shutdown ends and waits out before it stops receiving (durableReceiver.startJoin,
+// durableReceiver.Stop), so a join that completes as the pod stops is handed over or released by
+// that stop rather than left renewing until the exit; the joined lease's own loop runs under a
+// context nothing cancels, as a lease opened at the start does.
+func startLeaseJoin(receiver *durableReceiver, open leaseBucketOpen, client *bus.Client, podLease *atomic.Pointer[lease], joining *dedupe.Joining, replicas int, machineID, instance string, logger *logging.Logger) {
+	receiver.startJoin(func(ctx context.Context) *lease {
+		joined := joinDeliveryLease(ctx, open, replicas, machineID, instance, logger)
+		if joined == nil {
+			return nil
+		}
+		podLease.Store(joined)
+		client.KeepBucket(bus.ListenerStateBucket)
+		joining.Join(leaseLedger(joined, machineID, deliveryHandlingLimit))
+		joined.Contend(ctx, receiver.receiveUp)
+		joined.Start(context.Background(), receiver.receiveUp)
+		return joined
+	})
 }
 
 // leaseJoinStep is joinDeliveryLease's step: the listener state bucket at replicas copies, whose

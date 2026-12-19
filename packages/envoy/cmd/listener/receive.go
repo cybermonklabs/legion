@@ -355,10 +355,11 @@ type durableReceiver struct {
 	// preparing then (serve), or, once it receives, is handed to that lease (receive, joinTerm).
 	//
 	// A pod that starts with a lease has it in lease from newDurableReceiver on. A lease that joins
-	// a pod that started without one is published in this order: main's join stores it as the pod's
-	// lease (podLease in main), which everything outside the receive loop reads, and starts it;
-	// join stores it in joined and ends joinCtx; and the receive loop alone stores it in lease as
-	// it hands its term over (joinTerm, run), from which instant holding is the lease's.
+	// a pod that started without one is published in this order: the join startLeaseJoin runs
+	// stores it as the pod's lease (podLease in main), which everything outside the receive loop
+	// reads, and starts it; join stores it in joined and ends joinCtx; and the receive loop alone
+	// stores it in lease as it hands its term over (joinTerm, run), from which instant holding is
+	// the lease's.
 	lease      atomic.Pointer[lease]
 	joined     atomic.Pointer[lease]
 	joinCtx    context.Context
@@ -449,7 +450,7 @@ func (r *durableReceiver) join(l *lease) {
 }
 
 // startJoin runs try, the join of its machine's lease that a pod started without one makes
-// (joinDeliveryLease and the steps main.go takes after it), on a goroutine of its own and under a
+// (startLeaseJoin: joinDeliveryLease and the steps after it), on a goroutine of its own and under a
 // context of its own, which Stop ends, and hands the receive loop the lease try returns (join). try
 // returns nil when it ends with no lease. It returns once its context has ended, from a wait
 // between two of its tries too (joinDeliveryLease sleeps each on that context), and after at most

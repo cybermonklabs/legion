@@ -21,6 +21,7 @@ go_library(
         "consumer_hold.go",
         "consumer_naming.go",
         "delivery.go",
+        "delivery_ledger.go",
         "delivery_outcome.go",
         "durable.go",
         "edge_forwarded.go",

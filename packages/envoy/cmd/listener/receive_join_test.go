@@ -182,8 +182,8 @@ func startRefusedJoinRig(t *testing.T, machineID string) (*receiverRig, *natsgo.
 	return rig, conn
 }
 
-// joinAsMain hands the rig's receiver main's join of machineID's lease over conn
-// (durableReceiver.startJoin): joinDeliveryLease, through the opener main hands it over the lease's
+// joinAsMain hands the rig's receiver main's join of machineID's lease over conn (startLeaseJoin,
+// durableReceiver.startJoin): joinDeliveryLease, through the opener main hands it over the lease's
 // connection (leaseBucketOpener), then the first rounds and the loop of the lease it returns
 // (lease.Contend, lease.Start). The opener names no URL: the rows close conn only at their end, so
 // it never dials the connection again. The channel it returns gets what joinDeliveryLease
