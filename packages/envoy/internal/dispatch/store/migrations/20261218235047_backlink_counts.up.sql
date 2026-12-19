@@ -43,7 +43,7 @@
 -- store.StorageIdentity) hashes the oid and file node of the twelve relations and of these four
 -- tables, every column of the twelve, the oid and xmin of each marking trigger and guard in mode A
 -- with its function and of the functions the triggers call, the oid, xmin and definition of the
--- three functions the count calls, the check ask_blocks_node_names_its_ask, and the epoch; it is
+-- three functions the count calls, and the epoch; it is
 -- empty while a trigger is missing or in another mode, while one of the twelve has a child table,
 -- while one of the sixteen is unlogged, which a crash would empty with no mark, or where the
 -- snapshot names a file node other than the one a table stands in, as after a TRUNCATE or a
@@ -58,9 +58,7 @@
 -- A count is exact only while every write since it left its mark, so these four tables change
 -- only through the worker: the guards below refuse a delete, an update or a TRUNCATE of a mark,
 -- a pending row or a count, and any write of the epoch but a rise, unless the transaction set
--- dispatch.backlink_counts_worker to on, as the worker does. A TRUNCATE gives the table another
--- relfilenode, which a worker reads as the table stands: one whose snapshot is older would store
--- a count under the new identity, and the truncated mark of a write it did not see would be gone.
+-- dispatch.backlink_counts_worker to on, as the worker does.
 -- Anyone may add a mark, and a count of an ask that holds none: the worker never deletes a count,
 -- so a count copied in from a dump of the same storage meets the row of its ask, and one of
 -- another storage is never read. A restore with --clean gives each table another oid; a data-only
@@ -427,13 +425,24 @@ begin
 end $$;
 
 -- ask_blocks: the ask whose current parts changed, and each block that came to hold a position or
--- lost it,
--- by ask_id, block_id, node_id and whether position is null.
+-- lost it, by ask_id, block_id, node_id and whether position is null. It refuses a row whose node
+-- id is not `ask/<ask id>#<block id>`, as refs' item block index writes it, so a link to a part
+-- marks the part's ask from the link's own row (backlink_ask_of_part) even where the part's row
+-- commits at the same moment and backlink_mark_links' read of ask_blocks misses it. A CHECK
+-- constraint would refuse the same rows, but adding one takes ACCESS EXCLUSIVE on ask_blocks,
+-- which long reads hold. A row written before this migration is judged at its next update.
 create function public.backlink_mark_ask_blocks() returns trigger language plpgsql as $$
 declare
   asks text[];
   keys text[];
 begin
+  -- A delete has no new_rows, and PL/pgSQL plans an if's whole condition as one query, so the
+  -- read of new_rows sits in an if of its own.
+  if tg_op <> 'DELETE' then
+    if exists (select 1 from new_rows r where r.node_id <> 'ask/' || r.ask_id::text || '#' || r.block_id) then
+      raise exception 'an ask_blocks row''s node_id is not ask/<ask_id>#<block_id>' using errcode = 'check_violation';
+    end if;
+  end if;
   if tg_op = 'INSERT' then
     select pg_catalog.array_agg(distinct c.ask_id::text), pg_catalog.array_agg(distinct c.ask_id::text || '/' || c.block_id) into asks, keys
     from (

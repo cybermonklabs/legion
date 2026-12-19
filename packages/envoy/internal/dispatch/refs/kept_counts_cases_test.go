@@ -479,12 +479,12 @@ func TestADataOnlyRestoreOfTheKeptCountsOwnTablesEmptiesTheStorageIdentity(t *te
 }
 
 // A counted relation with no marking triggers, as between two of the trigger migrations, or one of
-// its triggers renamed, or a function the count calls replaced or given a setting, or the check
-// that a part's node id names its own ask dropped, which refuses a part row that names another, or
-// a counted relation or one of the count's own tables made unlogged, which a crash would empty
-// with no mark: the storage identity is empty or changed, every read is live, and the workers
-// store nothing, the identity being empty or the triggers and functions not this build's. A worker
-// that deletes every count first finds none stored after its units.
+// its triggers renamed, or a function the count calls replaced or given a setting, or
+// backlink_mark_ask_blocks replaced by one that lets through a part row whose node id names
+// another ask, or a counted relation or one of the count's own tables made unlogged, which a crash
+// would empty with no mark: the storage identity is empty or changed, every read is live, and the
+// workers store nothing, the identity being empty or the triggers and functions not this build's.
+// A worker that deletes every count first finds none stored after its units.
 func TestAChangedOrMissingTriggerOrFunctionChangesTheStorageIdentity(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -515,18 +515,23 @@ func TestAChangedOrMissingTriggerOrFunctionChangesTheStorageIdentity(t *testing.
 			w.asWorker(`update backlink_counts set count = count + 1 where target_id = $1`, w.ids.ask)
 			w.exec(`alter function public.block_pointer_targets(text, text) set search_path = public`)
 		}, false},
-		{"the check that a part's node id names its ask dropped", func(w *keptWorld) {
+		{"backlink_mark_ask_blocks replaced by one that lets a misnamed part through", func(w *keptWorld) {
 			misnamed := `insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
 				values ($1::uuid, 'bz', 'ask/' || $2 || '#bz', 9, 'paragraph', 's', 'e', 1, now())`
 			var pgErr *pgconn.PgError
 			if _, err := w.pools[0].Exec(w.ctx, misnamed, w.ids.other, w.ids.ask); !errors.As(err, &pgErr) || pgErr.Code != "23514" {
-				w.t.Fatalf("a part row whose node id names another ask was not refused by its check: %v", err)
+				w.t.Fatalf("a part row whose node id names another ask was not refused by backlink_mark_ask_blocks: %v", err)
 			}
-			w.exec(`alter table ask_blocks drop constraint ask_blocks_node_names_its_ask`)
+			definition := w.functionDefinition("backlink_mark_ask_blocks()")
+			lenient := strings.Replace(definition, "raise exception", "raise notice", 1)
+			if lenient == definition {
+				w.t.Fatalf("backlink_mark_ask_blocks raises no exception: %s", definition)
+			}
+			w.exec(lenient)
 			w.write(misnamed, w.ids.other, w.ids.ask)
 			w.settle()
 			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'cites-a-misnamed-part', 'ask_block', 'ask/' || $1 || '#bz', 'mentions')`, w.ids.ask)
-		}, true},
+		}, false},
 		{"refs made unlogged", func(w *keptWorld) {
 			w.exec(`alter table refs set unlogged`)
 			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'after-unlogged', 'ask', $1, 'mentions')`, w.ids.ask)

@@ -67,11 +67,9 @@ var keptCountCalled = []string{"block_pointer_targets(text, text)", "block_ref_l
 // the counted relations and the count's own tables, every marking trigger and guard in mode A with
 // its function, the functions above, and the epoch the worker raises for everything. Beside them
 // it hashes every column of the counted relations by its xmin, so a column renamed or added in
-// the place of another, which rewrites no table, gives another identity; the check that each part
-// row's node id names its own ask (ask_blocks_node_names_its_ask), without which a part's mark
-// could go to another ask than the one its node id credits; and it is empty while a counted
-// relation has a child table, whose rows a read of its parent counts and its parent's triggers do
-// not mark.
+// the place of another, which rewrites no table, gives another identity; and it is empty while a
+// counted relation has a child table, whose rows a read of its parent counts and its parent's
+// triggers do not mark.
 var keptCountStorage = func() string {
 	relations := make([]string, len(keptCountedRelations))
 	for i, relation := range keptCountedRelations {
@@ -88,8 +86,6 @@ var keptCountStorage = func() string {
 			`select concat_ws(' ', 'columns', string_agg(concat_ws(':', a.attrelid, a.attnum, a.attname, a.atttypid, a.xmin), ',' order by a.attrelid, a.attnum))
 			from pg_attribute a where a.attrelid = any(` + counted + `) and a.attnum > 0`,
 			`select 'no child tables' where not exists (select 1 from pg_inherits i where i.inhparent = any(` + counted + `))`,
-			`select concat_ws(' ', 'constraint', c.oid, c.xmin) from pg_constraint c
-			where c.conrelid = to_regclass('ask_blocks') and c.conname = 'ask_blocks_node_names_its_ask'`,
 		},
 	}.SQL()
 }()
@@ -100,7 +96,7 @@ var keptCountStorage = func() string {
 // replaced by one that misses a write, then counted under, would leave the counts it stores exact
 // under its own identity and stale after that write. TestTheKeptCountsManifestIsTheMigrations
 // holds it to a database the build migrated.
-const keptCountManifest = "d33c275ed30e826f5f70335425e78457"
+const keptCountManifest = "b75680b6aee3ca1c4f266effe1ebbb6c"
 
 // keptCountManifestSQL hashes what keptCountManifest names, in the database.
 var keptCountManifestSQL = func() string {
