@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -64,25 +65,10 @@ func famReplayRun(t *testing.T, h *identifierRefusalsHarness) {
 			if c.SeedErr != "" {
 				t.Fatalf("W seed failed: %s", c.SeedErr)
 			}
-			beforeRow := famKeyedKeyRowDigest(t, upgraded.Pool, c.Login, c.Key, true)
-			if beforeRow != c.RowDigest {
+			if famKeyedKeyRowDigest(t, upgraded.Pool, c.Login, c.Key, true) != c.RowDigest {
 				t.Fatalf("%s: W-seeded request_keys row changed across upgrade", c.Name)
 			}
-			if c.RunHeader != "" {
-				famReplayRunRefusedRun(t, h, upgraded, c)
-				return
-			}
-
-			ans, logLines := famKeyedSendRaw(t, upgraded, c.Method, c.Path, c.Headers, c.Body, h.nextUserAgent("replay-"+c.Template))
-			afterRow := famKeyedKeyRowDigest(t, upgraded.Pool, c.Login, c.Key, true)
-			if afterRow != beforeRow {
-				t.Errorf("%s: repeat modified held request_keys row", c.Name)
-			}
-			if c.Early != nil {
-				famKeyedAssertPreClaimRefusal(t, "keyed/legacy-refusal-replay/"+c.Name, c.Early.Status, c.Early.Code, c.Early.Field, c.Tokens, ans, logLines)
-				return
-			}
-			famReplayAssertStoredReplay(t, c, ans, logLines)
+			famReplayRunCase(t, h, upgraded, c)
 		})
 	}
 
@@ -271,7 +257,12 @@ func famReplayReplaceSourceSlots(c famReplayCase, stored string, requireSources 
 	return shown, nil
 }
 
-func famReplayStoredErrorPermissions(c famReplayCase) []identifierR4Permission {
+// famReplayStoredPermissions are the corrections the head makes to a stored refusal whose source
+// slot holds a lone CR, which B replays as W stored it: the error's slots
+// (famReplayErrorCorrectionProblems) and, in a structured refusal, its refusal, changes reason and
+// findings (famReplaySpecFormExpected). Each holds B's member to the stored one and the head's to
+// that member's exact correction.
+func famReplayStoredPermissions(c famReplayCase) []identifierR4Permission {
 	if !c.SlotLoneCR {
 		return nil
 	}
@@ -279,7 +270,7 @@ func famReplayStoredErrorPermissions(c famReplayCase) []identifierR4Permission {
 		Error string `json:"error"`
 	}
 	_ = json.Unmarshal(c.StoredBody, &stored)
-	return []identifierR4Permission{{
+	perms := []identifierR4Permission{{
 		RuleID: "R4-stored-refusal-replay",
 		Path:   "$.error",
 		Check: func(left, right any) error {
@@ -297,61 +288,212 @@ func famReplayStoredErrorPermissions(c famReplayCase) []identifierR4Permission {
 			return nil
 		},
 	}}
+	if !c.SpecForm {
+		return perms
+	}
+	// Decoded as the comparison decodes both answers, so each member compares in the same types. A
+	// stored refusal whose correction cannot be derived permits no member: the head's own check
+	// names why (famReplayAssertStoredReplay).
+	decoded, _ := decodeStrictJSON(c.StoredBody)
+	storedMap, _ := decoded.(map[string]any)
+	expected, err := famReplaySpecFormExpected(c, storedMap)
+	if err != nil {
+		return perms
+	}
+	for _, member := range []string{"refusal", "changes_reason", "findings"} {
+		if _, present := storedMap[member]; !present {
+			continue
+		}
+		perms = append(perms, identifierR4Permission{
+			RuleID: "R4-stored-refusal-replay",
+			Path:   "$." + member,
+			Check: func(left, right any) error {
+				if !reflect.DeepEqual(left, storedMap[member]) {
+					return fmt.Errorf("B's %s is not the stored one", member)
+				}
+				if !reflect.DeepEqual(right, expected[member]) {
+					return fmt.Errorf("the head's %s is not the stored one's exact source-slot correction", member)
+				}
+				return nil
+			},
+		})
+	}
+	return perms
 }
 
-var famReplayRefusedRunTables = []string{
+// famReplayTables are the tables a stored refusal's own route writes, which each repeat's capture
+// compares beside the default set: the table guard holds every other one unchanged.
+var famReplayTables = []string{
 	"artifacts", "artifact_versions", "issue_external_links", "broadcasts", "messages", "message_deliveries",
 	"delivery_session_groups", "delivery_session_group_members", "going_requests", "going_events",
 }
 
-// famReplayRunRefusedRun repeats a W-stored refusal whose run withinGoingRun refuses, on
-// migration-compatible B (complete mode alone runs B) and then on the head against the same row:
-// B's answer is today's answerRefusedRun, which the head must give but for the stored error's
-// corrected slots (famReplayAssertStoredReplay), each repeat with no effect.
-func famReplayRunRefusedRun(t *testing.T, h *identifierRefusalsHarness, upgraded *identifierRoleStack, c famReplayCase) {
+// refusedFirst reports whether the head refuses c's repeat before it reads the key: c's request
+// holds a value the head's pre-claim rule refuses, and it carries no going run that ended, whose
+// refused-run path in withinGoingRun runs ahead of that rule and reaches the stored answer.
+func (c famReplayCase) refusedFirst() bool {
+	return c.Early != nil && c.RunHeader == ""
+}
+
+// famReplayRunCase repeats c, a refusal W stored under a key, on the database H migrated from W's:
+// in complete mode first on migration-compatible B against the same row, then on the head. B must
+// give W's stored answer byte for byte (famReplayBaseProblems). The head gives it with the stored
+// error's lone-CR source slots corrected (famReplayAssertStoredReplay), or, where it refuses first
+// (famReplayCase.refusedFirst), its pre-claim refusal. Each repeat must have no effect
+// (famReplayEffectProblems), and B's is compared with the head's (famReplayCompareBToH).
+func famReplayRunCase(t *testing.T, h *identifierRefusalsHarness, upgraded *identifierRoleStack, c famReplayCase) {
 	t.Helper()
+	label := "keyed/legacy-refusal-replay/" + c.Name
+	identifierInventoryLabel(t, label)
 	var base *identifierRoleStack
 	if h.Inputs.Mode == idRefModeComplete {
 		base = h.ensureBaseOn(t, upgraded.DatabaseURL)
-	}
-	label := "keyed/legacy-refusal-replay/" + c.Name
-	observe := func(stack *identifierRoleStack) (httpAnswer, identifierObservedAnswer, []string) {
-		t.Helper()
-		ctx := context.Background()
-		stack.openWindow(t, label+"/"+stack.Role)
-		before := captureEffectSnapshot(t, ctx, stack.Pool, stack.Probes, famReplayRefusedRunTables)
-		ans, obs, logLines := famKeyedSendObserved(t, stack, c.Method, c.Path, c.Headers, c.Body, h.nextUserAgent("replay-run-"+c.Template))
-		after := captureEffectSnapshot(t, ctx, stack.Pool, stack.Probes, famReplayRefusedRunTables)
-		assertEffectSnapshotEqual(t, label+"/"+stack.Role, before, after)
-		if famKeyedKeyRowDigest(t, stack.Pool, c.Login, c.Key, true) != c.RowDigest {
-			t.Errorf("%s: %s's refused-run repeat modified the held request_keys row", label, stack.Role)
-		}
-		return ans, obs, logLines
+		identifierInventoryNoWToB(t, "W's side is the answer W stored under the key, which B's repeat must give byte for byte; W never boots on the database H migrated (ensureWarningStack)")
+	} else {
+		identifierInventoryNotComparedReason(t, "no-b-in-mode", "production mode runs no B; P's repeat is held to W's stored answer and to no effect")
 	}
 
 	var bObs identifierObservedAnswer
 	if base != nil {
 		var bAns httpAnswer
-		bAns, bObs, _ = observe(base)
-		if bAns.status != c.StoredStatus || !bytes.Equal(bAns.body, c.StoredBody) {
-			t.Errorf("%s: B answered %d sha256=%s, want the stored %d sha256=%s",
-				label, bAns.status, sha256HexString(string(bAns.body)), c.StoredStatus, sha256HexString(string(c.StoredBody)))
-		}
-		if bAns.header.Get(contracts.IdempotencyKeyHeader) != c.Key || bAns.header.Get(contracts.IdempotencyReplayedHeader) != "?1" {
-			t.Errorf("%s: B did not replay the stored answer under its key", label)
+		bAns, bObs, _ = famReplaySend(t, h, base, c)
+		for _, problem := range famReplayBaseProblems(c, bAns) {
+			t.Errorf("%s: B %s", label, problem)
 		}
 	}
+	hAns, hObs, hLogs := famReplaySend(t, h, upgraded, c)
+	if c.refusedFirst() {
+		famKeyedAssertPreClaimRefusal(t, label, c.Early.Status, c.Early.Code, c.Early.Field, c.Tokens, hAns, hLogs)
+	} else {
+		famReplayAssertStoredReplay(t, c, hAns, hLogs)
+	}
+	if famKeyedKeyRowDigest(t, upgraded.Pool, c.Login, c.Key, true) != c.RowDigest {
+		t.Errorf("%s: a repeat modified the held request_keys row", label)
+	}
+	if base == nil {
+		return
+	}
+	effects := h.effectConfig(t, identifierBuiltRequest{Method: c.Method, Path: c.Path})
+	if res := famReplayCompareBToH(c, bObs, hObs, effects); !res.Equal {
+		t.Errorf("%s: B-to-H comparison found %d differences: %s", label, len(res.Differences), famKeyedComparisonSummary(res))
+	}
+}
 
-	hAns, hObs, hLogs := observe(upgraded)
-	famReplayAssertStoredReplay(t, c, hAns, hLogs)
-	if base != nil {
-		if res := compareIdentifierAnswers(bObs, hObs, identifierComparisonConfig{
-			Mode:          compareBToH,
-			R4Permissions: famReplayStoredErrorPermissions(c),
-		}); !res.Equal {
-			t.Errorf("%s: B-to-H comparison found %d differences: %s", label, len(res.Differences), famKeyedComparisonSummary(res))
+// famReplaySend sends c's repeat to stack as W sent the stored request, W's credential and key
+// included, in a request capture of its own, and holds the repeat to no effect. It answers what
+// stack answered, the observation the B-to-H comparison takes and the log lines the repeat caused.
+func famReplaySend(t *testing.T, h *identifierRefusalsHarness, stack *identifierRoleStack, c famReplayCase) (httpAnswer, identifierObservedAnswer, []string) {
+	t.Helper()
+	credential, err := famReplayCredential(c.Headers)
+	if err != nil {
+		t.Fatalf("keyed/legacy-refusal-replay/%s: %v", c.Name, err)
+	}
+	req := identifierBuiltRequest{
+		Method: c.Method, Path: c.Path, Body: c.Body, Headers: famKeyedCloneHeaders(c.Headers), Credential: credential,
+		UserAgent: h.nextUserAgent("replay-" + stack.Role + "-" + c.Template), ExtraTables: famReplayTables,
+		inventoryEffects: &identifierRequestEffectDelta{},
+	}
+	ans, te, win, logLines, clocks := stack.sendBuiltWitnessed(t, req)
+	for _, problem := range famReplayEffectProblems(req.inventoryEffects) {
+		t.Errorf("keyed/legacy-refusal-replay/%s: %s's repeat %s", c.Name, stack.Role, problem)
+	}
+	return ans, identifierObservedAnswer{
+		Method: req.Method, Status: ans.status, Header: ans.header, TransferEncoding: te, Body: ans.body, Window: win,
+		BuildCommit: stack.Health.Commit, BuiltCommit: stack.Input.DispatchCommit, Clocks: clocks, RequestEffects: req.inventoryEffects,
+	}, logLines
+}
+
+// famReplayCredential is the kind of the credential W sent a stored request with
+// (famReplayRig.credHeaders), which names the tables its own use stamps in a repeat's capture
+// (identifierOwnRequestTablesOf): the shared agent token, the personal token the seeder minted, or
+// the person's cookie.
+func famReplayCredential(headers http.Header) (identifierCredentialKind, error) {
+	switch auth := headers.Get("Authorization"); {
+	case auth == "Bearer "+dispatchTestAgentToken:
+		return credSharedAgent, nil
+	case strings.HasPrefix(auth, "Bearer "):
+		return credPersonalPerson, nil
+	case auth == "" && headers.Get("Cookie") != "":
+		return credPersonCookie, nil
+	}
+	return "", errors.New("the stored request carries none of the credentials the seeder sends")
+}
+
+// famReplayBaseProblems names each way B's answer to a repeat is not W's stored answer replayed
+// under its key: B keeps every stored byte, the stored error's source slots included.
+func famReplayBaseProblems(c famReplayCase, ans httpAnswer) []string {
+	var problems []string
+	if ans.status != c.StoredStatus {
+		problems = append(problems, fmt.Sprintf("answered %d, want the stored %d", ans.status, c.StoredStatus))
+	}
+	if !bytes.Equal(ans.body, c.StoredBody) {
+		problems = append(problems, fmt.Sprintf("answered body sha256=%s, want the stored body sha256=%s",
+			sha256HexString(string(ans.body)), sha256HexString(string(c.StoredBody))))
+	}
+	if ans.header.Get(contracts.IdempotencyKeyHeader) != c.Key {
+		problems = append(problems, "did not echo the stored key")
+	}
+	if rep := ans.header.Get(contracts.IdempotencyReplayedHeader); rep != "?1" {
+		problems = append(problems, fmt.Sprintf("answered %s=%q, want ?1", contracts.IdempotencyReplayedHeader, rep))
+	}
+	if cl := ans.header.Get("Content-Length"); cl != "" && cl != strconv.Itoa(len(ans.body)) {
+		problems = append(problems, fmt.Sprintf("answered Content-Length=%q for %d body bytes", cl, len(ans.body)))
+	}
+	return problems
+}
+
+// famReplayEffectProblems names what a repeat's capture shows it did: a row outside the tables a
+// request's own credential stamps (identifierOwnRequestTables), which the capture judges itself, a
+// probe that moved, or a call it sent; or that the capture observed nothing, which rules out none.
+// A row is named by its key's digest, since a key can hold a value the case protects.
+func famReplayEffectProblems(effects *identifierRequestEffectDelta) []string {
+	if !identifierRequestEffectsObserved(effects) {
+		return []string{"has no observed effects, so no write can be ruled out"}
+	}
+	var problems []string
+	for _, table := range slices.Sorted(maps.Keys(effects.Tables)) {
+		if identifierOwnRequestTables[table] {
+			continue
+		}
+		for _, row := range effects.Tables[table] {
+			problems = append(problems, fmt.Sprintf("wrote %s row sha256=%s", table, sha256HexString(row.Key)))
 		}
 	}
+	for _, probe := range slices.Sorted(maps.Keys(effects.Probes)) {
+		if moved := effects.Probes[probe]; moved != 0 {
+			problems = append(problems, fmt.Sprintf("moved probe %s by %d", probe, moved))
+		}
+	}
+	for _, log := range slices.Sorted(maps.Keys(effects.Calls)) {
+		if sent := len(effects.Calls[log]); sent > 0 {
+			problems = append(problems, fmt.Sprintf("sent %d %s calls", sent, log))
+		}
+	}
+	return problems
+}
+
+// famReplayCompareBToH compares B's repeat of c with the head's, each with its request effects and
+// under no compatibility rule. Where the head refuses first (famReplayCase.refusedFirst), the two
+// answers differ by the head's own rule and each is held alone (famReplayBaseProblems,
+// famKeyedAssertPreClaimRefusal), so the two captures alone are compared, as window answers;
+// elsewhere the answers compare whole under the stored refusal's corrections
+// (famReplayStoredPermissions).
+func famReplayCompareBToH(c famReplayCase, bObs, hObs identifierObservedAnswer, effects identifierEffectConfig) identifierComparisonResult {
+	cfg := identifierComparisonConfig{Mode: compareBToH, Effects: effects}
+	if c.refusedFirst() {
+		return compareIdentifierAnswers(famReplayWindow(bObs), famReplayWindow(hObs), cfg)
+	}
+	cfg.R4Permissions = famReplayStoredPermissions(c)
+	return compareIdentifierAnswers(bObs, hObs, cfg)
+}
+
+// famReplayWindow is obs's capture alone, as an R4 window's answer holds it (r4ObserveWindow).
+func famReplayWindow(obs identifierObservedAnswer) identifierObservedAnswer {
+	window := identifierObservedAnswer{Window: obs.Window, BuildCommit: obs.BuildCommit, BuiltCommit: obs.BuiltCommit, RequestEffects: obs.RequestEffects}
+	if obs.RequestEffects != nil {
+		window.Window = obs.RequestEffects.Window
+	}
+	return window
 }
 
 func famReplayAssertSpecFormMembers(t *testing.T, c famReplayCase, storedMap, gotMap map[string]any) {
@@ -362,22 +504,36 @@ func famReplayAssertSpecFormMembers(t *testing.T, c famReplayCase, storedMap, go
 }
 
 func famReplaySpecFormProblems(c famReplayCase, storedMap, gotMap map[string]any) []string {
+	expected, err := famReplaySpecFormExpected(c, storedMap)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	if !reflect.DeepEqual(expected, gotMap) {
+		return []string{"structured replay differs outside its exact source-name corrections"}
+	}
+	return nil
+}
+
+// famReplaySpecFormExpected is the structured refusal the head replays for storedMap: every
+// declared lone-CR source slot of its error, refusal and changes reason, and of its findings'
+// document names and places, shown as the placeholder words, and every other member as stored.
+func famReplaySpecFormExpected(c famReplayCase, storedMap map[string]any) (map[string]any, error) {
 	expected := maps.Clone(storedMap)
 	for _, key := range []string{"error", "refusal", "changes_reason"} {
 		value, present := storedMap[key]
 		if !present {
 			if key == "error" {
-				return []string{"stored structured refusal has no error"}
+				return nil, errors.New("stored structured refusal has no error")
 			}
 			continue
 		}
 		text, ok := value.(string)
 		if !ok || (key == "error" && text == "") {
-			return []string{"stored structured refusal has an invalid " + key}
+			return nil, errors.New("stored structured refusal has an invalid " + key)
 		}
 		shown, err := famReplayReplaceSourceSlots(c, text, key == "error")
 		if err != nil {
-			return []string{err.Error()}
+			return nil, err
 		}
 		expected[key] = shown
 	}
@@ -403,18 +559,18 @@ func famReplaySpecFormProblems(c famReplayCase, storedMap, gotMap map[string]any
 	if value, present := storedMap["findings"]; present {
 		findings, ok := value.([]any)
 		if !ok {
-			return []string{"stored structured findings are not an array"}
+			return nil, errors.New("stored structured findings are not an array")
 		}
 		shown := make([]any, len(findings))
 		for i, value := range findings {
 			finding, ok := value.(map[string]any)
 			if !ok {
-				return []string{"stored structured finding is not an object"}
+				return nil, errors.New("stored structured finding is not an object")
 			}
 			shownFinding := maps.Clone(finding)
 			if value, present := finding["document"]; present {
 				if name, ok := value.(string); ok && famReplayHoldsRawLoneCR(name) && !slices.Contains(c.SlotValues, name) {
-					return []string{"stored finding has no complete document-source metadata"}
+					return nil, errors.New("stored finding has no complete document-source metadata")
 				}
 				shownFinding["document"] = exactName(value)
 			}
@@ -435,10 +591,7 @@ func famReplaySpecFormProblems(c famReplayCase, storedMap, gotMap map[string]any
 		}
 		expected["findings"] = shown
 	}
-	if !reflect.DeepEqual(expected, gotMap) {
-		return []string{"structured replay differs outside its exact source-name corrections"}
-	}
-	return nil
+	return expected, nil
 }
 
 func famReplayCheckFixtureIndex(t *testing.T) {
@@ -1233,4 +1386,257 @@ func TestStoredReplayCorrectionPreservesOtherText(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestLegacyRefusalReplayComparesBWithTheHeadWhole holds a stored refusal's B-to-H comparison to
+// both repeats' answers and request effects. The head's exact correction of a lone-CR source slot,
+// in the error and in a structured refusal's other members, compares equal with B's stored bytes;
+// any other change to a member on either side, and a row, a probe or a call only the head's
+// capture holds, each fail it. Where the head refuses first, only the two captures compare.
+func TestLegacyRefusalReplayComparesBWithTheHeadWhole(t *testing.T) {
+	t.Parallel()
+	const slot = "FRLEFT\rFRRIGHT.md"
+	start := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	bWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	hWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	encode := func(v map[string]any) []byte {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	quiet := func(win identifierTimeWindow) *identifierRequestEffectDelta {
+		return &identifierRequestEffectDelta{
+			Tables: map[string][]r4TableRow{"issues": {}}, Probes: map[string]int64{"listener_requests": 0},
+			Calls: map[string][]map[string]any{"listener": {}}, Window: win,
+		}
+	}
+	row := func(win identifierTimeWindow) *identifierRequestEffectDelta {
+		d := quiet(win)
+		d.Tables["issues"] = []r4TableRow{{Key: "key=K-1", Columns: map[string]any{"operation": "added", "after": map[string]any{"key": "K-1", "title": "Replayed"}}}}
+		return d
+	}
+	probe := func(win identifierTimeWindow) *identifierRequestEffectDelta {
+		d := quiet(win)
+		d.Probes["listener_requests"] = 1
+		return d
+	}
+	call := func(win identifierTimeWindow) *identifierRequestEffectDelta {
+		d := quiet(win)
+		d.Calls["listener"] = []map[string]any{identifierProbeCall(http.MethodGet, "/v1/interests/K-1", http.StatusOK,
+			&identifierCapturedRequest{EscapedPath: "/v1/interests/K-1", RequestURI: "/v1/interests/K-1", Header: map[string]any{}})}
+		return d
+	}
+	compare := func(c famReplayCase, bBody, hBody []byte, hStatus int, hEffects *identifierRequestEffectDelta) identifierComparisonResult {
+		answer := func(win identifierTimeWindow, status int, body []byte, effects *identifierRequestEffectDelta) identifierObservedAnswer {
+			return identifierObservedAnswer{Method: http.MethodPatch, Status: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: body, Window: win, RequestEffects: effects}
+		}
+		return famReplayCompareBToH(c, answer(bWin, c.StoredStatus, bBody, quiet(bWin)), answer(hWin, hStatus, hBody, hEffects), identifierEffectConfig{})
+	}
+	failsAt := func(t *testing.T, res identifierComparisonResult, at string) {
+		t.Helper()
+		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, at) }) {
+			t.Fatalf("the comparison must fail at %s: %v", at, res.Differences)
+		}
+	}
+	taken := func(name string) map[string]any {
+		return map[string]any{"code": "ARTIFACT_NAME_TAKEN", "error": "an artifact named \"" + name + "\" already exists"}
+	}
+	stored, corrected := encode(taken(slot)), encode(taken(famKeyedValuePlaceholder))
+	replay := famReplayCase{Name: "T12/r1-s3-name-lone-cr", Key: "fam-replay-t12-1", StoredStatus: http.StatusConflict, StoredBody: stored, SlotLoneCR: true, SlotValues: []string{slot}}
+
+	t.Run("stored-replay", func(t *testing.T) {
+		if res := compare(replay, stored, corrected, http.StatusConflict, quiet(hWin)); !res.Equal {
+			t.Fatalf("B's stored bytes and the head's exact correction, neither with an effect, must compare equal: %v", res.Differences)
+		}
+		recoded := taken(famKeyedValuePlaceholder)
+		recoded["code"] = "ARTIFACT_INPUT"
+		for _, c := range []struct {
+			name, at     string
+			bBody, hBody []byte
+			hEffects     *identifierRequestEffectDelta
+		}{
+			{"a-row-only-the-head-wrote", "table:issues[", stored, corrected, row(hWin)},
+			{"a-probe-only-the-head-moved", "effect:listener_requests", stored, corrected, probe(hWin)},
+			{"a-call-only-the-head-sent", "effect:listener-calls", stored, corrected, call(hWin)},
+			{"another-head-member", "$.code", stored, encode(recoded), quiet(hWin)},
+			{"another-head-correction", "$.error", stored, encode(taken("another name")), quiet(hWin)},
+			{"a-corrected-b", "$.error", corrected, corrected, quiet(hWin)},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				failsAt(t, compare(replay, c.bBody, c.hBody, http.StatusConflict, c.hEffects), c.at)
+			})
+		}
+	})
+
+	t.Run("structured-refusal", func(t *testing.T) {
+		judged := func(name string) map[string]any {
+			message := "the verification " + name + " version 1 names a check no sentence states"
+			return map[string]any{"code": "SPEC_FORM", "error": message, "refusal": message, "changes_reason": message,
+				"findings": []any{map[string]any{"document": name, "where": name + " version 1", "kind": "procedure", "rule": "sentence-words", "line": 3}}}
+		}
+		stale, fixed := judged(slot), judged(famKeyedValuePlaceholder)
+		with := func(v map[string]any, member string, value any) []byte {
+			changed := maps.Clone(v)
+			changed[member] = value
+			return encode(changed)
+		}
+		spec := famReplayCase{Name: "SPEC_FORM/verification-name-lone-cr", Key: "fam-replay-spec-1", StoredStatus: http.StatusUnprocessableEntity,
+			StoredBody: encode(stale), SlotLoneCR: true, SpecForm: true, SlotValues: []string{slot}}
+		if res := compare(spec, spec.StoredBody, encode(fixed), spec.StoredStatus, quiet(hWin)); !res.Equal {
+			t.Fatalf("B's stored structured refusal and the head's exact correction of each member must compare equal: %v", res.Differences)
+		}
+		for _, c := range []struct {
+			name, at     string
+			bBody, hBody []byte
+		}{
+			{"an-uncorrected-head-refusal", "$.refusal", spec.StoredBody, with(fixed, "refusal", stale["refusal"])},
+			{"an-uncorrected-head-finding", "$.findings", spec.StoredBody, with(fixed, "findings", stale["findings"])},
+			{"a-corrected-b-changes-reason", "$.changes_reason", with(stale, "changes_reason", fixed["changes_reason"]), encode(fixed)},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				failsAt(t, compare(spec, c.bBody, c.hBody, spec.StoredStatus, quiet(hWin)), c.at)
+			})
+		}
+	})
+
+	t.Run("refused-first", func(t *testing.T) {
+		early := replay
+		early.Early = &famReplayField{EntryID: "r10-patch-api-v1-artifacts-id-name", Status: http.StatusBadRequest, Code: "ARTIFACT_INPUT", Field: "name"}
+		refusal := encode(map[string]any{"code": "ARTIFACT_INPUT", "error": "name holds a lone carriage return; remove it"})
+		if res := compare(early, stored, refusal, http.StatusBadRequest, quiet(hWin)); !res.Equal {
+			t.Fatalf("where the head refuses first, captures with no effect on either side must compare equal: %v", res.Differences)
+		}
+		failsAt(t, compare(early, stored, refusal, http.StatusBadRequest, row(hWin)), "table:issues[")
+		ranOut := early
+		ranOut.RunHeader = "0195d1a0-3242-7000-8000-000000000001"
+		if res := compare(ranOut, stored, corrected, http.StatusConflict, quiet(hWin)); !res.Equal {
+			t.Fatalf("a repeat under a going run that ended reaches the stored answer on both builds and must compare whole: %v", res.Differences)
+		}
+		failsAt(t, compare(ranOut, stored, refusal, http.StatusBadRequest, quiet(hWin)), "status mismatch")
+	})
+}
+
+// TestLegacyRefusalReplayHoldsEachRepeatToNoEffect holds each side's repeat to no effect on its
+// own: a capture with nothing in it, or with only the use stamp of the credential the request
+// presented, passes, and a stored row, a moved probe, a sent call or a capture that observed
+// nothing each fail it.
+func TestLegacyRefusalReplayHoldsEachRepeatToNoEffect(t *testing.T) {
+	t.Parallel()
+	quiet := func() *identifierRequestEffectDelta {
+		return &identifierRequestEffectDelta{
+			Tables: map[string][]r4TableRow{"request_keys": {}, "agent_tokens": {}}, Probes: map[string]int64{"listener_requests": 0, "nats_stream_head": 0},
+			Calls: map[string][]map[string]any{"listener": {}, "nats": {}},
+		}
+	}
+	if problems := famReplayEffectProblems(quiet()); len(problems) != 0 {
+		t.Fatalf("a capture with nothing in it is no effect: %q", problems)
+	}
+	stamped := quiet()
+	stamped.Tables["agent_tokens"] = []r4TableRow{{Key: "id=1", Columns: map[string]any{"operation": "changed"}}}
+	if problems := famReplayEffectProblems(stamped); len(problems) != 0 {
+		t.Fatalf("the presented token's use stamp, which the capture judges itself, is no effect of the repeat: %q", problems)
+	}
+	for _, c := range []struct {
+		name, want string
+		effects    func() *identifierRequestEffectDelta
+	}{
+		{"a-key-row", "wrote request_keys row", func() *identifierRequestEffectDelta {
+			d := quiet()
+			d.Tables["request_keys"] = []r4TableRow{{Key: "idempotency_key=k,login=ada", Columns: map[string]any{"operation": "changed"}}}
+			return d
+		}},
+		{"a-moved-probe", "moved probe nats_stream_head by 1", func() *identifierRequestEffectDelta {
+			d := quiet()
+			d.Probes["nats_stream_head"] = 1
+			return d
+		}},
+		{"a-sent-call", "sent 1 listener calls", func() *identifierRequestEffectDelta {
+			d := quiet()
+			d.Calls["listener"] = []map[string]any{{"method": http.MethodGet, "path": "/v1/interests/K-1"}}
+			return d
+		}},
+		{"no-capture", "no observed effects", func() *identifierRequestEffectDelta { return nil }},
+		{"a-failed-capture", "no observed effects", func() *identifierRequestEffectDelta {
+			return identifierFailedEffects("after-snapshot", errors.New("snapshot read failed"))
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			problems := famReplayEffectProblems(c.effects())
+			if !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, c.want) }) {
+				t.Fatalf("problems %q, want one naming %q", problems, c.want)
+			}
+		})
+	}
+}
+
+// TestLegacyRefusalReplayHoldsBToTheStoredAnswer holds B's repeat to W's stored answer replayed
+// under its key: the stored status and bytes, the key echoed, the replay marked and a length its
+// bytes give pass, and each other one fails.
+func TestLegacyRefusalReplayHoldsBToTheStoredAnswer(t *testing.T) {
+	t.Parallel()
+	stored := []byte(`{"code":"ARTIFACT_NAME_TAKEN","error":"an artifact named \"FRLEFT\rFRRIGHT.md\" already exists"}` + "\n")
+	c := famReplayCase{Key: "fam-replay-t12-1", StoredStatus: http.StatusConflict, StoredBody: stored}
+	replayed := func() httpAnswer {
+		h := http.Header{}
+		h.Set(contracts.IdempotencyKeyHeader, c.Key)
+		h.Set(contracts.IdempotencyReplayedHeader, "?1")
+		h.Set("Content-Length", strconv.Itoa(len(stored)))
+		return httpAnswer{status: http.StatusConflict, header: h, body: slices.Clone(stored)}
+	}
+	if problems := famReplayBaseProblems(c, replayed()); len(problems) != 0 {
+		t.Fatalf("the stored answer replayed under its key: %q", problems)
+	}
+	for _, m := range []struct {
+		name   string
+		change func(*httpAnswer)
+	}{
+		{"another-status", func(a *httpAnswer) { a.status = http.StatusBadRequest }},
+		{"a-corrected-error", func(a *httpAnswer) {
+			a.body = bytes.Replace(a.body, []byte(`FRLEFT\rFRRIGHT.md`), []byte(famKeyedValuePlaceholder), 1)
+			a.header.Set("Content-Length", strconv.Itoa(len(a.body)))
+		}},
+		{"no-key-echo", func(a *httpAnswer) { a.header.Del(contracts.IdempotencyKeyHeader) }},
+		{"not-marked-replayed", func(a *httpAnswer) { a.header.Del(contracts.IdempotencyReplayedHeader) }},
+		{"a-length-its-bytes-do-not-give", func(a *httpAnswer) { a.header.Set("Content-Length", strconv.Itoa(len(a.body)+1)) }},
+	} {
+		t.Run(m.name, func(t *testing.T) {
+			ans := replayed()
+			m.change(&ans)
+			if len(famReplayBaseProblems(c, ans)) == 0 {
+				t.Fatal("B's repeat must give W's stored answer exactly, under its key")
+			}
+		})
+	}
+}
+
+// TestLegacyRefusalReplaySendsTheStoredCredential holds a repeat to the kind of the credential W
+// sent the stored request with, which names the token table its own use stamps in the repeat's
+// capture, and refuses a stored request that carries none of the seeder's credentials.
+func TestLegacyRefusalReplaySendsTheStoredCredential(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		headers http.Header
+		want    identifierCredentialKind
+		tables  []string
+	}{
+		{"shared-agent", http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}}, credSharedAgent, nil},
+		{"seeded-personal-token", http.Header{"Authorization": {"Bearer dsp_famreplay"}}, credPersonalPerson, []string{"agent_tokens"}},
+		{"person-cookie", http.Header{"Cookie": {"dispatch_session=v"}, "Origin": {idRefCanonicalOrigin}}, credPersonCookie, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := famReplayCredential(c.headers)
+			if err != nil || got != c.want {
+				t.Fatalf("credential = %q, %v; want %q", got, err, c.want)
+			}
+			if tables := identifierOwnRequestTablesOf(identifierBuiltRequest{Credential: got, Headers: c.headers}); !slices.Equal(tables, c.tables) {
+				t.Fatalf("own request tables = %q, want %q", tables, c.tables)
+			}
+		})
+	}
+	if _, err := famReplayCredential(http.Header{"Content-Type": {"application/json"}}); err == nil {
+		t.Fatal("a stored request with none of the seeder's credentials must be refused, not sent unauthenticated")
+	}
 }
