@@ -327,7 +327,9 @@ theorem doneOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
     | exact ⟨_, rfl, ha.doneSince⟩
     | (refine doneOut_keeps (a := { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t }) ha ?_
        repeat' kd_step
-       all_goals exact fun hd => Or.inl hd)
+       all_goals first
+         | exact fun hd => Or.inl hd
+         | exact (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by simp_all)).1)
 
 theorem doneOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint)
     (hN : (s.tasks.map (·.id)).Nodup) : DoneOut s (agentAvailable s at_ g point) := by

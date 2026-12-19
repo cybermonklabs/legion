@@ -76,6 +76,11 @@ import Cores.Workflow.HeldCompletion
 import Cores.Workflow.Faults.NoPullRefused
 import Cores.Workflow.Faults.MergedHeld
 import Cores.Workflow.Faults.SilentRound
+import Cores.Workflow.Faults.HeldForever
+import Cores.Workflow.Faults.OnMainHeldForever
+import Cores.Workflow.Faults.EndHoldOnMain
+import Cores.Workflow.Faults.PassedHoldEnd
+import Cores.Workflow.UnmergedHeads
 import Cores.Workflow.Faults.OnMainOutside
 import Cores.Workflow.Faults.OnMainRefusalSpends
 import Cores.Workflow.DoneOnly
