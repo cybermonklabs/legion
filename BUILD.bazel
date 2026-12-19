@@ -774,6 +774,7 @@ filegroup(
         "//packages/daemon/internal/wakepace:all_files",
         "//packages/daemon/internal/websearch:all_files",
         "//packages/daemon/internal/workflow:all_files",
+        "//packages/daemon/internal/workflow/workflowtest:all_files",
         "//packages/daemon/internal/workspace:all_files",
         "//packages/daemon/internal/xdgstate:all_files",
         "//packages/daemon/internal/yamlerr:all_files",
