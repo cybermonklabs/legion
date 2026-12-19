@@ -606,12 +606,7 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 		}
 	}
 	close(s.supervisor.restored)
-
-	observations, err := s.runtime.Observe(s.supervisor.ctx)
-	if err != nil {
-		return fmt.Errorf("observe the runtime: %w", err)
-	}
-	s.wg.Add(3)
+	// The registry mirror writes for supervision's life, beside the machines (registryRecorder).
 	if s.registry != nil {
 		s.wg.Add(1)
 		go func() {
@@ -619,6 +614,12 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 			s.registry.Run(s.supervisor.ctx)
 		}()
 	}
+
+	observations, err := s.runtime.Observe(s.supervisor.ctx)
+	if err != nil {
+		return fmt.Errorf("observe the runtime: %w", err)
+	}
+	s.wg.Add(3)
 	go func() {
 		defer s.wg.Done()
 		for observation := range observations {
