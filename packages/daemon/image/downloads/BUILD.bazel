@@ -333,7 +333,7 @@ pkg_files(
     name = "tools_programs",
     srcs = [
         "@bazelisk_linux_amd64//:bazelisk",
-        "@bun//:bun",
+        "@bun",
         "@gh_linux_amd64//:bin/gh",
         "@jj_linux_amd64//:jj",
         "@mise_linux_amd64//:mise",
@@ -484,8 +484,8 @@ pkg_tar(
 pkg_files(
     name = "claude_code_pin_files",
     srcs = [
-        "//packages/daemon:docker/claude-code/package-lock.json",
         "//packages/daemon:docker/claude-code/package.json",
+        "//packages/daemon:docker/claude-code/package-lock.json",
     ],
     attributes = _DOCUMENT,
     prefix = "opt/legion/claude-code",

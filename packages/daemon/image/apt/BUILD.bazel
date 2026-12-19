@@ -150,7 +150,10 @@ genrule(
     name = "pgdg_controls",
     srcs = [row + "//:control" for row in _PGDG_ROWS],
     outs = ["pgdg_controls.txt"],
-    cmd = "\n".join(["set -e", "exec > $@"] + [
+    cmd = "\n".join([
+        "set -e",
+        "exec > $@",
+    ] + [
         "$(BSDTAR_BIN) -xOf $(execpath %s//:control) ./control; echo" % row
         for row in _PGDG_ROWS
     ]),

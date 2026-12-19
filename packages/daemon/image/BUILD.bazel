@@ -326,11 +326,11 @@ pkg_tar(
     target_compatible_with = _LINUX_AMD64,
     deps = [
         ":dpkg_diversions",
-        ":postinst_effects",
-        "//packages/daemon/image/apt:cacerts",
-        ":pg_conf_sample",
-        ":system_files",
         ":home",
+        ":pg_conf_sample",
+        ":postinst_effects",
+        ":system_files",
+        "//packages/daemon/image/apt:cacerts",
     ],
 )
 

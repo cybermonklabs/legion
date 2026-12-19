@@ -166,7 +166,11 @@ _CLOSURE_LIBC6 = {
 }
 
 [
-    fail("@closure_fixture//:packages.bzl lists %d libc6 entries for %s, and the fixture base holds one libc6: %s" % (len(versions), cpu, versions))
+    fail("@closure_fixture//:packages.bzl lists %d libc6 entries for %s, and the fixture base holds one libc6: %s" % (
+        len(versions),
+        cpu,
+        versions,
+    ))
     for cpu, versions in _CLOSURE_LIBC6.items()
     if len(versions) != 1
 ]

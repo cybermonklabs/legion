@@ -75,7 +75,10 @@ _MARKER_LISTS = {
                         "--passthrough",
                         name,
                     ]
-                ] + (["--expect", _MARKER_LINE] if role == "refusal" else []) + [
+                ] + ([
+                    "--expect",
+                    _MARKER_LINE,
+                ] if role == "refusal" else []) + [
                     "packages/daemon/image/probes/testdata/marker.sh",
                 ]]),
             ],
