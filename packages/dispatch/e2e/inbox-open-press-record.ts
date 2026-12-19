@@ -856,6 +856,7 @@ export interface MovesSeen {
   readonly frameSamples: readonly number[];
   readonly entered: readonly { readonly element: number; readonly at: number }[];
   readonly unsettled?: readonly { readonly element: number; readonly at: number }[];
+  readonly diag?: readonly unknown[];
 }
 
 /** The read-only record of one press's result (`LAYOUT_MOVE_SCRIPT`): every element entry of an
@@ -909,6 +910,12 @@ export function watchMoves(
   const unsettled: { element: number; at: number }[] = [];
   const frameSamples: number[] = [];
   const shifts: { readonly at: number; readonly scroller?: EventTarget }[] = [];
+  const diag: unknown[] = [];
+  const describe = (node: Node | null): string => {
+    if (!(node instanceof page.Element)) return node === null ? "null" : node.nodeName;
+    const keys = ["data-inbox-thread-turn", "data-inbox-open-body", "data-markdown-pending", "data-live-thread", "data-inbox-pane-scroller", "elementtiming"];
+    return `${node.localName}${keys.filter((key) => node.hasAttribute(key)).map((key) => `[${key}=${(node.getAttribute(key) ?? "").slice(0, 12)}]`).join("")}`;
+  };
   let frame: number | undefined;
   let watching = false;
   let stopped = false;
@@ -917,10 +924,27 @@ export function watchMoves(
     frame = page.requestAnimationFrame(sample);
   };
   const shifted = () => shifts.push({ at: page.performance.now() });
+  const mutated = (records: readonly MutationRecord[]) => {
+    const at = page.performance.now();
+    shifts.push({ at });
+    diag.push({
+      at,
+      kind: "mutation",
+      records: records.slice(0, 6).map((record) => ({
+        type: record.type,
+        attribute: record.attributeName,
+        target: describe(record.target),
+        parents: [record.target.parentElement, record.target.parentElement?.parentElement ?? null, (record.target as Element).closest?.("[data-inbox-thread-turn]") ?? null].map((node) => describe(node)),
+        added: record.addedNodes.length,
+        removed: record.removedNodes.length,
+      })),
+      count: records.length,
+    });
+  };
   const scrolled = (event: Event) => {
     if (event.target !== null) shifts.push({ at: page.performance.now(), scroller: event.target });
   };
-  const changes = new page.MutationObserver(shifted);
+  const changes = new page.MutationObserver(mutated);
   const take = (records: readonly IntersectionObserverEntry[]) => {
     for (const record of records) {
       const { target } = record;
@@ -935,6 +959,16 @@ export function watchMoves(
         );
         const box = target.getBoundingClientRect();
         const was = record.boundingClientRect;
+        diag.push({
+          kind: "entering",
+          element: number,
+          recordTime: record.time,
+          readAt: page.performance.now(),
+          was: { top: was.top, height: was.height },
+          now: { top: box.top, height: box.height },
+          inView: liesInView(target),
+          voidedBy: shifts.filter(({ at }) => at > record.time).map(({ at, scroller }) => ({ at, scroller: scroller === undefined ? null : describe(scroller as Node) })),
+        });
         if (moved) unsettled.push({ at: record.time, element: number });
         else if (
           box.left === was.left &&
@@ -976,7 +1010,7 @@ export function watchMoves(
       page.document.removeEventListener("scroll", scrolled, { capture: true });
       page.removeEventListener("resize", shifted);
       if (frame !== undefined) page.cancelAnimationFrame(frame);
-      return { entered, frameSamples, unsettled };
+      return { diag, entered, frameSamples, unsettled };
     },
   };
 }
