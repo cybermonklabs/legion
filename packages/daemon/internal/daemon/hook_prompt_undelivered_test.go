@@ -1,8 +1,10 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -24,10 +26,11 @@ var loopHook = record.HookPrompt{Hook: "review-loop", Role: claim.RoleImplemente
 	Counts: map[string]int{"reviewing-implementing": 3, "testing-implementing": 1},
 	Prompt: "Say what the reviewer asked for last time and what you did about it."}
 
-// unheldHookRunner is hookRunner against a listener that keeps nothing for a role no live session
-// holds, as the listener answers a publish that names no source session: every publish to the
-// implementer's topic is refused notify.ErrNoHolder until the test hands the role to a session
-// (holderPublisher.setAbsent with no topic).
+// unheldHookRunner is hookRunner against a listener on which no live session holds the
+// implementer's topic until the test hands the role to a session (holderPublisher.setAbsent with no
+// topic): a publish there with no keep time is refused notify.ErrNoHolder, and one that asks for a
+// keep time, as every publish of the notice core does, is kept for the role's next session. It
+// gives the implementer no claim; a test that needs one makes it.
 func unheldHookRunner(t *testing.T) (*outbox, *supervisor, *store.Pool, *holderPublisher, string) {
 	t.Helper()
 	publisher := &holderPublisher{}
@@ -102,24 +105,17 @@ func heldMessages(t *testing.T, pool *store.Pool) []issueMessageRow {
 	return held
 }
 
-// requireDueAt fails unless message is due at want, to the database's microsecond.
-func requireDueAt(t *testing.T, message issueMessageRow, want time.Time, what string) {
-	t.Helper()
-	if gap := message.due.Sub(want); gap > time.Millisecond || gap < -time.Millisecond {
-		t.Fatalf("%s is due at %s, want %s: the message is held for the hour from the first of its prompts to end", what, message.due.UTC(), want.UTC())
-	}
-}
-
 // restartedHookRunner is a runner over pool as a daemon that restarted reads it: a new outbox and a
-// new supervisor with no claim, publishing to publisher and posting to posted, at the wall clock.
-// Nothing of an earlier runner carries over but what the database holds.
-func restartedHookRunner(t *testing.T, pool *store.Pool, publisher outboxNotices, posted *outboxDispatch) (*outbox, *supervisor) {
+// new supervisor, publishing to publisher, posting to posted and logging to log, at the wall clock.
+// Nothing of an earlier runner carries over but what the database holds; a restarted daemon
+// restores its claims from that database, so a test gives the new supervisor the claims it needs.
+func restartedHookRunner(t *testing.T, pool *store.Pool, publisher outboxNotices, posted *outboxDispatch, log *slog.Logger) (*outbox, *supervisor) {
 	t.Helper()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	runner := &outbox{
 		dispatchProject: "LEGION", pool: pool, records: record.NewStore(), supervisor: sup, trees: outboxTreeStore(t, pool),
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), notices: publisher, dispatch: posted,
-		now: time.Now, log: quietLogger(),
+		now: time.Now, log: log, alerts: noTopicAlerts(t, log),
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
 	return runner, sup
@@ -146,53 +142,74 @@ func requireSays(t *testing.T, body string, words ...string) {
 	}
 }
 
-// A hook prompt the listener refuses because no live session holds its role (a listener that keeps
-// nothing for a publish naming no source session, as the daemon's prompts name none) waits for a
-// session to hold the role while the hour after its row was made runs: retried on the row's
-// backoff, nothing posted on the issue. The listener keeps nothing for such a publish, so the row
-// is the prompt's keeper.
+// loggedRunner gives runner a log that the test reads, with the alert route writing its alert
+// lines there (noTopicAlerts), and answers the buffer.
+func loggedRunner(t *testing.T, runner *outbox) *bytes.Buffer {
+	t.Helper()
+	logged := &bytes.Buffer{}
+	runner.log = slog.New(slog.NewTextHandler(logged, nil))
+	runner.alerts = noTopicAlerts(t, runner.log)
+	return logged
+}
+
+// hookPromptRow is the id of the one hook-prompt row the outbox holds for LEGION-208.
+func hookPromptRow(t *testing.T, pool *store.Pool) int64 {
+	t.Helper()
+	var id int64
+	if err := pool.QueryRow(context.Background(), `select id from outbox where issue = 'LEGION-208' and kind = $1`, string(record.OutboxKindHookPrompt)).Scan(&id); err != nil {
+		t.Fatalf("read the hook-prompt row: %v", err)
+	}
+	return id
+}
+
+// A hook prompt to a role no live session holds waits for a session to hold the role, nothing
+// posted on the issue. Restated for the notice core: before it, the listener refused the publish,
+// which named no source session and no keep time, and the row retried it for the hour after it was
+// made. Under the core the implementer holds a claim (a role with none and no start queued has no
+// holder), the core asks Envoy to keep the prompt for the time left to its bound (keep_for), and
+// Envoy keeps it for the role's next session: one publish, kept, and the row waits for Envoy's
+// receipt or dead letter, publishing nothing more inside the bound.
 func TestAHookPromptNoSessionHoldsWaitsForTheRoleInsideTheHour(t *testing.T) {
 	t.Parallel()
-	runner, _, pool, publisher, _ := unheldHookRunner(t)
+	runner, sup, pool, publisher, _ := unheldHookRunner(t)
+	startedClaim(t, sup, claim.RoleImplementer)
 	hookRowMadeAt(t, runner, pool, firedHook, time.Now().Add(-time.Minute))
 
-	if err := runner.RunOnce(context.Background()); err != nil {
-		t.Fatalf("drain the hook prompt: %v", err)
-	}
+	drainAt(t, runner, 0, "drain the hook prompt")
+	drainAt(t, runner, noticeBound/2, "an attempt inside the core's bound")
 
-	if attempts, delivered := publisher.snapshot(); attempts != 1 || len(delivered) != 0 || len(publisher.keptCopies()) != 0 {
-		t.Fatalf("publish attempts = %d, %d delivered, %d kept; want the one refused attempt", attempts, len(delivered), len(publisher.keptCopies()))
+	if attempts, delivered := publisher.snapshot(); attempts != 1 || len(delivered) != 0 || len(publisher.keptCopies()) != 1 {
+		t.Fatalf("publish attempts = %d, %d delivered, %d kept; want the one publish, kept for the role's next session", attempts, len(delivered), len(publisher.keptCopies()))
 	}
 	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 1 {
 		t.Fatalf("hook-prompt rows left = %d, want the row waiting for a session to hold the role", left)
 	}
-	var waited string
-	if err := pool.QueryRow(context.Background(), `select last_error from outbox where kind = $1`, string(record.OutboxKindHookPrompt)).Scan(&waited); err != nil {
-		t.Fatalf("read the row's last error: %v", err)
-	}
-	if !strings.Contains(waited, "waits for a session to hold") {
-		t.Fatalf("the row's last error is %q, want the wait for a session to hold the role", waited)
-	}
 	if posted := issueMessages(t, pool); len(posted) != 0 {
-		t.Fatalf("messages on the issue = %q, want none inside the hour", posted)
+		t.Fatalf("messages on the issue = %q, want none inside the core's bound", posted)
 	}
 }
 
-// Once the hour after its row was made has passed, the prompt's row finishes before anything
-// publishes it, and a Dispatch message on the issue names it, in the form of the hook's own firing
-// message: the hook, the role and the issue, why the prompt ended, the move back it was written
-// for and its words, and that no session got them and nothing sends them again. The message is
-// held for an hour from the prompt's end, so later prompts of the role join it. The control is the
-// same row at the base, which finishes at its first refusal with no message.
+// Once the core's bound has passed with no session of the role taking it, the prompt is written on
+// its issue as a Dispatch message with the hook's words, and given one alert; nothing publishes it
+// again. Restated for the notice core: before it, the row ended once the hour after it was made had
+// passed, before any publish, and one message held for an hour named every prompt of the role that
+// ended in it. Under the core the bound runs from the prompt's raise, and each prompt is a notice of
+// its own: one message and one alert.
 func TestAHookPromptNoSessionHeldForAnHourEndsWithAMessageOnTheIssue(t *testing.T) {
 	t.Parallel()
-	runner, _, pool, publisher, _ := unheldHookRunner(t)
+	runner, sup, pool, publisher, _ := unheldHookRunner(t)
+	logged := loggedRunner(t, runner)
+	startedClaim(t, sup, claim.RoleImplementer)
 	hookRowMadeAt(t, runner, pool, firedHook, time.Now().Add(-time.Hour-time.Minute))
+	id := hookPromptRow(t, pool)
 
-	ended := drainAt(t, runner, 0, "drain the hook prompt")
+	drainAt(t, runner, 0, "the prompt's raise, which the listener refuses")
+	drainAt(t, runner, noticeBound+time.Minute, "the attempt past the core's bound")
+	attempts, delivered := publisher.snapshot()
+	drainAt(t, runner, noticeBound+2*time.Minute, "the run after the move")
 
-	if attempts, delivered := publisher.snapshot(); attempts != 0 || len(delivered) != 0 {
-		t.Fatalf("publish attempts = %d with %d delivered, want none for a prompt past its hour", attempts, len(delivered))
+	if again, _ := publisher.snapshot(); len(delivered) != 0 || again != attempts {
+		t.Fatalf("publish attempts = %d then %d with %d delivered, want none delivered and nothing published once the prompt went on its issue", attempts, again, len(delivered))
 	}
 	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
 		t.Fatalf("hook-prompt rows left = %d, want the row finished", left)
@@ -202,32 +219,38 @@ func TestAHookPromptNoSessionHeldForAnHourEndsWithAMessageOnTheIssue(t *testing.
 		t.Fatalf("messages on the issue = %+v, want one", held)
 	}
 	t.Logf("the message on the issue: %s", held[0].body)
-	requireSays(t, held[0].body, "Legion hook prompts to the implementer of LEGION-208 were not delivered.",
-		"Legion hook back-to-implementing fired at 3 moves back: reviewing to implementing.",
-		"the hour after the hook fired passed and no session of the implementer took it", firedHook.Prompt,
-		"No session of the implementer received", "will not send")
-	requireDueAt(t, held[0], ended.Add(time.Hour), "the message")
+	requireSays(t, held[0].body, "implementer", "LEGION-208", firedHook.Prompt)
+	if alerts := alertsKeyed(logged.String(), id); alerts != 1 {
+		t.Fatalf("%d alerts keyed outbox/%d, want one\nlog:\n%s", alerts, id, logged.String())
+	}
 }
 
-// A role whose claim failed or was retired has no session coming back for it, so its prompt ends
-// at its first refusal, inside the hour, with the message on the issue naming that end. The control
-// is the base, which finishes the row with no message.
+// A role whose claim failed or was retired has no session coming back for it, so its prompt is
+// written on its issue at once, with one alert, and nothing is published. Restated for the notice
+// core: before it, the prompt ended at its first refusal with a message naming the claim's end;
+// under the core a role that cannot be started cannot take the notice, so the core writes it on its
+// issue before any publish.
 func TestAHookPromptToARoleThatIsNotComingEndsAtOnceWithAMessageOnTheIssue(t *testing.T) {
 	t.Parallel()
 	for _, state := range []supervise.ClaimState{supervise.StateFailed, supervise.StateRetired} {
 		t.Run(string(state), func(t *testing.T) {
-			runner, sup, pool, _, _ := unheldHookRunner(t)
+			runner, sup, pool, publisher, _ := unheldHookRunner(t)
+			logged := loggedRunner(t, runner)
 			if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleImplementer),
 				Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, Generation: 1, ServingGeneration: 1,
 				State: state}, ""); err != nil {
 				t.Fatalf("create the %s implementer's claim: %v", state, err)
 			}
 			hookRowMadeAt(t, runner, pool, firedHook, time.Now().Add(-time.Minute))
+			id := hookPromptRow(t, pool)
 
 			if err := runner.RunOnce(context.Background()); err != nil {
 				t.Fatalf("drain the hook prompt: %v", err)
 			}
 
+			if attempts, _ := publisher.snapshot(); attempts != 0 {
+				t.Fatalf("publish attempts = %d, want none to a role that is not coming", attempts)
+			}
 			if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
 				t.Fatalf("hook-prompt rows left = %d, want the row finished at once", left)
 			}
@@ -235,103 +258,68 @@ func TestAHookPromptToARoleThatIsNotComingEndsAtOnceWithAMessageOnTheIssue(t *te
 			if len(posted) != 1 {
 				t.Fatalf("messages on the issue = %q, want one", posted)
 			}
-			requireSays(t, issueMessages(t, pool)[0], "Legion hook back-to-implementing", "LEGION-208",
-				"the implementer's claim is "+string(state)+", so no session of it will hold the role again", firedHook.Prompt)
+			requireSays(t, posted[0], "implementer", "LEGION-208", firedHook.Prompt)
+			if alerts := alertsKeyed(logged.String(), id); alerts != 1 {
+				t.Fatalf("%d alerts keyed outbox/%d, want one\nlog:\n%s", alerts, id, logged.String())
+			}
 		})
 	}
 }
 
-// One message on an issue names every prompt to one role that ends undelivered in the hour from
-// the first of them to end, however far apart they end and across a restart of the daemon: the
-// first end writes the message, held for that hour, and each later end adds to it. A prompt to
-// another role gets a message of its own, and a prompt to the same role that ends after the hour
-// opens a new one. The control is the base, which finishes the first row at its refusal and posts
-// nothing; and the head before the window, which posts a message for each end at once, so two
-// prompts ending 20 minutes apart post two.
-func TestTheHookPromptsOfOneRoleThatEndWithinAnHourShareOneMessage(t *testing.T) {
+// Each hook prompt its role cannot take is written on its issue as a message of its own, with one
+// alert, at the run after the move: prompts to one role, to another role, and across a restart of
+// the daemon. Restated for the notice core (and renamed: it was
+// TestTheHookPromptsOfOneRoleThatEndWithinAnHourShareOneMessage): before it, one message held for
+// an hour named every prompt of a role that ended in it. Under the core each notice its recipient
+// cannot take is written on its issue with one alert, and none is held for another.
+func TestEachHookPromptItsRoleCannotTakeIsWrittenOnItsIssueOnce(t *testing.T) {
 	t.Parallel()
 	publisher := &holderPublisher{}
-	runner, _, pool := hookRunner(t, publisher)
+	runner, sup, pool := hookRunner(t, publisher)
 	posted := &outboxDispatch{}
 	runner.dispatch = posted
-	publisher.setAbsent(notify.RoleTopicPrefix+string(mustClaimToken(t, "LEGION-208", claim.RoleImplementer)),
-		notify.RoleTopicPrefix+string(mustClaimToken(t, "LEGION-208", claim.RoleTester)))
-	testerHook := firedHook
-	testerHook.Role, testerHook.Hook, testerHook.Prompt = claim.RoleTester, "tester-loop", "Run the failing case first."
-	againHook := firedHook
-	againHook.Hook, againHook.Prompt = "back-again", "Start from the failing test."
-
-	// 1. The first prompt to the implementer ends at the end of its own hour, and the message
-	//    that names it is held for an hour from then.
-	hookRowMadeAt(t, runner, pool, firedHook, time.Now().Add(-time.Hour-time.Minute))
-	opened := drainAt(t, runner, 0, "the first prompt's end")
-	held := heldMessages(t, pool)
-	if len(held) != 1 {
-		t.Fatalf("after the first prompt's end the outbox holds messages %+v, want one", held)
-	}
-	requireDueAt(t, held[0], opened.Add(time.Hour), "the implementer's message")
-
-	// 2. The daemon restarts, and the implementer's and the tester's claims fail. Two prompts
-	//    fired after the first one ended, one to each role, end 20 minutes after it.
-	restarted, sup := restartedHookRunner(t, pool, publisher, posted)
+	logged := loggedRunner(t, runner)
 	failedClaim(t, sup, claim.RoleImplementer)
 	failedClaim(t, sup, claim.RoleTester)
-	hookRowMadeAt(t, restarted, pool, loopHook, time.Now())
-	hookRowMadeAt(t, restarted, pool, testerHook, time.Now())
-	later := drainAt(t, restarted, 20*time.Minute, "the prompts that end 20 minutes later")
+	testerHook := firedHook
+	testerHook.Role, testerHook.Hook, testerHook.Prompt = claim.RoleTester, "tester-loop", "Run the failing case first."
+
+	hookRowMadeAt(t, runner, pool, firedHook, time.Now())
+	hookRowMadeAt(t, runner, pool, loopHook, time.Now())
+	drainAt(t, runner, 0, "the two prompts to the implementer")
 	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
-		t.Fatalf("hook-prompt rows left = %d, want both later prompts finished", left)
+		t.Fatalf("UNKNOWN: hook-prompt rows left = %d, want both ended, so the messages test nothing", left)
 	}
-	if len(posted.messages) != 0 {
-		t.Fatalf("Dispatch was posted %q inside the implementer's hour, want nothing yet", posted.messages)
-	}
-	held = heldMessages(t, pool)
-	if len(held) != 2 {
-		t.Fatalf("the outbox holds messages %+v, want the implementer's and the tester's", held)
-	}
-	requireSays(t, held[0].body, "Legion hook prompts to the implementer of LEGION-208 were not delivered.",
-		firedHook.Prompt, "the hour after the hook fired passed and no session of the implementer took it",
-		loopHook.Prompt, "the implementer's claim is failed, so no session of it will hold the role again")
-	requireDueAt(t, held[0], opened.Add(time.Hour), "the implementer's message, with its second prompt")
-	requireSays(t, held[1].body, "Legion hook prompts to the tester of LEGION-208 were not delivered.", testerHook.Prompt)
-	if strings.Contains(held[1].body, firedHook.Prompt) || strings.Contains(held[0].body, testerHook.Prompt) {
-		t.Fatalf("a role's message names another role's prompt: %+v", held)
-	}
-	requireDueAt(t, held[1], later.Add(time.Hour), "the tester's message")
-
-	// 3. The implementer's hour ends: its one message posts, naming both of its prompts, and the
-	//    tester's waits for its own hour.
-	drainAt(t, restarted, 61*time.Minute, "the end of the implementer's hour")
-	if len(posted.messages) != 1 {
-		t.Fatalf("Dispatch was posted %d messages at the end of the implementer's hour, want one: %q", len(posted.messages), posted.messages)
-	}
-	t.Logf("the message posted on the issue: %s", posted.messages[0])
-	requireSays(t, posted.messages[0], "Legion hook prompts to the implementer of LEGION-208 were not delivered.",
-		"Legion hook back-to-implementing fired", firedHook.Prompt, "Legion hook review-loop fired", loopHook.Prompt)
-	if held = heldMessages(t, pool); len(held) != 1 || !strings.Contains(held[0].body, testerHook.Prompt) {
-		t.Fatalf("after the implementer's message posted the outbox holds %+v, want the tester's alone", held)
+	held := heldMessages(t, pool)
+	if len(held) != 2 || !strings.Contains(held[0].body, firedHook.Prompt) || !strings.Contains(held[1].body, loopHook.Prompt) {
+		t.Fatalf("the outbox holds messages %+v, want one for each prompt, each naming its own words", held)
 	}
 
-	// 4. A prompt to the implementer that ends after its hour opens a message of its own.
-	hookRowMadeAt(t, restarted, pool, againHook, time.Now())
-	third := drainAt(t, restarted, 70*time.Minute, "a prompt that ends after the implementer's hour")
-	if len(posted.messages) != 1 {
-		t.Fatalf("Dispatch was posted %q, want the implementer's first message alone", posted.messages)
+	// The daemon restarts, with only the database carried over and its claims restored.
+	restarted, restartedSup := restartedHookRunner(t, pool, publisher, posted, runner.log)
+	failedClaim(t, restartedSup, claim.RoleTester)
+	hookRowMadeAt(t, restarted, pool, testerHook, time.Now())
+	drainAt(t, restarted, 20*time.Minute, "the prompt to the tester after the restart")
+	drainAt(t, restarted, 21*time.Minute, "the run that posts the messages")
+	if len(posted.messages) != 3 {
+		t.Fatalf("Dispatch was posted %d messages, want three, one for each prompt: %q", len(posted.messages), posted.messages)
 	}
-	held = heldMessages(t, pool)
-	if len(held) != 2 || !strings.Contains(held[1].body, againHook.Prompt) || strings.Contains(held[1].body, firedHook.Prompt) {
-		t.Fatalf("the outbox holds %+v, want the tester's message and a new one for the implementer naming its third prompt alone", held)
+	if strings.Contains(posted.messages[2], firedHook.Prompt) || !strings.Contains(posted.messages[2], testerHook.Prompt) {
+		t.Fatalf("the tester's message names another prompt: %q", posted.messages[2])
 	}
-	requireDueAt(t, held[1], third.Add(time.Hour), "the implementer's second message")
+	if alerts := strings.Count(logged.String(), `msg="legion alert"`); alerts != 3 {
+		t.Fatalf("%d alerts, want three, one for each prompt\nlog:\n%s", alerts, logged.String())
+	}
 }
 
-// A released role's woken session can claim its role only after several of the row's attempts:
-// the first wakes the pod and waits, and each later one before the claim meets a role no live
-// session holds, which the listener refuses with nothing kept. The row waits through each of them
-// on its backoff, and its first attempt once the session holds the role delivers the prompt, once:
-// a refused publish stores nothing, so the one forward is the one the session gets. The pod is
-// woken once and nothing is posted on the issue. The control is the base, whose row finishes at
-// the first refusal, the prompt kept nowhere.
+// A released role's woken session can claim its role only after several of the row's attempts.
+// The prompt reaches it once, the pod is woken once, and nothing is posted on the issue. Restated
+// for the notice core (R1): before it, the first attempt woke the pod and published nothing, each
+// later attempt before the claim was refused with nothing kept, and the first attempt after the
+// claim delivered the prompt. Under the core the first attempt publishes the prompt with a keep
+// time and starts the role: Envoy keeps it for the role's next session, the attempts before the
+// claim publish nothing more, and once the woken session holds the role Envoy hands it the kept
+// copy, whose receipt ends the row.
 func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -342,65 +330,47 @@ func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testin
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("the row's first attempt: %v", err)
 	}
-	if attempts, _ := publisher.snapshot(); attempts != 0 {
-		t.Fatalf("the first attempt published %d times, want none: it wakes the released pod and waits", attempts)
+	if attempts, delivered := publisher.snapshot(); attempts != 1 || len(delivered) != 0 || len(publisher.keptCopies()) != 1 {
+		t.Fatalf("the first attempt made %d publishes, %d delivered, %d kept; want the one publish, kept, beside the start", attempts, len(delivered), len(publisher.keptCopies()))
 	}
 	if held := machine.Claim(); held.Released() {
-		t.Fatalf("the implementer is %s by %s after the first attempt, want the wake to have resumed it", held.State, held.SuspendedBy)
+		t.Fatalf("the implementer is %s by %s after the first attempt, want the core's start to have woken it", held.State, held.SuspendedBy)
 	}
 	// Two attempts, each past the row's backoff, while the woken session has claimed nothing.
 	for step := 1; step <= 2; step++ {
-		drainAt(t, runner, time.Duration(step)*time.Minute, "a retry before the claim")
-		if attempts, delivered := publisher.snapshot(); attempts != step || len(delivered) != 0 {
-			t.Fatalf("after retry %d: %d publishes, %d delivered; want %d refused publishes", step, attempts, len(delivered), step)
+		drainAt(t, runner, time.Duration(step)*time.Minute, "an attempt before the claim")
+		if attempts, _ := publisher.snapshot(); attempts != 1 {
+			t.Fatalf("after attempt %d: %d publishes, want the first attempt's one: the core holds the kept copy", step+1, attempts)
 		}
 		if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 1 {
-			t.Fatalf("after retry %d: hook-prompt rows left = %d, want the row still waiting", step, left)
+			t.Fatalf("after attempt %d: hook-prompt rows left = %d, want the row still waiting", step+1, left)
 		}
 	}
-	// The woken session holds the role now.
+	// The woken session holds the role now, and Envoy hands it the kept copy.
 	publisher.setAbsent()
-	drainAt(t, runner, 3*time.Minute, "the attempt after the claim")
-
-	attempts, delivered := publisher.snapshot()
-	if attempts != 3 || len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != firedHook.Message("LEGION-208") {
-		t.Fatalf("%d publishes delivered %+v, want the prompt delivered once to %s on the third", attempts, delivered, topic)
+	kept := publisher.keptCopies()
+	if kept[0].topic != topic || kept[0].message != firedHook.Message("LEGION-208") {
+		t.Fatalf("Envoy keeps %+v, want the prompt to %s", kept[0], topic)
 	}
+	sessionsTakeDelivered(t, runner, kept, runner.now())
 	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
-		t.Fatalf("hook-prompt rows left = %d, want the row finished", left)
+		t.Fatalf("hook-prompt rows left = %d after Envoy's receipt, want the row finished", left)
 	}
 	if posted := issueMessages(t, pool); len(posted) != 0 {
 		t.Fatalf("messages on the issue = %q, want none: the prompt was delivered", posted)
 	}
 	if resumes := podResumes(t, pool, "LEGION-208"); resumes != 1 {
-		t.Fatalf("recorded resumes = %d, want the one wake the row's first attempt took", resumes)
+		t.Fatalf("recorded resumes = %d, want the one start the row's first attempt made", resumes)
 	}
 }
 
-// undeliveredNotices is the reason of every hook-prompt-undelivered notice for LEGION-208's
-// architect, in order: a notice the drain that wrote it has already published is in the
-// listener's record (publisher), and one it has not published is still an outbox row.
-func undeliveredNotices(t *testing.T, pool *store.Pool, publisher *holderPublisher) []string {
-	t.Helper()
-	reasons := noticeReasons(t, pool, string(record.HookPromptUndeliveredNotice))
-	_, delivered := publisher.snapshot()
-	for _, published := range delivered {
-		if notice, ok := published.payload.(record.Notice); ok && notice.Kind == record.HookPromptUndeliveredNotice {
-			reasons = append(reasons, notice.Reason)
-		}
-	}
-	return reasons
-}
-
-// A hook prompt that ends undelivered tells the issue's architect, once for each message on the
-// issue that names such prompts: the prompt that opens a role's message writes the notice in the
-// same transaction. A second prompt of that role that ends inside the message's hour joins the
-// message and writes no notice, a prompt to another role opens a message and a notice of its own,
-// and a prompt of the first role that ends after the hour opens a new message and a new notice. So
-// a role that is not coming makes one notice an hour, as it makes one message. The control is the
-// head before the notice, which wrote none: the first check fails there with two notices wanted
-// and none found.
-func TestAnUndeliveredHookPromptTellsTheIssuesArchitectOnceForEachMessage(t *testing.T) {
+// A hook prompt that ends undelivered tells no other agent: it is written on its issue, and the
+// issue's architect gets no notice of it. Restated for the notice core (and renamed: it was
+// TestAnUndeliveredHookPromptTellsTheIssuesArchitectOnceForEachMessage): before it, the prompt
+// that opened a role's message wrote a hook-prompt-undelivered notice to the architect. No agent
+// carries a notice for another, the architect included (the owner's answer,
+// dispatch://INFRA-3570/ask/fb707f6b-8ac2-4358-a1b5-74b32d43ce39), so the issue page replaces it.
+func TestAnUndeliveredHookPromptTellsNoOtherAgent(t *testing.T) {
 	t.Parallel()
 	publisher := &holderPublisher{}
 	runner, sup, pool := hookRunner(t, publisher)
@@ -408,41 +378,23 @@ func TestAnUndeliveredHookPromptTellsTheIssuesArchitectOnceForEachMessage(t *tes
 	failedClaim(t, sup, claim.RoleTester)
 	testerHook := firedHook
 	testerHook.Role, testerHook.Hook, testerHook.Prompt = claim.RoleTester, "tester-loop", "Run the failing case first."
-	againHook := firedHook
-	againHook.Hook, againHook.Prompt = "back-again", "Start from the failing test."
 
 	hookRowMadeAt(t, runner, pool, firedHook, time.Now())
 	hookRowMadeAt(t, runner, pool, loopHook, time.Now())
 	hookRowMadeAt(t, runner, pool, testerHook, time.Now())
 	drainAt(t, runner, 0, "the ends of three prompts, two to the implementer and one to the tester")
+	drainAt(t, runner, time.Minute, "the run after their ends")
 	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
-		t.Fatalf("UNKNOWN: hook-prompt rows left = %d, want all three ended, so the notices test nothing", left)
+		t.Fatalf("UNKNOWN: hook-prompt rows left = %d, want all three ended, so the check tests nothing", left)
 	}
-	told := undeliveredNotices(t, pool, publisher)
-	if len(told) != 2 {
-		t.Fatalf("the architect's hook-prompt-undelivered notices = %q, want two: one for the implementer's message and one for the tester's", told)
+	if told := noticeReasons(t, pool, string(record.HookPromptUndeliveredNotice)); len(told) != 0 {
+		t.Fatalf("the architect's hook-prompt-undelivered notice rows = %q, want none: no agent carries the notice", told)
 	}
-	byRole := map[claim.Role]string{}
-	for _, reason := range told {
-		for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-			if strings.Contains(reason, "to the "+string(role)+" of LEGION-208") {
-				byRole[role] = reason
-			}
-		}
+	if attempts, delivered := publisher.snapshot(); attempts != 0 || len(delivered) != 0 {
+		t.Fatalf("%d publishes with %d delivered, want none: the prompts' roles are not coming and nobody else is told", attempts, len(delivered))
 	}
-	requireSays(t, byRole[claim.RoleImplementer], firedHook.Hook, "the implementer's claim is failed", "posts at")
-	requireSays(t, byRole[claim.RoleTester], testerHook.Hook, "the tester's claim is failed")
-	if strings.Contains(strings.Join(told, "\n"), loopHook.Hook) {
-		t.Fatalf("a notice names %s, whose prompt joined the implementer's open message: %q", loopHook.Hook, told)
-	}
-
-	hookRowMadeAt(t, runner, pool, againHook, time.Now())
-	drainAt(t, runner, 70*time.Minute, "a prompt to the implementer that ends after its message's hour")
-	// A notice the drain published is in the listener's record and one it has not is still a row,
-	// so the three are not read in the order they were written.
-	told = undeliveredNotices(t, pool, publisher)
-	if len(told) != 3 || !strings.Contains(strings.Join(told, "\n"), againHook.Hook) {
-		t.Fatalf("the architect's notices = %q, want a third, for the implementer's new message, naming %s", told, againHook.Hook)
+	if posted := issueMessages(t, pool); len(posted) != 3 {
+		t.Fatalf("messages on the issue = %q, want three, one for each prompt", posted)
 	}
 }
 
@@ -454,34 +406,39 @@ type restartRow struct {
 	after func(t *testing.T, runner *outbox, pool *store.Pool, publisher *holderPublisher, topic string) string
 }
 
-// restartRows are the three rows c-r18-daemon names for a daemon that restarts while a refused
-// work-back waits inside its hour. The work-back was made ten minutes before the restart, so its
-// hour ends fifty minutes after it.
+// restartRows are the three rows c-r18-daemon names for a daemon that restarts while a work-back
+// Envoy keeps for the role's next session waits inside the core's bound, which runs from the
+// work-back's raise.
 var restartRows = []restartRow{
 	{name: "a session holds the role after the restart", after: func(t *testing.T, runner *outbox, pool *store.Pool, publisher *holderPublisher, topic string) string {
-		publisher.setAbsent()
-		drainAt(t, runner, 2*time.Minute, "the restarted daemon's attempt once a session holds the role")
-		if reached := deliveriesTo(publisher, topic); reached != 1 {
-			return fmt.Sprintf("the work-back reached the role's session %d times after the restart, want once", reached)
+		drainAt(t, runner, 2*time.Minute, "the restarted daemon's attempt before a session holds the role")
+		if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 1 {
+			return fmt.Sprintf("hook-prompt rows left = %d after the restart, want the restarted daemon holding the work-back", left)
 		}
+		if attempts, _ := publisher.snapshot(); attempts != 1 {
+			return fmt.Sprintf("the work-back was published %d times across the restart, want once: the core holds the kept copy", attempts)
+		}
+		// A session holds the role now, and Envoy hands it the kept copy.
+		publisher.setAbsent()
+		sessionsTakeDelivered(t, runner, publisher.keptCopies(), runner.now())
 		if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
-			return fmt.Sprintf("hook-prompt rows left = %d after the delivery, want the row finished", left)
+			return fmt.Sprintf("hook-prompt rows left = %d after Envoy's receipt, want the row finished", left)
 		}
 		if held := heldMessages(t, pool); len(held) != 0 {
 			return fmt.Sprintf("the issue holds messages %+v, want none: the work-back was delivered", held)
 		}
 		return ""
 	}},
-	{name: "no session holds the role before the hour ends", after: func(t *testing.T, runner *outbox, pool *store.Pool, publisher *holderPublisher, topic string) string {
-		drainAt(t, runner, 2*time.Minute, "the restarted daemon's attempt inside the hour")
+	{name: "no session holds the role before the bound ends", after: func(t *testing.T, runner *outbox, pool *store.Pool, publisher *holderPublisher, topic string) string {
+		drainAt(t, runner, 2*time.Minute, "the restarted daemon's attempt inside the bound")
 		if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 1 {
-			return fmt.Sprintf("hook-prompt rows left = %d inside the hour after the restart, want the row waiting", left)
+			return fmt.Sprintf("hook-prompt rows left = %d inside the bound after the restart, want the row waiting", left)
 		}
-		drainAt(t, runner, 51*time.Minute, "the restarted daemon's attempt past the hour")
+		drainAt(t, runner, noticeBound+time.Minute, "the restarted daemon's attempt past the bound")
 		return endedWithTheMessage(t, pool, publisher, topic)
 	}},
-	{name: "the daemon stays down past the hour", after: func(t *testing.T, runner *outbox, pool *store.Pool, publisher *holderPublisher, topic string) string {
-		drainAt(t, runner, 51*time.Minute, "the restarted daemon's first attempt, past the hour")
+	{name: "the daemon stays down past the bound", after: func(t *testing.T, runner *outbox, pool *store.Pool, publisher *holderPublisher, topic string) string {
+		drainAt(t, runner, noticeBound+time.Minute, "the restarted daemon's first attempt, past the bound")
 		return endedWithTheMessage(t, pool, publisher, topic)
 	}},
 }
@@ -503,7 +460,7 @@ func deliveriesTo(publisher *holderPublisher, topic string) int {
 func endedWithTheMessage(t *testing.T, pool *store.Pool, publisher *holderPublisher, topic string) string {
 	t.Helper()
 	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
-		return fmt.Sprintf("hook-prompt rows left = %d past the hour, want the row ended undelivered", left)
+		return fmt.Sprintf("hook-prompt rows left = %d past the bound, want the row ended undelivered", left)
 	}
 	if reached := deliveriesTo(publisher, topic); reached != 0 {
 		return fmt.Sprintf("the work-back reached the role %d times, want none: no session held it", reached)
@@ -515,15 +472,18 @@ func endedWithTheMessage(t *testing.T, pool *store.Pool, publisher *holderPublis
 	return ""
 }
 
-// A daemon that restarts while a refused work-back waits inside its hour keeps it: the row is the
-// work-back's keeper, in the daemon's own database, so the restarted daemon, with a new outbox and
-// a new supervisor and only the database carried over, delivers it once to a session that holds
-// the role after the restart, ends it at the hour with the message on the issue when none does,
-// and ends it at its first attempt when it stays down past the hour. The control runs each row
-// again with the restarted daemon given a new database that holds the issue's record and no
-// outbox row, which is what a daemon that kept the wait in its process memory alone would leave
-// after the restart, and each must fail. At the base the row ends at the first refusal with a log
-// line and no message, so each row fails there as well.
+// A daemon that restarts while a work-back no session took waits inside the core's bound keeps it:
+// the row and the core's state are in the daemon's own database, so the restarted daemon, with a
+// new outbox and a new supervisor, the claim restored and only the database carried over, holds the
+// work-back until a session that holds the role after the restart takes it, writes it on its issue
+// at the bound when none does, and writes it there at its first attempt when it stays down past the
+// bound. The control runs each row again with the restarted daemon given a new database that holds
+// the issue's record and no outbox row, which is what a daemon that kept the wait in its process
+// memory alone would leave after the restart, and each must fail. Restated for the notice core: the
+// listener no longer refuses the work-back, since the core asks Envoy to keep it for the time left
+// to its bound; the hour after the row was made is the core's bound from the work-back's raise; the
+// restarted supervisor restores the implementer's claim as a restarted daemon restores it from its
+// store; and the work-back ends at Envoy's receipt that the session took the kept copy.
 func TestARestartedDaemonKeepsARefusedWorkBackInsideItsHour(t *testing.T) {
 	t.Parallel()
 	for _, row := range restartRows {
@@ -534,20 +494,22 @@ func TestARestartedDaemonKeepsARefusedWorkBackInsideItsHour(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				runner, _, pool, publisher, topic := unheldHookRunner(t)
+				runner, sup, pool, publisher, topic := unheldHookRunner(t)
+				startedClaim(t, sup, claim.RoleImplementer)
 				hookRowMadeAt(t, runner, pool, firedHook, time.Now().Add(-10*time.Minute))
-				drainAt(t, runner, 0, "the first daemon's attempt, which the listener refuses")
+				drainAt(t, runner, 0, "the first daemon's attempt, which Envoy keeps for the role's next session")
 				if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 1 || deliveriesTo(publisher, topic) != 0 {
-					t.Fatalf("before the restart %d hook-prompt rows wait and %d deliveries were made, want the one refused work-back waiting: a daemon that ends the row at the listener's refusal leaves the restart nothing to keep",
+					t.Fatalf("before the restart %d hook-prompt rows wait and %d deliveries were made, want the one kept work-back waiting: a daemon that ends the row at the publish leaves the restart nothing to keep",
 						left, deliveriesTo(publisher, topic))
 				}
-				// The restart: a new outbox and a new supervisor with no claim, and only the
-				// database carried over, or, for the control, a new database.
+				// The restart: a new outbox and a new supervisor that restores the claim, and only
+				// the database carried over, or, for the control, a new database.
 				restartedPool := pool
 				if empty {
 					_, _, restartedPool = hookRunner(t, publisher)
 				}
-				restarted, _ := restartedHookRunner(t, restartedPool, publisher, &outboxDispatch{})
+				restarted, restartedSup := restartedHookRunner(t, restartedPool, publisher, &outboxDispatch{}, quietLogger())
+				startedClaim(t, restartedSup, claim.RoleImplementer)
 				failure := row.after(t, restarted, restartedPool, publisher, topic)
 				switch {
 				case !empty && failure != "":

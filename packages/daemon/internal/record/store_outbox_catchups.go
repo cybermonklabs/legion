@@ -20,6 +20,25 @@ func LockCatchUps(ctx context.Context, tx pgx.Tx, issue string) error {
 	return nil
 }
 
+// LockNoticeRaises takes, for the rest of tx, a share of the lock the daemon's notice core holds
+// while it raises a notice (the daemon's lockNoticeRun takes it for update): every project's notice
+// core row of core_obligation_tables. A drop of outbox rows takes it first and keeps every row a
+// notice core has raised (notNoticeRaised): the core withdraws no notice it raised, so a drop that
+// took one would leave the core holding a notice no row carries, whose effects nobody would run.
+// Under the lock the core's raise either committed before the drop, which then reads it, or waits
+// for the drop and finds its row gone, and raises nothing.
+func LockNoticeRaises(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, `select 1 from core_obligation_tables where core = 'notice' for share`); err != nil {
+		return fmt.Errorf("lock the notice cores' raises: %w", err)
+	}
+	return nil
+}
+
+// notNoticeRaised is the clause that keeps, from a delete of outbox rows, every row a notice core
+// raised: its id, as "outbox/<id>", is in a notice core's raised list.
+const notNoticeRaised = `not exists (select 1 from core_obligation_tables raises where raises.core = 'notice'
+	and raises.state->'raised' ? ('outbox/' || outbox.id))`
+
 func (s *Postgres) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error) {
 	// The claims of the issue's catch-ups are serialized with this drop by an advisory lock keyed
 	// by the issue, which a catch-up's claim takes too (ClaimRow). The claim check below is a
@@ -39,11 +58,14 @@ func (s *Postgres) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([
 	if err := LockCatchUps(ctx, tx, issue); err != nil {
 		return nil, err
 	}
+	if err := LockNoticeRaises(ctx, tx); err != nil {
+		return nil, err
+	}
 	// A catch-up that carries kept decisions and one of whose telling's rows (itself, the row it
 	// copies, or a copy of either) holds a claim (a lease token) is kept, whatever its lease_until
 	// says: a lane runs the row it claimed to its settle even past its lease, and the decisions
 	// this one claims are that telling's to settle.
-	rows, err := tx.Query(ctx, `delete from outbox where kind = $1 and issue = $2 and payload->>'kind' = 'catch-up'
+	rows, err := tx.Query(ctx, `delete from outbox where kind = $1 and issue = $2 and payload->>'kind' = 'catch-up' and `+notNoticeRaised+`
 		and not exists (select 1 from processed_events where source = $3
 			and event_id = $4 || coalesce((outbox.payload->>'resend_of')::bigint, outbox.id))
 		and not (payload->'catch_up'->'kept' is not null and exists (select 1 from outbox live

@@ -861,16 +861,23 @@ path, and the key is missing altogether on a listener older than the field.
 Legion's daemon reads Dispatch, GitHub and listener events from the stream through a durable
 consumer per project for each: `legion-go-<project>-dispatch` (filtering
 `notifications.dispatch.issue.>` alone), `legion-go-<project>-github` (filtering each repository
-the project works in) and
+the project works in),
 `legion-go-<project>-wake` (filtering `notifications.legion.wake`, the listener's shared wake
-subject).
-The listener reports three kinds of wake there: `role_message` for a role with no live holder,
+subject) and `legion-go-<project>-notice-reports` (filtering
+`notifications.legion.<project>.reports`, the project's report subject).
+The listener reports three kinds of wake on the wake subject: `role_message` for a role with no live holder,
 `agent_message` for a direct message to a gone session, and `followed_topic` for a message on a
 topic a gone session follows, naming the session and the subject. A shared listener reports a
 followed-topic wake at most once for a session and a subject in each five minutes, and an edge
 listener or a listener of an earlier release reports none. The listener also publishes
 `listener_ready` to say that it is reporting. The daemon sends its own notices to roles and to the
-controller through the listener's HTTP API, not over NATS.
+controller through the listener's HTTP API, not over NATS, under its own session: the listener
+stores its dead letter of a notice no session took, and its receipt of one a holder's session took,
+on the project's report subject, each naming the key the daemon published the notice under in
+`source_dedupe_key`, and the daemon's notice core reads them there. No session and no edge
+listener may publish the report subject, and the listener's publish route refuses it; a host's
+one NATS user can, as it can the wake subject, so the daemon trusts a report there as it trusts
+a wake report.
 
 The listener stores each wake of a known project a second time, on that project's own wake
 subject, `notifications.legion.<project>.wake`, so that a daemon can read its own project's wakes

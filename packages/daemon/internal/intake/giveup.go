@@ -606,14 +606,14 @@ type sweptPass struct {
 	listed map[int64]bool
 }
 
-// failureSweep is the sweep of the three durable consumers.
+// failureSweep is the sweep of the four durable consumers.
 func (c *Consumers) failureSweep() *failureSweep {
 	project := c.spec.Project
 	return &failureSweep{spec: c.spec, pool: c.pool, stream: c.stream,
-		names: []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project)}}
+		names: []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project), NoticeReportConsumerName(project)}}
 }
 
-// sweepFailures runs the sweep of the three durable consumers every sweepEvery until ctx ends.
+// sweepFailures runs the sweep of the four durable consumers every sweepEvery until ctx ends.
 func (c *Consumers) sweepFailures(ctx context.Context) error {
 	return c.failureSweep().run(ctx, c.sweepEvery)
 }

@@ -86,6 +86,7 @@ go_test(
         "closed_tree_member_test.go",
         "committed_lines_test.go",
         "conflict_keeps_phase_test.go",
+        "controller_notice_core_test.go",
         "controller_wake_test.go",
         "converge_entry_test.go",
         "cyber_policy_hold_test.go",

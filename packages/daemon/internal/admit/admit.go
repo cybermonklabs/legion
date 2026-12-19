@@ -582,7 +582,7 @@ func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*pass
 		reading := *read.slots
 		pg.OnCommit(ctx, func() { a.log.Info("admission: slots reading", "slots", reading) })
 	}
-	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TickNotice, Held: read.held,
+	_, err = a.wakeRegisteredController(ctx, tx, record.ControllerNotice{Kind: record.TickNotice, Held: read.held,
 		Blocked: read.blocked, Silent: read.silent, Slots: read.slots}, a.project, a.now())
 	return err
 }
@@ -805,7 +805,7 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		if err != nil || !a.slotFree(judged) {
 			return released, nil, err
 		}
-		_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TodoNotice}, observation.Key, now.Add(todoWakeDelay))
+		_, err = a.wakeRegisteredController(ctx, tx, record.ControllerNotice{Kind: record.TodoNotice}, observation.Key, now.Add(todoWakeDelay))
 		return released, nil, err
 	}
 	a.mu.Lock()
@@ -950,7 +950,8 @@ func (a *Admission) applyReread(ctx context.Context, tx pgx.Tx, reread map[strin
 // issue (releaseSlotsForWaits), and nothing waiting in the line took its place. The controller
 // takes no issue for it. It is one `slot-free` notice on the first issue whose slot was
 // released, under the same rules as every slot wake: a slot free by slotFree over the pass's
-// final judgement (final, endPass), a registered controller, none already unsent (wakeController).
+// final judgement (final, endPass), a registered controller, none already unsent
+// (wakeRegisteredController).
 func (a *Admission) wakeForFreeSlot(ctx context.Context, tx pgx.Tx, released []string, final func() (*passJudgement, error)) error {
 	if len(released) == 0 {
 		return nil
@@ -959,7 +960,7 @@ func (a *Admission) wakeForFreeSlot(ctx context.Context, tx pgx.Tx, released []s
 	if err != nil || !a.slotFree(judged) {
 		return err
 	}
-	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.SlotFreeNotice}, released[0], a.now())
+	_, err = a.wakeRegisteredController(ctx, tx, record.ControllerNotice{Kind: record.SlotFreeNotice}, released[0], a.now())
 	return err
 }
 
@@ -1012,8 +1013,8 @@ func (a *Admission) slotFree(judged *passJudgement) bool {
 	return rule.CapCounted(held)+taking < a.cap
 }
 
-// wakeController queues notice on issue, due at dueAt, when a controller is registered and no
-// notice of the same kind still waits in the outbox, so a burst of events or ticks queues one
+// wakeController queues notice on issue, due at dueAt, when no notice of the same kind still waits
+// in the outbox, so a burst of events or ticks queues one
 // wake. The wake needs no record: the controller reads Dispatch and the daemon's state. A tick
 // alone carries the daemon's open capabilities (ReportCapabilities), which this adds, and the
 // three lists the tick's own fact built from one read of the project and put on the notice before
@@ -1037,19 +1038,14 @@ func (a *Admission) slotFree(judged *passJudgement) bool {
 // notice is keyed the same way with no role and no claim at all, which keys it by its issue alone:
 // a role and a claim that are empty are terms the pending read leaves out.
 //
-// It answers whether it queued a row. Two of its own rules queue nothing and are no error: no
-// controller is registered, and the controller that registers next reads the project's state at
-// its start, so a wake queued now would only repeat it; and an older notice of the same
-// kind, issue, role and claim still waits unsent. A caller that records something of its own about
-// the wake must know which happened, and one does: the stalled-tree rule marks a root only for
-// a notice that went into the outbox, in this same transaction, so a tree that stopped while
-// no controller ran is told at a later pass instead of being marked told and lost
-// (tellStalledTrees). Every other caller has nothing to record and drops the answer.
+// It answers whether it queued a row. One of its own rules queues nothing and is no error: an
+// older notice of the same kind, issue, role and claim still waits unsent. It queues a notice
+// whether or not a controller is registered: the notice core decides where the notice goes, and
+// with no controller registered it writes the notice on its issue with one alert. A caller
+// that records something of its own about the wake must know which happened, and one does: the
+// stalled-tree rule marks a root only for a notice that went into the outbox, in this same
+// transaction (tellStalledTrees). Every other caller has nothing to record and drops the answer.
 func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string, dueAt time.Time) (bool, error) {
-	session, err := a.store.ControllerSession(ctx, tx, a.project)
-	if err != nil || session == "" {
-		return false, err
-	}
 	of, from, named := "", claim.Role(""), claim.Token("")
 	if record.NoticePerClaim(notice.Kind) {
 		of, from, named = issue, notice.Role, notice.Claim
@@ -1067,12 +1063,27 @@ func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record
 	return true, nil
 }
 
+// wakeRegisteredController is wakeController for a wake that only asks the controller to read the
+// project's state, the tick's, a todo issue's and a free slot's: it queues nothing while no
+// controller is registered, since a controller that registers reads the project's state at its
+// start and such a wake would only repeat it. The wake is owed only to a registered controller, so
+// none is raised for the notice core to send on.
+func (a *Admission) wakeRegisteredController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string, dueAt time.Time) (bool, error) {
+	session, err := a.store.ControllerSession(ctx, tx, a.project)
+	if err != nil || session == "" {
+		return false, err
+	}
+	return a.wakeController(ctx, tx, notice, issue, dueAt)
+}
+
 // TellController queues notice on issue in the caller's transaction, for a caller outside any
 // fact: the supervisor, whose machine decides inside its own lock (supervise's
 // Deps.ProviderErrorRunReached, wired in internal/daemon, which opens the transaction). It is
-// wakeController and nothing else: a controller that is not registered is told nothing, and a
-// notice the same wake already waits to send stops this one, so a run of the same cause on the
-// same claim is one wake and another claim's run is a wake of its own (record.NoticePerClaim).
+// wakeController and nothing else: a notice the same wake already waits to send stops this one,
+// so a run of the same cause on the same claim is one wake and another claim's run is a wake of its
+// own (record.NoticePerClaim). It is queued whether or not a controller is registered, since the
+// machine tells at exactly the sixth turn in a row and a notice not queued now is never queued:
+// with no controller registered, the notice core writes it on its issue with one alert.
 func (a *Admission) TellController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string) error {
 	_, err := a.wakeController(ctx, tx, notice, issue, a.now())
 	return err

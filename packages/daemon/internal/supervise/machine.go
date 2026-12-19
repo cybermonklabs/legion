@@ -3545,10 +3545,11 @@ var ErrMachineBusy = errors.New("the claim's machine is busy")
 type UpdateAskOutcome int
 
 const (
-	// UpdateAskDelivered is a publish that reached a session: the claim is marked asked.
+	// UpdateAskDelivered is a publish that was given, a session having taken it or Envoy having kept
+	// it for the role's next session: the claim is marked asked.
 	UpdateAskDelivered UpdateAskOutcome = iota + 1
-	// UpdateAskUndelivered is a publish no live session took, the role's topic having no holder
-	// (notify.ErrNoHolder): nothing is marked, so the sweep asks the claim again.
+	// UpdateAskUndelivered is a publish that went through to no session and was not kept, its
+	// publish having failed: nothing is marked, and the caller's row answers that failure.
 	UpdateAskUndelivered
 	// UpdateAskAlreadyDelivered is an ask of a round an earlier ask of which reached a session:
 	// nothing is published.
@@ -3568,14 +3569,15 @@ const (
 )
 
 // PublishUpdateAsk publishes one ask of the claim's update round through publish, and marks the
-// claim asked (UpdateTaskedAt) when, and only when, that publish reached a session. publish
-// answers true for a publish a session of the role took, false for a topic no live session holds
-// (notify.ErrNoHolder), and an error for every other failure; it must not call into this machine,
-// whose lock it runs under. The outbox's update-ask row is the one caller (internal/daemon's
-// updateAsk). The sweep only enqueues the row and marks nothing (internal/daemon's askRound): an
-// ask counts once it reached a session, and an ask that reached none is lost, not given, so the
-// claim stays unasked and a later sweep asks it again (dispatch://INFRA-4109 R4,
-// dispatch://INFRA-4131 R4).
+// claim asked (UpdateTaskedAt) when, and only when, that publish was given. publish answers true for
+// a publish a session of the role took or Envoy kept for the role's next session, false for one that
+// failed, and an error for a failure it reports itself; it must not call into this machine, whose
+// lock it runs under. The outbox's update-ask row is the one caller (internal/daemon's updateAsk),
+// which runs the ask through the notice core: a kept ask reaches the role's next session, or is
+// written on its issue at the core's bound, so it is given and never lost. The sweep only enqueues
+// the row and marks nothing (internal/daemon's askRound): an ask counts once it was given, and a
+// claim whose ask was not given stays unasked, so a later sweep asks it again
+// (dispatch://INFRA-4109 R4, dispatch://INFRA-4131 R4).
 //
 // The order is what keeps an ask from being lost or given twice, and every step of it is inside
 // one locked section of this machine:

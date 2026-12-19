@@ -50,13 +50,13 @@ func withoutEarlierDelete(lines []string) []string {
 }
 
 // The deployment and this proof share natsgrant.Daemon: core wraps the same values as the
-// NATS server grant, while this test drives the daemon's real connection, durable consumers,
-// acknowledgements, and exceptions subscription through it. The one call the grant refuses is
-// each start's delete of the consumer earlier releases made (earlierDeleteGrantSubject): the
-// daemon logs it at warn and starts.
+// NATS server grant, while this test drives the daemon's real connection, durable consumers and
+// acknowledgements through it. The one call the grant refuses is each start's delete of the
+// consumer earlier releases made (earlierDeleteGrantSubject): the daemon logs it at warn and
+// starts.
 func TestDaemonPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()
-	t.Run("the daemon restarts, reads its consumers' lag, acknowledges Dispatch, GitHub and the listener's wake, and receives exceptions", func(t *testing.T) {
+	t.Run("the daemon restarts, reads its consumers' lag, and acknowledges Dispatch, GitHub and the listener's wake", func(t *testing.T) {
 		grant := natsgrant.Daemon()
 		daemonSeed, admin, js, server, uri := startDaemonGrantServer(t, testnats.Release, grant)
 		defer admin.Close()
@@ -73,18 +73,6 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		logs := &syncBuffer{}
 		restarted := connectDaemonGrant(t, uri, daemonSeed, logs)
 		defer restarted.closeNATS()
-		conn := restarted.conn.Load()
-
-		exception := make(chan []byte, 1)
-		subscription, err := subscribeNoticeExceptions(conn, func(data []byte) { exception <- append([]byte(nil), data...) })
-		if err != nil {
-			t.Fatalf("subscribe to role-lane exceptions: %v", err)
-		}
-		defer subscription.Unsubscribe()
-		if err := conn.Flush(); err != nil {
-			t.Fatalf("flush the exceptions subscription: %v", err)
-		}
-
 		publishDaemonGrantFixture(t, js, grantDispatchFixture)
 		publishDaemonGrantFixture(t, js, "../intake/testdata/github/pr-opened.json")
 		publishDaemonGrantEnvelope(t, js, wakeGrantSubject, "envoy", "listener-wake-grant",
@@ -107,25 +95,6 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		stop := runDaemonGrantConsumers(t, restarted, handler)
 		defer stop()
 
-		if err := admin.Publish("notifications.envoy.exceptions.notifications.role.example", []byte("retry this notice")); err != nil {
-			t.Fatalf("publish the role-lane exception: %v", err)
-		}
-		if err := admin.Flush(); err != nil {
-			t.Fatalf("flush the role-lane exception: %v", err)
-		}
-
-		var got []byte
-		testwait.Eventually(t, "the daemon receiving the role-lane exception", func() bool {
-			select {
-			case got = <-exception:
-				return true
-			default:
-				return false
-			}
-		})
-		if string(got) != "retry this notice" {
-			t.Fatalf("role-lane exception = %q, want %q", got, "retry this notice")
-		}
 		testwait.Eventually(t, "the daemon naking one delivery and applying its redelivery with every event type", func() bool {
 			return handler.calls.Load() >= 4
 		})
@@ -140,7 +109,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		if matchingLogLine(logs.String(), "level=WARN", "an earlier release's durable consumer's delete was not answered in time", earlierDeleteGrantSubject) == "" {
 			t.Fatalf("the daemon logged no warn line naming its refused delete of its earlier consumer:\n%s", logs.String())
 		}
-		t.Log("restarted daemon created the three consumers, read their lag, NAKed then acknowledged every event kind, and received the role-lane exception with no permission refused but its earlier consumer's delete, which it logged and started past")
+		t.Log("restarted daemon created the four consumers, read their lag, and NAKed then acknowledged every event kind with no permission refused but its earlier consumer's delete, which it logged and started past")
 	})
 
 	t.Run("without the dispatch consumer-create permission, the daemon and server report it", func(t *testing.T) {

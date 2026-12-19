@@ -411,9 +411,6 @@ type workflowRuntime struct {
 	// the daemon with it: the claim's terminal state is durable, so the next boot's replay applies
 	// the fact the failed callback lost.
 	failed chan error
-	// readied is the architects claimReady recorded whose waiting notices releaseReadied has not
-	// released yet.
-	readied *wakeSet[claim.Token]
 	// handedOff is each read of a task's pull request an agent's handoff the API recorded asked
 	// for (handoffCompleted) that readHandedOff has not made yet, taken in the order of their issues
 	// and then their tasks (compareTaskReads), which is what makes a second completion of the same
@@ -598,7 +595,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1), issueReconcileWake: make(chan struct{}, 1),
-		readied: newWakeSet[claim.Token](), handedOff: newWakeSetBy(compareTaskReads), mergeStates: newMergeStateSet(),
+		handedOff: newWakeSetBy(compareTaskReads), mergeStates: newMergeStateSet(),
 		mergeStateRunning: map[pullRead]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),
 		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, graphQLShare: cfg.GitHubGraphQLShare, appCalls: appCalls,
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),

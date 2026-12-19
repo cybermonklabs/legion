@@ -549,9 +549,10 @@ const (
 // document's approval request waiting on the agent (RequestWaitsOnAgent), which is what a newer
 // version does to it: a version with neither a mark nor that cannot be placed against a root's
 // wait on its gate, and answers none. Actor is the event's actor: for a review, the person who
-// reviewed, named on the notice the review sends, since that notice goes to the controller when
-// nobody in its tree can hear it (the daemon's parkDecision); the gate seed's read names the
-// reviewer that read found (ReadApproval).
+// reviewed, named on the notice the review sends, since that notice goes on its issue page when
+// nobody in its tree can take it, and the decision is kept for the root's next architect start
+// (the daemon's keepIssueDecision); the gate seed's read names the reviewer that read found
+// (ReadApproval).
 type DispatchArtifact struct {
 	Key                 string
 	ArtifactID          string
@@ -2254,8 +2255,9 @@ func (f SignOff) namedIssue() (string, bool) { return f.Issue, true }
 // was), and RequestWaitsOnAgent says it waited on the agent (a reply or a newer version since it
 // was handed to the person): the registration writes that request's mirror row as the read found
 // it, at Since. ReviewedBy is who gave the review either version names (ReadApproval), zero with
-// neither: the notice the registration sends names that person, since it goes to the controller
-// when nobody in the tree can hear it (the daemon's parkDecision).
+// neither: the notice the registration sends names that person, since it goes on its issue page
+// when nobody in the tree can take it, and the decision is kept for the root's next architect start
+// (the daemon's keepIssueDecision).
 //
 // Basis is the ancestor's approval the registration rests the step on, or, while its Pending is
 // set, the ancestor's open approval request the step waits on, as register_gate checked it against
@@ -3133,6 +3135,31 @@ const (
 	ListenerWakeAgent    = "agent_message"
 	ListenerWakeFollowed = "followed_topic"
 	ListenerWakeReady    = "listener_ready"
+)
+
+// NoticeReport is Envoy's report of a notice the daemon published under its own session, on the
+// project's report subject (notifications.legion.<project>.reports, which the notice-report
+// consumer reads): Envoy's dead letter of the copy it kept for Role, which no session took
+// (NoticeReportExpired), or its receipt that a session of Role took the notice
+// (NoticeReportTaken). Key is the key the daemon published the notice under, which the report
+// carries in its source_dedupe_key and the notice core's reader maps to its notice by
+// (record.NoticeRowOfKey). Role is the claim token of the role the copy was kept or forwarded for,
+// the recipient's or the controller's. At is the report's own time, bounded to the daemon's clock.
+// Report is Envoy's id for it, which makes a redelivered report the same one.
+type NoticeReport struct {
+	Kind   string
+	Role   string
+	Key    string
+	At     time.Time
+	Report string
+}
+
+func (NoticeReport) namedIssue() (string, bool) { return "", false }
+
+// The kinds a NoticeReport carries.
+const (
+	NoticeReportExpired = "dead_letter"
+	NoticeReportTaken   = "receipt"
 )
 
 // PodBackstopDue is one armed backstop of a released pod coming due (the pod_wake_backstops row

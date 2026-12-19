@@ -347,6 +347,10 @@ This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-re
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-names-undelivered-hook-prompts-on-the-issue.md`](rollbacks/sections/rolling-back-the-release-that-names-undelivered-hook-prompts-on-the-issue.md#rolling-back-the-release-that-names-undelivered-hook-prompts-on-the-issue).
 
+#### Rolling back the release whose notice core writes a notice its recipient cannot take on its issue
+
+This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-whose-notice-core-writes-a-notice-its-recipient-cannot-take-on-its-issue.md`](rollbacks/sections/rolling-back-the-release-whose-notice-core-writes-a-notice-its-recipient-cannot-take-on-its-issue.md#rolling-back-the-release-whose-notice-core-writes-a-notice-its-recipient-cannot-take-on-its-issue).
+
 #### Rolling back the release that frees the slot past review
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-frees-the-slot-past-review.md`](rollbacks/sections/rolling-back-the-release-that-frees-the-slot-past-review.md#rolling-back-the-release-that-frees-the-slot-past-review).

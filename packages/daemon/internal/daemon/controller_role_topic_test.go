@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -258,15 +259,11 @@ func TestAControllerNoticeWaitsWhileTheRolesLiveHolderIsNotTheRegisteredSession(
 	}
 }
 
-// The no-registration half of controllerHolds: with no controller registered, a controller notice
-// waits, and its wait stays at DEBUG past waitWarnAttempts, where a wait on a registered
-// controller turns into a warning: the liveness sweep already says no controller is registered
-// (controllerNotRegistered), and each waiting row would otherwise repeat it every minute. The
-// listener names a live holder, so a wait the registration did not decide would publish.
-//
-// The control (the pull request records the run): the wait on no registration made a plain wait
-// rather than a routine one (routineWaiting) logs the row's eighth attempt at WARN.
-func TestAControllerNoticeWithNoControllerRegisteredWaitsAtDebug(t *testing.T) {
+// With no controller registered, a controller notice reaches no controller, so the notice core
+// writes it on its issue at once with one alert, and holds it no more: nothing is published, the
+// notice's row finishes, and its message on LEGION-2 is queued. The listener names a live holder,
+// so a decision the registration did not make would publish.
+func TestAControllerNoticeWithNoControllerRegisteredIsWrittenOnItsIssue(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -276,29 +273,36 @@ func TestAControllerNoticeWithNoControllerRegisteredWaitsAtDebug(t *testing.T) {
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
-	if _, err := pool.Exec(context.Background(), "update outbox set attempts = $1", waitWarnAttempts); err != nil {
-		t.Fatalf("age the row to attempt %d: %v", waitWarnAttempts, err)
-	}
 	var logged syncBuffer
-	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})), pool: pool,
-		dispatchProject: "LEGION", records: records, notices: notify.New(server.URL, ""), project: "legion", now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
+	log := slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: notify.New(server.URL, ""), project: "legion",
+		now: func() time.Time { return clock }, alerts: noTopicAlerts(t, log), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the outbox: %v", err)
 	}
 	if got := listener.publishedTopics(); len(got) != 0 {
 		t.Fatalf("published to %v with no controller registered, want nothing", got)
 	}
-	if rows := outboxRows(t, pool); rows != 1 {
-		t.Fatalf("%d outbox rows, want the notice's row kept", rows)
+	var kinds []string
+	rows, err := pool.Query(context.Background(), "select kind from outbox where "+notStateRows)
+	if err != nil {
+		t.Fatal(err)
 	}
-	var waits []string
-	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, `msg="outbox row waits"`) {
-			waits = append(waits, line)
+	for rows.Next() {
+		var kind string
+		if err := rows.Scan(&kind); err != nil {
+			t.Fatal(err)
 		}
+		kinds = append(kinds, kind)
 	}
-	if len(waits) != 1 || !strings.Contains(waits[0], "level=DEBUG") || !strings.Contains(waits[0], "waits for a controller to register") {
-		t.Fatalf("logged the waits %q, want one at DEBUG naming the missing registration at attempt %d", waits, waitWarnAttempts)
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(kinds) != 1 || kinds[0] != string(record.OutboxKindDispatchMessage) {
+		t.Fatalf("outbox rows %v, want the notice's row finished and its message on its issue queued", kinds)
+	}
+	if !strings.Contains(logged.String(), alertline.NoRecipientMessage) {
+		t.Fatalf("logged %q, want the notice's one alert line", logged.String())
 	}
 }
 

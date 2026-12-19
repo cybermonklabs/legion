@@ -15,14 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// phaseEndedUndeliveredLine is the log line a phase-ended row ends with when no session of its
-// role was handed the message (phaseEnded).
-const phaseEndedUndeliveredLine = "outbox phase-ended message finished undelivered: no live session holds the role"
-
-// unheldTesterRunner is hookRunner against a listener that keeps nothing for a role no live
-// session holds, as the listener answers a publish that names no source session: every publish to
-// the tester's topic is refused notify.ErrNoHolder until the test hands the role to a session
-// (holderPublisher.setAbsent with no topic). Its log is logs.
+// unheldTesterRunner is hookRunner against a listener on which no live session holds the tester's
+// topic until the test hands the role to a session (holderPublisher.setAbsent with no topic): a
+// publish there with no keep time is refused notify.ErrNoHolder, and one that asks for a keep
+// time, as every publish of the notice core does, is kept for the role's next session. Its log is
+// logs.
 func unheldTesterRunner(t *testing.T) (*outbox, *supervisor, *store.Pool, *holderPublisher, string, *syncBuffer) {
 	t.Helper()
 	publisher := &holderPublisher{}
@@ -42,135 +39,109 @@ func phaseEndedRowMadeAt(t *testing.T, runner *outbox, pool *store.Pool, made ti
 	enqueueOutbox(t, pool, runner.records, row)
 }
 
-// endedLines is each line of logs that ends a phase-ended row undelivered.
-func endedLines(logs *syncBuffer) []string {
-	var ended []string
-	for _, line := range strings.Split(logs.String(), "\n") {
-		if strings.Contains(line, phaseEndedUndeliveredLine) {
-			ended = append(ended, line)
-		}
-	}
-	return ended
-}
-
-// A phase-ended message the listener refuses because no live session holds its role (a listener
-// that keeps nothing for a publish naming no source session, as the daemon's phase-ended messages
-// name none) waits for a session to hold the role, retried on the row's backoff, and reaches that
-// session once it holds the role inside the hour. The row is the message's keeper. At the head
-// before this wait the row ends at the first refusal with its log line, and the session that holds
-// the role a minute later gets nothing.
+// A phase-ended message to a role no live session holds waits for a session to hold the role and
+// reaches that session once it does. Restated for the notice core: before it, the listener refused
+// the publish, which named no keep time, and the row retried it inside the hour after it was made.
+// Under the core the tester holds a claim (a role with none and no start queued has no holder), the
+// core asks Envoy to keep the message for the time left to its bound, and Envoy keeps it for the
+// role's next session: once a session holds the role, Envoy hands it the kept copy, and the
+// session's receipt ends the row. Nothing is published twice.
 func TestAPhaseEndedMessageToAnUnheldRoleWaitsAndReachesItsSessionInsideTheHour(t *testing.T) {
 	t.Parallel()
-	runner, _, pool, publisher, topic, logs := unheldTesterRunner(t)
+	runner, sup, pool, publisher, topic, _ := unheldTesterRunner(t)
+	startedClaim(t, sup, claim.RoleTester)
 	phaseEndedRowMadeAt(t, runner, pool, time.Now().Add(-time.Minute))
 
-	drainAt(t, runner, 0, "the row's first attempt, which the listener refuses")
+	drainAt(t, runner, 0, "the row's first attempt, which Envoy keeps for the role's next session")
+	drainAt(t, runner, 2*time.Minute, "an attempt before a session holds the role")
 	if left := rowsOf(t, pool, record.OutboxKindPhaseEnded); left != 1 {
-		t.Fatalf("phase-ended rows left = %d after the refusal, want the row waiting for a session to hold the role", left)
+		t.Fatalf("phase-ended rows left = %d, want the row waiting for a session to hold the role", left)
 	}
-	var waited string
-	if err := pool.QueryRow(context.Background(), `select last_error from outbox where kind = $1`, string(record.OutboxKindPhaseEnded)).Scan(&waited); err != nil {
-		t.Fatalf("read the row's last error: %v", err)
+	if held := heldMessages(t, pool); len(held) != 0 {
+		t.Fatalf("messages on the issue = %+v, want none inside the core's bound", held)
 	}
-	if !strings.Contains(waited, "waits for a session to hold") {
-		t.Fatalf("the row's last error is %q, want the wait for a session to hold the role", waited)
-	}
-	if ended := endedLines(logs); len(ended) != 0 {
-		t.Fatalf("the row logged its end %q, want none inside the hour", ended)
+	kept := publisher.keptCopies()
+	if attempts, _ := publisher.snapshot(); attempts != 1 || len(kept) != 1 || kept[0].topic != topic {
+		t.Fatalf("%d publishes with %d kept, want the one publish, kept on %s", attempts, len(kept), topic)
 	}
 
+	// A session holds the role now, and Envoy hands it the kept copy.
 	publisher.setAbsent()
-	drainAt(t, runner, 2*time.Minute, "the row's attempt once a session holds the role")
-	if reached := deliveriesTo(publisher, topic); reached != 1 {
-		t.Fatalf("the message reached the tester's session %d times, want once", reached)
-	}
+	sessionsTakeDelivered(t, runner, kept, runner.now())
 	if left := rowsOf(t, pool, record.OutboxKindPhaseEnded); left != 0 {
-		t.Fatalf("phase-ended rows left = %d after the delivery, want the row finished", left)
+		t.Fatalf("phase-ended rows left = %d after Envoy's receipt, want the row finished", left)
 	}
 }
 
-// Once the hour after its row was made has passed with no session of the role handed the message,
-// the row ends before anything publishes it, with phaseEndedUndeliveredLine and the reason, and
-// no message on the issue: the role's next task from the daemon names its phase anyway. At the
-// head before this end the row publishes once more past its hour.
+// Once the core's bound has passed with no session of the role taking it, a phase-ended message is
+// written on its issue as a Dispatch message, with one alert, and nothing publishes it again.
+// Restated for the notice core: before it, the row ended once the hour after it was made had
+// passed, before any publish, with its log line alone and no message on the issue, since the
+// role's next task names its phase anyway. Under the core the bound runs from the message's raise,
+// and every notice its recipient cannot take is written on its issue with one alert.
 func TestAPhaseEndedMessagePastItsHourEndsWithItsLogLine(t *testing.T) {
 	t.Parallel()
-	runner, _, pool, publisher, _, logs := unheldTesterRunner(t)
+	runner, sup, pool, publisher, _, logs := unheldTesterRunner(t)
+	runner.alerts = noTopicAlerts(t, runner.log)
+	startedClaim(t, sup, claim.RoleTester)
 	phaseEndedRowMadeAt(t, runner, pool, time.Now().Add(-time.Hour-time.Minute))
 
-	drainAt(t, runner, 0, "the row's first attempt, past its hour")
-	if attempts, delivered := publisher.snapshot(); attempts != 0 || len(delivered) != 0 {
-		t.Fatalf("publish attempts = %d with %d delivered, want none for a message past its hour", attempts, len(delivered))
+	drainAt(t, runner, 0, "the row's raise, which the listener refuses")
+	drainAt(t, runner, noticeBound+time.Minute, "the row's attempt past the core's bound")
+	attempts, delivered := publisher.snapshot()
+	drainAt(t, runner, noticeBound+2*time.Minute, "the run after the move")
+	if again, _ := publisher.snapshot(); len(delivered) != 0 || again != attempts {
+		t.Fatalf("publish attempts = %d then %d with %d delivered, want none delivered and nothing published once the message went on its issue", attempts, again, len(delivered))
 	}
 	if left := rowsOf(t, pool, record.OutboxKindPhaseEnded); left != 0 {
-		t.Fatalf("phase-ended rows left = %d, want the row ended at its hour", left)
+		t.Fatalf("phase-ended rows left = %d, want the row ended at the core's bound", left)
 	}
-	ended := endedLines(logs)
-	if len(ended) != 1 || !strings.Contains(ended[0], "the hour after the phase ended passed") {
-		t.Fatalf("the row's end lines are %q, want one naming the hour", ended)
+	held := heldMessages(t, pool)
+	if len(held) != 1 {
+		t.Fatalf("messages on the issue = %+v, want one", held)
 	}
-	if held := heldMessages(t, pool); len(held) != 0 {
-		t.Fatalf("messages on the issue = %+v, want none for a phase-ended message", held)
+	requireSays(t, held[0].body, "tester", "LEGION-208", endedByTheWait.Reason)
+	if alerts := strings.Count(logs.String(), `"msg":"legion alert"`); alerts != 1 {
+		t.Fatalf("%d alerts, want one\nlog:\n%s", alerts, logs.String())
 	}
 }
 
 // keptReleasedRows are two of the three kinds of kept role message, as a released-role test
-// enqueues and reads them: a hook prompt to the implementer of an issue in implementing, which ends
-// with the message on the issue, and a phase-ended message to the tester of an issue in testing,
-// which ends with its log line and no message on the issue. The third, the review round cap's
-// prompt, takes the same flow to a released role (TestTheCapPromptReachesAReleasedRole).
+// enqueues and reads them: a hook prompt to the implementer of an issue in implementing, and a
+// phase-ended message to the tester of an issue in testing. Restated for the notice core: before
+// it, the hook prompt ended with a message on the issue and the phase-ended message with its log
+// line alone; under the core both end as every notice its recipient cannot take ends, written on
+// its issue with the message's words. The third kind, the review round cap's prompt, takes the
+// same flow (TestTheCapPromptReachesAReleasedRole).
 var keptReleasedRows = []struct {
 	kind    string
 	role    claim.Role
 	at      phase.Phase
 	rows    record.OutboxKind
+	words   string
 	enqueue func(t *testing.T, runner *outbox, pool *store.Pool, made time.Time)
-	// ended fails unless the row's end was told as its kind tells it; waiting fails unless no end
-	// was told.
-	ended, waiting func(t *testing.T, pool *store.Pool, logs *syncBuffer)
 }{
 	{
-		kind: "a hook prompt", role: claim.RoleImplementer, at: phase.Implementing, rows: record.OutboxKindHookPrompt,
+		kind: "a hook prompt", role: claim.RoleImplementer, at: phase.Implementing, rows: record.OutboxKindHookPrompt, words: firedHook.Prompt,
 		enqueue: func(t *testing.T, runner *outbox, pool *store.Pool, made time.Time) {
 			hookRowMadeAt(t, runner, pool, firedHook, made)
 		},
-		ended: func(t *testing.T, pool *store.Pool, _ *syncBuffer) {
-			held := heldMessages(t, pool)
-			if len(held) != 1 {
-				t.Fatalf("messages on the issue = %+v, want one naming the prompt", held)
-			}
-			requireSays(t, held[0].body, "the hour after the hook fired passed and no session of the implementer took it", firedHook.Prompt)
-		},
-		waiting: func(t *testing.T, pool *store.Pool, _ *syncBuffer) {
-			if held := heldMessages(t, pool); len(held) != 0 {
-				t.Fatalf("messages on the issue = %+v, want none while the role's wake is under way", held)
-			}
-		},
 	},
 	{
-		kind: "a phase-ended message", role: claim.RoleTester, at: phase.Testing, rows: record.OutboxKindPhaseEnded,
+		kind: "a phase-ended message", role: claim.RoleTester, at: phase.Testing, rows: record.OutboxKindPhaseEnded, words: endedByTheWait.Reason,
 		enqueue: phaseEndedRowMadeAt,
-		ended: func(t *testing.T, _ *store.Pool, logs *syncBuffer) {
-			if ended := endedLines(logs); len(ended) != 1 {
-				t.Fatalf("the row's end lines are %q, want one", ended)
-			}
-		},
-		waiting: func(t *testing.T, _ *store.Pool, logs *syncBuffer) {
-			if ended := endedLines(logs); len(ended) != 0 {
-				t.Fatalf("the row logged its end %q, want none while the role's wake is under way", ended)
-			}
-		},
 	},
 }
 
-// A kept role message to a released role waits past its hour only while a wake of that role can
-// come or is under way (wakeComing). While the issue is in the workflow and its tree does not
-// linger, the row's attempt wakes the role (deliveryWake), and the row waits for the woken session,
-// also past its hour, through the launch the wake's resume opened. An issue that has left the
-// workflow gets no wake, so its row is held to the hour as any other: past it, the row ends as its
-// kind ends, publishes nothing and wakes nothing. Each row is the other's control: a rule that let
-// every released role wait would fail the second, and one that ended every row past its hour would
-// fail the first.
+// A kept role message to a released role waits only while a start of that role can come. While the
+// issue is in the workflow and its tree does not linger, the released claim is one Legion can start,
+// so the core publishes the message and starts the role at its first attempt, and the row waits for
+// the woken session. An issue that has left the workflow is not eligible: the core writes the
+// message on its issue at once, publishes nothing and wakes nothing. Each row is the other's
+// control. Restated for the notice core: before it, the wait ran past the hour after the row was
+// made only while a wake could come, and the out-of-workflow row ended at that hour as its kind
+// ended; under the core the bound runs from the raise, and the out-of-workflow row moves to its
+// issue at once.
 func TestAKeptRoleMessageToAReleasedRoleWaitsPastItsHourOnlyWhileAWakeCanCome(t *testing.T) {
 	t.Parallel()
 	for _, message := range keptReleasedRows {
@@ -192,22 +163,26 @@ func TestAKeptRoleMessageToAReleasedRoleWaitsPastItsHourOnlyWhileAWakeCanCome(t 
 				machine := recordedReleasedClaim(t, runner, message.role)
 				message.enqueue(t, runner, pool, time.Now().Add(-2*time.Hour))
 
-				drainAt(t, runner, 0, "the row's first attempt, past its hour")
+				drainAt(t, runner, 0, "the row's first attempt")
 				if tc.ends {
 					if left := rowsOf(t, pool, message.rows); left != 0 {
-						t.Fatalf("%s rows left = %d, want the row ended at its hour: no wake comes to a role of an issue out of the workflow", message.rows, left)
+						t.Fatalf("%s rows left = %d, want the row written on its issue at once: no start comes to a role of an issue out of the workflow", message.rows, left)
 					}
 					if attempts, _ := publisher.snapshot(); attempts != 0 {
-						t.Fatalf("publish attempts = %d, want none for a message past its hour", attempts)
+						t.Fatalf("publish attempts = %d, want none for an issue out of the workflow", attempts)
 					}
 					if held := machine.Claim(); !held.Released() {
 						t.Fatalf("the %s is %s by %s, want it left released: the issue is out of the workflow", message.role, held.State, held.SuspendedBy)
 					}
-					message.ended(t, pool, logs)
+					held := heldMessages(t, pool)
+					if len(held) != 1 {
+						t.Fatalf("messages on the issue = %+v, want one", held)
+					}
+					requireSays(t, held[0].body, message.words)
 					return
 				}
 				if left := rowsOf(t, pool, message.rows); left != 1 {
-					t.Fatalf("%s rows left = %d after the first attempt, want the row waiting while its released role is woken, past its hour", message.rows, left)
+					t.Fatalf("%s rows left = %d after the first attempt, want the row waiting while its released role is woken", message.rows, left)
 				}
 				if held := machine.Claim(); held.Released() {
 					t.Fatalf("UNKNOWN: the %s is still %s by %s after the first attempt, so the row woke nothing and the wait tests nothing", message.role, held.State, held.SuspendedBy)
@@ -215,23 +190,28 @@ func TestAKeptRoleMessageToAReleasedRoleWaitsPastItsHourOnlyWhileAWakeCanCome(t 
 				drainAt(t, runner, 2*time.Minute, "the row's attempt while the woken role launches")
 				t.Logf("the woken %s is %s at the row's second attempt", message.role, machine.View().State)
 				if left := rowsOf(t, pool, message.rows); left != 1 {
-					t.Fatalf("%s rows left = %d, want the row waiting for the woken session past its hour", message.rows, left)
+					t.Fatalf("%s rows left = %d, want the row waiting for the woken session", message.rows, left)
 				}
-				message.waiting(t, pool, logs)
+				if held := heldMessages(t, pool); len(held) != 0 {
+					t.Fatalf("messages on the issue = %+v, want none while the role's wake is under way", held)
+				}
 			})
 		}
 	}
 }
 
 // A role whose claim failed or was retired has no session coming back for it, so its phase-ended
-// row ends at once, inside the hour, before anything publishes, with its log line naming that end.
-// At the head before this end the row publishes to the role once first.
+// message is written on its issue at once, with one alert, and nothing is published. Restated for
+// the notice core: before it, the row ended at once with its log line naming that end and no
+// message on the issue; under the core a role that cannot be started cannot take the notice, and
+// every notice its recipient cannot take is written on its issue.
 func TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, state := range []supervise.ClaimState{supervise.StateFailed, supervise.StateRetired} {
 		t.Run(string(state), func(t *testing.T) {
 			t.Parallel()
 			runner, sup, pool, publisher, _, logs := unheldTesterRunner(t)
+			runner.alerts = noTopicAlerts(t, runner.log)
 			if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleTester),
 				Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1, ServingGeneration: 1,
 				State: state}, ""); err != nil {
@@ -246,9 +226,13 @@ func TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce(t *testing.T) {
 			if left := rowsOf(t, pool, record.OutboxKindPhaseEnded); left != 0 {
 				t.Fatalf("phase-ended rows left = %d, want the row ended at once", left)
 			}
-			ended := endedLines(logs)
-			if len(ended) != 1 || !strings.Contains(ended[0], "the role's claim is "+string(state)) {
-				t.Fatalf("the row's end lines are %q, want one naming the %s claim", ended, state)
+			held := heldMessages(t, pool)
+			if len(held) != 1 {
+				t.Fatalf("messages on the issue = %+v, want one", held)
+			}
+			requireSays(t, held[0].body, "tester", "LEGION-208", endedByTheWait.Reason)
+			if alerts := strings.Count(logs.String(), `"msg":"legion alert"`); alerts != 1 {
+				t.Fatalf("%d alerts, want one\nlog:\n%s", alerts, logs.String())
 			}
 		})
 	}

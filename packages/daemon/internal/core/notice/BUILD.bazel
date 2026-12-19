@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "notice",
+    srcs = [
+        "notice.go",
+        "step.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/core/notice",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/daemon/internal/core"],
+)
+
+go_test(
+    name = "notice_test",
+    srcs = [
+        "issue_page_test.go",
+        "lean_test.go",
+        "step_test.go",
+    ],
+    visibility = ["//packages/daemon/internal/core/lean:__pkg__"],
+    deps = [
+        ":notice",
+        "//packages/daemon/internal/core",
+        "//packages/daemon/internal/core/leancodec",
+        "//packages/daemon/internal/core/leanlink",
+        "//packages/daemon/internal/core/notice/leancopy",
+    ],
+)

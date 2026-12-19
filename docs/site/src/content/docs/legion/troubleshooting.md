@@ -2721,8 +2721,9 @@ the daemon gave up waits for a replay ([A message the intake gave up](#a-message
 
 ## A message the intake gave up
 
-The daemon takes each GitHub event, each Dispatch event and each wake report of the Envoy listener
-as a message of one of its three durable consumers ([GitHub events wait](#github-events-wait)).
+The daemon takes each GitHub event, each Dispatch event, each wake report of the Envoy listener and
+each of Envoy's reports of its own notices as a message of one of its four durable consumers
+([GitHub events wait](#github-events-wait)).
 When the handling of a message fails, the daemon puts the message back, and JetStream delivers it
 again: one second after the first failure, and twice as long after each later failure, up to five
 minutes. When GitHub's rate limit names a longer wait, the daemon waits that long. Each failure

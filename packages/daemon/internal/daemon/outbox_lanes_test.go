@@ -21,12 +21,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -147,9 +147,9 @@ func (g *gatedPublisher) Publish(ctx context.Context, topic, message string, pay
 	return g.holderPublisher.Publish(ctx, topic, message, payload, key)
 }
 
-func (g *gatedPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, error) {
+func (g *gatedPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string, keepFor time.Duration) (notify.Delivery, error) {
 	g.gate.enter()
-	return g.holderPublisher.PublishKept(ctx, topic, message, payload, key)
+	return g.holderPublisher.PublishKept(ctx, topic, message, payload, key, keepFor)
 }
 
 // postingDispatch is Dispatch as a message post meets it: the bodies posted, by issue, and no
@@ -786,50 +786,6 @@ func TestAHeldCloseReadStaysUnleasedAndAReadAskKeepsItsRow(t *testing.T) {
 	}
 }
 
-// A notice waiting for a later attempt is released by its architect's ready (releaseWaiting): the
-// expedite that makes it due wakes its lane as it commits, and the notice is published with no
-// timer fired — neither the lane's wait for the hour it was due at nor the sweep.
-func TestAReleasedNoticeRunsOnItsLaneWhenTheReleaseCommits(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	noticeTree(t, pool, record.NewStore(), false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architect := architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
-	clock := microClock()
-	publisher := &holderPublisher{}
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", notices: publisher, supervisor: sup, project: "legion", owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-	runner.records = wakingRecords(runner)
-	runLanes(t, runner, clock)
-
-	commitRows(t, pool, runner.records, "held-notice", mustOutboxRow(t, "LEGION-2",
-		record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, clock.Now().Add(time.Hour)))
-	testwait.Eventually(t, "the lane armed its wait for the hour", func() bool {
-		live, _ := clock.armed(time.Hour)
-		return live == 1
-	})
-	if _, delivered := publisher.snapshot(); len(delivered) != 0 {
-		t.Fatalf("delivered %+v before the release, want nothing", delivered)
-	}
-
-	if err := runner.releaseWaiting(context.Background(), architect); err != nil {
-		t.Fatalf("release the architect's notices: %v", err)
-	}
-	testwait.Eventually(t, "the released notice was published and its lane dropped its wait", func() bool {
-		_, delivered := publisher.snapshot()
-		live, _ := clock.armed(time.Hour)
-		return len(delivered) == 1 && outboxRows(t, pool) == 0 && live == 0
-	})
-	_, delivered := publisher.snapshot()
-	if got := deliveredKinds(t, delivered); fmt.Sprint(got) != "[pull-request-missing to LEGION-1]" {
-		t.Fatalf("delivered %v, want the held pull-request-missing at the root architect", got)
-	}
-	_, hours := clock.armed(time.Hour)
-	_, sweeps := clock.armed(outboxLease)
-	if hours != 1 || sweeps != 1 {
-		t.Fatalf("hour timers armed = %d and sweep timers armed = %d, want one each and neither fired", hours, sweeps)
-	}
-}
-
 func TestProjectRecordsExpediteWakesOnlyWhenItMovedARow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1056,57 +1012,6 @@ func TestTheLaneWritesOneIssuesStatusesInOrderWhenTheOlderFailsFirst(t *testing.
 	testwait.Eventually(t, "both statuses landed", func() bool { return outboxRows(t, pool) == 0 })
 	if got := board.statuses(); fmt.Sprint(got) != "[testing needs_review]" {
 		t.Fatalf("statuses landed %v, want testing then needs_review", got)
-	}
-}
-
-// Two notices of one tree for one architect, from two issues, reach it in the order they were
-// written though they run on two lanes: the newer finds the older unfinished and waits
-// (errNoticeWaits) on its first backoff, and once the older has gone and that backoff's timer
-// fires, the newer is published — after the older, never before it.
-func TestANewerNoticeOnAnotherLaneWaitsBehindTheOlderAndFollowsItAfterOneBackoff(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	noticeTree(t, pool, record.NewStore(), false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
-	clock := microClock()
-	publisher := &gatedPublisher{holderPublisher: &holderPublisher{}, gate: newGate()}
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", notices: publisher, supervisor: sup, project: "legion", owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-	runner.records = wakingRecords(runner)
-	runLanes(t, runner, clock, publisher.gate.open)
-
-	notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
-	commitRows(t, pool, runner.records, "older", mustOutboxRow(t, "LEGION-2", notice, clock.Now()))
-	testwait.Eventually(t, "the older notice reached the publisher", func() bool { return publisher.gate.entries() == 1 })
-	commitRows(t, pool, runner.records, "newer", mustOutboxRow(t, "LEGION-3", notice, clock.Now()))
-	backoff := fault.Backoff(0)
-	testwait.Eventually(t, "the newer notice waited and its lane armed the backoff", func() bool {
-		live, _ := clock.armed(backoff)
-		return live == 1
-	})
-	if _, delivered := publisher.snapshot(); len(delivered) != 0 || publisher.gate.entries() != 1 || outboxRows(t, pool) != 2 {
-		t.Fatalf("while the older notice is held in the publisher: delivered %+v, %d publishes, %d rows; want none, the older's alone, both rows",
-			delivered, publisher.gate.entries(), outboxRows(t, pool))
-	}
-
-	publisher.gate.open()
-	testwait.Eventually(t, "the older notice was published and finished", func() bool {
-		_, delivered := publisher.snapshot()
-		return len(delivered) == 1 && outboxRows(t, pool) == 1
-	})
-	clock.advance(backoff)
-	if fired := clock.fire(backoff); fired != 1 {
-		t.Fatalf("backoff timers fired = %d, want the newer notice's lane's", fired)
-	}
-	testwait.Eventually(t, "the newer notice followed", func() bool { return outboxRows(t, pool) == 0 })
-	_, delivered := publisher.snapshot()
-	messages := make([]string, len(delivered))
-	for i, published := range delivered {
-		messages[i] = published.message
-	}
-	want := []string{noticeSummary(notice.Kind, "LEGION-2"), noticeSummary(notice.Kind, "LEGION-3")}
-	if fmt.Sprint(messages) != fmt.Sprint(want) {
-		t.Fatalf("published %v, want %v: the older first, then the newer", messages, want)
 	}
 }
 

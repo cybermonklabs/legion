@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -289,10 +291,10 @@ func TestHTTPPublisherPublishKeptTellsAKeptMessageFromADeliveredOne(t *testing.T
 			}))
 			defer server.Close()
 
-			kept, err := New(server.URL, "").PublishKept(context.Background(), "notifications.role.legion-demo-implementer",
-				"the end of DEMO-1's testing phase", "the end of DEMO-1's testing phase", "legion-outbox:11")
-			if kept != tc.kept {
-				t.Fatalf("kept publish kept = %t with %v, want %t", kept, err, tc.kept)
+			delivery, err := New(server.URL, "").PublishKept(context.Background(), "notifications.role.legion-demo-implementer",
+				"the end of DEMO-1's testing phase", "the end of DEMO-1's testing phase", "legion-outbox:11", time.Hour)
+			if delivery.Kept != tc.kept {
+				t.Fatalf("kept publish kept = %t with %v, want %t", delivery.Kept, err, tc.kept)
 			}
 			if (err != nil) != tc.refused {
 				t.Fatalf("kept publish error = %v, want an error %t", err, tc.refused)
@@ -305,6 +307,53 @@ func TestHTTPPublisherPublishKeptTellsAKeptMessageFromADeliveredOne(t *testing.T
 			}
 			if got := errors.Is(err, ErrHolderUnresponsive); got != tc.unresponsive {
 				t.Fatalf("errors.Is(%v, ErrHolderUnresponsive) = %t, want %t", err, got, tc.unresponsive)
+			}
+		})
+	}
+}
+
+// A kept publish of the daemon asks the listener to keep the message for keepFor, in whole minutes
+// (keep_for), and names the daemon's own session as its sender (source_session), so the listener
+// keeps it as the daemon's own copy: one that ends untaken is a dead letter to that session and
+// never a notice on Dispatch's expiry lane (cybermonklabs/legion#10289). A publisher given no
+// session names none, and a publish that is not kept sends neither field.
+func TestHTTPPublisherPublishKeptNamesTheDaemonsSessionAndKeepTime(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		session              string
+		kept                 bool
+		wantKeep, wantSender string
+	}{
+		{"kept under the daemon's session", "legion-daemon:DEMO", true, "60m", "legion-daemon:DEMO"},
+		{"kept by a publisher given no session", "", true, "60m", ""},
+		{"not kept", "legion-daemon:DEMO", false, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					KeepFor       string `json:"keep_for"`
+					SourceSession string `json:"source_session"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if body.KeepFor != tc.wantKeep || body.SourceSession != tc.wantSender {
+					t.Errorf("publish keep_for %q and source_session %q, want %q and %q", body.KeepFor, body.SourceSession, tc.wantKeep, tc.wantSender)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"event_id":"evt-1","holder":"ses_a","holder_state":"live"}`))
+			}))
+			defer server.Close()
+			publisher := New(server.URL, "").WithSourceSession(tc.session)
+			var err error
+			if tc.kept {
+				_, err = publisher.PublishKept(context.Background(), "notifications.role.legion-demo-implementer", "a notice", "a notice", "legion-outbox:13", time.Hour)
+			} else {
+				_, err = publisher.Publish(context.Background(), "notifications.role.legion-demo-implementer", "a notice", "a notice", "legion-outbox:13")
+			}
+			if err != nil {
+				t.Fatalf("publish: %v", err)
 			}
 		})
 	}
@@ -536,7 +585,7 @@ func TestEveryPublishOfTheDaemonOptsOutOfTheHandOff(t *testing.T) {
 			return err
 		}},
 		{"PublishKept", func(p *HTTPPublisher) error {
-			_, err := p.PublishKept(context.Background(), topic, "owner-step on DEMO-1", "owner-step on DEMO-1", "legion-outbox:12")
+			_, err := p.PublishKept(context.Background(), topic, "owner-step on DEMO-1", "owner-step on DEMO-1", "legion-outbox:12", time.Hour)
 			return err
 		}},
 	} {
@@ -565,6 +614,76 @@ func TestEveryPublishOfTheDaemonOptsOutOfTheHandOff(t *testing.T) {
 			if !ok || string(handoff) != "false" {
 				t.Fatalf("%s sent handoff %q (present %t), want false: the listener hands a body without it to a stopped agent's daemon, and its 200 reads as told",
 					tc.name, handoff, ok)
+			}
+		})
+	}
+}
+
+// A kept publish whose answer is lost, its connection closed before any answer or an answer cut off
+// before its end, says so (ErrAnswerLost), and so does a kept publish the listener answered 503
+// with code maybe_stored, after which the stream may hold it: the listener may have taken it and
+// stored or kept it, so the notice core reads it as held, never as a failure it publishes again. A
+// publish that asked to keep nothing, and a kept publish the listener answered with any other
+// refusal, a 503 with no code among them, is no lost answer.
+func TestAKeptPublishWhoseAnswerIsLostSaysSo(t *testing.T) {
+	t.Parallel()
+	hangUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}))
+	defer hangUp.Close()
+	cutOff := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"error":"cut`)
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+	}))
+	defer cutOff.Close()
+	refused := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, `{"error":"envoy: the message bus did not answer"}`)
+	}))
+	defer refused.Close()
+	maybe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, `{"code":"maybe_stored","error":"envoy: the role send's window ended after a forward the stream never acknowledged"}`)
+	}))
+	defer maybe.Close()
+	const topic = "notifications.role.legion-demo-implementer"
+	for _, tc := range []struct {
+		name string
+		url  string
+		kept bool
+		lost bool
+	}{
+		{"a kept publish whose connection closed before any answer", hangUp.URL, true, true},
+		{"a kept publish whose answer was cut off", cutOff.URL, true, true},
+		{"a publish that kept nothing, whose connection closed", hangUp.URL, false, false},
+		{"a kept publish the listener answered 503", refused.URL, true, false},
+		{"a kept publish the listener answered 503 maybe_stored", maybe.URL, true, true},
+		{"a publish that kept nothing, answered 503 maybe_stored", maybe.URL, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var err error
+			if tc.kept {
+				_, err = New(tc.url, "").PublishKept(context.Background(), topic, "a notice", "a notice", "legion-outbox:14", time.Hour)
+			} else {
+				_, err = New(tc.url, "").Publish(context.Background(), topic, "a notice", "a notice", "legion-outbox:14")
+			}
+			if err == nil {
+				t.Fatal("the publish answered no error, want one")
+			}
+			if got := errors.Is(err, ErrAnswerLost); got != tc.lost {
+				t.Fatalf("errors.Is(%v, ErrAnswerLost) = %t, want %t", err, got, tc.lost)
 			}
 		})
 	}

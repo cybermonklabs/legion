@@ -265,7 +265,7 @@ func (r *startsRig) heldWake(role claim.Role) error {
 		return r.runner.execute(r.ctx, removal)
 	}
 	return r.runner.deliverHeld(r.ctx, removal, heldMessage{issue: *readIssue(r.t, r.pool, startsRoot), token: mustClaimToken(r.t, startsRoot, role),
-		role: role, what: "the held message of " + startsRoot, message: "a held message", claimEnded: "ended", delivered: "delivered",
+		role: role, what: "the held message of " + startsRoot, message: "a held message", delivered: "delivered",
 		reviews: reviewsOf(r.t, r.runner.supervisor, startsRoot, role)})
 }
 

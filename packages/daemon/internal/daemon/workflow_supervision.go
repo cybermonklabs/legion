@@ -211,17 +211,6 @@ func terminalEventID(c supervise.Claim, state supervise.ClaimState) string {
 	return fmt.Sprintf("supervise:%s:%d:%s", c.Token, c.Generation, state)
 }
 
-// claimReady records an architect whose claim is ready, for releaseReadied to release the notices
-// waiting for a later attempt that it owns (outbox.releaseWaiting): a relaunched architect is told
-// what it missed at once, ahead of what follows. The ready route calls it before it answers the
-// agent, so it only records the claim and wakes the release.
-func (w *workflowRuntime) claimReady(c supervise.Claim) {
-	if c.Role != claim.RoleArchitect {
-		return
-	}
-	w.readied.add(c.Token)
-}
-
 // taskConfirmed applies the fact that a role's agent took the work the daemon gave it
 // (supervise's Deps.TaskConfirmed): admission owes a pass on it, and that owed pass, within one
 // rest, decides whether a root whose architect owed that task now waits on a person (workflow's
@@ -385,24 +374,4 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 			w.log.Warn("queue the provider-errors notices of a run of provider errors", "claim", c.Token, "tellsArchitect", tellsArchitect, "error", err)
 		}
 	}()
-}
-
-// releaseReadied releases, until ctx ends, the waiting notices of the architects claimReady
-// recorded: each wake takes every architect recorded since the last one, in one release.
-func (w *workflowRuntime) releaseReadied(ctx context.Context) {
-	for {
-		architects, ok := w.readied.take(ctx)
-		if !ok {
-			return
-		}
-		if len(architects) == 0 {
-			continue
-		}
-		release, cancel := context.WithTimeout(ctx, readyReleaseTimeout)
-		err := w.outbox.releaseWaiting(release, architects...)
-		cancel()
-		if err != nil && ctx.Err() == nil {
-			w.log.Error("release the notices waiting for ready architects", "architects", architects, "error", err)
-		}
-	}
 }

@@ -107,9 +107,9 @@ func (a *Admission) quietTrees(ctx context.Context, tx pgx.Tx, issues []record.I
 // Why the mark is a movement and not a time of telling: the rule reads the tree's own movement
 // already, so a tree told about is a tree whose movement the daemon has named. The mark is
 // written only for a notice that went into the outbox, in this same transaction (the answer
-// wakeController gives), so a stall found while no controller was registered, or while an
-// older stalled-tree notice of the same root still waited to be published, is told at a later
-// pass rather than marked told and lost. The notice is keyed per issue
+// wakeController gives), so a stall found while an older stalled-tree notice of the same root
+// still waited to be published, or while no controller was registered (step 3 below), is told at
+// a later pass rather than marked told and lost. The notice is keyed per issue
 // (record.NoticePerClaim), so a second tree that stops while the first tree's notice waits is
 // told in the same pass.
 //

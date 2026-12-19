@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -2377,108 +2376,6 @@ func noticeRowOf(t *testing.T, pool *store.Pool, issue string) (noticeRow, bool)
 	}
 	row.createdAt, row.nextAt = row.createdAt.UTC(), row.nextAt.UTC()
 	return row, true
-}
-
-// A ready of an architect whose own catch-up waits in a queue of forty leaves that catch-up
-// exactly where the queue holds it — the ready releases the notices that waited for the architect
-// to come back, and this wake is waiting for a turn instead — and the minute that turn falls in
-// still holds no more than the rate plus the burst. A later notice of the same tree, written while
-// the catch-up waits, is published after it and never before it, so the architect is woken once
-// and reads the later notice in the turn that wake starts.
-//
-// The negative control is the pacing reverted for this lane, the engine given no hold hook
-// (TestWithNoPacingTheCatchUpWaveIsWrittenDueAtOnce): the catch-up is due at once, the ready
-// has nothing to leave where it was, and the architect's minute holds the whole wave.
-func TestAReadyAndALaterNoticeLeaveThePacedCatchUpWhereTheQueueHoldsIt(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	clock := &waveClock{now: wakeOrigin}
-	// A jitter whose mean is half an interval, as the limiter's contract states (wakepace.New),
-	// and which varies, as assertSpread asks: alternately a quarter and three quarters of an
-	// interval. The pending turn already includes its draw when the later notice reads the
-	// catch-up's estimate, and the eighteen turns ahead of the catch-up draw nine of each, so the
-	// catch-up runs at exactly the due time the notice read (Limiter.Pace), and the notice and the
-	// catch-up are due in the same drain.
-	draws := 0
-	limiter := wakepace.New(testWakeRate, testWakeBurst, func(interval time.Duration) time.Duration {
-		draws++
-		if draws%2 == 0 {
-			return 3 * interval / 4
-		}
-		return interval / 4
-	})
-	pacing := testCatchUpPacing(t, pool, limiter, clock)
-	publisher := &holderPublisher{}
-	engine := wakeEngine(records, pacing, clock.Now)
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
-		notices: publisher, trees: outboxTreeStore(t, pool), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		handlers: []intake.Handler{engine, admit.New(records, engine, 2, "legion", quietLogger())},
-		now:      clock.Now, catchUps: pacing, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
-
-	for i := 1; i <= waveSize; i++ {
-		key := fmt.Sprintf("LEGION-%d", i)
-		runningArchitect(t, pool, records, sup, key)
-		if err := runner.execute(ctx, startRow(t, key, wakeOrigin)); err != nil {
-			t.Fatalf("start the running architect of %s: %v", key, err)
-		}
-	}
-
-	// An architect from the middle of the queue, whose turn is minutes out.
-	const woken = "LEGION-20"
-	catchUp, ok := noticeRowOf(t, pool, woken)
-	due := pacing.estimate(catchUp.id)
-	if !ok || !catchUp.pacedAt.Equal(record.CatchUpHeldAt) || !catchUp.nextAt.Equal(record.CatchUpHeldAt) ||
-		!due.After(clock.Now().Add(time.Minute)) {
-		t.Fatalf("the catch-up of %s is %+v (estimate %s), want held with its estimate more than a minute out", woken, catchUp, due)
-	}
-	architect := mustClaimToken(t, woken, claim.RoleArchitect)
-
-	if err := runner.releaseWaiting(ctx, architect); err != nil {
-		t.Fatalf("release the notices waiting for %s: %v", architect, err)
-	}
-	if after, _ := noticeRowOf(t, pool, woken); !after.nextAt.Equal(catchUp.nextAt) {
-		t.Fatalf("the catch-up of %s is due at %s after its architect's ready, want the turn the queue holds it at, %s",
-			woken, after.nextAt, catchUp.nextAt)
-	}
-	rows := noticeRows(t, pool)
-	letOut := make(map[int64]time.Time, len(rows))
-	readLetOuts := func() {
-		for _, row := range noticeRows(t, pool) {
-			if row.paced() && !row.pacedAt.Equal(record.CatchUpHeldAt) {
-				letOut[row.id] = row.pacedAt
-			}
-		}
-	}
-	readLetOuts()
-
-	// The later notice of that tree, written while the catch-up waits and due at once.
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, woken, record.Notice{Kind: "phase-finished", Role: claim.RoleArchitect,
-		Phase: phase.Planning, Summary: "the planner finished"}, clock.Now()))
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("drain the outbox while the catch-up waits: %v", err)
-	}
-	if got := publishedTo(t, publisher, woken); len(got) != 0 {
-		t.Fatalf("published %v to the architect of %s while its catch-up waits, want nothing: it is woken once, by the catch-up", got, woken)
-	}
-
-	letOutCatchUps(t, clock, 19)
-	readLetOuts()
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("drain the outbox at the catch-up's moment: %v", err)
-	}
-	if got := publishedTo(t, publisher, woken); fmt.Sprint(got) != "[catch-up phase-finished]" {
-		t.Fatalf("published %v to the architect of %s, want the catch-up and then the notice written behind it", got, woken)
-	}
-	letOutCatchUps(t, clock, waveSize-20)
-	readLetOuts()
-	moments := make([]time.Time, 0, len(rows))
-	for _, row := range rows {
-		moments = append(moments, letOut[row.id])
-	}
-	assertSpread(t, "the queue after the architect's ready", moments, wakeOrigin)
 }
 
 // publishedTo is the kind of each notice published to the issue's architect, in order.

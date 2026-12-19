@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -88,6 +90,23 @@ func appliedMemoryGuardKills(t *testing.T, pool *store.Pool, eventID string) int
 	return applied
 }
 
+// memoryGuardNoteRunner is an outbox over pool that runs a kill's note to token, the tester of
+// memoryGuardIssue, with the publisher it answers. The note goes through the notice core, which
+// publishes it to a role that holds its session, so the tester's claim works on a session of its
+// own, as the role whose connection reported the kill does. A publish its holder answered leaves
+// the row waiting for Envoy's receipt.
+func memoryGuardNoteRunner(t *testing.T, pool *store.Pool, token claim.Token) (*outbox, *outboxPublisher) {
+	t.Helper()
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: memoryGuardIssue,
+		Issue: memoryGuardIssue, Role: claim.RoleTester, State: supervise.StateWorking, Session: "ses_tester"}, ""); err != nil {
+		t.Fatalf("create the tester's claim: %v", err)
+	}
+	publisher := &outboxPublisher{}
+	return &outbox{log: quietLogger(), pool: pool, records: record.NewStore(), supervisor: sup, notices: publisher,
+		project: "legion", dispatchProject: "LEGION", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}, publisher
+}
+
 // The holder applies a kill as one fact under the kill's own identity, so the same report sent
 // twice is one fact and one note; the note's row, run by the outbox's role message executor, is
 // published once, to the role topic of the role whose connection reported the kill, and to no
@@ -113,9 +132,8 @@ func TestMemoryGuardAKillReportedTwiceIsOneNoteOnTheReportingRolesTopic(t *testi
 		t.Fatalf("the outbox holds %d role messages of %s, want the one note of the one kill", len(rows), memoryGuardIssue)
 	}
 
-	publisher := &outboxPublisher{}
-	runner := &outbox{log: quietLogger(), notices: publisher, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-	if err := runner.execute(ctx, rows[0]); err != nil {
+	runner, publisher := memoryGuardNoteRunner(t, pool, token)
+	if err := runner.execute(ctx, rows[0]); err != nil && !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("run the note's row: %v", err)
 	}
 	const topic = "notifications.role.legion-legion-legion-209-tester"
@@ -230,9 +248,8 @@ func TestMemoryGuardAKernelKillReachesIntakeWithItsCauseUnderTheSameEventID(t *t
 	if len(rows) != 1 {
 		t.Fatalf("the outbox holds %d role messages of %s, want the one note of the one kill", len(rows), memoryGuardIssue)
 	}
-	publisher := &outboxPublisher{}
-	runner := &outbox{log: quietLogger(), notices: publisher, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-	if err := runner.execute(ctx, rows[0]); err != nil {
+	runner, publisher := memoryGuardNoteRunner(t, pool, token)
+	if err := runner.execute(ctx, rows[0]); err != nil && !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("run the note's row: %v", err)
 	}
 	message := publisher.publishes()[0].message

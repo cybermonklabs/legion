@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/sjawhar/legion/daemon/internal/core/notice"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -470,14 +471,15 @@ func (r *outbox) publishTo(ctx context.Context, topic, message string, payload a
 	return r.notices.Publish(ctx, topic, message, payload, dedupeKey)
 }
 
-// publishKept is publish with keep (notify.Publisher.PublishKept), the publish every kept role
-// message makes through publishKeptToRole, held as publish is: a topic heldBack refuses is not
-// published, kept or not, and answers the gate's notify.ErrNoHolder.
-func (r *outbox) publishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (bool, error) {
+// publishKept is publish asking Envoy to keep the message for keep (notify.Publisher.PublishKept),
+// the part of Envoy's keep left at the notice's target that the notice core's publish asks for (its
+// KeepFor, noticeKeepFor), held as publish is: a topic heldBack refuses is not published, kept or
+// not, and answers the gate's notify.ErrNoHolder.
+func (r *outbox) publishKept(ctx context.Context, topic, message string, payload any, dedupeKey string, keep time.Duration) (notify.Delivery, error) {
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
-		return false, err
+		return notify.Delivery{}, err
 	}
-	return r.notices.PublishKept(ctx, topic, message, payload, dedupeKey)
+	return r.notices.PublishKept(ctx, topic, message, payload, dedupeKey, keep)
 }
 
 // heldBack is the gate publish and publishKept share: nil when topic may be published to, and
@@ -560,12 +562,9 @@ const outboxErrorInFull = "outbox row's error in full; the row and the lines abo
 
 // settle records what a row's run came to, under the lease the run held: a wait or a failure is
 // retried on the row's backoff (or after the wait GitHub asks for), a failure no retry repairs is
-// finished refused with its kind's follow-up (permanentRefusal, finishRefused), a message to one
-// role that the listener refused for the message itself is finished with one ERROR line and no
-// follow-up but a notice of a pod no path can read's end on the record of that read
-// (messageRefused, refusedNoReaderEnd), and anything else is finished. A row whose finish or retry
-// fails is logged and left leased: its lease expires and the row is due again, so one row's failed
-// transaction never stops the rows after it.
+// finished refused with its kind's follow-up (permanentRefusal, finishRefused), and anything else
+// is finished. A row whose finish or retry fails is logged and left leased: its lease expires and
+// the row is due again, so one row's failed transaction never stops the rows after it.
 //
 // A run's error is a far side's text, which can carry a relayed command's whole stderr. Every
 // line about it carries it as the row keeps it (storetext.FarSideError, record.Store.RetryOutbox),
@@ -708,28 +707,9 @@ func (r *outbox) expediteNextRoleMessage(ctx context.Context, tx pgx.Tx, row rec
 	return err
 }
 
-// messageRefusedLine is the one line, at Error, that finishRefused writes once it has finished a
-// row of a kind that publishes to one role whose message the listener refused for the message
-// itself (messageRefused).
-const messageRefusedLine = "outbox row's message refused by the listener and dropped; no retry of the same message is taken, since the listener refuses it however often it is sent"
-
 // finishRefused finishes a row whose failure no retry repairs (permanentRefusal), its follow-up in
 // the same transaction and only while the row's lease still holds (endRefused, FinishLeasedOutbox),
 // so a worker whose lease expired commits nothing beside the one that holds the row now.
-//
-// A row of a kind that publishes a message to one role (record.OutboxKind.WaitsForRole) whose
-// message the listener refused for the message itself (messageRefused) is read first, and its
-// finish tells nobody: the listener answers the same message the same way however often it is
-// sent, so the daemon built a message that no session of the role will ever be handed, which
-// neither the role nor the issue's architect can repair. No notice is queued and no message goes
-// on the issue, not the one an undelivered hook prompt writes either. The one write beside the
-// delete is the end of a notice of a pod no path can read on the store's record of that read
-// (refusedNoReaderEnd), since the outbox deletes the row and that record is the one word of how
-// the notice ended that stays; so only an architect's or a controller's notice has its payload
-// decoded here. The one line, at Error once the finish commits, is what says the message is lost:
-// it names the row, its kind, its issue, its attempts and the refusal. An architect's notice for an
-// owner step still ends its notice beside the delete (finishOwnerStep), as every end of such a row
-// does.
 //
 // A status row Dispatch refused finishes so it no longer holds its issue's later writes back. Its
 // reason and its status are two writes, and the one the issue's lifecycle stands on is the
@@ -746,11 +726,8 @@ const messageRefusedLine = "outbox row's message refused by the listener and dro
 // (store.IssueSandboxHome) for good. The child stays where it is until a person labels it, which
 // admits it as an orphan. A message row Dispatch refused tells the architect that owns the issue
 // (noticeArchitect) what was not posted and Dispatch's own refusal (messagePostRefused), since
-// nothing else would: the message is the daemon's only word on the issue for what it carries. A
-// hook prompt that ends undelivered (keptRoleMessageEnded) is named in the message on the issue
-// for its role's undelivered prompts, one held for an hour from the first of them
-// (tellHookPromptUndelivered), since their words reach no session otherwise. An issue's branch row
-// GitHub refused for good records the refusal as its issue's refusal of its generation
+// nothing else would: the message is the daemon's only word on the issue for what it carries. An
+// issue's branch row GitHub refused for good records the refusal as its issue's refusal of its generation
 // (record.Store.RefuseBranch), which the state names, and tells the owning architect
 // (branchRefusedNotice) only where that record is new: a second refused row of the generation, and
 // one run again after a restart, tell nobody. A controller notice of an alert kind that the
@@ -768,24 +745,6 @@ const messageRefusedLine = "outbox row's message refused by the listener and dro
 // notice keep it (storetext.FarSideError); settle logged it whole.
 func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause error) error {
 	kept := storetext.FarSideError(cause.Error())
-	if messageRefused(row.Kind, cause) {
-		// Nobody is told, and the line is what says the message is lost. It is at Error, since the
-		// daemon built a message the listener will never take.
-		noReader, err := r.refusedNoReaderEnd(row, kept)
-		if err != nil {
-			return err
-		}
-		follow := noReader
-		if row.Kind == record.OutboxKindRoleMessage {
-			// A role message the listener refused is finished, so the next one to its role runs
-			// at once (expediteNextRoleMessage). refusedNoReaderEnd writes nothing for a role
-			// message.
-			follow = func(ctx context.Context, tx pgx.Tx) error { return r.expediteNextRoleMessage(ctx, tx, row) }
-		}
-		return r.endRefused(ctx, row, follow, func() {
-			r.log.Error(messageRefusedLine, "row", row.ID, "kind", row.Kind, "issue", row.Issue, "attempts", row.Attempts, "error", kept)
-		}, false)
-	}
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
 		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
@@ -807,6 +766,17 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		}
 		follow, told, dropsFence = rule.refused(r, row, value, cause)
 	case record.MessagePost:
+		if value.Notice != "" {
+			// The message a moved notice is written on its issue as: its architect's notice of the
+			// refusal would be written on the same issue in turn, since an issue Dispatch refuses
+			// for good is one its architect cannot take either. The notice's one alert has gone to
+			// the alert route already, and is its one word (the decision of 2026-12-19 on INFRA-3570).
+			told = func() {
+				r.log.Error("outbox issue post of a moved notice refused by Dispatch and dropped; its one alert went to the alert route",
+					"row", row.ID, "issue", row.Issue, "notice", value.Notice, "error", kept)
+			}
+			break
+		}
 		notice, err := record.NewOutboxRow(row.Issue, messagePostRefused(row.Issue, value, cause), r.now().UTC())
 		if err != nil {
 			return err
@@ -901,29 +871,6 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		// Nobody is told, for the step record's reasons: the plan is history of a run that went
 		// on without it, and the line is what says Dispatch does not hold it.
 		told = r.recordDropped(row, "plan", value.ID, cause)
-	case record.HookPrompt:
-		// The issue is told, since the prompt's words reach nobody otherwise, in one message for
-		// each role and each hour (tellHookPromptUndelivered): the first prompt of the role that
-		// ends undelivered writes a message held to the end of hookPromptMessageWindow, and every
-		// later one of that role on the issue that ends before then is added to it, so a role that
-		// is not coming posts one message an hour rather than one per prompt. The prompt that
-		// opens the message also tells the issue's architect, once a message. The message row and
-		// the notice are written in the finish's own transaction, so the prompt ends and the
-		// message names it together, or neither.
-		// The listener's refusal of the message itself was read first (messageRefused), so the
-		// hook prompt here ended on a *keptRoleMessageUndelivered, and undelivered is set.
-		var undelivered *keptRoleMessageUndelivered
-		errors.As(cause, &undelivered)
-		var posts time.Time
-		follow = func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			posts, err = r.tellHookPromptUndelivered(ctx, tx, row.Issue, value, undelivered.why)
-			return err
-		}
-		told = func() {
-			r.log.Warn("outbox hook prompt finished undelivered; the issue's message names it", "row", row.ID, "issue", row.Issue,
-				"hook", value.Hook, "role", value.Role, "message_posts_at", posts, "error", kept)
-		}
 	case record.IssueBranch:
 		kind, _ := ghbranch.PermanentRefusal(cause)
 		refusal := record.BranchRefusal{Issue: row.Issue, Generation: value.Generation, Row: row.ID, Write: record.BranchWriteCreate,
@@ -1248,16 +1195,10 @@ func standingLimit(limits map[githubrest.Budget]rateLimit, kind record.OutboxKin
 // the same write meets again (ghbranch.PermanentRefusal), since it would otherwise retry for ever
 // and tell nobody, while every start of its issue's roles waits behind it. A controller notice
 // ends on an alert its route has no topic for (alertline.ErrNoTopic), which no retry delivers. A
-// row of a kind that publishes a message to one role (record.OutboxKind.WaitsForRole) ends on the
-// listener's refusal of that message itself (messageRefused), read before the kind's own rule,
-// which a hook prompt's end still answers beside it (keptRoleMessageUndelivered): retried, such a
-// row would meet the same refusal on every attempt for ever, and its finish runs none of its
-// kind's follow-ups but a notice of a pod no path can read's end on the record of that read
-// (finishRefused, refusedNoReaderEnd).
+// row of a kind that publishes a message to a role or the controller never ends here: the notice
+// core reads the listener's refusal of the message as one more answer and sends the message on
+// (runNotice).
 func permanentRefusal(row record.OutboxRow, err error) bool {
-	if messageRefused(row.Kind, err) {
-		return true
-	}
 	switch row.Kind {
 	case record.OutboxKindDispatchStatus, record.OutboxKindDispatchMessage, record.OutboxKindClaimRelease, record.OutboxKindCoreOutage:
 		_, permanent := dispatch.PermanentRefusal(err)
@@ -1291,11 +1232,6 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		return fault.EnvoyStatePublishFailure(err).Class == fault.Permanent
 	case record.OutboxKindStepRecord, record.OutboxKindPlanRecord:
 		return recordRefused(err)
-	case record.OutboxKindHookPrompt:
-		// A prompt whose role will not hold its topic in time (keptRoleMessageEnded): a retry
-		// meets the same answer, and the finish posts the message on the issue that says so.
-		var undelivered *keptRoleMessageUndelivered
-		return errors.As(err, &undelivered)
 	case record.OutboxKindControllerNotice:
 		// An alert whose route has no topic (alertline.ErrNoTopic): a
 		// retry meets the same route, which only a daemon started again with a topic changes, and
@@ -1305,22 +1241,6 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 	default:
 		return false
 	}
-}
-
-// messageRefused is whether err, what the run of a row of kind ended in, is the Envoy listener's
-// refusal of a message to one role (record.OutboxKind.WaitsForRole) for the message itself
-// (notify.ErrMessageRefused): a 400 or a 413 carrying the listener's own error, a field or a topic
-// it does not take, or a message larger than NATS takes whole. The listener refuses it before it
-// stores anything and answers the same message the same way however often it is sent, so no
-// holder, session or claim of the role can take it, and no retry changes the answer. The row ends
-// at that run (permanentRefusal), with one ERROR line and no follow-up of its kind but a notice of
-// a pod no path can read's end on the store's record of that read (finishRefused,
-// refusedNoReaderEnd), whatever its executor's rule for its other failures. Every executor of those
-// kinds returns the refusal wrapped in the run's error, which is where this reads it. A state row
-// ends on the same refusal by its own rule (permanentRefusal), with a line of its own.
-func messageRefused(kind record.OutboxKind, err error) bool {
-	var refused notify.ErrMessageRefused
-	return kind.WaitsForRole() && errors.As(err, &refused)
 }
 
 // routineWait is a wait nobody has to act on for Legion (routineWaiting): a Dispatch claim release
@@ -2754,60 +2674,38 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 	return nil, nil
 }
 
-// notice publishes a notice row to its architect (noticeArchitect), on that architect's own role
-// topic, and to nothing else: a catch-up to the architect of its own issue, whose state it states,
-// and every other notice to the architect that owns its issue. Every notice kind is for an
-// architect, and no claim subscribes to an issue topic (packages/pi-legion/src/claim-session.ts),
-// so no issue topic carries one. The architect, the earlier notices it waits behind, and whether
-// its tree lingers are read from one snapshot of the tree (notice_routing.go). A notice waits
-// behind an earlier notice of its tree that is held for the same architect, so each architect is
-// told in the order the notices were written: on its backoff (errNoticeWaits), or, when the
-// earlier row is itself due at a moment still ahead, at that moment and once (wait.Until). A role
-// topic with no live holder refuses the publish (notify.ErrNoHolder): while the architect's claim
-// can hold its role again — relaunching, a suspended root (the operator's or the controller's
-// suspension until that holder's resume, or the operator's, lifts it; the daemon's until its next
-// start; one its own exit suspended, which the row's own attempt resumes by rule, wakeForDelivery),
-// or the architect of a catch-up's own issue suspended while that issue is in the workflow, which
-// its next start, or the resume that lifts a hold over it, starts again — the row is held for it;
-// once nobody will hold that role for this notice — the claim has failed or retired, or its tree
-// lingers or has closed — the row finishes
-// undelivered with one log line. So does a row whose architect cannot be resolved from the record
-// (errNoticeUnroutable), which holds back no later notice either, and, before any publish, a
-// changes request the person's approval followed while it waited (changesSuperseded), a row whose
-// architect stopped with its finished tree (stoppedWithTree), and a child's catch-up while the
-// child is out of the workflow by its status or its phase (record.InWorkflow), whose next launch
-// writes a fresh one. A person's spec decision in either of the two cases a notice finishes
-// undelivered because nobody will hold the role (its architect stopped with its finished tree, or
-// will not hold its role again) goes to the controller instead (parkDecision), and so does a
-// notice of the issue pod's disk (tellControllerOfKeptPod).
-// What the listener's answer to the publish then decides — a delivery the architect's session did
-// not confirm, a holder that cannot take the payload, a forward the listener's own NATS grant
-// denies, a holder only unresponsive, a role nobody holds — is the re-hold policy's
-// (noticeAnswered, notice_exceptions.go), which a role-lane exception of an earlier listener
-// reaches by the same route (rehold). A listener of this release never answers that a session
-// did not confirm a delivery (`receipt_timeout`): no session confirms a forward any more, and
-// every forward its stream did not store is `delivery_failed` (dispatch://INFRA-771), so that
-// answer reaches the policy only from a listener of the deployed, older build, until that
-// rollout finishes.
-// The runner executes a row it leased from memory, so a row deleted under its lease since (a
-// catch-up a newer ready dropped, or a changes request a clear of its generation dropped,
-// errNoticeRowGone) is found gone in the tree's snapshot and finishes without a publish, and so
-// does a catch-up a newer one superseded (catchUpSuperseded, read against the
-// row's own issue as the snapshot holds it and its architect's claim as it runs now): the re-hold
-// reads the claim from memory and writes its copy outside ApplyFact's lock, so it can lose the
-// race to a ready and commit an older copy after the fresh catch-up. A catch-up that publishes
-// records the telling and forgets the decisions it named (toldKept, settleTold), but for a kept
-// approval that the told standing alone withheld from a text published under its key before that
-// telling, which the delivery marks before each such publish (withheldKept), and whose row it
-// leaves kept; one a newer catch-up superseded hands them to a fresh catch-up instead
-// (supersededKept), since the newer one was composed without them; one that finishes any other
-// way leaves them claimed until its row's deletion releases them, for the architect's next ready
-// to name. However the row ends, a catch-up that told its decisions in any run forgets them here
-// rather than let its ending release what the architect has already heard.
+// notice runs a notice row through the notice core (runNotice, internal/core/notice), which decides
+// where the notice goes: to its architect, or onto its issue with one alert. The architect is the
+// one the owner walk names at the raise (noticeArchitect): a catch-up to the architect of its own
+// issue, whose state it states, and every other notice to the architect that owns its issue. A
+// notice whose architect cannot be resolved from the record (errNoticeUnroutable) is raised to no
+// role (noticeNoArchitect), so the core writes it on its issue at once. The core publishes it to
+// that architect's role topic at once and asks Envoy to keep it for the role's next session for the
+// keep left (noticeKeepAt); it writes it on its issue with one alert at once when the architect
+// cannot take it (a suspended, failed or retired claim, a role nobody holds, a lingering tree, a
+// paused project, a refusal of the publish), at Envoy's dead letter of its copy, and when no
+// session took it by the core's bound; and it asks a start of a released architect. No other agent
+// carries it, the controller included.
+//
+// What makes a notice no longer owed is read at each attempt (deliverNotice, noticeStale): a row
+// deleted under its lease before it was raised (a catch-up a newer ready dropped, a changes
+// request a clear of its generation dropped, errNoticeRowGone; a row the core raised is never
+// dropped, record.LockNoticeRaises), a changes request the person's approval followed
+// (changesSuperseded), a catch-up a newer one superseded (catchUpSuperseded) or whose child is out
+// of the workflow, a task-stopped notice its own architect stopped, an owner-step whose run ended,
+// and a close-wait notice no longer true of its issue. Before the core raised it, such a row
+// finishes with nothing published; once raised, the core withdraws nothing, so the notice is held,
+// never published to its architect, and written on its issue with one alert at the core's bound. A
+// catch-up that publishes records the telling
+// and forgets the decisions it named (toldKept, settleTold), but for a kept approval that the told
+// standing alone withheld from a text published under its key before that telling, which the
+// delivery marks before each such publish (withheldKept), and whose row it leaves kept; one a newer
+// catch-up superseded hands them to a fresh catch-up instead (supersededKept), since the newer one
+// was composed without them; one that leaves the core any other way leaves them claimed until its
+// row's deletion releases them, for the architect's next ready to name.
 //
 // A row the wake pacing held to its turn (record.Notice.PacedAt) writes the line a wake writes,
-// once, on the attempt that publishes it (noticeAnswered's wakeRan, notice_exceptions.go):
-// running the row is the wake only if the architect is given the catch-up to read.
+// once, on the attempt whose publish a session took or Envoy kept (wakeRan).
 //
 // An owner-step row ends its notice when its row finishes, told or not, in the finish's own
 // transaction (finish, endRefused, finishOwnerStep), so no end of the row here can leave the end of
@@ -2879,43 +2777,28 @@ func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 	r.log.Info(supervise.WakeRanMessage, fields...)
 }
 
-// deliverNotice is the notice executor's own work: routing the notice, publishing it, and settling
-// what a catch-up that will never publish named. Its endings are notice's to read.
+// deliverNotice is the notice executor's own work: the checks before the raise, and the job the
+// notice core runs (runNotice). Its endings are notice's to read.
 //
-// A changes request the person's approval followed finishes first, with nothing published and
-// one line that names the approved version (stillOwed's changesSuperseded): the workflow
-// asked when it queued the notice (workflow's tellChanges), but a row waits here while its
-// architect's pod is released or relaunching, and a copy a listener's report queued again
-// (reholdNotice) comes through here too, so the delivery asks again on every attempt. It comes
-// before the routing because nothing after it can make the request the person's word again: a
-// released pod is not woken for it (wakeForDelivery), a later notice of the same architect, the
-// approval's own design-approved notice among them, is not held behind it (earlierNoticeFor),
-// and a tree whose architect stopped with it would not relay it to the controller either
-// (parkDecision also asks workflow.NoticeSuperseded). One window is left: an approval that commits
-// between that read and the publish, which reaches the architect after the request it answered.
+// A catch-up is published as the issues its architect owns stand at each publish, not as they
+// stood when the row was queued: the publish's read of the tree composes it again for the row's
+// own issue (readNoticeTree, workflow.TreeCatchUp: a root's whole tree, a child's own issue and
+// every issue under it), and its record half (record.CatchUpTree) is replaced whole with what that
+// read states, as the notice's Reason is, so a gate registered or an issue added while the row
+// waited reaches the architect with the catch-up (dispatch://INFRA-2819). The Reason keeps in front
+// of it the sentence of what the architect's last process ended that the row was queued with
+// (record.CatchUp.Relaunch), which stays the row's. Decided is written again in that read from the
+// decisions the row claimed, each asked of the gates as they stand then
+// (workflow.SupersedingApproval). Whether a newer catch-up supersedes this one (catchUpSuperseded)
+// is read on the payload as the row holds it, before anything is replaced, so Generation, Launch
+// and Kept stay the row's. The one thing the settling takes from the read is whether Decided leaves
+// out the kept approval because the told standing alone withholds it (recomposedCatchUp.withheld),
+// which is marked under the key before the publish (withheldKept).
 //
-// A catch-up is published as the issues its architect owns stand at this delivery, not as they
-// stood when the row was queued: the delivery's one read of the tree composes it again for the
-// row's own issue (readNoticeTree, workflow.TreeCatchUp: a root's whole tree, a child's own issue
-// and every issue under it), and its record half (record.CatchUpTree) is replaced whole with what
-// that read states, as the notice's Reason is, so a gate registered or an issue added while the
-// row waited reaches the architect with the catch-up (dispatch://INFRA-2819). The Reason keeps in
-// front of it the sentence of what the architect's last process ended that the row was queued
-// with (record.CatchUp.Relaunch), which stays the row's. Decided is written again in that read
-// from the decisions the row claimed, each asked of the gates as they stand then
-// (workflow.SupersedingApproval), so a decision that stopped being the person's word while the row
-// waited is not named. The order is the fence's: whether a newer catch-up supersedes this one
-// (catchUpSuperseded) is read on the payload as the row holds it, before anything is replaced,
-// because the fence compares the row's Generation and Launch with the row's issue and its
-// architect's claim as they are now, and a payload composed from the issue now would compare the
-// issue with itself and never be superseded. So Generation and Launch stay the row's. So does
-// Kept: the row's own queueing claimed those decisions for this row (workflow.EnqueueNaming), and
-// the settling that follows the publish (settleTold, supersededKept) is keyed to what the row
-// claimed, not to what a read at delivery would name. The one thing the settling takes from the
-// read is whether Decided leaves out the kept approval because the told standing alone withholds
-// it (recomposedCatchUp.withheld). That is marked under the key before the publish, on every
-// attempt whose text withholds it until the key is told (withheldKept, which says why the mark
-// does not wait for the answer).
+// The Reason of an owner-step is the whole task of the owner's acceptance as the workflow composed
+// it (workflow's tellOwner), and a later version of the plan can change the text of its task's
+// block while the row waits, so each publish takes the text the plan in force gives then for the
+// run's own task (record.NoticeStep.Task) in its owners part (withTextInForce).
 func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
 	if r.notices == nil {
 		return errors.New("notice executor has no Envoy publisher")
@@ -2923,22 +2806,26 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if r.supervisor == nil {
 		return errors.New("notice executor has no claim supervisor")
 	}
-	issue, tree, recomposed, err := r.readNoticeTree(ctx, row, payload)
-	if errors.Is(err, errNoticeRowGone) {
+	raised, err := r.noticeRaised(ctx, row.ID)
+	if err != nil {
+		return err
+	}
+	issue, tree, recomposed, err := r.readNoticeTree(ctx, row, payload, raised)
+	var superseded changesSuperseded
+	switch {
+	case errors.Is(err, errNoticeRowGone):
 		r.log.Info("outbox notice finished without publishing: its row was deleted under its lease", "row", row.ID, "kind", payload.Kind, "issue", row.Issue)
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its outbox row was deleted before it ran")
-	}
-	var superseded changesSuperseded
-	if errors.As(err, &superseded) {
+	case errors.As(err, &superseded):
 		r.log.Info("outbox changes request finished without publishing: the person's approval followed it", "row", row.ID, "issue", row.Issue,
 			"version", payload.Version, "approved", superseded.approved)
 		return nil
-	}
-	if errors.Is(err, errNoticeUnroutable) {
-		r.log.Error("outbox notice finished undelivered: it has no architect", "row", row.ID, "kind", payload.Kind, "issue", row.Issue, "error", err)
-		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: the issue has no architect the notice can reach")
-	}
-	if err != nil {
+	case errors.Is(err, errNoticeUnroutable):
+		if !raised {
+			r.log.Warn("outbox notice raised to no role: it has no architect, so it is written on its issue", "row", row.ID, "kind", payload.Kind, "issue", row.Issue, "error", err)
+		}
+		return r.runNotice(ctx, row, r.architectNoticeJob(row, payload, noticeNoArchitect, treeSnapshot{}, nil))
+	case err != nil:
 		return err
 	}
 	// A catch-up goes to the architect of its own issue and to no other (noticeArchitect), so it is
@@ -2948,223 +2835,188 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err != nil {
 		return fmt.Errorf("the architect of %s: %w", row.Issue, err)
 	}
-	var withheld bool
+	stale, err := r.noticeStale(ctx, row, payload, issue, tree, architect, raised)
+	if err != nil || (stale && !raised) {
+		return err
+	}
+	job := r.architectNoticeJob(row, payload, notice.RoleTarget(string(architect)), tree, recomposed)
+	if stale {
+		// The core withdraws no notice it raised: a notice no longer owed is not published to its
+		// architect, nor its architect started for it, and is written on its issue at the core's
+		// bound.
+		held := wait.Errorf("the %s notice of %s is no longer owed: it is not published, and is written on its issue at the core's bound",
+			payload.Kind, row.Issue)
+		job.deliver = func(context.Context, string, time.Duration) (deliveryAnswer, error) { return deliveryAnswer{}, held }
+		job.startHold = func(context.Context) error { return held }
+	}
+	return r.runNotice(ctx, row, job)
+}
+
+// noticeStale says whether row's notice is no longer owed: a catch-up a newer one superseded, or
+// whose child is out of the workflow by its status or its phase (record.InWorkflow), whose next
+// launch writes a fresh one; a task-stopped notice whose architect stopped the task itself, which
+// its own call answered (record.Notice.StoppedBy); an owner-step whose run ended, or whose issue a
+// hold or a move took off its acceptance (ownerStepRuns); and a close-wait notice no longer true of
+// its issue (closeWaitHolds). Before the core raised it (raised false) it logs why the row
+// finishes, and a superseded catch-up that named kept decisions and never published hands them to
+// a fresh catch-up; once raised it only answers.
+func (r *outbox) noticeStale(ctx context.Context, row record.OutboxRow, payload record.Notice, issue record.Issue, tree treeSnapshot, architect claim.Token, raised bool) (bool, error) {
+	finished := func(line string, fields ...any) (bool, error) {
+		if !raised {
+			r.log.Info(line, fields...)
+		}
+		return true, nil
+	}
 	if payload.CatchUp != nil {
 		held := r.supervisedClaim(architect).Claim
 		if catchUpSuperseded(*payload.CatchUp, held, &issue) {
-			// A row that published before told what it named and settles after this run
-			// (settleTold); one that never published hands the decisions it names to a fresh
-			// catch-up, since the newer catch-up was composed from what nobody claimed and left
-			// them out. A catch-up that names none hands nothing over.
-			if payload.CatchUp.Kept != nil {
+			if payload.CatchUp.Kept != nil && !raised {
 				_, told := payload.Published(row.ID)
 				if err := r.supersededKept(ctx, tree.root.Key, row.ID, told); err != nil {
-					return err
+					return true, err
 				}
 			}
-			r.log.Info("outbox catch-up finished without publishing: a newer catch-up supersedes it", "row", row.ID, "issue", row.Issue,
+			return finished("outbox catch-up finished without publishing: a newer catch-up supersedes it", "row", row.ID, "issue", row.Issue,
 				"generation", payload.CatchUp.Generation, "launch", payload.CatchUp.Launch)
-			return nil
 		}
-		// A child out of the workflow (record.InWorkflow: by its status, or done, as a parked child
-		// stays when a person writes a running status on it without a todo) has its architect
-		// suspended or retired with its launch and its generation kept, so nothing supersedes the
-		// row. It finishes here, before any publish, since no ready queues a catch-up while the
-		// child is out of the workflow (workflow's claimReady, the same rule) and its next launch
-		// writes a fresh one. A root's catch-up is not judged by this check: besides the endings
-		// every notice has, it ends when a newer one supersedes it (catchUpSuperseded, above), when
-		// its architect stopped with its finished tree (stoppedWithTree, below), or when no session
-		// holds its role and its claim will not hold it again (noticeAnswered's architectEnded).
 		if !claim.IsTreeRoot(issue.Key, issue.Tree) && !record.InWorkflow(issue) {
-			r.log.Info("outbox catch-up finished undelivered: its issue is out of the workflow", "row", row.ID, "issue", row.Issue,
+			return finished("outbox catch-up finished undelivered: its issue is out of the workflow", "row", row.ID, "issue", row.Issue,
 				"status", issue.Status, "phase", issue.Phase, "generation", payload.CatchUp.Generation, "launch", payload.CatchUp.Launch)
-			return nil
 		}
-		delivered := *payload.CatchUp
-		delivered.CatchUpTree, delivered.Decided = recomposed.tree, recomposed.decided
-		payload.CatchUp, payload.Reason = &delivered, recomposed.reason
-		withheld = recomposed.withheld
 	}
-	// The architect whose stop_task stopped the task is answered by its own call, so a
-	// task-stopped notice that names it finishes here, and the one the issue's notices reach is
-	// told only when that is another claim (record.Notice.StoppedBy). Published keeps the field,
-	// so a re-held copy is judged the same way.
 	if payload.StoppedBy == architect {
-		r.log.Info("outbox notice finished without publishing: its architect stopped the task itself",
+		return finished("outbox notice finished without publishing: its architect stopped the task itself",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect)
-		return nil
 	}
-	// An owner-step names the run of the acceptance it tells (record.Notice.OwnerStep), and a run
-	// that ended, or an issue that a hold or a move took off its acceptance, makes it stale: it
-	// finishes undelivered with one line, before it wakes anyone (ownerStepRuns). The Reason of one
-	// that runs is the whole task of the owner's acceptance as the workflow composed it (workflow's
-	// tellOwner), and a later version of the plan can change the text of its task's block while the
-	// row waits, so the Reason takes the text the plan in force gives now for the run's own task
-	// (record.NoticeStep.Task) in its owners part (withTextInForce) before Published, and the
-	// publish and the copy noticeAnswered holds again carry one text. A notice records no
-	// generation (record.Notice), so the read is held to the issue's generation as readNoticeTree
-	// read it at the start of this delivery, before ownerStepRuns' own read; a new generation ends
-	// the run, so a notice of an earlier generation is stopped by that run check. A failed read
-	// retries the row rather than publish the text the Reason was composed with.
 	if payload.OwnerStep != nil {
 		runs, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
 		if err != nil {
-			return err
+			return true, err
 		}
 		if !runs {
-			r.log.Info(ownerStepStaleLine, "row", row.ID, "issue", row.Issue, "architect", architect, "phase", payload.Phase,
+			return finished(ownerStepStaleLine, "row", row.ID, "issue", row.Issue, "architect", architect, "phase", payload.Phase,
 				"task", payload.OwnerStep.Task, "place", payload.OwnerStep.Place, "starts", payload.OwnerStep.Starts)
-			return nil
-		}
-		if payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, issue.Generation, issue.Generation, payload.OwnerStep.Task, payload.Reason); err != nil {
-			return fmt.Errorf("read the text of the task of %s's owner-step: %w", row.Issue, err)
 		}
 	}
-	// A row waits here while its architect's pod is released or relaunching, and a re-held copy
-	// comes through here too, so every attempt asks again, of the issue as the read that routed it
-	// holds it (treeSnapshot.phaseRead). A notice no longer true of its issue finishes with one line
-	// before anything wakes its architect, and ends no record (noReaderNoticeEnded): a close-wait
-	// notice is never the notice of a pod no path can read.
 	if read := tree.phaseRead; read != nil && !read.holds {
-		r.log.Info("outbox notice finished without publishing: its issue left verifying",
+		return finished("outbox notice finished without publishing: its issue left verifying",
 			append([]any{"row", row.ID, "kind", payload.Kind, "issue", row.Issue}, read.fields()...)...)
-		return nil
 	}
-	notice, key := payload.Published(row.ID)
-	if held := r.supervisedClaim(architect); stoppedWithTree(tree.root.Lingers(), held) {
-		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
-			return err
-		}
-		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
-			return err
-		}
-		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",
-			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", held.State, "stopping", held.Stopping)
-		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect stopped with its finished tree")
-	}
-	// A notice whose owning architect's pod was released is that architect's still (holdsRole),
-	// and this is the wake that brings it back for it: the row waits on its backoff, as it waits
-	// for an architect that is relaunching, and publishes once the woken session holds its role.
-	// A launch of the architect the wake pacing holds is waited for until it runs, the claim read
-	// again at its turn or parkedWakeBound on, whichever comes first (parkedWait), and the wait is
-	// a notice held for its architect still (errNoticeWaits).
-	if waits, turn, err := r.wakeForDelivery(ctx, architect, "a notice of "+row.Issue, row.HeldByPause); err != nil {
-		return err
-	} else if !turn.IsZero() {
-		return fmt.Errorf("%w: %w", errNoticeWaits, r.parkedWait(turn, fmt.Sprintf("notice row %d waits for %s's launch, which the wake pacing holds until %s",
-			row.ID, architect, turn.UTC().Format(time.RFC3339))))
-	} else if waits {
-		return fmt.Errorf("%w: %s's pod was released and is coming back for notice row %d", errNoticeWaits, architect, row.ID)
-	}
-	if earlier, due, held := earlierNoticeFor(tree, architect, r.holdsItsRole); earlier != 0 {
-		// A catch-up the wake pacing still holds in its queue has no moment of its own
-		// (earlierNoticeFor's held, record.CatchUpIsHeld), so this row waits for the pacer's
-		// estimate of its place (catchUpPacing.estimate), or parkedWakeBound where that comes
-		// first (parkedWait): a change to the queues or to the pace can move the estimate earlier
-		// or later, and a held row with no place yet has none, so the row reads again within the
-		// bound.
-		if held {
-			estimate := r.catchUps.estimate(earlier)
-			if !estimate.After(r.now()) {
-				estimate = r.now().Add(parkedWakeBound)
-			}
-			return r.parkedWait(estimate, fmt.Sprintf("%s's notice row %d waits behind its catch-up, row %d, which the wake pacing holds",
-				architect, row.ID, earlier))
-		}
-		// The row the fence holds this one behind is due at a known moment when the wake pacing
-		// holds it: the moment the pacing reserved for a catch-up (record.Notice.PacedAt), or its
-		// next read of the architect's parked launch, at most parkedWakeBound out (parkedWait).
-		// This row runs once, then, rather than climbing its backoff to it — over a hold of tens
-		// of minutes that is a Warn every attempt from the seventh (settle), about one wake's
-		// worth of noise per architect in a wave. The hold itself is right: it keeps the
-		// architect to the one wake its catch-up is.
-		if now := r.now().UTC(); due.After(now) {
-			return wait.Until(due, fmt.Sprintf("%s's notice row %d waits behind its row %d, due at %s",
-				architect, row.ID, earlier, due.Format(time.RFC3339)))
-		}
-		return fmt.Errorf("%w: %s's notice row %d waits behind its row %d", errNoticeWaits, architect, row.ID, earlier)
-	}
-	if withheld {
-		if err := r.withheldKept(ctx, tree.root.Key, key); err != nil {
-			return err
-		}
-	}
-	// The owner's claim is read before the publish of an owner-step, and the publish answers the
-	// session the listener forwarded it to; which of the two the step's run records is
-	// ownerStepTold's.
-	var told supervise.Claim
-	if payload.OwnerStep != nil {
-		told = r.supervisedClaim(architect).Claim
-	}
-	recipient, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, key)
-	if published == nil && payload.OwnerStep != nil {
-		if err := r.ownerStepTold(ctx, row.Issue, *payload.OwnerStep, told, recipient); err != nil {
-			return err
-		}
-	}
-	return r.noticeAnswered(ctx, row, payload, tree, architect, published)
+	return false, nil
 }
 
-// roleMessage publishes one message to a role's topic, keyed by the row so a retried row is one
-// delivery (record.RoleMessage). A role with no live holder and no wake coming is told nothing and
-// the row is done: the message reports a moment - a head's checks as they settled - that has passed
-// by the time anyone claims the role, so waiting would retry forever for a message that is stale
-// when it lands. A holder that refuses the message's delivery mode (notify.ErrRefusedByHolder),
-// and the listener's own NATS grant denying the forward (notify.ErrPublishDenied), end the row the
-// same way, since both refuse every attempt until a session or an operator changes them. A
-// message the listener refuses for
-// itself (notify.ErrMessageRefused) ends the row at that run with one ERROR line and no follow-up
-// (messageRefused, permanentRefusal, finishRefused). A holder that did not confirm in time
-// (notify.ErrNotDelivered) is retried on the row's backoff. So is a holder the listener calls only
-// unresponsive (notify.ErrHolderUnresponsive): its session is past the listener's live window but
-// still holds the role, so the message is kept for it rather than dropped as a message to a role
-// nobody holds.
+// architectNoticeJob is the notice core's job for row's notice, raised to target: its publish to an
+// architect composes the text that publish carries (a catch-up's tree as tree and recomposed read
+// it, an owner-step's task as the plan in force gives it), marks a withheld kept approval before
+// it, and records the telling once a session took it or Envoy kept it (taken); its ending records
+// how a notice of a pod no path can read ended (noReaderNoticeEnded).
+func (r *outbox) architectNoticeJob(row record.OutboxRow, payload record.Notice, target notice.Target, tree treeSnapshot, recomposed *recomposedCatchUp) noticeJob {
+	sent := func(ctx context.Context) (record.Notice, error) {
+		composed := payload
+		if payload.CatchUp != nil && recomposed != nil {
+			delivered := *payload.CatchUp
+			delivered.CatchUpTree, delivered.Decided = recomposed.tree, recomposed.decided
+			composed.CatchUp, composed.Reason = &delivered, recomposed.reason
+		}
+		if payload.OwnerStep != nil {
+			issue, err := r.issue(ctx, row.Issue)
+			if err != nil {
+				return record.Notice{}, err
+			}
+			if composed.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, issue.Generation, issue.Generation, payload.OwnerStep.Task, payload.Reason); err != nil {
+				return record.Notice{}, fmt.Errorf("read the text of the task of %s's owner-step: %w", row.Issue, err)
+			}
+		}
+		return composed, nil
+	}
+	var told supervise.Claim
+	return noticeJob{
+		target: target,
+		kind:   noticeKindOf(payload.Kind),
+		what:   fmt.Sprintf("the %s notice of %s", payload.Kind, row.Issue),
+		deliver: func(ctx context.Context, role string, keep time.Duration) (deliveryAnswer, error) {
+			composed, err := sent(ctx)
+			if err != nil {
+				return deliveryAnswer{}, err
+			}
+			published, key := composed.Published(row.ID)
+			if recomposed != nil && recomposed.withheld {
+				if err := r.withheldKept(ctx, tree.root.Key, key); err != nil {
+					return deliveryAnswer{}, err
+				}
+			}
+			// The owner's claim is read before the publish of an owner-step, and the publish answers
+			// the session the listener forwarded it to; which of the two the step's run records is
+			// ownerStepTold's.
+			if payload.OwnerStep != nil {
+				told = r.supervisedClaim(claim.Token(role)).Claim
+			}
+			delivery, err := r.publishKept(ctx, notify.RoleTopicPrefix+role, noticeSummary(payload.Kind, row.Issue), published, key, keep)
+			return deliveryAnswer{delivery: delivery, published: err}, nil
+		},
+		taken: func(ctx context.Context, role string, delivery notify.Delivery) error {
+			architect := claim.Token(role)
+			if payload.OwnerStep != nil {
+				if err := r.ownerStepTold(ctx, row.Issue, *payload.OwnerStep, told, delivery.Holder); err != nil {
+					return err
+				}
+			}
+			r.noticePublished(row, payload, tree.phaseRead, architect)
+			if !payload.PacedAt.IsZero() {
+				r.wakeRan(row, payload)
+			}
+			_, key := payload.Published(row.ID)
+			if payload.CatchUp != nil && payload.CatchUp.Kept != nil {
+				return r.toldKept(ctx, tree.root.Key, key)
+			}
+			return nil
+		},
+		escalation: payload,
+		ended: func(ctx context.Context, how string) error {
+			switch how {
+			case noticeReached:
+				// A notice of a pod no path can read is delivered once a session of its architect
+				// took it, by Envoy's receipt; a publish Envoy only kept or stored is no delivery yet.
+				return r.noReaderNoticeDelivered(ctx, row, payload)
+			case noticeToIssue:
+				// A person's spec decision the notice reports is kept for the root's next architect
+				// start, which names it: the runner's bookkeeping beside the core's issue page.
+				_, key := payload.Published(row.ID)
+				if err := r.keepIssueDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
+					return err
+				}
+				return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect could not take it, so it is written on its issue")
+			}
+			return nil
+		},
+		wakeMark: row.HeldByPause,
+	}
+}
+
+// noticeKindOf is the notice core's kind of a notice of kind: an upgrade notice (spec R42's
+// exception) for a notice of an issue pod's disk that an automatic upgrade left — a pod the daemon
+// keeps for its disk (record.WorkspaceKeptNotice) or a replacement that took a disk that may hold
+// work (record.WorkspaceTakenNotice) — and a plain notice for every other kind.
+func noticeKindOf(kind record.NoticeKind) notice.Kind {
+	if kind == record.WorkspaceKeptNotice || kind == record.WorkspaceTakenNotice {
+		return notice.Upgrade
+	}
+	return notice.Plain
+}
+
+// roleMessage runs one message to a role's topic, keyed by the row so a retried row is one
+// delivery (record.RoleMessage), through the notice core (runRoleNotice): the core publishes it to
+// the role and asks Envoy to keep it for the role's next session, starts a released role, and
+// writes it on its issue with one alert when the role cannot take it or no session took it by the
+// core's bound. A row a project's pause held wakes its role under that pause (noticeJob.wakeMark).
 //
-// A role whose claim is released, and whom no wake is bringing back, ends the row before the
-// publish, with no wake (record.RoleMessage says why). The claim is read from its machine's View,
-// as wakeForDelivery reads it. One window is
-// left: a release between this read and the publish, which the listener refuses (holder_lapsed)
-// and wakes the role on. An outbox with no supervisor (a test's), or a role no machine of this
-// daemon holds, publishes as before.
+// A row waits before each publish while an older role message of its issue to the same role is in
+// the outbox, so a role reads its messages in the order they were made: each retries on its own
+// backoff, so a newer one can come due before an older one. It waits on nothing newer, so no two
+// rows wait on each other.
 //
-// A row a project's pause held (record.OutboxRow.HeldByPause) is ended neither for its released
-// claim nor for its role having no live holder while it is owed to its role (R4 of
-// dispatch://INFRA-3759): a pause, not a release, took the session the message was for
-// (store.StoppedByAPause), and without the pause the role would have had it. The row waits for the
-// role to come back, and is published to the role's session once it is back. Its publish is what
-// brings the role back: the listener answers that the role has no live holder
-// (notify.ErrNoHolder), which for this row is a routine wait (routineWaiting), and reports the
-// role's wake beside that answer, and the workflow's wake of a role the pause stopped is that
-// pause's held wake, whose task says the pause stopped the session (workflow.WakeTask). The row
-// takes no wake of its own, since a delivery wake resumes the role with no task. While the wake
-// pacing holds the role's launch over no process, the row waits for that launch's turn
-// (parkedLaunch, parkedWait), as a hook prompt does.
-//
-// The debt reads no ready: the woken agent says it is ready (supervise.SaidReady) before its
-// plugin claims the role's topic, and the listener answers a publish in that gap as it answers the
-// stopped session, so a live role is owed the row too. Nor does it ask which pause held the row: a
-// second pause that begins before the role is back stops nothing of the released role but holds
-// the row again, and its resume marks the row with that second pause. The row ends as any row once
-// its publish reaches a holder. Which rows are owed, and the events alone that end the debt
-// undelivered, are heldMessageOwed's, the one statement of the rule: the role is owed the row
-// while its claim is not gone (supervise.Claim.Gone) or is released with an issue that can be
-// woken. A row whose debt has ended takes the path above unchanged.
-//
-// A row whose role a wake is bringing back, or brought back, is owed to it too, and the one
-// statement of that debt is wokenMessageOwed: a claim released with the wake's start queued, or
-// launched under a wake and not gone. The woken role reads that wake's task alone, so a second CI
-// settlement of the same head, which the queued start takes no second wake for, would otherwise end
-// here undelivered while the role acts on the first. While the claim is released the row waits and
-// publishes nothing, since a publish to a released role raises a wake the queued start already
-// brings; once the claim is launched, a publish the listener answers with no holder waits for the
-// session to hold its topic, as the paused row's does.
-//
-// A row waits while an older role message of its issue to the same role is in the outbox, so a
-// role reads its messages in the order they were made, the owed rows above included.
-//
-// A conflict notice instead waits for the assigned owner's session and can wake its released
-// claim while the conflict still applies (conflictRoleMessage and deliverHeld), and is not ordered
-// with the other role messages.
+// A conflict notice is decided the same way, with the reads its own rule makes
+// (conflictRoleMessage).
 func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) error {
 	if r.notices == nil {
 		return errors.New("role message executor has no Envoy publisher")
@@ -3172,176 +3024,28 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	if payload.Conflict != nil {
 		return r.conflictRoleMessage(ctx, row, payload)
 	}
-	// stopped is the pause of the stop under which the row is owed to its role, and 0 for a row
-	// not owed.
-	var stopped int64
-	var woken bool
-	if r.supervisor != nil {
-		// Role messages reach their role in the order they were made: each retries on its own
-		// backoff, so a newer one, with fewer attempts, can come due before an older one still owed
-		// to the role (heldMessageOwed, wokenMessageOwed), and the role would act on the older list
-		// last. A row waits while an older role message of its issue to the same role is in the
-		// outbox. It waits on nothing newer, so no two rows wait on each other. The read sits with
-		// the debts' reads, which only a daemon that supervises its claims makes.
-		var older bool
-		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			older, err = r.records.OlderRoleMessageQueued(ctx, tx, row.Issue, payload.Role, row.ID)
-			return err
-		}); err != nil {
-			return err
-		}
-		if older {
-			return routineWaiting{err: wait.Errorf("%s's role message for %s waits for an older role message to the role, which is still in the outbox",
-				row.Issue, payload.Role)}
-		}
-		held := r.supervisedClaim(claim.Token(payload.Role))
-		var err error
-		if stopped, err = r.heldMessageOwed(ctx, row, held); err != nil {
-			return err
-		}
-		// A released claim's debt is read before the publish, which would raise a wake the queued
-		// start already brings; a launched claim's only once the listener answers that no session
-		// holds the role's topic (below), so a row a live holder takes makes no wake-debt read.
-		if stopped == 0 && held.Released() {
-			if woken, err = r.wokenMessageOwed(ctx, held); err != nil {
+	if r.supervisor == nil {
+		return errors.New("role message executor has no claim supervisor")
+	}
+	token := claim.Token(payload.Role)
+	return r.runRoleNotice(ctx, row, roleNotice{token: token, role: r.recipientRole(token), wakeKind: pods.WakeRoleMessage,
+		what: row.Issue + "'s role message for " + payload.Role, message: payload.Body,
+		hold: func(ctx context.Context) error {
+			var older bool
+			if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				older, err = r.records.OlderRoleMessageQueued(ctx, tx, row.Issue, payload.Role, row.ID)
+				return err
+			}); err != nil {
 				return err
 			}
-		}
-		switch {
-		case stopped != 0 || woken:
-			if turn, parked := parkedLaunch(held); parked {
-				return r.parkedWait(turn, fmt.Sprintf("%s's role message for %s, owed to the role, waits for the role's launch, which the wake pacing holds until %s",
-					row.Issue, payload.Role, turn.UTC().Format(time.RFC3339)))
-			}
-			if woken && held.Released() {
-				return routineWaiting{err: wait.Errorf("%s's role message for %s waits for the role, which a wake's queued start is bringing back",
+			if older {
+				return routineWaiting{err: wait.Errorf("%s's role message for %s waits for an older role message to the role, which is still in the outbox",
 					row.Issue, payload.Role)}
 			}
-		case held.Released():
-			r.log.Info("outbox role message finished undelivered: its role's pod is released, and the message is not worth a wake",
-				"row", row.ID, "issue", row.Issue, "role", payload.Role)
 			return nil
-		}
-	}
-	err := r.publish(ctx, notify.RoleTopicPrefix+payload.Role, payload.Body, payload.Body, record.OutboxKey(row.ID))
-	if errors.Is(err, notify.ErrNoHolder) && stopped == 0 && !woken && r.supervisor != nil {
-		if held := r.supervisedClaim(claim.Token(payload.Role)); !held.Released() {
-			owed, readErr := r.wokenMessageOwed(ctx, held)
-			if readErr != nil {
-				return readErr
-			}
-			woken = owed
-		}
-	}
-	if errors.Is(err, notify.ErrHolderUnresponsive) {
-		// A wait, not a failure: settle logs a wait.ErrWaiting at INFO, then DEBUG, and at WARN
-		// from attempt waitWarnAttempts on, rather than ERROR on every attempt, as the notice
-		// executor's own unresponsive branch does (notice_exceptions.go).
-		return wait.Errorf("%s's role message for %s waits for its holder, whose session the listener reports %s: %w",
-			row.Issue, payload.Role, notify.StateUnresponsive, err)
-	}
-	if (stopped != 0 || woken) && errors.Is(err, notify.ErrNoHolder) {
-		// A wait as well: the role is coming back for the row, the listener reporting its wake
-		// beside this answer, or its session is up and has not claimed the role's topic yet. It is
-		// routine (routineWaiting): the role's return ends it, or one of the debt's end events
-		// (heldMessageOwed, wokenMessageOwed) does, so nobody has to act on it, and a return that
-		// outlasts the backoff's climb to its cap, about two minutes, would otherwise be logged as a
-		// warning at every attempt from the seventh (waitWarnAttempts).
-		return routineWaiting{err: wait.Errorf("%s's role message for %s waits for the role's session to hold its topic: the role is coming back or has not claimed its topic yet: %w",
-			row.Issue, payload.Role, err)}
-	}
-	var refused notify.ErrRefusedByHolder
-	var denied notify.ErrPublishDenied
-	switch {
-	case errors.Is(err, notify.ErrNoHolder):
-		r.log.Info("outbox role message finished undelivered: its role has no live holder, or its claim records a session it does not hold",
-			"row", row.ID, "issue", row.Issue, "role", payload.Role, "error", err)
-		return nil
-	case errors.As(err, &refused):
-		r.log.Info("outbox role message finished undelivered: its role's holder does not advertise the delivery mode",
-			"row", row.ID, "issue", row.Issue, "role", payload.Role, "holder", refused.Holder)
-		return nil
-	case errors.As(err, &denied):
-		r.log.Error("outbox role message finished undelivered: the listener's own NATS grant denied the forward",
-			"row", row.ID, "issue", row.Issue, "role", payload.Role, "denial", denied.Message)
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("publish %s's message to role %s: %w", row.Issue, payload.Role, err)
-	}
-	return nil
-}
-
-// heldMessageOwed is the held role message's debt, and the one statement of it (R4 of
-// dispatch://INFRA-3759, roleMessage): the pause of the stop under which role message row is owed
-// to the role of claim view, and 0 where it is not owed. A row a pause held
-// (record.OutboxRow.HeldByPause) for a role a pause stopped, the claim's newest stop that ended
-// `stopped` (store.StoppedByAPause), whichever pause made that stop and whichever held the row,
-// stays owed until the role holds its topic and the row's publish reaches it. The debt ends
-// undelivered on these events alone:
-//
-//  1. a pod release of the issue recorded after that stop, or a release of it whose teardown gave
-//     up on its record after that stop (store.StoppedByAPause);
-//  2. a takeover suspension: the claim suspended by any source but the release, an operator's,
-//     the daemon's and a root's own exit among them;
-//  3. a failure;
-//  4. a retirement;
-//  5. the issue leaving the workflow, a lingering tree included: a released claim is owed only
-//     while its issue can be woken (wakeableIssue), as the workflow's wake of a released role
-//     reads it (workflow.wakeReleased).
-//
-// Events 2 to 4 leave the claim gone (supervise.Claim.Gone) and not released; every claim not
-// gone, launch_uncertain among them, is on its way back or live. A later stop of the role that is
-// still open, or that ended cancelled, taken over or failed, changes nothing; a later stop that
-// ended `stopped` carries the debt itself, under its own pause and with its own pod-release
-// comparison. A claim this daemon does not supervise has the zero view, whose issue is empty, and
-// answers 0.
-func (r *outbox) heldMessageOwed(ctx context.Context, row record.OutboxRow, view supervise.ClaimView) (int64, error) {
-	if row.HeldByPause == 0 || view.Issue == "" {
-		return 0, nil
-	}
-	if view.Gone() && !view.Released() {
-		return 0, nil
-	}
-	pause, err := r.trees.StoppedByAPause(ctx, r.project, view.Issue, view.Token)
-	if err != nil || pause == 0 {
-		return 0, err
-	}
-	if view.Released() {
-		if _, wakeable, err := r.wakeableIssue(ctx, view.Issue, view.Token); err != nil || !wakeable {
-			return 0, err
-		}
-	}
-	return pause, nil
-}
-
-// wokenMessageOwed is whether a role message row is owed to the role of claim view because a wake
-// is already bringing that role back, or brought it back (roleMessage). A released claim is owed it
-// while it has a resume a wake opened that has had no first turn yet (store.Store.OpenPodResume),
-// which the wake's queued start holds. A launched claim, read only once the listener answered that
-// no session holds the role's topic, is owed it while a wake brought it back
-// (store.Store.WokenClaim) and it is not gone: the session claims its topic in a call of its own
-// once its first turn starts, and makes that claim again, with no limit on its tries, while the
-// listener answers it 503, so the row stays owed until the session holds its topic, as a paused
-// role's held row does (heldMessageOwed). The debt ends undelivered when the claim is gone
-// (supervise.Claim.Gone) and not released, when a released claim's resume closes with no first
-// turn, as a later release closes it, and when a released claim's issue can no longer be woken
-// (wakeableIssue), which is read only once its resume is open, so a row retried while no wake is
-// coming costs one read. It ends delivered when a publish reaches the session. A claim this daemon
-// does not supervise has the zero view and is owed nothing.
-func (r *outbox) wokenMessageOwed(ctx context.Context, view supervise.ClaimView) (bool, error) {
-	if view.Issue == "" || (view.Gone() && !view.Released()) {
-		return false, nil
-	}
-	if !view.Released() {
-		return r.trees.WokenClaim(ctx, r.project, view.Issue, view.Token)
-	}
-	if _, _, open, err := r.trees.OpenPodResume(ctx, r.project, view.Issue, view.Token); err != nil || !open {
-		return false, err
-	}
-	_, wakeable, err := r.wakeableIssue(ctx, view.Issue, view.Token)
-	return wakeable, err
+		},
+	})
 }
 
 // phaseEnded publishes the message of a phase-ended row (record.PhaseEnded) to the Envoy topic of
@@ -3354,31 +3058,10 @@ func (r *outbox) wokenMessageOwed(ctx context.Context, view supervise.ClaimView)
 // an Oh My Pi session at its next model turn and ends a running wait, the Claude Code bridge puts
 // it in that session's inbox, and the role's turn, jobs and process run on.
 //
-// The row publishes with keep and names no source session, through the flow every kept role
-// message takes (publishKeptToRole, which says what each answer does to the row). A listener before
-// cybermonklabs/legion#5412 answers a topic with no live holder kept: it holds the message on the
-// role's kept lane for one hour and hands it to the next session that holds the role live in that
-// hour, and the row ends with one log line, since the listener is then the message's keeper. A
-// listener from that change on refuses to keep a publish that names no source session, since no
-// sender would be told if the copy expired, and answers notify.ErrNoHolder with nothing kept, so
-// the row is the message's keeper and waits, tried again on its backoff, as a hook prompt's row
-// does. That is what reaches a released role: the row's first attempt wakes the role's pod and
-// waits, and the attempts after the resume has launched publish, the first of them before the
-// woken session has claimed the role, and one after it delivers. The row's end, a claim that
-// failed or was retired or an hour that passed with no wake coming (keptRoleMessageEnded), ends
-// the row with the Info line "outbox phase-ended message finished undelivered: no live session
-// holds the role" and the end's why, and no message on the issue names it, as one names an
-// undelivered hook prompt: the role's next task from the daemon names its phase anyway.
-//
-// The row is not held for a holder as an architect's notice is held: publishKeptToRole says why a
-// kept copy or a waiting row can reach a later round's session and what bounds it, and the phases
-// the message names tell its reader which round it was for.
-//
-// The three answers of the confirmed publish route are different failures and keep the ordinary
-// retry: a holder that did not confirm in time (notify.ErrNotDelivered) can take it on the next
-// attempt, a holder that does not advertise the delivery mode (notify.ErrRefusedByHolder) can be
-// replaced by another session on the role, and a forward the listener's own NATS grant denies
-// (notify.ErrPublishDenied) goes through once an operator changes that grant.
+// The row goes through the notice core (runRoleNotice): the message is published to the role and
+// Envoy keeps it for the role's next session, a released role is started, and a role that cannot
+// take it, or no session of which took it by the core's bound, has it written on its issue. The
+// phases the message names tell its reader which round it was for.
 func (r *outbox) phaseEnded(ctx context.Context, row record.OutboxRow, payload record.PhaseEnded) error {
 	if r.notices == nil {
 		return errors.New("phase-ended executor has no Envoy publisher")
@@ -3387,17 +3070,9 @@ func (r *outbox) phaseEnded(ctx context.Context, row record.OutboxRow, payload r
 	if err != nil {
 		return fmt.Errorf("the %s of %s: %w", payload.Role, row.Issue, err)
 	}
-	fields := []any{"row", row.ID, "issue", row.Issue, "role", payload.Role, "from", payload.From, "to", payload.To}
-	ended, err := r.publishKeptToRole(ctx, row, token, keptRoleMessage{
-		what: "the phase-ended message", subject: "the end of " + row.Issue + "'s " + string(payload.From) + " phase",
-		who: "the role", after: "the phase ended", took: "the message", role: payload.Role, message: payload.Message(row.Issue),
-		kept: "outbox phase-ended message finished: the listener keeps it for the role's next holder", fields: fields,
-	})
-	if ended != nil {
-		r.log.Info("outbox phase-ended message finished undelivered: no live session holds the role", append(fields, "why", ended.why)...)
-		return nil
-	}
-	return err
+	return r.runRoleNotice(ctx, row, roleNotice{token: token, role: payload.Role,
+		what: "the end of " + row.Issue + "'s " + string(payload.From) + " phase", message: payload.Message(row.Issue),
+		fields: []any{"from", payload.From, "to", payload.To}})
 }
 
 // retireStoppedTask runs a `retire_task` row (record.SuperviseRequest): the admission pass's move
@@ -3474,35 +3149,11 @@ func (r *outbox) retireLookTask(ctx context.Context, row record.OutboxRow, paylo
 // while that round is the round the role works. It stops nothing it reaches: the session takes it
 // at its next model turn, and the role's turn, jobs and process run on.
 //
-// The row publishes with keep and names no source session, since the daemon is none, through the
-// flow every kept role message takes (publishKeptToRole, which says what each answer does
-// to the row). A listener that keeps such a publish for a role no live session holds answers it
-// kept, holding the prompt on the role's kept lane for one hour for the next session that holds the
-// role live, and the row ends with one log line, the listener being the prompt's keeper. A listener
-// that refuses to keep it — the Envoy listener keeps nothing for a publish naming no source
-// session, since no notice of an expired copy could reach its sender — answers notify.ErrNoHolder,
-// and the row is then the prompt's keeper: it waits on its backoff while a session of the role can
-// still come within keptRoleMessageHoldBound of the later of the row's making and the role's last
-// ready (keptRoleMessageEnded), or while a wake of the role is coming. Its end, a claim that failed
-// or was retired or an hour that passed with no wake coming (keptRoleMessageEnded), is a failure no
-// retry repairs, which finishes the row undelivered with a message on the issue (permanentRefusal,
-// finishRefused, tellHookPromptUndelivered). A released role's woken session is the next holder
-// either way: the row's first attempt wakes the pod and waits, and the attempts after the resume
-// has launched publish, the first of them before the woken session has claimed the role.
-//
-// The hook wrote its words for this round, and nothing repeats them: the move back they were
-// written for has been made, and no later task of the daemon's carries them, so the kept copy or
-// the row is the prompt's one keeper. An unheld topic is besides the ordinary state for a role an
-// issue has never had — the deployment's default hook writes a row for the reviewer, and the work
-// of an issue may never have reached one — so a reviewer started inside the hour can be handed an
-// earlier round's prompt: publishKeptToRole says why that is intended and what bounds it, and the
-// move back and the counts the prompt names tell its reader which round it was for.
-//
-// The three answers of the confirmed publish route are different failures and keep the ordinary
-// retry: a holder that did not confirm in time (notify.ErrNotDelivered) can take the prompt on the
-// next attempt, a holder that does not advertise the delivery mode (notify.ErrRefusedByHolder) can
-// be replaced by another session on the role, and a forward the listener's own NATS grant denies
-// (notify.ErrPublishDenied) goes through once an operator changes that grant.
+// The row goes through the notice core (runRoleNotice): the prompt is published to the role and
+// Envoy keeps it for the role's next session, a released role is started, and a role that cannot
+// take it, or no session of which took it by the core's bound, has it written on its issue with one
+// alert. The move back and the counts the prompt names tell its reader which round
+// it was for.
 func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload record.HookPrompt) error {
 	if r.notices == nil {
 		return errors.New("hook prompt executor has no Envoy publisher")
@@ -3511,110 +3162,54 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 	if err != nil {
 		return fmt.Errorf("the %s of %s: %w", payload.Role, row.Issue, err)
 	}
-	ended, err := r.publishKeptToRole(ctx, row, token, keptRoleMessage{
-		what: "the hook prompt", subject: "the " + payload.Hook + " hook's prompt for " + row.Issue,
-		who: "the " + string(payload.Role), after: "the hook fired", took: "it", role: payload.Role, message: payload.Message(row.Issue),
-		kept:   "outbox hook prompt finished: the listener keeps it for the role's next holder",
-		fields: []any{"row", row.ID, "issue", row.Issue, "hook", payload.Hook, "role", payload.Role, "claim", string(token), "count", payload.Count},
-	})
-	if ended != nil {
-		return ended
-	}
-	return err
+	return r.runRoleNotice(ctx, row, roleNotice{token: token, role: payload.Role,
+		what: "the " + payload.Hook + " hook's prompt for " + row.Issue, message: payload.Message(row.Issue),
+		fields: []any{"hook", payload.Hook, "count", payload.Count}})
 }
 
 // capPrompt publishes a kept prompt to one agent of a task (record.CapPrompt) to the Envoy topic of
 // the claim the row names, the worker on that agent's step, and to nothing else. The workflow writes
 // one for the head of an input task to an implementation task that reads it (workflow's
 // tellInputHead), and for a rejected review to its reviewer or to the implementation tasks it
-// failed (workflow's clarifyAttestationFailure, and the workflow core's late review report). Each
-// asks that agent for work or
-// tells it what its work reads, so it must reach the agent: it publishes with keep and names no
-// source session, through the flow every kept role message takes (publishKeptToRole, which says
-// what each answer does to the row). A role whose pod an idle release took is woken, and the
-// attempts after the resume has launched publish to its woken session; a role no session holds yet
-// makes the row its keeper for up to an hour after the later of the row's making and the role's
-// last ready (keptRoleMessageHoldBound, keptRoleMessageEnded). It rides the role-message lane
-// (record.LaneRoleMessage), so it waits behind no architect notice of its issue, and it stops
-// nothing it reaches.
-//
-// The row's end, a claim that failed or was retired or an hour that passed with no wake coming
-// (keptRoleMessageEnded), ends the row with the Info line "outbox cap prompt finished undelivered:
-// no live session holds the role" and the end's why, as a phase-ended message's end does, and posts
-// nothing on the issue.
+// failed (workflow's clarifyAttestationFailure, and the workflow core's late review report). It
+// rides the role-message lane (record.LaneRoleMessage), so it waits behind no architect notice of
+// its issue, and it stops nothing it reaches. The row goes through the notice core
+// (runRoleNotice).
 func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, payload record.CapPrompt) error {
 	if r.notices == nil {
 		return errors.New("cap prompt executor has no Envoy publisher")
 	}
-	fields := []any{"row", row.ID, "issue", row.Issue, "role", payload.Role, "claim", payload.Claim}
-	ended, err := r.publishKeptToRole(ctx, row, payload.Claim, keptRoleMessage{
-		what: "the task agent's prompt", subject: "the task agent's prompt for " + row.Issue,
-		who: "the " + string(payload.Role), after: "the prompt was written", took: "it", role: payload.Role, message: payload.Body,
-		kept: "outbox cap prompt finished: the listener keeps it for the role's next holder", fields: fields,
-	})
-	if ended != nil {
-		r.log.Info("outbox cap prompt finished undelivered: no live session holds the role", append(fields, "why", ended.why)...)
-		return nil
-	}
-	return err
+	return r.runRoleNotice(ctx, row, roleNotice{token: payload.Claim, role: payload.Role,
+		what: "the task agent's prompt for " + row.Issue, message: payload.Body})
 }
 
 // updateAsk publishes an update round's ask (record.UpdateAsk) to the Envoy topic of the claim the
 // round's sweep asked, the claim the row names, else the row's role's own token on its issue
-// (record.ClaimOrOwn), and to nothing else. The text is
-// the sweep's, built for the round when it opened (supervise.UpdateTask), and it reaches a worker
-// and the issue's architect alike: every role whose process runs in the pod loses that process
-// when the round replaces the pod. It rides the role-message lane (record.LaneRoleMessage), so it
-// waits behind no architect notice of its issue.
+// (record.ClaimOrOwn), and to nothing else. The text is the sweep's, built for the round when it
+// opened (supervise.UpdateTask), and it reaches a worker and the issue's architect alike: every
+// role whose process runs in the pod loses that process when the round replaces the pod. It rides
+// the role-message lane (record.LaneRoleMessage), so it waits behind no architect notice of its
+// issue.
 //
-// It wakes nothing, where mergeQueueRemoval and mergeForwardMessage call wakeForDelivery first,
-// and each kept role message its body, deliveryWake, through publishKeptToRole. The round does
-// not ask a claim the daemon suspended (its own rule, a root's exit, an idle release, or an unknown
-// source), and does not wait for it (dispatch://INFRA-4109 R1, the sweep's roundAsks). A claim a
-// project's pause stopped is the one exception while the pause still keeps it (the sweep's
-// podHolds.owes, roundClock.passesOver): the pause suspends it as released, and the round waits
-// for it and the sweep asks it once its agent is ready.
-// A row the sweep queued before any such suspension still runs, so the machine refuses the ask of
-// every claim the daemon suspended, a claim the pause stopped included, before any publish
-// (supervise.Machine.PublishUpdateAsk answers UpdateAskSuspended), and the row finishes with one
-// line of its own. A publish would go to a role with no holder, and the Envoy listener raises a
-// role wake for every publish to a role with no holder (packages/envoy/cmd/listener/confirmed.go,
-// roleSend.noHolder). That wake would bring back a pod that an idle release took, or a role that
-// the pause stopped, and the round brings back neither.
+// The row goes through the notice core (runRoleNotice), and its publish is a step of the claim's
+// machine (supervise.Machine.PublishUpdateAsk), whose comment holds the order and why it neither
+// loses an ask nor gives one twice: the machine's lock is taken without waiting, the claim is read
+// under it, the ask is published kept, and the claim is marked asked once a session took it or
+// Envoy kept it for the role's next session, which reads it there. A kept ask is given: the sweep
+// queues an ask at each tick while the mark is unset, so an unmarked kept copy would leave the
+// role's next session one ask a minute. A machine whose lock is held holds the publish to the row's
+// next attempt. A publish a live session took writes the one line operators read for each ask.
 //
-// An outbox row cannot be withdrawn, and the round it names can end while the row waits. So the
-// row reads the claim before it publishes, through the machine's view as every other read of a
-// claim here does (supervisedClaim), and finishes without a publish where the claim no longer
-// records the row's round: the round ended, another round replaced it, or this daemon no longer
-// supervises the claim. A role is never asked about a round that is not its own.
-//
-// The publish and the claim's ask mark are one step of the claim's machine
-// (supervise.Machine.PublishUpdateAsk), whose comment holds the order and why it neither loses an
-// ask nor gives one twice. In short: the machine's lock is taken without waiting, the claim is
-// read under it, the ask is published, and the claim is marked asked only once the publish
-// reached a session, all before the row can end. A machine whose lock is held is a wait: this
-// issue's role-message lane runs one row at a time (record.LaneKey), and a Sandbox relaunch holds
-// that lock for minutes, so waiting for it would hold every role message of this issue behind one
-// decision. The row keeps its place, nothing was published, and its next attempt is the first
-// publish. A claim an earlier ask of the round already reached is published nothing, so a second
-// row of one round asks no role twice. A claim that holds an answer of the round is published
-// nothing either (supervise.Machine.PublishUpdateAsk answers UpdateAskAnswered), and the row
-// finishes with one line of its own: the sweep read the claim before the row ran, and the role
-// answered in between. A claim the daemon suspended after it answered ends there too, on that
-// line, rather than at UpdateAskSuspended.
-//
-// A topic with no live holder (notify.ErrNoHolder) is logged on one line and ends the row with
-// nothing marked: the ask is lost, not given, and the sweep's next reading of the round asks the
-// claim again (askRound). The round waits for every claim it asks until its bound, and a claim
-// the ask never reached has nothing to answer: a fresh session that has not claimed its topic yet
-// is the ordinary case, and a mark that counted such an ask as given would hold the round for an
-// answer nobody was asked for. A message the listener refuses for itself (notify.ErrMessageRefused)
-// ends the row at that run with one ERROR line and no follow-up (messageRefused, permanentRefusal,
-// finishRefused), with nothing marked. Every other failure of the publish keeps the ordinary
-// retry, as hookPrompt's does: a holder that did not confirm in time, one that does not advertise
-// the delivery mode, and a forward the listener's own NATS grant denies can each go through on a
-// later attempt. A mark the store did not take keeps the row too, and the next attempt writes it
-// and publishes nothing.
+// Before the core raises the ask, a row the workflow no longer owes finishes with no publish and
+// one line of its own, as the core's rule for a stale notice says: its claim no longer records its
+// round, or this daemon no longer supervises it; its role has answered the round
+// (UpdateSignalledAt); or the daemon passed its claim over (supervise.Claim.PassedOverByRound), a
+// released claim included. The round asks no such claim (dispatch://INFRA-4109 R1), and the core,
+// which reads a released claim as one Legion can start, would start the pod the release took to
+// ask it. Once raised, an ask is no longer withdrawn: one whose round ended, whose role answered,
+// or whose claim the daemon passed over in between is held, never published, and written on its
+// issue at the core's bound, as every stale notice is. An ask an earlier row of the round already
+// gave counts as taken.
 func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload record.UpdateAsk) error {
 	if r.notices == nil {
 		return errors.New("update ask executor has no Envoy publisher")
@@ -3626,40 +3221,76 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 	if err != nil {
 		return fmt.Errorf("the %s of %s: %w", payload.Role, row.Issue, err)
 	}
-	machine, found := r.supervisor.Machine(token)
-	if current := r.supervisedClaim(token).UpdateRound; !found || current != payload.Round {
-		r.updateAskLeftRound(row, payload, token, current)
-		return nil
+	raised, err := r.noticeRaised(ctx, row.ID)
+	if err != nil {
+		return err
 	}
 	topic := notify.RoleTopicPrefix + string(token)
 	fields := []any{"row", row.ID, "issue", row.Issue, "round", payload.Round, "pod", payload.Pod, "claim", string(token), "role", payload.Role, "topic", topic}
-	outcome, err := machine.PublishUpdateAsk(ctx, payload.Round, func(ctx context.Context) (bool, error) {
-		return r.publishToRole(ctx, record.UpdateAskKey(token, row.ID), topic, payload.Message(row.Issue),
-			"outbox update ask finished undelivered: no live session holds the role", fields...)
-	})
-	switch {
-	case errors.Is(err, supervise.ErrMachineBusy):
-		return wait.Errorf("the ask of round %s for %s waits for its %s's machine, whose lock is held; nothing is published yet: %w",
-			payload.Round, row.Issue, payload.Role, err)
-	case err != nil && (outcome == supervise.UpdateAskDelivered || outcome == supervise.UpdateAskAlreadyDelivered):
-		return fmt.Errorf("the ask of round %s for %s reached its %s, and the claim write that marks it asked is not made yet: %w",
-			payload.Round, row.Issue, payload.Role, err)
-	case err != nil:
-		return fmt.Errorf("publish the ask of round %s for %s to its %s: %w", payload.Round, row.Issue, payload.Role, err)
+	if _, found := r.supervisor.Machine(token); !raised {
+		held := r.supervisedClaim(token)
+		switch {
+		case !found || held.UpdateRound != payload.Round:
+			r.updateAskLeftRound(row, payload, token, held.UpdateRound)
+			return nil
+		case held.UpdateSignalledAt != nil:
+			r.log.Info("outbox update ask finished without a publish: the role has answered its round", fields...)
+			return nil
+		case held.PassedOverByRound():
+			r.log.Info("outbox update ask finished without a publish: the daemon suspended the claim", fields...)
+			return nil
+		}
 	}
+	message := payload.Message(row.Issue)
+	return r.runRoleNotice(ctx, row, roleNotice{token: token, role: payload.Role,
+		what: "the ask of round " + payload.Round + " for " + row.Issue, message: message,
+		key: record.UpdateAskKey(token, row.ID), fields: []any{"round", payload.Round, "pod", payload.Pod},
+		publish: func(ctx context.Context, _ string, keep time.Duration) (deliveryAnswer, error) {
+			machine, found := r.supervisor.Machine(token)
+			if !found {
+				return deliveryAnswer{}, wait.Errorf("the ask of round %s for %s waits for a machine of its %s, which this daemon no longer supervises",
+					payload.Round, row.Issue, payload.Role)
+			}
+			var answer deliveryAnswer
+			outcome, err := machine.PublishUpdateAsk(ctx, payload.Round, func(ctx context.Context) (bool, error) {
+				answer.delivery, answer.published = r.publishKept(ctx, topic, message, message, record.UpdateAskKey(token, row.ID), keep)
+				return answer.published == nil, nil
+			})
+			switch {
+			case errors.Is(err, supervise.ErrMachineBusy):
+				return deliveryAnswer{}, wait.Errorf("the ask of round %s for %s waits for its %s's machine, whose lock is held; nothing is published yet: %w",
+					payload.Round, row.Issue, payload.Role, err)
+			case err != nil && (outcome == supervise.UpdateAskDelivered || outcome == supervise.UpdateAskAlreadyDelivered):
+				return deliveryAnswer{}, fmt.Errorf("the ask of round %s for %s reached its %s, and the claim write that marks it asked is not made yet: %w",
+					payload.Round, row.Issue, payload.Role, err)
+			case err != nil:
+				return deliveryAnswer{}, fmt.Errorf("publish the ask of round %s for %s to its %s: %w", payload.Round, row.Issue, payload.Role, err)
+			}
+			switch outcome {
+			case supervise.UpdateAskDelivered, supervise.UpdateAskUndelivered:
+				if answer.published == nil && !answer.delivery.Kept {
+					r.log.Info("outbox update ask published to the role topic", fields...)
+				}
+				return answer, nil
+			case supervise.UpdateAskAlreadyDelivered:
+				return deliveryAnswer{}, nil
+			}
+			return deliveryAnswer{}, wait.Errorf("the ask of round %s for %s is no longer owed to its %s (%s): it is not published, and is written on its issue at the core's bound",
+				payload.Round, row.Issue, payload.Role, updateAskStale(outcome))
+		}})
+}
+
+// updateAskStale names why an update round's ask is no longer owed to its role.
+func updateAskStale(outcome supervise.UpdateAskOutcome) string {
 	switch outcome {
-	case supervise.UpdateAskDelivered:
-		r.log.Info("outbox update ask published to the role topic", fields...)
-	case supervise.UpdateAskAlreadyDelivered:
-		r.log.Info("outbox update ask finished without a publish: an earlier ask of its round reached the role", fields...)
 	case supervise.UpdateAskOutOfRound:
-		r.updateAskLeftRound(row, payload, token, machine.View().UpdateRound)
-	case supervise.UpdateAskSuspended:
-		r.log.Info("outbox update ask finished without a publish: the daemon suspended the claim", fields...)
+		return "the claim no longer records its round"
 	case supervise.UpdateAskAnswered:
-		r.log.Info("outbox update ask finished without a publish: the role has answered its round", fields...)
+		return "the role has answered its round"
+	case supervise.UpdateAskSuspended:
+		return "the daemon passed the claim over"
 	}
-	return nil
+	return "it is no longer owed"
 }
 
 // updateAskLeftRound is the one line of an update-ask row that finishes without a publish because
@@ -3704,26 +3335,6 @@ func roleWorkerTx(ctx context.Context, tx pgx.Tx, records record.Store, project,
 	return workflow.RoleWorker(project, issue, role, runs)
 }
 
-// publishToRole publishes message to topic, the Envoy topic of one claim, the claim the row is for
-// (notify.RoleTopicPrefix and the claim's token), under the row's own key, so a retried row is one
-// delivery. It is updateAsk's publish, with keep: false; each kept role message publishes with
-// keep through publishKeptToRole, which also says how each executor that publishes to a role's
-// topic answers the publisher.
-//
-// A topic with no live holder (notify.ErrNoHolder) ends the row: noHolder is logged at Info with
-// fields, and the answer is false with no error. Every other failure is returned as the
-// publisher gave it: a message the listener refuses for itself ends the row at that run with one
-// ERROR line and no follow-up (messageRefused, permanentRefusal, finishRefused), and every other
-// failure keeps its retry. The answer is true when the publisher took the message.
-func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolder string, fields ...any) (bool, error) {
-	err := r.publish(ctx, topic, message, message, key)
-	if errors.Is(err, notify.ErrNoHolder) {
-		r.log.Info(noHolder, append(fields, "error", err)...)
-		return false, nil
-	}
-	return err == nil, err
-}
-
 // controllerNotice publishes a controller notice row (record.ControllerNotice) to the role topic
 // of the daemon's own project's controller (notify.RoleTopicPrefix and claim.ControllerToken), and
 // to nothing else: the Notice it is, under the row's own key. Every kind goes there, and the
@@ -3736,15 +3347,13 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // admit's tellStalledTrees, once for each stall); a root whose own architect is not taking the
 // work the daemon states it is owed (`architect-stalled`, admit's wakeStalledArchitects, once for
 // each arm and run of its tree); a person's decision on a tree Legion is not running
-// (`parked-decision`, the outbox's parkDecision and workflow's relayParkedDecision); a hold the
+// (`parked-decision`, workflow's relayParkedDecision); a hold the
 // tree's architect escalated (`held` with reason `escalated`, workflow's retryOrEscalate); a tree
 // architect's own failed claim while its root is not done (`worker-died`, workflow's claimFailed),
 // and the stall of that architect whose replacement failed its claim over a stop the runtime did
 // not confirm (`worker-stalled`, the daemon's enqueueStallNotice), both because every other
-// notice of the tree reaches that architect; a notice of an issue pod's disk whose owning
-// architect will not hold its role again (`workspace-kept` and `workspace-taken`, the outbox's
-// tellControllerOfKeptPod); an issue whose pod an update round cannot replace (`update-stalled`,
-// the daemon's reconcilePodUpdates); a start the session store could not answer
+// notice of the tree reaches that architect; an issue whose pod an update round cannot replace
+// (`update-stalled`, the daemon's reconcilePodUpdates); a start the session store could not answer
 // (`session-store-fault`, workflow's sessionStoreFault); a claim whose turns keep ending in a
 // provider error (`provider-errors`, supervise's tellOfProviderErrors), which the issue's
 // architect is told as well, unless the run is the tree root's architect's own, and a child's own
@@ -3767,57 +3376,23 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // nothing. A free slot alone is no reason for the controller to take an issue: work reaches Legion
 // only when a person hands it over.
 //
-// A relay of a person's changes request (record.ChangesRequest) is asked first whether its
-// publish is still owed (stillOwed): the relay asked when it wrote the row (parkDecision), but the
-// row waits here for as long as the registered controller session does not hold the controller's
-// role live (controllerHolds, below), and an approval that lands meanwhile would reach the
-// controller as a request to act on. The read asks of the decision the row carries
-// (record.RelayParkedDecision). A row deleted under its lease, which is what a clear of its
-// generation does to a request the person's approval followed, and a request the approval followed
-// each finish with nothing published and one line, the second naming the approved version. A
-// request a clear found standing keeps its row while the clear deletes its gates, so that row is
-// asked of the gates as they stand when it runs. One window is left, as in deliverNotice: an
-// approval that commits between that read and the publish, which reaches the controller after the
-// request it answered. Every other notice, a kept decision of any other kind among them, is
-// published as it is, with no read.
+// A relay of a person's changes request (record.ChangesRequest) is asked first, before the notice
+// core raises it, whether its publish is still owed (stillOwed): a row deleted under its lease,
+// which is what a clear of its generation does to a request the person's approval followed, and a
+// request the approval followed each finish with nothing published and one line, the second naming
+// the approved version. Every other notice, a kept decision of any other kind among them, is raised
+// as it is, with no read.
 //
-// The notice is published only once the session that holds the project's controller registration
-// is the controller role's live holder at the listener (controllerHolds), and without keep. Until
-// then the row waits on its backoff, with no time bound, and a row that waited is published once
-// the registered controller session holds the controller's role live, whatever its age. The rules
-// that decide whether a controller row is written at all while no controller is registered stay
-// with their writers (admit's wakeController, the pause's notice).
-//
-// The listener resolves the role at the publish itself (sendToRole,
-// packages/envoy/cmd/listener/confirmed.go): it stores the notice on the live holder's own agent
-// subject, which that session's consumer follows from its first registration, and answers 200,
-// which finishes the row. The 200 is the stream's word that it stored the forward, not the
-// holder's that it read it. A session that still holds the role reads it from its backlog, and a
-// session that comes back under the same id after its process ended reads it there too. Once the
-// role is another session's or no one's, the listener copies the role messages that session did
-// not read to the role's kept lane, which hands each to the role's next live holder within the
-// hour (packages/envoy/cmd/listener's role_takeover.go and role_keep.go); a session that takes the
-// role while the old session's claim still stands is handed the old session's unread role
-// messages of the hour before its claim. A kept-lane or takeover copy keeps the event id of the
-// forward it copies, which the controller's plugin dedupes a copy on. The one loss left: a notice
-// stored for a session whose claim the role claim reaper frees before any session takes the role,
-// and that never comes back, reaches no one, and the next controller reads holds from the
-// daemon's state at its start (`legion state` and Dispatch).
-//
-// A role with no live holder at the moment of the publish — a holder whose registration passed
-// the live window since controllerHolds read it, or a role no session claims any more — is
-// answered 404 and stored for nobody (keep false: notify.ErrHolderUnresponsive or
-// notify.ErrNoHolder), and the row waits, as it waits on controllerHolds. Under `controller:
-// daemon` the publish is also held to the launched controller claim's session (heldTopic), whose
-// refusal, notify.ErrNoHolder, is the same wait: an operator's settle of that claim's name lets the
-// next attempt through. Each wait is logged by settle as a wait, never as an Error at every
-// attempt; controllerHolds says which of them turn into a warning.
-//
-// The controller's plugin shows each publish to the session as Envoy delivered it; the daemon's
-// read of a published notice (api's controllerNoticeRead) still answers a caller that asks.
-// Before each publish the outbox records the notice as it will deliver it
-// for the daemon's project (store.RetainControllerNotice), since the row is gone once the publish
-// finishes it; a record that fails leaves the row to its retry, publishing nothing.
+// Every notice of the wake or escalation class goes through the notice core (runNotice): it is
+// published to the controller's role topic once the session that holds the project's controller
+// registration holds that role live (escalate), and Envoy is asked to keep it for that session for
+// the keep left; while no session takes it, it is published again on the row's backoff while a
+// minute of the keep is left, and at Envoy's dead letter of its copy, at the core's bound, or at
+// once where no controller is registered, the project is paused or the controller refuses it, it
+// is written on its issue with one alert (noticeOnIssue, noticeAlert). Before each publish the
+// outbox records the notice as it will deliver it for the daemon's project
+// (store.RetainControllerNotice). The rules that decide whether a controller row is written at all
+// stay with their writers.
 //
 // A notice of an alert kind (record.ClassAlert) goes to the daemon's alert route: published there,
 // keyed by its row, so the deployment's alert sink posts it once, and never to the controller, nor
@@ -3831,9 +3406,8 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // notifications.legion.<project>.controller, is still readable at the listener for the daemons of
 // other projects at earlier releases; this daemon publishes nothing there.
 //
-// A controller notice of a pod that no path can read (record.WorkspaceNoReaderNotice) writes its
-// delivery on the controller's half of the store's record of that read once the listener takes it
-// (noReaderNoticeEnded); while it waits, it writes nothing.
+// A controller notice of a pod that no path can read (record.WorkspaceNoReaderNotice) writes how it
+// ended on the controller's half of the store's record of that read (noReaderNoticeEnded).
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
 	class, _ := record.ControllerNoticeClass(payload.Kind)
 	if class == record.ClassAlert {
@@ -3847,7 +3421,11 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	if r.notices == nil {
 		return errors.New("controller notice executor has no Envoy publisher")
 	}
-	if _, asks := record.ChangesRequest(payload); asks {
+	raised, err := r.noticeRaised(ctx, row.ID)
+	if err != nil {
+		return err
+	}
+	if _, asks := record.ChangesRequest(payload); asks && !raised {
 		read := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 		err := store.TransactWith(ctx, r.pool, read, func(ctx context.Context, tx pgx.Tx) error {
 			return r.stillOwed(ctx, tx, row, payload)
@@ -3869,28 +3447,21 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 				"person's word: %w", row.Issue, err)
 		}
 	}
-	role := claim.ControllerToken(r.project)
-	if err := r.controllerHolds(ctx, row, role); err != nil {
-		return err
-	}
-	topic := notify.RoleTopicPrefix + string(role)
-	key := record.OutboxKey(row.ID)
-	marked := markedNotice{Notice: record.Notice(payload), Origin: noticeOrigin, Class: class, Key: key}
-	encoded, err := json.Marshal(marked)
-	if err != nil {
-		return fmt.Errorf("encode the controller notice for %s: %w", row.Issue, err)
-	}
-	if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, encoded, r.now()); err != nil {
-		return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)
-	}
-	err = r.publish(ctx, topic, noticeSummary(payload.Kind, row.Issue), marked, key)
-	switch {
-	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):
-		return wait.Errorf("the controller notice for %s waits for a live holder of %s: %w", row.Issue, role, err)
-	case err != nil:
-		return fmt.Errorf("publish the controller notice for %s to %s: %w", row.Issue, topic, err)
-	}
-	return r.noReaderNoticeEnded(ctx, row, record.Notice(payload), store.NoReaderController, store.NoReaderDelivered)
+	told := record.Notice(payload)
+	return r.runNotice(ctx, row, noticeJob{
+		target:     notice.ControllerTarget,
+		kind:       noticeKindOf(payload.Kind),
+		what:       fmt.Sprintf("the %s controller notice of %s", payload.Kind, row.Issue),
+		escalation: told,
+		ended: func(ctx context.Context, how string) error {
+			if how == noticeController {
+				return r.noReaderNoticeEnded(ctx, row, told, store.NoReaderController, store.NoReaderDelivered)
+			}
+			return r.noReaderNoticeEnded(ctx, row, told, store.NoReaderController,
+				"not delivered: no controller took it, so it is written on its issue")
+		},
+		wakeMark: row.HeldByPause,
+	})
 }
 
 // alertText is the text of the alert line a controller notice of an alert kind is written as: its
@@ -3907,57 +3478,6 @@ func alertText(notice record.Notice) string {
 		return notice.Reason
 	}
 	return notice.Reason + "\nnotice: " + string(encoded)
-}
-
-// controllerHolds is nil once the session that holds the project's controller registration is
-// the live holder of role, the controller's role, at the Envoy listener (GET /v1/roles/<role>,
-// notify.HTTPPublisher.RoleHolder), and a wait until then: no controller registered, a role no
-// session claims, a holder the listener reads unresponsive or gone, or a holder that is another
-// session than the registered one. A controller registers with the daemon before it claims its
-// role (packages/pi-legion's controller-session.ts), so a fresh controller's notices wait the
-// seconds its start takes. A read the listener did not answer, and one it refuses however often it
-// is asked (notify.RoleLookupRefused), fail the attempt, which the row retries.
-//
-// The wait on a registered controller is the one settle logs at INFO, then DEBUG, and at WARN from
-// attempt waitWarnAttempts on, which is the operator's sign that a registered controller does not
-// hold its role. The wait on a project with no controller registered stays at DEBUG after its first
-// attempt (routineWaiting): the controller liveness sweep already says so once per boot timeout
-// (watchController, controllerNotRegistered), and every waiting row of such a project would
-// otherwise repeat it each minute. Both retry on the outbox's own backoff (outbox.retry,
-// fault.Backoff: one second, doubling to 64 s). A controller claims its role within the seconds
-// its own start takes after its registration answers, which the first
-// short retries catch; past that, a holder comes only when a controller session comes back or an
-// operator starts a new one, which the 64 s cap waits for at one row read and one listener read a
-// minute, so a notice reaches such a controller at most 64 s after it claims the role, and a row
-// no controller holds never spins. The wait holds nothing else of the issue behind it: a
-// controller notice is a board row, and the outbox holds a due row back only behind an older
-// status write or branch of its issue (record's outboxInOrder) or a running lifecycle row
-// (outboxLaneFree), so the issue's status writes, messages, other notices and lifecycle rows run
-// as they come due.
-func (r *outbox) controllerHolds(ctx context.Context, row record.OutboxRow, role claim.Token) error {
-	if r.pool == nil || r.records == nil {
-		return errors.New("controller notice executor has no store to read the registered controller from")
-	}
-	var session string
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		session, err = r.records.ControllerSession(ctx, tx, r.dispatchProject)
-		return err
-	}); err != nil {
-		return fmt.Errorf("read the controller session the controller notice for %s is for: %w", row.Issue, err)
-	}
-	if session == "" {
-		return routineWaiting{err: wait.Errorf("the controller notice for %s waits for a controller to register", row.Issue)}
-	}
-	holder, state, err := r.notices.RoleHolder(ctx, string(role))
-	if err != nil {
-		return fmt.Errorf("read the holder of %s before the controller notice for %s: %w", role, row.Issue, err)
-	}
-	if holder != session || state != notify.StateLive {
-		return wait.Errorf("the controller notice for %s waits for controller session %s to hold %s live (the listener names %s): sent before then, it reaches no live controller",
-			row.Issue, session, role, holderNamed(holder, state))
-	}
-	return nil
 }
 
 // holderNamed is how a wait names the holder the listener answered for a role: the session and

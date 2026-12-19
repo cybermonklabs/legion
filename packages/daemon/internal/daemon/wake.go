@@ -413,6 +413,37 @@ func (r *outbox) wakeForDelivery(ctx context.Context, token claim.Token, detail 
 	return r.deliveryWake(ctx, token, wake, detail, mark)
 }
 
+// roleMessageWake is the notice core's start of a released role for a message to its topic
+// (record.RoleMessage): the wake Envoy's listener reports for a role whose session is gone
+// (intake.ListenerWake, ListenerWakeRole), applied through the workflow as its wake consumer applies
+// that report (workflow.Engine.Apply). That wake marks the claim for the message, takes the role's
+// one open resume, and queues the start row whose task names the wake and what stopped the session,
+// a project's pause among them (workflow.WakeTask, decision 16 of dispatch://INFRA-3759). Envoy's
+// own report of the kept copy then finds the resume open and wakes nothing a second time, and a
+// report that came first leaves this wake nothing to take. The report is not marked Kept: that is
+// Envoy's word that it kept a message for a token, which the start of a role that has no claim at
+// all (firstMessageWake) rests on, and the core starts no such role. The outbox's own delivery wake
+// (wakeForDelivery) resumes a claim with no task: right for a notice the daemon holds itself, wrong
+// for a role message, whose woken session would never read that a pause stopped it. An outbox with
+// no workflow engine takes no such wake.
+func (r *outbox) roleMessageWake(ctx context.Context, token claim.Token, what string) error {
+	if r.engine == nil {
+		return fmt.Errorf("%s: the outbox holds no workflow engine, so it takes no role message's wake", what)
+	}
+	report := intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: r.now().UTC(),
+		Report: "the outbox's start for " + what}
+	return store.Transact(ctx, r.trees.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		result, err := r.engine.Apply(ctx, tx, report)
+		if err != nil {
+			return fmt.Errorf("%s: the role message's wake of %s: %w", what, token, err)
+		}
+		if result.Refusal != nil {
+			return fmt.Errorf("%s: the workflow refused the role message's wake of %s: %v", what, token, result.Refusal)
+		}
+		return nil
+	})
+}
+
 // claimWake is the one read of a claim a delivery row's attempt makes, and what it decides about a
 // wake of that claim, for both the rows that wake a released claim (deliveryWake) and the kept role
 // messages that wait past their hour only while a wake is coming (keptRoleMessageEnded,

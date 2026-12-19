@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"errors"
 	"log/slog"
 	"testing"
 	"time"
@@ -87,8 +86,10 @@ func TestANoticeOvertakenByAPauseHeldWakeDoesNotWarnOfAStuckResume(t *testing.T)
 	if err := other.Commit(ctx); err != nil {
 		t.Fatalf("commit the other row's take: %v", err)
 	}
-	if err := testwait.Receive(t, "the overtaken notice's result", done); !errors.Is(err, errNoticeWaits) {
-		t.Fatalf("the overtaken notice = %v, want it waiting for the architect it woke", err)
+	// The notice core publishes the notice to the released architect, which the listener keeps, and
+	// starts the architect (startTarget, wakeForDelivery), so the row ends once the start has run.
+	if err := testwait.Receive(t, "the overtaken notice's result", done); err != nil {
+		t.Fatalf("the overtaken notice = %v, want it published and its architect started", err)
 	}
 
 	if lines := loggedLines(t, logs.String(), stuck); len(lines) != 0 {

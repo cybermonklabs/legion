@@ -185,14 +185,15 @@ type Notice struct {
 	Ref string `json:"ref,omitempty"`
 	// Review is where Dispatch recorded the review a design-approved or design-changes-requested
 	// notice reports: its event's sequence and Dispatch's time of it, each zero when the event or
-	// the read gave none. The outbox keeps it with the decision when nobody in the tree hears the
-	// notice (the daemon's parkDecision, ParkedDecision.At and Seq), so the kept decision is later
-	// judged against the gate's approval by Dispatch's order, never by the daemon's clock. The
-	// parked-decision controller notice that relays one of those two carries it as the notice did,
-	// and the publish of a relayed changes request asks again of it whether the review stands (the
-	// daemon's controllerNotice). A basis-changes-requested notice carries it of the person's
-	// changes request on the ancestor's document it reports, which its delivery asks again as it
-	// asks a design-changes-requested notice (ChangesRequest). Every other kind carries none.
+	// the read gave none. The outbox keeps it with the decision when nobody in the tree takes the
+	// notice (the daemon's keepIssueDecision, ParkedDecision.At and Seq), so the kept decision is
+	// later judged against the gate's approval by Dispatch's order, never by the daemon's clock. The
+	// parked-decision controller notice the workflow's relay writes (RelayParkedDecision) carries it
+	// as the notice did, and the publish of a relayed changes request asks again of it whether the
+	// review stands (the daemon's controllerNotice). A basis-changes-requested notice carries it of
+	// the person's changes request on the ancestor's document it reports, which its delivery asks
+	// again as it asks a design-changes-requested notice (ChangesRequest). Every other kind carries
+	// none.
 	Review EventMark `json:"review,omitzero"`
 	// Artifact is the Dispatch artifact id of the document that review is of, carried by the same
 	// kinds: a step's gate can move to another document while its reference (Ref) stays the

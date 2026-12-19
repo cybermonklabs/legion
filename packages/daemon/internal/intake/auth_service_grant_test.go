@@ -34,11 +34,13 @@ const daemonGrantAccount = "system:serviceaccount:legion-example:legion-daemon"
 // daemonGrantCalls is natsgrant.Daemon() as data: each entry of the daemon's grant, by its
 // direction and subject, with the call of the daemon's that needs it and the test whose run makes
 // that call under the grant the auth service answers. Every NATS call the daemon makes today but
-// one is one of these: its intake consumers' JetStream API requests and acknowledgements, the
-// role-lane exceptions subscription, and the replies every request is answered on. Its notices go
-// over HTTP (internal/notify, HTTPPublisher.Publish), so it publishes no core subject. The one is
-// each start's delete of the consumers its earlier releases made (deletePreviousConsumers), which
-// the grant does not hold, since it names no project: the hub refuses it, and the start goes on
+// one is one of these: its intake consumers' JetStream API requests and acknowledgements, and the
+// replies every request is answered on. The role-lane exceptions subscribe is held for daemons of
+// earlier releases during a roll, which still subscribe there: this release's notice core reads
+// each publish's own answer and subscribes to no exception. Its notices go over HTTP
+// (internal/notify, HTTPPublisher.Publish), so it publishes no core subject. The one is each
+// start's delete of the consumers its earlier releases made (deletePreviousConsumers), which the
+// grant does not hold, since it names no project: the hub refuses it, and the start goes on
 // (TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther).
 // TestTheConsumersRunUnderTheAuthServicesDaemonGrant fails on an entry of the grant this table does
 // not map, so an entry added to the grant names the call that needs it and the test that makes it.
@@ -55,8 +57,8 @@ var daemonGrantCalls = []daemonGrantCall{
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
 	{"publish", "$JS.ACK.ENVOY_NOTIFICATIONS.>", "Ack, NakWithDelay, InProgress",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
-	{"subscribe", "notifications.envoy.exceptions.notifications.role.>", "subscribeNoticeExceptions",
-		"natsauth's TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon, and internal/daemon's TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken"},
+	{"subscribe", "notifications.envoy.exceptions.notifications.role.>", "an earlier release's subscribeNoticeExceptions, during a roll",
+		"natsauth's TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon"},
 	{"subscribe", "_INBOX.>", "every JetStream API reply",
 		"natsauth's TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon, and TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
 }
@@ -203,7 +205,7 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		}
 		return js
 	}
-	names := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), WakeConsumerName(spec.Project)}
+	names := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), WakeConsumerName(spec.Project), NoticeReportConsumerName(spec.Project)}
 
 	first := connect("first")
 	if _, err := OpenConsumers(ctx, first, countedFixturePool(pool), spec); err != nil {
@@ -225,6 +227,8 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	githubSent := publish(t, admin, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-opened.json"))
 	wakeSent := publish(t, admin, legionWakeSubject, envelopeJSON(t, "listener-wake-grant", "envoy",
 		fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, time.Now().UnixMilli())))
+	reportSent := publish(t, admin, noticeReportSubject(spec.Project), reportJSON(t, "report-grant", "envoy",
+		"envoy.dead-letter.legion-capture-CAPTURE-1-architect.7", "legion-outbox:13", time.Now().UTC()))
 	for _, name := range names {
 		awaitWaiting(t, stream, name, 1)
 	}
@@ -238,8 +242,8 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		}
 	}
 	target, err := consumers.DispatchTarget(ctx)
-	if err != nil || target != int64(wakeSent.Sequence) {
-		t.Fatalf("DispatchTarget = %d, %v; want the stream's last sequence, %d\n%s", target, err, wakeSent.Sequence, refusals())
+	if err != nil || target != int64(reportSent.Sequence) {
+		t.Fatalf("DispatchTarget = %d, %v; want the stream's last sequence, %d\n%s", target, err, reportSent.Sequence, refusals())
 	}
 	if behind, err := consumers.DispatchPosition(ctx); err != nil || behind.Idle {
 		t.Fatalf("DispatchPosition with the Dispatch event waiting = %+v, %v; want a position that is not idle\n%s", behind, err, refusals())
@@ -260,6 +264,7 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	assertAcknowledgedThrough(t, stream, names[0], dispatchSent)
 	assertAcknowledgedThrough(t, stream, names[1], githubSent)
 	assertAcknowledgedThrough(t, stream, names[2], wakeSent)
+	assertAcknowledgedThrough(t, stream, names[3], reportSent)
 
 	caught, err := consumers.DispatchPosition(ctx)
 	if err != nil || !caught.Idle || caught.AckFloorStream != int64(dispatchSent.Sequence) || !caught.Reached(target) {

@@ -130,6 +130,9 @@ type envoyEnvelope struct {
 	PayloadSummary string `json:"payload_summary"`
 	Payload        string `json:"payload"`
 	TraceID        string `json:"trace_id"`
+	// SourceDedupeKey is the key a sender gave the message an Envoy report is about, which Envoy
+	// sets on the dead letter and the receipt of a Legion daemon's role message (NoticeReport).
+	SourceDedupeKey string `json:"source_dedupe_key"`
 }
 
 // decodeMessage checks the envelope, then decodes the subject's payload. An issue event of
@@ -153,6 +156,12 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 	var envelope envoyEnvelope
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		return decodedMessage{}, fmt.Errorf("decode Envoy envelope: %w", err)
+	}
+	// Envoy's reports of the daemon's own notices are text, not the JSON payload every other
+	// durable subject carries, so they are decoded before the envelope's own checks.
+	if subject == noticeReportSubject(project) {
+		fact := decodeNoticeReport(envelope, project)
+		return decodedMessage{Source: envelope.Source, EventID: envelope.EventID, EnvelopeID: envelope.EventID, Fact: fact}, nil
 	}
 	if err := envelope.valid(); err != nil {
 		return decodedMessage{}, err
@@ -276,6 +285,67 @@ func (e envoyEnvelope) factID() string {
 // A role report names its project in its token, so a daemon decodes another project's role
 // report to no fact (decodeListenerWake) and acknowledges it with no transaction.
 const legionWakeSubject = "notifications.legion.wake"
+
+// noticeReportSubject is the project's report subject, the one the daemon's notice-report
+// consumer reads (OpenConsumers): notifications.legion.<project>.reports, Envoy's
+// bus.LegionReportSubject. A listener stores there its dead letter of a kept copy of a message the
+// daemon published under its own session (dispatch.DaemonSession) that no session took, and its
+// receipt that a session took one (NoticeReport). No session's NATS grant and no edge listener's
+// publishes it, and Envoy's publish route refuses it, so only a listener writes what the reader
+// takes. A host's one NATS user (natsgrant.Host), which a host's listener and sessions share, can
+// publish it, as it can the Legion wake subject (legionWakeSubject): the reader trusts a report
+// there as the wake reader trusts a wake report.
+func noticeReportSubject(project string) string {
+	return "notifications.legion." + project + ".reports"
+}
+
+// The dedupe-key prefixes of Envoy's two reports to a role message's sender: its dead letter
+// (envoy.dead-letter.<role>.<the copy's sequence>) and its receipt (envoy.receipt.<role>.<the
+// forward's message id>), as the listener writes them (cmd/listener's deadLetterKeyPrefix and
+// receiptKeyPrefix).
+const (
+	envoyDeadLetterKeyPrefix = "envoy.dead-letter."
+	envoyReceiptKeyPrefix    = "envoy.receipt."
+)
+
+// decodeNoticeReport decodes one message on the project's report subject (noticeReportSubject):
+// a NoticeReport for Envoy's dead letter or receipt of a notice the daemon published, and no fact
+// for anything else, which is acknowledged with no transaction. A report is from source envoy,
+// under one of the two report keys, which names the role the copy was kept or forwarded for as the
+// one subject token after its prefix, and carries the key the daemon published under in
+// source_dedupe_key, which Envoy sets only on a report of a message whose sender asked for
+// receipts, a daemon's under its own session. A report naming a role of another project, one with
+// no source_dedupe_key (an older listener's, which a reader would have to read prose for), and a
+// message of any other source or key - one a host user published there - are no fact. Its time is
+// the report's issued_at, bounded to the daemon's own clock, as a wake report's is
+// (decodeListenerWake).
+func decodeNoticeReport(envelope envoyEnvelope, project string) Fact {
+	if envelope.Source != "envoy" || strings.TrimSpace(envelope.EventID) == "" || envelope.SourceDedupeKey == "" || envelope.IssuedAt <= 0 {
+		return nil
+	}
+	kind, rest := "", ""
+	switch {
+	case strings.HasPrefix(envelope.DedupeKey, envoyDeadLetterKeyPrefix):
+		kind, rest = NoticeReportExpired, strings.TrimPrefix(envelope.DedupeKey, envoyDeadLetterKeyPrefix)
+	case strings.HasPrefix(envelope.DedupeKey, envoyReceiptKeyPrefix):
+		kind, rest = NoticeReportTaken, strings.TrimPrefix(envelope.DedupeKey, envoyReceiptKeyPrefix)
+	default:
+		return nil
+	}
+	token, _, found := strings.Cut(rest, ".")
+	if !found || token == "" {
+		return nil
+	}
+	role, ok := roleOfProject(token, project)
+	if !ok {
+		return nil
+	}
+	at := time.UnixMilli(envelope.IssuedAt).UTC()
+	if now := time.Now().UTC(); at.After(now) {
+		at = now
+	}
+	return NoticeReport{Kind: kind, Role: role, Key: envelope.SourceDedupeKey, At: at, Report: envelope.EventID}
+}
 
 // decodeListenerWake decodes one wake report of the Envoy listener (ListenerWake). Its wire shape
 // is `{"kind":..., "role":..., "session":..., "topic":..., "at":<epoch milliseconds>}`, the

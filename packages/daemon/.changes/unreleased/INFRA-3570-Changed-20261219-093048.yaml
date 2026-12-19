@@ -1,0 +1,19 @@
+kind: Changed
+body: >-
+  Every notice the daemon sends a role or the project's controller now goes through one notice core
+  (`internal/core/notice`), whose Lean model (`Cores/Notice`) proves that every notice reaches
+  someone and is never dropped, and that no plain notice reaches the controller unless the controller
+  is its recipient. The daemon publishes each notice to its recipient and asks Envoy to keep it for
+  the recipient's next session, and starts a released role for it. When the recipient cannot take
+  the notice, or no session of it took the notice within the core's bound, the daemon writes the
+  notice on its issue as a Dispatch message with one alert. No agent carries a notice for another
+  agent. A notice is no longer held behind an earlier notice of its tree, held for an operator's
+  resume, or dropped with one log line when its architect ended or cannot be found: each of these
+  now goes on its issue. An update round's ask to a role with no live session is kept by Envoy for
+  that session and counts as asked, so the sweep does not ask the role again. A publish that a live
+  session took still logs `outbox update ask published to the role topic`. A person's spec decision
+  whose notice goes on its issue is still kept for the root's next architect start, and no
+  controller notice is sent for it.
+time: 2026-12-19T09:30:48Z
+custom:
+    Issue: INFRA-3570

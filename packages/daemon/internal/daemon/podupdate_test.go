@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -395,7 +396,8 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		workers: map[claim.Role]*fake.Conn{}, tokens: tokens, st: st, logs: logs, log: log, engine: w.engine,
 		listener: &holderPublisher{}, asked: map[int64]askedRow{},
 		second: map[string]bool{}, wakePace: opts.wakePace, pod: opts.pod}
-	rig.lane = &outbox{pool: pool, records: records, project: podUpdateProject, notices: rig.listener, supervisor: sup, log: log, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	rig.lane = &outbox{pool: pool, records: records, project: podUpdateProject, dispatchProject: "LEGION", notices: rig.listener, supervisor: sup, log: log,
+		now: clock.Now, alerts: noTopicAlerts(t, log), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
 	for _, role := range roles {
 		if !role.session {
 			continue
@@ -563,14 +565,14 @@ func (r *podUpdateRig) awaitAsked(role claim.Role, round string) supervise.Claim
 	return r.awaitAskedOf(token, round)
 }
 
-// awaitAskedOf sweeps until the claim of token records round and the mark of an ask of it that
-// reached a session (supervise.Claim.UpdateTaskedAt), running the role-message lane after each
-// sweep: the sweep enqueues the ask, and the lane's row publishes it and marks the claim (runLane,
-// supervise's Machine.PublishUpdateAsk), which nothing else does. A sweep can queue the ask after
-// the lane last ran, as it does for a claim whose machine records its round late, so a wait that
-// swept alone would wait for good for a mark only the lane writes. The token may name a claim
-// of an issue the rig's roles do not name (secondIssue). A role whose topic has no holder is
-// never marked; awaitAskQueued waits for its row instead.
+// awaitAskedOf sweeps until the claim of token records round and the mark of an ask of it that was
+// given (supervise.Claim.UpdateTaskedAt), running the role-message lane after each sweep: the sweep
+// enqueues the ask, and the lane's row publishes it and marks the claim (runLane, supervise's
+// Machine.PublishUpdateAsk), which nothing else does. A sweep can queue the ask after the lane last
+// ran, as it does for a claim whose machine records its round late, so a wait that swept alone
+// would wait for good for a mark only the lane writes. The token may name a claim of an issue the
+// rig's roles do not name (secondIssue). An ask to a role whose topic has no holder is kept by
+// Envoy for the role's next session and marks the claim too.
 func (r *podUpdateRig) awaitAskedOf(token claim.Token, round string) supervise.Claim {
 	r.t.Helper()
 	marked := func() bool {
@@ -638,8 +640,8 @@ func (r *podUpdateRig) roleTopic(role claim.Role) string {
 // (FinishOutbox). Each run starts with every machine of the rig's roles settled (settleAll), as
 // the lane's rows meet them between sweeps; a row that still meets a machine's lock held (a post of
 // the sweep's landing, or a decision of a claim secondIssue seeded) answers a wait and is run
-// again, as the lane runs a waiting row again. Every row here is delivered or finds no holder,
-// which both finish the row, so any other error fails the test.
+// again, as the lane runs a waiting row again. A row whose ask Envoy kept for the role's next
+// session is left waiting for that session (handKept); any other error fails the test.
 func (r *podUpdateRig) runLane() {
 	r.t.Helper()
 	for _, row := range r.rows(record.OutboxKindUpdateAsk) {
@@ -648,24 +650,103 @@ func (r *podUpdateRig) runLane() {
 }
 
 // runAsk runs one update-ask row through the rig's lane until it finishes, and deletes it then.
-// The rows the outbox holds are read into asks first, so a row this deletes is still counted.
+// The rows the outbox holds are read into asks first, so a row this deletes is still counted. The
+// notice core holds an ask until Envoy's receipt that a session took it: a run that waits after the
+// rig's listener delivered the ask applies that receipt (takeAsk) and runs the row again, which
+// finishes it; a run that waits after Envoy kept the ask for the role's next session leaves the row
+// waiting for that session, as the lane does, and the receipt comes when a session takes the copy
+// (handKept).
 func (r *podUpdateRig) runAsk(row record.OutboxRow) {
 	r.t.Helper()
 	r.asks()
-	testwait.Eventually(r.t, fmt.Sprintf("update ask %d to finish", row.ID), func() bool {
+	finished := false
+	testwait.Eventually(r.t, fmt.Sprintf("update ask %d to finish or be kept", row.ID), func() bool {
 		r.settleAll()
 		err := r.lane.execute(r.ctx, row)
 		if errors.Is(err, wait.ErrWaiting) {
+			if r.keptAsk(row) {
+				return true
+			}
+			r.takeAsk(row, r.deliveredAsks())
 			return false
 		}
 		if err != nil {
 			r.t.Fatalf("run update ask %d: %v", row.ID, err)
 		}
+		finished = true
 		return true
 	})
+	if !finished {
+		return
+	}
 	if _, err := r.pool.Exec(r.ctx, "delete from outbox where id = $1", row.ID); err != nil {
 		r.t.Fatalf("finish update ask %d: %v", row.ID, err)
 	}
+}
+
+// deliveredAsks is every publish the rig's listener delivered to a live holder.
+func (r *podUpdateRig) deliveredAsks() []outboxPublish {
+	_, delivered := r.listener.snapshot()
+	return delivered
+}
+
+// keptAsk says whether Envoy kept a publish of row's ask for the role's next session.
+func (r *podUpdateRig) keptAsk(row record.OutboxRow) bool {
+	for _, p := range r.listener.keptCopies() {
+		if id, ok := record.NoticeRowOfKey(p.key); ok && id == row.ID {
+			return true
+		}
+	}
+	return false
+}
+
+// takeAsk applies Envoy's receipt that a session took row's ask where publishes holds a publish of
+// it, as the notice-report consumer applies one (noticeReports): the receipt the holder's session
+// sends once it acknowledged the frame. A row publishes holds nothing of is left as it is.
+func (r *podUpdateRig) takeAsk(row record.OutboxRow, publishes []outboxPublish) {
+	r.t.Helper()
+	for _, p := range publishes {
+		if id, ok := record.NoticeRowOfKey(p.key); !ok || id != row.ID {
+			continue
+		}
+		report := intake.NoticeReport{Kind: intake.NoticeReportTaken, Role: strings.TrimPrefix(p.topic, notify.RoleTopicPrefix), Key: p.key,
+			At: r.clock.Now().UTC(), Report: fmt.Sprintf("taken-%s-%d", p.topic, row.ID)}
+		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := noticeReports{r: r.lane}.Apply(ctx, tx, report)
+			return err
+		}); err != nil {
+			r.t.Fatalf("apply Envoy's receipt of update ask %d: %v", row.ID, err)
+		}
+		return
+	}
+}
+
+// handKept is Envoy handing each ask it kept on role's topic to the session that now holds the
+// topic, with the receipt that session sends once it acknowledged the frame, and the lane running
+// the rows those asks were for, which the receipts finish.
+func (r *podUpdateRig) handKept(role claim.Role) {
+	r.t.Helper()
+	kept := r.listener.keptCopies()
+	for _, row := range r.rows(record.OutboxKindUpdateAsk) {
+		for _, p := range kept {
+			if id, ok := record.NoticeRowOfKey(p.key); ok && id == row.ID && p.topic == r.roleTopic(role) {
+				r.takeAsk(row, []outboxPublish{p})
+			}
+		}
+	}
+	r.runLane()
+}
+
+// askCopiesTo is how many asks role's topic holds for its sessions: those the rig's listener
+// delivered to a live holder and those Envoy kept for the role's next session.
+func (r *podUpdateRig) askCopiesTo(role claim.Role) int {
+	n := r.deliveredTo(role)
+	for _, p := range r.listener.keptCopies() {
+		if p.topic == r.roleTopic(role) {
+			n++
+		}
+	}
+	return n
 }
 
 // awaitSwept waits for role's claim to satisfy want, sweeping between the polls, and is how
@@ -2123,7 +2204,8 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	next := &podUpdateRig{t: r.t, ctx: r.ctx, sup: sup, rt: rt, pool: r.pool, records: r.records, clock: r.clock,
 		conns: conns, workers: workers, tokens: r.tokens, st: st, logs: r.logs, log: r.log,
 		listener: r.listener, asked: r.asked, second: r.second, keptSince: r.keptSince, wakePace: r.wakePace, pod: r.pod}
-	next.lane = &outbox{pool: r.pool, records: r.records, project: podUpdateProject, notices: next.listener, supervisor: sup, log: r.log, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	next.lane = &outbox{pool: r.pool, records: r.records, project: podUpdateProject, dispatchProject: "LEGION", notices: next.listener, supervisor: sup, log: r.log,
+		now: r.clock.Now, alerts: noTopicAlerts(r.t, r.log), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.Now}
 	next.s = s
 	return next
 }

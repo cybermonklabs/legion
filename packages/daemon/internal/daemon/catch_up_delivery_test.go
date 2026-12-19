@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -542,9 +543,9 @@ func (l *forwardStore) Publish(_ context.Context, _, _ string, payload any, key 
 	return "", answer
 }
 
-func (l *forwardStore) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, error) {
+func (l *forwardStore) PublishKept(ctx context.Context, topic, message string, payload any, key string, _ time.Duration) (notify.Delivery, error) {
 	_, err := l.Publish(ctx, topic, message, payload, key)
-	return false, err
+	return notify.Delivery{}, err
 }
 
 // read is the notice the architect's session holds under key, the forward stored first, and
