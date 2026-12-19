@@ -208,12 +208,14 @@ type XidStatement struct {
 
 // xidThreadClock is one reading of an OS thread's scheduler clocks: which thread, the moment of
 // the reading (at), the CPU time it has run, and the time it has waited runnable on a run queue
-// for a CPU, both as of that moment. A zero thread is a reading the rig could not take.
+// for a CPU, both as of that moment, with the kernel's counters of where its time off a CPU went
+// (off). A zero thread is a reading the rig could not take.
 type xidThreadClock struct {
 	thread int
 	at     time.Time
 	ran    time.Duration
 	waited time.Duration
+	off    xidOffCPUReading
 }
 
 // stamp is the moment the reading was taken, or now when the rig could not take it.
@@ -689,9 +691,9 @@ func (w XidWindow) Detail() string {
 			}
 			read := "its thread's clocks unread"
 			if gap.Read {
-				read = fmt.Sprintf("ran %s, off a CPU %s, waiting for one %s; its goroutine waited %s on the runtime, %s on what it asked for and %s in system calls",
+				read = fmt.Sprintf("ran %s, off a CPU %s, waiting for one %s; its goroutine waited %s on the runtime, %s on what it asked for and %s in system calls; %s",
 					XidMillis(gap.Ran), XidMillis(gap.Asleep()), XidMillis(gap.Runnable),
-					XidMillis(gap.GoRunnable), XidMillis(gap.GoWaiting), XidMillis(gap.GoSyscall))
+					XidMillis(gap.GoRunnable), XidMillis(gap.GoWaiting), XidMillis(gap.GoSyscall), gap.Off.detail())
 			}
 			softirqs := "; its CPU's softirqs uncounted"
 			if gap.Counted {

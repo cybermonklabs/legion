@@ -46,17 +46,18 @@ const xidClockTries = 16
 // another thread while it read them, or when no try of xidClockTries landed between two switches.
 //
 // It allocates nothing and, on a thread the rig holds (XidTracer.lockTransaction), makes no system
-// call but the clock reads: the schedstat file is opened once, when the thread is held, and read on
-// that descriptor (xidHeldClocks); and each read goes into a buffer on the stack and is parsed in
-// place. The tracer reads the clocks at a gap's two ends, so an open or a close there would run
-// inside the gap the rig keeps for the code; and while the collector is held off
-// (runWithoutCollector) an allocation there would land on a page the process never touched - a
-// first touch that, on a loaded machine, costs milliseconds of the thread's CPU in the kernel. On
-// a thread the rig does not hold it opens the file for the one reading, and so it does where the
-// thread's held clock is dropped between the read's finding it and its reading it (Measure's
-// dropOpenClocks, once the capture's statements are copied, may drop the clock of a transaction a
-// goroutine of the operation is still running). The held clock is read under its lock
-// (xidHeldClock.readClock), so no read uses a descriptor the drop closed, or one whose number
+// call but the clock reads and the reads of the kernel's off-CPU counters (readXidOffCPU): the
+// schedstat file, and the thread's stat where the kernel counts its delays, are opened once, when
+// the thread is held, and read on those descriptors (xidHeldClocks); and each read goes into a
+// buffer on the stack and is parsed in place. The tracer reads the clocks at a gap's two ends, so
+// an open or a close there would run inside the gap the rig keeps for the code; and while the
+// collector is held off (runWithoutCollector) an allocation there would land on a page the process
+// never touched - a first touch that, on a loaded machine, costs milliseconds of the thread's CPU
+// in the kernel. On a thread the rig does not hold it opens the file for the one reading, and so
+// it does where the thread's held clock is dropped between the read's finding it and its reading
+// it (Measure's dropOpenClocks, once the capture's statements are copied, may drop the clock of a
+// transaction a goroutine of the operation is still running). The held clock is read under its
+// lock (xidHeldClock.readClock), so no read uses a descriptor the drop closed, or one whose number
 // another open has taken since.
 func readXidThreadClock() xidThreadClock {
 	thread := unix.Gettid()
@@ -73,7 +74,7 @@ func readXidThreadClock() xidThreadClock {
 		return xidThreadClock{}
 	}
 	defer xidCloseProc(fd)
-	return readXidThreadClockOn(fd, thread)
+	return readXidThreadClockOn(fd, 0, thread)
 }
 
 // xidHeldClockFound, where set, runs in readXidThreadClock and readXidSoftirqs right after each
@@ -84,8 +85,11 @@ func readXidThreadClock() xidThreadClock {
 // that starts during a read sets it (TestADropThatStartsDuringAReadWaitsForIt).
 var xidHeldClockFound, xidHeldClockReading func()
 
-// readXidThreadClockOn is readXidThreadClock's reading, on thread's schedstat open as fd.
-func readXidThreadClockOn(fd uintptr, thread int) xidThreadClock {
+// readXidThreadClockOn is readXidThreadClock's reading, on thread's schedstat open as fd, with the
+// kernel's off-CPU counters read between the CPU clock and the second schedstat read, so they
+// belong to the same reading and a gap's counters cover exactly the stretch its clocks do; stat is
+// the thread's held stat, or 0 (readXidOffCPU).
+func readXidThreadClockOn(fd, stat uintptr, thread int) xidThreadClock {
 	for range xidClockTries {
 		before, ok := xidReadSchedstat(fd)
 		if !ok {
@@ -96,12 +100,13 @@ func readXidThreadClockOn(fd uintptr, thread int) xidThreadClock {
 		if err := unix.ClockGettime(unix.CLOCK_THREAD_CPUTIME_ID, &cpu); err != nil {
 			return xidThreadClock{}
 		}
+		off := readXidOffCPU(stat)
 		after, ok := xidReadSchedstat(fd)
 		if !ok || unix.Gettid() != thread {
 			return xidThreadClock{}
 		}
 		if before == after {
-			return xidThreadClock{thread: thread, at: at, ran: time.Duration(cpu.Nano()), waited: time.Duration(before.waited)}
+			return xidThreadClock{thread: thread, at: at, ran: time.Duration(cpu.Nano()), waited: time.Duration(before.waited), off: off}
 		}
 	}
 	return xidThreadClock{}
@@ -117,8 +122,9 @@ var (
 	xidHeldClocksWrite sync.Mutex
 )
 
-// xidHeldClock is what the rig keeps open for a thread it holds: its schedstat, and the reader of
-// the softirq counts of the CPU it is pinned to, nil where the rig could not pin it or count them.
+// xidHeldClock is what the rig keeps open for a thread it holds: its schedstat, its stat where the
+// kernel counts its delays (0 elsewhere, xidOpenThreadStat), and the reader of the softirq counts
+// of the CPU it is pinned to, nil where the rig could not pin it or count them.
 // The thread's own goroutine reads them at its statements' ends, and another goroutine may drop
 // them meanwhile: Measure drops the clock of every transaction still open once it has copied the
 // capture's statements (dropOpenClocks), and a goroutine of the operation may still be running
@@ -131,6 +137,7 @@ type xidHeldClock struct {
 	mu        sync.Mutex
 	dropped   bool
 	schedstat uintptr
+	stat      uintptr
 	softirqs  *xidSoftirqReader
 }
 
@@ -145,7 +152,7 @@ func (c *xidHeldClock) readClock(thread int) (xidThreadClock, bool) {
 	if xidHeldClockReading != nil {
 		xidHeldClockReading()
 	}
-	return readXidThreadClockOn(c.schedstat, thread), true
+	return readXidThreadClockOn(c.schedstat, c.stat, thread), true
 }
 
 func init() { xidHeldClocks.Store(&map[int]*xidHeldClock{}) }
@@ -177,7 +184,10 @@ func xidWatchThreadClock() (stop func(), ok bool) {
 	}
 	thread := unix.Gettid()
 	softirqs := xidPinForSoftirqs()
-	xidSwapHeldClocks(func(held map[int]*xidHeldClock) { held[thread] = &xidHeldClock{schedstat: fd, softirqs: softirqs} })
+	stat := xidOpenThreadStat()
+	xidSwapHeldClocks(func(held map[int]*xidHeldClock) {
+		held[thread] = &xidHeldClock{schedstat: fd, stat: stat, softirqs: softirqs}
+	})
 	return func() {
 		if softirqs != nil {
 			softirqs.unpin()
@@ -208,6 +218,9 @@ func xidDropThreadClock(thread int) {
 	defer clock.mu.Unlock()
 	clock.dropped = true
 	xidCloseProc(clock.schedstat)
+	if clock.stat != 0 {
+		xidCloseProc(clock.stat)
+	}
 	if clock.softirqs != nil {
 		xidCloseProc(clock.softirqs.fd)
 	}

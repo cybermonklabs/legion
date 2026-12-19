@@ -12,7 +12,9 @@ import "time"
 // thread its transaction's goroutine was locked to, and Traced is false when the trace does not
 // show that goroutine; the trace's states are read only as far as it reaches (goStates). Softirqs
 // are how many times each softirq ran on SoftirqCPU, the CPU the thread is pinned to, over the
-// gap, and Counted is false where the rig could not count them (xidwindow_softirq.go).
+// gap, and Counted is false where the rig could not count them (xidwindow_softirq.go). Off is the
+// kernel's account of where its thread's time off a CPU went, read in the same readings as Ran
+// and Runnable (XidOffCPU); no judgment reads it.
 //
 // No judgment reads the cgroup's cpu.stat, and none needs it. A CPU quota (cpu.max) that throttles
 // the thread keeps it runnable but off a CPU, and the kernel counts that time in the thread's
@@ -32,6 +34,7 @@ type XidGap struct {
 	Softirqs   XidSoftirqs
 	SoftirqCPU int
 	Counted    bool
+	Off        XidOffCPU
 }
 
 // xidGoStates is the time a goroutine spent over a stretch of the trace in each state the rig
@@ -78,6 +81,7 @@ func xidStretch(from, to time.Time, fromClock, toClock xidThreadClock, thread in
 		span.Read = true
 		span.Ran = toClock.ran - fromClock.ran
 		span.Runnable = toClock.waited - fromClock.waited
+		span.Off = xidOffCPUBetween(fromClock.off, toClock.off)
 		if reading != nil {
 			var states xidGoStates
 			states, span.Traced = reading.goStates(thread, from, to)
