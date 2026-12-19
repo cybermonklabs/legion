@@ -1066,12 +1066,13 @@ func (b *bridge) pumpJournal() {
 // journaled takes the end of the batch in flight. Where it failed, every queued op learns so too, as
 // one recorded while the journal cannot record does (record): a frame's handover queued behind a
 // record the journal keeps trying would otherwise go unanswered, and unheld, for the whole outage,
-// since that record goes first at every retry.
+// since that record goes first at every retry. The queued ops' records are in neither the file nor
+// the store, so each learns that the journal did not write it, also where the batch's own records
+// are in the file (ErrJournalUnconfirmed): a frame's handover told otherwise is filed (markFiled).
 func (b *bridge) journaled(err error) {
 	ops := b.journalFlight
 	b.journalFlight = nil
-	switch {
-	case err == nil:
+	if err == nil {
 		b.journalFlushing = false
 		recovered := !b.journalOutageSince.IsZero()
 		if b.journalDown {
@@ -1088,22 +1089,26 @@ func (b *bridge) journaled(err error) {
 		if recovered {
 			b.endUnsavedHolds()
 		}
-	case errors.Is(err, ErrJournalUnconfirmed):
+		b.pumpJournal()
+		return
+	}
+	// An op's unwritable may record (endTurnWithout, holdUndecided): with the retry armed first, that
+	// record waits for the retry, and the kept ops go back ahead of it.
+	b.journalRetry = b.cfg.clock().After(rereadDelay)
+	queued := b.journalOps
+	b.journalOps = nil
+	var kept []*journalOp
+	if errors.Is(err, ErrJournalUnconfirmed) {
 		// The records are in the file and the store may hold them: the journal sends that batch
 		// again before any later record, so they are made durable with Flush, never appended again.
 		b.journalFlushing = true
 		b.unconfirmed = append(b.unconfirmed, b.notifyUnwritable(ops, err)...)
-		b.journalOps = b.notifyUnwritable(b.journalOps, err)
-		b.markFailedWrite()
-		b.journalRetry = b.cfg.clock().After(rereadDelay)
-		return
-	default:
-		b.journalOps = b.notifyUnwritable(append(ops, b.journalOps...), err)
-		b.markFailedWrite()
-		b.journalRetry = b.cfg.clock().After(rereadDelay)
-		return
+		kept = b.notifyUnwritable(queued, fmt.Errorf("%w: an earlier batch failed: %v", ErrJournalNotWritten, err))
+	} else {
+		kept = b.notifyUnwritable(append(ops, queued...), err)
 	}
-	b.pumpJournal()
+	b.journalOps = append(kept, b.journalOps...)
+	b.markFailedWrite()
 }
 
 // journalDurable acts on ops, whose records are durable.

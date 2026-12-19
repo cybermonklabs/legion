@@ -1,7 +1,9 @@
 package claudebridge
 
 import (
+	"context"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -10,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -440,5 +444,148 @@ func TestAFrameQueuedBehindABatchThatFailsIsAnsweredUnrecorded(t *testing.T) {
 	}
 	if n := r.writes(secondUUID); n != 0 {
 		t.Fatalf("the bridge handed over %d times a frame no record holds:\n%s", n, r.recorded())
+	}
+}
+
+// A batch in flight fails, with a record the journal keeps trying queued behind it and then a
+// person's Send's handover record; behind that Send waits a line of a frame Claude Code ran. The
+// Send is refused frame_unrecorded, which ends the turn begun for it, and the line, which Claude
+// Code may still run, is held undecided: its undecided mark is recorded while the queue is told.
+// Once the journal records again, each record is written once and none is lost: the failed
+// batch's, the queued one's and the mark. The Send's handover record never reached the journal's
+// file, so it is not filed, and a Stop withdraws the Send at once, waiting for no durable
+// withdrawal. The batch fails as the store leaves it unconfirmed, its records in the file, or as
+// one not written. A bridge that puts back the queue it read before telling it loses the mark, or
+// writes the refused Send's handover and the queued record in the batch the mark starts, and the
+// queued record again at the retry; one that tells the queue the batch's unconfirmed error files
+// the Send, so its Stop waits for a withdrawal no restart needs.
+func TestRecordsTheNoticeOfAFailedBatchMakesAreWrittenOnceAndItsQueuedHandoverIsNotFiled(t *testing.T) {
+	const (
+		flightUUID = "66666666-6666-4666-8666-666666666661"
+		queuedUUID = "66666666-6666-4666-8666-666666666662"
+	)
+	for _, row := range []struct {
+		name        string
+		unconfirmed bool
+	}{
+		{name: "the store leaves the batch unconfirmed", unconfirmed: true},
+		{name: "the batch is not written"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			files, sink := &journalFiles{}, &journalStore{}
+			j, err := OpenJournal(context.Background(), JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Sink: sink, openFile: files.open})
+			if err != nil {
+				t.Fatal(err)
+			}
+			stop := make(chan struct{})
+			t.Cleanup(func() {
+				freeHeldSyncs(files)
+				close(stop)
+				_ = j.Close()
+			})
+			logged := &lockedBuffer{}
+			b := &bridge{cfg: nativeFixture(t, ""), log: log.New(logged, "", 0), offered: map[string]struct{}{},
+				claimed: map[string]struct{}{}, claudeVersion: fakeClaudeVersion}
+			b.cfg.Clock = &stopClock{}
+			b.toClaude, b.toShim = &output{writing: true}, &output{writing: true}
+			b.frames = shimwire.NewWriter(&b.encoded)
+			b.journal, b.journalDone, b.stop, b.recovered, b.restoredLoaded = j, make(chan error), stop, true, true
+			settle := func() {
+				for b.journalFlight != nil {
+					settleJournal(t, b)
+				}
+			}
+			ranAnswer := make(chan InboxAnswer, 1)
+			ran := delivery{id: "ran", uuid: otherUUID, content: "words", answer: ranAnswer}
+			deliverReconciled(t, b, ran)
+			settle()
+			identityStart(b, otherUUID)
+			identityEcho(b, otherUUID)
+			settle()
+			identityAnswer(t, ranAnswer, true)
+			identityOwnResult(b, otherUUID)
+			identityRow(b, otherUUID, "completed")
+			settle()
+
+			files.holdSyncs(t)
+			b.record(&journalOp{records: []JournalRecord{{Kind: JournalAck, ID: "flight", UUID: flightUUID, Of: JournalAckSettled}}, durable: func() {}, unwritable: keepTrying})
+			heldSync(t, files, "the sync of the batch in flight")
+			b.record(&journalOp{records: []JournalRecord{{Kind: JournalAck, ID: "queued", UUID: queuedUUID, Of: JournalAckSettled}}, durable: func() {}, unwritable: keepTrying})
+			sendAnswer := make(chan InboxAnswer, 1)
+			b.deliver(delivery{id: "send", uuid: dispatchUUID, content: "send words", message: "message-send", receipts: true, answer: sendAnswer})
+			if b.reading != nil {
+				b.reconciled(<-b.reading)
+			}
+			if b.recordingUUID != dispatchUUID {
+				t.Fatalf("the Send's handover record is not queued behind the batch in flight; the bridge logged:\n%s", logged)
+			}
+			ran.answer = make(chan InboxAnswer, 1)
+			b.queue = append(b.queue, ran)
+
+			failure := errors.New("the disk cannot sync")
+			if row.unconfirmed {
+				failure = errors.New("the store is down")
+				sink.refuse(failure)
+			} else {
+				files.failSyncs(failure)
+			}
+			freeHeldSyncs(files)
+			settleJournal(t, b)
+			select {
+			case got := <-sendAnswer:
+				if got.Code != codeFrameUnrecorded {
+					t.Fatalf("the Send queued behind the failed batch got %+v, want %s", got, codeFrameUnrecorded)
+				}
+			default:
+				t.Fatalf("the Send queued behind the failed batch has no answer; the bridge logged:\n%s", logged)
+			}
+			if !slices.ContainsFunc(b.undecided, func(d delivery) bool { return d.uuid == otherUUID }) {
+				t.Fatalf("the line of the frame Claude Code ran is not held undecided: undecided %+v, queue %+v", b.undecided, b.queue)
+			}
+			stopAnswer := make(chan InboxAnswer, 1)
+			b.settleStop(&turnStop{id: "stop", requests: []stopRequest{{id: "stop", turn: "turn", answer: stopAnswer}}, before: b.arrivals, aborted: true})
+			select {
+			case got := <-stopAnswer:
+				if got.Withdrawn == nil || !slices.Contains(*got.Withdrawn, "message-send") {
+					t.Errorf("the stop answered %+v, want it to withdraw message-send", got)
+				}
+			default:
+				t.Errorf("the stop waits for a durable withdrawal of the Send refused unrecorded, whose record never reached the journal's file; the bridge logged:\n%s", logged)
+			}
+
+			sink.refuse(nil)
+			files.failSyncs(nil)
+			for i := 0; b.journalFlight != nil || b.journalRetry != nil; i++ {
+				if i == 20 {
+					t.Fatalf("the journal does not settle once it records again; the bridge logged:\n%s", logged)
+				}
+				if b.journalFlight != nil {
+					settleJournal(t, b)
+				} else {
+					b.retryJournal(context.Background())
+				}
+			}
+			for _, want := range []struct {
+				what string
+				kind JournalKind
+				uuid string
+				n    int
+			}{
+				{"the failed batch's record", JournalAck, flightUUID, 1},
+				{"the record queued behind it", JournalAck, queuedUUID, 1},
+				{"the undecided mark recorded while the queue was told", JournalUndecided, otherUUID, 1},
+				{"the handover of the Send refused unrecorded", JournalHandover, dispatchUUID, 0},
+			} {
+				n := 0
+				for _, r := range j.Records() {
+					if r.Kind == want.kind && r.UUID == want.uuid {
+						n++
+					}
+				}
+				if n != want.n {
+					t.Errorf("the journal holds %s %d times, want %d", want.what, n, want.n)
+				}
+			}
+		})
 	}
 }
