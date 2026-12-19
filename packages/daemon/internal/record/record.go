@@ -781,5 +781,4 @@ var TodaysSteps = func() []PlanStep {
 // reads the pull request each selected run names, so no query keeps a state list of its own.
 var implementationMoveStates = []PullRequestState{PullRequestOpen, PullRequestMerged}
 
-// DesignSteps returns each step in the order a deployment gates them.
 func DesignSteps() []DesignStep { return []DesignStep{DesignStepCriteria, DesignStepSpec} }
