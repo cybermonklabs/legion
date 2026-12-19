@@ -705,13 +705,15 @@ func (c *actorRowCase) buildCommentReply(prefix, suffix string) identifierBuiltR
 }
 
 func (c *actorRowCase) buildCommentDelivery(prefix string) identifierBuiltRequest {
+	mark := c.lapseDeliveryTarget()
 	issue := c.seedIssue()
 	commentID, target := c.seedMentionedComment(issue.Key)
-	return c.built(actorRowReq{
+	c.awaitSeededWake(mark)
+	return c.renewDeliveryTarget(c.built(actorRowReq{
 		path:    prefix + "/comments/" + commentID + "/deliveries",
 		body:    map[string]any{"target": target, "delivery": "steer", "actor": c.actorMap()},
 		sources: actorRowCommentSources,
-	})
+	}))
 }
 
 func (c *actorRowCase) buildIssueMessageCreate(prefix string) identifierBuiltRequest {
@@ -724,13 +726,15 @@ func (c *actorRowCase) buildIssueMessageCreate(prefix string) identifierBuiltReq
 }
 
 func (c *actorRowCase) buildMessageDelivery(prefix string) identifierBuiltRequest {
+	mark := c.lapseDeliveryTarget()
 	issue := c.seedIssue()
 	msgID := c.seedTargetedMessage(issue.Key)
-	return c.built(actorRowReq{
+	c.awaitSeededWake(mark)
+	return c.renewDeliveryTarget(c.built(actorRowReq{
 		path:    prefix + "/messages/" + msgID + "/deliveries",
 		body:    map[string]any{"delivery": "steer", "actor": c.actorMap()},
 		sources: actorRowMessageSources,
-	})
+	}))
 }
 
 // deliveryOwnerActor is the clean session that owns attempt 1 for the ordinary form; every other

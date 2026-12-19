@@ -935,6 +935,30 @@ func wtobRewriteStarted(c *identifierWToBCase) bool {
 	return answer["started"] == true
 }
 
+// wtobRewriteCaptured is the events of a started ask rewrite's window that B's answer captures:
+// the one ask.rewriting event the handler appends and publishes
+// (api/ask_rewrite.go:192-200 at B). The run the handler then starts detached from the request
+// (:204) appends, on the server's own context (postContext), which holds no capture of the
+// request, the rewrite's ask.edited on success (runAskRewrite, :320; applyAskRewrite, :541-543;
+// writeAskEdit, api/asks.go:800) or its ask.rewrite_failed (failAskRewrite, :708-716), so such an
+// event of the same ask after the rewriting one is left out. A window holding any other event, or
+// not exactly one ask.rewriting event, keeps every event.
+func wtobRewriteCaptured(events []wtobEvent) []wtobEvent {
+	rewriting := slices.IndexFunc(events, func(ev wtobEvent) bool { return ev.kind == "ask.rewriting" })
+	if rewriting < 0 {
+		return events
+	}
+	ask, _ := events[rewriting].payload["id"].(string)
+	for i, ev := range events {
+		id, _ := ev.payload["id"].(string)
+		run := i > rewriting && ask != "" && id == ask && (ev.kind == "ask.edited" || ev.kind == "ask.rewrite_failed")
+		if i != rewriting && !run {
+			return events
+		}
+	}
+	return events[rewriting : rewriting+1]
+}
+
 // wtobOnRoutes reports whether the case's request is on one of routes, by method and pattern.
 func wtobOnRoutes(c *identifierWToBCase, routes []identifierWToBRouteKey) bool {
 	return slices.Contains(routes, identifierWToBRouteKey{Method: c.Request.Method, Pattern: c.Request.Pattern})
@@ -985,6 +1009,9 @@ func wtobContractWant(c *identifierWToBCase, admits wtobPatterns) (expectedWrite
 	events, err := wtobAppendedEvents(d)
 	if err != nil {
 		return want, "", err
+	}
+	if identifierWToBRoute(c, http.MethodPost, wtobRewriteRoutes...) && wtobRewriteStarted(c) {
+		events = wtobRewriteCaptured(events)
 	}
 	messageTargets := map[string]string{}
 	// A broadcast's write opens each recipient's attempt 1 as pending (api/broadcasts.go:564-566)

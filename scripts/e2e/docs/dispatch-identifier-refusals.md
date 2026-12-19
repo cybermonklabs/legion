@@ -170,6 +170,15 @@ bash "$REMOTE" --ref <sha> --namespace builds-linux --project linux \
   --count 1 -v --out "$TMPDIR/process/watchdog.log"
 ```
 
+The listener timeout's controls (build tag `e2e`, no stack and no input, a shell as the stand-in listener):
+
+```sh
+bash "$REMOTE" --ref <sha> --namespace builds-linux --project linux \
+  --go packages/envoy ./cmd/dispatch --tags e2e \
+  --run '^(TestIdentifierTimedOutListenerCallDumpsThatListenerFirst|TestIdentifierTimedOutCallToAnotherServerTakesNoDump|TestIdentifierListenerOutputScanFailsOnlyWhereHeld)$' \
+  --count 1 -v --out "$TMPDIR/process/listener-timeout.log"
+```
+
 The native GitHub cases' controls of the front scrub, the stand-in's token lifetime, the fixture times and the window copies of a permitted text (build tag `e2e`, no stack and no input):
 
 ```sh
@@ -213,6 +222,24 @@ bash "$REMOTE" --ref <sha> --second-ref 6cece6d2631cdcae657df24b08c873a9acc6e08d
   --namespace builds-linux --project linux --pr-base main --artifacts /work/evidence \
   --sh 'bun install --frozen-lockfile && IDENTIFIER_REFUSALS_GO_TEST_RUN="^TestIdentifierRefusalsLive$/^r4$/^target-read$/^reply-role-holder$" IDENTIFIER_REFUSALS_CAPTURE_MEASURE=100 IDENTIFIER_REFUSALS_EVIDENCE_DIR=/work/evidence LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" bash scripts/e2e/dispatch-identifier-refusals.sh' \
   --out "$TMPDIR/process/reply-capture-measure.log"
+```
+
+The controls of `target-read/moved-role-send`'s tries: its cut check, its background stream read, its miss classes, its hit and its measurement's accounting (build tag `e2e`, no stack and no input):
+
+```sh
+bash "$REMOTE" --ref <sha> --namespace builds-linux --project linux \
+  --go packages/envoy ./cmd/dispatch --tags e2e \
+  --run '^(TestR4NativeMovedRoleCutLandsJustAfterTheTwoClaimReads|TestR4NativeMovedRoleBackgroundStreamInfoIsAMissAloneAfterTheClaimReads|TestR4NativeMovedRoleMissNamesEachMissByItsText|TestR4NativeMovedRoleHitIsTheReconnectWaitByItsText|TestR4NativeMovedRoleMeasureCountsEachTryByItsClass)$' \
+  --count 1 -v --out "$TMPDIR/process/moved-role-controls.log"
+```
+
+The rate of each class of `target-read/moved-role-send`'s tries, 100 tries for each probe, side and holder form (explicitly non-proof; `--pr-base main` makes `B` `main`):
+
+```sh
+bash "$REMOTE" --ref <sha> --second-ref 6cece6d2631cdcae657df24b08c873a9acc6e08d \
+  --namespace builds-linux --project linux --pr-base main --artifacts /work/evidence \
+  --sh 'bun install --frozen-lockfile && IDENTIFIER_REFUSALS_GO_TEST_RUN="^TestIdentifierRefusalsLive$/^r4$/^target-read$/^moved-role-send$" IDENTIFIER_REFUSALS_CAPTURE_MEASURE=100 IDENTIFIER_REFUSALS_EVIDENCE_DIR=/work/evidence LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" bash scripts/e2e/dispatch-identifier-refusals.sh' \
+  --out "$TMPDIR/process/moved-role-measure.log"
 ```
 
 ## Shards and the union
@@ -491,6 +518,11 @@ From the start of `TestIdentifierRefusalsLive` (`identifierArmWatchdog`) until t
 It writes every goroutine's stack (`runtime/pprof`'s goroutine profile at debug 2) to `goroutines-<unix seconds>.txt` in the evidence directory, then to standard error, then prints `--- FAIL: TestIdentifierRefusalsLive (identifier refusals watchdog: no byte reached standard output or standard error for <silence> (bound 10m0s); last case mark case=<case> phase=<phase>; every goroutine's stack is in <file>)`, whose case and phase are the ones the mem line would print, and ends the process with status 1.
 It gives the two outputs a minute at most (`identifierWatchdogWriteBound`), so a standard output that takes no write, which stalls the reader and so is a silence too, still ends the run, with the file as its record.
 `TestIdentifierWatchdogNamesASilentRun`, `TestIdentifierWatchdogHearsARunThatKeepsPrinting` and `TestIdentifierWatchdogEndsARunWhoseOutputBlocks` hold the watchdog to that on a short bound, with the end of the process replaced so that the test goes on.
+Every harness call to a native listener that fails ends in `identifierListenerCallFailure`: each one `doHTTPRequest` sends, the role cases' forward of Dispatch's role read (`r4NativeRoleRig`), and the last read of each listener readiness poll.
+Where the call timed out, it first sends SIGQUIT to that listener's own process, by the pid of the process the harness started (`newNativeListenerProcess`), on which the Go runtime writes every goroutine's stack to the listener's stderr and exits with status 2.
+It keeps what the listener wrote after the signal in `private-stderr-listener-<label>-goroutines-<n>.log` in the private store, or logs it in the test's log where the run keeps no private store, and only then fails once, naming the call, the listener and its pid.
+The listener has then ended, so a later call to it fails naming that dump, and the later cases on its stack fail too.
+`TestIdentifierTimedOutListenerCallDumpsThatListenerFirst` and `TestIdentifierTimedOutCallToAnotherServerTakesNoDump` hold it to that against a stand-in listener that never answers.
 On a `B` or `H` database cloned from `W`'s, `quiesce` also waits for the BM25 count fill to record itself done (`search_items_bm25_fill.done`, `identifierBM25FillBusy`), for at most a minute, and fails naming that table past it.
 On a `B` or `H` database, `quiesce` also waits until no check state mark is due (`check_states_owed` rows with `due_at <= now()`, `identifierCheckStatesOwedBusy`), and fails naming that table and the count past its bound: a write to a table a check state is computed from inserts its issue's mark in the writer's own transaction, and the check states settler every `B` and `H` process runs deletes it in a pass at most a second later, so a window that closed first would hold the mark; `W` has no such table, so nothing is waited for there.
 On a stack where each runs, `quiesce` also waits until the keyword fill's cursor (`search_text_versions_fill.event_id`, `identifierKeywordFillBusy`) and the Legion facts loop's events cursor (`issue_facts_cursor` row `events`, `identifierLegionFactsBusy`) stand at or past the newest event, each for at most a minute (`identifierKeywordFillBound`, `identifierLegionFactsBound`), and fails naming the cursor and both event ids past it, since the table guard holds both cursors at or past every event a window wrote (`identifierCursorViolations`).
@@ -513,6 +545,8 @@ A settle that readies a window starts waiting for each document compaction the s
 A document only an earlier process wrote, or only a load noted, is compacted by no queue of the serving process, and is not waited for.
 It also waits for the compaction the eviction of a document's room makes: ygo's idle sweeper evicts a room a minute to a minute and a half after its last write (`roomIdleTimeout` and its sweep every 30 s), and the eviction folds, under the 2-minute tail rule, every row a tail old then (`servicePersistenceAdapter.Compact`).
 A document the serving process wrote, two of whose rows are a tail old by the earliest eviction moment, is owed from when that moment falls within the lead, is expected by the latest moment, and is held to the same grace (`identifierNextCompaction`); the settle reads the last write from that process's own rows, as for the queue.
+A document two of whose rows are a tail old only by the latest eviction moment is folded only where the sweep comes late enough, and a room the sweep evicted sooner folds nothing and leaves no trace, so that document is owed alike from when the earliest moment falls within the lead, and is waited for until its fold lands or until 5 s past the latest moment, by which the sweep has evicted its room (`identifierRoomEvictionSlack`), and then ends without failing.
+An accepted suggestion's window on `B`, which waits about 10 s for the search coverage fold before it closes, can otherwise meet the eviction of a room an earlier case wrote a minute and a half before, which `TestIdentifierCompactionWaitWaitsOutARoomEvictionThatMayFold` holds the wait to.
 Each compaction it waits for must land by its own due moment plus a minute (`identifierCompactionGrace`), its due moment read when the settle first found it owed, so one already more than a minute overdue fails at once; one still owed past that fails the settle naming the document's artifact id, its due moment and how far past it the settle is (`identifierCompactionWait`).
 The whole wait must also end by the latest due moment of any compaction at its start plus a minute, since no request runs during a settle to write another document, and a wait past that fails naming each compaction still owed.
 A run of documents falling due less than the lead apart keeps the settle busy for as long as the run lasts, each compaction landing on time; the time the settle waits on compactions alone counts against no other work's 20 s deadline, and every other kind's busy time counts in full (`identifierSettleBudget`).
@@ -643,11 +677,20 @@ The plan restarts each side once, before the ninth reason, and `TestIdentifierR4
 `roster/lifetime` stops its process while the agents read's shared fetch is held at the listener hook: the case waits until the hook holds the read, stops the process, waits until the stop has ended the held read there, and only then lets later reads through, so each side's outcome, its status and call count, is what a stop makes of a held read and compares exactly; a read the hook does not hold before the stop, or a stop that does not end it, fails the case's setup by name.
 `delivery-title/resolve-error` writes one comment as the person on `W`, `B` and `H` before its first window, so every side's stack holds the person graph node a comment's author takes before any window, whatever earlier cases left there.
 `target-read/moved-role-send` cuts the listener's NATS connection just after the proxy relays the answers to the role's two claim reads, so that the holder's session read starts on a reconnecting connection.
-The cut misses that read about a third of the time, so each side's native probe takes up to 10 tries on its stack and its Dispatch drive up to 14, each on a stack of its own (`r4NativeMovedRoleCutTries`, `r4NativeMovedRoleDispatchTries`).
-Each try's proxy record must show the cut just after those two answers with nothing in flight (`r4NativeMovedRoleCutLanded`).
+Which answer a try gets is decided inside the listener, so each side's native probe takes another try on its stack after a miss it names, and its Dispatch drive another on a stack of its own, within `r4NativeMovedRoleCutTries` and `r4NativeMovedRoleDispatchTries` tries.
+Each budget is the smallest count n for which the worst miss rate measured for its probe over every side and holder form, to the power n, is below 1e-6.
+Each try's proxy record must show the cut just after those two answers, with no other read answered after the first claim read and none in flight (`r4NativeMovedRoleCutMisplaced`), and a failed check names the read that broke it.
+The send's own reads, at `W` and `B` alike, are the role's claim from the role bucket stream's leader, read twice, and then the holder's session record from the session bucket stream's leader, the target read; the route reads nothing before the first.
+The check sets aside only the reads `r4NativeMovedRoleOffPathReads` names, each with the worker that makes it: the selection bucket's cutover marker, which the marker gate's reconnect hook reads on each new connection, so a try's cut can find the previous try's reconnect still reading it.
+One record the check fails is a miss instead, `background-stream-info` (`r4NativeMovedRoleBackgroundStreamInfo`): the cut just after those two answers with one request alone in flight, a read of a stream's state with no body, of the role, session, interest or known-session bucket's stream, which each of the listener's watchers reads every 2 seconds, or of the notification stream, which its stream keeper reads every 30 seconds and its read of the stream's subjects every 60 seconds (`r4NativeMovedRoleBackgroundStreamInfos`).
+Such a try takes another try within the budget whatever the listener answered, and no judgment rests on it; a read of any other stream's state, one with a body, or a second request in flight still fails the check by name.
 A try wins where the listener's own answer to the send is the reconnect wait by its whole text, with the holder as the build shows it or as it is (`r4NativeMovedRoleHit`), so a holder that leaked reaches the case's scans and comparisons; in the Dispatch drive that answer decides, not the error Dispatch stores in its own words.
-A try is retried only where that answer is one of the five misses `r4NativeMovedRoleMiss` names by each build's own text; any other record or answer fails the case at once, naming the text with the holder's tokens masked.
+A try is retried only where its record is that miss or its answer is one of the five misses `r4NativeMovedRoleMiss` names by each build's own text; any other record or answer fails the case at once, naming the text with the holder's tokens masked.
 Each miss is logged as `r4-cut-miss:` with its side, probe, stack, try, class, its text's digest and the proxy's record, and each win as `r4-cut-tries:` with the tries it took.
+Under `IDENTIFIER_REFUSALS_CAPTURE_MEASURE=<n>` (below), each side's native probe makes n tries on its stack and its Dispatch drive n tries, each on a stack of its own, for each holder form before its budgeted tries, and a hit does not end them (`r4NativeMovedRoleMeasure`).
+Each measuring try is classed as the hit, `reconnect-wait`, as `background-stream-info` by its record, or as the miss its text names (`r4NativeMovedRoleTryClass`), and a cut that fell elsewhere or an answer that names neither fails the case at once, as it does a budgeted try.
+Each is logged as `r4-capture-measure-try:` with its side, form, probe, stack, try, class, status, its text's digest and the proxy's record, and one `r4-capture-measure:` line per side, form and probe gives the tries and the count of each class.
+The measuring tries record nothing the case compares, and the probe then makes its budgeted tries as it does without them.
 `target-read/reply-role-holder` needs the listener's own answer to Dispatch's kept-role read (`keptRoleHolder`) to be the session read's reconnect wait, and which answer that read gets is decided inside the listener, after the last byte the NATS stand-in relays.
 With the bus cut just after the read's claim read is answered, nats.go marks its connection down only once its read loop meets the close, while the claim's answer reaches the role read on another goroutine.
 Where the connection is marked down after that answer and before `Refresh` reads its state, the session read waits for the reconnect, the hit; where `Refresh` reads its state first, a holder nats.go's key alphabet refuses is read as not found with nothing sent, the lapsed holder's 404, unless the read's wait sees the drop before that local refusal comes back and answers the read as lost, and a holder it takes is read on the dropped connection and lost, or is refused at its send where nats.go marks the connection down between that read of its state and the send; where the connection is marked down before the claim's answer reaches the read, the claim read is lost.
@@ -671,6 +714,7 @@ Public logs and manifests print only synthetic case/field identifiers, statuses,
 Protected lone-CR identifier side tokens never appear in public output or leak summaries.
 
 Every Dispatch process and API-host harness of an enforcement build (`H`, or `P` in production mode) has its whole stderr scanned once it has exited at its stack's stop, a process a relaunch replaced included, for the side tokens of every lone-CR identifier the run sent or seeded; `W` and `B` are unprotected baselines and are not scanned.
+Each native listener's output, `W`'s and `B`'s as well, is scanned for the same tokens once the test that started the listener has ended, and the scan logs its counts as `scanned listener-<label> output:` and fails nothing: a listener's output is diagnostic evidence outside the leak scan's scope (`identifierListenerStderrHeld`, `TestIdentifierListenerOutputScanFailsOnlyWhereHeld`).
 Each request `sendBuiltWitnessed` sends with a lone CR in its percent-decoded target, raw in its body or as a `\r` escape in a JSON body records its `SideTokens`, and a case records what it seeds another way, a stored row, listener state or a request it sends itself (`identifierSharedRig.protectTokens`).
 An ordinary, LF or CRLF request records none: its tokens are its own, and `H` logs that accepted value as it logs any other.
 So the scan also reads every line logged after a request's own log slice ends, such as outbox, delivery and settlement work.
@@ -766,6 +810,15 @@ A value binds only through the answer comparison's already verified ID and times
 A notification's `source_event_id` and `trace_id`, but for a keyed wake report's, bind as draws of its envelope only where its `event_id` binds from a delivery row, each has `id.New`'s form and no other call or row of its side holds it, and a blob call's `Amz-Sdk-Invocation-Id` binds one to one per paired operation where it is a UUID under the call's valid signature and only one operation's attempts carry it.
 A keyed wake report's `trace_id`, the one value of the report that `B`'s and `H`'s listener draws, binds as that report's draw only where its `event_id` binds by `keyedEventID` as above, both have `id.New`'s form and each side's capture holds it in that report's own copies alone, the notifications on a wake subject with its `event_id`; `W`'s listener draws each id of a wake itself, so a `W` side's wake binds by neither rule.
 In a `W`-to-`B` comparison, the `trace_id` of each wake report of `W`'s form binds to that of the report of `B`'s form that reports the same thing, its first copy's subject and its payload but for its `at`, where each window holds exactly one report that reports it, both have `id.New`'s form and differ, and each side's capture holds its draw in that report's own copies alone (`bindWakeTraces`).
+On `POST /api/v2/messages/{id}/deliveries` and `POST /api/v2/comments/{id}/deliveries` a Retry sends the delivery's message again under its first send's key, so a target with no entry owes the same agent wake at both sends: `W` stores a fresh report at each, and `B`'s stream keeps only the first under its one key (`agentWakeID`).
+Where `B`'s window holds no wake there, `WB-15` takes out the one agent wake report, of kind `agent_message` as each build names it (`identifierAgentWakeKind`), of the delivery's target in `W`'s window, lowering `W`'s stream head by one, only where `B`'s stream held at the window's close exactly one report on `notifications.legion.wake` whose `Nats-Msg-Id` is `legion.wake.agent.<session>.agent.<session>.<idempotency key>`, built from `B`'s own delivery row and, for a comment, the mode its `comment_mentions` row records, at or below `B`'s stream head at the window's opening (`wtobWB15DeliveryRetry`).
+A window in which the listener answered a send with a wake owed, a 404 `no live session` or a 200 with state `stopped` and recipient_state `gone` (`identifierSendOwesWake`), waits before its wakes settle until the stream has acknowledged the publish of each owed wake's agent report on the shared wake subject, as stored or as a duplicate, for at most `identifierOwedWakeBound` and no longer than its span's bound, and fails, named, where one is not (`awaitOwedWakes`, `identifierWakesUnacked`).
+Its delta carries each wake publish of the window with the stream's reply and each stored copy of an owed wake (`WakePublishes`, `StoredWakes`), which no comparison reads.
+So that a delivery's wake does not hang on how long its stack has run since it registered the target, a v1 delivery case registers its target again just before its window and requires the registry to read it live, and a v2 delivery case has its target reaped before its seeds (`identifierDeliveryTargetStep`).
+That reap first waits until the target's consumer stands, for at most `identifierConsumerRestartBound`, since the target's relay deletes that consumer and creates it again each time it restarts it holding frames the target never answers (`identifierAwaitConsumer`).
+It then rewrites the target's record at its revision with only `updated_at` moved past the listener's gone horizon, waits for the listener's own reaper to delete the record, write the resume floor and then delete the consumer, for at most `reapBound`, logs both waits and the relay's restarts on a `target-lapse` line, and requires the registry read with `include=unresponsive` to answer 404 (`lapseListenerSession`, `lapseDeliveryTarget`).
+A delete advisory of the consumer before the floor is a relay restart's, and the consumer counts as deleted only where a read at the floor or at a delete advisory after it finds none (`identifierReapWatch`).
+The seeds then send to the target unregistered, and the case waits for the seeded send's wake to be acknowledged before its window opens (`awaitSeededWake`).
 What a request's own credential writes binds to that side's own credential.
 The one `dpop_proofs` row each side's request inserted pairs with the other side's where their `htu` values are equal once every pair the binder already holds is put for its counterpart, as the raw comparison reads a string carrying bound ids, since an `htu` holds the request's path and the path can carry a generated id of each side's own; an `htu` that differs anywhere outside a bound pair names another request, and no signature pairs a proof.
 The pair's `jti` values, with its `htu` values where they differ, are the row's identity, and its `expires_at` binds as the expiry of that own proof, which the capture holds it to.
@@ -859,6 +912,7 @@ A comparison whose answers the store cannot write differs (`kind=private-answers
 The files hold fixture values and synthetic credentials, and stay in the evidence directory, never in a public record.
 Each `W` stack's stop keeps the whole stderr of each of its processes, a relaunch's replaced ones and the legacy `W` seeding's among them, in `private-stderr-<role>-<n>.log`, mode `0600`, so a registry row a later window prunes names the process that registered it.
 The keyed seeder keeps the stderr of the `W` process it kills the same way, in `private-stderr-W-aux-abandoned-status-change-<n>.log`.
+Each native listener keeps its whole output, scanned as [Synthetic evidence output format](#synthetic-evidence-output-format) says, in `private-stderr-listener-<label>-<n>.log` once the test that started it has ended, where `<label>` is its stack's role or an R4 stack's own name, so a listener that stopped answering leaves its log.
 `TestIdentifierComparisonsRejectUnexplainedValues/difference-inventory-records-without-protected-values/private-answers-keep-every-comparison's-answers-byte-for-byte` and `.../private-store-keeps-each-w-process's-whole-stderr` read them back.
 
 ## Recovery exercise
