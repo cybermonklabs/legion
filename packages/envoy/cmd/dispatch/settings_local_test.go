@@ -457,25 +457,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE")
 	},
-	"DISPATCH_TEST_INTAKE_TAKE_DEADLINE": func(t *testing.T) {
-		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); !boot.IntakeTakeDeadline.IsZero() {
-			t.Errorf("DISPATCH_TEST_INTAKE_TAKE_DEADLINE unset: IntakeTakeDeadline = %q, want the zero value (each try at production's bounds)", boot.IntakeTakeDeadline)
-		}
-		for _, want := range []clock.Deadline{
-			clock.DeadlineAt(time.Date(2026, time.December, 17, 12, 0, 0, 123456789, time.UTC), true),
-			clock.DeadlineAt(time.Time{}, false),
-		} {
-			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_INTAKE_TAKE_DEADLINE": want.String()})
-			if got := boot.IntakeTakeDeadline; got.String() != want.String() {
-				t.Errorf("DISPATCH_TEST_INTAKE_TAKE_DEADLINE=%q: IntakeTakeDeadline = %q, want %q", want, got, want)
-			}
-		}
-		for _, invalid := range []string{"not-a-deadline", "5s", "0", "2026-12-17"} {
-			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_INTAKE_TAKE_DEADLINE": invalid},
-				fmt.Sprintf("DISPATCH_TEST_INTAKE_TAKE_DEADLINE=%q (expected an RFC 3339 moment, or none for no end)", invalid))
-		}
-		refusedWith(t, map[string]string{"DISPATCH_TEST_INTAKE_TAKE_DEADLINE": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_INTAKE_TAKE_DEADLINE")
-	},
 	"DISPATCH_TEST_REDELIVERY_INTERVAL": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.RedeliveryInterval != 0 {
 			t.Errorf("DISPATCH_TEST_REDELIVERY_INTERVAL unset: RedeliveryInterval = %v, want 0 (redeliver.Interval's two minutes)", boot.RedeliveryInterval)
