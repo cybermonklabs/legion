@@ -569,32 +569,40 @@
 // and TestTheInboxsLockWaitsKeepItsOwnBound hold that a transaction's own bound still ends its lock
 // waits.
 //
-// TestEveryLockOnlyStatementWaitsThroughTheLockWaitHelpers, in
-// internal/dispatch/api/lock_wait_guard_test.go, holds the server's source to this section.
-// A statement that it reads as taking a lock that waits must reach Postgres through one of the
-// helpers above, which it checks at the calls that carry the lock, or stand on its named list of
-// exemptions under an entry that names that statement with its reason, such as the reasons this
-// section gives. A new lock that does neither fails the test, in an exempt function as anywhere else.
+// The code-rule analyzer lockwaits (internal/lint/lockwaits), which //packages/envoy:code_rules_vet
+// runs, holds the server's source to this section. A statement that it reads as taking a lock that
+// waits must reach Postgres through one of the helpers above, which it checks at the calls that
+// carry the lock, or stand on its named list of exemptions (lockwaits.Exemptions) under an entry
+// that names that statement with its reason, such as the reasons this section gives. A new lock
+// that does neither fails the vet, in an exempt function as anywhere else. Each package that holds
+// a helper site (lockwaits.HelperSites) declares, in a test file of its own, a test whose name ends
+// in PastTheRolesDefault.
 //
-// The test reads a lock spelled in a literal, in a chain of literals and constants, in a
-// fmt.Sprintf, or in a chain that concatenates a local that its function declares once and sets
-// only from literals or constants, once for each value the local can take. It also reads a
-// statement whose only work is to call a function of the server's migrations whose body does
-// nothing but take a lock that waits, such as public.priority_members_lock(). It misses these forms:
+// The analyzer reads a lock spelled in a literal, in a chain of literals, constants and
+// package-level string variables, in a fmt.Sprintf, or in a chain that concatenates a local that
+// its function declares once and sets only from literals or constants, once for each value the
+// local can take. It also reads a statement whose only work is to call a function of the server's
+// migrations whose body does nothing but take a lock that waits, such as
+// public.priority_members_lock(): go vet gives it no SQL file, so it reads those functions from
+// lockwaits.LockFunctions, which TestTheLockFunctionsAreTheLockWaitsAnalyzersList
+// (internal/dispatch/api/lock_wait_functions_test.go) holds to the migrations. It misses these
+// forms:
 //
 //   - A bare lock and a name, with no mode, no table and no semicolon (or after another statement,
 //     with no mode and no table): `lock issues` reads the same as English such as `lock owners`.
 //   - `"lock table " + name` with no mode: it renders as `lock table` and a gap, which reads the same
 //     as internal/pgmigrate's own statement-kind text `lock table`.
-//   - A lock clause held in a variable that the scan cannot fold (one set from a call, a parameter,
-//     a range variable, or +=, or passed to fmt.Sprintf), or split across calls such as
+//   - A lock clause held in a variable that the analyzer cannot fold (one set from a call, a
+//     parameter, a range variable, or +=, or passed to fmt.Sprintf), or split across calls such as
 //     strings.Builder or strings.Join rather than concatenation: it renders as a gap or as separate
 //     literals, because its text is known only at run time.
 //   - An advisory or row lock written without select or perform (such as
 //     `values (pg_advisory_xact_lock(…))` or `table t for update`), an owner_lock call whose mode is
 //     not a literal 'exclusive' or 'shared', or a lock in a Go string literal broken by a SQL
-//     comment: the Go scan requires select or perform beside those clauses, matches only literal
+//     comment: the analyzer requires select or perform beside those clauses, matches only literal
 //     owner_lock modes, and does not strip SQL comments from Go strings.
+//   - A lock in a file whose build constraints leave it out of every linux tag set code_rules_vet
+//     vets: go vet gives the analyzer no such file.
 //   - A lock-only function in a schema other than public or none, or with a double-quoted name or
 //     a $ in its name: the migration scan reads only unquoted names in schema public or with no
 //     schema.
@@ -627,7 +635,7 @@
 // (20261206010100_priority_members_fields.up.sql) has a lock-only body with control flow
 // (if … else). Only trigger functions call it, directly or through priority_members_trigger_lock,
 // so no statement that the server's Go code sends takes its lock past the helpers. The server's code
-// holds none of these forms; review, not this test, holds a new one to the rule.
+// holds none of these forms; review, not this analyzer, holds a new one to the rule.
 //
 // # Caller share of database time
 //

@@ -26,6 +26,8 @@ const (
 	// lockWaitPastTheDefault is how long the holder keeps the lock once the waiter has queued
 	// behind it: past lockWaitRoleDefault, so a wait that default bounded ends first.
 	lockWaitPastTheDefault = 500 * time.Millisecond
+	// lockWaitSpanWhy is why a holder keeps the lock past the default with a span (testwait.Span).
+	lockWaitSpanWhy = "no state shows whether the role's default statement_timeout will cut a wait that queued behind the lock, since the waiter stays queued either way; synctest.Wait does not reach a Postgres backend; and the one later action, the holder's release, ends the wait, so the holder keeps the lock past that default before it lets go"
 )
 
 // Each owner lock that waits, the machine-login approvals' lock, a write phase's lock wait
@@ -152,7 +154,7 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 				}
 				return queued, queued
 			})
-			time.Sleep(lockWaitPastTheDefault)
+			testwait.Span(t, lockWaitPastTheDefault, lockWaitSpanWhy)
 			if err := holder.Commit(ctx); err != nil {
 				t.Fatalf("let the lock go: %v", err)
 			}
@@ -557,7 +559,7 @@ func assertLockWaitLiftsDefault(t *testing.T, holderPool *Pool, waiterConn lockW
 		}
 		return queued, queued
 	})
-	time.Sleep(waitPast)
+	testwait.Span(t, waitPast, lockWaitSpanWhy)
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("let the lock go: %v", err)
 	}

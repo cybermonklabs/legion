@@ -268,8 +268,7 @@ func migrateBehindAHolder(t *testing.T, s *Store, set fstest.MapFS, held time.Du
 		}
 		return struct{}{}, waiting
 	})
-	// The holder answers late on purpose: the wait behind it outlasts the role's default.
-	testwait.Pause(held)
+	testwait.Span(t, held, "no state shows whether the role's default statement_timeout will cut the migration's wait behind the holder, since it stays queued either way; synctest.Wait does not reach a Postgres backend; and the one later action, the holder's commit, ends the wait, so the holder answers late on purpose, past that default")
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("commit the holder's write: %v", err)
 	}

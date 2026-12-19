@@ -92,6 +92,14 @@ var deletedTests = []deletedTest{
 	{"internal/dispatch/docs/block_index_writers_test.go", "TestTheIndexPassesAreStoreWritersAndNoRepairExists", "indexwriters"},
 	{"internal/dispatch/graphstore/lock_order_test.go", "TestEveryStoreWriteTakesOneLockOrder", "lockorderdoc"},
 
+	// The lock-wait guard, which read the server's source with the module scan: its inventory, its
+	// controls and its spellings of a table lock.
+	{"internal/dispatch/api/lock_wait_guard_test.go", "TestEveryLockOnlyStatementWaitsThroughTheLockWaitHelpers", "lockwaits"},
+	{"internal/dispatch/api/lock_wait_guard_test.go", "TestTheLockWaitGuardSeesAPlantedLock", "lockwaits"},
+	{"internal/dispatch/api/lock_wait_guard_test.go", "TestTheLockWaitInventoryReadsEachSpellingOfATableLock", "lockwaits"},
+	{"internal/dispatch/api/lock_wait_spelling_test.go", "TestTheLockWaitGuardSeesATableLockSpelledWithoutTable", "lockwaits"},
+	{"internal/dispatch/api/lock_wait_spelling_test.go", "TestTheLockWaitGuardSeesATableLockWithARuntimeNameASemicolonOrAStatementBeforeIt", "lockwaits"},
+
 	// The import rule of specgraph, which go list -deps checked.
 	{"internal/dispatch/specgraph/imports_test.go", "TestSpecgraphReachesNoStore", "specgraphimports"},
 }

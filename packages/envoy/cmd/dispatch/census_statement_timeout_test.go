@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -60,7 +59,7 @@ func TestTheDecisionsCensusRunsWithNoStatementTimeout(t *testing.T) {
 	if early, answeredFirst := storetest.WaitForQueuedBehind(t, holder, pid, answered); answeredFirst {
 		t.Fatalf("the decisions census answered %v before it queued behind artifact_versions", early.err)
 	}
-	time.Sleep(storetest.LockWaitPastTheDefault)
+	storetest.HoldPastTheDefault(t)
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("let artifact_versions go: %v", err)
 	}
