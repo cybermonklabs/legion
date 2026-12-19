@@ -98,10 +98,17 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			return err
 		}},
 		{"table edit prevalidation", func(ctx context.Context, service *Service, artifactID, headingID string) error {
+			tx, err := service.store.Pool.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback(ctx)
+			joined, ledger := service.Join(ctx, tx)
+			defer ledger.Discard()
 			// The heading is no table, so the check refuses the operation after it has read the tree.
-			_, err := service.prevalidateLiveOperations(ctx, artifactID, []model.EditOp{
+			_, err = service.prevalidateLiveOperations(joined, tx, artifactID, []model.EditOp{
 				{Op: "delete_row", Block: headingID, Index: json.RawMessage("1")},
-			})
+			}, nil, model.Actor{})
 			if err == nil {
 				return errors.New("deleting a heading's row was not refused")
 			}
@@ -530,13 +537,14 @@ func runPeerRounds(t *testing.T, service *Service, serverURL, artifactID string,
 	peer := connectWriter(t, serverURL, artifactID, "alice")
 	fragment := peer.Doc.GetXmlFragment(fragmentName)
 	stopped := make(chan struct{})
-	first := make(chan struct{})
+	first, ended := make(chan struct{}), make(chan struct{})
 	var wrote sync.Once
 	var done sync.WaitGroup
 	value, _ := typists.LoadOrStore(artifactID, new(atomic.Int64))
 	typing := value.(*atomic.Int64)
 	typing.Add(1)
 	done.Go(func() {
+		defer close(ended)
 		for {
 			for _, change := range round(fragment) {
 				select {
@@ -584,8 +592,10 @@ func runPeerRounds(t *testing.T, service *Service, serverURL, artifactID string,
 	})
 	select {
 	case <-first:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("the peer sent no %s", label)
+	case <-ended:
+		t.Fatalf("the peer stopped writing before it sent a %s", label)
+	case <-testwait.Context(t).Done():
+		t.Fatalf("the peer sent no %s by the test's give-up", label)
 	}
 	waitFor(t, 10*time.Second, "the room to load", func() bool {
 		return service.srv.GetDoc(artifactID) != nil

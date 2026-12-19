@@ -73,11 +73,12 @@ type startupState struct {
 	signingKey      auth.SigningKeys
 	sessions        *peoplestore.PgSessionStore
 	requestIdentity identity.Identity
+	identityCache   *identity.Cache
 	broker          *events.Broker
 	documentService *docs.Service
 	specForm        api.SpecForm
 	decisionStep    *docs.DecisionStep
-	serviceTokens   *oidc.LazyVerifier
+	serviceTokens   *oidc.VerifierSet
 	embedder        embed.Embedder
 	gitHubCalls     *githubrate.Counter
 	answersLatency  *sessionanswers.Latency

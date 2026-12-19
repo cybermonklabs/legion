@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "testlimits",
@@ -6,4 +6,15 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/testlimits",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/dispatch/store"],
+)
+
+go_test(
+    name = "testlimits_test",
+    srcs = ["ci_settings_test.go"],
+    data = [
+        "//.github/scripts:postgres-service-settings.sh",
+        "//bazel/postgres:pg_server.sh",
+        "//scripts/e2e/lib:daemon-go-job-run.sh",
+    ],  # keep
+    embed = [":testlimits"],
 )

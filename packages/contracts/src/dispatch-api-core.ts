@@ -267,11 +267,9 @@ export const ProjectSchema = z
      *  role-holder publication passes only on a credential that proves
      *  `legion-daemon:<project>`. Off by default. Dispatch always answers it. */
     proven_sessions: z.boolean(),
-    /** The project's delivery-rank setting. Older events and servers omit it. */
-    rank_order: z.enum(["priority_first", "board_rank_alone"]).optional(),
-    /** The project's delivery-rank revision, which a change of its rank setting or visibility
-     *  advances: 0 for a project whose setting and visibility never changed. Older events and
-     *  servers omit it. */
+    /** The project's delivery-rank revision, which a change of its visibility, or of the rank
+     *  setting the delivery-rank cutover stores, advances: 0 for a project whose setting and
+     *  visibility never changed. Older events and servers omit it. */
     rank_revision: z.number().int().nonnegative().optional(),
     created_at: z.string(),
   })
@@ -440,3 +438,15 @@ export const ProjectAccessChangedEventPayloadSchema = z
 export type ProjectAccessChangedEventPayload = z.output<
   typeof ProjectAccessChangedEventPayloadSchema
 >;
+
+/** `access_group.changed`: one access group was made, had its owner or members written, or was
+ *  deleted. It names the group and which of the three writes it was, and carries no owner and no
+ *  member: a reader that needs them reads the group. A group belongs to no project, so the event
+ *  names no owner (`issue_key` null, `project` empty), wakes nobody (`notify` false) and the
+ *  outbox publishes it on no subject. Strict: the Go writer (`AccessGroupEventPayload` in
+ *  `packages/envoy/internal/dispatch/model`) emits exactly these two fields. */
+export const AccessGroupChangedEventPayloadSchema = z
+  .strictObject({ name: z.string(), change: z.enum(["created", "updated", "deleted"]) })
+  .readonly();
+
+export type AccessGroupChangedEventPayload = z.output<typeof AccessGroupChangedEventPayloadSchema>;

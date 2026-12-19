@@ -67,15 +67,14 @@ const (
 
 // marksRig is a server of its own on a database of its own, with project ACME, whose default
 // repository is marksOwnRepo, and its issues ACME-1, ACME-2 and so on. A row's seed keeps what its
-// write needs in document and result. settler, and stored, the log of what its settles stored,
-// are nil but in a rig that settles (newSettlingMarksRig).
+// write needs in document and result. settler is nil but in a rig that settles
+// (newSettlingMarksRig).
 type marksRig struct {
 	handler  http.Handler
 	database *store.Store
 	document string
 	result   string
 	settler  *checkStatesSettler
-	stored   *storedChanges
 }
 
 // newMarksRig is a marksRig holding issues ACME-1 to ACME-<issues>, filed in that order.
@@ -850,21 +849,7 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 
 	t.Run("the backfill marks each issue holding an open attributed or linked head", func(t *testing.T) {
 		t.Parallel()
-		ctx := context.Background()
-		before := checkStatesBackfillVersion - 1
-		database := storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (before the check states backfill)", before),
-			func(databaseURL string) error {
-				earlier, err := store.Open(ctx, databaseURL)
-				if err != nil {
-					return fmt.Errorf("open the database: %w", err)
-				}
-				defer earlier.Pool.Close()
-				return earlier.MigrateThrough(ctx, before)
-			})
-		seed := []struct {
-			sql  string
-			args []any
-		}{
+		database := migratedOver(t, checkStatesBackfillVersion-1, "the check states backfill", []seedStatement{
 			{`insert into projects (key, name, default_assignee, default_repo) values ('ACME', 'Acme', 'alice', $1)`,
 				[]any{marksOwnRepo}},
 			{`insert into issues (key, project_key, number, title, created_by, rank) values
@@ -880,18 +865,7 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 			{`insert into issue_external_links (issue_key, url, kind) values
 				('ACME-2', 'https://github.com/' || $1 || '/pull/71', 'url'),
 				('ACME-4', 'https://github.com/' || $1 || '/pull/73', 'url')`, []any{marksLinkedRepoCased}},
-			// The owe triggers are older than the backfill, so the seed marked its issues: the row
-			// reads the backfill's marks alone.
-			{`delete from check_states_owed`, nil},
-		}
-		for _, statement := range seed {
-			if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
-				t.Fatalf("seed the issues and their heads as the release before the backfill left them: %s: %v", statement.sql, err)
-			}
-		}
-		if err := database.Migrate(ctx); err != nil {
-			t.Fatalf("migrate through the backfill: %v", err)
-		}
+		})
 		requireMarks(t, marksAfter(t, database, 0), []string{"ACME-1", "ACME-2"}, []string{"ACME-3", "ACME-4"})
 	})
 
@@ -1036,4 +1010,38 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 			return marks, marks[0] > 0 && marks[1] > 0
 		})
 	})
+}
+
+// seedStatement is one statement migratedOver seeds a database with, and its arguments.
+type seedStatement struct {
+	sql  string
+	args []any
+}
+
+// migratedOver is a database migrated by this tree's runner through before, the last migration
+// ahead of the one named by what, seeded with seed as the release before it left the database, and
+// then migrated the rest of the way. The owe triggers are older than the migrations these tests
+// read, so the seed marks its issues; those marks are deleted before the rest runs, so
+// marksAfter(database, 0) reads the marks the rest left alone.
+func migratedOver(t *testing.T, before int, what string, seed []seedStatement) *store.Store {
+	t.Helper()
+	ctx := context.Background()
+	database := storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (before %s)", before, what),
+		func(databaseURL string) error {
+			earlier, err := store.Open(ctx, databaseURL)
+			if err != nil {
+				return fmt.Errorf("open the database: %w", err)
+			}
+			defer earlier.Pool.Close()
+			return earlier.MigrateThrough(ctx, before)
+		})
+	for _, statement := range append(seed, seedStatement{sql: `delete from check_states_owed`}) {
+		if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
+			t.Fatalf("seed the database as the release before %s left it: %s: %v", what, statement.sql, err)
+		}
+	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("migrate through %s: %v", what, err)
+	}
+	return database
 }
