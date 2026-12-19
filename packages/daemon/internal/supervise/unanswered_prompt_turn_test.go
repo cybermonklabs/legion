@@ -361,3 +361,57 @@ func TestALateRefusalOfAnEarlierUnansweredSendLeavesTheNewerSendsMark(t *testing
 		})
 	}
 }
+
+// An earlier send of the task may have been acknowledged, and then refused busy, before the send
+// that went unanswered. The unanswered send's late refusal still ends its mark: it names a prompt
+// that was never acknowledged, so it is no other send's refusal of the acknowledged one, and a turn
+// that starts after it, naming no prompt, is the agent's own. The control row has no earlier
+// acknowledgement.
+func TestAnUnansweredPromptsLateRefusalEndsItsMarkAfterAnEarlierAcknowledgedSend(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		earlierAck bool
+	}{
+		{name: "no earlier send was acknowledged", earlierAck: false},
+		{name: "an earlier send of the task was acknowledged, then refused busy", earlierAck: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := adoptingHarness(t)
+			servingEntryOne(t, h)
+
+			if tc.earlierAck {
+				h.must(RequestDeliver{Claim: testToken, Task: "implement the plan again", Phase: phase.Implementing, Generation: 7, Entry: 2})
+				task := h.pending()
+				prompts := h.prompts()
+				first := prompts[len(prompts)-1]
+				if first.DeliveryID != task.ID {
+					t.Fatalf("prompts = %+v, want the task's first send", prompts)
+				}
+				h.must(StreamLateRefusal{Claim: testToken, DeliveryID: task.ID, Error: busyWords, Outcome: runtime.OutcomeAgentBusy, Request: first.Request})
+				// The busy turn's end sends the task again, and that send goes unanswered.
+				h.conn.FailPrompt(unansweredFrame)
+				h.mustQuiet(StreamTurnEnd{Claim: testToken})
+				h.conn.FailPrompt(nil)
+			} else {
+				h.conn.FailPrompt(unansweredFrame)
+				h.must(RequestDeliver{Claim: testToken, Task: "implement the plan again", Phase: phase.Implementing, Generation: 7, Entry: 2})
+				h.conn.FailPrompt(nil)
+			}
+			task := h.pending()
+			prompts := h.prompts()
+			last := prompts[len(prompts)-1]
+			if last.DeliveryID != task.ID {
+				t.Fatalf("prompts = %+v, want the task's unanswered send last", prompts)
+			}
+
+			h.mustQuiet(StreamLateRefusal{Claim: testToken, DeliveryID: task.ID, Error: "the model provider refused the request",
+				Outcome: runtime.OutcomePromptRefused, Unanswered: true, Request: last.Request})
+			h.mustQuiet(StreamTurnStart{Claim: testToken})
+			if _, entry := h.claim().ServingAt(7, phase.Implementing, ""); entry != 1 {
+				t.Fatalf("in the turn after the refusal the claim serves entry %d, want 1: the refused prompt runs no turn", entry)
+			}
+		})
+	}
+}

@@ -2499,6 +2499,12 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 func refusedElsewhere(m *Machine, ctx context.Context, r StreamLateRefusal) (bool, error) {
 	p := m.claim.Pending
 	switch {
+	// An unanswered send's refusal names a send whose prompt was never acknowledged, so it is never
+	// the acknowledged one answersAnotherSend tells apart, and is read first: read after it, the
+	// refusal of an unanswered send that follows an acknowledged earlier one was taken for that
+	// other send's, and its mark stood.
+	case r.Unanswered:
+		return true, m.unansweredRefused(ctx, r)
 	case m.answersAnotherSend(r):
 		m.log.Info("supervise: a late refusal names another send of the task than the one acknowledged last; that send's mark and wait stand",
 			"delivery", r.DeliveryID, "request", r.Request, "outcome", string(r.Outcome), "error", r.Error)
@@ -2506,8 +2512,6 @@ func refusedElsewhere(m *Machine, ctx context.Context, r StreamLateRefusal) (boo
 			m.waitedOut = waitedOut{}
 		}
 		return true, nil
-	case r.Unanswered:
-		return true, m.unansweredRefused(ctx, r)
 	case m.takesBackConfirmed(r):
 		m.log.Warn("supervise: a replayed refusal names the prompt a foreign turn confirmed; the task goes back unread",
 			"delivery", r.DeliveryID, "outcome", string(r.Outcome), "error", r.Error)
@@ -2535,7 +2539,8 @@ func refusedElsewhere(m *Machine, ctx context.Context, r StreamLateRefusal) (boo
 // not the task's, so the task goes back unread now, rather than once the doubt's bound passes, and
 // the turn's end sends it again. It charges nothing: the send's own outcome counted the prompt as
 // lost (refused). A send in flight is the newer prompt of the task, whose own outcome decides it, so
-// with one out only the mark goes.
+// with one out only the mark goes, as it does where a later prompt of the task was acknowledged and
+// still waits on its result (awaitsResult): the turn in doubt may then be that prompt's.
 func (m *Machine) unansweredRefused(ctx context.Context, r StreamLateRefusal) error {
 	// The mark is the newest unanswered send's: a refusal of an earlier send's request, which can
 	// reach the machine after a newer send's own outcome, leaves it. A refusal that names no
@@ -2545,7 +2550,7 @@ func (m *Machine) unansweredRefused(ctx context.Context, r StreamLateRefusal) er
 		m.unansweredPrompt = unansweredSend{}
 	}
 	p := m.claim.Pending
-	doubted := p != nil && p.ID == r.DeliveryID && m.send == nil &&
+	doubted := p != nil && p.ID == r.DeliveryID && m.send == nil && !m.awaitsResult() &&
 		m.restoredDoubtStands() && m.restoredDoubt.event == doubtEventUnanswered
 	if !doubted {
 		m.log.Info("supervise: the agent refused a prompt after its send's wait ran out; no turn is taken for it",
