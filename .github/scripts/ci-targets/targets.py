@@ -2,7 +2,7 @@
 """What each test leg of .github/workflows/ci.yaml runs, read from the Bazel graph alone.
 
 The `targets` job runs this program after .github/scripts/ci-route.sh has named the run's route
-and .github/scripts/edited-migrations-base.sh its base. Its one command:
+and .github/scripts/edited-migrations-base.sh its base, with its first form:
 
 select --route <route> [--job <job>] --execution <file> [--impacted <file> --base <sha>] --out <dir>
   1. The population: `tests(<universe>)` without the tests tagged ci-inner, the inner tests of the
@@ -122,9 +122,35 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
   `<job>-<leg>` on a run that owes the daily pair (empty on any other run, whose daily step does
   not run), which that step's timeout-minutes reads. No job's or step's `if:` reads any of them.
 
+select --labels <file> --out <dir>
+  The selection of exactly the labels <file> names, one a line, for a caller outside a run of
+  ci.yaml that sets up a target as its test leg does: ci-leg.sh restores, validate, prepare and
+  service over the leg that holds it, then ci-leg.sh exec for its own bazel test, which carries
+  ci-leg.sh's part of the leg's environment alone (ci-leg.sh's header names what else ci.yaml gives
+  the leg). Each label is read in the form tests() answers with, //<package>:<name>, from @//, @@//,
+  @legion// and the //<package> short form too; a label of another repository refuses, and so does
+  a line that names no target (a bare //, an empty name), by its line number. The universe is those
+  labels, and no route's rule leaves one out, step 3's or step 1's of graph-audit: a graph-audit
+  test and a ci-shared-image target the file names are selected too (ci-leg.sh prepare then fails
+  a part that holds one of the two image targets it builds itself). Each class takes one leg,
+  which holds every label of the class the file names, or none, so step 4's partition does not
+  apply. The other steps are those above: each leg's entry and limits are the ones a route gives a
+  leg whose part holds the same labels where the table measures each of them and the data walk
+  reaches the same rules (a test the table holds no row for is estimated from the job's selected
+  rows, and the walk loads from the selected tests' data, up to DATA_DEPTH rules deep, and both
+  differ between a route and the file), and the files and outputs are the same, with the route
+  `labels` in the manifest and every test job in its `started`. A label that no part would hold
+  (no test, a test_suite among them, an inner test its wrapper runs, a ci-step test, a test a
+  rig_binaries collector holds) refuses the selection, and so does a test the selection would hold
+  that the file does not name (the tests of a test_suite or a pattern it names). It takes no
+  --job, --impacted, --base or --execution: those are a route's inputs, which widen or narrow its
+  universe, and the file names the universe whole.
+
 Run from the repository's root. BAZEL names the Bazel command (default: bazel). select reads
 GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA and GITHUB_EVENT_NAME from the environment, as
-Actions sets them, and CI_DAILY_PAIR. A refusal prints an
+Actions sets them, and CI_DAILY_PAIR. select --labels reads no GITHUB_EVENT_NAME, and its caller
+sets the other three as its later ci-leg.sh calls see them, since ci-leg.sh validate refuses a
+manifest of another run, another head or a later attempt. A refusal prints an
 ::error:: line and exits 1.
 """
 
@@ -394,6 +420,11 @@ def step_tests(universe):
     return query_xml(f'attr(tags, "\\bci-step\\b", tests({pattern}))')
 
 
+# This repository by its module's name (MODULE.bazel's module(name = "legion")), as a label may name
+# it in a --labels file.
+MODULE_REPOSITORY = "@legion//"
+
+
 def main_repository_label(label):
     for prefix in ("@@//", "@//"):
         if label.startswith(prefix):
@@ -422,6 +453,45 @@ def read_impacted(path):
         raise Refusal(f"UNKNOWN: {path} names {len(others)} impacted target(s), none of them this repository's "
                       f"({', '.join(others[:5])}{' and more' if len(others) > 5 else ''}), so which tests the change "
                       f"reaches is unknown, not none")
+    return sorted(labels)
+
+
+def read_labels(path):
+    """The labels a --labels file names, one a line: the universe whole, each in the form tests()
+    answers with, //<package>:<name>, read so from @//, @@//, @legion// (MODULE.bazel names this
+    module legion) and the //<package> short form (//<package>:<the package's last directory>), so
+    the selection can hold exactly them; a pattern (//<package>/...) stays as written. A file that
+    names none refuses, since a selection of nothing would pass a leg that runs nothing, and so does
+    a label of another repository, which holds no test of this one, and a line that names no target
+    (a bare //, a package with no last directory, an empty name after the colon), by its line
+    number, since Bazel would refuse it with an error that names neither."""
+    try:
+        lines = Path(path).read_text().splitlines()
+    except OSError as error:
+        raise Refusal(f"cannot read the labels file {path}: {error}") from error
+    labels, others, nameless = set(), set(), []
+    for number, line in enumerate((line.strip() for line in lines), start=1):
+        if not line:
+            continue
+        label = main_repository_label("//" + line[len(MODULE_REPOSITORY):] if line.startswith(MODULE_REPOSITORY) else line)
+        if label is None:
+            others.add(line)
+            continue
+        if ":" not in label and not label.endswith("..."):
+            label = f"{label}:{label.rsplit('/', 1)[-1]}"
+        if not label.endswith("...") and not label.split(":", 1)[1]:
+            nameless.append(f"line {number} holds {line!r}")
+            continue
+        labels.add(label)
+    if nameless:
+        raise Refusal(f"the labels file {path}: {'; '.join(nameless)}, which names no target: name each test as "
+                      f"//<package>:<name>")
+    if others:
+        raise Refusal(f"the labels file {path} names {', '.join(sorted(others))}, which "
+                      f"{'is' if len(others) == 1 else 'are'} no label of this repository: name each test as "
+                      f"//<package>:<name>")
+    if not labels:
+        raise Refusal(f"the labels file {path} names no label")
     return sorted(labels)
 
 
@@ -654,18 +724,102 @@ def leg_minutes(limit, setup, predicted_seconds):
     return setup + math.ceil(LEG_WORK_FACTOR * predicted_seconds / 60) + LEG_BUILD_MINUTES
 
 
+def leg_entry(job, number, part, predicted, tests, reach, inherited, table, pair):
+    """A leg's manifest entry (step 5) and its time limits (step 6), from its part, its estimated
+    test work and the table's limits for its family, the same for a route's leg and a --labels
+    leg: the entry, the leg's limit, its test step's, and its daily step's on a run that owes the
+    daily pair (pair), else None."""
+    limit, setup = limit_minutes(table, job, False)
+    reached = set().union(*(reach[label] for label in part)) if part else set()
+    withheld = {}
+    for label in part:
+        read = [variable for variable in PREPARED_VARIABLES if variable in tests[label]["env_inherit"]]
+        if read and EXTERNAL_TAG not in tests[label]["tags"]:
+            withheld[label] = (f"reads {' and '.join(read)}, which the leg's prepare step builds with the "
+                               f"cache, so its run from nothing would run that cached build too")
+    entry = {
+        "labels": part,
+        "predicted_test_seconds": predicted,
+        "bun_checkout": any(BUN_CHECKOUT_INSTALL in item for item in reached),
+        "playwright": PLAYWRIGHT_DATA in reached,
+        "dispatch_host": any(DISPATCH_HOST_TAG in tests[label]["tags"] for label in part),
+        "docs_chromium": any(DOCS_CHROMIUM_TAG in tests[label]["tags"] for label in part),
+        "machine_watch": any(USERNS_TAG in tests[label]["tags"] for label in part),
+        "dispatch_build_cache": any("DISPATCH_BUILD_CACHE" in tests[label]["env_inherit"] for label in part),
+        "daily": [label for label in part if EXTERNAL_TAG not in tests[label]["tags"] and label not in withheld],
+        "daily_withheld": withheld,
+        "docker": any(DOCKER_TAG in tests[label]["tags"] for label in part),
+        "env_inherit": sorted(set().union(*(inherited[label] for label in part))),
+    }
+    # A test's `deadline:` is its own run alone: its leg also builds (LEG_BUILD_MINUTES) and
+    # keeps its evidence (LEG_TAIL_MINUTES), so the test step's own limit is at least the
+    # deadline and the builds.
+    deadlines = [deadline_of(label, tests[label]["tags"]) or 0 for label in part]
+    minutes = max([leg_minutes(limit, setup, predicted)]
+                  + [math.ceil(seconds / 60) + setup + LEG_BUILD_MINUTES + LEG_TAIL_MINUTES
+                     for seconds in deadlines if seconds])
+    if minutes > MAX_MINUTES:
+        print(f"::warning::{job} leg {number} would need {minutes} minutes, above the {MAX_MINUTES} a hosted "
+              f"runner gives a job; it gets {MAX_MINUTES}", file=sys.stderr)
+        minutes = MAX_MINUTES
+    step = minutes - setup - LEG_TAIL_MINUTES
+    # ci-leg.sh's own deadline falls 60 s before the step's limit (its
+    # CI_LEG_DEADLINE_MARGIN_SECONDS), so the step needs that minute and at least one more.
+    if step < 2:
+        raise Refusal(f"{job} leg {number}'s limit of {minutes} minutes leaves its test step {step} after its "
+                      f"setup of {setup} and the {LEG_TAIL_MINUTES} minutes after the step "
+                      f"(LEG_TAIL_MINUTES), where it needs 2: raise the limit {TIMES} names")
+    # On a run that owes the daily pair, its run from nothing follows the evidence step
+    # (ci-leg.sh daily), so it gets a limit of its own after the test step's: the pair
+    # limit's minutes past the ordinary run's, and at least that run's own estimate, its work
+    # twice and its builds, with no setup. The leg's limit is the two, so a cut test step and
+    # a cut daily step still leave LEG_TAIL_MINUTES for the upload and the verdict.
+    daily = None
+    if pair:
+        pair_limit, _ = limit_minutes(table, job, True)
+        daily = max((pair_limit or 0) - minutes, leg_minutes(None, 0, predicted))
+        if minutes + daily > MAX_MINUTES:
+            print(f"::warning::{job} leg {number} would need {minutes + daily} minutes with its daily step, "
+                  f"above the {MAX_MINUTES} a hosted runner gives a job; it gets {MAX_MINUTES}", file=sys.stderr)
+            daily = MAX_MINUTES - minutes
+        if daily < 2:
+            raise Refusal(f"{job} leg {number} leaves its daily step {daily} minutes after its ordinary run's "
+                          f"{minutes}, within the {MAX_MINUTES} a hosted runner gives a job, where it needs 2: "
+                          f"lower the ordinary limit {TIMES} names")
+        minutes += daily
+    # The same limit, for ci-leg.sh's own deadline, which a step in a job container needs:
+    # there the runner's signal at the step's limit reaches no process of the step.
+    entry["step_minutes"] = step
+    return entry, minutes, step, daily
+
+
 def select(args):
-    if args.route not in ROUTES:
-        raise Refusal(f"route {args.route!r} is none of {', '.join(ROUTES)}")
-    if args.route == "named" and args.job not in JOBS:
+    # --labels names the universe whole, so no route input widens or narrows it.
+    exact = args.labels is not None
+    if exact:
+        for option, value in (("--job", args.job), ("--impacted", args.impacted), ("--base", args.base),
+                              ("--execution", args.execution)):
+            if value:
+                raise Refusal(f"--labels takes no {option}: the labels file names the universe whole, and no route "
+                              f"input widens or narrows it")
+        route = "labels"
+    else:
+        route = args.route
+        if route not in ROUTES:
+            raise Refusal(f"route {route!r} is none of {', '.join(ROUTES)}")
+        if not args.execution:
+            raise Refusal("--route takes --execution, the shared ci-executed command's JSON output")
+    if route == "named" and args.job not in JOBS:
         raise Refusal(f"the named route names job {args.job!r}, which is no job a dispatch can name")
     daily_pair = os.environ.get("CI_DAILY_PAIR", "")
     if daily_pair not in ("", "true", "false"):
         raise Refusal(f"CI_DAILY_PAIR is {daily_pair!r}; want true, false or empty")
     changed = set()
-    if args.route == "pull_request":
+    if exact:
+        universe = read_labels(args.labels)
+    elif route == "pull_request":
         if not args.impacted or not args.base:
-            raise Refusal(f"the {args.route} route selects the impacted tests: pass --impacted and --base")
+            raise Refusal(f"the {route} route selects the impacted tests: pass --impacted and --base")
         universe = read_impacted(args.impacted)
         changed = changed_files(args.base)
         widening = sorted(changed & execution_inputs(args.execution))
@@ -684,7 +838,7 @@ def select(args):
         universe = None
     tests = population(universe)
     steps = step_tests(universe)
-    if args.route == "pull_request" and not tests and changed:
+    if route == "pull_request" and not tests and changed:
         # Every tracked file is data of a //:tree check (//.github/scripts:check_private_names among
         # them), so a change always reaches a test: an empty answer means bazel-diff saw less than
         # the change, and a green verdict over it would test nothing.
@@ -715,9 +869,9 @@ def select(args):
                           f"test-browser leg runs in a container image with no dockerd, and its job has no canary "
                           f"step), so its leg would run it with no Docker: take the browser tag off, or the "
                           f"{DOCKER_TAG} tag")
-        if left_out(tags, args.route, args.job, os.environ.get("GITHUB_EVENT_NAME")):
+        if not exact and left_out(tags, route, args.job, os.environ.get("GITHUB_EVENT_NAME")):
             continue
-        if args.route == "release" and klass != "x86_64":
+        if route == "release" and klass != "x86_64":
             raise Refusal(f"{label} is tagged release-comparison and runs in the {klass} class, but the release "
                           f"route starts test-x86_64 alone: tag it x86_64 or take the tag off")
         if label in steps:
@@ -737,6 +891,20 @@ def select(args):
             expected.append(browser_identity(label, tags))
 
     selected = [label for labels in chosen.values() for label in labels]
+    if exact:
+        # A test_suite or a pattern the file names is in no part either, so the tests it stands for
+        # refuse first: they say what to name instead. A pattern such as //... stands for thousands.
+        unnamed = sorted(set(selected) - set(universe))
+        if unnamed:
+            raise Refusal(f"the selection holds {', '.join(unnamed[:10])}"
+                          f"{f' and {len(unnamed) - 10} more' if len(unnamed) > 10 else ''}, which the labels file "
+                          f"does not name: the tests of a test_suite or a pattern it names; name each test")
+        unrun = sorted(set(universe) - set(selected))
+        if unrun:
+            raise Refusal(f"the labels file names {', '.join(unrun)}, which select runs in no part: a label that is "
+                          f"no test (a test_suite among them), an inner test its wrapper runs (ci-inner or "
+                          f"ci-service-inner), a test that runs as a step of its leg (ci-step), or a test a "
+                          f"rig_binaries collector holds")
     reach, inherited = data_reach(selected, tests)
     pair = daily_pair == "true"
 
@@ -744,83 +912,31 @@ def select(args):
     (out / "parts").mkdir(parents=True, exist_ok=True)
     legs, timeouts, ordinary, daily_steps = {}, {}, {}, {}
     for job, (_, most) in JOBS.items():
-        limit, setup = limit_minutes(table, job, False)
-        pair_limit = limit_minutes(table, job, True)[0] if pair else None
         times = estimates(chosen[job], table, job)
-        image = sorted(label for label in readers if label in times)
-        others = {label: seconds for label, seconds in times.items() if label not in image}
-        parts, predicted = pack(others, leg_count(others, most - 1 if image else most))
-        if image:
-            # The readers fill one more leg, the job's last, the image leg, alone.
-            parts.append(image)
-            predicted.append(sum(times[label] for label in image))
+        if exact:
+            # One leg a class, which holds every label of it the file names: the leg its caller runs.
+            parts, predicted = pack(times, 1)
+        else:
+            image = sorted(label for label in readers if label in times)
+            others = {label: seconds for label, seconds in times.items() if label not in image}
+            parts, predicted = pack(others, leg_count(others, most - 1 if image else most))
+            if image:
+                # The readers fill one more leg, the job's last, the image leg, alone.
+                parts.append(image)
+                predicted.append(sum(times[label] for label in image))
         if not parts:
             # A class with no test still takes one leg: GitHub fails a job whose matrix has no row.
             parts, predicted = [[]], [0]
         legs[job] = {}
         for number, part in enumerate(parts, start=1):
             (out / "parts" / f"{job}-{number}.txt").write_text("".join(f"{label}\n" for label in part))
-            reached = set().union(*(reach[label] for label in part)) if part else set()
-            withheld = {}
-            for label in part:
-                read = [variable for variable in PREPARED_VARIABLES if variable in tests[label]["env_inherit"]]
-                if read and EXTERNAL_TAG not in tests[label]["tags"]:
-                    withheld[label] = (f"reads {' and '.join(read)}, which the leg's prepare step builds with the "
-                                       f"cache, so its run from nothing would run that cached build too")
-            legs[job][str(number)] = {
-                "labels": part,
-                "predicted_test_seconds": predicted[number - 1],
-                "bun_checkout": any(BUN_CHECKOUT_INSTALL in item for item in reached),
-                "playwright": PLAYWRIGHT_DATA in reached,
-                "dispatch_host": any(DISPATCH_HOST_TAG in tests[label]["tags"] for label in part),
-                "docs_chromium": any(DOCS_CHROMIUM_TAG in tests[label]["tags"] for label in part),
-                "machine_watch": any(USERNS_TAG in tests[label]["tags"] for label in part),
-                "dispatch_build_cache": any("DISPATCH_BUILD_CACHE" in tests[label]["env_inherit"] for label in part),
-                "daily": [label for label in part if EXTERNAL_TAG not in tests[label]["tags"] and label not in withheld],
-                "daily_withheld": withheld,
-                "docker": any(DOCKER_TAG in tests[label]["tags"] for label in part),
-                "env_inherit": sorted(set().union(*(inherited[label] for label in part))),
-            }
-            # A test's `deadline:` is its own run alone: its leg also builds (LEG_BUILD_MINUTES) and
-            # keeps its evidence (LEG_TAIL_MINUTES), so the test step's own limit is at least the
-            # deadline and the builds.
-            deadlines = [deadline_of(label, tests[label]["tags"]) or 0 for label in part]
-            minutes = max([leg_minutes(limit, setup, predicted[number - 1])]
-                          + [math.ceil(seconds / 60) + setup + LEG_BUILD_MINUTES + LEG_TAIL_MINUTES
-                             for seconds in deadlines if seconds])
-            if minutes > MAX_MINUTES:
-                print(f"::warning::{job} leg {number} would need {minutes} minutes, above the {MAX_MINUTES} a hosted "
-                      f"runner gives a job; it gets {MAX_MINUTES}", file=sys.stderr)
-                minutes = MAX_MINUTES
-            step = minutes - setup - LEG_TAIL_MINUTES
-            # ci-leg.sh's own deadline falls 60 s before the step's limit (its
-            # CI_LEG_DEADLINE_MARGIN_SECONDS), so the step needs that minute and at least one more.
-            if step < 2:
-                raise Refusal(f"{job} leg {number}'s limit of {minutes} minutes leaves its test step {step} after its "
-                              f"setup of {setup} and the {LEG_TAIL_MINUTES} minutes after the step "
-                              f"(LEG_TAIL_MINUTES), where it needs 2: raise the limit {TIMES} names")
-            # On a run that owes the daily pair, its run from nothing follows the evidence step
-            # (ci-leg.sh daily), so it gets a limit of its own after the test step's: the pair
-            # limit's minutes past the ordinary run's, and at least that run's own estimate, its work
-            # twice and its builds, with no setup. The leg's limit is the two, so a cut test step and
-            # a cut daily step still leave LEG_TAIL_MINUTES for the upload and the verdict.
-            if pair:
-                daily = max((pair_limit or 0) - minutes, leg_minutes(None, 0, predicted[number - 1]))
-                if minutes + daily > MAX_MINUTES:
-                    print(f"::warning::{job} leg {number} would need {minutes + daily} minutes with its daily step, "
-                          f"above the {MAX_MINUTES} a hosted runner gives a job; it gets {MAX_MINUTES}", file=sys.stderr)
-                    daily = MAX_MINUTES - minutes
-                if daily < 2:
-                    raise Refusal(f"{job} leg {number} leaves its daily step {daily} minutes after its ordinary run's "
-                                  f"{minutes}, within the {MAX_MINUTES} a hosted runner gives a job, where it needs 2: "
-                                  f"lower the ordinary limit {TIMES} names")
+            entry, minutes, step, daily = leg_entry(job, number, part, predicted[number - 1], tests, reach, inherited,
+                                                    table, pair)
+            legs[job][str(number)] = entry
+            if daily is not None:
                 daily_steps[f"{job}-{number}"] = daily
-                minutes += daily
             timeouts[f"{job}-{number}"] = minutes
             ordinary[f"{job}-{number}"] = step
-            # The same limit, for ci-leg.sh's own deadline, which a step in a job container needs:
-            # there the runner's signal at the step's limit reaches no process of the step.
-            legs[job][str(number)]["step_minutes"] = step
         # Each ci-step test the route keeps runs as a step of one leg of its class, on the fact its
         # tags name: where no leg's part gives that fact already, the leg with the least estimated
         # test work takes it (a class with a test has no empty leg; one with none has its one empty
@@ -843,8 +959,8 @@ def select(args):
         "run_id": os.environ.get("GITHUB_RUN_ID", ""),
         "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT", ""),
         "head_sha": os.environ.get("GITHUB_SHA", ""),
-        "route": args.route,
-        "started": started_jobs(args.route, args.job),
+        "route": route,
+        "started": started_jobs(route, args.job),
         "complete": True,
         "legs": legs,
     }
@@ -862,8 +978,9 @@ def select(args):
         sizes = ", ".join(f"leg {leg}: {len(entry['labels'])}" for leg, entry in legs[job].items())
         print(f"{job}: {len(chosen[job])} tests over {len(legs[job])} leg(s) of at most {JOBS[job][1]} ({sizes})",
               file=sys.stderr)
-    print(f"partition: {'packed by ' + str(TIMES) if table is not None else 'dealt in turn (no ' + str(TIMES) + ')'}",
-          file=sys.stderr)
+    partition = "one leg a class (--labels)" if exact else (
+        f"packed by {TIMES}" if table is not None else f"dealt in turn (no {TIMES})")
+    print(f"partition: {partition}", file=sys.stderr)
 
 
 def is_seconds(value):
@@ -874,11 +991,13 @@ def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     commands = parser.add_subparsers(dest="command", required=True)
     chooser = commands.add_parser("select")
-    chooser.add_argument("--route", required=True)
+    universe = chooser.add_mutually_exclusive_group(required=True)
+    universe.add_argument("--route")
+    universe.add_argument("--labels", help="a file of labels, one a line: the universe whole, with no route")
     chooser.add_argument("--job", default="")
     chooser.add_argument("--impacted")
     chooser.add_argument("--base", help="the change's base, on the pull_request route")
-    chooser.add_argument("--execution", required=True, help="the shared ci-executed command's JSON output")
+    chooser.add_argument("--execution", help="the shared ci-executed command's JSON output; a route needs it")
     chooser.add_argument("--out", required=True)
     chooser.set_defaults(run=select)
     args = parser.parse_args(argv)

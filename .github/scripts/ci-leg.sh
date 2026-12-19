@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # ci-leg.sh <subcommand> <job> <leg>: the steps of one leg of a test job of ci.yaml (test-arm64,
-# test-x86_64 or test-browser), from the part the targets job chose for it to the leg's verdict.
+# test-x86_64 or test-browser), from the part the targets job chose for it to the leg's verdict,
+# and exec, which runs the command of a caller outside ci.yaml with the environment that leg's
+# ordinary run gives Bazel.
 #
 # What it reads: the targets job's artifact ci-targets, which the leg downloads to
 # $RUNNER_TEMP/ci-targets before its first call:
@@ -30,8 +32,9 @@
 # fixturebuckets and the listener in $RUNNER_TEMP/envoy-stack-bin. It runs from the checkout's root, whatever directory it
 # is called from.
 #
-# The job's steps call the subcommands in this order (every job condition of ci.yaml reads only
-# the event; the step conditions read what restores writes, and the script decides the rest):
+# The job's steps call the subcommands but exec in this order (every job condition of ci.yaml reads
+# only the event; the step conditions read what restores writes, and the script decides the rest);
+# no step calls exec, which is last:
 #
 #   restores  Validates the manifest and reads the part, after its download and before any
 #             restore, and appends to $GITHUB_OUTPUT: empty=true where the part holds no label, a
@@ -211,6 +214,24 @@
 #             requires leg/fresh/cache-hits.txt empty and the comparator's status 0.
 #   failed-targets
 #             After a failed verdict: leg-failed-targets.sh beside this file, under the frozen rc.
+#   exec      ci-leg.sh exec <job> <leg> -- <command> [<argument>...]: runs the command from the
+#             checkout's root, in place of this script, so its exit is the command's, with the
+#             environment this script gives the ordinary run's Bazel client: what validate's checks
+#             export (LEGION_BASE_SHA or the no-base fact CI_COMPARISON_KIND, the registry's mode and
+#             commits, LEGION_BROWSER_IDENTITY_FILE) and what prepare recorded (export_prepared).
+#             It serves a caller outside a run of ci.yaml that sets the leg up as the leg's steps
+#             do, with restores, validate, prepare and service, and then runs its own command over
+#             it, such as a bazel test of one label. That caller stands for the runner: it applies
+#             what prepare appends to GITHUB_ENV (dispatch-e2e-prepare.sh's DISPATCH_E2E_PG_IMAGE)
+#             to the environment of service and exec, as the runner does between steps. exec carries
+#             this script's part alone; what ci.yaml gives the leg around it is the caller's to give
+#             or to leave out knowingly: the ordinary step's own env (CI_LEG_FRESH, and on a pull
+#             request LEGION_RUN_FUZZ_ITERS and LEGION_KEPT_PROPERTY_RUNS), the steps that act on
+#             restores' outputs (the test Docker and its canary, the tool installs, and their own
+#             GITHUB_ENV lines), and the ordinary command's options: `bazel
+#             --bazelrc=$RUNNER_TEMP/runtime.bazelrc test --config=ci` before its labels, and
+#             cmd_ordinary's further options where the caller would share its cache keys. It runs the
+#             command over a validated empty part too: the caller chose it.
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,
@@ -225,10 +246,16 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict|failed-targets <job> <leg>, or ci-leg.sh evidence <job> <leg> <ordinary|fresh>'
+usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict|failed-targets <job> <leg>, ci-leg.sh evidence <job> <leg> <ordinary|fresh>, or ci-leg.sh exec <job> <leg> -- <command> [<argument>...]'
 command=${1:-}
 case "$command:$#" in
   restores:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | daily:3 | verdict:3 | failed-targets:3 | evidence:4) ;;
+  exec:*)
+    if [ "$#" -lt 5 ] || [ "$4" != -- ]; then
+      echo "::error::$usage" >&2
+      exit 2
+    fi
+    ;;
   *)
     echo "::error::$usage" >&2
     exit 2
@@ -1161,6 +1188,7 @@ case "$command" in
   validate) cmd_validate ;;
   verdict) cmd_verdict ;;
   failed-targets) cmd_failed_targets ;;
+  exec) exec -- "${@:5}" ;;
   *)
     if [ "${#labels[@]}" -eq 0 ]; then
       echo "ci-leg: $job leg $leg: a validated empty part, so $command runs nothing"

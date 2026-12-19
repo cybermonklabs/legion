@@ -71,7 +71,14 @@
 #     refused by name; no git call at all, so no fetch, where a target of the part links the
 #     contract order or the part holds the worker image's target, since the leg's history step
 #     fetched HEAD's history; the contract-order stamp, where a target of the part links it and
-#     not otherwise, its two options in the frozen runtime.bazelrc; and the usage errors.
+#     not otherwise, its two options in the frozen runtime.bazelrc; exec, whose command gets the
+#     whole environment the ordinary run gives its Bazel client (the no-base fact, the registry
+#     mode, the identity file and the variables prepare recorded), its control a base that changes
+#     it, its command's exit, a command whose name starts with a dash run as the command, its
+#     command run in ci-leg.sh's own process (the PID ci-leg.sh started with, where a child of the
+#     command has another), over a validated empty part too, and no
+#     command over a refused selection; and the usage errors, exec's among them (no command, or
+#     no -- before it).
 #
 # Bazel, Docker, Git and Go are stand-ins, written below, on PATH ahead of everything else; jq,
 # sha256sum and the rest are the machine's. The checkout the script runs in is written here under
@@ -247,6 +254,8 @@ case "$command" in
     for argument in "$@"; do
       case "$argument" in --build_event_json_file=*) bep=${argument#*=} ;; esac
     done
+    # The whole environment the client starts with, for the case that holds exec's to it.
+    [ -z "${STUB_ENV_DUMP:-}" ] || env | LC_ALL=C sort > "$STUB_ENV_DUMP"
     printf 'env LEGION_RUN_FUZZ_ITERS=%s LEGION_KEPT_PROPERTY_RUNS=%s LEGION_BASE_SHA=%s GITHUB_EVENT_NAME=%s CI_COMPARISON_KIND=%s\n' \
       "${LEGION_RUN_FUZZ_ITERS-unset}" "${LEGION_KEPT_PROPERTY_RUNS-unset}" "${LEGION_BASE_SHA-unset}" \
       "${GITHUB_EVENT_NAME-unset}" "${CI_COMPARISON_KIND-unset}" >> "$STUB_LOG"
@@ -484,7 +493,8 @@ select_leg() {
 }
 
 # leg <argument>...: runs ci-leg.sh as run 4711 attempt 2 of $head_sha, with the stand-ins and no
-# image, stack or Oh My Pi variable but what the script exports; stdout in $out, stderr in $err, exit status
+# image, stack or Oh My Pi variable but what the script exports, through the program $leg_runner
+# names where a call sets it, else bash; stdout in $out, stderr in $err, exit status
 # in $status, and the calls so far of Bazel in $calls, of Docker in $docker_calls, of Git in
 # $git_calls, of Go in $go_calls and of the two stand-in scripts in $script_calls.
 leg() {
@@ -494,7 +504,7 @@ leg() {
     GITHUB_ACTIONS="$actions" PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" STUB_DOCKER_LOG="$temp/docker.log" \
     STUB_GIT_LOG="$temp/git.log" STUB_GO_LOG="$temp/go.log" STUB_SCRIPT_LOG="$temp/scripts.log" \
     STUB_VERDICTS="$work/verdicts" STUB_READER="$reader" STUB_EXECROOT="$work/execroot" STUB_OUTPUT_BASE="$work/output_base" \
-    bash "$root/.github/scripts/ci-leg.sh" "$@" 2> "$work/err") || status=$?
+    "${leg_runner:-bash}" "$root/.github/scripts/ci-leg.sh" "$@" 2> "$work/err") || status=$?
   err=$(< "$work/err")
   calls=$(cat "$temp/bazel.log" 2> /dev/null || true)
   docker_calls=$(cat "$temp/docker.log" 2> /dev/null || true)
@@ -2263,6 +2273,109 @@ rm "$temp/leg/ordinary/verdict.json"
 leg failed-targets test-arm64 3
 check "no verdict fails" "$(is "$status" 1)"
 check "naming it" "$(contains "$err" "no verdict names this leg's failed targets")"
+
+# ------------------------------------------------------------------------------------- exec
+
+# exec_env <file>: runs `ci-leg.sh exec test-arm64 1` over a command that writes its environment to
+# the file as the stand-in Bazel writes its own, sorted.
+exec_env() {
+  # shellcheck disable=SC2016 # the inner bash expands it
+  leg exec test-arm64 1 -- bash -c 'env | LC_ALL=C sort > "$1"' exec-env "$1"
+}
+# set_by_ci_leg <file>: an environment the stand-in or exec_env wrote, without the two lines that
+# ci-leg.sh does not set: SHLVL, which counts the shells between it and the reader (the stand-in
+# Bazel is one more), and STUB_ENV_DUMP, the case's path for the stand-in's.
+set_by_ci_leg() { grep -vE '^(SHLVL|STUB_ENV_DUMP)=' "$1"; }
+# prepared_records: the records prepare leaves for each variable it readied, as a part whose tests
+# inherit all three would.
+prepared_records() {
+  mkdir -p "$temp/leg"
+  printf 'ENVOY_SMOKE_IMAGE=legion-envoy-smoke:%s //:pass_test\n' "$head_sha" > "$temp/leg/images"
+  printf 'LEGION_ENVOY_STACK_BIN=%s //:pass_test\n' "$temp/envoy-stack-bin" > "$temp/leg/envoy-stack"
+  printf 'LEGION_TEST_OMP=%s\n' "$temp/omp-fixture/bin/omp" > "$temp/leg/omp"
+}
+
+new_case "exec runs its command with the environment the ordinary run gives Bazel, outside Actions with no base"
+actions=false
+select_leg test-arm64 1 '["//:pass_test"]'
+printf 'CI_COMPARISON_KIND=none\n' > "$temp/ci-targets/base.txt"
+prepared_records
+leg service test-arm64 1
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json" STUB_ENV_DUMP="$temp/ordinary.env"
+leg ordinary test-arm64 1
+unset STUB_ENV_DUMP
+check "the ordinary run exits 0" "$(is "$status" 0)"
+exec_env "$temp/exec.env"
+check "exec exits 0" "$(is "$status" 0)"
+check "the command's environment is the ordinary run's Bazel client's, whole" \
+  "$(is "$(diff <(set_by_ci_leg "$temp/ordinary.env") <(set_by_ci_leg "$temp/exec.env") && echo same)" same)"
+check "which holds the no-base fact, the registry's head mode, the identity file and the three prepared variables" \
+  "$(is "$(grep -E '^(CI_COMPARISON_KIND|LEGION_BASE_SHA|REGISTRY_MODE|LEGION_BROWSER_IDENTITY_FILE|ENVOY_SMOKE_IMAGE|LEGION_ENVOY_STACK_BIN|LEGION_TEST_OMP|PWD)=' "$temp/exec.env")" \
+    "CI_COMPARISON_KIND=none
+ENVOY_SMOKE_IMAGE=legion-envoy-smoke:$head_sha
+LEGION_BROWSER_IDENTITY_FILE=$temp/run-identity.env
+LEGION_ENVOY_STACK_BIN=$temp/envoy-stack-bin
+LEGION_TEST_OMP=$temp/omp-fixture/bin/omp
+PWD=$root
+REGISTRY_MODE=head")"
+# The control: the same comparison of an exec over a base, which ci-leg.sh exports in place of the
+# no-base fact, finds a difference, so the comparison above can fail.
+printf '%s\n' "$base_sha" > "$temp/ci-targets/base.txt"
+exec_env "$temp/based.env"
+check "with a base, exec's environment is not the no-base ordinary run's" \
+  "$(is "$(diff <(set_by_ci_leg "$temp/ordinary.env") <(set_by_ci_leg "$temp/based.env") > /dev/null && echo same || echo differs)" differs)"
+check "it holds the base and no no-base fact" \
+  "$(is "$(grep -E '^(CI_COMPARISON_KIND|LEGION_BASE_SHA)=' "$temp/based.env")" "LEGION_BASE_SHA=$base_sha")"
+
+new_case "exec's exit is its command's, and it runs no command over a selection validate refuses"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg exec test-arm64 1 -- bash -c 'exit 7'
+check "exits with the command's 7" "$(is "$status" 7)"
+# A command whose name starts with a dash is the command, never an option of exec.
+printf '#!/usr/bin/env bash\ntouch "%s/dash-ran"\n' "$temp" > "$work/bin/-dash-command"
+chmod +x "$work/bin/-dash-command"
+leg exec test-arm64 1 -- -dash-command
+check "a command named with a leading dash runs: exits 0" "$(is "$status" 0)"
+check "  and runs it" "$(is "$(test -e "$temp/dash-ran" && echo ran || echo none)" ran)"
+rm -f "$work/bin/-dash-command"
+select_leg test-arm64 1 '["//:pass_test"]' '[]' '.run_id = "4712"'
+leg exec test-arm64 1 -- touch "$temp/ran"
+check "a manifest of another run exits 1" "$(is "$status" 1)"
+check "naming it" "$(contains "$err" "selection manifest of another run: its run_id is 4712")"
+check "and runs no command" "$(is "$(test -e "$temp/ran" && echo ran || echo none)" none)"
+
+new_case "exec runs its command over a validated empty part, and exits with the command's status"
+select_leg test-arm64 1 '[]'
+leg validate test-arm64 1
+check "validate exits 0" "$(is "$status" 0)"
+# shellcheck disable=SC2016 # the inner bash expands it
+leg exec test-arm64 1 -- bash -c 'touch "$1"; exit 5' empty-part "$temp/ran"
+check "exits with the command's 5" "$(is "$status" 5)"
+check "the command ran" "$(is "$(test -e "$temp/ran" && echo ran || echo none)" ran)"
+
+new_case "exec's command runs in ci-leg.sh's own process, as the PID ci-leg.sh started with"
+select_leg test-arm64 1 '["//:pass_test"]'
+# The program that starts ci-leg.sh writes its own PID, then execs bash over ci-leg.sh, which so
+# starts as that PID.
+cat > "$temp/start-ci-leg" <<LAUNCH
+#!/usr/bin/env bash
+echo "\$\$" > "$temp/started"
+exec bash "\$@"
+LAUNCH
+chmod +x "$temp/start-ci-leg"
+# shellcheck disable=SC2016 # the inner bash expands it
+leg_runner="$temp/start-ci-leg" leg exec test-arm64 1 -- bash -c 'echo "$$" > "$1"' ran-as "$temp/ran-as"
+check "exec exits 0" "$(is "$status" 0)"
+check "the command's PID is the one ci-leg.sh started with" "$(is "$(cat "$temp/ran-as")" "$(cat "$temp/started")")"
+# The control: a child of the command, which replaces no process, runs as another PID, so the
+# comparison above can fail. The `; exit` keeps that child a process of its own: a -c that holds
+# one command alone would exec it.
+# shellcheck disable=SC2016 # the inner bashes expand it
+leg_runner="$temp/start-ci-leg" leg exec test-arm64 1 -- bash -c 'bash -c "echo \$\$ > \"\$1\"" child "$1"; exit' parent "$temp/child"
+check "the control exits 0" "$(is "$status" 0)"
+check "a child of the command runs as another PID" \
+  "$(is "$([ "$(cat "$temp/child")" != "$(cat "$temp/started")" ] && echo differs)" differs)"
+
 new_case "a job, leg or argument count it does not know is a usage error"
 select_leg test-arm64 1 '[]'
 leg verdict test-gpu 1
@@ -2274,5 +2387,11 @@ check "evidence without its run exits 2" "$(is "$status" 2)"
 leg sweep test-arm64 1
 check "an unknown subcommand exits 2" "$(is "$status" 2)"
 check "names the usage" "$(contains "$err" "usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict|failed-targets <job> <leg>")"
+for args in "exec test-arm64 1" "exec test-arm64 1 --" "exec test-arm64 1 true" "exec test-arm64 1 x true"; do
+  # shellcheck disable=SC2086 # each case is its own words
+  leg $args
+  check "$args exits 2" "$(is "$status" 2)"
+  check "$args names exec's usage" "$(contains "$err" "ci-leg.sh exec <job> <leg> -- <command>")"
+done
 
 summary "ci-leg.sh validates the selection, freezes runtime.bazelrc, runs the leg and reads its verdict"
