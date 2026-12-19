@@ -2432,6 +2432,9 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 		if err != nil {
 			return nil, invalidMarkdownOp("markdown", err)
 		}
+		if len(with.Children) == 1 && with.Children[0].Type == "paragraph" {
+			return tree.node, nil
+		}
 		// List content anchored inside a list joins that list instead: beside the item the anchor
 		// stands in, or as the first or last item of the list whose own block it is
 		// (pmdoc.ValidDocument.ListBoundary), unless a typed block or a quote between the list and

@@ -169,7 +169,7 @@ func parseUncreatedMinutesAttribute(_, name string, _ BlockAttributeSchema, raw 
 // minutes, and whether it is one: not empty, and no more than maxHeldMinutes.
 func uncreatedMinutes(text string) (float64, bool) {
 	parts := uncreatedMinutesPattern.FindStringSubmatch(text)
-	if text == "" || parts == nil {
+	if text == "" || parts == nil || parts[1] != "" {
 		return 0, false
 	}
 	var total uint64
