@@ -60,7 +60,6 @@ const sources = {
   "c.ts": "export const extra = true;",
 };
 const stepMs = 90_000;
-const runMs = 600_000;
 
 type Options = { keep: boolean; tree?: string };
 type Recipient = "parent" | "deep-worker";
@@ -622,7 +621,13 @@ async function run(options: Options): Promise<number> {
   }
   const tmpDir = await realpath(configuredTmp);
   await access(binary, constants.X_OK);
-  const deadline = performance.now() + runMs;
+  // The run's one deadline, which codegraph-text.sh sets and the helpers' shared waits (the natives
+  // cache lock) end by too.
+  const proof = process.env.LEGION_PROOF_DEADLINE_MS ?? "";
+  if (!/^[0-9]+$/.test(proof)) {
+    throw new Error(`LEGION_PROOF_DEADLINE_MS is "${proof}", not epoch milliseconds`);
+  }
+  const deadline = Number(proof) - performance.timeOrigin;
   const scratch = await mkdtemp(join(tmpDir, "codegraph-text."));
   const cleanup: Cleanup = [];
   const checks = new Checks();

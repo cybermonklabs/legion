@@ -10,11 +10,22 @@
 # installed plugin tree under /opt/omp-plugins and its deployed legion profile under
 # /home/legion/.omp/profiles/legion, which no GitHub-hosted runner carries.
 # TMPDIR must be set to an absolute directory outside /tmp, HOME, this repository checkout and
-# LEGION_WORKSPACE. --keep keeps and prints the scratch directory, including requests.json. Exit 0
-# on a pass, 1 on a failed setup or check, 2 on bad arguments.
+# LEGION_WORKSPACE. LEGION_PROOF_DEADLINE_MS, which is optional, is the run's one deadline in epoch
+# milliseconds, at which the Bun driver's RPC drive and its waits (the natives cache lock) end: the
+# caller's, else 600 s from the script's start. --keep keeps and prints the scratch directory,
+# including requests.json. Exit 0 on a pass, 1 on a failed setup or check, 2 on bad arguments.
 #
 # Usage: bash scripts/e2e/codegraph-text.sh (--tree <dir> | --installed) [--keep]
 set -euo pipefail
+
+if [[ -z ${LEGION_PROOF_DEADLINE_MS:-} ]]; then
+  LEGION_PROOF_DEADLINE_MS=$(($(date +%s%3N) + 600000))
+fi
+if [[ ! $LEGION_PROOF_DEADLINE_MS =~ ^[0-9]+$ ]]; then
+  echo "fail setup: LEGION_PROOF_DEADLINE_MS is '$LEGION_PROOF_DEADLINE_MS', not epoch milliseconds" >&2
+  exit 1
+fi
+export LEGION_PROOF_DEADLINE_MS
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 for tool in bun git flock; do

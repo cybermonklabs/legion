@@ -20,6 +20,8 @@ Run it in a Legion issue pod or on a host laid out like the worker image, with `
 `--tree` links an installed `@bopstack/pi-codegraph` directory into a scratch copy of the `legion` profile.
 `--installed` copies the deployed plugin registration and uses its existing link to the installed plugin; it does not link a tree from the checkout.
 The driver writes its profile, workspace, index and file-backed sessions under `$TMPDIR`, which must be set to an absolute directory outside `/tmp`, `HOME`, the repository checkout and `LEGION_WORKSPACE`.
+The run has one deadline, `LEGION_PROOF_DEADLINE_MS` in epoch milliseconds, which the script sets at its start where the caller sets none: 600 s from then.
+The driver's RPC drive and its wait for the natives cache lock both end at it; each step keeps its own 90 s limit.
 It keeps the pod's settings overlays and appends one that routes both agents to a loopback stand-in, so no model key or live session database is needed.
 
 Each check prints `ok` or `fail`, naming what it read and any offending line.

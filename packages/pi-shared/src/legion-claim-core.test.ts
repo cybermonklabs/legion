@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createEnvoyClient, EnvoyApiError } from "@legion/envoy-client/transport";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { settled } from "@legion/test-fixtures/wait";
 import { claimFirstTurnBoundMs, DEFAULT_CLAIM_FIRST_TURN_BOUND_MS } from "./claim-first-turn-bound";
 import { createLegionDaemonClient } from "./daemon-client";
 import {
@@ -428,7 +429,7 @@ test("a host that stops while a 503 claim waits to be made again claims no more 
   const booted = await bootLegionClaim(host);
 
   firstTurn()?.();
-  await firstClaim.promise;
+  await settled("the first role claim to reach claimRole", firstClaim.promise);
   stopping.abort();
   await booted.claimed;
 

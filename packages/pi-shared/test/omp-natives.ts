@@ -30,6 +30,7 @@ import {
 } from "node:fs/promises";
 import * as path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { settled } from "@legion/test-fixtures/wait";
 
 /** Each binary's one lookup in this process, since naming its cache reads the whole binary. */
 const caches = new Map<string, Promise<string>>();
@@ -248,6 +249,8 @@ async function resolveBinary(binary: string): Promise<string> {
  * Holds the exclusive flock(2) lock the Go fill takes on `lockFile`, through util-linux `flock`:
  * the shell prints a line once flock holds the lock and blocks on its stdin, so the lock lasts
  * until the returned release closes that stdin, or until this process dies and the pipe closes.
+ * The wait for that line ends at the caller's deadline (`settled`). A holder whose wait fails is
+ * killed, since closing the stdin of a flock that still waits for the lock does not end it.
  */
 export async function holdLock(lockFile: string): Promise<() => Promise<void>> {
   const holder = Bun.spawn(["flock", "--exclusive", lockFile, "sh", "-c", "echo && read _"], {
@@ -255,7 +258,14 @@ export async function holdLock(lockFile: string): Promise<() => Promise<void>> {
     stdout: "pipe",
     stderr: "inherit",
   });
-  const { done } = await holder.stdout.getReader().read();
+  const { done } = await settled(
+    `flock to take the exclusive lock on ${lockFile}`,
+    holder.stdout.getReader().read()
+  ).catch(async (error: unknown) => {
+    holder.kill();
+    await holder.exited;
+    throw error;
+  });
   if (done)
     throw new Error(`flock --exclusive ${lockFile} exited ${await holder.exited} without the lock`);
   return async () => {
