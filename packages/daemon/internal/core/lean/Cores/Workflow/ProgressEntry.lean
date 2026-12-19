@@ -271,15 +271,15 @@ theorem heldStart_iff {s : State} {t : Task} : (∃ i, HeldStart s t i) ↔ ∃ 
     rw [← getD_of_lt hi] at h
     exact ⟨i, hi, h⟩
 
-/-- `Carried` in `b` of a task of `t`'s view, from `t`'s in `a`: the clauses that read only the task, the plan's
-attesting, the pull request and the close's hold carry over; the idle history and the held start are given. -/
+/-- `Carried` in `b` of a task of `t`'s view, from `t`'s in `a`: the clauses that read only the task (its own pull
+request among them), the plan's attesting and the close's hold carry over; the idle history and the held start are
+given. -/
 theorem carried_of {a b : State} {t u : Task} (h : Carried a t) (hv : view u = view t)
-    (hat : b.attests = a.attests) (hps : b.pullRequest.state = a.pullRequest.state)
-    (hpb : b.pullRequest.mergedIntoIssueBase = a.pullRequest.mergedIntoIssueBase) (hch : b.closeHeld = a.closeHeld)
+    (hat : b.attests = a.attests) (hch : b.closeHeld = a.closeHeld)
     (hic : Idle t → IdleCarried a t → IdleCarried b u)
     (hhs : t.state = TaskRunning → t.wait = WaitAgent → (∃ i, HeldStart a t i) → ∃ i, HeldStart b u i) :
     Carried b u := by
-  obtain ⟨-, hl, -, hpl, hst, hw, -, -, -, -⟩ := view_eq hv
+  obtain ⟨-, hl, -, hpl, hst, hw, -, -, hps, hpb⟩ := view_eq hv
   have hstep : ∀ p, stepAt u p = stepAt t p := Rows.stepAt_congr hl
   have hph : phaseAt u = phaseAt t := by unfold phaseAt; rw [hstep, hpl]
   have hidle : Idle u ↔ Idle t := by unfold Idle; rw [hst, hw]
@@ -288,7 +288,7 @@ theorem carried_of {a b : State} {t u : Task} (h : Carried a t) (hv : view u = v
   have hmer : merges u = merges t := by unfold merges; rw [hl]
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := h
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  -- the clauses that read only the task and the state's attesting, pull request and close's hold
+  -- the clauses that read only the task and the state's attesting and close's hold
   all_goals try (simp only [hst, hw, hpl, hlen, hstep, hph, hat, hps, hpb, hch, himp, hmer, hidle]; assumption)
   · intro hi
     exact hic (hidle.mp hi) (h8 (hidle.mp hi))
@@ -303,18 +303,19 @@ theorem phaseAt_view {t u : Task} (hv : view u = view t) : phaseAt u = phaseAt t
   rw [Rows.stepAt_congr hl, hpl]
 
 /-- The idle history in `b` of a task of `t`'s view: an owed start as given, the open run as given, and the
-acceptance and the merge into another issue's branch where the pull request is `a`'s. -/
+acceptance, the merge into another issue's branch and the merge whose own pull request is open as `t`'s (the task's own
+pull request is in its view). -/
 theorem idleCarried_of {a b : State} {t u : Task} (h : IdleCarried a t) (hv : view u = view t)
-    (hps : b.pullRequest.state = a.pullRequest.state)
-    (hpb : b.pullRequest.mergedIntoIssueBase = a.pullRequest.mergedIntoIssueBase)
     (hso : StartOwed a t → IdleCarried b u) (hor : OpenRunAt a t → IdleCarried b u) : IdleCarried b u := by
-  rcases h with h | h | h | ⟨h1, h2, h3⟩ | h
+  obtain ⟨-, -, -, hpl, -, -, -, -, hps, hpb⟩ := view_eq hv
+  rcases h with h | h | h | ⟨h1, h2, h3⟩ | ⟨h1, h2⟩ | h
   · exact hso h
   · exact hor h
   · exact Or.inr (Or.inr (Or.inl (by rw [phaseAt_view hv]; exact h)))
   · exact Or.inr (Or.inr (Or.inr (Or.inl
       ⟨by rw [phaseAt_view hv]; exact h1, by rw [hps]; exact h2, by rw [hpb]; exact h3⟩)))
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (by rw [(view_eq hv).2.2.2.1]; exact h))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨by rw [phaseAt_view hv]; exact h1, by rw [hps]; exact h2⟩))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (by rw [hpl]; exact h)))))
 
 theorem startOwed_of {a b : State} {t u : Task} (h : StartOwed a t) (hv : view u = view t)
     (ho : ∀ o ∈ a.owed, o.task = t.id → o.place = t.«at» → o ∈ b.owed) : StartOwed b u := by
@@ -358,8 +359,8 @@ theorem Same.l {a b : State} (h : Same a b) : SameL a b :=
 /-- A task carries in `b` what a task of the same view carries in `a`, where `b` agrees with `a`. -/
 theorem carried_same {a b : State} (hS : SameL a b) {t u : Task} (hv : view u = view t) (h : Carried a t) :
     Carried b u :=
-  carried_of h hv hS.attests hS.prState hS.prBase hS.closeHeld
-    (fun _ hi => idleCarried_of hi hv hS.prState hS.prBase
+  carried_of h hv hS.attests hS.closeHeld
+    (fun _ hi => idleCarried_of hi hv
       (fun ho => Or.inl (startOwed_of ho hv fun o hm _ _ => hS.owed ▸ hm))
       (fun hr => Or.inr (Or.inl (openRunAt_of hr hv hS.openRuns hS.generation))))
     (fun _ _ hh => by
@@ -636,9 +637,9 @@ theorem core_owed {P : List (String × Int64)} {a b : State} (h : Core P a) (hS 
     obtain ⟨t, htm, hv⟩ := mem_of_view ht hu
     obtain ⟨hid, -, -, hat, -⟩ := view_eq hv
     have hp' : (t.id, t.«at») ∉ P := by rw [hid, hat]; exact hp
-    refine carried_of (Ledger.carried h.ledger t htm hp') hv.symm hS.attests hS.prState hS.prBase hS.closeHeld ?_ ?_
+    refine carried_of (Ledger.carried h.ledger t htm hp') hv.symm hS.attests hS.closeHeld ?_ ?_
     · intro hi hic
-      refine idleCarried_of hic hv.symm hS.prState hS.prBase (fun ho => ?_) (fun hr => ?_)
+      refine idleCarried_of hic hv.symm (fun ho => ?_) (fun hr => ?_)
       · rcases hstart t htm hi hp' ho with ho | hr
         · exact Or.inl (startOwed_of ho hv.symm fun o hm _ _ => hm)
         · exact Or.inr (Or.inl (openRunAt_of hr hv.symm hS.openRuns hS.generation))
@@ -928,9 +929,9 @@ theorem core_waiters {P : List (String × Int64)} {a b : State} (h : Core P a)
     obtain ⟨t, htm, hv⟩ := mem_of_view ht hu
     obtain ⟨hid, -, -, hat, hst, hwt, -⟩ := view_eq hv
     have hp' : (t.id, t.«at») ∉ P := by rw [hid, hat]; exact hp
-    refine carried_of (Ledger.carried h.ledger t htm hp') hv.symm hS.attests hS.prState hS.prBase hS.closeHeld ?_ ?_
+    refine carried_of (Ledger.carried h.ledger t htm hp') hv.symm hS.attests hS.closeHeld ?_ ?_
     · intro _ hic
-      exact idleCarried_of hic hv.symm hS.prState hS.prBase
+      exact idleCarried_of hic hv.symm
         (fun ho => Or.inl (startOwed_of ho hv.symm fun o hm _ _ => hS.owed ▸ hm))
         (fun hr => Or.inr (Or.inl (openRunAt_of hr hv.symm hS.openRuns hS.generation)))
     · intro hr hwa hh
@@ -1249,9 +1250,9 @@ theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i
       · exact absurd hc hq
       · exact hc
     · have hp : (v.id, v.«at») ∉ P := fun hp => hq (hPQ _ hp hne)
-      refine carried_of (Ledger.carried h.ledger v hva hp) rfl hS.attests hS.prState hS.prBase hS.closeHeld ?_ ?_
+      refine carried_of (Ledger.carried h.ledger v hva hp) rfl hS.attests hS.closeHeld ?_ ?_
       · intro _ hic
-        exact idleCarried_of hic rfl hS.prState hS.prBase
+        exact idleCarried_of hic rfl
           (fun ho => Or.inl (startOwed_of ho rfl fun o hm _ _ => hS.owed ▸ hm))
           (fun hr => Or.inr (Or.inl (openRunAt_of hr rfl hS.openRuns hS.generation)))
       · intro _ _ hhs
@@ -1450,8 +1451,8 @@ theorem fr_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : 
 /-- A running task at a step that waits for nothing carries its idle history. -/
 theorem carried_idle {s : State} {t : Task} (hrun : t.state = TaskRunning) (hw : t.wait = "")
     (hstep : (stepAt t t.«at»).2 = true)
-    (hcl : phaseAt t = Merging → s.pullRequest.state = PullRequestMerged →
-      s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true)
+    (hcl : phaseAt t = Merging → t.pullState = PullRequestMerged →
+      t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true)
     (hic : IdleCarried s t) : Carried s t := by
   refine ⟨Or.inl hrun, Or.inl hw, fun _ => Or.inl hstep, fun h => ?_, fun h => ?_, fun h => ?_, fun _ => hcl,
     fun _ => hic,
@@ -1547,8 +1548,8 @@ counter as given; the task, idle at its step with its start owed, leaves the exe
 theorem core_readyOwe {P Q : List (String × Int64)} {a : State} (h : Core P a) {i : Nat} (hi : i < a.tasks.length)
     {t : Task} (ht : a.tasks.getD i default = t) (hrun : t.state = TaskRunning) (hw : t.wait = "")
     (hstep : (stepAt t t.«at»).2 = true) {step : LineStep} (hstp : step = (stepAt t t.«at»).1)
-    (hcl : step.phase = Merging → a.pullRequest.state = PullRequestMerged →
-      a.pullRequest.mergedIntoIssueBase = true ∨ a.closeHeld = true)
+    (hcl : step.phase = Merging → t.pullState = PullRequestMerged →
+      t.pullMergedIntoIssueBase = true ∨ a.closeHeld = true)
     (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (claim : String) (mb : Bool) (linked : List PullRequest)
     (eff L : Int64) :
     Core Q { a with runs := putRun a.runs (readyRun a t step claim mb), linked := linked,
@@ -1634,22 +1635,24 @@ theorem grows_owed (E : Stepping) (s : State) (kind : EffectKind) (o : Owe) (st'
     (hl : st'.s.lastEffect = E.s.lastEffect + 1 + 1) : Grows E st' :=
   ⟨[E.s.lastEffect + 1, E.s.lastEffect + 1 + 1], by simp [he, owedEffects], Or.inr (by simp [hl])⟩
 
-/-- Where the entry's merge cannot be taken, a merged pull request is in the issue's base or the close holds. -/
-theorem untaken {s : State} {step : LineStep} (hT : (step.phase == Merging && takesMergeAtMove s) = false) :
-    step.phase = Merging → s.pullRequest.state = PullRequestMerged →
-      s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true := by
+/-- Where the entry's merge cannot be taken, the task's own pull request merged into the issue's base or the close
+holds (`takesMergeAtMove s t`, the take rule). -/
+theorem untaken {s : State} {t : Task} {step : LineStep}
+    (hT : (step.phase == Merging && takesMergeAtMove s t) = false) :
+    step.phase = Merging → t.pullState = PullRequestMerged →
+      t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true := by
   intro hm hpm
   rw [hm] at hT
-  unfold takesMergeAtMove at hT
-  cases hb : s.pullRequest.mergedIntoIssueBase <;> cases hc : s.closeHeld <;> simp_all
+  unfold takesMergeAtMove onMainByOwnPullRequest at hT
+  cases hb : t.pullMergedIntoIssueBase <;> cases hc : s.closeHeld <;> simp_all
 
 /-- An entry's owe after its withdrawals (`enterReady_owe`'s and `enterReady_agent_owe`'s stepping before the
 running agent is remembered): Keeps, the task's exemption gone. -/
 theorem keeps_oweStep {P Q : List (String × Int64)} {E : Stepping} (h : Keeps P E) {i : Nat}
     (hi : i < E.s.tasks.length) {t : Task} (ht : E.s.tasks.getD i default = t) (hrun : t.state = TaskRunning)
     (hw : t.wait = "") (hstep : (stepAt t t.«at»).2 = true) {step : LineStep} (hstp : step = (stepAt t t.«at»).1)
-    (hcl : step.phase = Merging → E.s.pullRequest.state = PullRequestMerged →
-      E.s.pullRequest.mergedIntoIssueBase = true ∨ E.s.closeHeld = true)
+    (hcl : step.phase = Merging → t.pullState = PullRequestMerged →
+      t.pullMergedIntoIssueBase = true ∨ E.s.closeHeld = true)
     (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (claim : String) (mb : Bool) (linked : List PullRequest) (s0 : State)
     (o : Owe) :
     Keeps Q { s := { E.s with
@@ -1700,9 +1703,9 @@ theorem grows_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : S
   have hE := grows_entered st t step (st.s.agentWaiters.filter (·.task != t.id))
     (if (enteredRow st.s t step).2 = true then putRow st.s.rows (enteredRow st.s t step).1 else st.s.rows) _ _
     (grows_withdrawals st t.id)
-  cases hT : (step.phase == Merging && takesMergeAtMove st.s)
-  · cases hB : (step.phase == Merging && st.s.pullRequest.state == PullRequestMerged &&
-        st.s.pullRequest.mergedIntoIssueBase)
+  cases hT : (step.phase == Merging && takesMergeAtMove st.s t)
+  · cases hB : (step.phase == Merging && t.pullState == PullRequestMerged &&
+        t.pullMergedIntoIssueBase)
     · rw [enterReady_owe st t step claim mb c reason n hT hB]
       dsimp only
       split
@@ -1732,9 +1735,9 @@ theorem enterReady_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
   have hE := keeps_entered h (fun _ => htm) hw hP step _ (Or.inr rfl)
     (if (enteredRow st.s t step).2 = true then putRow st.s.rows (enteredRow st.s t step).1 else st.s.rows) _ _
     (grows_withdrawals st t.id)
-  cases hT : (step.phase == Merging && takesMergeAtMove st.s)
-  · cases hB : (step.phase == Merging && st.s.pullRequest.state == PullRequestMerged &&
-        st.s.pullRequest.mergedIntoIssueBase)
+  cases hT : (step.phase == Merging && takesMergeAtMove st.s t)
+  · cases hB : (step.phase == Merging && t.pullState == PullRequestMerged &&
+        t.pullMergedIntoIssueBase)
     · rw [enterReady_owe st t step claim mb c reason n hT hB]
       dsimp only
       have hO := keeps_oweStep (Q := Q) hE hi ht hrun hw hstep hstp (untaken hT) hPQ claim mb
@@ -1767,9 +1770,9 @@ theorem grows_enterReady_agent (st : Stepping) (t : Task) (step : LineStep) (cla
     Grows st (enterReady st t step claim mb c reason n true failed) := by
   have hE := grows_entered st t step st.s.agentWaiters (agentRows st.s.rows t step) st.effects st.s.lastEffect
     (grows_of_eq rfl rfl)
-  cases hT : (step.phase == Merging && takesMergeAtMove st.s)
-  · cases hB : (step.phase == Merging && st.s.pullRequest.state == PullRequestMerged &&
-        st.s.pullRequest.mergedIntoIssueBase)
+  cases hT : (step.phase == Merging && takesMergeAtMove st.s t)
+  · cases hB : (step.phase == Merging && t.pullState == PullRequestMerged &&
+        t.pullMergedIntoIssueBase)
     · rw [enterReady_agent_owe st t step claim mb c reason n failed hT hB]
       dsimp only
       split
@@ -1800,9 +1803,9 @@ theorem enterReady_agent_keeps {P Q : List (String × Int64)} {st : Stepping} (h
   have htm : t ∈ st.s.tasks := ht ▸ getD_mem hi
   have hE := keeps_entered h (fun _ => htm) hw hP step st.s.agentWaiters (Or.inl rfl) (agentRows st.s.rows t step)
     st.effects st.s.lastEffect (grows_of_eq rfl rfl)
-  cases hT : (step.phase == Merging && takesMergeAtMove st.s)
-  · cases hB : (step.phase == Merging && st.s.pullRequest.state == PullRequestMerged &&
-        st.s.pullRequest.mergedIntoIssueBase)
+  cases hT : (step.phase == Merging && takesMergeAtMove st.s t)
+  · cases hB : (step.phase == Merging && t.pullState == PullRequestMerged &&
+        t.pullMergedIntoIssueBase)
     · rw [enterReady_agent_owe st t step claim mb c reason n failed hT hB]
       dsimp only
       have hO := keeps_oweStep (Q := Q) hE hi ht hrun hw hstep hstp (untaken hT) hPQ claim mb
