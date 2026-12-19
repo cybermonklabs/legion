@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -995,16 +996,18 @@ func r4NativeAssertNoLeakOnH(t *testing.T, caseID string, body []byte, hdr http.
 	}
 }
 
+// r4NativeWaitUntil asks cond every 50 ms until it holds, and fails the test once within has passed.
+// Its conditions read the measured server's database, its listener or its logs
+// (testwait.UntilPolling).
 func r4NativeWaitUntil(t *testing.T, within time.Duration, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(within)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-		time.Sleep(50 * time.Millisecond)
+	if !testwait.UntilPolling(t, 50*time.Millisecond, what+", or "+within.String()+" to pass", func() (bool, bool) {
+		held := cond()
+		return held, held || !time.Now().Before(deadline)
+	}) {
+		t.Fatalf("timed out after %s waiting for %s", within, what)
 	}
-	t.Fatalf("timed out after %s waiting for %s", within, what)
 }
 
 type r4NativeEphemeralOpts struct {
@@ -1572,23 +1575,21 @@ func (e *r4NativeEphemeralStack) restartHandedOver(t *testing.T) (string, error)
 	s := e.Stack
 	stopped := s.Process
 	e.restart(t, func() {})
-	for deadline := time.Now().Add(5 * time.Second); identifierStackProcessOf(s.Process.Output.String()).Registered.IsZero() && time.Now().Before(deadline); {
-		time.Sleep(25 * time.Millisecond)
-	}
+	testwait.Until(t, "the "+s.Role+" process the restart started to log its registration", func() (fmt.Stringer, bool) {
+		return s.Process.Output, !identifierStackProcessOf(s.Process.Output.String()).Registered.IsZero()
+	})
 	record, err := identifierProcessHandover(s.Role, stopped.Output.String(), s.Process.Output.String())
 	if err != nil {
 		return "", err
 	}
 	before := identifierStackProcessOf(stopped.Output.String())
 	held := slices.Sorted(maps.Keys(before.Took))
-	var untaken []string
-	for deadline := time.Now().Add(r4RestartHoldBound); ; time.Sleep(25 * time.Millisecond) {
+	deadline := time.Now().Add(r4RestartHoldBound)
+	untaken := testwait.Until(t, "the "+s.Role+" process started after "+before.Instance+" to take every hold the stopped one took, or "+r4RestartHoldBound.String()+" to pass", func() ([]string, bool) {
 		took := identifierStackProcessOf(s.Process.Output.String()).Took
-		untaken = slices.DeleteFunc(slices.Clone(held), func(name string) bool { return took[name] })
-		if len(untaken) == 0 || !time.Now().Before(deadline) {
-			break
-		}
-	}
+		left := slices.DeleteFunc(slices.Clone(held), func(name string) bool { return took[name] })
+		return left, len(left) == 0 || !time.Now().Before(deadline)
+	})
 	if len(untaken) > 0 {
 		return "", fmt.Errorf("the %s process started after %q took no hold of %s within %s, which the stopped one held", s.Role, before.Instance, strings.Join(untaken, ", "), r4RestartHoldBound)
 	}

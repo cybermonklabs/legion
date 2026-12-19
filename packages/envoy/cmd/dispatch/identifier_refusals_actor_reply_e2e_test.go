@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The qualified reply controls cover each admission branch of the four
@@ -823,17 +824,10 @@ func actorReplyAttemptRow(t *testing.T, stack *identifierRoleStack, comment bool
 
 func actorReplyAwaitAttemptSettled(t *testing.T, stack *identifierRoleStack, comment bool, itemID string) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
+	testwait.Until(t, fmt.Sprintf("%s attempt 1 of %s to leave pending", stack.Role, itemID), func() (string, bool) {
 		state, _ := actorReplyAttemptRow(t, stack, comment, itemID)
-		if state != "pending" {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s attempt 1 of %s stayed pending for 30s", stack.Role, itemID)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return state, state != "pending"
+	})
 }
 
 func actorReplyAssertAttemptState(t *testing.T, stack *identifierRoleStack, comment bool, itemID string, isW, afterReply bool, replier string) {

@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // identifierSilenceBound is how long the live run may print nothing before its watchdog ends it.
@@ -308,13 +310,18 @@ func TestIdentifierWatchdogHearsARunThatKeepsPrinting(t *testing.T) {
 	}()
 
 	var sent strings.Builder
-	for i, end := 0, time.Now().Add(3*bound); time.Now().Before(end); i++ {
+	began := time.Now()
+	for i, end := 0, began.Add(3*bound); time.Now().Before(end); i++ {
 		line := fmt.Sprintf("mem: at=tick case=TestBusyRun n=%d\n", i)
 		sent.WriteString(line)
 		if _, err := io.WriteString(feed, line); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(bound / 20)
+		next := began.Add(time.Duration(i+1) * bound / 20)
+		testwait.Until(t, fmt.Sprintf("line %d's moment, %s after the run began", i+1, next.Sub(began)), func() (time.Time, bool) {
+			now := time.Now()
+			return now, !now.Before(next)
+		})
 	}
 	close(w.stop)
 	<-watched

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -1159,22 +1160,20 @@ func (s *r4PreparedStack) callHeader(t *testing.T, kind identifierCredentialKind
 	return header
 }
 
-// r4PreparedPoll reads until ready answers true or the bound ends, and fails the test naming what
-// it waited for and the last reading. The reading must never hold a seeded identifier.
+// r4PreparedPoll reads every 200 ms until ready answers true or the bound ends, and fails the test
+// naming what it waited for and the last reading. Its readers ask the measured server, its streams
+// or its database (testwait.UntilPolling). The reading must never hold a seeded identifier.
 func r4PreparedPoll(t *testing.T, what string, bound time.Duration, read func() (string, bool)) {
 	t.Helper()
 	deadline := time.Now().Add(bound)
 	var last string
-	for {
-		reading, ready := read()
-		if ready {
-			return
-		}
-		last = reading
-		if time.Now().After(deadline) {
-			t.Fatalf("waited %s for %s; last reading: %s", bound, what, last)
-		}
-		time.Sleep(200 * time.Millisecond)
+	var ready bool
+	testwait.UntilPolling(t, 200*time.Millisecond, what+", or "+bound.String()+" to pass", func() (string, bool) {
+		last, ready = read()
+		return last, ready || time.Now().After(deadline)
+	})
+	if !ready {
+		t.Fatalf("waited %s for %s; last reading: %s", bound, what, last)
 	}
 }
 

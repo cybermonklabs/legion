@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func init() {
@@ -429,13 +430,10 @@ func (p *r4APIHostProcess) signInPerson(t *testing.T) *http.Cookie {
 		t.Fatal(err)
 	}
 	browser := newFrontDoorClient(t, p.rig.pool, p.frontDoor, jar)
-	var startResp httpAnswer
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
-		startResp = doHTTPRequest(t, browser, http.MethodGet, idRefCanonicalOrigin+"/auth/start", "", http.Header{"User-Agent": {"apihost-signin"}}, "")
-		if startResp.status != http.StatusServiceUnavailable || time.Now().After(deadline) {
-			break
-		}
-	}
+	startResp := testwait.Until(t, p.label+": /auth/start to answer other than 503", func() (httpAnswer, bool) {
+		answer := doHTTPRequest(t, browser, http.MethodGet, idRefCanonicalOrigin+"/auth/start", "", http.Header{"User-Agent": {"apihost-signin"}}, "")
+		return answer, answer.status != http.StatusServiceUnavailable
+	})
 	if startResp.status != http.StatusFound {
 		t.Fatalf("%s: /auth/start status=%d, want 302", p.label, startResp.status)
 	}

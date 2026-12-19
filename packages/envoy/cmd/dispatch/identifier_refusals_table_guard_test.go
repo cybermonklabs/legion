@@ -26,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // defaultSnapshotTables are the tables every effect snapshot compares row by row, beside the
@@ -1482,13 +1483,13 @@ const identifierAccessLineBound = 5 * time.Second
 // did.
 func identifierAwait(bound time.Duration, arrived func() bool) bool {
 	deadline := time.Now().Add(bound)
-	for !arrived() {
-		if !time.Now().Before(deadline) {
-			return false
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	return true
+	var came bool
+	// A give-up at the test binary's deadline answers false, as the end of bound does.
+	_ = testwait.InHelper("identifierAwait", "the awaited fact, or "+bound.String()+" to pass", func() bool {
+		came = arrived()
+		return came || !time.Now().Before(deadline)
+	})
+	return came
 }
 
 // identifierAccessLinesOwed is the User-Agent of each request of presented whose access line the

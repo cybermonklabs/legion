@@ -27,6 +27,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Synthetic sessions for row 1 seeds. A seed names actorRowSeedSession so that nothing
@@ -1134,22 +1136,18 @@ func (c *actorRowCase) postListenerSession(t *testing.T, sessionID, body string,
 	}
 	// The listener lists a session once its registration has landed, which is when a send to it,
 	// or a read of its interest, finds it.
-	deadline := time.Now().Add(15 * time.Second)
-	for {
+	testwait.Until(t, fmt.Sprintf("%s listener to list the session of %s/%s (live=%t)", c.stack.Role, c.entry.ID, c.form, live), func() (string, bool) {
 		list := doHTTPRequest(t, c.stack.DirectHTTP, http.MethodGet, c.stack.Listener.url("/v1/sessions"), "", auth, "")
 		if list.status == http.StatusOK {
 			sessions, err := parseNativeListenerSessions(list.body)
 			if err == nil && slices.ContainsFunc(sessions, func(s nativeListenerSession) bool {
 				return s.SessionID == sessionID && (!live || s.State == "live")
 			}) {
-				return
+				return "", true
 			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s listener never listed the session of %s/%s within 15s (status=%d live=%t)", c.stack.Role, c.entry.ID, c.form, list.status, live)
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
+		return fmt.Sprintf("status=%d", list.status), false
+	})
 }
 
 // registryAnswer is the stack's listener's answer to GET /v1/registry/<sessionID>, with include as
@@ -1482,23 +1480,18 @@ func (c *actorRowCase) mentionEnvelope(commentID, target string) string {
 }
 
 // attemptEnvelope is the envelope_id of the delivery attempt row query reads, with its state, once
-// the row holds one, read again every 25 ms for 15 s at most; row names the row in the failure.
+// the row holds one; row names the row in the failure.
 func (c *actorRowCase) attemptEnvelope(row, query string, args ...any) string {
 	c.t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	for {
+	return testwait.Until(c.t, fmt.Sprintf("%s %s seeded for %s/%s to hold an envelope_id", c.stack.Role, row, c.entry.ID, c.form), func() (string, bool) {
 		var envelope *string
 		var state string
 		err := c.stack.Pool.QueryRow(context.Background(), query, args...).Scan(&envelope, &state)
 		if err == nil && envelope != nil && *envelope != "" {
-			return *envelope
+			return *envelope, true
 		}
-		if time.Now().After(deadline) {
-			c.t.Fatalf("%s %s seeded for %s/%s held no envelope_id within 15s (state %q, read error %v)",
-				c.stack.Role, row, c.entry.ID, c.form, state, err)
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
+		return fmt.Sprintf("state %q, read error %v", state, err), false
+	})
 }
 
 // seedTargetedMessage writes an issue message targeting actorRowOtherSession, which the stack's

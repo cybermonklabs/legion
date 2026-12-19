@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -672,9 +673,10 @@ func (m r4NativeLogMark) collect(t *testing.T, awaits []r4NativeLogSelect, selec
 	s := m.stack
 	deadline := time.Now().Add(10 * time.Second)
 	for _, await := range awaits {
-		for len(await.of(m.since(await.process))) == 0 && time.Now().Before(deadline) {
-			time.Sleep(50 * time.Millisecond)
-		}
+		testwait.Until(t, fmt.Sprintf("%s %s line %q, or ten seconds in all to pass", s.Role, await.process, await.msg), func() (int, bool) {
+			lines := len(await.of(m.since(await.process)))
+			return lines, lines > 0 || !time.Now().Before(deadline)
+		})
 	}
 	sentinel := fmt.Sprintf("r4-log-sentinel-%d", r4NativeLogSentinels.Add(1))
 	if ans := r4NativeListenerCall(t, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/messages/send"), idRefListenerAPIToken,

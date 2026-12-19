@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func init() {
@@ -381,21 +382,19 @@ func actRowRegisterListenerSession(t *testing.T, stack *identifierRoleStack, ses
 	if ans.status != http.StatusOK {
 		t.Fatalf("%s register listener session %s: status=%d body=%s", stack.Role, sessionID, ans.status, string(ans.body))
 	}
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
+	testwait.Until(t, fmt.Sprintf("%s listener to list session %s", stack.Role, sessionID), func() (string, bool) {
 		list := doHTTPRequest(t, stack.DirectHTTP, http.MethodGet, stack.Listener.url("/v1/sessions"), "", http.Header{"Authorization": {"Bearer " + idRefListenerAPIToken}}, "")
 		if list.status == http.StatusOK {
 			if sessions, err := parseNativeListenerSessions(list.body); err == nil {
 				for _, sess := range sessions {
 					if sess.SessionID == sessionID {
-						return
+						return "", true
 					}
 				}
 			}
 		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	t.Fatalf("%s listener never listed session %s within 15s", stack.Role, sessionID)
+		return fmt.Sprintf("status=%d", list.status), false
+	})
 }
 
 func actRowEnsureBroadcastSession(t *testing.T, stack *identifierRoleStack) string {
