@@ -36,6 +36,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, join } from "node:path";
+// By path: the root package does not depend on @legion/contracts, so bun resolves no value from it.
+import { MOVED_ACCEPTED_SEND_REPLY } from "../../packages/contracts/src/agent-stream";
 
 const TOKEN = /UR[A-Z][A-Z0-9]*-[0-9a-f]{10}/g;
 const MODEL = "claude-sonnet-4-5";
@@ -725,10 +727,12 @@ async function watchB(args: string[]) {
 
 // Send labels name what a Send stages beyond the ordinary gates: a Send the first-start rule or the
 // plugin's words check must answer cannot-tell (FM, the false match; X and Y, Sends of one text
-// against fewer rows; Z, Sends whose words a folded row holds). Every other Send is judged by the
-// ordinary gates.
-function expectationOf(label: string): "cannot-tell" | "turn" {
-  if (/^(FM|X|Y|Z)\d/.test(label)) return "cannot-tell";
+// against fewer rows; Z, Sends whose words a folded row holds; PC, a Send the earlier release moved
+// whose words a row holds), and a Send that must also be written (PT, a Send the earlier release
+// moved whose words no row holds). Every other Send is judged by the ordinary gates.
+function expectationOf(label: string): "cannot-tell" | "turn" | "written-turn" {
+  if (/^(FM|X|Y|Z)\d/.test(label) || label === "PC") return "cannot-tell";
+  if (label === "PT") return "written-turn";
   return "turn";
 }
 
@@ -981,6 +985,8 @@ type Row = {
   verdict: string;
   gate: boolean;
   decidedBy: string;
+  // Case P's PT and PC: whether the earlier release moved the Send across the pod replacement.
+  staging?: string;
 };
 type CaseVerdict = { case: string; verdict: string; gate: boolean; detail: unknown };
 // The case whose rows record what the pane did, judged by no Send gate: the current plugin behind a
@@ -997,6 +1003,109 @@ const rowFamily = (id: unknown) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
     ? `${id.slice(0, 28).toLowerCase()}${String(Number.parseInt(id.slice(-8), 16) >>> 31)}`
     : undefined;
+
+// The case whose relaunch stands for a pod replacement, and its Sends the earlier release accepted
+// and answered with its moved-Send reply as it closed (run_case_P in upgrade-row.sh).
+const POD_CASE = "P";
+const MOVED_SENDS = ["PT", "PC"];
+
+function jsonLines(path: string): unknown[] {
+  if (!existsSync(path)) return [];
+  return readFileSync(path, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .flatMap((line) => {
+      try {
+        return [JSON.parse(line) as unknown];
+      } catch {
+        return [];
+      }
+    });
+}
+
+// One request of Dispatch's log (`dispatch: request`): who asked what, when, and Dispatch's status.
+type DispatchCall = {
+  time: string;
+  at: number;
+  method: string;
+  path: string;
+  agent: string;
+  status: number;
+};
+function dispatchCalls(path: string): DispatchCall[] {
+  if (!existsSync(path)) return [];
+  const value = (line: string, key: string) => {
+    const found = new RegExp(`(?:^| )${key}=("[^"]*"|\\S*)`).exec(line)?.[1] ?? "";
+    return found.startsWith('"') ? found.slice(1, -1) : found;
+  };
+  return readFileSync(path, "utf8")
+    .split("\n")
+    .filter((line) => line.includes('msg="dispatch: request"'))
+    .map((line) => {
+      const time = value(line, "time");
+      return {
+        time,
+        at: Date.parse(time),
+        method: value(line, "method"),
+        path: value(line, "path"),
+        agent: value(line, "user_agent"),
+        status: Number(value(line, "status")),
+      };
+    });
+}
+
+// newPodStart says whether case P's relaunch stood for a pod replacement (pod_wrapper in
+// upgrade-row.sh): the first claude-envoy server of a generation after the old pane's started on
+// the new pod's plugin data once the old pane's servers were gone, and found no turn file of the
+// session there.
+function newPodStart(dir: string, session: string, oldGeneration: number): string {
+  const start = jsonLines(join(dir, "plugin-starts.jsonl")).find(
+    (each) => Number(field(each, "generation")) > oldGeneration
+  );
+  if (!start) return `UNSTAGED: no claude-envoy server started after generation ${oldGeneration}`;
+  const server = `the claude-envoy server ${String(field(start, "pid"))} of generation ${String(field(start, "generation"))}`;
+  const turns = field(start, "turns");
+  if (field(start, "newPod") !== true)
+    return `UNSTAGED: ${server} did not run on the new pod's plugin data`;
+  if (field(start, "oldPodGone") !== true)
+    return `UNSTAGED: ${server} started while a server of the old pane still ran`;
+  if (!Array.isArray(turns)) return `UNSTAGED: ${server} recorded no listing of its turns/`;
+  if (turns.includes(`${session}.json`))
+    return `UNSTAGED: ${server} found the turn file turns/${session}.json at its start`;
+  return `staged: ${server} started on ${String(field(start, "pluginData"))}, whose turns/ held ${JSON.stringify(turns)}`;
+}
+
+// movedStaging says whether the earlier release (legacy, its user agent) moved a Send of case P at
+// the relaunch: Dispatch's log holds its accept and its reply of the Send, the Send's thread holds
+// this session's moved-Send reply, and no later release asked Dispatch about the Send before that
+// reply. calls are the claude-envoy requests that name the Send.
+function movedStaging(
+  calls: DispatchCall[],
+  legacy: string,
+  replies: unknown,
+  session: string
+): string {
+  const own = calls.filter((call) => call.agent === legacy);
+  const accept = own.find(
+    (call) =>
+      call.method === "POST" && /\/deliveries\/\d+\/accept$/.test(call.path) && call.status === 200
+  );
+  const reply = own.find(
+    (call) => call.method === "POST" && call.path.endsWith("/reply") && call.status === 201
+  );
+  const moved = (Array.isArray(replies) ? replies : []).some(
+    (each) =>
+      field(field(each, "author"), "kind") === "session" &&
+      field(field(each, "author"), "id") === session &&
+      field(each, "body") === MOVED_ACCEPTED_SEND_REPLY
+  );
+  const later = calls.find((call) => call.agent !== legacy);
+  if (!accept) return `UNSTAGED: ${legacy} did not accept it`;
+  if (!reply || !moved) return `UNSTAGED: ${legacy} posted no moved-Send reply of it`;
+  if (later && later.at < reply.at)
+    return `UNSTAGED: ${later.agent} asked Dispatch about it (${later.method} ${later.path} at ${later.time}) before ${legacy}'s moved-Send reply at ${reply.time}`;
+  return `staged: ${legacy} accepted it at ${accept.time} and posted its moved-Send reply at ${reply.time}; the first later call: ${later ? `${later.agent} ${later.method} ${later.path} at ${later.time}` : "none"}`;
+}
 
 async function readTable(args: string[]) {
   const evidence = flag(args, "--evidence");
@@ -1030,6 +1139,11 @@ async function readTable(args: string[]) {
   const endOf = (request: ProviderEvent) =>
     request.seq === undefined ? "none" : (ends.get(request.seq) ?? "none");
   const requests = events.filter((event) => event.kind === "request");
+  const readJson = (path: string): unknown =>
+    existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined;
+  const calls = dispatchCalls(join(evidence, "logs", "dispatch.log")).filter((call) =>
+    call.agent.startsWith("claude-envoy/")
+  );
   const rows: Row[] = [];
   for (const caseDir of readdirSync(evidence)
     .filter((name) => name.startsWith("case-"))
@@ -1092,6 +1206,19 @@ async function readTable(args: string[]) {
           }
         })
     );
+    // Case P's staging: whether its relaunch stood for a pod replacement, and the user agent of the
+    // release that moved its Sends.
+    let podStart: string | undefined;
+    let legacy = "";
+    if (caseDir === `case-${POD_CASE}`) {
+      const first = readJson(join(dir, "claim-gen1.json"));
+      podStart = newPodStart(
+        dir,
+        String(field(first, "session")),
+        Number(field(first, "generation"))
+      );
+      legacy = `claude-envoy/${String(field(readJson(join(dir, "case.json")), "legacyPackage"))}`;
+    }
     for (const sent of sends) {
       const turns = requests.filter(
         (request) => request.main && request.lastUserTokens?.includes(sent.token)
@@ -1131,6 +1258,7 @@ async function readTable(args: string[]) {
       const deliveries: Delivery[] = [];
       const replies: Row["replies"] = [];
       let latestOutcome: string | undefined;
+      let staging: string | undefined;
       if (sent.id) {
         const stored = await getJson(`/api/v1/messages/${encodeURIComponent(String(sent.id))}`);
         const listed = field(field(stored, "message"), "deliveries");
@@ -1169,6 +1297,15 @@ async function readTable(args: string[]) {
         } catch (error) {
           latestOutcome = `unread: ${String(error)}`;
         }
+        if (podStart !== undefined && MOVED_SENDS.includes(sent.label))
+          staging = podStart.startsWith("UNSTAGED")
+            ? podStart
+            : movedStaging(
+                calls.filter((call) => call.path.includes(`/messages/${String(sent.id)}`)),
+                legacy,
+                field(stored, "replies"),
+                sent.session
+              );
       }
       const answered = turns.filter((request) => endOf(request) === "answered").length;
       const aborted = turns.filter((request) => endOf(request) === "aborted").length;
@@ -1194,19 +1331,28 @@ async function readTable(args: string[]) {
       const written = deliveries.some((delivery) => delivery.write_receipt === "written");
       const gate = sent.case !== RECORDED_CASE;
       const expected = expectationOf(sent.label);
+      const movedOnly =
+        latestOutcome === "answered" &&
+        replies.length > 0 &&
+        replies.every((reply) => reply.body === MOVED_ACCEPTED_SEND_REPLY);
       let verdict: string;
       if (!sent.id) verdict = "NOT SENT";
+      else if (staging?.startsWith("UNSTAGED")) verdict = staging;
       else if (!gate)
         verdict = `RECORDED: reached the model ${reached} time(s), ${answered} answered; Dispatch ${latestOutcome ?? "no attempt"}`;
       else if (expected === "cannot-tell")
         verdict =
           reached === 0 && !written && latestOutcome === "not-yet-known"
             ? "PASS"
-            : `NOT CANNOT-TELL: reached the model ${reached} time(s), ${written ? "a written receipt" : "no written receipt"}, Dispatch ${latestOutcome ?? "no attempt"}`;
+            : reached === 0 && !card && movedOnly
+              ? "LOST: no model request, and no reply but the moved-Send reply"
+              : `NOT CANNOT-TELL: reached the model ${reached} time(s), ${written ? "a written receipt" : "no written receipt"}, Dispatch ${latestOutcome ?? "no attempt"}`;
       else if (reached === 0) verdict = "LOST";
       else if (twice && card) verdict = "TWICE, AS A CARD";
       else if (twice) verdict = "TWICE";
       else if (card) verdict = "AS A CARD";
+      else if (expected === "written-turn" && !written)
+        verdict = `NOT WRITTEN: Dispatch ${latestOutcome ?? "no attempt"}`;
       else verdict = "PASS";
       // A bridge record names a line by its own id and its row UUID, and only some carry the
       // message: every row id of one message equals the message's UUID outside its low 31 bits
@@ -1255,14 +1401,13 @@ async function readTable(args: string[]) {
         verdict,
         gate,
         decidedBy,
+        ...(staging === undefined ? {} : { staging }),
       });
     }
   }
   // Each case's same-session gate: the claim's final session is the one its first generation
   // registered. The recorded case registers no pane, so its staging and its refusals stand in its
   // place, and an unstaged run fails it.
-  const readJson = (path: string): unknown =>
-    existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined;
   const cases: CaseVerdict[] = [];
   for (const caseDir of readdirSync(evidence)
     .filter((name) => name.startsWith("case-"))
@@ -1304,16 +1449,38 @@ async function readTable(args: string[]) {
       );
     const lateFrame = readJson(join(evidence, caseDir, "late-frame.json"));
     const sendsLateFrame = name === "M" || name === "N";
+    // P stages a relaunch that stands for a pod replacement, and the earlier release's move of PT
+    // and PC at it (each row's staging).
+    let pod: Record<string, string> | undefined;
+    if (name === POD_CASE) {
+      const gen1 = readJson(join(evidence, caseDir, "claim-gen1.json"));
+      pod = {
+        newPod: newPodStart(
+          join(evidence, caseDir),
+          String(first),
+          Number(field(gen1, "generation"))
+        ),
+        ...Object.fromEntries(
+          MOVED_SENDS.map((label) => [
+            label,
+            rows.find((row) => row.case === name && row.label === label)?.staging ??
+              `UNSTAGED: ${label} was not stored`,
+          ])
+        ),
+      };
+    }
     let verdict = session;
     if (name === "R" && !swapped)
       verdict = "UNSTAGED: the head daemon refused no registration before the start on its plugin";
     if (sendsLateFrame && field(lateFrame, "staged") !== true)
       verdict = `UNSTAGED: LF's Dispatch record is not dated an hour back (${JSON.stringify(lateFrame ?? null)})`;
+    const unstaged = Object.values(pod ?? {}).find((staging) => !staging.startsWith("staged"));
+    if (unstaged !== undefined) verdict = unstaged;
     cases.push({
       case: name,
       verdict,
       gate: verdict === "PASS",
-      detail: { first, last, ...(sendsLateFrame ? { lateFrame } : {}) },
+      detail: { first, last, ...(sendsLateFrame ? { lateFrame } : {}), ...(pod ? { pod } : {}) },
     });
   }
   writeFileSync(
