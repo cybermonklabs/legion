@@ -4,7 +4,11 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -74,8 +78,13 @@ type lateOutcome struct {
 	kept, lost bool
 }
 
-// lifeOutcome is the outcome of a row that holds the life alone: kept while it is current.
+// lifeOutcome is the outcome of a row that holds the life alone: kept while it is a current life. A
+// nil life (a taker that followed nothing) is neither kept nor lost, so a row that read nil fails
+// the after-reconnect test rather than passing it.
 func lifeOutcome(life <-chan struct{}) lateOutcome {
+	if life == nil {
+		return lateOutcome{what: "the life is nil"}
+	}
 	current := lifeCurrent(life)
 	return lateOutcome{fmt.Sprintf("the life is current %v", current), current, !current}
 }
@@ -209,5 +218,84 @@ func TestALifeTakenBeforeADropIsEndedByTheDropsLateReport(t *testing.T) {
 				t.Fatalf("%s, taken before the drop: %s once the drain took the drop's report, want it lost with the connection", row.name, got.what)
 			}
 		})
+	}
+}
+
+// settle must take a drop's report that waits in the drain's listener while the drain is busy, not
+// only one the drain is about to receive. The drain takes a report sent while it waits straight
+// into its select; a report sent while it is busy goes to the listener's buffer, and its next
+// select finds reports and settles both ready and takes one at random. Every take of a life now
+// sends the drain a settle, so the busy case is common, and only the drain's take of every queued
+// report before it answers a settle keeps a life settle returns from being ended by a drop already
+// reported.
+//
+// The row builds a connLife by hand and drives its drain through reportTaken, as the check tests
+// do: it holds the drain at a first report, queues a second behind it, waits until a settler is
+// parked in settle, and lets the drain go, so its next select has both ready. It holds the drain
+// again at the second report, so a settle that answered before that report is read as such and not
+// raced by the drain's next take. The random choice means one round can miss the race, so the row
+// runs many; each builds and closes its own connLife.
+func TestSettleTakesADropReportQueuedWhileTheDrainWasBusy(t *testing.T) {
+	t.Parallel()
+	const rounds = 200
+	for i := range rounds {
+		l := &connLife{reports: make(chan nats.Status, 10), checks: make(chan reconnectRead), settles: make(chan chan struct{}), quit: make(chan struct{}), life: make(chan struct{})}
+		held1, release1 := make(chan struct{}), make(chan struct{})
+		held2, release2 := make(chan struct{}), make(chan struct{})
+		var calls atomic.Int32
+		hook := func() {
+			switch calls.Add(1) {
+			case 1:
+				close(held1)
+				<-release1
+			case 2:
+				close(held2)
+				<-release2
+			}
+		}
+		l.reportTaken.Store(&hook)
+		go l.drain()
+		l.reports <- nats.RECONNECTING
+		testwait.Receive(t, "the drain to hold the first report", held1)
+		l.reports <- nats.RECONNECTING
+		ids := make(chan uint64, 1)
+		got := make(chan (<-chan struct{}), 1)
+		go func() {
+			ids <- goroutinetest.ID()
+			got <- l.settled()
+		}()
+		id := testwait.Receive(t, "the id of the settler's goroutine", ids)
+		testwait.Until(t, "the settler to park in settle", func() (string, bool) {
+			return "the settler has not parked yet", waitsForTheDrain(id)
+		})
+		close(release1)
+		var life <-chan struct{}
+		select {
+		case life = <-got:
+			close(release2)
+		case <-held2:
+			// Held at the second report, the drain cannot answer the settle unless it took the
+			// report queued before it. A settle answered before that report returns here.
+			select {
+			case life = <-got:
+			case <-time.After(50 * time.Millisecond):
+			}
+			close(release2)
+			if life == nil {
+				life = testwait.Receive(t, "the settled life", got)
+			}
+		}
+		// The life settle returned must survive the second report, which was queued before the
+		// settle. Wait for the drain to take it (the buffer empties) and settle once more, so the
+		// drain has gone past it, then read the life: a drain that answered the settle without
+		// taking the queued report leaves it to end that life here.
+		testwait.Until(t, "the drain to take the queued second report", func() (string, bool) {
+			return fmt.Sprintf("%d report(s) still queued", len(l.reports)), len(l.reports) == 0
+		})
+		l.settle()
+		if !lifeCurrent(life) {
+			t.Fatalf("round %d: the life settle returned was ended by a report queued before the settle, want it kept", i)
+		}
+		l.end(nats.CLOSED)
 	}
 }

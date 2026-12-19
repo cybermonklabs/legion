@@ -47,8 +47,8 @@ const lifeCheckEvery = 10 * time.Second
 type connLife struct {
 	conn *nats.Conn
 	// reports is the listener the drain takes nats.go's reports from, and checks carries the
-	// watch's reads of the reconnect count to the drain. settles carries a request watch's ask that
-	// the drain take every report already queued before the watch takes its life (settle). quit
+	// watch's reads of the reconnect count to the drain. settles carries a taker's ask that the
+	// drain take every report already queued before the taker takes its life (settle). quit
 	// closes when the connection closes, and ends the drain and the watch; a room request's wait for
 	// its replies ends at it too (Rooms.Request).
 	reports chan nats.Status
@@ -361,8 +361,8 @@ func lifeCurrent(life <-chan struct{}) bool {
 
 // drain takes each report on reports and ends the current life at each one that ends a life
 // (reportReading.take), and acts on each count the watch read (endReconnected), one at a time,
-// until the connection closes. A request watch's ask to settle (settle) has it take every report
-// already queued before it answers. A listener removed while the connection is open ends the
+// until the connection closes. A taker's ask to settle (settle) has it take every report already
+// queued before it answers. A listener removed while the connection is open ends the
 // reports and not the drain, which still acts on the watch's reads. The status record is taken from
 // its own listener instead (takeStates), by whoever reads it.
 func (l *connLife) drain() {
@@ -428,8 +428,10 @@ func (l *connLife) takeReport(reading *reportReading, status nats.Status, report
 // was called, and ended the life at each that ends one, or once the connection is closed. nats.go
 // reports a drop under its connection lock before it reconnects, and counts the reconnect under
 // that lock, so by the time anything reads the connection reconnected, or reads the count the
-// reconnect moved, the report of the drop is queued. A drain the machine schedules late can still
-// hold it then, and a life taken in that lag is the one that report is to end, which would end
+// reconnect moved, the report of the drop is queued, or, when nats.go's listener was full, a place
+// in the queue the drain reads as a gap and ends the life at (reportReading). A drain the machine
+// schedules late can still hold that then, and a life taken in that lag is the one that report is
+// to end, which would end
 // what went out on the connection that came back. So each taker of a life for what it sends next
 // takes it once settle has returned (settled); a taker that reads the reconnect count reads it
 // before settle (watchConnection, watchUnowned, pinFirst), so no reconnect the count has seen
