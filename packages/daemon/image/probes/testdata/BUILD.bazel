@@ -15,7 +15,7 @@ _LINUX_X86_64 = [
 # bazel/images/tags.bzl has one. Its entrypoint fails whatever command it is given, as the worker
 # image's `legion` refuses a probe's path, so a probe here passes only where the runner replaces it.
 oci_image(
-    name = "image",
+    name = "probe_image",
     base = "@ci_busybox",
     entrypoint = ["/bin/false"],
     target_compatible_with = _LINUX_X86_64,
@@ -23,7 +23,7 @@ oci_image(
 
 built_image_loader(
     name = "image",
-    image = ":image",
+    image = ":probe_image",
     target_compatible_with = _LINUX_X86_64,
     visibility = ["//packages/daemon/image/probes:__pkg__"],
 )
