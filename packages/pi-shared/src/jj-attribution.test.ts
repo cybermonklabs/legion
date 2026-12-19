@@ -724,10 +724,12 @@ describe("exportJjSessionAttribution", () => {
       // colocated clone (`git worktree add`) and for `git clone` (`git fetch`). A wrapper first on
       // PATH finds its git from the HOME it is given, here the test's, so the base names the git
       // that wrapper runs (`gitBinary`), as the row runs the jj binary itself (`jjBinary`).
-      await appendFile(
-        isolated.JJ_CONFIG,
-        `git.executable-path = ${JSON.stringify(await gitBinary(root))}\n`
-      );
+      const config = isolated.JJ_CONFIG;
+      if (config === undefined) throw new Error("versionControlEnvironment set no JJ_CONFIG");
+      // A TOML basic string may not hold a raw DEL, which JSON.stringify leaves as it is; each
+      // other escape JSON.stringify writes is one TOML reads.
+      const git = JSON.stringify(await gitBinary(root)).replaceAll("\u007f", "\\u007f");
+      await appendFile(config, `git.executable-path = ${git}\n`);
       const env: NodeJS.ProcessEnv = { PATH: process.env.PATH ?? "", ...isolated };
       const base = env.JJ_CONFIG;
       const { run: jj, ran } = countedJj(await jjBinary(root), env, COPIES_ROW_JJ_COMMANDS);
