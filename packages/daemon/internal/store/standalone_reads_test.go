@@ -33,18 +33,40 @@ func (s *sentStatements) statements() []string {
 	return slices.Clone(s.sql)
 }
 
-// A read the store opens a transaction of its own for, which writes nothing and takes no row or
-// advisory lock, opens it read-only (TransactWith, pgx.ReadOnly): PostgreSQL then refuses a write
-// the read would make, and the commit costs no read of the transaction's id, which only a
-// transaction that may write needs. Each method runs the store on a pool whose connections record
-// what they send. Controller is the control: a read that opened read-only before the others were
-// held to it.
+// opened counts what the statements sent say of the transactions they ran in: the BEGINs, those of
+// them READ ONLY, the reads of the transaction's id, and the transaction-level advisory locks.
+func (s *sentStatements) opened() (begins, readOnly, ids, locks int) {
+	for _, sql := range s.statements() {
+		lower := strings.ToLower(strings.TrimSpace(sql))
+		if strings.HasPrefix(lower, "begin") {
+			begins++
+			if strings.Contains(lower, "read only") {
+				readOnly++
+			}
+		}
+		if strings.Contains(lower, "pg_current_xact_id_if_assigned") {
+			ids++
+		}
+		if strings.Contains(lower, "pg_advisory_xact_lock") {
+			locks++
+		}
+	}
+	return begins, readOnly, ids, locks
+}
+
+// A read the store opens a transaction of its own for, which writes nothing and takes no row lock,
+// opens it read-only (TransactWith, pgx.ReadOnly): PostgreSQL then refuses a write the read would
+// make, and the commit costs no read of the transaction's id, which only a transaction that may
+// write needs. A read that serializes with writes takes its advisory lock inside that read-only
+// transaction (locks). Each method runs the store on a pool whose connections record what they
+// send. Controller is the control: a read that opened read-only before the others were held to it.
 func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 	t.Parallel()
 	seed := migratedStore(t)
 	for _, read := range []struct {
-		name string
-		run  func(ctx context.Context, s *Store) error
+		name  string
+		run   func(ctx context.Context, s *Store) error
+		locks int
 	}{
 		{name: "Controller", run: func(ctx context.Context, s *Store) error {
 			_, _, err := s.Controller(ctx, "LEGION")
@@ -123,6 +145,28 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, err := s.DuePodBackstops(ctx, "legion", time.Now())
 			return err
 		}},
+		// The reads #8795's audit moved read-only (INFRA-8409 S0). The three that serialize with
+		// the tree's writes take the tree-lifecycle lock inside the read-only transaction.
+		{name: "PodKeepOf", run: func(ctx context.Context, s *Store) error {
+			_, err := s.PodKeepOf(ctx, "legion", "LEGION-1")
+			return err
+		}},
+		{name: "IssueSuspension", locks: 1, run: func(ctx context.Context, s *Store) error {
+			_, err := s.IssueSuspension(ctx, "legion", IssueClose{Issue: "LEGION-1", Tree: "LEGION-1", IssueGeneration: 1, TreeGeneration: 1, Row: 1}, func(string) bool { return false })
+			return err
+		}},
+		{name: "PodReplacements", run: func(ctx context.Context, s *Store) error {
+			_, err := s.PodReplacements(ctx, "legion")
+			return err
+		}},
+		{name: "PodReleaseConfirmationNow", locks: 1, run: func(ctx context.Context, s *Store) error {
+			_, _, err := s.PodReleaseConfirmationNow(ctx, "legion", "LEGION-1", "pod-1")
+			return err
+		}},
+		{name: "IssueRelease", locks: 1, run: func(ctx context.Context, s *Store) error {
+			_, err := s.IssueRelease(ctx, "legion", IssueReleased{Issue: "LEGION-1", Tree: "LEGION-1", IssueGeneration: 1, TreeGeneration: 1, Row: 1}, func(string) bool { return false })
+			return err
+		}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -141,22 +185,9 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			if len(statements) == 0 {
 				t.Fatal("UNKNOWN: the pool sent no statement, so nothing says how the read opened its transaction")
 			}
-			begins, readOnly, ids := 0, 0, 0
-			for _, sql := range statements {
-				lower := strings.ToLower(strings.TrimSpace(sql))
-				if strings.HasPrefix(lower, "begin") {
-					begins++
-					if strings.Contains(lower, "read only") {
-						readOnly++
-					}
-				}
-				if strings.Contains(sql, "pg_current_xact_id_if_assigned") {
-					ids++
-				}
-			}
-			if begins != 1 || readOnly != 1 || ids != 0 {
-				t.Errorf("%s began %d transactions, %d of them read-only, and read the transaction's id %d times; want one read-only transaction and no id read; sent %q",
-					read.name, begins, readOnly, ids, statements)
+			if begins, readOnly, ids, locks := sent.opened(); begins != 1 || readOnly != 1 || ids != 0 || locks != read.locks {
+				t.Errorf("%s began %d transactions, %d of them read-only, read the transaction's id %d times and took %d advisory locks; want one read-only transaction, no id read and %d locks; sent %q",
+					read.name, begins, readOnly, ids, locks, read.locks, statements)
 			}
 		})
 	}
