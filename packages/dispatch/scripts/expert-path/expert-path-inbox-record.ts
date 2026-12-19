@@ -11,12 +11,11 @@ import {
   DAY,
   fail,
   inWindow,
-  isRenewedMissedPaint,
   parseJSON,
-  projectMissedPaint,
   record,
   stamp,
 } from "./expert-path-inputs";
+import { isRenewedMissedPaint, projectMissedPaint } from "./expert-path-paint-records";
 import {
   COHORTS,
   type InboxEvent,
