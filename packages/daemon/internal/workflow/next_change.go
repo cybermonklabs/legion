@@ -771,10 +771,13 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 // the change's moment has come (changeDue), the change starts in place (StartNextChange). Where
 // the merger's completion is what holds the change, the checks are read again when the hour after
 // the merge falls due, so the change starts then with no other event. In a tree that lingers the
-// reason is recorded and no change starts: it waits until the tree runs again (D10). An issue
-// whose change is already open is refused by StartNextChange's one guard, which this function
-// does not repeat: a rule written twice has no control that can fail. It answers whether a
-// change started.
+// reason is recorded and no change starts: it waits until the tree runs again (D10). In a tree that
+// neither runs nor lingers the change starts all the same, as the controller's tick starts the
+// change a child's kept request asks for (judgeEachOnChecks, KeepRequest): the change stands at
+// admitted, and admission gates its agents, since only the waiting line starts its first phase, in
+// a live tree and on a slot (record.Waiting's LineFirstPhase, admit's slotFor). An issue whose
+// change is already open is refused by StartNextChange's one guard, which this function does not
+// repeat: a rule written twice has no control that can fail. It answers whether a change started.
 func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil || issue.Phase != phase.Verifying {

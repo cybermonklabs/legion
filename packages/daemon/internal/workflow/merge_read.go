@@ -370,7 +370,12 @@ func requestRow(issue record.Issue, req Request, now time.Time) record.Defect {
 // (admit's strandedRequest and applyMergeRead), where the record decided that its work merged
 // (RouteRequest) or the merge read found the merge: at done its tree's run starts the change it
 // asked for (StartRequestedChange, with a request that reaches the todo the record took), and in
-// verifying the judge of the close does once its tree runs. A later request of a person while a
+// verifying the judge of the close does (startChangeIfDue), which the controller's tick reaches on
+// every issue in verifying (judgeEachOnChecks): it starts the change in place while the root
+// neither runs nor lingers, and while the root lingers it waits for the first judge after the tree
+// runs again. A change started in a tree that is not live waits at admitted, since admission gates
+// its agents: only the waiting line starts its first phase, in a live tree and on a slot
+// (record.Waiting's LineFirstPhase, admit's slotFor). A later request of a person while a
 // person's request waits for its merge read is kept beside it (pendingRequestEvent), and the change
 // the read starts carries both. A door whose request the record answers while a read waits ends
 // that read and keeps the read's request where the door's may not take its place (RouteRequest,

@@ -242,7 +242,9 @@ func (a *Admission) carryGateTo(ctx context.Context, tx pgx.Tx, root record.Issu
 // merge queues its merge read, and a person's confirmation is taken. Where the work merged, the
 // request is kept with who asked (workflow's KeepRequest) until the child's change starts: at done
 // its tree's run starts it (reenterStrandedChildren), and in verifying the judge of the close does
-// once its tree runs. Where the request waits, the merge read's row holds who asked, and its answer
+// on the controller's tick (workflow's startChangeIfDue) once the root does not linger, whether or
+// not its tree runs, and the change's first phase then waits in the line for a live tree and a slot
+// (record.Waiting). Where the request waits, the merge read's row holds who asked, and its answer
 // keeps the request (applyMergeRead). The child stays where it stands, recorded todo. An edit of a
 // child already todo is no request.
 func (a *Admission) strandedRequest(ctx context.Context, tx pgx.Tx, stored record.Issue, status string, request workflow.Request) error {
