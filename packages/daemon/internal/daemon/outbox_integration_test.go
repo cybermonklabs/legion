@@ -333,7 +333,7 @@ func (d *blockingDispatch) PutStepExperiment(context.Context, string, string, di
 func (d *blockingDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
-func (d *blockingDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
+func (d *blockingDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
 func (d *blockingDispatch) count() int {
@@ -556,7 +556,7 @@ func (d *refusingDispatch) PutStepExperiment(context.Context, string, string, di
 func (d *refusingDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
-func (d *refusingDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
+func (d *refusingDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
 
@@ -646,7 +646,7 @@ func (d *boardDispatch) PutStepExperiment(context.Context, string, string, dispa
 func (d *boardDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
-func (d *boardDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
+func (d *boardDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
 

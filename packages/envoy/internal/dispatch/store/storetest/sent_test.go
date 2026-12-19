@@ -54,15 +54,16 @@ func startup() []byte {
 // The recorder reads a statement whatever the reads and writes cut its bytes into: here a startup,
 // a statement prepared by name, a portal bound to it and a second bound and never run, an Execute
 // of the first, a Sync and a ping, and the server's answers to each, a few bytes at a time at every
-// width. It records the Execute, with the values its portal was bound with and the bytes of the row
-// the server answered it with, once the server says it ran it, and the ping, which answers no row -
-// not the Bind that nothing ran. An answer nothing waits for, and a run of a portal the server never
-// acknowledged binding, are each something it cannot read, which it reports rather than passing
-// over; an Execute the server refuses is recorded as failed.
+// width. It records the Execute, with the values its portal was bound with, the parameter types its
+// statement's Parse named and the bytes of the row the server answered it with, once the server
+// says it ran it, and the ping, which answers no row and names no type - not the Bind that nothing
+// ran. An answer nothing waits for, and a run of a portal the server never acknowledged binding,
+// are each something it cannot read, which it reports rather than passing over; an Execute the
+// server refuses is recorded as failed.
 func TestSentStatementsReadEveryWriteWhateverItsCut(t *testing.T) {
 	const query = "select $1::bigint, $2::text"
 	written := append(startup(), encoded[pgproto3.FrontendMessage](t,
-		&pgproto3.Parse{Name: "rule", Query: query},
+		&pgproto3.Parse{Name: "rule", Query: query, ParameterOIDs: []uint32{20, 0}},
 		&pgproto3.Bind{DestinationPortal: "named", PreparedStatement: "rule", Parameters: [][]byte{[]byte("42"), []byte("destination")}},
 		&pgproto3.Bind{DestinationPortal: "unused", PreparedStatement: "rule", Parameters: [][]byte{[]byte("7"), []byte("elsewhere")}},
 		&pgproto3.Execute{Portal: "named"},
@@ -93,6 +94,10 @@ func TestSentStatementsReadEveryWriteWhateverItsCut(t *testing.T) {
 		destination, readDestination := got[0].Text(1)
 		if !readEvent || !readDestination || event != 42 || destination != "destination" {
 			t.Fatalf("read %d bytes at a time: the Execute's values read %d %q, want 42 and destination", width, event, destination)
+		}
+		if !slices.Equal(got[0].ParameterTypes, []uint32{20, 0}) || got[1].ParameterTypes != nil {
+			t.Fatalf("read %d bytes at a time: the Execute names the parameter types %v and the ping %v, want its Parse's [20 0] and none",
+				width, got[0].ParameterTypes, got[1].ParameterTypes)
 		}
 		if got[0].ResultBytes != rowBytes || got[1].ResultBytes != 0 {
 			t.Fatalf("read %d bytes at a time: the Execute answered %d bytes of rows and the ping %d, want the one DataRow's %d and none",

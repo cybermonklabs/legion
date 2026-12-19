@@ -12,7 +12,8 @@ the fakes, then `e2e/run-server.sh`, then the
 plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL` selects a deployed server, and
 `e2e/global-teardown.ts` stops them. It keeps the stacks' logs unless the run
 showed that it passed. A run of one stack writes none, since that stack's
-servers write to the run's own stderr.
+servers write to the run's own stderr, unless `DISPATCH_E2E_LOG_DIR` names a
+directory for their log files (below).
 The hook also makes one directory for the run under the temporary directory,
 once its preflight has passed, or as it returns for servers you started. Bun
 keeps the compiled modules of each `dispatch` command a row starts there, in
@@ -61,6 +62,18 @@ that took it would publish test notifications where real sessions receive them.
 Before starting Dispatch with a caller-supplied bus, start the Envoy listener on that bus and wait for `/readyz` to answer 200, or start the test `natsd` with `-envoy-stream` and wait for `natsd: provisioned ENVOY_NOTIFICATIONS`.
 `e2e/run-server.sh` serves this tree's web dist: `DISPATCH_E2E_WEB_DIST`, an absolute path or one from `packages/envoy`, which each Bazel browser target sets to its `//packages/dispatch:web_dist`, or `web/dist`, which `bun run e2e` builds, where that variable is unset or empty.
 Every spec and the stubbed layer's file server read the same dist through `webDistOf("a")` in `e2e/harness-processes.ts`, and a `DISPATCH_E2E_SERVER_WEB_DIST` the harness hands one server takes its place for that server alone.
+
+A one-stack run writes its servers' output to its own stderr. With
+`DISPATCH_E2E_LOG_DIR` set, it writes each process's output under that
+directory as `<id>.log` instead (`dispatch.log`, or `dispatch-a.log` and
+`dispatch-b.log` in two-process mode), which the `@corpus` cases read their
+servers' lines from (`e2e/backlink-count-pages.e2e.ts`,
+`e2e/backlink-count.multiprocess.e2e.ts`). A run of more stacks keeps each
+stack's logs under the run's own directory.
+
+The corpus-backed Answer save cases leave the reused page at `about:blank` between runs, so the next run's fixture writes cannot make the previous document read the Inbox.
+They navigate only after the previous run's complete request window and per-run checks, before passing its turn, and keep the page object, context and cache.
+Playwright reports no socket-close event after a document is replaced, so these cases wait for the server's completed `/ws/live` access lines instead.
 
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated

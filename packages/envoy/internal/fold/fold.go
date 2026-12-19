@@ -12,7 +12,10 @@
 // envoy-client ranks the same way.
 package fold
 
-import "strings"
+import (
+	_ "embed"
+	"strings"
+)
 
 // ASCII is s with A-Z lowered and every other character kept. On ASCII text it is
 // strings.ToLower, byte for byte, so a login written in ASCII compares exactly as it did when
@@ -34,4 +37,17 @@ func ASCII(s string) string {
 
 func Login(login string) string {
 	return ASCII(strings.TrimSpace(login))
+}
+
+// source is this file's own text, as the build compiled it.
+//
+//go:embed fold.go
+var source string
+
+// Source is the text of this file, as the build compiled it: Dispatch's backlink count kept in
+// the background hashes it into its definition among the files of the author rule (Login is the
+// fold every person's login takes before a reader's part is found), so an edit of this file, a
+// comment's included, makes a new definition and a refill of those counts.
+func Source() string {
+	return source
 }

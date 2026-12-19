@@ -242,8 +242,9 @@ export function spawnPsql(
 
 /** Ends this process's psql, so the next `sql` call starts another and resolves its database
  *  again: a bun test file that points `sql` at a database of its own, before it drops it and
- *  before a case that needs no psql to have been started. A Playwright worker never calls it;
- *  its psql ends with the worker. */
+ *  before a case that needs no psql to have been started, and c-lag's cold case, before its script
+ *  stops and starts Postgres (`e2e/backlink-count.multiprocess.e2e.ts`). Otherwise a Playwright
+ *  worker's psql ends with the worker. */
 export function resetSession(): void {
   session?.child.kill();
   session = null;

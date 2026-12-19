@@ -476,6 +476,55 @@ func TestALineNamesTheReadShapeItWasGiven(t *testing.T) {
 	}
 }
 
+// A request's line names the source of its backlink count it noted, the last noting winning, as
+// the field right after read_shape: after the run of timings and github_calls, which stays whole,
+// and before the credential and the search fields. A source noted on a detached context names
+// nothing on the line.
+func TestARequestThatNotesACountSourceCarriesIt(t *testing.T) {
+	for _, row := range []struct {
+		source CountSource
+		word   string
+		// other is noted before source and on a detached context after it, so the line carries
+		// it only where a later noting does not replace an earlier one or Detached does not mask.
+		other CountSource
+	}{
+		{CountSourceStored, "stored", CountSourceLive},
+		{CountSourceLive, "live", CountSourceNone},
+		{CountSourceNone, "none", CountSourceStored},
+	} {
+		t.Run(row.word, func(t *testing.T) {
+			logged := capture(t)
+			Handler("/api/v1/issues/{key}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				Note(r.Context(), KindSharedToken, "")
+				Note(r.Context(), KindSession, "session-0123456789abcdef")
+				NoteSearch(r.Context(), "0123456789abcdef", "keyword")
+				NoteCountSource(r.Context(), row.other)
+				NoteCountSource(r.Context(), row.source)
+				NoteCountSource(Detached(r.Context()), row.other)
+				NoteReadShape(r.Context(), "referenced_by_count=stored")
+			})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/issues/ACME-1", nil))
+			got := line(t, logged)
+			accesslogtest.Timings(t, got)
+			carries(t, got, ` roster_wait_ms=0 github_calls=0 read_shape=`+strconv.Quote("referenced_by_count=stored")+
+				` count_source=`+row.word+` credential=shared-token search_key=0123456789abcdef search_shape=keyword`)
+			if strings.Count(got, "count_source=") != 1 {
+				t.Errorf("access-log line %q names count_source other than once", got)
+			}
+		})
+	}
+}
+
+// A request that notes no count source carries no count field.
+func TestARequestThatNotesNoCountSourceCarriesNoCountField(t *testing.T) {
+	logged := capture(t)
+	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		NoteSearch(r.Context(), "0123456789abcdef", "keyword")
+	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+	if got := line(t, logged); strings.Contains(got, "count_source") {
+		t.Fatalf("access-log line %q carries a count field", got)
+	}
+}
+
 // The five Inbox fields go on the line of a signed-in person's request that answered 2xx and did
 // not abort, each only where a handler set it: inbox_dismissed, inbox_state, inbox_page,
 // inbox_gated and inbox_quoted, in that order, after every field the line writes today (the

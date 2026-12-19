@@ -72,6 +72,10 @@ type API interface {
 	Evict(ctx context.Context, artifactID string) error
 	CloseDeletedRoom(ctx context.Context, artifactID string) error
 	Quiesce(ctx context.Context) error
+	// ProcessID is this process's id among the envoy-dispatch processes on its database
+	// (Service.ProcessID), which the API's background work that names its process in a line or a
+	// connection's application_name names it by: the backlink count relay among them.
+	ProcessID() string
 }
 
 // VersionResult is a written document version together with what its markdown moved in the

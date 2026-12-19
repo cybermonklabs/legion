@@ -92,7 +92,20 @@ export interface AgentLiveView {
   /** The session's id, a UUID. */
   readonly session_id: string;
 }
-export type LiveView = DeliveryLiveView | EventsLiveView | AgentLiveView;
+/** One issue's count of what references it, as Dispatch keeps it in the background. Dispatch
+ *  registers the subscription first and then sends its first `backlink_count` frame, which carries
+ *  the reader's stored count of the issue (`count`), as
+ *  `GET /api/v1/issues/{key}?referenced_by_count=stored` answers it for that reader, or `null`
+ *  where none is stored; then one frame each time a count of the issue is stored, which carries no
+ *  count, so the page reads the issue again for the number. It names its issue and nothing else,
+ *  and takes no resume. Dispatch refuses an issue that does not exist and one the socket's caller
+ *  may not read alike, `NOT_FOUND`; a build that predates the view refuses it `INVALID_FRAME`. */
+export interface BacklinkCountLiveView {
+  readonly kind: "backlink_count";
+  /** The issue's key. */
+  readonly issue: string;
+}
+export type LiveView = DeliveryLiveView | EventsLiveView | AgentLiveView | BacklinkCountLiveView;
 
 /** An events view's resume: the decimal id of the last event the page applied. */
 export interface EventsLiveResume {
@@ -109,12 +122,14 @@ interface LiveSubscribeTo<V extends LiveView, R> {
 }
 /** Starts the subscription `sub` names. Its resume is its view's kind's: a `DeliveryLiveResume`
  *  for a delivery view, an `EventsLiveResume` for the events view, and none for an agent view,
- *  which starts from the session's replay. Dispatch refuses any other pairing with an
- *  `INVALID_FRAME` error frame, so the type admits none. */
+ *  which starts from the session's replay, or for a backlink_count view, whose first frame is sent
+ *  at once. Dispatch refuses any other pairing with an `INVALID_FRAME` error frame, so the type
+ *  admits none. */
 export type LiveSubscribe =
   | LiveSubscribeTo<DeliveryLiveView, DeliveryLiveResume>
   | LiveSubscribeTo<EventsLiveView, EventsLiveResume>
-  | LiveSubscribeTo<AgentLiveView, never>;
+  | LiveSubscribeTo<AgentLiveView, never>
+  | LiveSubscribeTo<BacklinkCountLiveView, never>;
 export interface LiveUnsubscribe {
   readonly type: "unsubscribe";
   readonly sub: string;
@@ -213,6 +228,21 @@ export type LiveAgentFrame =
   | LiveAgentEvent<"responder", AgentStreamResponder>
   | LiveAgentEvent<"replay", unknown>
   | LiveAgentEvent<"frame", unknown>;
+/** The stored count of what references `issue` moved, under some definition of the count, or the
+ *  subscription `sub` has just started. It is no event: it moves no cursor of the event feed, and
+ *  the issue's history gains nothing. */
+export interface LiveBacklinkCount {
+  readonly type: "backlink_count";
+  readonly sub: string;
+  readonly issue: string;
+  /** On the subscription's first frame only: the reader's stored count of the issue, as
+   *  `GET /api/v1/issues/{key}?referenced_by_count=stored` answers it for that reader, read once
+   *  the subscription is registered, or `null` where none is stored, so a page that shows that
+   *  number reads nothing more. Absent from every later frame (a notice), on which the page reads
+   *  the issue again for the number, and from every frame of a server that predates it, whose
+   *  first frame the page reads the issue again on as well. */
+  readonly count?: number | null;
+}
 /** Dispatch ended this one subscription: it fell behind or lost frames (`behind`), as an agent
  *  view does when Dispatch's connection to the sessions is lost while it is open, or when its
  *  session stops answering while the view holds its frames for a replay; or the relay dropped the
@@ -244,6 +274,7 @@ export type LiveServerFrame =
   | LiveEventsStart
   | LiveEventFrame
   | LiveAgentFrame
+  | LiveBacklinkCount
   | LiveEnded
   | LiveError
   | LiveHeartbeat;

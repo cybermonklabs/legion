@@ -19,8 +19,10 @@ import (
 // conditional edit's admission's (docs.conditionalEditQueueLockNamespace, "QUEU"), the API's test
 // hooks' (api.testHookLockNamespace, "HOOK"), the API's person marks locks'
 // (api.personMarksLockNamespace, "MARK"), the HNSW freeze backend's work guard
-// (hnswfreeze.WorkNamespace, "FRZE") and the hashtext of a name (the dependency locks), none of
-// which is this value, so an owner lock never waits on one of those whatever its owner hashes to.
+// (hnswfreeze.WorkNamespace, "FRZE"), the backlink count fill's slots
+// (refs.backlinkFillSlotNamespace, "FILL") and the hashtext of a name (the dependency locks), none
+// of which is this value, so an owner lock never waits on one of those whatever its owner hashes
+// to.
 // It is exported, with LockKey, so a test reads an owner's lock out of pg_locks by the keys this
 // file takes it with rather than by spelling them again (api/files_test.go).
 const OwnerLockNamespace int32 = 0x4F574E52
@@ -205,7 +207,7 @@ type ownerLockLevel struct {
 }
 
 // The three levels. Each spells its row locks whole, a kind's head and the level's clause in one
-// constant expression, so api.TestNoForUpdateOnOwnerTables reads each owner table with its lock
+// constant expression, so the code-rule analyzer ownerlocks reads each owner table with its lock
 // clause in one statement. These and the write phase's events.lockEventOwner are the only
 // statements of this module that lock an owner row.
 var (

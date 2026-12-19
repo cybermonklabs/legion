@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
@@ -23,6 +24,7 @@ func (startup *startupState) configureWakes() {
 	database, documentService := startup.database, startup.documentService
 	embedder, natsClient, appCtx := startup.embedder, startup.natsClient, startup.appCtx
 	appCfg, mergeWindow := startup.appCfg, startup.mergeWindow
+	boot, backlinks := startup.boot, startup.backlinks
 	// This process's one shared LISTEN connection. Its name is what makes this process a member:
 	// the other envoy-dispatch processes read it in pg_stat_activity (docs/room_sync.go), and only
 	// one connection per process can answer for that, so the woken loops' wakes and the document
@@ -78,8 +80,9 @@ func (startup *startupState) configureWakes() {
 	var mergeWindowWakes []<-chan struct{}
 	if len(mergeWindow) > 0 {
 		windowRefreshWake = listenerHub.Wake(delivery.MergeWindowRefreshChannel)
-		// The evaluator wakes on writes of window facts and on events, which carry priority,
-		// board rank or issue link changes.
+		// The evaluator wakes on writes of window facts and on events, which carry every change
+		// that can move a delivery rank: a board rank, a status to or from done, a blocked_by
+		// link, and an issue link (mergewindow.MergeWindowChannel).
 		mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(api.EventsChannel)}
 	}
 	// The merge-group cancel's worker wakes on each event the delivery intake records, or opens
@@ -99,6 +102,19 @@ func (startup *startupState) configureWakes() {
 	// its own on api.EventsChannel rather than reading the suggestion sweep's eventsWake.
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
+	// The backlink count's mark loop's wakes (refs.RunBacklinkMarks): each write the count reads
+	// notifies refs.BacklinkMarksChannel at its commit, and the hub signals that wake after each
+	// LISTEN too; and each count that stored a changed part set, in any process, notifies
+	// refs.BacklinkCountsChannel at its commit, which let its issue's claim go, so its handler
+	// wakes a mark loop whose last pass skipped an issue a claim held
+	// (refs.BacklinkIdentity.CountCommitted, which only signals and so never blocks the hub). A
+	// process the test hooks run with no mark loop (DISPATCH_TEST_BACKLINK_WORKER=0) LISTENs on
+	// neither channel.
+	var backlinkMarksWake <-chan struct{}
+	if !boot.BacklinkWorkerOff {
+		backlinkMarksWake = listenerHub.Wake(refs.BacklinkMarksChannel)
+		listenerHub.Handle(refs.BacklinkCountsChannel, func(string) { backlinks.CountCommitted() })
+	}
 	startup.listenerHub = listenerHub
 	startup.wakes = startupWakes{
 		embeddings:           embeddingsWake,
@@ -121,5 +137,6 @@ func (startup *startupState) configureWakes() {
 		deployFanOut:         deployFanOutWake,
 		textVersionsEvents:   textVersionsEventsWake,
 		textVersionsReleased: textVersionsReleasedWake,
+		backlinkMarks:        backlinkMarksWake,
 	}
 }

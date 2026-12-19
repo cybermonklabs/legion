@@ -755,6 +755,9 @@ func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 // (components_reason_tree, readDisplayTrees). Its access line names its exclude= and include=
 // members (readShape), so the boot read, exclude=artifacts alone, is told apart from the other
 // reads of the route.
+// It takes no form of the backlink count: referenced_by_count is what GET /api/v1/issues/{key}
+// answers with no form (backlinkCountDefault), the stored count or the live one, and the request's
+// line names where it came from, or none where include= does not name it.
 func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -774,7 +777,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	parts, err := s.readIssueParts(r.Context(), s.requestReader(r), key, issueReadParts{
 		artifacts: artifacts, progress: wants("progress"), blocks: wants("blocks"), children: wants("children"),
 		commentCount: wants("comment_count"), designGates: wants("design_gates"),
-		referencedByCount: wants("referenced_by_count"),
+		referencedByCount: wants("referenced_by_count"), countForm: backlinkCountDefault,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
@@ -807,7 +810,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		answer.DesignGates = &parts.designGates
 	}
 	if wants("referenced_by_count") {
-		answer.ReferencedByCount = &parts.referencedByCount
+		answer.ReferencedByCount = parts.referencedByCount
 	}
 	if wants("open_asks") {
 		asks, err := s.openIssueAsksV2(r.Context(), r, key, "")
@@ -1145,7 +1148,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	read, reader, err := s.readIssueChecks(r.Context(), key, query.At, trees)
+	read, reader, _, err := s.readIssueChecks(r.Context(), key, query.At, nil, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -1,6 +1,9 @@
 // Package refstest holds test fixtures shared by refs and other packages, without importing refs.
 // BacklinkKinds copies the node kinds refs.BacklinkCounts answers for. ViewBacklinkCountSQL and
 // ViewBacklinkCounts provide the whole-view count the count's arms must add up to.
+// Basea190916bBacklinkCountSQL is the oracle of the count kept in the background;
+// RequireBacklinkCountsAreQ holds its stored counts to that oracle through the caller's
+// BacklinkReads. TestTheOracleIsTheBaseStatement holds the base's statement to refs's own.
 //
 // The frozen statements at main 16d6d3e2 and 1c54deae cover the issue read's issue and ask
 // counts. The 16d6d3e2 snapshot is an answer oracle and a slow control for refs plan checks.

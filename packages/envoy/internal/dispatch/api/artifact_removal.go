@@ -25,7 +25,8 @@ import (
 // gives up rather than hold them for as long as the lock's holder lives: Postgres ends the waiting
 // statement with lock_not_available (55P03), the transaction rolls back with nothing removed, and
 // the route answers 500 INTERNAL, as it answers any statement that failed (writeHandlerError). The
-// document stands as it was, and the removal sent again once the holder lets go removes it.
+// document stands as it was, and the removal sent again once the holder lets go removes it. The
+// test hook's removal (removeTestArtifact) sets it at the same point for the same reason.
 //
 // It is set after the owner lock, which it leaves unbounded: every writer of the issue waits its
 // turn for that lock, and its holder writes and commits. It is five seconds, the bound the

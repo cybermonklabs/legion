@@ -1,4 +1,4 @@
-// Package api serves Dispatch's native workspace HTTP API.
+// Package api serves Dispatch's native workspace HTTP API!
 //
 // # API versions and route indexes
 //

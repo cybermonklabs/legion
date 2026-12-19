@@ -459,7 +459,7 @@ func (s *issueReadsSender) send(arrivals, requests context.Context, start time.T
 		s.count(i, cohort, func(c *sendCounts) { c.sent.Add(1) })
 		s.work.Go(func() {
 			defer func() { <-s.inFlight }()
-			status, err := s.request(requests, v, v.requests[a.target])
+			status, err := s.request(arrivals, v, v.requests[a.target])
 			if err != nil {
 				s.count(i, cohort, func(c *sendCounts) { c.transport.Add(1) })
 				return

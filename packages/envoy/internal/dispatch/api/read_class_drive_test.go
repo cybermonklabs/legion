@@ -31,6 +31,11 @@ type rowDrive struct {
 	// must route it to the row's own pattern, filled or not (sendsItsRow), so a drive keyed by one
 	// row never sends another.
 	target string
+	// alsoTargets are further requests of the same row the drive sends as it sends target, each
+	// in windows of its own and held to everything target is: the issue read's two forms of its
+	// backlink count, which read the counts kept in the background where target reads the live
+	// count.
+	alsoTargets []string
 	// statement is one statement the row's handler must run: a read of the store for a read, the
 	// write its WriteNote names for a GET that writes. Every read-only window of the row must
 	// hold it, so a tracer that missed the handler's work cannot pass the row.
@@ -105,6 +110,9 @@ var projectControllerReadStatement = statementOf(`\bfrom\s+projects\s+p\s+left\s
 var issueMapReadStatement = statementOf(`\bwith\s+recursive\s+map_subtree\s+as\b`)
 
 var inboxCountsStatement = statementOf(`\bselect\s+coalesce\(a\.author->>'kind',\s*''\)`)
+
+// searchEngineReadingStatement is the search's reading of its query (searchEngineReadingSQL).
+var searchEngineReadingStatement = statementOf(`\bfrom\s+\(select\s+websearch_to_tsquery\('english',\s*` + regexp.QuoteMeta(searchWebsearchText) + `\)\s+as\s+full\)`)
 
 // readRowDrives is the drive of every read row of the table (readWritesNothing), keyed
 // "GET <pattern>", as a route names itself: the request that shows the row writes nothing a read may
@@ -186,6 +194,8 @@ var readRowDrives = map[string]rowDrive{
 		statement: statementOf(`\bfrom\s+merge_bot_stagings\b`)},
 	"GET /api/v2/merge-bot/tree-checks": {target: "/api/v2/merge-bot/tree-checks?repo=" + driveWindowRepo + "&day=2026-12-07",
 		statement: statementOf(`\bfrom\s+merge_bot_tree_checks\b`)},
+	"GET /api/v2/merge-bot/journal": {target: "/api/v2/merge-bot/journal?repo=" + driveWindowRepo + "&day=2026-12-07",
+		statement: statementOf(`\bfrom\s+merge_bot_merges\b`)},
 	"GET /api/v1/ci-reconcile/passes": {target: "/api/v1/ci-reconcile/passes", statement: statementOf(`\bci_reconcile_passes\b`)},
 	"GET /api/v1/me/agent-tokens":     {target: "/api/v1/me/agent-tokens", statement: statementOf(`\bfrom\s+agent_read_tokens\s+where\s+owner\s*=\s*\$1\b`)},
 	"GET /api/v1/users":               {target: "/api/v1/users", statement: statementOf(`\bselect\s+email\s+from\s+people\s+order\s+by\s+email\b`)},
@@ -206,11 +216,12 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/priorities/{id}/history": {target: "/api/v1/priorities/$priority/history", statement: statementOf(`\bfrom\s+priority_nodes\s+where\s+kind\s*=\s*'priority'\s+and\s+id\b`)},
 	"GET /api/v1/issues":                  {target: "/api/v1/issues?project=$project", statement: statementOf(`\bwith\s+recursive\s+advances_relations\s+as\b`)},
 	"GET /api/v1/issues/resolve":          {target: "/api/v1/issues/resolve?ref=$issue", statement: statementOf(`\bselect\s+key\s+from\s+issues\s+where\s+key\s*=\s*\$1\b`)},
-	"GET /api/v1/issues/{key}":            {target: "/api/v1/issues/$issue", statement: statementOf(`\bfrom\s+design_gates\s+where\s+issue\b`)},
-	"GET /api/v1/issues/{key}/map":        {target: "/api/v1/issues/$issue/map", statement: issueMapReadStatement},
-	"GET /api/v2/issues/{key}/map":        {target: "/api/v2/issues/$issue/map", statement: issueMapReadStatement},
-	"GET /api/v1/issues/{key}/summary":    {target: "/api/v1/issues/$issue/summary", statement: statementOf(`\bselect\s+key,\s*project_key,\s*title,\s*status\s+from\s+issues\b`)},
-	"GET /api/v1/issues/{key}/events":     {target: "/api/v1/issues/$issue/events", statement: statementOf(`\bselect\s+last_seq,\s*created_at\s+from\s+issues\b`)},
+	"GET /api/v1/issues/{key}": {target: "/api/v1/issues/$issue", statement: statementOf(`\bfrom\s+design_gates\s+where\s+issue\b`),
+		alsoTargets: []string{"/api/v1/issues/$issue?referenced_by_count=stored", "/api/v1/issues/$issue?referenced_by_count=stored_or_live"}},
+	"GET /api/v1/issues/{key}/map":     {target: "/api/v1/issues/$issue/map", statement: issueMapReadStatement},
+	"GET /api/v2/issues/{key}/map":     {target: "/api/v2/issues/$issue/map", statement: issueMapReadStatement},
+	"GET /api/v1/issues/{key}/summary": {target: "/api/v1/issues/$issue/summary", statement: statementOf(`\bselect\s+key,\s*project_key,\s*title,\s*status\s+from\s+issues\b`)},
+	"GET /api/v1/issues/{key}/events":  {target: "/api/v1/issues/$issue/events", statement: statementOf(`\bselect\s+last_seq,\s*created_at\s+from\s+issues\b`)},
 	// refs.Closure tags each statement it runs (refs.ClosureTag), its one-hop reads in each direction.
 	"GET /api/v1/issues/{key}/references": {target: "/api/v1/issues/$issue/references", statement: statementOf(regexp.QuoteMeta(refs.ClosureTag))},
 	"GET /api/v1/issues/{key}/collaborators": {target: "/api/v1/issues/$issue/collaborators",
@@ -277,9 +288,9 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/me/replies": {target: "/api/v1/me/replies?state=inbox", statement: statementOf(`\bfrom\s+user_threads\s+u\b`),
 		alsoStatement: gateVersionProbe,
 		volatile:      []volatileMember{{"as_of", readTime}}},
-	"GET /api/v1/search": {target: "/api/v1/search?q=drive", statement: statementOf(`\bfrom\s+\(select\s+websearch_to_tsquery\('english',\s*\$1\)\s+as\s+full\)`),
+	"GET /api/v1/search": {target: "/api/v1/search?q=drive", statement: searchEngineReadingStatement,
 		volatile: []volatileMember{{"took_ms", searchTook}, {"search_id", searchRecorded}}},
-	"GET /api/v1/search/results": {target: "/api/v1/search/results?q=drive", statement: statementOf(`\bfrom\s+\(select\s+websearch_to_tsquery\('english',\s*\$1\)\s+as\s+full\)`),
+	"GET /api/v1/search/results": {target: "/api/v1/search/results?q=drive", statement: searchEngineReadingStatement,
 		volatile: []volatileMember{{"took_ms", searchTook}, {"search_id", searchRecorded}}},
 	"GET /api/v1/search-records": {target: "/api/v1/search-records?real_callers=true&from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z",
 		statement: statementOf(`\bfrom\s+search_records\s+r\s+where\b`)},
@@ -380,7 +391,10 @@ var readRowDrives = map[string]rowDrive{
 		fromMemory: documentHookRead, status: http.StatusNotFound},
 	"GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}": {target: "/api/v1/artifacts/$spec/_test/live-write-pauses/after-commit?wait=100ms",
 		fromMemory: documentHookRead, status: http.StatusNotFound},
-	"GET /api/v1/messages/_test/queued": {target: "/api/v1/messages/_test/queued", fromMemory: testHookRead},
+	"GET /api/v1/messages/_test/queued":         {target: "/api/v1/messages/_test/queued", fromMemory: testHookRead},
+	"GET /api/v1/_test/backlink-subscribe-hold": {target: "/api/v1/_test/backlink-subscribe-hold?issue=$issue", fromMemory: testHookRead},
+	"GET /api/v1/_test/backlink-owed": {target: "/api/v1/_test/backlink-owed?issue=$issue",
+		statement: statementOf(`\bissue_backlink_owes_issue\(`)},
 	"GET /api/v1/github/_test/authority": {
 		target:    "/api/v1/github/_test/authority?kind=generation&repository=acme/widgets",
 		statement: statementOf(`\bfrom\s+github_repository_generations\s+where\s+repository\b`),
@@ -492,6 +506,8 @@ func TestEveryGETRowHasADrive(t *testing.T) {
 				problems = append(problems, name+": "+registry.name+" drives it, and it is no "+registry.rows+" of the table")
 			case !sendsItsRow(pattern, drive.target):
 				problems = append(problems, name+": "+registry.name+" drives it at "+drive.target+", which its pattern does not match")
+			case slices.ContainsFunc(drive.alsoTargets, func(target string) bool { return !sendsItsRow(pattern, target) }):
+				problems = append(problems, name+": "+registry.name+" also drives it at "+strings.Join(drive.alsoTargets, ", ")+", which its pattern does not match")
 			case registry.class == readWritesNothing && (drive.statement == nil) == (drive.fromMemory == ""):
 				problems = append(problems, name+": its drive must name either a statement its handler runs or why it reads from memory, and not both")
 			case registry.class == readWritesState && (drive.statement == nil || drive.stored == ""):
@@ -861,12 +877,21 @@ func (w *driveWorld) precheck(t *testing.T) {
 	w.staleRoster(t)
 }
 
-// driveRead sends one read row with each pair (pairs), the read-only credential first, each in a
-// window, and, where its drive names expiredLink, once more as P at a browser (driveExpiredLink);
-// it holds each window and each answer to what the test's comment says.
+// driveRead sends one read row, at its target and at each of its alsoTargets, with each pair
+// (pairs), the read-only credential first, each in a window, and, where its drive names
+// expiredLink, once more as P at a browser (driveExpiredLink); it holds each window and each
+// answer to what the test's comment says.
 func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally *driveTally) {
 	t.Helper()
-	target := w.fill(t, drive.target)
+	for _, target := range append([]string{drive.target}, drive.alsoTargets...) {
+		w.driveReadAt(t, name, w.fill(t, target), drive, tally)
+	}
+	tally.rows++
+}
+
+// driveReadAt is driveRead's sends of one of the row's targets, target filled.
+func (w *driveWorld) driveReadAt(t *testing.T, name, target string, drive rowDrive, tally *driveTally) {
+	t.Helper()
 	pattern := strings.TrimPrefix(name, http.MethodGet+" ")
 	if !sendsItsRow(pattern, target) {
 		t.Fatalf("the filled target %s is no request of %s", target, name)
@@ -934,7 +959,6 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 	if drive.expiredLink {
 		w.driveExpiredLink(t, target, drive, status)
 	}
-	tally.rows++
 }
 
 // driveExpiredLink sends target as P at a browser whose linked GitHub account's access token has
