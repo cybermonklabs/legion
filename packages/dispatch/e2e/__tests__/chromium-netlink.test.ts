@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { statSync } from "node:fs";
-import { dirname } from "node:path";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 
 import {
@@ -47,6 +49,62 @@ test.skipIf(!live)(
     expect(() => buildChromiumNetlinkLibrary()).toThrow(/EEXIST/u);
   }
 );
+
+/** Runs, in a process of its own whose environment names `named` as the run's library, the
+ *  module's build and then its removal, and prints `built`, or the build's error, and then whether
+ *  the named file is still there. The module names its library as it loads, so each case needs a
+ *  process of its own. */
+async function withNamedLibrary(named: string): Promise<string> {
+  const module = fileURLToPath(new URL("../chromium-network.ts", import.meta.url));
+  const script = `
+    const { existsSync } = await import("node:fs");
+    const network = await import(${JSON.stringify(module)});
+    try {
+      network.buildChromiumNetlinkLibrary();
+      console.log("built");
+    } catch (error) {
+      console.log("refused: " + String(error).split(":")[1]);
+    }
+    network.removeChromiumNetlinkLibrary();
+    console.log(existsSync(${JSON.stringify(named)}) ? "kept" : "removed");
+  `;
+  const { DISPATCH_E2E_CHROMIUM_NETLINK_OWNED: _owned, ...env } = process.env;
+  const run = await runBounded({
+    argv: [process.execPath, "-e", script],
+    bound: "short",
+    env: { ...env, DISPATCH_E2E_CHROMIUM_NETLINK: named },
+    from: import.meta.url,
+  });
+  expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
+  return run.stdout;
+}
+
+// A library the caller names (e2e/visual-run.sh builds one on the host for the container it runs
+// Playwright in) is used as given: the run builds nothing, and its teardown leaves it in place.
+test("a library the caller names is neither built nor removed", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "chromium-netlink-named-"));
+  try {
+    const named = join(directory, "given.so");
+    writeFileSync(named, "the caller's library");
+    expect(await withNamedLibrary(named)).toBe("built\nkept\n");
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+// A named library this process cannot read stops the run at its setup, by name: a loader skips a
+// preload it cannot open with no sound, and Chromium would then meet every change of the network.
+test("a library the caller names that is missing stops the run by name", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "chromium-netlink-named-"));
+  try {
+    expect(await withNamedLibrary(join(directory, "missing.so"))).toBe(
+      "refused:  DISPATCH_E2E_CHROMIUM_NETLINK names " +
+        `${join(directory, "missing.so")}, which this process cannot read\nremoved\n`
+    );
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
 
 /** Makes a socket of each kind and prints the kind's name and `made`, or the error that refused
  *  it: a TCP socket, a NETLINK_KOBJECT_UEVENT socket (Chromium's device monitor's family) and a

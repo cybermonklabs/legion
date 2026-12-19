@@ -20,7 +20,7 @@
 
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, rmSync } from "node:fs";
+import { accessSync, constants, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,9 +39,15 @@ const source = fileURLToPath(new URL("./chromium-netlink.c", import.meta.url));
 /** The variable that names the run's library to each process of the run. */
 const LIBRARY_VARIABLE = "DISPATCH_E2E_CHROMIUM_NETLINK";
 
-/** The run's library as `DISPATCH_E2E_CHROMIUM_NETLINK` names it, where a process of the run named
- *  it already, else a new name: a directory of a name no other run takes, under the machine's
- *  temporary directory. */
+/** Set to "1" beside `DISPATCH_E2E_CHROMIUM_NETLINK` where this run made the name, so its build
+ *  and removal are this run's; where the caller named a library (e2e/visual-run.sh builds one on
+ *  the host for the container it runs Playwright in), it is used as given. */
+const OWNED_VARIABLE = "DISPATCH_E2E_CHROMIUM_NETLINK_OWNED";
+
+/** The run's library as `DISPATCH_E2E_CHROMIUM_NETLINK` names it, where a caller or a process of
+ *  the run named it already, else a new name, which this run then owns: a directory of a name no
+ *  other run takes, under the machine's temporary directory. Playwright starts each worker with
+ *  the runner's environment, so every process of the run names the one library. */
 function runLibrary(): string {
   const named = process.env[LIBRARY_VARIABLE];
   if (named !== undefined && named !== "") return named;
@@ -51,20 +57,37 @@ function runLibrary(): string {
     "chromium-netlink.so"
   );
   process.env[LIBRARY_VARIABLE] = path;
+  process.env[OWNED_VARIABLE] = "1";
   return path;
 }
 
-/** Where this run's library is built, made by the global setup alone. The first process of the run
- *  to read this module names it (`runLibrary`); Playwright starts each worker with the runner's
- *  environment, so each process of the run names the one library the global setup builds, which
- *  no other run reads or writes. */
+/** Where this run's library is, built by the global setup alone where this run made the name. */
 export const chromiumNetlinkLibrary = runLibrary();
 
-/** Builds `chromiumNetlinkLibrary` in a directory it makes for this run, readable by this user
- *  alone; a directory already there is refused, never written into. Throws, naming `cc`, where
- *  the machine has no C compiler: a run whose Chromium meets every change of the host's network
- *  fails rows at random, which is worse than not starting. */
+/** Whether this run made the library's name, and so builds and removes it. */
+function libraryOwned(): boolean {
+  return process.env[OWNED_VARIABLE] === "1";
+}
+
+/** Builds `chromiumNetlinkLibrary` where this run made its name, in a directory it makes for the
+ *  run, readable by this user alone; a directory already there is refused, never written into.
+ *  A library the caller named is not built: it must be a file this process can read. Throws by
+ *  name where neither holds - no `cc`, or a named library that is missing or unreadable - since a
+ *  loader skips a preload it cannot open with no sound, and a run whose Chromium meets every
+ *  change of the host's network fails rows at random, which is worse than not starting. */
 export function buildChromiumNetlinkLibrary(): void {
+  if (!libraryOwned()) {
+    try {
+      accessSync(chromiumNetlinkLibrary, constants.R_OK);
+    } catch (error) {
+      throw new Error(
+        `${LIBRARY_VARIABLE} names ${chromiumNetlinkLibrary}, which this process cannot read: the ` +
+          "library that keeps the host's network changes out of Chromium (e2e/chromium-network.ts): " +
+          (error instanceof Error ? error.message : String(error))
+      );
+    }
+    return;
+  }
   try {
     mkdirSync(dirname(chromiumNetlinkLibrary), { mode: 0o700 });
     execFileSync("cc", ["-shared", "-fPIC", "-O2", "-o", chromiumNetlinkLibrary, source], {
@@ -79,8 +102,10 @@ export function buildChromiumNetlinkLibrary(): void {
   }
 }
 
-/** Removes the run's directory and the library in it. */
+/** Removes the run's directory and the library in it, where this run made them; a library the
+ *  caller named is the caller's to remove. */
 export function removeChromiumNetlinkLibrary(): void {
+  if (!libraryOwned()) return;
   rmSync(dirname(chromiumNetlinkLibrary), { force: true, recursive: true });
 }
 
