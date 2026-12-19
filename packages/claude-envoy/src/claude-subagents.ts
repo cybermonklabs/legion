@@ -24,6 +24,8 @@ import {
   CLAUDE_THINKING_HIDDEN,
   type ClaudeStreamMessage,
   type ClaudeStreamPart,
+  claudeCallPart,
+  claudeCallStart,
   claudeResponseStreamId,
   claudeRowStreamId,
   partOf,
@@ -144,7 +146,6 @@ export interface ClaudeChild {
   /** A row of the child reached this process while it watched, or its call was read after the
    *  session's transcript was read through: its task tools' results go out at once. */
   live: boolean
-  startedAt: number | undefined
   toolCount: number
   /** The calls of the child's already counted, its newest `RECORDS_MAX`. */
   readonly seen: Set<string>
@@ -263,7 +264,7 @@ function childMessages(
             response.parts.push({ thinking: CLAUDE_THINKING_HIDDEN, type: "thinking" })
           }
         } else if (type === "tool_use" && typeof id === "string") {
-          response.parts.push(partOf(block as ModContentBlock))
+          response.parts.push(claudeCallPart(block as ModContentBlock, row))
           if (typeof name === "string") names.set(id, name)
         }
       }
@@ -538,7 +539,7 @@ export class ClaudeSubagents {
   list(): AgentStreamSubagent[] {
     const { activityChars, entryChars, outcomeChars } = AGENT_STREAM_TOOL_LIMITS
     const { work } = this.#options
-    return work.children().map(({ endedAt, facts: child, id, state, toolCallId }) => {
+    return work.children().map(({ endedAt, facts: child, id, startedAt, state, toolCallId }) => {
       const finished = state === "completed" || state === "failed"
       const ended = agentStreamSubagentEnded(state)
       const transcript = this.#options.publisher.mintCursor(`s:${id}`)
@@ -551,7 +552,7 @@ export class ClaudeSubagents {
         ...(finished && child.lastText !== undefined
           ? { outcome: capAgentStreamText(child.lastText, outcomeChars) }
           : {}),
-        ...(child.startedAt === undefined ? {} : { startedAt: child.startedAt }),
+        ...(startedAt === undefined ? {} : { startedAt }),
         ...(endedAt === undefined ? {} : { endedAt }),
         toolCount: child.toolCount,
         ...(child.activity === undefined
@@ -690,7 +691,6 @@ export class ClaudeSubagents {
         reading: false,
         recent: [],
         seen: new Set(),
-        startedAt: undefined,
         title: start?.title,
         toolCount: 0,
       }),
@@ -794,7 +794,6 @@ export class ClaudeSubagents {
     const row = fieldsOf(parsed)
     if (row === undefined || row["isSidechain"] !== true || row["agentId"] !== child.id) return
     const time = timeOf(row["timestamp"])
-    if (time !== undefined) child.startedAt = Math.min(child.startedAt ?? time, time)
     if (written) child.live = true
     const message = fieldsOf(row["message"])
     const notice = subagentTaskNotification(row)
@@ -842,7 +841,12 @@ export class ClaudeSubagents {
           }
           child.recent = [...child.recent, call].slice(-AGENT_STREAM_TOOL_LIMITS.recentCalls)
           child.activity = title ?? name
-          rememberBoundedEntry(child.calls, id, { ...when(time), input, name }, RECORDS_MAX)
+          rememberBoundedEntry(
+            child.calls,
+            id,
+            { ...when(claudeCallStart(row)), input, name },
+            RECORDS_MAX,
+          )
         }
       } else if (row["type"] === "user") {
         const toolCallId = block["tool_use_id"]

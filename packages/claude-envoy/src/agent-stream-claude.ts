@@ -103,6 +103,9 @@ export interface ClaudeStreamPart {
   readonly id?: string
   readonly name?: string
   readonly arguments?: unknown
+  /** On a call read from the transcript row that holds its `tool_use` block, the call's start
+   *  (`claudeCallStart`). */
+  readonly startedAt?: number
 }
 
 /** One message as the publisher reads one (`readMessage`): `role` and `timestamp` are what it
@@ -336,6 +339,28 @@ export function partOf(block: ModContentBlock): ClaudeStreamPart {
     }
   }
   return { type: block.type }
+}
+
+/**
+ * When a call started: the time of the transcript row `row` that holds its `tool_use` block,
+ * undefined where the row has none. Claude Code writes each block of a response as a row of its
+ * own and runs a call once its block is written, so the calls of one response start at times of
+ * their own, later than the response's first row and its step's first snapshot.
+ */
+export function claudeCallStart(row: Record<string, unknown>): number | undefined {
+  const { timestamp } = row
+  const time = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN
+  return Number.isFinite(time) ? time : undefined
+}
+
+/** The `tool_use` block `block` of the transcript row `row` as a part, with its call's start
+ *  (`claudeCallStart`). */
+export function claudeCallPart(
+  block: ModContentBlock,
+  row: Record<string, unknown>,
+): ClaudeStreamPart {
+  const startedAt = claudeCallStart(row)
+  return { ...partOf(block), ...(startedAt === undefined ? {} : { startedAt }) }
 }
 
 /** Whether a part puts anything in front of a reader: text or thinking with characters in it, a

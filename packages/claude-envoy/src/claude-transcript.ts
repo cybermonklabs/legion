@@ -18,10 +18,10 @@ import {
   type ClaudeRowIdentity,
   type ClaudeRowSender,
   type ClaudeStreamMessage,
+  claudeCallPart,
   claudeResponseStreamId,
   claudeRowStreamId,
   claudeStepStreamId,
-  partOf,
   type StreamInput,
   writtenCardText,
 } from "./agent-stream-claude"
@@ -1004,7 +1004,7 @@ async function assistantParts(
           content.push({ thinking: CLAUDE_THINKING_HIDDEN, type: "thinking" })
         }
       } else if (block.type === "tool_use" && typeof block["id"] === "string") {
-        content.push(partOf(block))
+        content.push(claudeCallPart(block, data))
       }
     }
   }

@@ -48,6 +48,8 @@ const FIRST_DONE = "toolu_01DtqsdwbQnnubV9bKtXLYCq"
 const SECOND_STARTED = "toolu_01AWKRRkb8hJqEqsn78hn9EV"
 const LAST_UPDATE = "toolu_01JLfg2r7Jo9tREjapxdmbj7"
 const CHILD_BASH = "toolu_01HEFHz4L33CvbwTU94dDUTf"
+/** The subagent's create, written in the same response as its Bash call, after it. */
+const CHILD_CREATE = "toolu_01Le5sKx3pAt6xYFYQAvbZGa"
 const CHILD_UPDATE = "toolu_01RQi35CFoDUrsnXYyGoCivQ"
 
 type ToolCallPart = Extract<AgentStreamPart, { type: "tool-call" }>
@@ -90,13 +92,6 @@ const callRow = (id: string) => (row: Row) =>
   blocks(row).some((block) => block["type"] === "tool_use" && block["id"] === id)
 const resultRow = (id: string) => (row: Row) =>
   blocks(row).some((block) => block["type"] === "tool_result" && block["tool_use_id"] === id)
-
-/** The time of the first row of the API response holding the call `id`: the step's time. */
-function stepTime(rows: readonly Row[], id: string): number {
-  const holder = rows.find(callRow(id))
-  const response = (holder?.["message"] as Row | undefined)?.["id"]
-  return rowTime(rows, (row) => (row["message"] as Row | undefined)?.["id"] === response)
-}
 
 function stateFrames<K extends "plan" | "subagents">(
   live: Running,
@@ -157,7 +152,7 @@ test("a taken-up 2.1.310 session draws each call by its kind and pins its task s
         { kind: "plan", status: "completed", title: "check date", toolName: "TaskCreate" },
         { kind: "plan", status: "completed", toolName: "TaskUpdate" },
       ],
-      startedAt: rowTime(childRows, (row) => row === childRows[0]),
+      startedAt: rowTime(rows, callRow(AGENT_CALL)),
       state: "completed",
       title: "Print the date and create a task",
       toolCallId: AGENT_CALL,
@@ -180,13 +175,13 @@ test("a taken-up 2.1.310 session draws each call by its kind and pins its task s
     const calls = toolCalls(frames)
     expect(calls.get(TOOL_SEARCH)).toMatchObject({
       kind: "other",
-      startedAt: stepTime(rows, TOOL_SEARCH),
+      startedAt: rowTime(rows, callRow(TOOL_SEARCH)),
       status: "in_progress",
     })
     expect(calls.get(TOOL_SEARCH)?.title).toBe("ToolSearch")
     expect(calls.get(FIRST_CREATE)).toMatchObject({
       kind: "plan",
-      startedAt: stepTime(rows, FIRST_CREATE),
+      startedAt: rowTime(rows, callRow(FIRST_CREATE)),
       title: "Read a.txt",
       view: { kind: "plan" },
     })
@@ -230,9 +225,10 @@ test("a taken-up 2.1.310 session draws each call by its kind and pins its task s
   }
 })
 
-test("a subagent's transcript cursor pages its own rows, and a forged cursor gets no page", async () => {
+test("a subagent's transcript cursor pages its own rows, each call from its own row's time, and a forged cursor gets no page", async () => {
   const configDir = temp()
   await cp(RECORDED, configDir, { recursive: true })
+  const childRows = await recordedRows(subagentFile(configDir, ".jsonl"))
   const live = running(undefined, SESSION_ID, { transcript: { configDir, sessionId: SESSION_ID } })
   try {
     await live.control(SESSION_ID, watchRequest)
@@ -281,10 +277,15 @@ test("a subagent's transcript cursor pages its own rows, and a forged cursor get
       ["result", "TaskUpdate", "Updated task #4 status"],
       ["assistant", "reasoning", "text"],
     ])
+    // The Bash call and the create share one response, each written in a row of its own.
     expect(toolCalls(page.frames).get(CHILD_BASH)).toMatchObject({
+      startedAt: rowTime(childRows, callRow(CHILD_BASH)),
       title: "Print today's date",
       view: { command: "date", kind: "execute" },
     })
+    expect(toolCalls(page.frames).get(CHILD_CREATE)?.startedAt).toBe(
+      rowTime(childRows, callRow(CHILD_CREATE)),
+    )
     // The subagent's update names the session's one list, the update applied.
     expect(toolResults(page.frames).get(CHILD_UPDATE)?.view).toMatchObject({
       kind: "plan",

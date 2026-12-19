@@ -106,6 +106,7 @@ async function watched(session: string) {
         v: AGENT_STREAM_PROTOCOL,
       }),
       mintCursor: () => undefined,
+      redrawCall: () => {},
       redrawResult: (_subject, toolCallId) => void redrawn.push(toolCallId),
       setPlan: () => {},
       setSubagents: (_subject, list) => {

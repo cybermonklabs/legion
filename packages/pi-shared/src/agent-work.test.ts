@@ -57,6 +57,8 @@ interface Row {
   readonly under?: Readonly<Record<string, string>>;
   /** When each call's work ended (`callEndedAt`). */
   readonly ends?: Readonly<Record<string, number | undefined>>;
+  /** Each call's result: the children it names, then those it lists of them (`listedChildren`). */
+  readonly listed?: Readonly<Record<string, readonly [readonly string[], readonly string[]]>>;
   readonly kept?: readonly string[];
   readonly omitted?: number;
   readonly runningOmitted?: number;
@@ -635,7 +637,7 @@ const ROWS: readonly (readonly [string, Row])[] = [
     },
   ],
   [
-    "a call that resumes an ended child runs it as that call's work, and the call that started it keeps the end its run had",
+    "a call that resumes an ended child that idled runs it as that call's work from the resume, the call that started it keeps the end its run had and lists it no more, and both results are drawn again",
     {
       steps: [
         { at: 1, call: "A", child: "c1" },
@@ -645,10 +647,37 @@ const ROWS: readonly (readonly [string, Row])[] = [
       ],
       returned: [true, true, true, true],
       calls: { A: "completed", B: "completed" },
-      states: { c1: { endedAt: 20, startedAt: 1, state: "completed" } },
+      states: { c1: { endedAt: 20, startedAt: 10, state: "completed" } },
       under: { c1: "B" },
-      moved: [["A"], ["A"], ["B"], ["B"]],
+      moved: [["A"], ["A"], ["B", "A"], ["B"]],
       ends: { A: 5, B: 20 },
+      listed: { A: [["c1"], []], B: [["c1"], ["c1"]] },
+    },
+  ],
+  [
+    "a call lists each child it started that runs under it again, a link lists a child it did not start, and a second resume moves the listing on",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 1, call: "A", child: "c2" },
+        { at: 5, ended: "c1", state: "completed" },
+        { at: 6, ended: "c2", state: "completed" },
+        { at: 7, running: "c2" },
+        { at: 10, call: "B", resumed: "c1" },
+        { at: 20, ended: "c1", state: "completed" },
+        { at: 30, call: "C", resumed: "c1" },
+      ],
+      calls: { A: "in_progress", B: "completed", C: "in_progress", L: undefined },
+      under: { c1: "C", c2: "A" },
+      listed: {
+        A: [["c1", "c2"], ["c2"]],
+        B: [["c1"], []],
+        C: [["c1"], ["c1"]],
+        L: [
+          ["c1", "c2"],
+          ["c1", "c2"],
+        ],
+      },
     },
   ],
   [
@@ -660,7 +689,7 @@ const ROWS: readonly (readonly [string, Row])[] = [
         { at: 10, call: "B", resumed: "c1" },
       ],
       calls: { A: "completed", B: "in_progress" },
-      states: { c1: { startedAt: 1, state: "running" } },
+      states: { c1: { startedAt: 10, state: "running" } },
       open: ["c1"],
       ends: { A: 5, B: undefined },
     },
@@ -697,7 +726,7 @@ const ROWS: readonly (readonly [string, Row])[] = [
       ],
       returned: [true, true, false, true, true],
       calls: { A: "completed", B: "incomplete", C: "in_progress" },
-      states: { c1: { startedAt: 1, state: "running" } },
+      states: { c1: { startedAt: 12, state: "running" } },
       under: { c1: "C" },
       ends: { A: 3, B: undefined, C: undefined },
     },
@@ -752,7 +781,7 @@ const ROWS: readonly (readonly [string, Row])[] = [
       ],
       returned: [true, true, true, true, true],
       calls: { A: "completed", B: "incomplete", C: "incomplete" },
-      states: { c1: { startedAt: 1, state: "incomplete" } },
+      states: { c1: { startedAt: 3, state: "incomplete" } },
       kept: ["c2"],
       omitted: 1,
     },
@@ -809,6 +838,16 @@ describe("the state of a session's work, from its lifecycle events", () => {
               Object.keys(row.ends).map((call) => [call, work.callEndedAt(call)])
             ),
           }),
+      ...(row.listed === undefined
+        ? {}
+        : {
+            listed: Object.fromEntries(
+              Object.entries(row.listed).map(([call, [names]]) => [
+                call,
+                [names, work.listedChildren(call, names)],
+              ])
+            ),
+          }),
       ...(row.open === undefined ? {} : { open: work.open() }),
       ...(row.returned === undefined ? {} : { returned }),
       ...(row.moved === undefined ? {} : { moved }),
@@ -821,6 +860,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
       ...(row.kept === undefined ? {} : { kept: row.kept }),
       ...(row.under === undefined ? {} : { under: row.under }),
       ...(row.ends === undefined ? {} : { ends: row.ends }),
+      ...(row.listed === undefined ? {} : { listed: row.listed }),
       ...(row.open === undefined ? {} : { open: row.open }),
       ...(row.returned === undefined ? {} : { returned: row.returned }),
       ...(row.moved === undefined ? {} : { moved: row.moved }),

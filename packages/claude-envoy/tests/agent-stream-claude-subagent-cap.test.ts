@@ -45,6 +45,7 @@ test("a subagent forgotten past the cap is linked again by neither its meta file
         v: AGENT_STREAM_PROTOCOL,
       }),
       mintCursor: () => undefined,
+      redrawCall: () => {},
       redrawResult: () => {},
       setPlan: () => {},
       setSubagents: (_subject, list, omitted) => {
@@ -141,6 +142,7 @@ async function pastTheCap(background: boolean) {
         v: AGENT_STREAM_PROTOCOL,
       }),
       mintCursor: () => undefined,
+      redrawCall: () => {},
       redrawResult: (_subject, toolCallId) => void redrawn.push(toolCallId),
       setPlan: () => {},
       setSubagents: (_subject, list, omitted, runningOmitted) => {

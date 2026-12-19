@@ -9,13 +9,14 @@
 import { expect, test } from "bun:test"
 import { appendFile, cp, mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
-import type {
-  AgentStreamFrame,
-  AgentStreamHistoryPage,
-  AgentStreamSubagent,
+import {
+  AGENT_STREAM_LIMITS,
+  type AgentStreamFrame,
+  type AgentStreamHistoryPage,
+  type AgentStreamSubagent,
 } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import type { ModContentBlock } from "../hooks/mod-protocol"
+import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import { firstLine } from "../src/claude-tool-kinds"
 import {
   BACKGROUND_AGENT,
@@ -1009,35 +1010,94 @@ function noticesOf(rows: readonly Row[]): Row[] {
   return rows.filter((row) => (row["origin"] as Row | undefined)?.["kind"] === "task-notification")
 }
 
-/** What the frames say of case e's subagent under its two calls once Claude Code ended it again:
- *  each call ended where the run it holds ended, the first at the first notification. */
-function expectResumedEnd(frames: readonly AgentStreamFrame[], resumedRows: readonly Row[]) {
+/** The time of the row of case e's session that holds the block of `type` naming the call `id`. */
+function rowOf(rows: readonly Row[], type: "tool_result" | "tool_use", id: string): number {
+  return timeOfRow(
+    rows.find((row) =>
+      blocks(row).some(
+        (block) =>
+          block["type"] === type && block[type === "tool_use" ? "id" : "tool_use_id"] === id,
+      ),
+    ),
+  )
+}
+
+/** What the frames say of case e's subagent and its two calls once the SendMessage call resumed it
+ *  (`ended`: and Claude Code ended it again). The child's card is the resumed run's, under the
+ *  SendMessage call, from the resume's result; the call that started it keeps its own run, from its
+ *  call's row to the first notification, with its result's words, and lists the child no more, so
+ *  no card and no count of children left out stand under it. */
+function expectResumed(
+  frames: readonly AgentStreamFrame[],
+  resumedRows: readonly Row[],
+  ended = true,
+) {
   const [first, second] = noticesOf(resumedRows).map(timeOfRow)
   expect(subagentsOf(frames)).toMatchObject([
-    { endedAt: second, id: CHILD_E, outcome: "DONE-2", state: "completed", toolCallId: RESUME_E },
+    {
+      id: CHILD_E,
+      startedAt: rowOf(resumedRows, "tool_result", RESUME_E),
+      toolCallId: RESUME_E,
+      transcript: expect.any(String),
+      ...(ended
+        ? { endedAt: second, outcome: "DONE-2", state: "completed" }
+        : { state: "running" }),
+    },
   ])
+  const calls = toolCalls(frames)
   const results = toolResults(frames)
-  expect(results.get(STARTED_E)).toMatchObject({
-    endedAt: first,
-    status: "completed",
-    view: { children: [CHILD_E], kind: "subagent" },
-  })
-  expect(results.get(STARTED_E)?.view).not.toHaveProperty("omitted")
-  expect(toolCalls(frames).get(RESUME_E)).toMatchObject({
+  expect(calls.get(STARTED_E)?.startedAt).toBe(rowOf(resumedRows, "tool_use", STARTED_E))
+  expect(results.get(STARTED_E)).toMatchObject({ endedAt: first, status: "completed" })
+  expect(results.get(STARTED_E)?.output).toStartWith("Async agent launched successfully.")
+  expect(results.get(STARTED_E)?.view).toBeUndefined()
+  expect(calls.get(RESUME_E)).toMatchObject({
     kind: "subagent",
+    startedAt: rowOf(resumedRows, "tool_use", RESUME_E),
     title: "ask child-e for DONE-2",
     toolName: "SendMessage",
   })
   expect(results.get(RESUME_E)).toMatchObject({
-    endedAt: second,
-    status: "completed",
+    status: ended ? "completed" : "in_progress",
     view: { children: [CHILD_E], kind: "subagent" },
+    ...(ended ? { endedAt: second } : {}),
   })
 }
 
+/** The time of the first row of the response of case e's session that holds the call `id`: where
+ *  the mod's first snapshot of that step stands at the latest. */
+function responseStart(rows: readonly Row[], id: string): number {
+  const holder = rows.find((row) =>
+    blocks(row).some((block) => block["type"] === "tool_use" && block["id"] === id),
+  )
+  const response = (holder?.["message"] as Row | undefined)?.["id"]
+  return timeOfRow(rows.find((row) => (row["message"] as Row | undefined)?.["id"] === response))
+}
+
+/** The mod's report of case e's step that holds only the call `id`, as Claude Code streamed it. */
+function callStep(rows: readonly Row[], id: string, turnId: string): ModEvent {
+  const block = rows.flatMap(blocks).find((candidate) => candidate["id"] === id)
+  return {
+    at: responseStart(rows, id),
+    done: true,
+    index: 0,
+    kind: "step",
+    model: "claude-haiku-4-5",
+    parts: [
+      {
+        args: JSON.stringify(block?.["input"]),
+        id,
+        name: String(block?.["name"]),
+        type: "tool-call",
+      },
+    ],
+    turnId,
+  }
+}
+
 /** Case e driven live as Claude Code wrote it, through the result of the SendMessage call, whose
- *  row `change` rewrites: the launch, the first notification, the call as Claude Code streams it,
- *  the resumed run's first row and the call's result. */
+ *  row `change` rewrites: the subagent call as Claude Code streams it, the launch, the first
+ *  notification, the SendMessage call as Claude Code streams it, the resumed run's first row and
+ *  the call's result. */
 async function resumedLive(change: (row: Row) => Row = (row) => row) {
   const session = await recordedSession(RESUMED, RESUMED_SESSION, CHILD_E)
   const { childRows, configDir, launch, live, notify } = session
@@ -1059,6 +1119,7 @@ async function resumedLive(change: (row: Row) => Row = (row) => row) {
       await readFile(childFileOf(RESUMED, RESUMED_SESSION, CHILD_E, ".meta.json")),
     )
     await writeFile(childFile, jsonl(childRows.slice(0, secondRun)))
+    live.mod.push(callStep(rows, STARTED_E, "launch"))
     await launch()
     const launched = rows.findIndex((row) =>
       blocks(row).some((block) => block["tool_use_id"] === STARTED_E),
@@ -1069,23 +1130,7 @@ async function resumedLive(change: (row: Row) => Row = (row) => row) {
 
     // Claude Code streams the SendMessage call, then writes the resumed run's first row before the
     // result of that call.
-    const asked = blocks(rows[resumedRow - 1] ?? {}).find((block) => block["id"] === RESUME_E)
-    live.mod.push({
-      at: Date.parse(String(rows[resumedRow - 1]?.["timestamp"])),
-      done: true,
-      index: 0,
-      kind: "step",
-      model: "claude-haiku-4-5",
-      parts: [
-        {
-          args: JSON.stringify(asked?.["input"]),
-          id: RESUME_E,
-          name: "SendMessage",
-          type: "tool-call",
-        },
-      ],
-      turnId: "resume",
-    })
+    live.mod.push(callStep(rows, RESUME_E, "resume"))
     await appendFile(childFile, jsonl([childRows[secondRun] ?? {}]))
     const resumed = rows[resumedRow]
     live.mod.push({
@@ -1112,24 +1157,41 @@ async function resumedLive(change: (row: Row) => Row = (row) => row) {
   }
   /** Appends the session's rows through its second notification. */
   const notifyAgain = () => notify(...rows.slice(resumedRow + 1, secondNotice + 1))
-  return { child, live, notifyAgain, replay: session.replay, rows }
+  return { child, live, notifyAgain, page: session.page, replay: session.replay, rows }
 }
 
-test("from a fixture of user, assistant and queue-operation rows, a background subagent a SendMessage call resumed after it finished runs again as that call's work, and ends again with the notification that names that call", async () => {
-  const { child, live, notifyAgain, replay, rows } = await resumedLive()
+test("from a fixture of user, assistant and queue-operation rows, a background subagent a SendMessage call resumed after it finished runs again as that call's work from the resume, and ends again with the notification that names that call, while the call that started it keeps its own run and lists it no more", async () => {
+  const { child, live, notifyAgain, page, replay, rows } = await resumedLive()
+  const startedResults = () =>
+    live
+      .frames(RESUMED_SESSION)
+      .flatMap((frame) =>
+        frame.kind === "tool-result" && frame.result.toolCallId === STARTED_E ? [frame.result] : [],
+      )
   try {
     await waitFor(async () => child()?.activity === "DONE-2", "the resumed run's reply")
-    let shown = await replay()
-    expect(subagentsOf(shown.frames)).toMatchObject([
-      { id: CHILD_E, state: "running", toolCallId: RESUME_E },
-    ])
-    expect(toolResults(shown.frames).get(RESUME_E)?.status).toBe("in_progress")
-    expect(toolResults(shown.frames).get(STARTED_E)?.status).toBe("completed")
+    // Before the resume the first call's result listed the child; the resume draws it again live.
+    expect(startedResults().some((result) => result.view?.kind === "subagent")).toBe(true)
+    await waitFor(
+      async () => startedResults().at(-1)?.view === undefined,
+      "the first call's result drawn again without the child",
+    )
+    expectResumed(live.frames(RESUMED_SESSION), rows, false)
+    expectResumed((await replay()).frames, rows, false)
 
     await notifyAgain()
     await waitFor(async () => child()?.state === "completed", "the second notification")
-    shown = await replay()
-    expectResumedEnd(shown.frames, rows)
+    expectResumed(live.frames(RESUMED_SESSION), rows)
+    expectResumed((await replay()).frames, rows)
+    // The child's own page is reached from the card under the SendMessage call.
+    const own = await page(child()?.transcript ?? "")
+    expect(
+      own.frames.some(
+        (frame) =>
+          frame.kind === "message" &&
+          frame.message.parts.some((part) => part.type === "text" && part.text.includes("DONE-2")),
+      ),
+    ).toBe(true)
   } finally {
     live.runner.stop()
     live.mod.close()
@@ -1137,12 +1199,35 @@ test("from a fixture of user, assistant and queue-operation rows, a background s
 })
 
 /** The view of case e's files, read whole by a runner started after they were written, with the
- *  resume's record changed by `change`. */
-async function resumedTakenUp(change: (row: Row) => Row = (row) => row) {
+ *  resume's record changed by `change`, and `later` user rows written after them. The fixture
+ *  dropped the attachment rows the session's chain ran through, so each row whose parent it
+ *  dropped follows the row before it, as the session's whole chain did. */
+async function resumedTakenUp(change: (row: Row) => Row = (row) => row, later = 0) {
   const configDir = temp()
   await cp(RESUMED, configDir, { recursive: true })
   const transcript = join(configDir, "projects", PROJECT, `${RESUMED_SESSION}.jsonl`)
-  await writeFile(transcript, jsonl((await recordedRows(transcript)).map(change)))
+  const recorded = await recordedRows(transcript)
+  const kept = new Set(recorded.map((row) => row["uuid"]))
+  let previous: unknown = null
+  const chained = recorded.map((row) => {
+    if (typeof row["uuid"] !== "string") return row
+    const parent = row["parentUuid"]
+    const linked =
+      typeof parent === "string" && !kept.has(parent) ? { ...row, parentUuid: previous } : row
+    previous = row["uuid"]
+    return linked
+  })
+  const last = recorded.at(-1)
+  const after = Array.from({ length: later }, (_, index) => ({
+    isSidechain: false,
+    message: { content: `A later prompt, ${index}.`, role: "user" },
+    parentUuid: index === 0 ? last?.["uuid"] : `later-${index - 1}`,
+    sessionId: RESUMED_SESSION,
+    timestamp: new Date(timeOfRow(last) + 1_000 * (index + 1)).toISOString(),
+    type: "user",
+    uuid: `later-${index}`,
+  }))
+  await writeFile(transcript, jsonl([...chained.map(change), ...after]))
   const live = running(undefined, RESUMED_SESSION, {
     transcript: { configDir, sessionId: RESUMED_SESSION },
   })
@@ -1152,7 +1237,7 @@ async function resumedTakenUp(change: (row: Row) => Row = (row) => row) {
   return { live, replay }
 }
 
-test("from a fixture of user, assistant and queue-operation rows read whole after they were written, a background subagent a SendMessage call resumed reads as its second run ended, under that call", async () => {
+test("from a fixture of user, assistant and queue-operation rows read whole after they were written, a background subagent a SendMessage call resumed reads as its second run ended, under that call, and the call that started it keeps its own run and lists it no more", async () => {
   const { live, replay } = await resumedTakenUp()
   try {
     await waitFor(
@@ -1160,15 +1245,28 @@ test("from a fixture of user, assistant and queue-operation rows read whole afte
       "the subagent's second run read",
     )
     const rows = await recordedRows(join(RESUMED, "projects", PROJECT, `${RESUMED_SESSION}.jsonl`))
-    expect(subagentsOf((await replay()).frames)).toMatchObject([
-      {
-        endedAt: timeOfRow(noticesOf(rows)[1]),
-        id: CHILD_E,
-        outcome: "DONE-2",
-        state: "completed",
-        toolCallId: RESUME_E,
-      },
-    ])
+    expectResumed((await replay()).frames, rows)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("from a fixture of user, assistant and queue-operation rows read whole with a replay's worth of rows after them, the earlier page draws the call that started a resumed subagent with its own run and no child, and the SendMessage call with the resumed run", async () => {
+  const { live, replay } = await resumedTakenUp((row) => row, AGENT_STREAM_LIMITS.historyMessages)
+  try {
+    await waitFor(
+      async () => subagentsOf((await replay()).frames)[0]?.outcome === "DONE-2",
+      "the subagent's second run read",
+    )
+    const tail = await replay()
+    expect(toolCalls(tail.frames).size).toBe(0)
+    const reply = "_INBOX.resumed-page"
+    await live.control(RESUMED_SESSION, historyRequest(tail.earlier ?? ""), reply)
+    await waitFor(async () => live.answered(reply) !== undefined, "the earlier page")
+    const page = live.answered(reply) as AgentStreamHistoryPage
+    const rows = await recordedRows(join(RESUMED, "projects", PROJECT, `${RESUMED_SESSION}.jsonl`))
+    expectResumed([...tail.frames, ...page.frames], rows)
   } finally {
     live.runner.stop()
     live.mod.close()

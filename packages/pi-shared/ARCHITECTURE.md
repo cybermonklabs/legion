@@ -58,7 +58,7 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
   It answers each image's pieces itself from the bytes the adapter reads again (`imageData`), so no adapter keeps a piece size of its own.
 
 - A runtime's adapter only maps its records to lifecycle events of work, the start, end or link of a subagent or a background job, a call's resume of an ended subagent and the end of the session's process, and pi-shared alone derives the state of work from them (`src/agent-work.ts`): the status of each call that started work, each child's state, both counts of the children left out, and the fit of the `subagents` frame.
-  A resumed subagent's next run is the work of the call that resumed it, and the call that ran it before keeps the end that run had.
+  A resumed subagent's next run is the work of the call that resumed it, from the resume, and the call that ran it before keeps the end that run had and lists it no more, so no card under that call draws the later run.
   A result's status and end come from `AgentWork.result` on every surface: those of the work the call started, which can outlive the call's own record, else the call's own.
 
 - A call with no result whose turn has ended goes out `incomplete` by one pi-shared rule (`settledCallStatus`) on every surface, so a viewer draws each call as the frames carry it.

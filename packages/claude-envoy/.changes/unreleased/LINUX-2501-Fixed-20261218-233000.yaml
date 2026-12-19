@@ -32,8 +32,13 @@ body: |-
   it waits, where that notification, its final response and its meta file's `finished` drew it
   "completed" and dropped it from the pinned bar; the work it does after a final response is drawn.
   A background subagent a `SendMessage` call resumes after it finished now runs again as that
-  call's work, which its card lists, and its later rows are drawn; the call that started it keeps
-  its first end.
+  call's work, which its card lists, from the resume, and its later rows are drawn; the call that
+  started it keeps its first end and no longer lists the child, where its card read the later
+  run's time as its own. A call now starts at the time of the row that holds its own call, live,
+  after a reload, on a page, in a session taken up later and on a subagent's page and card, where
+  it read the time its response began, seconds early after a long thought or the calls written
+  before it in one response; a subagent's card starts with its call. A result now ends at the time
+  of its own row live too, where the live view read the time the plugin handled that row.
   A subagent run in the foreground ends with its call's result. Each background call of a
   subagent's own, and a `Bash` or `Monitor` of the session's own, reads in progress until the notice
   that ends it, a `TaskStop` call that names its task, for which Claude Code writes no notice, or

@@ -11,6 +11,7 @@ import {
 import { messageFor } from "@legion/envoy-client/errors"
 import type { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { AgentWork, type AgentWorkEnd, type AgentWorkResult } from "@legion/pi-shared/agent-work"
+import { claudeCallStart } from "./agent-stream-claude"
 import { rememberBoundedEntry } from "./bounded-set"
 import {
   type CallRecord,
@@ -70,7 +71,7 @@ export interface ClaudeSessionRecordsOptions {
   readonly framesSubject: () => string
   readonly publisher: Pick<
     AgentStreamPublisher,
-    "adapterPage" | "mintCursor" | "redrawResult" | "setPlan" | "setSubagents"
+    "adapterPage" | "mintCursor" | "redrawCall" | "redrawResult" | "setPlan" | "setSubagents"
   >
   readonly warn: (text: string) => void
   /** Reads the session's transcript through to its end, so every row of the session's written
@@ -134,6 +135,15 @@ async function rowAt(path: string, at: ClaudeRowAt): Promise<Record<string, unkn
 export class ClaudeSessionRecords {
   readonly #options: ClaudeSessionRecordsOptions
   readonly #calls = new Map<string, CallRecord>()
+  /** When each call started (`claudeCallStart`), its newest `RECORDS_MAX`: a live call's step
+   *  reports its parts before Claude Code writes the row that dates the call. */
+  readonly #callStarts = new Map<string, number>()
+  /** When each result of the session's own came, its row's own time, its newest `RECORDS_MAX`: the
+   *  mod reports a live result at the time it handled the row, after Claude Code stamped it. The
+   *  follower hands the row here before it places the row, so a result that waits for its place
+   *  goes out with this end, and one that went out before its row was read is drawn again where
+   *  its row moves it (`AgentStreamPublisher.reposition`). */
+  readonly #resultEnds = new Map<string, number>()
   readonly #work: AgentWork<ClaudeChild>
   readonly #subagents: ClaudeSubagents
   readonly #resultViews = new Map<string, AgentStreamToolResultView>()
@@ -209,6 +219,7 @@ export class ClaudeSessionRecords {
     const content = message?.["content"]
     if (row["type"] === "assistant") {
       if (!Array.isArray(content)) return
+      const started = claudeCallStart(row)
       for (const value of content) {
         const block = fieldsOf(value)
         const { id, input, name } = block ?? {}
@@ -216,7 +227,11 @@ export class ClaudeSessionRecords {
           continue
         }
         rememberBoundedEntry(this.#calls, id, { input, name }, RECORDS_MAX)
-        if (isClaudeSubagentTool(name)) this.#subagents.started(id, input, time)
+        if (started !== undefined) {
+          rememberBoundedEntry(this.#callStarts, id, started, RECORDS_MAX)
+          if (this.#caughtUp) this.#options.publisher.redrawCall(this.#options.framesSubject(), id)
+        }
+        if (isClaudeSubagentTool(name)) this.#subagents.started(id, input, started)
       }
       return
     }
@@ -239,7 +254,10 @@ export class ClaudeSessionRecords {
     })
     // Claude Code writes one result to a row, and the row's record is that result's.
     const record = results.length === 1 ? row["toolUseResult"] : undefined
-    for (const { failed, id } of results) this.#result(id, failed, record, time)
+    for (const { failed, id } of results) {
+      if (time !== undefined) rememberBoundedEntry(this.#resultEnds, id, time, RECORDS_MAX)
+      this.#result(id, failed, record, time)
+    }
   }
 
   /** The follower has read the transcript through: the list and the subagents go out. */
@@ -272,11 +290,29 @@ export class ClaudeSessionRecords {
     return this.#resultViews.get(toolCallId)
   }
 
+  /** When the call `toolCallId` of the session's own started (`claudeCallStart`), where its row is
+   *  read. */
+  callStartedAt(toolCallId: string): number | undefined {
+    return this.#callStarts.get(toolCallId)
+  }
+
+  /** When the result of the call `toolCallId` of the session's own came, its row's own time, where
+   *  its row is read. */
+  resultEndedAt(toolCallId: string): number | undefined {
+    return this.#resultEnds.get(toolCallId)
+  }
+
   /** The status and end the result of the call `toolCallId` goes out with, its own (`own`) or,
    *  where the call started work, a subagent or a job, that work's (`AgentWork`'s `result`), so a
    *  call whose child a later call resumed keeps the end of its own run. */
   result(toolCallId: string, own: AgentWorkResult): AgentWorkResult {
     return this.#work.result(toolCallId, own)
+  }
+
+  /** The ids of `children` the result of the call `toolCallId` lists (`AgentWork`'s
+   *  `listedChildren`): none whose run that call ran and a later call resumed. */
+  listedChildren(toolCallId: string, children: readonly string[]): string[] {
+    return this.#work.listedChildren(toolCallId, children)
   }
 
   /** The session's whole list right after the update the call `toolCallId` made. */

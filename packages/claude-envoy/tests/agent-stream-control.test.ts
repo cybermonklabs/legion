@@ -3602,6 +3602,213 @@ test("a streamed step keeps one place from its first snapshot through its placem
   await expectDrawnAfterRestart(path, options, expected)
 })
 
+/** One response of `turn` as Claude Code 2.1.310 writes it (the recorded
+ *  `claude-2.1.310-tasks` session's `msg_011Ci8uFCUpJsFQyVChz5qih`): a thinking row, then one row
+ *  for each call's `tool_use` block as that block is whole, each followed by its result once the
+ *  call ran, every row stamped at its own time. `calls` names each call's id and the time of its
+ *  row; each result comes 50 ms after its call's row. The mod's reports: the step's snapshots, from
+ *  `stepAt`, and each row as `session.append` hands it. */
+function respondedCalls(thinkingAt: number, calls: readonly (readonly [string, number])[]) {
+  const parts = calls.map(([id]) => ({
+    args: JSON.stringify({ command: `echo ${id}` }),
+    id,
+    name: "Bash",
+    type: "tool-call" as const,
+  }))
+  const step = (done: boolean, stepAt: number): Extract<ModEvent, { kind: "step" }> => ({
+    at: stepAt,
+    done,
+    index: 0,
+    kind: "step",
+    model: "claude-sonnet-5",
+    parts: [{ text: "", type: "reasoning" }, ...parts],
+    turnId: "turn",
+  })
+  const block = (id: string) => ({
+    id,
+    input: { command: `echo ${id}` },
+    name: "Bash",
+    type: "tool_use",
+  })
+  const result = (id: string) => [{ content: `${id} ran`, tool_use_id: id, type: "tool_result" }]
+  const response = (uuid: string, content: unknown[]): Extract<ModEvent, { kind: "append" }> => ({
+    door: "response",
+    kind: "append",
+    message: { content: content as ModContentBlock[], role: "assistant", type: "assistant" },
+    origin: { kind: "model" },
+    uuid,
+  })
+  const reports: ModEvent[] = [response("thinking", [{ thinking: "", type: "thinking" }])]
+  let lines = journalLine(SESSION, "thinking", thinkingAt, {
+    message: {
+      content: [{ signature: "s", thinking: "", type: "thinking" }],
+      id: "msg_calls",
+      model: "claude-sonnet-5",
+      role: "assistant",
+    },
+    parentUuid: "ready",
+    type: "assistant",
+  })
+  let parent = "thinking"
+  for (const [id, at] of calls) {
+    reports.push(response(`${id}-row`, [block(id)]), {
+      at: 60_000,
+      door: "tool-result",
+      kind: "append",
+      message: { content: result(id), role: "user", type: "user" },
+      origin: { kind: "tool", tool: "Bash" },
+      uuid: `${id}-result`,
+    })
+    lines +=
+      journalLine(SESSION, `${id}-row`, at, {
+        message: {
+          content: [block(id)],
+          id: "msg_calls",
+          model: "claude-sonnet-5",
+          role: "assistant",
+        },
+        parentUuid: parent,
+        type: "assistant",
+      }) +
+      journalLine(SESSION, `${id}-result`, at + 50, {
+        message: { content: result(id), role: "user" },
+        parentUuid: `${id}-row`,
+        toolUseResult: { interrupted: false, stderr: "", stdout: `${id} ran` },
+        type: "user",
+      })
+    parent = `${id}-result`
+  }
+  return { last: parent, lines, reports, step }
+}
+
+/** The start each frame of `frames` gave each call, by the call's id, in the order they went out,
+ *  a frame with no start as `undefined`. */
+function callStarts(frames: readonly AgentStreamFrame[]): Map<string, (number | undefined)[]> {
+  const starts = new Map<string, (number | undefined)[]>()
+  for (const { parts } of conversation(frames)) {
+    for (const part of parts) {
+      if (part.type !== "tool-call") continue
+      const seen = starts.get(part.toolCallId) ?? []
+      if (seen.length === 0 || seen.at(-1) !== part.startedAt) seen.push(part.startedAt)
+      starts.set(part.toolCallId, seen)
+    }
+  }
+  return starts
+}
+
+/** The end each frame of `frames` gave each result, by its call's id, in the order they went out,
+ *  a frame with no end as `undefined`. */
+function resultEnds(frames: readonly AgentStreamFrame[]): Map<string, (number | undefined)[]> {
+  const ends = new Map<string, (number | undefined)[]>()
+  for (const frame of frames) {
+    if (frame.kind !== "tool-result") continue
+    const { endedAt, toolCallId } = frame.result
+    const seen = ends.get(toolCallId) ?? []
+    if (seen.length === 0 || seen.at(-1) !== endedAt) seen.push(endedAt)
+    ends.set(toolCallId, seen)
+  }
+  return ends
+}
+
+// One response of Claude Code's holds a thinking row and a row for each call, written as each block
+// is whole, and Claude Code runs each call once its row is written: the response's first call ran
+// and returned before its second was written. So each call starts at the time of its own
+// `tool_use` row, never at the step's first snapshot or at the response's thinking row, and each
+// result ends at the time of its own row, never at the time the mod reported it: live, in a replay,
+// in a restart's replay of the transcript read whole, and in its earlier page.
+test("a call starts at its own tool_use row, after its response's thinking row and an earlier call's row, and its result ends at its own row, live, in a replay, after a restart and on an earlier page", async () => {
+  const { identities, options, path } = await followedSession()
+  const { last, lines, reports, step } = respondedCalls(5_100, [
+    ["call-a", 5_300],
+    ["call-b", 5_600],
+  ])
+  const expected = new Map([
+    ["call-a", 5_300],
+    ["call-b", 5_600],
+  ])
+  const expectedEnds = new Map([
+    ["call-a", 5_350],
+    ["call-b", 5_650],
+  ])
+  const startsIn = (frames: readonly AgentStreamFrame[]) =>
+    new Map([...callStarts(frames)].map(([id, seen]) => [id, seen.at(-1)]))
+  const endsIn = (frames: readonly AgentStreamFrame[]) =>
+    new Map([...resultEnds(frames)].map(([id, seen]) => [id, seen.at(-1)]))
+  const live = running(undefined, SESSION, options)
+  try {
+    await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
+    // The step goes out whole, as Claude Code streams it, before the follower reads any of its
+    // rows, and each result waits for the follower to place its row.
+    live.mod.push(step(false, 5_000), ...reports, step(true, 5_000))
+    await waitFor(
+      async () =>
+        conversation(live.frames(SESSION)).some(
+          (message) => message.id === "a:turn:0" && message.streaming === false,
+        ),
+      "the settled step",
+    )
+    expect([...callStarts(live.frames(SESSION))]).toEqual([
+      ["call-a", [undefined]],
+      ["call-b", [undefined]],
+    ])
+    await appendFile(path, lines)
+    await waitFor(
+      async () =>
+        startsIn(live.frames(SESSION)).get("call-b") === 5_600 &&
+        endsIn(live.frames(SESSION)).has("call-b"),
+      "the second call's start and its result",
+      () => JSON.stringify([...callStarts(live.frames(SESSION))]),
+    )
+    expect([...callStarts(live.frames(SESSION))]).toEqual([
+      ["call-a", [undefined, 5_300]],
+      ["call-b", [undefined, 5_600]],
+    ])
+    expect([...resultEnds(live.frames(SESSION))]).toEqual([
+      ["call-a", [5_350]],
+      ["call-b", [5_650]],
+    ])
+    const replay = await replayOf(live, "_INBOX.live")
+    expect(startsIn(replay.frames)).toEqual(expected)
+    expect(endsIn(replay.frames)).toEqual(expectedEnds)
+    await waitFor(
+      async () => (await readFile(identities, "utf8").catch(() => "")).includes('"stepId"'),
+      "the step's identity to reach disk",
+    )
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+
+  const restarted = running(undefined, SESSION, options)
+  try {
+    await restarted.control(SESSION, watchRequest)
+    const replay = await replayOf(restarted, "_INBOX.restarted")
+    expect(startsIn(replay.frames)).toEqual(expected)
+    expect(endsIn(replay.frames)).toEqual(expectedEnds)
+  } finally {
+    restarted.runner.stop()
+    restarted.mod.close()
+  }
+  await appendFile(
+    path,
+    Array.from({ length: AGENT_STREAM_LIMITS.historyMessages }, (_, index) =>
+      contextLine(`later-${index}`, index === 0 ? last : `later-${index - 1}`, 6_000 + index),
+    ).join(""),
+  )
+  const paged = running(undefined, SESSION, options)
+  try {
+    await paged.control(SESSION, watchRequest)
+    const tail = await replayOf(paged, "_INBOX.paged")
+    expect(callStarts(tail.frames).size).toBe(0)
+    const page = await pageOf(paged, tail.earlier, "_INBOX.paged-page")
+    expect(startsIn(page.frames)).toEqual(expected)
+    expect(endsIn(page.frames)).toEqual(expectedEnds)
+  } finally {
+    paged.runner.stop()
+    paged.mod.close()
+  }
+})
+
 // A row Claude Code writes after a step began and before the step's first row, stamped no earlier
 // than the step, stands at or above the place the step went out at, so the step's first row
 // stands after it: the step moves once, to stand after that row, and keeps that place.

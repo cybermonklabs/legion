@@ -15,7 +15,8 @@ export type AgentWorkEnd = "completed" | "failed" | "incomplete";
 /** What the events say of one piece of work now. */
 export interface AgentWorkState {
   readonly state: AgentStreamSubagentState;
-  /** When it first ran, where the event that said so was dated. */
+  /** When the run it shows started, where the event that said so was dated: its first run, or the
+   *  one a later call resumed it for (`resumed`). */
   readonly startedAt?: number;
   /** When it ended, where the event that ended it was dated; none while it runs. */
   readonly endedAt?: number;
@@ -76,8 +77,9 @@ export interface AgentWorkOptions<T> {
   readonly limit?: number;
   /** Lets go of what the adapter holds for a child forgotten past `limit`. */
   readonly forget?: (id: string, facts: T) => void;
-  /** Names, once for each event, every call whose `callStatus` that event changed, so the adapter
-   *  draws exactly those results again. A conversation's `clear` names none. */
+  /** Names, once for each event, every call whose `callStatus` or listed children
+   *  (`listedChildren`) that event changed, so the adapter draws exactly those results again. A
+   *  conversation's `clear` names none. */
   readonly callsMoved?: (toolCallIds: readonly string[]) => void;
 }
 
@@ -181,6 +183,8 @@ export class AgentWork<T> {
   readonly #owned = new Map<string, Set<string>>();
   /** Each call the current event changed the work of, with its status before the event. */
   readonly #touched = new Map<string, AgentStreamToolStatus | undefined>();
+  /** Each call the current event moved a child's run away from (`resumed`). */
+  readonly #relisted = new Set<string>();
   readonly #limit: number;
   readonly #forget: AgentWorkOptions<T>["forget"];
   readonly #callsMoved: AgentWorkOptions<T>["callsMoved"];
@@ -365,12 +369,27 @@ export class AgentWork<T> {
   }
 
   /**
+   * The ids of `children`, the children the result of the call `toolCallId` names, that the result
+   * lists: each but one whose run that call ran and a later call resumed (`resumed`), whose card
+   * now draws that later run, under the call that resumed it. A call that only links children
+   * (`linked`) lists every one, and so does a call whose child the module no longer knows by id.
+   */
+  listedChildren(toolCallId: string, children: readonly string[]): string[] {
+    const ran = this.#calls.get(toolCallId)?.ends;
+    return children.filter((id) => {
+      const under = this.#work(id)?.toolCallId;
+      return ran?.has(id) !== true || under === undefined || under === toolCallId;
+    });
+  }
+
+  /**
    * The call `toolCallId` sends the ended child `id` a message that runs it again, from `at`, as
    * Claude Code's `SendMessage` resumes a finished background agent: the child's next run is that
-   * call's work. The call that ran it before keeps the end that run had, and the child runs under
-   * the new call by `running`'s rules, so a record of an ended process does not run it. Whether it
-   * moved: false for an id that is no child the module knows, a child with no end, one the call
-   * already runs, and older news.
+   * call's work, and its start is `at`, the start of that run. The call that ran it before keeps
+   * the end that run had and lists it no more (`listedChildren`), and the child runs under the new
+   * call by `running`'s rules, so a record of an ended process does not run it. Whether it moved:
+   * false for an id that is no child the module knows, a child with no end, one the call already
+   * runs, and older news.
    */
   resumed(id: string, toolCallId: string, at?: number): boolean {
     const work = this.#work(id);
@@ -384,7 +403,9 @@ export class AgentWork<T> {
     }
     const before = this.#calls.get(work.toolCallId);
     if (before !== undefined) before.held -= 1;
+    this.#relisted.add(work.toolCallId);
     work.toolCallId = toolCallId;
+    work.startedAt = at;
     this.#add(work);
     this.running(id, at);
     this.#report();
@@ -536,13 +557,16 @@ export class AgentWork<T> {
     }
   }
 
-  /** Names the calls whose status the current event changed. */
+  /** Names the calls whose status or listed children the current event changed. */
   #report(): void {
-    if (this.#touched.size === 0) return;
     const moved = [...this.#touched].flatMap(([toolCallId, before]) =>
       this.callStatus(toolCallId) === before ? [] : [toolCallId]
     );
+    for (const toolCallId of this.#relisted) {
+      if (!moved.includes(toolCallId)) moved.push(toolCallId);
+    }
     this.#touched.clear();
+    this.#relisted.clear();
     if (moved.length > 0) this.#callsMoved?.(moved);
   }
 

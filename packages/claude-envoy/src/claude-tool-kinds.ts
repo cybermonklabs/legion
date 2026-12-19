@@ -400,13 +400,19 @@ export function holdsImage(content: readonly unknown[]): boolean {
 }
 
 /** What the table reads from the session's own records: the view a result row recorded, which a
- *  live result's message does not carry, the session's whole list after a to-do update, and the
- *  status and end a result goes out with (`AgentWork`'s `result`): its own, or those of the work
- *  the call started, a subagent or a background job, which its result's row does not say. */
+ *  live result's message does not carry, the session's whole list after a to-do update, the status
+ *  and end a result goes out with (`AgentWork`'s `result`): its own, or those of the work the call
+ *  started, a subagent or a background job, which its result's row does not say, the children a
+ *  result lists (`AgentWork`'s `listedChildren`), and when a call of the session's own started and
+ *  its result came, each its row's own time, where the step's or the mod's message does not carry
+ *  it (`claudeCallStart`). */
 export interface ClaudeToolRecords {
   readonly resultView: (toolCallId: string) => AgentStreamToolResultView | undefined
   readonly planView: (toolCallId: string) => AgentStreamToolResultView | undefined
   readonly result: (toolCallId: string, own: AgentWorkResult) => AgentWorkResult
+  readonly listedChildren: (toolCallId: string, children: readonly string[]) => string[]
+  readonly callStartedAt: (toolCallId: string) => number | undefined
+  readonly resultEndedAt: (toolCallId: string) => number | undefined
 }
 
 /** The fields of a Claude stream message (`ClaudeStreamMessage`) the table reads. */
@@ -422,10 +428,14 @@ interface DescribedMessage {
 /**
  * The publisher's table of kinds for a Claude Code session (`AgentStreamToolDescriber`). A call is
  * `pending` while its step streams its arguments and `in_progress` once the step is done, from the
- * step's time; a result is `completed` or `failed` by its `is_error`, at its row's time, but for a
- * call that started work that can outlive it, which reads as the session's work says (`result`).
- * Each image is listed where the session's transcript holds it, and the session's records read its
- * bytes from there.
+ * time of the row that holds its `tool_use` block (`claudeCallStart`): its part carries that time
+ * where it was read from the transcript, and the session's records where its step's snapshot was
+ * drawn live. A result is `completed` or `failed` by its `is_error`, at its row's own time, which
+ * the session's records read where the mod reported the row live, but for a call that started work
+ * that can outlive it, which reads as the session's work says (`result`);
+ * its children view lists the children the session's work says it lists (`listedChildren`), and a
+ * view left with none goes out as no view. Each image is listed where the session's transcript
+ * holds it, and the session's records read its bytes from there.
  */
 export function claudeToolDescriber(records: ClaudeToolRecords): AgentStreamToolDescriber {
   const at = (message: DescribedMessage): number | undefined =>
@@ -433,8 +443,9 @@ export function claudeToolDescriber(records: ClaudeToolRecords): AgentStreamTool
       ? message.timestamp
       : undefined
   return {
-    call: (call, message, streaming) => {
-      const started = at(message as DescribedMessage)
+    call: (call, _message, streaming) => {
+      const read = fieldsOf(call.part)?.["startedAt"]
+      const started = typeof read === "number" ? read : records.callStartedAt(call.id)
       return {
         ...claudeCallFields(call.name, call.arguments),
         status: streaming ? "pending" : "in_progress",
@@ -445,13 +456,24 @@ export function claudeToolDescriber(records: ClaudeToolRecords): AgentStreamTool
       const message = raw as DescribedMessage
       const toolCallId = typeof message.toolCallId === "string" ? message.toolCallId : undefined
       const toolName = typeof message.toolName === "string" ? message.toolName : undefined
-      const view =
+      const recorded =
         toolCallId === undefined
           ? undefined
           : claudeToolKind(toolName) === "plan"
             ? records.planView(toolCallId)
             : (message.resultView ?? records.resultView(toolCallId))
-      const ended = at(message)
+      const children =
+        toolCallId === undefined || recorded?.kind !== "subagent"
+          ? undefined
+          : records.listedChildren(toolCallId, recorded.children)
+      const view =
+        recorded?.kind !== "subagent" || children === undefined
+          ? recorded
+          : children.length === 0 && recorded.omitted === undefined
+            ? undefined
+            : { ...recorded, children }
+      const ended =
+        (toolCallId === undefined ? undefined : records.resultEndedAt(toolCallId)) ?? at(message)
       const own: AgentWorkResult = {
         status: message.isError === true ? "failed" : "completed",
         ...(ended === undefined ? {} : { endedAt: ended }),

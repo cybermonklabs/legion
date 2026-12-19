@@ -39,6 +39,7 @@ import {
   type ClaudeAgentStreamDeps,
   createClaudeAgentStream,
 } from "./agent-stream-claude"
+import { claudeToolDescriber } from "./claude-tool-kinds"
 import * as transcript from "./claude-transcript"
 import {
   createClaudeTranscript,
@@ -378,6 +379,84 @@ test("native response blocks group by message ID, tool results attach, and only 
     toolCallId: "toolu_1",
     toolName: "Read",
   })
+})
+
+// Claude Code writes each block of a response as a row of its own and runs a call once its row is
+// written, so a call this reader reads starts at its own row's time, which its part carries to the
+// table of kinds (`claudeCallStart`), where the session's records know no start of it.
+test("a call read from the transcript starts at the time of its own tool_use row, not at its response's thinking row or an earlier call's", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const stamped = (row: object, offset: number) => ({
+    ...row,
+    timestamp: new Date(AT + offset).toISOString(),
+  })
+  const call = (id: string) => ({
+    id,
+    input: { command: `echo ${id}` },
+    name: "Bash",
+    type: "tool_use",
+  })
+  const rows = [
+    user("u1", null, "run two"),
+    stamped(assistant("thinking", "u1", "msg_1", 0, { thinking: "", type: "thinking" }), 100),
+    stamped(assistant("first", "thinking", "msg_1", 1, call("toolu_1")), 300),
+    stamped(
+      native("first-result", "first", {
+        message: {
+          content: [{ content: "ran", tool_use_id: "toolu_1", type: "tool_result" }],
+          role: "user",
+        },
+        type: "user",
+      }),
+      350,
+    ),
+    stamped(assistant("second", "first-result", "msg_1", 2, call("toolu_2")), 600),
+  ]
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`,
+  )
+  const publisher = new AgentStreamPublisher({
+    describeTools: claudeToolDescriber({
+      callStartedAt: () => undefined,
+      listedChildren: (_toolCallId, children) => [...children],
+      planView: () => undefined,
+      result: (_toolCallId, own) => own,
+      resultEndedAt: () => undefined,
+      resultView: () => undefined,
+    }),
+    now: () => AT,
+    publish: () => undefined,
+  })
+  const stream = createClaudeAgentStream({
+    isPane: false,
+    now: () => AT,
+    record: (subject, message, streaming, dispatchId) =>
+      publisher.record(subject, message, streaming, dispatchId),
+  })
+  const source = createClaudeTranscript({
+    appendMessages: stream.appendMessages,
+    canShowNativeAppend: stream.canShowNativeAppend,
+    configDir,
+    sessionId: SESSION,
+    warn: (warning) => {
+      throw new Error(warning)
+    },
+  })
+  const read = await source.read()
+  if (read === undefined) throw new Error("Expected the native transcript")
+  publisher.attachHistory(SESSION, source)
+  expect(await publisher.restoreHistory(read, Number.POSITIVE_INFINITY, () => true)).toBe(true)
+  publisher.noteViewer()
+  const starts = messagesOf(publisher.replay(SESSION).frames).flatMap(({ parts }) =>
+    parts.flatMap((part) => (part.type === "tool-call" ? [[part.toolCallId, part.startedAt]] : [])),
+  )
+  expect(starts).toEqual([
+    ["toolu_1", AT + 300],
+    ["toolu_2", AT + 600],
+  ])
 })
 
 // A restore of the transcript that runs after a viewer started watching keeps the transcript's

@@ -235,8 +235,12 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   const publisher: AgentStreamPublisher = new AgentStreamPublisher({
     answerCursor: async (sessionID, body) => records?.answerCursor(sessionID, body),
     describeTools: claudeToolDescriber({
+      callStartedAt: (toolCallId) => records?.callStartedAt(toolCallId),
+      listedChildren: (toolCallId, children) =>
+        records?.listedChildren(toolCallId, children) ?? [...children],
       planView: (toolCallId) => records?.planView(toolCallId),
       result: (toolCallId, own) => records?.result(toolCallId, own) ?? own,
+      resultEndedAt: (toolCallId) => records?.resultEndedAt(toolCallId),
       resultView: (toolCallId) => records?.resultView(toolCallId),
     }),
     imageData: async (_sessionID, locator) => records?.imageData(locator),

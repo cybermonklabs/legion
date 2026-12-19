@@ -89,6 +89,7 @@ async function recordsWithChild(
         v: AGENT_STREAM_PROTOCOL,
       }),
       mintCursor: () => undefined,
+      redrawCall: () => {},
       redrawResult: () => {},
       setPlan: (_subject, plan) => void plans.push(plan),
       setSubagents: (_subject, subagents) => {
