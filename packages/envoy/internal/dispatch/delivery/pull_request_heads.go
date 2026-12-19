@@ -2144,11 +2144,19 @@ const PullRequestHeadBatch = 200
 // offers open rows before merged ones within that same bound: an open row's head decides a live
 // result and was stamped recently by its own events, so read-time order alone would leave it
 // behind the merged backlog.
+//
+// Neither select offers a row with a read_via, a pull request of a fork's parent: the parent pull
+// requests step reads those, with the fork's installation token and under its own caller kind,
+// once each row's last read is ParentPullRequestReadEvery old
+// (Reconcile.ReadParentPullRequests). A refresh here would mint for the row's own repository,
+// which the App is installed on nowhere, and the step stamps a read that failed, so an offer
+// here would only read the row twice.
 func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int) ([]PullRequestHead, error) {
 	heads, err := listStaleHeads(ctx, pool, `
 		select repo, number from pull_request_heads
-		where (state = 'open' and checked_at is null)
-		   or (state = 'merged' and checked_at is null)
+		where read_via is null
+		  and ((state = 'open' and checked_at is null)
+		    or (state = 'merged' and checked_at is null))
 		order by repo, number
 		limit $1
 	`, limit)
@@ -2161,8 +2169,9 @@ func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int)
 	}
 	rejudged, err := listStaleHeads(ctx, pool, `
 		select repo, number from pull_request_heads
-		where (state = 'open' and attribution_rule < $1 and checked_at is not null)
-		   or (state = 'merged' and attribution_rule < $1 and checked_at is not null)
+		where read_via is null
+		  and ((state = 'open' and attribution_rule < $1 and checked_at is not null)
+		    or (state = 'merged' and attribution_rule < $1 and checked_at is not null))
 		order by state <> 'open', checked_at, repo, number
 		limit $2
 	`, AttributionRuleVersion, rejudge)
@@ -2785,31 +2794,44 @@ func parentRepositoryOf(payload pullRequestPayload, repoFull, forkParent string)
 // that does not exist, and could stand on a pull request of repoFull's of its number. Every other
 // answer, a parent's pull request whose name does not split and one of an installed parent
 // included, is keyed under repoFull with none.
-func readThroughRowKey(ctx context.Context, client *githubapp.Client, payload pullRequestPayload, repoFull string, forkParent func(context.Context) (string, error)) (key, readVia string, err error) {
+//
+// An installation GitHub lists and mints no token for (githubapp.ErrInstallationSuspended) is not
+// installed for this purpose: no event of it reaches Dispatch and no read of it can be made, so
+// its pull request is keyed under the parent and read through repoFull, as one of a repository
+// the App was never installed on is. A lookup that failed otherwise answers skip, and the caller
+// leaves that one pull request unstored and goes on with the rest (ReadCommitPulls): the next
+// read of the commit asks again. A failed read of repoFull's parent answers skip too, for the
+// same reason, and the memo keeps no answer, so the next pull request of that shape reads it
+// again.
+func readThroughRowKey(ctx context.Context, client *githubapp.Client, payload pullRequestPayload, repoFull string, forkParent func(context.Context) (string, error)) (key, readVia string, skip bool) {
 	base := crossRepositoryBase(payload, repoFull)
 	if base == "" {
-		return repoFull, "", nil
+		return repoFull, "", false
 	}
 	parentOfFork, err := forkParent(ctx)
 	if err != nil {
-		return "", "", fmt.Errorf("read the parent of %s, which %s#%d may be a pull request of: %w", repoFull, base, payload.Number, err)
+		slog.Warn("dispatch delivery: read the parent of a repository a commit's pull request may be of",
+			"repo", repoFull, "number", payload.Number, "base_repo", base, "error", err)
+		return "", "", true
 	}
 	parent := parentRepositoryOf(payload, repoFull, parentOfFork)
 	if parent == "" {
-		return "", "", nil
+		return "", "", false
 	}
 	parentOwner, parentName, splitErr := refs.SplitGitHubRepo(parent)
 	if splitErr != nil {
-		return repoFull, "", nil
+		return repoFull, "", false
 	}
 	installed, err := client.Installed(ctx, parentOwner, parentName)
-	if err != nil {
-		return "", "", fmt.Errorf("read whether the App is installed on %s, the repository of %s#%d: %w", parent, parent, payload.Number, err)
+	if err != nil && !errors.Is(err, githubapp.ErrInstallationSuspended) {
+		slog.Warn("dispatch delivery: check whether the App is installed on a parent's repository",
+			"repo", parent, "number", payload.Number, "error", err)
+		return "", "", true
 	}
 	if installed {
-		return repoFull, "", nil
+		return repoFull, "", false
 	}
-	return parent, repoFull, nil
+	return parent, repoFull, false
 }
 
 // mergeCommitOf is the commit GitHub made when a pull request merged, as its answer names it,
@@ -2928,7 +2950,7 @@ func (a *Attributor) RefreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker, messages *CommitMessageReads,
 	repoFull string, number int, now time.Time,
 ) error {
-	_, _, err := a.freshPullRequestHead(ctx, a.waits, pool, client, broker, messages, repoFull, number, now, false)
+	_, err := a.freshPullRequestHead(ctx, a.waits, pool, client, broker, messages, repoFull, number, now, false)
 	return err
 }
 
@@ -2959,7 +2981,8 @@ func (a *Attributor) FreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time,
 ) (FreshHead, bool, error) {
-	return a.freshPullRequestHead(ctx, a.waits, pool, client, broker, nil, repoFull, number, now, false)
+	read, err := a.freshPullRequestHead(ctx, a.waits, pool, client, broker, nil, repoFull, number, now, false)
+	return read.head, read.answered, err
 }
 
 func (a *Attributor) servesWindow(repo string) bool {
@@ -2978,8 +3001,14 @@ func (a *Attributor) refreshPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time, owedRead bool,
 ) (attributed bool, err error) {
-	head, answered, err := a.freshPullRequestHead(ctx, waits, pool, client, broker, nil, repoFull, number, now, owedRead)
-	return answered && head.AttributionComplete, err
+	read, err := a.freshPullRequestHead(ctx, waits, pool, client, broker, nil, repoFull, number, now, owedRead)
+	return read.answered && read.head.AttributionComplete, err
+}
+
+type headRefresh struct {
+	head     FreshHead
+	answered bool
+	refusal  error
 }
 
 // freshPullRequestHead shares the write and attribution recheck between fresh
@@ -2989,39 +3018,43 @@ func (a *Attributor) refreshPullRequestHead(
 func (a *Attributor) freshPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	messages *CommitMessageReads, repoFull string, number int, now time.Time, owedRead bool,
-) (FreshHead, bool, error) {
+) (headRefresh, error) {
 	read, stamp, err := a.readPullRequestHead(ctx, waits, pool, client, messages, repoFull, number, now)
 	if stamp {
 		if !owedRead && a.servesWindow(repoFull) {
-			return FreshHead{}, false, errors.Join(err, stampRefusedWindowHead(ctx, pool, repoFull, number, now))
+			return headRefresh{refusal: read.refusal}, errors.Join(err, stampRefusedWindowHead(ctx, pool, repoFull, number, now))
 		}
-		return FreshHead{}, false, errors.Join(err, MarkPullRequestHeadChecked(ctx, pool, repoFull, number, now))
+		return headRefresh{refusal: read.refusal}, errors.Join(err, MarkPullRequestHeadChecked(ctx, pool, repoFull, number, now))
 	}
 	if err != nil {
-		return FreshHead{}, false, err
+		return headRefresh{}, err
 	}
 	head := &read.head
 	head.windowAttributionPending = !owedRead && head.State == "open" && !head.AttributionComplete &&
 		a.servesWindow(head.Repo)
 	if err := UpsertPullRequestHead(ctx, pool, broker, *head); err != nil {
-		return FreshHead{}, false, err
+		return headRefresh{}, err
 	}
 	if err := a.leaveUnreadIfOvertaken(ctx, pool, &read); err != nil {
-		return FreshHead{}, false, err
+		return headRefresh{}, err
 	}
-	return FreshHead{
-		PullRequestHead:      *head,
-		HeadRepository:       read.headRepo,
-		Locked:               read.locked,
-		BaseArchived:         read.baseArchived,
-		CommitReadUnanswered: read.commitReadUnanswered,
-	}, true, nil
+	return headRefresh{
+		head: FreshHead{
+			PullRequestHead:      *head,
+			HeadRepository:       read.headRepo,
+			Locked:               read.locked,
+			BaseArchived:         read.baseArchived,
+			CommitReadUnanswered: read.commitReadUnanswered,
+		},
+		answered: true,
+	}, nil
 }
 
 // headRead holds the row from one GitHub read and the inputs for the writer's
 // attribution recheck (leaveUnreadIfOvertaken).
 type headRead struct {
 	head     PullRequestHead
+	refusal  error
 	facts    attributionFacts
 	headRepo string
 	// readVia is the read_via the read held the attribution to ("" for none), which the recheck
@@ -3073,14 +3106,14 @@ func (a *Attributor) readPullRequestHead(
 	token, err := client.RepositoryToken(ctx, tokenOwner, tokenRepo)
 	if err != nil {
 		if RepositoryUnreadable(err) {
-			return headRead{}, true, nil
+			return headRead{refusal: err}, true, nil
 		}
 		return headRead{}, false, fmt.Errorf("mint installation token for %s PR #%d: %w", repoFull, number, err)
 	}
 	payload, err := fetchPullRequestPayload(ctx, waits, client, token, owner, repo, number)
 	if err != nil {
 		if errors.Is(err, ErrPullRequestNotFound) || RepositoryUnreadable(err) {
-			return headRead{}, true, nil
+			return headRead{refusal: err}, true, nil
 		}
 		return headRead{}, false, err
 	}
@@ -3287,9 +3320,9 @@ func (a *Attributor) ReadCommitPulls(
 		return parentOfRepo, nil
 	}
 	for _, payload := range payloads {
-		key, readVia, err := readThroughRowKey(ctx, client, payload, repoFull, forkParent)
-		if err != nil {
-			return pulls, err
+		key, readVia, skip := readThroughRowKey(ctx, client, payload, repoFull, forkParent)
+		if skip {
+			continue
 		}
 		if key == "" {
 			slog.Info("dispatch delivery: a commit's pull request is of a repository neither its own nor its parent",
@@ -3426,9 +3459,12 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	if payload["body_truncated"] == "true" {
 		attributed.complete = headRepo != "" && !headInOwnRepository(repoFull, headRepo)
 	} else {
+		// An `edited` envelope at the head and base of this intake's last read of the pull
+		// request's commits takes that read's messages, since an edit changes no commit
+		// (headCommitMessages); every read of them is kept for the next edit.
 		attributed, err = in.attributor.attributeHead(ctx, in.clock, in.tuning.log, in.pool, in.github,
 			func() (string, error) { return in.github.RepositoryToken(ctx, owner, repo) },
-			nil, facts, headRepo, facts.Repo, number)
+			in.headCommits.commitReads(repoFull, number, payload), facts, headRepo, facts.Repo, number)
 		if limited, ok := githubapp.AsRateLimit(err); ok {
 			in.tuning.log.Warn("dispatch delivery: a pull request head is written without its commit messages: rate limit",
 				"repo", repoFull, "number", number, "error", limited)
@@ -3436,6 +3472,9 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		}
 		if err != nil {
 			return nil, markHeadNotStored(err)
+		}
+		if attributed.messages != nil && payload["head_sha"] != "" {
+			in.headCommits.keep(repoFull, number, payload["head_sha"], payload["base_ref"], attributed.messages)
 		}
 	}
 	// The envelope is itself a fresh read of the head, so the row is stamped read and the

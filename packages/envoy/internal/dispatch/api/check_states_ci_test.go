@@ -296,8 +296,8 @@ func fixtureCheckRuns(t *testing.T) map[uint64]map[string]any {
 // What the settle does with its marks in each case (the overflow settles them; a read that failed
 // deletes the marks it read and inserts a retry mark with failures 1, due 30 s on) is the
 // settler's, and the subtest at the test's end holds it (ciRecordCasesSettle); the rows hold the
-// answer the settle reads to choose (ciReadSettles). It fails at main, which has no
-// checkStatesCIAt.
+// answer the settle reads to choose (ciReadSettles). The settle's subtest fails at a settler that
+// appends no check.state_changed: the state it waits for never comes.
 func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 	t.Parallel()
 	r := newCIRecordRig(t)
@@ -544,8 +544,8 @@ func countProved(want map[string]ciStateWant) int {
 // acme/widgets, put first, and under Acme/Widgets, put later. The first settle stores the later
 // key's expiry, its put and the bucket's hour, as the pull request's ci_record_expires_at, and,
 // the head's records being under two keys, of which the first can go while the second stays,
-// leaves one mark due a second after the first key's expiry. It fails at main, which has no
-// settler.
+// leaves one mark due a second after the first key's expiry. It fails at a settler that appends no
+// check.state_changed: the states it waits for never come.
 func TestCarriesHeadAndSettlerUseLatestCreatedAcrossSpellings(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesWithCI)
@@ -628,7 +628,8 @@ func ciRecordCasesSettle(t *testing.T) {
 // result at S, answers yes at both; with a success beside a failure both answer unknown for
 // pass_and_fail at both; with a failure beside a run in progress, the settler publishes no for
 // fail and no for not_completed, and the route no for fail at both. The settler's stand-in is asked
-// nothing. It fails at main, which has no settler.
+// nothing. It fails where no settler stores a state: it compares the states stored, not their
+// events, so a settler that appends no check.state_changed passes it.
 func TestARepositorysPassNeverCountsAtAnotherRepositorysPendingHead(t *testing.T) {
 	t.Parallel()
 	const widgets, gadgets = "acme/widgets", "acme/gadgets"
@@ -967,8 +968,8 @@ func wantCISuccess(t *testing.T, what string, events []checkStatesEvent, head st
 // brings a settlement to it. The settle that follows publishes k3 at H1 yes, from ci, with the CI
 // case success, and leaves no mark; a settle whose transaction fails keeps the mark. A settlement of
 // a pull request no issue holds, or of one that is not open, leaves no mark. The server's GitHub
-// stand-in logs no request. It fails at main, which has no settler; with handleChecksEnvelope
-// marking nothing, it fails at the settlement's mark.
+// stand-in logs no request. Its cases that publish a state fail at a settler that appends no
+// check.state_changed; with handleChecksEnvelope marking nothing, it fails at the settlement's mark.
 func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 	t.Parallel()
 	start := func(t *testing.T) *ciSettlementRig {
@@ -1007,24 +1008,14 @@ func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 		rig := start(t)
 		settled(t, rig)
 		before := markIDs(marksHeld(t, rig.database, rig.issue))
-		after := rig.stored.mark()
+		after := lastEventID(t, rig.database)
 		ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(t.Context()))
 		defer cancel()
 		rig.settler.hooks.afterCompute = func(string) { cancel() }
 		rig.settler.pass(ctx)
 		rig.settler.hooks.afterCompute = nil
-		// What this release does with a settle: it stores the state in check_states and appends no
-		// event, so the failed settle is read there, and in the log, where it holds no event.
-		if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k3"); !held || row.state != "no" || row.reason != "no_result" {
-			t.Fatalf("after a settle whose transaction failed k3 at H1 is stored %+v (held %v), want no for no_result as the settle before stored it", row, held)
-		}
-		var stateEvents int
-		if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from events where issue_key = $1 and type = $2`,
-			rig.issue, model.CheckStateChangedEventType).Scan(&stateEvents); err != nil {
-			t.Fatalf("count the state events of %s: %v", rig.issue, err)
-		}
-		if changes := rig.stored.after(after); len(changes) != 0 || stateEvents != 0 {
-			t.Fatalf("a settle whose transaction failed told the changes %v and the log holds %d check.state_changed events, want neither", eventLines(changes), stateEvents)
+		if events := checkStateEventsAfter(t, rig.database, after); len(events) != 0 {
+			t.Fatalf("a settle whose transaction failed published %v, want nothing", eventLines(events))
 		}
 		if kept := markIDs(marksHeld(t, rig.database, rig.issue)); !slices.Equal(kept, before) {
 			t.Fatalf("after a settle whose transaction failed %s holds the marks %v, want them as they were: %v", rig.issue, kept, before)
@@ -1063,7 +1054,8 @@ func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 // acknowledges the listener's settlement of #70 once the run passed, and no mark of ACME-1 is
 // left. Once it lets go, this build's intake takes the durable over, which marks ACME-1 before it
 // binds the durable (markOpenHeadsOwed), and the settle publishes k3 at H1 yes, with roles [ci]
-// and ci_case success. It fails at main, which has no settler and no such mark.
+// and ci_case success. It fails at a settler that appends no check.state_changed, and where the
+// intake makes no such mark.
 func TestASettlementTheHolderBeforeAcknowledgedIsPublishedAfterTheTakeOver(t *testing.T) {
 	t.Parallel()
 	rig := newCISettlementRig(t, checkStatesWithCI)
@@ -1095,8 +1087,8 @@ func TestASettlementTheHolderBeforeAcknowledgedIsPublishedAfterTheTakeOver(t *te
 // settle publishes k3 yes while k4 stays no for not_completed; at a former head, once
 // synchronize(before=H1, head=H2) has moved #70, A's late success at H1 beside B still running is
 // published yes at H1 the same way. No mark is made by hand, and the server's GitHub stand-in logs
-// no request. It fails at main, which has no settler; with the record watch's mark off, k3 stays
-// no in both rows.
+// no request. It fails at a settler that appends no check.state_changed; with the record watch's
+// mark off, k3 stays no in both rows.
 func TestOneJobsResultIsPublishedWhileAnotherJobRuns(t *testing.T) {
 	t.Parallel()
 	const jobB = checkStatesJobB
@@ -1466,8 +1458,9 @@ func (r *ciRecordRig) settleRecord(owner, repo string, number int, sha string) {
 //     job B's run created after the verify read (b), k4 stays no, absent; beside the older
 //     listener, whose pass reads every open head, the pass recovers it and k4 is yes (c).
 //
-// In every case the server's stand-in logs no request. It fails at main, which has no settler; with
-// handleChecksEnvelope marking nothing, cases 2 to 4a fail at their settlement's mark.
+// In every case the server's stand-in logs no request. Its cases that publish a state fail at a
+// settler that appends no check.state_changed; with handleChecksEnvelope marking nothing, cases 2
+// to 4a fail at their settlement's mark.
 func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	t.Parallel()
 	t.Run("1 a result the record holds before the first settle", func(t *testing.T) {
@@ -1475,7 +1468,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		rig := newCISettlementRig(t, checkStatesWithCI)
 		rig.record(70, eachHeadH1, checkStatesJob, 901, "completed", "success")
 		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
-		after := rig.stored.mark()
+		after := lastEventID(t, rig.database)
 		passed := make(chan struct{})
 		waits := 0
 		rig.served.checkStatesHooks.waiting = func(time.Time, bool) {
@@ -1494,7 +1487,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		}, nil)
 		testwait.Receive(t, "the initial background pass to end with no wake", passed)
 		stop()
-		wantCISuccess(t, "the initial background pass", eventsOfCheck(rig.stored.after(after), "k3", eachHeadH1), eachHeadH1)
+		wantCISuccess(t, "the initial background pass", eventsOfCheck(checkStateEventsAfter(t, rig.database, after), "k3", eachHeadH1), eachHeadH1)
 	})
 	t.Run("1a two keys of one head under the row's lower-cased name", func(t *testing.T) {
 		t.Parallel()
@@ -1566,7 +1559,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		if formers := rig.formerHeads(t, 70); len(formers) != 0 {
 			t.Fatalf("#70 has the former heads %v after the first start, want none: no push of this deploy named one", formers)
 		}
-		if at := eventsAt(rig.stored.after(0), ciJobRepository, formerH0); len(at) != 0 {
+		if at := eventsAt(checkStateEventsAfter(t, rig.database, 0), ciJobRepository, formerH0); len(at) != 0 {
 			t.Fatalf("the first start published %v at H0, want nothing", eventLines(at))
 		}
 		after := rig.pushed(t, 70, eachHeadH1, eachHeadH2, rig.issue, time.Now().Add(time.Minute))
@@ -2791,8 +2784,8 @@ func wantJobBAbsent(t *testing.T, rig *ciSettlementRig) {
 //     settles it. Neither the verify pass nor the record watch marks, so ACME-1's one mark is the
 //     settlement's (handleChecksEnvelope), and the settle publishes k3 no for fail.
 //
-// The server's stand-in logs no request. It fails at main, which has no settler; with the verify
-// pass's mark of a refusal off, (a) publishes nothing.
+// The server's stand-in logs no request. It fails at a settler that appends no
+// check.state_changed; with the verify pass's mark of a refusal off, (a) publishes nothing.
 func TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState(t *testing.T) {
 	t.Parallel()
 	t.Run("(a) GitHub refuses the read for good", func(t *testing.T) {

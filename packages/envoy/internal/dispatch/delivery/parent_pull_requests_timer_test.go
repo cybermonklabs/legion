@@ -6,13 +6,13 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -493,6 +493,137 @@ func TestAMoveThatFindsItsRowReplacedCountsNoMove(t *testing.T) {
 	}
 }
 
+// A row whose move fails is logged at WARN and noted on the pass's GitHub-read attempt, as a
+// failed read of a parent's pull request is, and the pass goes on: it does not fail the delivery
+// reconcile, so last_reconcile_at advances and last_error stays empty. The next pass tries the row
+// again.
+//
+// Mutants: the step returns the move's failures (the pass fails, last_reconcile_at does not
+// advance); the move's failure is logged at no level (no WARN line).
+func TestAFailedMoveDoesNotFailTheReconcilePass(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 65)
+	storeForkKeyedRow(t, ctx, pool, 95, parentURL(95), "open", issue, time.Now().Add(-48*time.Hour))
+	for _, statement := range []string{
+		`create function refuse_the_move_of_95() returns trigger language plpgsql as $$
+			begin raise exception 'the move of #95 is refused'; end $$`,
+		`create trigger refuse_the_move_of_95 before update of repo on pull_request_heads
+			for each row when (old.number = 95) execute function refuse_the_move_of_95()`,
+	} {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("make the move of #95 fail: %v", err)
+		}
+	}
+	fake := newFakeGitHub(t)
+	fake.answerInstallation(parentRepo, http.StatusNotFound)
+	serveForkOf(t, fake, forkRepo, parentRepo)
+	servePulls(t, fake, &parentReads{}, map[string]map[string]any{
+		parentRepo + "#95": parentPullJSON(95, "the work", "legion/work", fmt.Sprintf("%040x", 95), "open"),
+	})
+	var buffer lockedBuffer
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
+
+	if err := reconcile.ReadParentPullRequests(ctx, time.Now()); err != nil {
+		t.Fatalf("the pass answered %v; want no error: one row's move failed, which is the row's failure, not the pass's", err)
+	}
+	refused := messagesOf(loggedRecords(&buffer), "dispatch delivery: move a parent's pull request to its own repository")
+	if len(refused) != 1 || refused[0]["number"] != float64(95) || refused[0]["level"] != "WARN" {
+		t.Fatalf("the move's failures logged = %v, want one WARN line naming row 95", refused)
+	}
+	if _, held := readParentRow(t, ctx, pool, forkRepo, 95); !held {
+		t.Errorf("(%s, 95), whose move failed, is gone", forkRepo)
+	}
+}
+
+// The move runs only while every live server process serves this build (processes.Live): a pod of
+// the release before reads a moved row's head as a commit of the parent, so a settle it makes of
+// the issue the move marks would publish that issue's checks at the parent's head and drop the
+// states at the fork's, and its read-through would write the (fork, number) row again, which the
+// next pass would move once more. While such a pod lives, the step reads its due rows and moves
+// nothing. Once it is gone, the move runs and marks both issues.
+//
+// Mutant: the move makes no fleet check (it moves while the older build is live).
+func TestTheMoveWaitsWhileAProcessOfAnotherBuildLives(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	forkIssue, parentIssue := seedHeadIssue(t, ctx, pool, 63), seedHeadIssue(t, ctx, pool, 64)
+	readAt := time.Now().Add(-48 * time.Hour)
+	storeForkKeyedRow(t, ctx, pool, 94, parentURL(94), "open", forkIssue, readAt)
+	if _, err := pool.Exec(ctx, `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
+			title, url, event_at, checked_at, attribution_rule)
+		values ($1, 94, $2, 'legion/work', 'main', 'open', $3, 'branch', 'the work', $4, $5, $5, $6)
+	`, parentRepo, fmt.Sprintf("%040x", 94), parentIssue, parentURL(94), readAt, AttributionRuleVersion); err != nil {
+		t.Fatalf("store (%s, 94): %v", parentRepo, err)
+	}
+	const thisBuild, olderBuild = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	registerLiveProcess(t, ctx, pool, thisBuild)
+	leaves := registerLiveProcess(t, ctx, pool, olderBuild)
+	fake := newFakeGitHub(t)
+	fake.answerInstallation(parentRepo, http.StatusNotFound)
+	serveForkOf(t, fake, forkRepo, parentRepo)
+	reads := &parentReads{}
+	servePulls(t, fake, reads, map[string]map[string]any{
+		parentRepo + "#94": parentPullJSON(94, "the work", "legion/work", fmt.Sprintf("%040x", 94), "open"),
+	})
+	if _, err := pool.Exec(ctx, `delete from check_states_owed`); err != nil {
+		t.Fatalf("clear the marks: %v", err)
+	}
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ServesBuild(thisBuild)
+
+	moved, err := reconcile.moveParentPullRequests(ctx)
+	if err != nil || moved != 0 {
+		t.Fatalf("the move answered %d, %v while a process of %s lives; want 0 and no error", moved, err, olderBuild)
+	}
+	if row, held := readParentRow(t, ctx, pool, forkRepo, 94); !held || row.readVia != nil {
+		t.Fatalf("(%s, 94) = %+v (held %v), want it under the fork while the older build lives", forkRepo, row, held)
+	}
+	if got := reads.of(fmt.Sprintf("%s#94", parentRepo)); len(got) != 0 {
+		t.Errorf("the move read %s#94 %d times while the older build lives, want none", parentRepo, len(got))
+	}
+
+	leaves()
+	moved, err = reconcile.moveParentPullRequests(ctx)
+	if err != nil || moved != 1 {
+		t.Fatalf("control: the move answered %d, %v once only this build lives; want 1 and no error", moved, err)
+	}
+	if _, held := readParentRow(t, ctx, pool, forkRepo, 94); held {
+		t.Fatalf("(%s, 94) is still stored under the fork after the move", forkRepo)
+	}
+	if row, held := readParentRow(t, ctx, pool, parentRepo, 94); !held || row.readViaText() != forkRepo {
+		t.Fatalf("(%s, 94) = %+v (held %v), want read via %s", parentRepo, row, held, forkRepo)
+	}
+	for _, issue := range []string{forkIssue, parentIssue} {
+		var count int
+		if err := pool.QueryRow(ctx, `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&count); err != nil {
+			t.Fatalf("count the marks of %s: %v", issue, err)
+		}
+		if count == 0 {
+			t.Errorf("the move marked %s 0 times, want at least once", issue)
+		}
+	}
+}
+
+// registerLiveProcess records a live server process serving commit, as a process registers once it
+// has bound its port, and answers the call that deregisters it; the test's cleanup deregisters it
+// too where the test has not.
+func registerLiveProcess(t *testing.T, ctx context.Context, pool *store.Pool, commit string) func() {
+	t.Helper()
+	registration, err := processes.Register(ctx, pool, processes.Instance{Commit: commit, SigningKeys: []string{"k-" + commit[:8]}})
+	if err != nil {
+		t.Fatalf("register a process serving %s: %v", commit, err)
+	}
+	leave := sync.OnceFunc(func() {
+		if err := registration.Deregister(context.WithoutCancel(ctx)); err != nil {
+			t.Errorf("deregister the process serving %s: %v", commit, err)
+		}
+	})
+	t.Cleanup(leave)
+	return leave
+}
+
 // A fork's row that the move drops onto a parent row already stored marks the check states of the
 // issue the surviving row holds (moveParentRow's call of check_states_owe_pull_request): no trigger
 // marks that issue for the read_via the move gives the row. Control: the dropped row's issue is
@@ -537,7 +668,8 @@ func TestAMoveOntoAStoredParentRowMarksTheSurvivingRowsIssue(t *testing.T) {
 }
 
 // One row whose move keeps failing holds back none of the rows after it: the step goes on to the
-// next candidate, and answers the failure beside the moves it made, which the pass records.
+// next candidate and moves it, and names the failed row at WARN
+// (TestAFailedMoveDoesNotFailTheReconcilePass).
 //
 // Mutant: a failed move ends the step (row 17 stays under the fork).
 func TestAMoveThatFailsLeavesTheNextRowToMove(t *testing.T) {
@@ -565,10 +697,17 @@ func TestAMoveThatFailsLeavesTheNextRowToMove(t *testing.T) {
 		parentRepo + "#16": parentPullJSON(16, "the work", "legion/work", fmt.Sprintf("%040x", 16), "open"),
 		parentRepo + "#17": parentPullJSON(17, "the work", "legion/work", fmt.Sprintf("%040x", 17), "open"),
 	})
+	var buffer lockedBuffer
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
 
-	moved, err := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).moveParentPullRequests(ctx)
-	if moved != 1 || err == nil || !strings.Contains(err.Error(), "#16") {
-		t.Fatalf("the move answered %d, %v; want 1 and the failure of #16", moved, err)
+	moved, err := reconcile.moveParentPullRequests(ctx)
+	if moved != 1 || err != nil {
+		t.Fatalf("the move answered %d, %v; want 1 and no error: one row's move failing is the row's failure", moved, err)
+	}
+	failed := messagesOf(loggedRecords(&buffer), "dispatch delivery: move a parent's pull request to its own repository")
+	if len(failed) != 1 || failed[0]["number"] != float64(16) {
+		t.Fatalf("the move's failures logged = %v, want one naming row 16", failed)
 	}
 	if row, held := readParentRow(t, ctx, pool, parentRepo, 17); !held || row.readViaText() != forkRepo {
 		t.Fatalf("(%s, 17) = %+v (held %v), want it moved, read via %s", parentRepo, row, held, forkRepo)

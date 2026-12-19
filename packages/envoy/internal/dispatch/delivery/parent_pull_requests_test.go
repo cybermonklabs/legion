@@ -407,6 +407,135 @@ func storeParentRow(t *testing.T, ctx context.Context, pool *store.Pool, number 
 	}
 }
 
+// A row with a read_via, a parent's pull request, is no row of the head pass: the parent pull
+// requests step reads it, with the fork's installation token and under its own caller kind, once
+// its last read is a period old, and the head pass would read it under delivery_reconcile with
+// the parent's own token, which no installation holds. The head pass leaves out such a row both
+// unread and awaiting a new attribution rule, open and merged alike. Control: the same rows with
+// no read_via are offered.
+//
+// Mutants: the unread arm reads no read_via (the unread parent row is offered); the rule arm
+// reads none (the stamped parent row is offered).
+func TestTheHeadPassLeavesOutAParentsPullRequest(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 3)
+	stamped := time.Now().Add(-2 * time.Hour)
+	rows := []struct {
+		repo    string
+		number  int
+		state   string
+		readVia string
+		read    *time.Time
+		rule    int
+	}{
+		{parentRepo, 80, "open", forkRepo, nil, AttributionRuleVersion},
+		{parentRepo, 81, "merged", forkRepo, nil, AttributionRuleVersion},
+		{parentRepo, 82, "open", forkRepo, &stamped, AttributionRuleVersion - 1},
+		{forkRepo, 83, "open", "", nil, AttributionRuleVersion},
+		{forkRepo, 84, "merged", "", nil, AttributionRuleVersion},
+		{forkRepo, 85, "open", "", &stamped, AttributionRuleVersion - 1},
+	}
+	for _, row := range rows {
+		if _, err := pool.Exec(ctx, `
+			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key,
+				attribution_source, title, url, read_via, event_at, checked_at, attribution_rule)
+			values ($1, $2, $3, 'legion/work', 'main', $4, $5, 'branch', 'the work', $6, nullif($7, ''), $8, $9, $10)
+		`, row.repo, row.number, fmt.Sprintf("%040x", row.number), row.state, issue,
+			fmt.Sprintf("https://github.com/%s/pull/%d", row.repo, row.number), row.readVia, stamped, row.read, row.rule); err != nil {
+			t.Fatalf("store (%s, %d): %v", row.repo, row.number, err)
+		}
+	}
+
+	stale, err := ListStalePullRequestHeads(ctx, pool, 100)
+	if err != nil {
+		t.Fatalf("list the stale heads: %v", err)
+	}
+	offered := map[int]bool{}
+	for _, head := range stale {
+		offered[head.Number] = true
+	}
+	for _, number := range []int{83, 84, 85} {
+		if !offered[number] {
+			t.Fatalf("control: the head pass is not offered (%s, %d), which has no read_via; the query sees none of these rows", forkRepo, number)
+		}
+	}
+	for _, number := range []int{80, 81, 82} {
+		if offered[number] {
+			t.Errorf("the head pass is offered (%s, %d), a parent's pull request read through %s", parentRepo, number, forkRepo)
+		}
+	}
+}
+
+// A failed installation lookup of a parent (a 500) leaves only that answer unstored: the commit's
+// other pull requests, the fork's own among them, are stored, and the read answers no error, so
+// the results read that made it goes on. The next read of the commit asks again. A suspended
+// installation, which GitHub lists and mints no token for, counts as not installed: the row is
+// stored under the parent, read through the fork, as one on a repository the App was never
+// installed on is.
+//
+// Mutants: a failed lookup fails the whole read (the fork's own row is not stored); a suspended
+// installation counts as installed (the row is keyed under the fork).
+func TestAFailedInstallationLookupOfAParentSkipsOnlyItsAnswer(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		suspended bool
+		status    int
+		wantKey   string
+		wantVia   string
+	}{
+		{name: "a failed lookup", status: http.StatusInternalServerError},
+		{name: "a suspended installation", suspended: true, wantKey: parentRepo, wantVia: forkRepo},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 3)
+			const sha = "6060606060606060606060606060606060606060"
+			fake := newFakeGitHub(t)
+			if tc.suspended {
+				fake.suspendInstallation(parentRepo)
+			} else {
+				fake.answerInstallation(parentRepo, tc.status)
+			}
+			serveForkOf(t, fake, forkRepo, parentRepo)
+			own := parentPullJSON(61, "the work", "legion/"+issue, sha, "open")
+			own["html_url"] = fmt.Sprintf("https://github.com/%s/pull/61", forkRepo)
+			own["base"].(map[string]any)["repo"] = map[string]any{"full_name": forkRepo}
+			fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{parentPullJSON(60, "the work", "legion/"+issue, sha, "open"), own})
+			})
+
+			written, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, fake.newTestClient(), nil, forkRepo, sha, time.Now())
+			if err != nil {
+				t.Fatalf("the read-through answered %v; want no error: one answer's installation lookup is not the read's", err)
+			}
+			if row, held := readParentRow(t, ctx, pool, forkRepo, 61); !held || creditedTo(row.issueKey) != issue {
+				t.Fatalf("the fork's own (%s, 61) = %+v (held %v), want it stored as %s", forkRepo, row, held, issue)
+			}
+			if tc.wantKey == "" {
+				if written != 1 {
+					t.Fatalf("the read-through wrote %d rows, want 1: the parent's answer is skipped", written)
+				}
+				for _, repo := range []string{forkRepo, parentRepo} {
+					if row, held := readParentRow(t, ctx, pool, repo, 60); held {
+						t.Fatalf("a row is stored as (%s, 60): %+v; want none, its lookup failed", repo, row)
+					}
+				}
+				return
+			}
+			if written != 2 {
+				t.Fatalf("the read-through wrote %d rows, want 2", written)
+			}
+			row, held := readParentRow(t, ctx, pool, tc.wantKey, 60)
+			if !held || row.readViaText() != tc.wantVia {
+				t.Fatalf("(%s, 60) = %+v (held %v), want it read via %q", tc.wantKey, row, held, tc.wantVia)
+			}
+		})
+	}
+}
+
 // A parent's pull request is the parent's: its maintainers edit its title and its body, while its
 // head branch and its commits live in the fork, which only the fork's writers push to. So no source
 // read from a parent's pull request's title or body credits its row (a GitHub issue the body cites,

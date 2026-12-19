@@ -81,8 +81,13 @@ type Reconcile struct {
 	// runs it on one goroutine.
 	installedParents map[string]bool
 	notParents       map[pullRequestKey]bool
-	// log is where the parent pull requests step writes its lines: slog.Default() where it is nil,
-	// as NewReconcile leaves it, and a test's own logger where it sets one (logger).
+	// buildCommit is the commit this process serves (ServesBuild), "" where the caller named none:
+	// the move of the parent pull requests runs only while every live process serves it
+	// (fleetServesThisBuild).
+	buildCommit string
+	// log is where the pass writes each recovered_by_search line (logRecovered) and where the parent
+	// pull requests step writes its lines: slog.Default where nil, as NewReconcile leaves it, and a
+	// test's logger where it reads those lines (logger).
 	log *slog.Logger
 }
 
@@ -103,6 +108,14 @@ func NewReconcile(pool *store.Pool, github *githubapp.Client, broker *events.Bro
 // ClosePullRequests sets the close step. A nil closer leaves the step off.
 func (r *Reconcile) ClosePullRequests(c PullRequestCloses) *Reconcile {
 	r.prCloses = c
+	return r
+}
+
+// ServesBuild names the commit this process serves, which the move of the parent pull requests
+// waits for every live process to serve (fleetServesThisBuild). An empty commit leaves the move
+// waiting for nothing, as a build stamped with none has no commit to compare.
+func (r *Reconcile) ServesBuild(commit string) *Reconcile {
+	r.buildCommit = commit
 	return r
 }
 
@@ -569,7 +582,9 @@ func (r *Reconcile) searchResultRepo(pr FetchedPullRequest) (string, error) {
 // since the search itself filtered on it)/repository/task-label, then the row. A deploy-repo PR
 // the label rule cannot classify yet (IsTaskPR's "neither label" error) is logged and left for a
 // later pass, exactly as intake does. now is the pass's moment (runOnce, on r.clock): the window
-// the classification reads ends an hour past it.
+// the classification reads ends an hour past it. A pull request of the population that no row
+// held before the upsert is one whose delivery never stored it, and is logged
+// (logRecoveredPullRequest).
 func (r *Reconcile) reconcilePullRequest(ctx context.Context, settings DeliverySettings, repoFull string, pr FetchedPullRequest, now time.Time) error {
 	raw := RawPullRequest{Repo: repoFull, Number: pr.Number, Title: pr.Title, Author: pr.Author, Labels: pr.Labels, MergedAt: *pr.MergedAt}
 	isPopulation, err := IsPopulationPR(raw, settings, TimeWindow{Start: time.Unix(0, 0), End: now.Add(time.Hour)})
@@ -579,11 +594,21 @@ func (r *Reconcile) reconcilePullRequest(ctx context.Context, settings DeliveryS
 	if !isPopulation {
 		return DeletePullRequest(ctx, r.pool, repoFull, pr.Number)
 	}
-	return UpsertPullRequest(ctx, r.pool, DeliveryPullRequest{
+	stored, err := pullRequestStored(ctx, r.pool, repoFull, pr.Number)
+	if err != nil {
+		return fmt.Errorf("read whether it is stored: %w", err)
+	}
+	if err := UpsertPullRequest(ctx, r.pool, DeliveryPullRequest{
 		Repo: repoFull, Number: pr.Number, Title: pr.Title, URL: pr.URL, Author: pr.Author,
 		CreatedAt: &pr.CreatedAt, MergedAt: pr.MergedAt, Rework: IsRework(pr.Title),
 		Partial: true, // the search response never carries MergeCommitSHA/Additions/Deletions/FirstCommitAt
-	})
+	}); err != nil {
+		return err
+	}
+	if !stored {
+		r.logRecoveredPullRequest(repoFull, pr.Number, *pr.MergedAt, now)
+	}
+	return nil
 }
 
 // boundedFanOut runs fn(ctx, item) for every item in items, up to concurrency goroutines at
@@ -954,9 +979,23 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 			blocked = true
 			return fmt.Errorf("list unfetchable %s run jobs: %w", kind, err)
 		}
+		// The deploy-run listing judges what its writes recovered (logRecoveredRuns), from the
+		// window's rows as they were before it wrote them, including on a rate limit's early return.
+		var before map[int64]storedRunState
+		var written []FetchedRun
+		if kind == DeliveryRunKindDeploy {
+			if before, err = readStoredRunStates(ctx, r.pool, repoFull, fetchedRunIDs(runs)); err != nil {
+				blocked = true
+				return fmt.Errorf("read the stored %s runs: %w", kind, err)
+			}
+			defer func() { r.logRecoveredRuns(ctx, repoFull, written, before, until) }()
+		}
 		windowFailed := false
-		for _, run := range runs {
+		for i, run := range runs {
 			attempted++
+			if kind == DeliveryRunKindDeploy {
+				written = runs[:i+1]
+			}
 			err := r.reconcileRun(ctx, owner, repo, repoFull, kind, production, run, jobsUnfetchable)
 			if err == nil {
 				continue
