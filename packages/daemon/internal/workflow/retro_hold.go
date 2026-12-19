@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -245,24 +246,28 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if held.code != "" {
 		return false, e.tellRetroHeld(ctx, tx, parent, s.walk, held, "")
 	}
-	return true, e.releaseHeld(ctx, tx, s, startMarks{}, 0)
+	return true, e.releaseHeld(ctx, tx, s, startMarks{}, 0, time.Time{})
 }
 
 // ReleaseHeldStep makes the release of task id of issue, held before its retro for its children,
 // that the workflow core decided (its settle's releaseHeldRetro), whose save wrote the task free of
 // its hold where it stands: the rest of the release, as StartHeldRetro makes it (releaseHeld), its
 // start naming owed, the core's owe_task or the start obligation of the core's wait for a busy
-// agent, and its opening generation; a zero owed names none.
-func (e *Engine) ReleaseHeldStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, owed record.ObligationRef, obligationGeneration uint64) error {
+// agent, and its opening generation; a zero owed names none. agentWaitSince is the moment that
+// wait's await_agent holds the start from, zero for any other owed (StartStep).
+func (e *Engine) ReleaseHeldStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, owed record.ObligationRef, obligationGeneration uint64,
+	agentWaitSince time.Time,
+) error {
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
 		return err
 	}
-	return e.releaseHeld(ctx, tx, s, owedStartMarks(owed, obligationGeneration), agentWaitEffectOf(owed))
+	return e.releaseHeld(ctx, tx, s, owedStartMarks(owed, obligationGeneration), agentWaitEffectOf(owed), agentWaitSince)
 }
 
 // releaseHeld releases s's task, held before its retro, and its issue, with marks on its start and
-// agentWait, the core's wait for a busy agent it may start under (agentWaitEffectOf).
+// agentWait, the core's wait for a busy agent it may start under (agentWaitEffectOf), held from
+// agentWaitSince.
 //
 // The hold is cleared and parent stands where its task already stands, the phase the hold is from:
 // its retro ({retro 0}, moveTask at the hold), or, on the line of the retro beside the merge, its
@@ -274,7 +279,7 @@ func (e *Engine) ReleaseHeldStep(ctx context.Context, tx pgx.Tx, issue record.Is
 // its entry and start count rather than restarting an act that never ran. Beside the merge, the
 // release starts the merger or takes its already merged pull request, and gives the implementation
 // worker the retro as a task of no phase (startMove).
-func (e *Engine) releaseHeld(ctx context.Context, tx pgx.Tx, s TaskScope, marks startMarks, agentWait int64) error {
+func (e *Engine) releaseHeld(ctx context.Context, tx pgx.Tx, s TaskScope, marks startMarks, agentWait int64, agentWaitSince time.Time) error {
 	parent, w := s.issue, s.walk
 	into := w.afterSteps()
 	steps := w.steps()
@@ -363,6 +368,7 @@ func (e *Engine) releaseHeld(ctx context.Context, tx pgx.Tx, s TaskScope, marks 
 	// conflict. The start carries each report of the final step or join and the selected pull request.
 	return e.startMove(ctx, tx, s, pr, moveStart{into: into, role: w.endingRole(into), pull: pull, owedEffect: marks.owedEffect,
 		obligation: marks.obligation, obligationGeneration: marks.obligationGeneration,
-		start:             record.WaitedStart{StartReport: moveReport(parent, last, reports, priorReportsOf(s.walk)), StepWaitFrom: phase.Held, AgentWaitEffect: agentWait},
+		start: record.WaitedStart{StartReport: moveReport(parent, last, reports, priorReportsOf(s.walk)), StepWaitFrom: phase.Held, AgentWaitEffect: agentWait,
+			AgentWaitSince: agentWaitSince},
 		skipsMergeForward: !w.RetroBesideMerge})
 }
