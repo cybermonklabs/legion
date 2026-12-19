@@ -652,6 +652,14 @@ export const coverage: readonly CoverageEntry[] = [
   }),
   ...answers("InboxBody | - | form | if (kept === undefined)", { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | if (inHand)", { reason: REASONS[13] }),
+  // A drawer card the hand holds after its row left this view is still drawn where it was, its
+  // box at its own thread; the set of such cards (`cardsLeft`) only decides which controls it
+  // draws and whether the page shows its left line, which holds no box.
+  ...answers(
+    'InboxBody | - | form | if (mode === "cards" && inHand && !written && listed === undefined && !inInbox(id))',
+    { reason: REASONS[13] }
+  ),
+  ...answers("InboxBody | - | form | (rowLeft || rowsLeft) ? …", { reason: REASONS[13] }),
   ...answers("usePaneSelection | - | form | (columns || entry.inboxDefaultPick !== true) ? …", {
     reason: REASONS[13],
   }),
