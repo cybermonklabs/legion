@@ -62,11 +62,19 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 	source := readCoverageOracles(t).before
 	older.call(t, http.MethodPost, "/api/v1/projects", `{"key":"UPKP","name":"Upkeep rollout"}`, http.StatusCreated)
 	before := createUpkeepIssue(t, older, "Written before the migration")
+	// An issue the test never writes again: its item and its document's windows stay pending through
+	// the migration and the head's activation, which must keep both.
+	untouched := createUpkeepIssue(t, older, "An issue the test never writes again")
+	testwait.Until(t, "the earlier build to window the untouched issue's document", func() (withOutput[bool], bool) {
+		windowed := upkeepSQLBool(t, db, `select exists (select from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1)`,
+			untouched.PrimaryArtifactID)
+		return readWith(windowed, older.Output), windowed
+	})
 	testwait.Eventually(t, "the earlier build to finish its boot count pass", func() bool {
 		return older.logged(coverageFilledLine) || older.logged(coverageRecountedLine)
 	})
 	// Every item and each owner's windows before the head starts, which later reads compare with:
-	// the test writes only the issue's own document after this.
+	// the test writes only the first issue's own document after this.
 	requireUpkeepItemsMatchSource(t, db, releaseBeforeShape)
 	windows := upkeepWindows(t, db, releaseBeforeShape)
 	written := "document_block:" + before.PrimaryArtifactID
@@ -228,7 +236,10 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 		t.Fatal("the release before's writes after it registered left marks of the worker's own sources")
 	}
 	requireUpkeepItemsMatchSource(t, db, releaseBeforeShape)
-	requireUpkeepWindowsKept(t, windows, upkeepWindows(t, db, releaseBeforeShape), written)
+	// Each owner's windows as the release before leaves them, the comments and documents it wrote
+	// among them, which the head's reactivation must keep.
+	rolled := upkeepWindows(t, db, releaseBeforeShape)
+	requireUpkeepWindowsKept(t, windows, rolled, written)
 	stop(t, older)
 	ageOutEarlierUpkeep(t, db)
 	head = b.startCurrent(t, nil)
@@ -237,7 +248,7 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	requireQueueAgreesWithOldShape(t, db)
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), head)
 	requireUpkeepItemsMatchSource(t, db, headShape)
-	requireUpkeepWindowsKept(t, windows, upkeepWindows(t, db, headShape), written)
+	requireUpkeepWindowsKept(t, rolled, upkeepWindows(t, db, headShape), written)
 	requireNoUpkeepMarks(t, db)
 }
 
@@ -245,6 +256,9 @@ func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
 	b := newTwoBuilds(t)
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
+	// The lane seed's windows before the head runs, which its activation, stores and dead mark must
+	// keep: an owner the test writes later is its own.
+	seeded := upkeepWindows(t, db, releaseBeforeShape)
 	env, calls := upkeepModel(t, rejectedUpkeepText)
 	head := b.startCurrent(t, env)
 	prepareUpkeepProject(t, db, head)
@@ -257,6 +271,7 @@ func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
 	// The head's own reading of every item and count before the rollback.
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), head)
 	requireUpkeepItemsMatchSource(t, db, headShape)
+	requireUpkeepWindowsKept(t, seeded, upkeepWindows(t, db, headShape))
 	windows := upkeepWindows(t, db, releaseBeforeShape)
 	stop(t, head)
 	failedCalls := calls.Load()
@@ -299,6 +314,11 @@ func TestTheActivationReconcilesTheQueueWithTheOldShape(t *testing.T) {
 	waitForNoUpkeepMarks(t, db)
 	// Do not let the earlier scanner win a race with the edit or the delete.
 	upkeepExec(t, db, `update embeddings set next_attempt_at='infinity' where id=any($1)`, []string{x.Key, w})
+	// Keep every other pending item pending through the activation too, but Y and the witness, which
+	// the release before must store, and Z, which it must fail: the activation's copy of the pending
+	// items then covers items the test does not name.
+	upkeepExec(t, db, `update embeddings set next_attempt_at='infinity'
+		where embedded_hash is distinct from content_hash and not dead and not (id = any($1))`, []string{y, witness.Key, z.Key})
 	upkeepExec(t, db, `create function test_keep_old_text_due_later() returns trigger language plpgsql as $$
 		begin new.next_attempt_at := 'infinity'; return new; end $$;
 		create trigger test_keep_old_text_due_later before update of content_hash on embeddings for each row
@@ -623,6 +643,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 		seededShape = headShape
 	}
 	seeded := requireUpkeepItemsMatchSource(t, db, seededShape)
+	seededWindows := upkeepWindows(t, db, seededShape)
 	// Comment and message windows include their issue's title. Hold the block
 	// index so its startup repair cannot rewrite those windows after our edits.
 	const loopLeaseNamespace int32 = 0x4C4F4F50 // duty's two-key "LOOP" namespace
@@ -692,6 +713,10 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	waitForNoUpkeepMarks(t, db)
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), p)
 	requireUpkeepItemsMatchSource(t, db, headShape)
+	// The block index stays held, so the embedder's stores keep each seeded window: on the dropped
+	// schema a queued window has no other row, and a store that dropped its queue row would leave
+	// nothing that asks for it.
+	requireUpkeepWindowsKept(t, seededWindows, upkeepWindows(t, db, headShape))
 	requireNoUpkeepMarks(t, db)
 }
 
@@ -846,25 +871,26 @@ func requireUpkeepItemsMatchSource(t *testing.T, db *store.Store, shape upkeepSh
 		return nil
 	})
 	upkeepRequire(t, err)
+	var differences []string
 	for key, w := range want {
 		if got := held[upkeepItem{"issue", key}]; got.hash != w.hash || got.project != w.project {
-			t.Errorf("issue %s holds or waits for %+v; the source wants its current text %.12s in project %q", key, got, w.hash, w.project)
+			differences = append(differences, fmt.Sprintf("issue %s holds or waits for %+v; the source wants its current text %.12s in project %q", key, got, w.hash, w.project))
 		}
 	}
 	for item, got := range held {
 		switch {
 		case item.kind == "issue":
 			if _, ok := want[item.id]; !ok {
-				t.Errorf("issue item %s, %+v, has no issue with text", item.id, got)
+				differences = append(differences, fmt.Sprintf("issue item %s, %+v, has no issue with text", item.id, got))
 			}
 		case got.hash == "":
-			t.Errorf("%s %s holds no vector of its text and waits for nothing", item.kind, item.id)
+			differences = append(differences, fmt.Sprintf("%s %s holds no vector of its text and waits for nothing", item.kind, item.id))
 		case !ofText[item]:
-			t.Errorf("%s %s holds or waits for %+v, which is not the hash of its text", item.kind, item.id, got)
+			differences = append(differences, fmt.Sprintf("%s %s holds or waits for %+v, which is not the hash of its text", item.kind, item.id, got))
 		}
 	}
-	if t.Failed() {
-		t.FailNow()
+	if len(differences) != 0 {
+		t.Fatalf("items that differ from the source:\n%s", strings.Join(differences, "\n"))
 	}
 	return held
 }
@@ -880,6 +906,7 @@ func requireUpkeepItemsSame(t *testing.T, before, after map[upkeepItem]upkeepIte
 	for item := range after {
 		items[item] = true
 	}
+	var differences []string
 	for item := range items {
 		if item.kind == "issue" && slices.Contains(except, item.id) {
 			continue
@@ -887,11 +914,11 @@ func requireUpkeepItemsSame(t *testing.T, before, after map[upkeepItem]upkeepIte
 		old, wasHeld := before[item]
 		got, isHeld := after[item]
 		if wasHeld != isHeld || old != got {
-			t.Errorf("%s %s holds %+v (present %t); before the operation it held %+v (present %t)", item.kind, item.id, got, isHeld, old, wasHeld)
+			differences = append(differences, fmt.Sprintf("%s %s holds %+v (present %t); before the operation it held %+v (present %t)", item.kind, item.id, got, isHeld, old, wasHeld))
 		}
 	}
-	if t.Failed() {
-		t.FailNow()
+	if len(differences) != 0 {
+		t.Fatalf("items the operation changed:\n%s", strings.Join(differences, "\n"))
 	}
 }
 
@@ -921,13 +948,14 @@ func upkeepWindows(t *testing.T, db *store.Store, shape upkeepShape) map[string]
 // it. An owner first written after before is the test's own write.
 func requireUpkeepWindowsKept(t *testing.T, before, after map[string][]string, touched ...string) {
 	t.Helper()
+	var differences []string
 	for owner, windows := range before {
 		if !slices.Contains(touched, owner) && !slices.Equal(windows, after[owner]) {
-			t.Errorf("%s holds windows %v; before the operation it held %v", owner, after[owner], windows)
+			differences = append(differences, fmt.Sprintf("%s holds windows %v; before the operation it held %v", owner, after[owner], windows))
 		}
 	}
-	if t.Failed() {
-		t.FailNow()
+	if len(differences) != 0 {
+		t.Fatalf("owners whose windows the operation changed:\n%s", strings.Join(differences, "\n"))
 	}
 }
 
