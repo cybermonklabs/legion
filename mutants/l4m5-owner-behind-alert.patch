@@ -1,0 +1,22 @@
+diff --git a/packages/daemon/internal/daemon/parked_decision.go b/packages/daemon/internal/daemon/parked_decision.go
+index 06ebea74ab..2b76d8ea83 100644
+--- a/packages/daemon/internal/daemon/parked_decision.go
++++ b/packages/daemon/internal/daemon/parked_decision.go
+@@ -283,6 +283,17 @@ func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int6
+ 	}); err != nil {
+ 		return fmt.Errorf("write the %s notice of %s on the issue and alert it: %w", notice.Kind, issue, err)
+ 	}
++	// Mutant l4m5-owner-behind-alert: the caller's row waits while the telling's alert is owed.
++	var owed bool
++	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
++		return tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3)`,
++			string(record.OutboxKindControllerNotice), issue, string(record.RefreshHeldAlertNotice)).Scan(&owed)
++	}); err != nil {
++		return err
++	}
++	if owed {
++		return fmt.Errorf("the %s notice of %s waits for its alert", notice.Kind, issue)
++	}
+ 	return nil
+ }
+ 
