@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The Dispatch v2 API document gains `GET /api/v2/merge-window/decisions` (schemas
+  `MergeWindowDecisionsV2`, `MergeWindowDecisionEventV2`, `MergeWindowHolderV2`), the merge
+  window's decision journal of a repository's UTC day, and `GET /api/v2/design-gate-changes`
+  (schemas `DesignGateChangesV2`, `DesignGateChangeV2`), the changes of issues' design gates of a
+  UTC day. No existing field is added, removed or retyped.
+time: 2026-12-17T19:45:54Z
+custom:
+    Issue: pr10277

@@ -72,6 +72,21 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	default:
 		problems.invalid("DISPATCH_MERGE_BOT_RETRY_RECORD", errors.New("DISPATCH_MERGE_BOT_RETRY_RECORD must be off, on or unset"))
 	}
+	if boot.MergeBotBroker, err = mergeBotBroker(env, boot.TestHooksEnabled); err != nil {
+		switch name := settingErrorPrefix(err, "", "DISPATCH_BROKER_URL", "DISPATCH_BROKER_PROXY_URL", "DISPATCH_BROKER_CA_FILE", "DISPATCH_TEST_BROKER_IAM_URL"); {
+		case name != "":
+			problems.invalid(name, err)
+		case err.Error() == "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_BROKER_IAM_URL":
+			problems.invalid("DISPATCH_TEST_BROKER_IAM_URL", err)
+		default:
+			// The broker is set only in part, and the refusal names the settings left unset.
+			for _, name := range brokerSettings {
+				if strings.TrimSpace(env.get(name)) == "" {
+					problems.invalid(name, err)
+				}
+			}
+		}
+	}
 	boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled)
 	problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", err)
 	if boot.CancelApp, err = cancelApp(env, boot.MergeGroupCancels); err != nil {
