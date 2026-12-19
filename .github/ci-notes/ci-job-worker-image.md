@@ -350,7 +350,7 @@ The Envoy listener measured 136.8 MB a run with `mode=min` against 1.6 GB with `
 `ignore-error=true` keeps a failed cache export from failing the build that pushed the image a release pins, since the cache only saves time.
 
 A second cache, every stage's layers (`mode=max`) in a registry, is written by a workflow of its own on main, worker-image-cache.yaml ([its section](#why-a-workflow-of-its-own-writes-the-registry-cache)), at the digest its build saves ([that section](#why-the-image-target-reads-only-a-digest-main-saved)).
-The image target reads it ([its section](#why-the-image-target-reads-mains-layer-cache)), and so does the release's build ([its section](#why-the-releases-build-reads-the-registry-cache)); the export reads no registry cache.
+The image target reads it ([its section](#why-the-image-target-reads-mains-layer-cache)); the release's build reads only the Actions cache ([its section](#why-the-release-reads-only-the-actions-cache)), and the export reads no cache ([its section](#why-the-export-reads-no-cache)).
 
 ## The image target beside the build
 
@@ -377,8 +377,7 @@ The package is public, so the target pulls it with no login and needs no token: 
 BuildKit keys each step by its instruction, its parent's key and the content of each file it copies or binds, so a step whose key the cache holds is served, and a changed step and every step after it run.
 So a change in the repository cannot ride a cache hit: the change that breaks a stage changes its key, and so does every build argument.
 An input that is not pinned can change upstream with no change of key, and a hit then serves what the cache last fetched: the intermediate stages' `apt-get install`s with no versions (plugin-deps, tools, toolchain and textsearch-build, Debian's and PGDG's packages), go-base's `apk add git`, the notices stage's LICENSE texts and HEAD checks, fetched from raw.githubusercontent.com by tag with no checksum, and webkit-check's Playwright WebKit download, by revision; runtime-base's `apt-get install` is a layer of the final image, which the Actions cache already served to every build before the registry cache.
-The cache export runs again, from upstream, every stage that the Actions cache does not serve to it, on each push to main that the release's paths name, and shows such a drift there first, while the release's build and merge groups pass on the last good export; a hit is at most as old as the cache that served it.
-A stage the export skips because the Actions cache served a final layer that copies from it puts no layers of its own into the export ([why the export reads the Actions cache](#why-the-export-reads-the-actions-cache)).
+The cache export builds every stage from upstream on each push to main that the release's paths name, so it shows such a drift there first, while merge groups pass on the last good export; a hit is at most as old as the export that served it.
 The go stage links the run's commit, so its binaries differ on every commit, and every runtime step from their copy on runs again, the final probe among them.
 A cache whose import fails (a missing or private package, a digest the registry no longer holds, a 403 or a 404) makes BuildKit print the import's error and run every step, without failing the build (moby/buildkit v0.33.1, `solver/llbsolver/bridge.go`, lines 114-133 and 329-341).
 A layer that fails to download after the import succeeded fails the build: a step that misses and needs a cached input's layer pulls it then, and that error fails the step (`solver/llbsolver/ops/exec.go` line 213, `solver/jobs.go` lines 1078-1123, `solver/edge.go` lines 700-706).
@@ -399,25 +398,23 @@ In [the scratch writer](https://github.com/cybermonklabs/legion/actions/runs/500
 `worker_image / build` took 7.2 minutes in release run 49971799417, 23 minutes inside the job's 30-minute timeout, and `worker_image_attest` and `worker_image_release` wait for it.
 `ignore-error=true` covers a failed export, not a slow one: a slow registry could have run the release's build past its timeout.
 The release's build also links the plugin versions that `legion_build` resolved, which the plugin stage declares as build arguments, so an export of that build missed in the target's plugin stage and in every runtime COPY of /out/pi-*; the call's empty versions are the target's.
-The release's build keeps its own cache writes: it writes only the `mode=min` Actions cache, and it reads that and the registry cache ([the next section](#why-the-releases-build-reads-the-registry-cache)).
+The release's build keeps its own cache: it writes only the `mode=min` Actions cache, and it reads only that ([the next section](#why-the-release-reads-only-the-actions-cache)).
 
-## Why the release's build reads the registry cache
+## Why the release reads only the Actions cache
 
-Since the go stage was split, its dependency download (go-deps) and its build of the tools (go-build) are builder stages, which the `mode=min` Actions cache does not hold, so every release build ran them cold: about 4 minutes in the writer job 154307457787 (12:40:00Z to 12:46:33Z), against 172 s for the single go stage before the split.
-The release's build now also reads the registry cache at the digest main saved (the `worker-image-cache` action), so those stages and every other builder stage whose key is unchanged are served from the last export, and only the stages a release's change reaches run.
-The layers it reads are the ones main's own export built from the same keys, so an image built from them is the image a cold build would make from the same inputs, up to the upstream drift the export catches first ([that section](#why-the-image-target-reads-mains-layer-cache)).
-A failed import makes it build every step; a layer that fails to download after a good import fails its build, as for any ghcr pull it already makes.
-With no digest saved yet (the first release after this change), it reads only the Actions cache, as before.
-
-## Why the export reads the Actions cache
-
+Since the go stage was split, its dependency download (go-deps) and its build of the tools (go-build) are builder stages, which the `mode=min` Actions cache does not hold, so every release build runs them cold: about 4 minutes in the writer job 154307457787 (12:40:00Z to 12:46:33Z), against 172 s for the single go stage before the split.
+Reading the registry cache too would serve those stages, and it costs more than it saves, whichever cache the export reads.
 When two caches hold a record for the same step, BuildKit takes the newest (moby/buildkit v0.33.1, `solver/exporter.go` lines 315-338, `solver/combinedcache.go` lines 116-146).
-An export that read no cache would rebuild every step, and its records would be newer than the Actions cache's, so the release's build, which reads both, would take the export's fresh copy of nearly every final layer: a new layer for each step before `COPY --from=go`, with new bytes for the same inputs.
-Consecutive release images now share 44 of their 58 layers, 1.98 of 2.10 GB, so each node would pull about 2 GB again on every release.
-A change that reaches a final-image step makes both the export and the release's build run it; when the export ran it later, the next release takes the export's copy of that layer and every node pulls that one layer again, once per such change rather than on every release, against about 4 minutes of cold go-deps and go-build on every release if the release read the Actions cache alone.
-The export therefore reads the Actions cache too: the final image's layers it exports are the Actions cache's own records, with their own dates, and the release's build takes no newer copy of them.
-It costs one gap: a stage that the export skips, because a final layer that copies from it hit, puts no layers of its own into the export (the release's build reading the Actions cache served 101 of 201 steps and never ran the tar stage, run 49971799417), so a merge group that changes a later step of such a stage builds that stage from its changed step on.
-The control's row D tests that gap on tar: a comment change in tar-check.sh, behind a proxy no one serves, passes if the export holds tar's steps and fails on tar's download if it does not.
+The export reads no cache ([the next section](#why-the-export-reads-no-cache)), so its records are newer than the Actions cache's, and a release reading both would take the export's fresh copy of nearly every final layer: a new layer for each step before `COPY --from=go`, with new bytes for the same inputs.
+Consecutive release images share 44 of their 58 layers, 1.98 of 2.10 GB, so each node would pull about 2 GB again on every release.
+The 4 minutes are spent once per release, outside the merge path, and the release keeps the layers it shared.
+
+## Why the export reads no cache
+
+A stage a cache serves puts no layers of its own into a `mode=max` export: BuildKit exports the layers of the records it holds, and the `mode=min` Actions cache holds only the final image's layers, so a builder stage marked CACHED from it has none to export.
+An export that read the Actions cache was tried: its writer (run 50425588314, 2026-12-19) marked tar's steps CACHED from it and exported `sha256:fe6fc252…`.
+The control's row D (run [50435700799](https://github.com/cybermonklabs/legion/actions/runs/50435700799), leg `test-x86_64 (4)`, job 155622626741) changed a comment in tar-check.sh, imported that export behind a proxy no one serves, and still ran `[tools 2/5]` (apt: `Unable to locate package curl`) and `[tar 3/7]` (curl to musl.libc.org through the proxy), so `worker_image` failed in 68.5 s.
+So the export reads no cache and builds every stage from upstream, each push to main that the release's paths name: every stage the image target can miss in is in the export, with its layers.
 
 ## Why the image target reads only a digest main saved
 

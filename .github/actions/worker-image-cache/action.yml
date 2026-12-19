@@ -1,12 +1,12 @@
-name: Hand a worker image build the registry cache digest main saved
+name: Hand the worker image target the registry cache digest main saved
 description: >-
   Restores the newest entry of the Actions cache family worker-image-cache-digest, the digest of
   the registry cache that worker-image-cache.yaml's export on main wrote, and writes it to GITHUB_ENV
-  as WORKER_IMAGE_CACHE_DIGEST, which //packages/daemon:worker_image inherits and the release's
-  build in worker-image.yaml reads. A restore finds the entry in the run's own ref's scope, which
-  only that ref's runs write, or in main's, which only runs of main's own workflow files write.
-  With no entry, or one that is not one sha256 digest, it writes nothing and the build reads no
-  registry cache (.github/ci-notes/ci-job-worker-image.md#why-the-image-target-reads-only-a-digest-main-saved).
+  as WORKER_IMAGE_CACHE_DIGEST, which //packages/daemon:worker_image inherits in ci.yaml's
+  test-x86_64 legs. A restore finds the entry in the run's own ref's scope, which only that ref's
+  runs write, or in main's, which only runs of main's own workflow files write. With no entry, or
+  one that is not one sha256 digest, it writes nothing and the target reads no registry cache
+  (.github/ci-notes/ci-job-worker-image.md#why-the-image-target-reads-only-a-digest-main-saved).
 runs:
   using: composite
   steps:

@@ -43,7 +43,7 @@ on:
         required: false
         default: ""
       cache_export:
-        description: Build the image as CI's image target builds it (both plugin versions empty) and export every stage's layers to the registry cache the target and the release's build read, on main only, saving the export's digest; push no image and attest nothing. worker-image-cache.yaml's call
+        description: Build the image as CI's image target builds it (both plugin versions empty), reading no cache, and export every stage's layers to the registry cache the target reads, on main only, saving the export's digest; push no image and attest nothing. worker-image-cache.yaml's call
         type: boolean
         required: false
         default: false
@@ -213,14 +213,6 @@ jobs:
           RELEASE_VERSION: ${{ steps.meta.outputs.release_version }}
         run: .github/scripts/worker-image-keep-tag.sh
 
-      # The release's build reads the registry cache the cache export wrote, at the digest main
-      # saved, so its builder stages (go-deps, go-build and the rest) are served. The export reads
-      # the Actions cache alone, so the final image's layers keep the records the release reads.
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-releases-build-reads-the-registry-cache
-      - name: Read the registry cache's digest
-        if: ${{ !inputs.cache_export }}
-        uses: ./.github/actions/worker-image-cache
-
       - name: Build and push
         id: build
         # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
@@ -238,13 +230,11 @@ jobs:
           provenance: false
           push: ${{ inputs.publish && !inputs.cache_export }}
           # why: .github/ci-notes/ci-job-worker-image.md#why-only-main-writes-the-layer-cache
-          # Every build reads the Actions cache; a cache_export call reads only that one, so the
-          # final image's layers it exports are the Actions cache's own, and a release that reads
-          # both caches takes no newer copy of them.
-          # why: .github/ci-notes/ci-job-worker-image.md#why-the-export-reads-the-actions-cache
-          cache-from: |
-            type=gha,scope=worker-image
-            ${{ env.WORKER_IMAGE_CACHE_DIGEST != '' && format('type=registry,ref=ghcr.io/{0}/worker-image-cache@{1}', github.repository, env.WORKER_IMAGE_CACHE_DIGEST) || '' }}
+          # The release reads the Actions cache alone. A cache_export call reads nothing: a stage a
+          # cache served would put no layers of its own into the export, and the image target,
+          # the export's one reader, would then build that stage, its fetches included.
+          # why: .github/ci-notes/ci-job-worker-image.md#why-the-export-reads-no-cache
+          cache-from: ${{ !inputs.cache_export && 'type=gha,scope=worker-image' || '' }}
           # A cache_export call on main writes the registry cache the image target reads, every
           # stage's layers, at the digest the steps after this one save; every other build on main
           # writes the Actions cache it reads itself, and nothing writes off main.

@@ -1,7 +1,7 @@
 name: Worker image cache
 
-# Writes the registry cache that CI's image target and the release's build read: a build of the
-# worker image with the image target's build arguments (both plugin versions empty) that exports
+# Writes the registry cache that CI's image target reads: a build of the worker image with the
+# image target's build arguments (both plugin versions empty), reading no cache, that exports
 # every stage's layers and saves the export's digest, on each push to main the release's paths
 # name. A workflow of its own, so no release run waits for it and its failure turns no release red.
 # why: .github/ci-notes/ci-job-worker-image.md#why-a-workflow-of-its-own-writes-the-registry-cache
