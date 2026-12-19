@@ -486,6 +486,8 @@ test("a comment of the issue, named on the Spec view's address, keeps the view, 
   const view = drawStage("?comment=head-b", { issue: verifiedIssue(), preset: "spec" });
   await rowTakesFocus(view, SPEC_COMMENT_ROW, "the comment's address under Spec");
   expect(drawnSlot(view), "the stage drew the outline in place of the Spec view").toBe("the view");
+  // Forcing only: the engine's held load lands after the last assertion, view drawn, no act scope.
+  await warmMarkdownRenderer();
 });
 
 // The Spec view draws a line of its own for the spec's blocks, the statements' line, so with that

@@ -155,6 +155,8 @@ test("a comment the tree holds, named beside the Decisions view, keeps the view,
     await act(async () => messagesOut.resolve([]));
     expect(drawnSlot(view), "the stage drew the outline in place of the view").toBe("the view");
     expect(focusedRow(), "the focus left the comment's row").toBe("reply-b");
+    // Forcing only: the engine's held load lands after the last assertion, view drawn, no act scope.
+    await warmMarkdownRenderer();
   } finally {
     comments.mockRestore();
   }
