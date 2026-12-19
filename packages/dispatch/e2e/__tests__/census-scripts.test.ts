@@ -9,7 +9,7 @@
  *  unimported support module. Type-only bindings and arbitrary literals in support modules, support
  *  outside the test directories and unreachable support modules must not place scripts. Run with
  *  `--paths`, it must report only the scripts under the prefixes and still place one through those
- *  support imports.
+ *  support imports, or through a literal that spells its path with escapes.
  *
  *  It must take a test target of a package's BUILD.bazel as a CI step, a `manual` one as none,
  *  and refuse a target whose command it cannot read. It must read a shell script's own directory,
@@ -252,6 +252,33 @@ test.skipIf(withoutGit)(
       expect.objectContaining({ path: "packages/dispatch/e2e/tools/literal-only.cjs" }),
     ]);
     expect(literal.counts).toEqual({ items: 1, placed: 0, unplaced: 1 });
+  },
+  rowLimit("short", "short", "short", "short")
+);
+
+// A literal may spell a path with escapes, and the parse reads the path they spell, so a run with
+// --paths must read a text with its escapes decoded to find the files that can place a script.
+test.skipIf(withoutGit)(
+  "run with --paths, the group places a script whose path a literal spells with escapes",
+  async () => {
+    const env = rowEnvironment();
+    const repo = await fixtureRepository(
+      {
+        "packages/proof-editor/package.json": JSON.stringify({ scripts: {} }),
+        "packages/dispatch/package.json": JSON.stringify({ scripts: {} }),
+        "packages/dispatch/e2e/__tests__/entry.test.ts":
+          'import "./support";\nexport const direct = "../tools/\\u{64}irect.cjs";\n',
+        "packages/dispatch/e2e/__tests__/support.ts":
+          'export const preload = new URL("../tools/\\x65scaped.cjs", import.meta.url);\n',
+        "packages/dispatch/e2e/tools/direct.cjs": "module.exports = {};\n",
+        "packages/dispatch/e2e/tools/escaped.cjs": "module.exports = {};\n",
+      },
+      env
+    );
+
+    const placed = { hits: [], counts: { items: 2, placed: 2, unplaced: 0 } };
+    expect(await groupRun(repo, env)).toEqual(placed);
+    expect(await groupRun(repo, env, ["packages/dispatch/e2e/tools/"])).toEqual(placed);
   },
   rowLimit("short", "short", "short", "short")
 );

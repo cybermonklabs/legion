@@ -41,8 +41,9 @@
  * The group is scoped: with `--paths <prefix>` it reports only the items under those prefixes, a
  * package script under its package.json, and fails where they cover none. It reads kinds 1, 2 and
  * 4 whole. Of kind 3 it parses only the tests and support modules that can place a reported item
- * or an item that runs one: those whose text names that item's file, or a support module that
- * loads one, the way a specifier, a built path or a literal names a file.
+ * or an item that runs one: those whose path or text names that item's file, or a support module
+ * that loads one, the way a specifier, a built path or a literal names a file, with the text read
+ * both as written and with its string escapes decoded.
  */
 import { readFileSync } from "node:fs";
 import { join, posix } from "node:path";
@@ -598,16 +599,44 @@ function specifierName(path: string): string {
   return posix.basename(path).replace(/\.tsx?$/, "");
 }
 
-/** Whether a file's path or text names one of `names` where a specifier, a built path or a literal
- *  would: right after a `/`, a quote or a backtick. The path counts, since a specifier of `..`
- *  alone names a file by a directory of the path it is written in. */
+/** A backslash escape a string or template literal can hold: `\x` and two hex digits, `\u` with
+ *  braces or four hex digits, a legacy octal escape, a line continuation, or any other character
+ *  escaped. */
+const STRING_ESCAPE =
+  /\\(?:x([0-9a-fA-F]{2})|u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|([0-3][0-7]{0,2}|[4-7][0-7]?)|(\r\n|[\n\r\u2028\u2029])|([\s\S]))/g;
+const SINGLE_ESCAPES: Readonly<Record<string, string>> = {
+  b: "\b",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "\t",
+  v: "\v",
+};
+
+/** `text` with each escape of `STRING_ESCAPE` decoded as TypeScript decodes it in a literal. */
+function unescaped(text: string): string {
+  return text.replace(STRING_ESCAPE, (raw, hex, braced, unicode, octal, continuation, other) => {
+    if (hex !== undefined) return String.fromCharCode(Number.parseInt(hex, 16));
+    if (unicode !== undefined) return String.fromCharCode(Number.parseInt(unicode, 16));
+    if (braced !== undefined) {
+      const point = Number.parseInt(braced, 16);
+      return point <= 0x10ffff ? String.fromCodePoint(point) : raw;
+    }
+    if (octal !== undefined) return String.fromCharCode(Number.parseInt(octal, 8));
+    if (continuation !== undefined) return "";
+    return SINGLE_ESCAPES[other] ?? other;
+  });
+}
+
+/** Whether one of a file's spellings names one of `names` where a specifier, a built path or a
+ *  literal would: right after a `/`, a quote or a backtick. */
 function namesOneOf(
   names: ReadonlySet<string>,
-  read: (path: string) => string
+  spelled: (path: string) => readonly string[]
 ): (path: string) => boolean {
   if (names.size === 0) return () => false;
   const pattern = new RegExp(`[/"'\`](?:${[...names].map(escapeRegExp).join("|")})`);
-  return (path) => pattern.test(path) || pattern.test(read(path));
+  return (path) => spelled(path).some((spelling) => pattern.test(spelling));
 }
 
 /** `bun run <name>` as whole words. */
@@ -884,12 +913,24 @@ const group: CensusGroup = {
       }
       const placed = new Set([...needed].filter((item) => fileItemSet.has(item)));
       const names = new Set([...placed].map(specifierName));
+      // A file's path counts, since a specifier of `..` alone names a file by a directory of the
+      // path it is written in. A literal spells a path with its characters or with escapes, and
+      // the parse reads the path the escapes spell, so a text with a backslash counts decoded too.
+      const spellings = new Map<string, readonly string[]>();
+      const spelled = (path: string): readonly string[] => {
+        const found = spellings.get(path);
+        if (found !== undefined) return found;
+        const text = read(path);
+        const spelling = text.includes("\\") ? [path, text, unescaped(text)] : [path, text];
+        spellings.set(path, spelling);
+        return spelling;
+      };
       // A support module counts once its parse shows it loads a placed file or imports a support
-      // module that counts. A path spelled with escape sequences in its string is not seen.
+      // module that counts.
       const relevant = new Set<string>();
       const supports = tracked.filter(isSupport);
-      let naming = namesOneOf(names, read);
-      for (let grew = true; grew; naming = namesOneOf(names, read)) {
+      let naming = namesOneOf(names, spelled);
+      for (let grew = true; grew; naming = namesOneOf(names, spelled)) {
         grew = false;
         for (const path of supports) {
           if (relevant.has(path) || !naming(path)) continue;
