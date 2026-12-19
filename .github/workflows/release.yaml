@@ -63,11 +63,33 @@ on:
       # the worker image, which reads both (worker_image below).
       - "scripts/daemon-contract-order.sh"
       - "scripts/daemon-contract.sh"
-      # The worker image's remaining inputs (worker_image below).
+      # The worker image's remaining inputs (worker_image below): with the lines above, every source
+      # file and build file of this repository that `bazel query` lists for
+      # //packages/daemon/image:image and the two tests its release runs, and what decides how Bazel
+      # resolves and runs that build.
+      # why: .github/ci-notes/release.md#what-the-push-paths-hold-for-the-worker-image
       - ".omp-pin"
       - ".bun-version"
-      - ".dockerignore"
       - ".github/workflows/worker-image.yaml"
+      - ".github/actions/setup-bazel/**"
+      - ".github/ci-tools.yaml"
+      - "MODULE.bazel"
+      - "MODULE.bazel.lock"
+      - "BUILD.bazel"
+      - "REPO.bazel"
+      - ".bazelrc"
+      - ".bazelversion"
+      - "bazel/**"
+      - "tools/BUILD.bazel"
+      - "scripts/BUILD.bazel"
+      - "scripts/e2e/lib/BUILD.bazel"
+      - "scripts/e2e/lib/pack-plugin.sh"
+      - "docs/site/BUILD.bazel"
+      - "packages/design/BUILD.bazel"
+      - "packages/proof-editor/BUILD.bazel"
+      - "packages/test-fixtures/BUILD.bazel"
+      - "packages/dispatch/BUILD.bazel"
+      - "packages/dispatch/**/*.bzl"
   workflow_dispatch:
 
 # why: .github/ci-notes/release.md#why-the-workflow-level-permissions-block-is-empty-and-the-stages-a-release-waits-for
@@ -1151,8 +1173,6 @@ jobs:
       attestations: write
     with:
       attest_digest: ${{ needs.worker_image.outputs.digest }}
-      # why: .github/ci-notes/release.md#why-the-attest-call-is-handed-the-image-repository
-      image: ${{ needs.worker_image.outputs.image }}
       # why: .github/ci-notes/release.md#why-the-image-attestation-is-a-second-call-of-worker-imageyaml
       skip_attest: ${{ needs.publish.outputs.pair_ok != 'true' || needs.worker_image.outputs.kept == 'true' }}
 

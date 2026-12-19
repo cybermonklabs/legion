@@ -37,21 +37,16 @@ on:
         type: string
         required: false
         default: ""
-      image:
-        description: The image repository an attest-only call attests under, which the caller read from the `image` output of its earlier build call; empty in every other call, where the build job derives it for itself
-        type: string
-        required: false
-        default: ""
     outputs:
       ref:
         description: The pushed or kept image, pinned by digest (the `image` output below, then @sha256:…)
-        value: ${{ jobs.build.outputs.ref }}
+        value: ${{ jobs.push.outputs.ref || jobs.build.outputs.ref }}
       image:
-        description: The pushed or kept image's repository, which the build job derives from $GITHUB_REPOSITORY with .github/scripts/repo-paths.sh
-        value: ${{ jobs.build.outputs.image }}
+        description: The image's repository, which the targets job derives from $GITHUB_REPOSITORY with .github/scripts/repo-paths.sh
+        value: ${{ jobs.targets.outputs.image }}
       digest:
-        description: The pushed or kept image's digest (sha256:…)
-        value: ${{ jobs.build.outputs.digest }}
+        description: The pushed or kept image's digest (sha256:…), as the push job read it back from the registry or the kept step read it from the commit's tag
+        value: ${{ jobs.push.outputs.digest || jobs.build.outputs.digest }}
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
       kept:
         description: Whether this call kept an existing image instead of building and pushing it
@@ -80,52 +75,74 @@ on:
         required: false
         default: ""
 
-# why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-declares-these-permissions
-permissions:
-  contents: read
-  packages: write # ghcr.io push
-  attestations: read # the release build's kept step reads the tagged image's attestations
+# Every job declares its own permissions. The targets and build jobs hold no write scope and no
+# secret but the job's token, and end in a tripwire; the push and attest jobs hold the credentials
+# and run no dependency code.
+# why: .github/ci-notes/ci-job-worker-image.md#why-every-job-declares-its-own-permissions
+permissions: {}
 
 jobs:
+  # The image's repository, derived here because the jobs that hold a credential run no script.
+  # why: .github/ci-notes/ci-job-worker-image.md#what-the-targets-job-derives-and-why-it-holds-no-credential
+  targets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      image: ${{ steps.read.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: read
+        run: |
+          # Assigned first, never `echo "image=$(…)"`: a command substitution inside echo's
+          # arguments cannot fail the step, since echo exits 0 whatever the substitution did, so a
+          # refusal from the script would publish an empty job output that the build, push and
+          # attest jobs would all read.
+          image=$(.github/scripts/repo-paths.sh worker_image)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
+
   build:
     # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-has-build-only-and-attest-only-calls
     if: ${{ inputs.attest_digest == '' }}
+    needs: targets
     runs-on: ubuntu-24.04
+    # 30 of e2e.yaml's 42 for its wait on a run of this workflow: this job's 30, the push job's 10
+    # and 2 for runners (30 + 10 + 2).
     timeout-minutes: 30
     # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
     concurrency:
       group: worker-image-${{ github.sha }}
       cancel-in-progress: false
+    # why: .github/ci-notes/ci-job-worker-image.md#why-every-job-declares-its-own-permissions
+    permissions:
+      contents: read
+      attestations: read # the kept step's read of the tagged image's attestations on a release build
+      packages: read # the kept step's read of the commit's tag in a private package
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
       BUILT_SHA: ${{ github.sha }}
+      IMAGE: ${{ needs.targets.outputs.image }}
+    # The values of the steps before the job's first Bazel step alone: a built image's digest and
+    # reference come from the push job.
     outputs:
-      ref: ${{ steps.record.outputs.ref }}
-      image: ${{ steps.record.outputs.image }}
-      digest: ${{ steps.record.outputs.digest }}
+      digest: ${{ steps.kept.outputs.digest }}
+      ref: ${{ steps.kept.outputs.digest && format('{0}@{1}', needs.targets.outputs.image, steps.kept.outputs.digest) || '' }}
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
       kept: ${{ steps.kept.outputs.kept }}
+      # why: .github/ci-notes/ci-job-worker-image.md#why-a-job-of-its-own-pushes-the-image
+      release_version: ${{ steps.meta.outputs.release_version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.BUILT_SHA }}
           # This job never pushes with git.
           persist-credentials: false
-
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-derives-the-image-repository
-      - name: Derive the image repository
-        # The id is BUILD_PLUMBING_STEPS's key in
-        # .github/scripts/check-image-trigger-paths.sh, which pins this step as the image
-        # build's own plumbing.
-        id: image
-        run: |
-          # Assigned first, never `echo "IMAGE=$(…)"`: a command substitution inside echo's
-          # arguments cannot fail the step, since echo exits 0 whatever the substitution did, so
-          # a refusal from the script would write an empty IMAGE and the job would go on until
-          # some later step failed on an empty image name, far from the cause.
-          image=$(.github/scripts/repo-paths.sh worker_image)
-          echo "IMAGE=$image" >> "$GITHUB_ENV"
 
       # The sha- tag alone: release.yaml's worker_image_release adds the legion version tag to this
       # image's digest once publish has released that version, so a version tag still means
@@ -148,42 +165,10 @@ jobs:
             release_version="$LEGION_VERSION"
           fi
           {
-            echo "built_sha=$BUILT_SHA"
             echo "version_label=$version_label"
             echo "release_version=$release_version"
             echo "tags=${IMAGE}:sha-${short}"
           } >> "$GITHUB_OUTPUT"
-
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-contract-order-step-keeps-its-pre-cutover-branch
-      - name: Read the contract entries' merge order
-        id: contract_order
-        run: |
-          if grep -Eq '^const DaemonAPIVersion = [0-9]+$' packages/daemon/internal/api/version.go; then
-            echo "stamp=" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main
-          stamp=$(bash scripts/daemon-contract-order.sh --stamp "$BUILT_SHA")
-          if [ -z "$stamp" ]; then
-            echo "::error::scripts/daemon-contract-order.sh printed no stamp for $BUILT_SHA, whose Dockerfile requires one"
-            exit 1
-          fi
-          echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
-
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
-          # why: .github/ci-notes/ci-job-worker-image.md#why-the-builder-skips-its-teardown
-          cleanup: false
-          # provenance-add-gha (true by default on the docker-container driver) stages
-          # $GITHUB_EVENT_PATH's full JSON into any provenance predicate a build below computes —
-          # the mechanism behind the job-log leak the env block below already guards against.
-          # provenance: false keeps this build's own attestation empty, but not that; false here
-          # too is what actually stops the event payload reaching a predicate at all. image= is the
-          # driver's own default BuildKit image: ghcr.io/cybermonklabs/legion/ci, the copy of
-          # moby/buildkit:buildx-stable-1 (.github/ci-images.yaml).
-          driver-opts: |
-            provenance-add-gha=false
-            image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
 
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
@@ -201,98 +186,221 @@ jobs:
           RELEASE_VERSION: ${{ steps.meta.outputs.release_version }}
         run: .github/scripts/worker-image-keep-tag.sh
 
-      - name: Build and push
-        id: build
-        # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
-        if: steps.kept.outputs.digest == ''
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        env:
-          # why: .github/ci-notes/ci-job-worker-image.md#why-build-metadata-omits-the-event-payload
-          BUILDX_METADATA_PROVENANCE: disabled
-          DOCKER_BUILD_SUMMARY: "false"
-        with:
-          context: .
-          file: packages/daemon/docker/worker.Dockerfile
-          # The OMP fork release ships linux-x64 (and darwin-arm64) only.
-          platforms: linux/amd64
-          provenance: false
-          push: ${{ inputs.publish }}
-          # why: .github/ci-notes/ci-job-worker-image.md#why-only-main-writes-the-layer-cache
-          cache-from: type=gha,scope=worker-image
-          # The second line is the registry cache the image target reads, at the digest the steps
-          # after this one save, which this build never reads.
-          # why: .github/ci-notes/ci-job-worker-image.md#why-the-image-target-reads-mains-layer-cache
-          cache-to: |
-            ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=worker-image,ignore-error=true' || '' }}
-            ${{ github.ref == 'refs/heads/main' && format('type=registry,ref=ghcr.io/{0}/worker-image-cache:main,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true', github.repository) || '' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          # org.opencontainers.image.source is the Dockerfile's LABEL (the in-repo convention).
-          labels: |
-            org.opencontainers.image.revision=${{ steps.meta.outputs.built_sha }}
-            org.opencontainers.image.version=${{ steps.meta.outputs.version_label }}
-          # The Go `legion` links the built commit (`legion version` names it) and its contract
-          # entries' merge order; the build refuses without either.
-          build-args: |
-            LEGION_REVISION=${{ steps.meta.outputs.built_sha }}
-            LEGION_CONTRACT_ORDER=${{ steps.contract_order.outputs.stamp }}
-            PI_LEGION_VERSION=${{ inputs.pi_legion_version }}
-            PI_ENVOY_VERSION=${{ inputs.pi_envoy_version }}
+      # The worker's release status stamps the contract entries' merge order, which
+      # scripts/daemon-contract-order.sh reads from the history of the built commit and of main.
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-job-fetches-history-before-bazel
+      - name: Fetch the history the contract order reads
+        if: steps.kept.outputs.kept != 'true'
+        run: git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main
 
-      # BuildKit's own report of the registry cache manifest it pushed (`cache.manifest` in the
-      # build's metadata), saved under main's Actions cache scope: the image target reads that
-      # digest, never the tag, which any workflow that holds packages: write can move. No record
-      # when the export failed (ignore-error), and the target keeps reading the last one. The step
-      # takes that one key: the whole metadata holds the build checks' copy of the Dockerfile, over
-      # the 128 KiB one environment value may hold, and the runner then cannot start the step.
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-image-target-reads-only-a-digest-main-saved
-      - name: Record the registry cache's digest
-        id: cache_record
-        if: github.ref == 'refs/heads/main' && steps.build.outcome == 'success'
+      # No remote-cache input on any ref, so this job reads and writes no remote cache; the test
+      # Docker is the one the two requires-docker tests below run on.
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-release-build-reads-no-remote-cache
+      - uses: ./.github/actions/setup-bazel
+        if: steps.kept.outputs.kept != 'true'
+        with:
+          test-docker: "true"
+
+      # The two tests that start the image the release ships or its base, stamped as the release
+      # is, then, where this call publishes, the image itself and its OCI layout written as the
+      # archive the push job pushes.
+      # why: .github/ci-notes/ci-job-worker-image.md#what-the-release-step-tests-builds-and-hands-on
+      - name: Test and build the release image
+        id: release
+        if: steps.kept.outputs.kept != 'true'
         env:
-          MANIFEST: ${{ fromJSON(steps.build.outputs.metadata || '{}')['cache.manifest'] }}
+          PUBLISH: ${{ inputs.publish }}
+          ARCHIVE: ${{ runner.temp }}/worker-image.oci.tar
+          IMAGE_VERSION_LABEL: ${{ steps.meta.outputs.version_label }}
+          PI_LEGION_VERSION: ${{ inputs.pi_legion_version }}
+          PI_ENVOY_VERSION: ${{ inputs.pi_envoy_version }}
         run: |
-          digest=$(jq -r '.digest // ""' <<< "$MANIFEST") || digest=''
-          if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::warning::the build reported no registry cache manifest, so this run saves no digest and the image target reads the one an earlier build of main saved"
+          # The bounds are absolute numbers, the runner's 4 CPUs and half its 16 GB, because Bazel
+          # sizes its own from the machine it reads: a builds Job's Bazel reads the node's 44 CPUs
+          # and its RAM, not the Job's limits, so with Bazel's defaults that Job and this runner
+          # would build the image differently. --lockfile_mode=error fails the release on a
+          # MODULE.bazel.lock its build would rewrite, as CI fails on one, without CI's other
+          # settings (--config=ci).
+          startup=(--host_jvm_args=-Xmx3g)
+          flags=(
+            --stamp --workspace_status_command=packages/daemon/image/status/status-release.sh
+            --jobs=4 --local_resources=cpu=4 --local_resources=memory=8192
+            --lockfile_mode=error
+          )
+          bazel "${startup[@]}" test "${flags[@]}" --test_env=LEGION_RELEASE_BUILD=true \
+            //packages/daemon/image:probes_test //packages/daemon/image:tar_control_test
+          if [ "$PUBLISH" != true ]; then
             exit 0
           fi
-          echo "$digest" > "$RUNNER_TEMP/worker-image-cache-digest"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-          echo "Registry cache: \`ghcr.io/$GITHUB_REPOSITORY/worker-image-cache@$digest\`" >> "$GITHUB_STEP_SUMMARY"
-      - if: steps.cache_record.outputs.digest != ''
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/worker-image-cache-digest
-          key: worker-image-cache-digest-${{ github.sha }}
+          bazel "${startup[@]}" build "${flags[@]}" //packages/daemon/image:image
+          # On Bazel 8.9 the layout's blobs are relative symlinks, so the archive dereferences them.
+          layout=$(bazel "${startup[@]}" cquery "${flags[@]}" --output=files //packages/daemon/image:image)
+          root=$(bazel "${startup[@]}" info "${flags[@]}" execution_root)
+          tar --create --dereference --file "$ARCHIVE" --directory "$root/$layout" oci-layout index.json blobs
 
-      - name: Record digest
-        id: record
-        if: inputs.publish
+      # why: .github/ci-notes/ci-job-worker-image.md#why-a-job-of-its-own-pushes-the-image
+      - name: Record the archive's digest
+        if: inputs.publish && steps.kept.outputs.kept != 'true'
         env:
-          DIGEST: ${{ steps.kept.outputs.digest || steps.build.outputs.digest }}
-          TAG: ${{ steps.meta.outputs.tags }}
+          ARCHIVE: ${{ runner.temp }}/worker-image.oci.tar
         run: |
-          test -n "$DIGEST"
-          REF="${IMAGE}@${DIGEST}"
+          digest=$(tar -xOf "$ARCHIVE" index.json | jq -r 'if (.manifests | length) == 1 then .manifests[0].digest else "" end')
+          if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::$ARCHIVE's index.json names no single sha256 manifest"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${digest#sha256:}"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: inputs.publish && steps.kept.outputs.kept != 'true'
+        with:
+          name: worker-image-digest
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: inputs.publish && steps.kept.outputs.kept != 'true'
+        with:
+          name: worker-image-oci
+          path: ${{ runner.temp }}/worker-image.oci.tar
+          if-no-files-found: error
+
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
+
+  # Pushes the build job's archive by its digest, then the commit's sha- tag by the rule at its
+  # step: the build job ran dependency code and holds no write scope, and this job runs none.
+  # why: .github/ci-notes/ci-job-worker-image.md#why-a-job-of-its-own-pushes-the-image
+  push:
+    # targets as well as build: this job holds packages: write, so it runs no script to derive the
+    # image, and it takes from the build job nothing but the archive, its digest and the
+    # release_version the build job's meta step wrote before its first Bazel step.
+    needs: [build, targets]
+    if: ${{ always() && inputs.publish && needs.build.result == 'success' && needs.targets.result == 'success' && needs.build.outputs.kept != 'true' }}
+    runs-on: ubuntu-24.04
+    # 10 of e2e.yaml's 42 for its wait on a run of this workflow: the build job's 30, this job's 10
+    # and 2 for runners (30 + 10 + 2).
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      packages: write
+    # No cache is restored in a job that holds a credential.
+    cache-mode: none
+    env:
+      IMAGE: ${{ needs.targets.outputs.image }}
+      BUILT_SHA: ${{ github.sha }}
+      RELEASE_VERSION: ${{ needs.build.outputs.release_version }}
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+      ref: ${{ steps.push.outputs.ref }}
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: worker-image-digest
+          path: ${{ runner.temp }}/digests
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: worker-image-oci
+          path: ${{ runner.temp }}/oci
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # skopeo, the runner image's own, pushes the archive's bytes as they are to the digest the
+      # build job recorded, and refuses a digest the archive's manifest does not have; the
+      # registry's copy is read back and hashed. Where the commit's tag is written, it is copied
+      # from that digest, and the manifest the tag names is read back and hashed too.
+      - name: Push the archive by its digest, then the commit's tag
+        id: push
+        env:
+          ARCHIVE: ${{ runner.temp }}/oci/worker-image.oci.tar
+        run: |
+          shopt -s nullglob
+          files=("$RUNNER_TEMP"/digests/*)
+          hex=${files[0]##*/}
+          if [ "${#files[@]}" -ne 1 ] || [[ ! $hex =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::$IMAGE expected one sha256 digest from the build job, found ${#files[@]} file(s)"
+            exit 1
+          fi
+          # retried <command>...: runs the command until it succeeds, three times at most, 1 s and
+          # then 2 s apart.
+          retried() {
+            local attempt
+            for attempt in 1 2 3; do
+              if "$@"; then
+                return 0
+              fi
+              if [ "$attempt" -eq 3 ]; then
+                return 1
+              fi
+              sleep "$attempt"
+            done
+          }
+          manifest="$RUNNER_TEMP/manifest.json"
+          read_manifest() {
+            skopeo inspect --raw "docker://$1" > "$manifest"
+          }
+          retried skopeo copy --all --preserve-digests "oci-archive:$ARCHIVE" "docker://$IMAGE@sha256:$hex"
+          retried read_manifest "$IMAGE@sha256:$hex"
+          pushed=$(sha256sum < "$manifest")
+          if [ "${pushed%% *}" != "$hex" ]; then
+            echo "::error::the registry holds sha256:${pushed%% *} at $IMAGE@sha256:$hex"
+            exit 1
+          fi
+          tag="$IMAGE:sha-${BUILT_SHA::12}"
+          # A release, the run the meta step gave a release_version, moves the commit's tag to the
+          # image it pushed, as only a release's build may move an existing tag, and reads nothing
+          # first, so no read can fail it. Any other run writes the tag only where the registry
+          # holds none or it already names this digest: the build job's concurrency group ends
+          # before this job runs, so another run of the commit can have written the tag since this
+          # run's kept step found none. Such a run keeps that tag, an image of the same commit, and
+          # warns rather than fails, since its own image is pushed and named by its digest.
+          current=''
+          if [ -z "$RELEASE_VERSION" ]; then
+            if ! current=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$tag" 2> "$RUNNER_TEMP/tag-read.txt"); then
+              if [ "$(tail -n 1 "$RUNNER_TEMP/tag-read.txt")" != "ERROR: $tag: not found" ]; then
+                cat "$RUNNER_TEMP/tag-read.txt" >&2
+                echo "::error::buildx cannot read $tag (its words are above), so this run cannot tell whether another run of $BUILT_SHA wrote it"
+                exit 1
+              fi
+              current=''
+            fi
+          fi
+          tag_line="Tag: \`$tag\`"
+          if [ -n "$RELEASE_VERSION" ] || [ -z "$current" ]; then
+            retried skopeo copy --all --preserve-digests "docker://$IMAGE@sha256:$hex" "docker://$tag"
+            retried read_manifest "$tag"
+            tagged=$(sha256sum < "$manifest")
+            if [ "${tagged%% *}" != "$hex" ]; then
+              echo "::error::$tag names sha256:${tagged%% *}, not sha256:$hex, the digest this job pushed"
+              exit 1
+            fi
+          elif [ "$current" = "sha256:$hex" ]; then
+            echo "$tag already names sha256:$hex, the digest this job pushed"
+          else
+            echo "::warning::$tag names $current, which another run of $BUILT_SHA pushed after this run's build job found no tag, not sha256:$hex, which this run pushed: a run that is no release keeps the tag, and names its own image by its digest"
+            tag_line="The tag \`$tag\` names \`$current\`, another run's image of this commit."
+          fi
           {
-            echo "image=$IMAGE"
-            echo "digest=$DIGEST"
-            echo "ref=$REF"
+            echo "digest=sha256:$hex"
+            echo "ref=$IMAGE@sha256:$hex"
           } >> "$GITHUB_OUTPUT"
           {
             echo "### Worker image"
             echo
-            echo "\`$REF\`"
+            echo "\`$IMAGE@sha256:$hex\`"
             echo
-            echo "Tag: \`$TAG\`"
+            echo "$tag_line"
             echo
             echo "Pin \`runtime.kubernetes.image\` to the digest reference above; the daemon refuses a tag."
           } >> "$GITHUB_STEP_SUMMARY"
 
   # why: .github/ci-notes/ci-job-worker-image.md#why-the-image-has-a-github-attestation
   attest:
-    needs: build
-    if: ${{ !cancelled() && inputs.publish && !inputs.skip_attest && needs.build.outputs.kept != 'true' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
+    # targets as well as push: this job holds id-token and attestations: write, so it runs no
+    # script to derive the image.
+    needs: [build, targets, push]
+    if: ${{ always() && inputs.publish && !inputs.skip_attest && needs.targets.result == 'success' && ((needs.build.result == 'success' && needs.build.outputs.kept != 'true' && needs.push.result == 'success') || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # id-token: write is the OIDC token Sigstore issues the signing certificate for; attestations:
@@ -300,8 +408,10 @@ jobs:
     permissions:
       id-token: write
       attestations: write
+    # No cache is restored in a job that holds a credential.
+    cache-mode: none
     steps:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-name: ${{ inputs.image || needs.build.outputs.image }}
-          subject-digest: ${{ inputs.attest_digest || needs.build.outputs.digest }}
+          subject-name: ${{ needs.targets.outputs.image }}
+          subject-digest: ${{ inputs.attest_digest || needs.push.outputs.digest }}

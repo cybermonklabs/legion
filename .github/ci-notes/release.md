@@ -34,7 +34,7 @@ jobs; for publish beside worker_image's build; for worker_image_attest's attesta
 worker_image_release. Each stage holds what the one before it may not: publish cannot run in a
 job that built what it publishes, a names job holds the term list no build job may, the image
 build needs the plugin pair legion_build decides, and the attestation, which holds id-token and
-attestations: write, cannot run in the job that ran the Dockerfile.
+attestations: write, cannot run in the job that ran the image's build.
 
 worker_image_release waits for worker_image_attest, then verifies the digest's attestation
 before naming the image ("What names the worker image on the legion release", below).
@@ -136,7 +136,7 @@ The worker image compiles `legion-carry` from those paths and those module files
 A tools-only fix must release a new legion version so `worker_image_release` names its image on a release and the pin route can deliver it.
 No check verifies that `LEGION_VERSION_ARGS` covers the carry's source files.
 When the carry build gains an input, add it to that list by hand.
-`.github/ci-notes/ci-job-worker-image.md`, "Why the worker image reads the tools module", records the exclusions, what is not an input, the checks of the image target and release push paths, and the carry's dependency and embed reading.
+`.github/ci-notes/ci-job-worker-image.md`, "Why the worker image reads the tools module", records the exclusions, what is not an input, and the carry's dependency and embed reading.
 
 ## Why GOPROXY falls through to direct
 
@@ -171,10 +171,9 @@ attested on main when asked for `refs/heads/Main`, so a deployment's check, whic
 `refs/heads/main`, refuses an attestation made on `Main`. The npm publishes and the GitHub
 releases and tags check nothing of the kind; the listener's `latest` step alone also checks that
 its commit is on main. The `github.ref` comparisons that stay, in cache conditions
-(setup-bun's `no-cache`, `.github/workflows/worker-image.yaml#cache-to`, the `restore-keys` lines)
-still take `Main` for main. On `Main`, `no-cache` and
-`cache-to` write only `Main`'s own cache scope, and the `restore-keys` lines write nothing and only
-restore less.
+(setup-bun's `no-cache`, the `restore-keys` lines) still take `Main` for main. On `Main`,
+`no-cache` writes only `Main`'s own cache scope, and the `restore-keys` lines write nothing and
+only restore less.
 
 `github.ref_protected` would answer only while the rulesets protect `main` and no branch named
 `Main`, which a settings change outside this tree can alter. A `ref` job holds no permission
@@ -514,18 +513,27 @@ publish released it and its attestation verifies. Where the tag already exists, 
 or replaces its image under the rule in
 .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names.
 
+## What the push paths hold for the worker image
+
+A release runs only on a push that matches `on.push.paths`, so the list covers every file that decides the worker image a release ships.
+The image is `//packages/daemon/image:image`, and the release runs `//packages/daemon/image:probes_test` and `//packages/daemon/image:tar_control_test` before it pushes (`.github/workflows/worker-image.yaml`, the build job's release step).
+`bazel query 'kind("source file", deps(T))'` and `bazel query 'buildfiles(T)'`, T being the three targets, listed 3,920 source files and 254 build and `.bzl` files of this repository, beside those of external repositories, at the branch head `0a8ecd24` in builds Job `20261219T181920Z-0a8ecd2461c1-f6f7`.
+The lines above the worker image's own already held all but 65 of them, and the worker image's lines add those, mostly as `bazel/**`, which holds every rule and macro the image's targets load.
+They also name what decides how Bazel resolves and runs the build, which no query lists: `MODULE.bazel` and its lock (the files it includes are under `packages/daemon/image/`), `.bazelrc` and `bazel/rc/`, `.bazelversion`, from which the bazel rows read their version, `.github/ci-tools.yaml`, whose rows hold the image's downloads, `.omp-pin`, which the Oh My Pi row reads, `BUILD.bazel` and `REPO.bazel` at the root, setup-bazel, which the build job runs, and worker-image.yaml itself.
+`scripts/daemon-contract-order.sh` is there for the release status, which runs it.
+A path the list holds beyond the image's inputs costs a release run on a push that changes it, while a path it misses would leave that push's change in no release.
+No check holds the list to the query; a target the image gains outside these paths is added here by hand.
+
 ## Why the worker image call declares every scope worker-image.yaml names
 
 No `secrets:`: the called workflow reads only GITHUB_TOKEN, which it receives automatically;
-`inherit` would hand every secret the run can read to a job that runs a PR-authored Dockerfile.
-This job's permissions must cover every scope `.github/workflows/worker-image.yaml#permissions:`
-blocks declare, even for the `attest` job this call skips: its workflow-level block, which
-applies to the build (contents: read, packages: write, and attestations: read for its kept
-step's read of the image's attestations on a release build), and the block its `attest` job
-declares for itself (id-token and attestations: write, for the image's GitHub attestation).
-The call grants actions: read and checks: write as well, which worker-image.yaml declared for the
-ci-ok report its build ran while ci.yaml called it, and declares no longer: GitHub refuses a caller
-that grants less than the called workflow declares, never one that grants more.
+`inherit` would hand every secret the run can read to its build job, which runs the repository's
+Bazel rules and the tools they fetch.
+This job's permissions must cover every scope the jobs of `.github/workflows/worker-image.yaml` declare, even for the jobs this call skips: GitHub refuses a caller that grants less than the called workflow declares, whatever the jobs' `if:`.
+worker-image.yaml's workflow-level block is empty, and each of its jobs declares its own: the targets job reads contents; the build job reads contents, attestations (its kept step's read of the image's attestations on a release build) and packages (its kept step's read of the commit's tag in a private package); the push job holds packages: write, for the push, and actions: read; and the attest job holds id-token and attestations: write, for the image's GitHub attestation.
+The call grants checks: write as well, which worker-image.yaml declared for the ci-ok report its
+build ran while ci.yaml called it, and declares no longer: GitHub refuses a caller that grants
+less than the called workflow declares, never one that grants more.
 worker_image_release needs contents: write for `gh release edit`, which writes the release note.
 It needs packages: write for the legion version tag on ghcr.io.
 
@@ -535,12 +543,10 @@ The worker image's GitHub attestation: a second call of worker-image.yaml, whose
 attests the digest worker_image gave (`attest_digest`; its build job then skips). It stays in
 worker-image.yaml, whose file the consumers' `gh attestation verify --cert-identity` names
 (docs/kubernetes.md, "Pin by digest, never by tag"), and it holds id-token and attestations:
-write, so it cannot run in the job that ran the Dockerfile. It waits on publish so an image
-worker_image built is attested on main only once both plugins it links are on npm: on main it
-attests only when publish's pair_ok says so of the pair legion_build decided, which that image
-links. That condition is the `skip_attest` input rather than this job's `if:`, because
-check-image-trigger-paths.sh reads the `if:` of a job calling worker-image.yaml as an image gate
-and refuses one that tests another job's outputs or the ref.
+write, so it cannot run in the build job, which runs dependency code. It waits on publish so an
+image worker_image built is attested on main only once both plugins it links are on npm: on main
+it attests only when publish's pair_ok says so of the pair legion_build decided, which that image
+links, through the `skip_attest` input.
 The call also sets `skip_attest` when worker_image's `kept` output is `true`: it attests nothing when the build call kept an image.
 When the build call kept an image, the attest-only call's build and attest jobs both skip, so the call reports `skipped`.
 worker_image_release admits that result only together with worker_image's `kept=true`, then verifies the kept digest before tagging or naming it.
@@ -548,15 +554,6 @@ The rule is in .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-i
 
 This call needs the same scopes as worker_image.
 The grant must cover every permissions block in worker-image.yaml, including the build job that this call skips.
-
-## Why the attest call is handed the image repository
-
-The image repository the attestation names. worker-image.yaml derives it from
-$GITHUB_REPOSITORY in its build job, which this call skips (attest_digest), and its attest
-job holds id-token and attestations: write, so it runs no script to derive it for itself.
-The build-only call, the worker_image job, reported the pushed or kept image's repository as its `image` output, so
-this call hands that value back: both calls name one image, whatever the repository is
-called.
 
 ## What names the worker image on the legion release
 
@@ -583,7 +580,7 @@ workflow and runs the verify step against a stub gh.
 
 It runs no build and no dependency code, only the runner's own `docker buildx imagetools`,
 release-push.sh, gh and the pinned login action, so the scopes it holds never meet the
-Dockerfile worker_image ran.
+dependency code worker_image's build job ran.
 The job restores no cache because it holds a credential.
 
 ## Why worker_image_release checks the run's commit out

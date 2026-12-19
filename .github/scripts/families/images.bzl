@@ -1,5 +1,5 @@
 """The pins CI runs from: the tool versions, CI images and tool copies, action pins, the Azure CLI
-lock, the Go workspace sums, the testcontainers links, the worker image and the proof SDK.
+lock, the Go workspace sums, the testcontainers links, the worker image's release and the proof SDK.
 
 Each is a target of //.github/scripts: its BUILD.bazel calls images_targets()."""
 
@@ -11,8 +11,8 @@ load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 _PYYAML = ["pyyaml"]
 
 # The files of CI's reach (check-ci-images.sh) besides the workflows, the actions and the built
-# images' Dockerfiles, which //:github_workflows, //.github/actions:tree, //:github_docker,
-# //:github_pgvector_textsearch and //:github_tar_build hold: its REACH, file for file. The package
+# images' Dockerfiles, which //:github_workflows, //.github/actions:tree, //:github_docker and
+# //:github_pgvector_textsearch hold: its REACH, file for file. The package
 # mode reads each for the digests of the package its references pin (rule 9), so a change to any
 # pin reaches the targets below that run that mode, and it refuses a REACH file it cannot read, so
 # a file REACH gains and this list lacks fails that mode by name. go.work is no REACH file: rules 3
@@ -22,7 +22,6 @@ _CI_IMAGES_REACH = [
     "dispatch-e2e-prepare.sh",
     "//:MODULE.bazel",
     "//:go.work",
-    "//packages/daemon:docker/worker.Dockerfile",
     "//packages/dispatch:e2e/visual-run.sh",
     "//packages/envoy:docker/Dockerfile",
     "//packages/envoy:docker/merge-window.Dockerfile",
@@ -45,9 +44,9 @@ _CI_IMAGES_REACH = [
 ]
 
 # What check-ci-images.sh's package mode reads: the image list, the reference grammar, the build
-# workflow and every registered build context (rule 10 hashes them), the Bun pin and the worker
-# Dockerfile its rule 3 reads the pinned Bun and Go from (the Dockerfile is in the reach below),
-# and every file of CI's reach, whose pins rule 9 reads.
+# workflow and every registered build context (rule 10 hashes them), the Bun pin and go.work, which
+# its rules 3 and 7 read the pinned Bun and Go from (go.work is in the reach below), and every
+# file of CI's reach, whose pins rule 9 reads.
 _CI_IMAGES_PACKAGE_DATA = [
     "ci_images.py",
     "//.github/actions:tree",
@@ -56,7 +55,6 @@ _CI_IMAGES_PACKAGE_DATA = [
     "//:.github/workflows/ci-image-build.yaml",
     "//:github_docker",
     "//:github_pgvector_textsearch",
-    "//:github_tar_build",
     "//:github_workflows",
 ] + _CI_IMAGES_REACH
 
@@ -167,9 +165,9 @@ def images_targets():
     # Job test-arm64: the CI image check. Its last case runs the package mode over this repository's
     # own image list, whose built rows it holds each to the recipe ci_images.recipe_sha256 hashes:
     # every file of that row's Dockerfile directory (.github/docker for the browser image,
-    # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
-    # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow, and whose pins
-    # it reads in every file of CI's reach.
+    # .github/pgvector-textsearch for the pgvector-textsearch image) and
+    # .github/workflows/ci-image-build.yaml, the build workflow, and whose pins it reads in every
+    # file of CI's reach.
     tool_harness_test(
         name = "check_ci_images_test",
         src = "check-ci-images.test.sh",
@@ -293,14 +291,6 @@ def images_targets():
         ],
     )
 
-    # Job test-arm64: the worker image's contract order step (a scratch repository). It reads the
-    # step out of the worker image's workflow.
-    harness_test(
-        name = "worker_image_contract_order_test",
-        src = "worker-image-contract-order.test.sh",
-        data = ["//:.github/workflows/worker-image.yaml"],
-    )
-
     # Job test-arm64: the worker image's kept step, which keeps or replaces the image its commit's
     # tag names (a stand-in docker and gh).
     harness_test(
@@ -310,6 +300,18 @@ def images_targets():
             "test-lib.sh",
             "worker-image-keep-tag.sh",
         ],
+    )
+
+    # Job test-arm64: the worker image's release values, read by running the build job's release
+    # step out of worker-image.yaml with a stand-in bazel (the declared PyYAML reads the workflow).
+    tool_harness_test(
+        name = "worker_image_release_values_test",
+        src = "worker-image-release-values.test.sh",
+        data = [
+            "test-lib.sh",
+            "//:.github/workflows/worker-image.yaml",
+        ],
+        tools = ["pyyaml"],
     )
 
     # Job test-arm64: e2e.yaml's head-worker-image job, which dispatches the worker image's build of
@@ -390,8 +392,8 @@ def images_targets():
     # package (ghcr.io) for each row and each such pin, and holds each built row, with the crane on
     # PATH (.github/actions/install-crane), to the recipe ci_images.recipe_sha256 hashes: every file
     # of that row's Dockerfile directory (.github/docker for the browser image,
-    # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
-    # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow. Every
+    # .github/pgvector-textsearch for the pgvector-textsearch image) and
+    # .github/workflows/ci-image-build.yaml, the build workflow. Every
     # workflow, action and file of REACH is in its data, so a change to any pin selects it. The
     # copies into the package run outside Bazel, in .github/workflows/image-publish.yaml.
     harness_test(
