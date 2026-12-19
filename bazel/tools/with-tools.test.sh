@@ -69,6 +69,7 @@ check "the wrapped test runs, with the target's arguments" "$(is "$(cat "$work/c
 check "it writes its pid to the closed cgroup's cgroup.procs, and the wrapped test runs as that process" \
   "$(is "$(joined closed)" "$( [ -n "$(ran closed)" ] && ran closed)")"
 check "it gives the test no Docker" "$(is "$(cat "$work/closed/record/docker-host" 2> /dev/null)" unset)"
+check "it names the closed cgroup it joined on stderr, the test's log" "$(contains "$(< "$work/closed.err")" "with-tools.sh: this test runs in the closed cgroup $closed")"
 
 echo "case: a closed-egress test in CI with no LEGION_TEST_NET_CGROUP"
 run unset-ci CI=true LEGION_TEST_CLOSED_EGRESS=true
@@ -101,5 +102,6 @@ check "it exits 0" "$(is "$(< "$work/docker.status")" 0)"
 check "it joins the closed cgroup as the wrapped test's process" "$(is "$(joined docker)" "$( [ -n "$(ran docker)" ] && ran docker)")"
 check "the test takes the test Docker as DOCKER_HOST" "$(is "$(cat "$work/docker/record/docker-host" 2> /dev/null)" unix:///test-docker.sock)"
 check "its image's loader runs first" "$(is "$(cat "$work/docker/record/loads" 2> /dev/null)" loaded)"
+check "it names the closed cgroup it joined on stderr, the test's log" "$(contains "$(< "$work/docker.err")" "with-tools.sh: this test runs in the closed cgroup $closed")"
 
 summary "with-tools.sh joins the closed cgroup for a closed-egress test and a requires-docker test, refuses an unset cgroup in CI alone and one it cannot join, and joins nothing for any other test"
