@@ -81,6 +81,17 @@ func (startup *startupState) startStoreLoops() {
 	// The index builder takes no lease-pool connection: it uses its own advisory locks on the
 	// database connections on which it builds the indexes.
 	go api.RunMeaningVectorIndexBuild(ctx, database)
+	// A search walks a large project's meaning vector graph only once a pass has read its partition
+	// into shared buffers: the first pass at start, bounded and logged, then every minute for graphs
+	// built or rebuilt since and after a server restart (api.MeaningVectorResidency). Until then
+	// the search skips that project's document and comment meaning arms and marks its answer
+	// meaning_partial; a project of at most store.MeaningVectorExactWindows copies of a kind is read
+	// exactly and needs no pass. A process with no embedder runs no meaning search, and one with
+	// DISPATCH_MEANING_VECTOR_ARMS off runs no vector arm (its residency is nil), so neither reads
+	// any of them. The copies, the hides' deletes and the sweep run either way.
+	if startup.embedder != nil && startup.built.MeaningVectors != nil {
+		go api.RunMeaningVectorPrewarm(ctx, database, startup.built.MeaningVectors)
+	}
 	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every item
 	// the five keyword arms search, and a search of the present reads it through its bm25 and
 	// GIN indexes (api/search_bm25.go) once the fill below has finished (api's searchItemsReady),

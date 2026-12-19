@@ -86,9 +86,12 @@ const searchTotalCap = contracts.SearchTotalCap
 // statement names no end), the acting credential (seen), and its viewer. A statement of the
 // present also binds the read's answer after them (top): four arrays in the read's order; and
 // after those the capped count's answer (count), which a statement that counts inside itself, read
-// around the count's missing index, does not bind (searchBM25Totals).
+// around the count's missing index, does not bind (searchBM25Totals). A meaning statement whose
+// document and comment arms read meaning_vectors binds the projects those arms walk after all of
+// them (vectors, searchMeaningVectorArms, withVectors), the last of what runMeaningSearch binds;
+// vectors is 0 in every other statement.
 type searchBM25Params struct {
-	words, must, status, author, since, until, seen, viewer, top, count int
+	words, must, status, author, since, until, seen, viewer, top, count, vectors int
 }
 
 // searchBM25ParamsFor is the numbering of a statement whose opener binds its own four from base
@@ -100,6 +103,18 @@ func searchBM25ParamsFor(base, seen int, window searchWindow) searchBM25Params {
 	p := searchBM25Params{status: base + 1, author: base + 2, since: base + 3, seen: seen, viewer: seen + 1, words: seen + 4, must: seen + 5, top: seen + 6, count: seen + 10}
 	if window == searchUntil {
 		p.until = base + 4
+	}
+	return p
+}
+
+// withVectors is p for a meaning statement whose document and comment arms read meaning_vectors:
+// the projects those arms walk follow everything else the statement binds, the capped count's
+// answer where it binds one, and the read's four arrays where it counts inside itself (missing
+// holds searchBM25CountIndex), so the last argument is always theirs.
+func (p searchBM25Params) withVectors(missing store.SearchIndexSet) searchBM25Params {
+	p.vectors = p.count + 1
+	if missing.Has(searchBM25CountIndex) {
+		p.vectors = p.count
 	}
 	return p
 }
@@ -966,7 +981,9 @@ const searchBM25LegsUnique = `legs_unique as (
 // with the own-window rows of its keyword candidates of the kinds the present leaves out of its
 // meaning arms (searchOwnWindowLegs), fused by rank, one row a hit (legs_unique, the meaning
 // hit's window where one list found it at its window), the capped count and the page, with the
-// search indexes missing not built (searchBM25Totals).
+// search indexes missing not built (searchBM25Totals). Where p binds the projects of a statement's
+// arms over meaning_vectors (searchBM25Params.vectors), the own-window legs leave those arms the
+// candidates they can find.
 //
 // A meaning hit meets the conditions the query writes, as a keyword hit does (searchBM25Filters):
 // its item matches the query's own websearch_to_tsquery (searchEngine.conditions), tested on the
@@ -991,7 +1008,7 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
                   where s.kind = k.kind and s.id = k.id
                     and s.search @@ ` + must + `::tsquery)
 ),
-` + searchOwnWindowLegs(kinds, p.seen) + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
+` + searchOwnWindowLegs(kinds, p.seen, p.vectors) + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
 }
 
 // searchWebsearchText is the query ($1) as search gives it to websearch_to_tsquery: each word

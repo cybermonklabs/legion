@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "testdb",
     srcs = [
+        "other_login.go",
         "skip.go",
         "teardown.go",
         "testdb.go",
@@ -10,6 +11,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/testpg/testdb",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/pgdsn",
         "@com_github_jackc_pgx_v5//:pgx",

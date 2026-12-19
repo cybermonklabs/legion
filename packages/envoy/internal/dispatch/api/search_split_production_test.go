@@ -100,7 +100,7 @@ func searchSplitJoinedRuns(t *testing.T, subjects searchSplitSubjects, runs int,
 			settings: settings, values: values[side+" "+word.class]}
 	}
 	var list []searchSplitExplain
-	if _, shape := meaningStatementFor(searchKinds(0).statements(), subjects.Project, subjects.Filled, false); shape != searchShapeMeaningJoined {
+	if _, shape := meaningStatementFor(&searchKinds(0).statements().searchMeaningForms, subjects.Project, subjects.Filled, false); shape != searchShapeMeaningJoined {
 		for _, word := range words {
 			for run := 1; run <= runs; run++ {
 				for _, side := range searchSplitSides {

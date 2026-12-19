@@ -443,6 +443,10 @@ type bootConfig struct {
 	// present lets its meaning statement run before it starts its keyword statement beside it
 	// (api.Deps.SearchHedgeAfter). Zero, unset, is no hedge.
 	SearchHedgeAfter time.Duration
+	// MeaningVectorArms is DISPATCH_MEANING_VECTOR_ARMS=on (meaningVectorArms): a search of the
+	// present runs the document and comment meaning arms over meaning_vectors, and the process
+	// prewarms the partitions they walk. Unset or off, it runs neither, as main did before the arms.
+	MeaningVectorArms bool
 	// MeaningVectorsFillPacing holds DISPATCH_MEANING_FILL_DUTY and
 	// DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND for the background meaning vector fill.
 	MeaningVectorsFillPacing api.MeaningVectorsPacing

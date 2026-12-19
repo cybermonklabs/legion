@@ -1007,7 +1007,7 @@ func (p *Pool) Close() {
 		return
 	}
 	p.closed = true
-	separates := []*pgxpool.Pool{p.rooms, p.roomAppends, p.listen, p.leases, p.outbox, p.compaction, p.textTrees, p.horizon}
+	separates := p.separatePoolsLocked()
 	leaseCallers, leaseExit := p.leaseCallers, p.leaseExit
 	// The registry goes with the pool its reservations were on: a caller after the close is
 	// told the pool is closed rather than handed a reservation on a pool nothing serves.
@@ -1029,6 +1029,28 @@ func (p *Pool) Close() {
 	p.mu.Unlock()
 	if health != nil {
 		health.Close()
+	}
+}
+
+// separatePoolsLocked is each separate pool Pool may have opened, nil where it has not, beside the
+// shared pool and the health probe's: Close closes them before those two, and Reset resets them
+// with those two. The caller holds p.mu.
+func (p *Pool) separatePoolsLocked() []*pgxpool.Pool {
+	return []*pgxpool.Pool{p.rooms, p.roomAppends, p.listen, p.leases, p.outbox, p.compaction, p.textTrees, p.horizon}
+}
+
+// Reset closes every connection of the shared pool and of each separate pool it has opened, as
+// pgxpool's Reset does, and leaves them open: an idle connection closes now, one in use when it
+// comes back, and the next Acquire opens a new one. A test copies its database with it
+// (storetest.Twin), since CREATE DATABASE refuses a template another session is connected to.
+func (p *Pool) Reset() {
+	p.mu.Lock()
+	pools := append(p.separatePoolsLocked(), p.pool, p.health)
+	p.mu.Unlock()
+	for _, pool := range pools {
+		if pool != nil {
+			pool.Reset()
+		}
 	}
 }
 

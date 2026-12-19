@@ -58,10 +58,12 @@ func presentPageStatement(parameters searchParameters, meaning bool) string {
 	case until:
 		return statements.meaningJoinedUntil
 	case several:
-		statement, _ := meaningStatementForSeveral(statements, true, parameters.filtered())
+		// No graph is read into shared buffers here, so runMeaningSearch takes the set's forms
+		// without the vector arms (searchStatements.vectors is for a search that walks one).
+		statement, _ := meaningStatementForSeveral(&statements.searchMeaningForms, true, parameters.filtered())
 		return statement
 	}
-	statement, _ := meaningStatementFor(statements, parameters.project, true, parameters.filtered())
+	statement, _ := meaningStatementFor(&statements.searchMeaningForms, parameters.project, true, parameters.filtered())
 	return statement
 }
 

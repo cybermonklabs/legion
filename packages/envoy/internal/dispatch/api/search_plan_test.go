@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -24,12 +25,21 @@ import (
 // sent through GET /api/v2/search-results: a search of issues by meaning, the same search by
 // keywords alone, and a search of documents, a kind whose meaning arm the present leaves out
 // (searchMeaningUnindexedKinds), which still sends its meaning statement while a meaning slot is
-// free. For each, the statement ExplainSearch answers is the one the search's transaction ran last,
-// the settings it answers are the ones that transaction opened with, its shape is the one the
-// search's record names, and its plan is an executed one. Its arguments are the ones the search
-// bound, the BM25 read's answer and the capped count's among them, but for the credential and the
-// viewer: the search's caller is a person, alice, and ExplainSearch reads as a caller who sees
-// every project.
+// free, in the vector forms, which bind what the arms reach after the BM25 read's arrays; then the
+// same search of documents once a pass has read PLAN's partition, which still reads PLAN exactly,
+// since PLAN holds fewer copies than store.MeaningVectorExactWindows. For each, the statement
+// ExplainSearch answers is the one the search's transaction ran last, the settings it answers are
+// the ones that transaction opened with, its shape is the one the search's record names, and its
+// plan is an executed one. Its arguments are the ones the search bound, the BM25 read's answer,
+// the capped count's and what the arms reach among them, but for
+// the credential and the viewer: the search's caller is a person, alice, and ExplainSearch reads
+// as a caller who sees every project. The server runs its vector arms inline
+// (server.meaningArmsInline), as a search with no second connection does: ExplainSearch explains
+// that one statement, and a search whose arms run beside its keyword read sends it cut in two, with
+// the same rows (TestTheVectorArmsBesideTheKeywordReadAnswerTheOneStatementsRows).
+// Last, the same search of documents explained for a server with the arms off
+// (SearchPlanRequest.MeaningVectorArms false) answers the set's own form, and the request with
+// MeaningVectorArms set, the control, a vector form.
 func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 	t.Parallel()
 	const title, spec, words = "Celestial navigation device maintenance", "Celestial navigation upkeep notes.", "celestial navigation"
@@ -38,7 +48,9 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 		words:                           queryVector(),
 	}}
 	trace := &searchPlanTrace{}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: trace})
+	residency := NewMeaningVectorResidency()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: trace, meaningVectors: residency})
+	served.meaningArmsInline = true
 	createInteractionIssue(t, handler, "PLAN", title, spec)
 	processAllPending(t, database, embedder)
 	// Settled first, so nothing writes the issue or its spec between a search and its explain, and
@@ -51,15 +63,28 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 		request SearchPlanRequest
 		// seen is the parameter the statement binds the acting credential at; the viewer follows it.
 		seen int
+		// warm is whether a pass has read PLAN's partition before the search; vectors whether the
+		// search runs the vector forms (+vectors). PLAN holds fewer copies of a kind than
+		// store.MeaningVectorExactWindows, so a search of documents reads it exactly, warm or not.
+		warm, vectors bool
 	}{
 		{"issues by meaning", url.Values{"q": {words}, "kind": {"issue"}},
-			SearchPlanRequest{Words: words, Kind: "issue", Vector: queryVector(), Embedder: embedder.Identity()}, searchMeaningSeenParam},
+			SearchPlanRequest{Words: words, Kind: "issue", Vector: queryVector(), Embedder: embedder.Identity(), MeaningVectorArms: true}, searchMeaningSeenParam, false, false},
 		{"issues by keywords alone", url.Values{"q": {words}, "kind": {"issue"}, "keywords_only": {"true"}},
-			SearchPlanRequest{Words: words, Kind: "issue", KeywordsOnly: true}, searchSeenParam},
+			SearchPlanRequest{Words: words, Kind: "issue", KeywordsOnly: true, MeaningVectorArms: true}, searchSeenParam, false, false},
 		{"documents by meaning", url.Values{"q": {words}, "kind": {"document"}},
-			SearchPlanRequest{Words: words, Kind: "document", Vector: queryVector(), Embedder: embedder.Identity()}, searchMeaningSeenParam},
+			SearchPlanRequest{Words: words, Kind: "document", Vector: queryVector(), Embedder: embedder.Identity(), MeaningVectorArms: true}, searchMeaningSeenParam, false, true},
+		{"documents by meaning, PLAN's graph warm", url.Values{"q": {words}, "kind": {"document"}},
+			SearchPlanRequest{Words: words, Kind: "document", Vector: queryVector(), Embedder: embedder.Identity(), MeaningVectorArms: true}, searchMeaningSeenParam, true, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			if row.warm {
+				graphs(t, database)
+				residency.Prewarm(t.Context(), database, time.Minute)
+				if warm := residency.Warm(); !slices.Contains(warm, "PLAN") {
+					t.Fatalf("the pass holds %v warm, not PLAN, so the search walks no graph", warm)
+				}
+			}
 			target := "/api/v2/search-results?" + row.query.Encode()
 			mark := trace.mark()
 			id := searchIDOf(t, target, serveSearch(handler, searchAs(target, "alice", "")))
@@ -75,11 +100,24 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 				t.Errorf("the search's transaction ran %q first, want the settings ExplainSearch answers, %q", opened, settings)
 			}
 			requireSearchPlanArguments(t, statement.arguments, plan.Arguments, row.seen)
-			// The BM25 read's answer is four arrays after the statement's own arguments, and the
-			// capped count's answer follows them where the count ran (countBM25,
-			// searchBM25StatementArguments). A read that found nothing binds four empty arrays,
-			// which would hold neither read to the other.
+			// The BM25 read's answer is four arrays after the statement's own arguments, the capped
+			// count's answer follows them where the count ran (countBM25,
+			// searchBM25StatementArguments), and what the vector arms reach comes last where the search
+			// runs them (meaningVectorReach.arguments: the document arm's walked and exact projects, the
+			// comment arm's, and whether it reads the comments of no project). A read that found nothing
+			// binds four empty arrays, which would hold neither read to the other.
 			answer := plan.Arguments
+			if row.vectors {
+				reached := len(meaningVectorReach{noProject: true}.arguments())
+				if len(answer) < reached {
+					t.Fatalf("ExplainSearch binds %d arguments, fewer than what the vector arms reach", len(answer))
+				}
+				reach, p := answer[len(answer)-reached:], meaningVectorParams{first: 1}
+				if exact, _ := reach[p.exact(&meaningVectorDocumentArm)-1].([]string); !slices.Contains(exact, "PLAN") {
+					t.Fatalf("ExplainSearch binds the document arm's exact projects %s, without PLAN", searchPlanValue(reach[p.exact(&meaningVectorDocumentArm)-1]))
+				}
+				answer = answer[:len(answer)-reached]
+			}
 			if len(answer) > 0 {
 				if _, counted := answer[len(answer)-1].(int64); counted {
 					answer = answer[:len(answer)-1]
@@ -94,6 +132,9 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 			if record := oneSearchRecord(t, database, "id = $1::uuid", id); plan.Shape != record.Shape {
 				t.Errorf("ExplainSearch answers the shape %q, and the search's record names %q", plan.Shape, record.Shape)
 			}
+			if vectors := strings.HasSuffix(plan.Shape, searchShapeVectors); vectors != row.vectors {
+				t.Errorf("ExplainSearch answers the shape %q, which runs the vector arms: %t; want %t", plan.Shape, vectors, row.vectors)
+			}
 			var root map[string]json.RawMessage
 			if err := json.Unmarshal(explaintest.OnePlan(t, plan.Plan), &root); err != nil {
 				t.Fatalf("decode the plan's root: %v", err)
@@ -103,6 +144,32 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 			}
 		})
 	}
+	// A server with the arms off (DISPATCH_MEANING_VECTOR_ARMS off) sends the set's own forms for a
+	// search of documents, so ExplainSearch asked for such a server explains them, on the same
+	// database where the rows above explained the vector forms: the same request with
+	// MeaningVectorArms set is the control.
+	t.Run("documents by meaning, the arms off", func(t *testing.T) {
+		request := SearchPlanRequest{Words: words, Kind: "document", Vector: queryVector(), Embedder: embedder.Identity()}
+		off, err := ExplainSearch(t.Context(), database.Pool, request)
+		if err != nil {
+			t.Fatalf("ExplainSearch with the arms off: %v", err)
+		}
+		request.MeaningVectorArms = true
+		on, err := ExplainSearch(t.Context(), database.Pool, request)
+		if err != nil {
+			t.Fatalf("ExplainSearch with the arms on: %v", err)
+		}
+		documents, _ := parseSearchKinds([]string{"document"})
+		own, _ := meaningStatementFor(&documents.statements().searchMeaningForms, "", false, false)
+		if off.Shape != searchShapeMeaningEvery || off.Statement != own {
+			t.Errorf("with the arms off ExplainSearch answers the shape %q and the set's own form %t, want %q and the own form",
+				off.Shape, off.Statement == own, searchShapeMeaningEvery)
+		}
+		if on.Shape != searchShapeMeaningEvery+searchShapeVectors || on.Statement == own {
+			t.Errorf("control: with the arms on ExplainSearch answers the shape %q and the set's own form %t, want %q and a vector form",
+				on.Shape, on.Statement == own, searchShapeMeaningEvery+searchShapeVectors)
+		}
+	})
 }
 
 // TestExplainSearchRefusesARequestNoSearchTakes holds ExplainSearch to refusing, before it opens a
