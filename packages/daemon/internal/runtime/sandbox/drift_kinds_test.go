@@ -472,7 +472,7 @@ func TestAPodAboveTheDaemonHasNoFloorKind(t *testing.T) {
 // under a floor at the first floor, which a pod with no record counts as made at, it gives neither
 // the floor kind nor the kind of a recorded shape that cannot be read. (Under the shipped floor,
 // which stands above the first floor, such a pod is below the floor:
-// TestTheShippedFloorIsTheStableDeliveryID.)
+// TestTheShippedFloorIsTheRepositoryCacheTLS.)
 func TestAnOldRecordReadsAsNoRecord(t *testing.T) {
 	t.Parallel()
 	g, r2, loc := recordedAt(t, "", Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFirstFloor, FirstFloor: api.DaemonAPIFirstFloor})
@@ -510,23 +510,22 @@ func numberOfEntry(t *testing.T, slug string) int {
 }
 
 // Under the constants this change ships, the floor is the number this build gives contract entry
-// 20261215201949 (stable-delivery-id), above the first floor and at most DaemonAPIVersion. A pod
-// an older daemon made runs that daemon's worker shim, which forgets a delivery only at a refusal
-// and keeps no result, so under the task's one delivery id it would answer a provider error's
-// retry, or a send after a turn that ran none, from its record, and only the floor carries such a
-// pod to a new one. A pod with no record, a pod recorded at the first floor, a pod recorded at the
-// state-read-credential entry that held the floor before, and a pod recorded one below the entry,
-// as the daemon before it records its pods, give the floor kind; a pod recorded at the entry gives
-// none.
-func TestTheShippedFloorIsTheStableDeliveryID(t *testing.T) {
+// 20261219121232 (repository-cache-tls), above the first floor and at most DaemonAPIVersion. A pod
+// an older daemon made runs a workspace-init that reaches its repository cache over plain HTTP with
+// no CA, which the cache no longer answers, so a pod whose clone is not whole fails its init when
+// it runs again, and only the floor carries such a pod to a new one. A pod with no record, a pod
+// recorded at the first floor, a pod recorded at the stable-delivery-id entry that held the floor
+// before, and a pod recorded one below the entry, as the daemon before it records its pods, give
+// the floor kind; a pod recorded at the entry gives none.
+func TestTheShippedFloorIsTheRepositoryCacheTLS(t *testing.T) {
 	t.Parallel()
 	const first = 293
-	entry := numberOfEntry(t, "stable-delivery-id")
+	entry := numberOfEntry(t, "repository-cache-tls")
 	if floor := api.DaemonAPIFloor(); floor != entry || floor <= first || floor > api.DaemonAPIVersion() || api.DaemonAPIFirstFloor != first {
-		t.Fatalf("the shipped floor is %d, the stable-delivery-id entry %d, the first floor %d and the daemon %d; want the floor at that entry, above the first floor %d and at most the daemon",
+		t.Fatalf("the shipped floor is %d, the repository-cache-tls entry %d, the first floor %d and the daemon %d; want the floor at that entry, above the first floor %d and at most the daemon",
 			floor, entry, api.DaemonAPIFirstFloor, api.DaemonAPIVersion(), first)
 	}
-	before := numberOfEntry(t, "state-read-credential")
+	before := numberOfEntry(t, "stable-delivery-id")
 	for contract, below := range map[string]bool{"": true, strconv.Itoa(first): true, strconv.Itoa(before): true, strconv.Itoa(entry - 1): true, strconv.Itoa(entry): false} {
 		g, r2, loc := recordedAt(t, contract, shippedContracts)
 		if got := floorReasons(driftReasonsOf(t, g, r2, loc)); (len(got) == 1) != below {

@@ -101,6 +101,7 @@ go_test(
         "agent_dirs_test.go",
         "boundary_test.go",
         "busy_test.go",
+        "cache_tls_test.go",
         "claims_reads_test.go",
         "claude_plugins_test.go",
         "cleanup_test.go",

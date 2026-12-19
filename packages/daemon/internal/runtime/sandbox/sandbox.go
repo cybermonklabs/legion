@@ -327,8 +327,11 @@ type Runtime struct {
 	// cacheHealth is each Ready cache's last health read (readCacheHealth), by its Sandbox's name.
 	cacheHealth map[string]cacheHealthRead
 	// cacheBearers is each cache's bearer token as its Secret last held it (writeCacheSecret), by its
-	// Sandbox's name: what the health read presents, and what an issue pod's Secret is given.
+	// Sandbox's name: what an issue pod's Secret is given.
 	cacheBearers map[string]string
+	// cacheCAs is each cache's CA certificate, PEM, as its Secret last held it (writeCacheSecret), by
+	// its Sandbox's name: what an issue pod's Secret is given and what a health read trusts.
+	cacheCAs map[string][]byte
 }
 
 // New builds the runtime from opts, starts its Sandbox and pod informers for ctx's lifetime, and
@@ -588,7 +591,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
 		slotFences:  map[slotKey]*slotFence{},
 		cacheConfig: opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, paused: opts.Paused, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
-		cacheDial: (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
+		cacheDial: (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{}, cacheCAs: map[string][]byte{},
 	}
 	if len(r.agent) == 0 {
 		r.agent = []string{defaultAgent}

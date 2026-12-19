@@ -763,6 +763,7 @@ func TestIssuePodHasOneWorkspaceInitAndNoFeedMount(t *testing.T) {
 				"LEGION_PROVISION_TOKEN_FILE":        ProvisionDir + "/" + provisionTokenKey,
 				"LEGION_REPOSITORY_CACHE_URL":        l.cacheURL,
 				"LEGION_REPOSITORY_CACHE_TOKEN_FILE": ProvisionDir + "/" + cacheTokenKey,
+				"LEGION_REPOSITORY_CACHE_CA_FILE":    ProvisionDir + "/" + cacheCAKey,
 				"XDG_CONFIG_HOME":                    xdgConfigHome,
 				"XDG_CACHE_HOME":                     xdgCacheHome,
 				"XDG_DATA_HOME":                      xdgDataHome,

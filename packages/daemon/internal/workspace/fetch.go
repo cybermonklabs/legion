@@ -7,6 +7,8 @@ import (
 	"context"
 	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -79,7 +82,8 @@ type FetchRequest struct {
 }
 
 // CacheStream is the repository-cache input to one issue clone. The cache's bearer token is used
-// only for /packs and /tar; /healthz remains public. Bound limits the verification of what /tar
+// only for /packs and /tar; /healthz remains public. CA is the one CA the cache's certificate must
+// chain to, the pod's provisioning Secret's. Bound limits the verification of what /tar
 // streamed, counted from the stream's end; zero takes FetchTimeout. The attempt on the cache's
 // bucket holds BucketFetchTimeout of its own. Steps, when set, is the step clock of the provision
 // the fill is part of (remote.steps), on which StreamCache begins cache-wait, bucket-attempt,
@@ -91,6 +95,7 @@ type CacheStream struct {
 	Repo  ghrepo.Repository
 	URL   string
 	Token string
+	CA    *x509.CertPool
 	Log   func(string)
 	Clock Clock
 	Bound time.Duration
@@ -100,6 +105,8 @@ type CacheStream struct {
 	// its Client is always legion, its Start always Start, and its Stderr, where unset, the
 	// process's standard error.
 	tlsTimeouts tlstimeout.Recorder
+	// client is the one StreamCache asks the cache through (cacheClientFor).
+	client *http.Client
 }
 
 func (s CacheStream) bound() time.Duration {
@@ -151,6 +158,9 @@ func (r FetchRequest) bound() time.Duration {
 // needs. Either source leaves gitDir as /tar does: the cache's refs and its packs, each with its
 // index, and nothing else of the cache's.
 //
+// The cache is reached over TLS alone, trusting CA alone: a URL that is not https://, or a stream
+// with no CA, is refused before anything is asked.
+//
 // A cache that is not ready within CacheWaitTimeout, that refuses the pod's token or names another
 // repository (its /packs or its /tar), fails with ErrOutsideVolume, and so does a /tar the cache
 // does not answer. No failure of the bucket's is StreamCache's: each is the reason /tar fills the
@@ -162,6 +172,12 @@ func StreamCache(ctx context.Context, run Runner, stream CacheStream, gitDir str
 	if stream.URL == "" {
 		return StreamReport{}, OutsideVolume(errors.New("workspace repository cache URL is required"))
 	}
+	if parsed, err := url.Parse(stream.URL); err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+		return StreamReport{}, OutsideVolume(fmt.Errorf("the repository cache's address %s is not an https:// URL", stream.URL))
+	}
+	if stream.CA == nil {
+		return StreamReport{}, OutsideVolume(errors.New("workspace repository cache CA is required"))
+	}
 	if stream.Token == "" {
 		return StreamReport{}, OutsideVolume(errors.New("workspace repository cache token is required"))
 	}
@@ -171,6 +187,8 @@ func StreamCache(ctx context.Context, run Runner, stream CacheStream, gitDir str
 	if stream.Clock == nil {
 		return StreamReport{}, errors.New("workspace repository cache clock is required")
 	}
+	stream.client = cacheClientFor(stream.CA)
+	defer stream.client.CloseIdleConnections()
 	stream.Steps = StepsOf(stream.Steps)
 	stream.Steps.Begin("cache-wait")
 	if err := waitForCache(ctx, stream); err != nil {
@@ -608,10 +626,12 @@ func objectsSize(gitDir string) (int64, error) {
 	return size, err
 }
 
-// cacheClient reaches the repository cache directly, at the address it is given, the cache's
-// Service: no proxy the container's environment names stands between an issue pod and a pod of its
-// own namespace.
-var cacheClient = &http.Client{Transport: &http.Transport{Proxy: nil, ForceAttemptHTTP2: false}}
+// cacheClientFor reaches the repository cache directly, at the address it is given, the cache's
+// Service, over TLS trusting ca alone: no proxy the container's environment names stands between
+// an issue pod and a pod of its own namespace, and no CA but the cache's vouches for it.
+func cacheClientFor(ca *x509.CertPool) *http.Client {
+	return &http.Client{Transport: &http.Transport{Proxy: nil, ForceAttemptHTTP2: false, TLSClientConfig: &tls.Config{RootCAs: ca, MinVersion: tls.VersionTLS12}}}
+}
 
 // CachePoll is how long Fetch waits between two asks of a repository cache that is not ready.
 const CachePoll = 10 * time.Second
@@ -646,8 +666,8 @@ const FetchBudget = CacheWaitTimeout + BucketFetchTimeout + FetchTimeout + Fetch
 // 200 ready, logging what it answered whenever that changes and at least once a minute, and fails
 // with the last answer once a further ask would start past CacheWaitTimeout. Each ask is bounded
 // by cacheAsk, and by what remains of the wait, so the wait ends within it. An answer that names
-// another repository (askCache) fails it at once: no wait makes that right. The asks carry no
-// credential (cacheNotReady).
+// another repository (askCache), and a certificate the stream's CA does not vouch for, fail it at
+// once: no wait makes either right. The asks carry no credential (cacheNotReady).
 func waitForCache(ctx context.Context, request CacheStream) error {
 	deadline := request.Clock.Now().Add(CacheWaitTimeout)
 	var logged string
@@ -678,14 +698,17 @@ func waitForCache(ctx context.Context, request CacheStream) error {
 const cacheAsk = 30 * time.Second
 
 // cacheNotReady is why the repository cache is not ready to stream, or "" when its /healthz
-// answers 200 with ready set, within timeout; an answer askCache refuses is the error. The ask
-// carries no credential: the cache answers its health to anyone, and its token goes with the tar
-// alone (unpackCacheInto).
+// answers 200 with ready set, within timeout; an answer askCache refuses, and a certificate the
+// stream's CA does not vouch for, is the error. The ask carries no credential: the cache answers
+// its health to anyone, and its token goes with the tar alone (unpackCacheInto).
 func cacheNotReady(ctx context.Context, request CacheStream, timeout time.Duration) (string, error) {
 	bounded, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	response, err := askCache(bounded, request, "/healthz", false)
 	if response == nil {
+		if refused := (*tls.CertificateVerificationError)(nil); errors.As(err, &refused) {
+			return "", fmt.Errorf("the repository cache %s presents a certificate the pod's CA does not vouch for: %w", request.URL, err)
+		}
 		return err.Error(), nil
 	}
 	defer response.Body.Close()
@@ -726,7 +749,7 @@ func askCache(ctx context.Context, request CacheStream, path string, withToken b
 	if withToken {
 		ask.Header.Set("Authorization", "Bearer "+request.Token)
 	}
-	response, err := cacheClient.Do(ask)
+	response, err := request.client.Do(ask)
 	if err != nil {
 		return nil, err
 	}

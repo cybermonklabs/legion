@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  The repository cache serves every route over TLS alone, with a certificate for its Service
+  name that a CA of its own signs. The daemon keeps the CA and its key in the cache's Secret,
+  signs a new certificate under the same CA before the old one ends, and gives each issue pod
+  the CA under `LEGION_REPOSITORY_CACHE_CA`, which `workspace-init` reads from
+  `LEGION_REPOSITORY_CACHE_CA_FILE`; `LEGION_REPOSITORY_CACHE_URL` is now `https://`. The cache
+  also serves `lattice.objects.v1.Objects` over gRPC, which reads each object in chunks of at
+  most 1 MiB, hashed with SHA-1 collision detection as they are sent and the last held back until
+  the object's bytes give its id, and `POST /v1/independent`, both behind its bearer token. The
+  daemon API floor rises to `repository-cache-tls`, so issue pods made before
+  it are replaced.
+time: 2026-12-19T12:20:35Z
+custom:
+  Issue: INFRA-759

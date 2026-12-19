@@ -90,7 +90,7 @@ func TestIssuePodInitializesTheCloneWithoutSnapshottingMissingFiles(t *testing.T
 			cache := &fakeCache{body: cacheTar(t, cacheOf(t, run.remote))}
 			req := provisionRequest(t)
 			req.DefaultBranch = defaultBranch
-			req.Source = ForIssuePod(staticToken(testInstallationToken), t.TempDir(), cache.serve(t), testCacheToken, newTestClock(), 0, nil, req.Log)
+			req.Source = ForIssuePod(staticToken(testInstallationToken), t.TempDir(), cache.serve(t), testCacheToken, testCacheCA(), newTestClock(), 0, nil, req.Log)
 
 			working, err := Provision(testwait.Context(t), run, req)
 			if err != nil {

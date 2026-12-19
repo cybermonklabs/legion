@@ -31,12 +31,13 @@ func newWorkspaceCacheCommand(stdout, stderr io.Writer, ws workspaceProcess) *co
 
 // workspaceCache is a cache pod's one process (repocache.Serve): it reads --repo before anything
 // else, then checks the rest of its input — the root, the refresh, the provisioning token, the
-// bearer token its clients present (LEGION_REPOSITORY_CACHE_TOKEN_FILE), the git origin it fetches
-// from (workspace.GitOriginFrom: GitHub where its pod is told none), git on PATH — before it
-// listens, runs git or touches its root, so a refusal leaves the volume as it was. It runs until
-// its context ends, each log line on stdout, and its HTTP server's errors on stderr, which passes
-// the URL rule (newRoot). What it reads of its process it reads from ws, except the variables that
-// Google's clients read from the process's own environment when the cache opens its bucket, such as
+// bearer token its clients present (LEGION_REPOSITORY_CACHE_TOKEN_FILE), its serving certificate
+// and key (repocache.TLSCertFileEnv, repocache.TLSKeyFileEnv), the git origin it fetches from
+// (workspace.GitOriginFrom: GitHub where its pod is told none), git on PATH — before it listens,
+// runs git or touches its root, so a refusal leaves the volume as it was. It runs until its context
+// ends, each log line on stdout, and its HTTP server's errors on stderr, which passes the URL rule
+// (newRoot). What it reads of its process it reads from ws, except the variables that Google's
+// clients read from the process's own environment when the cache opens its bucket, such as
 // STORAGE_EMULATOR_HOST (repocache's openBucketAt) and GCE_METADATA_HOST (the metadata client).
 //
 // Where LEGION_REPOSITORY_CACHE_BUCKET (repocache.BucketEnv) is set and not empty, the cache keeps
@@ -63,6 +64,14 @@ func workspaceCache(ctx context.Context, ws workspaceProcess, repo, root, listen
 	if err != nil {
 		return err
 	}
+	certFile, err := ws.secretFile(repocache.TLSCertFileEnv)
+	if err != nil {
+		return err
+	}
+	keyFile, err := ws.secretFile(repocache.TLSKeyFileEnv)
+	if err != nil {
+		return err
+	}
 	origin, err := workspace.GitOriginFrom(ws.lookup)
 	if err != nil {
 		return err
@@ -73,9 +82,11 @@ func workspaceCache(ctx context.Context, ws workspaceProcess, repo, root, listen
 	}
 	return repocache.Serve(ctx, repocache.Options{
 		Repo: repository, Origin: origin, Root: root, TokenFile: tokenFile, CacheTokenFile: bearerFile, CredentialDir: ws.tempDir(), Refresh: refresh, Listen: listen,
-		Bucket:   ws.getenv(repocache.BucketEnv),
-		Log:      func(line string) { fmt.Fprintln(stdout, "workspace-init cache: "+line) },
-		Run:      ws.runner(programbound.Of(&commandBudget), tools),
-		ErrorLog: log.New(stderr, "", log.LstdFlags),
+		Bucket:      ws.getenv(repocache.BucketEnv),
+		Log:         func(line string) { _, _ = fmt.Fprintln(stdout, "workspace-init cache: "+line) },
+		Run:         ws.runner(programbound.Of(&commandBudget), tools),
+		ErrorLog:    log.New(stderr, "", log.LstdFlags),
+		Git:         tools["git"],
+		TLSCertFile: certFile, TLSKeyFile: keyFile,
 	})
 }

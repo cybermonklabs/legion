@@ -455,19 +455,19 @@ func (issuePod) initVolumes(r *Runtime, l launch) []corev1.Volume {
 
 // provisionItems are the items of a provisioning Secret's volume, an issue pod's (initVolumes) and
 // a repository cache's (cachePodTemplate): the provisioning token, the repository cache's bearer
-// token and, where one is configured, the git origin's CA bundle (gitOriginItems), each at its
-// key's name.
+// token and the CA its serving certificate chains to, and, where one is configured, the git
+// origin's CA bundle (gitOriginItems), each at its key's name.
 func (r *Runtime) provisionItems() []corev1.KeyToPath {
 	return append([]corev1.KeyToPath{
-		{Key: provisionTokenKey, Path: provisionTokenKey}, {Key: cacheTokenKey, Path: cacheTokenKey},
+		{Key: provisionTokenKey, Path: provisionTokenKey}, {Key: cacheTokenKey, Path: cacheTokenKey}, {Key: cacheCAKey, Path: cacheCAKey},
 	}, r.gitOriginItems()...)
 }
 
 // provisionData is the data of a provisioning Secret, an issue pod's (issuePod.provision) and a
-// repository cache's (writeCacheSecret): token, the repository cache's bearer token and, where one
-// is configured, the git origin's CA bundle (withGitOriginCA).
-func (r *Runtime) provisionData(token, bearer string) map[string][]byte {
-	return r.withGitOriginCA(map[string][]byte{provisionTokenKey: []byte(token), cacheTokenKey: []byte(bearer)})
+// repository cache's (writeCacheSecret): token, the repository cache's bearer token and its CA
+// certificate, and, where one is configured, the git origin's CA bundle (withGitOriginCA).
+func (r *Runtime) provisionData(token, bearer string, ca []byte) map[string][]byte {
+	return r.withGitOriginCA(map[string][]byte{provisionTokenKey: []byte(token), cacheTokenKey: []byte(bearer), cacheCAKey: ca})
 }
 
 // launcherContainer is an issue pod's one container, `roles`: `legion launcher` in its roles-dir
@@ -748,7 +748,8 @@ func ghAgentEnv(l launch) []corev1.EnvVar {
 // provision is what a new issue pod needs before it starts: it mints the provisioning token for
 // the repository, makes sure the repository has its cache (EnsureRepositoryCache: one a sweep has
 // not made yet is made now), waits until the cache's Service is its own (awaitCacheService), and
-// writes the token to the pod's init-only provisioning Secret with the cache's bearer token.
+// writes the token to the pod's init-only provisioning Secret with the cache's bearer token and
+// the CA its serving certificate chains to.
 // Workspace-init waits for the cache to be ready itself and fills the clone from it. Provision
 // waits on no other pod, the cache included, and the issue's clone lives on the pod's own disk,
 // which no other pod mounts. A cache that cannot be made, or whose Service is not its own by the
@@ -772,14 +773,14 @@ func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox
 	if err := r.awaitCacheService(ctx, l.spec.Repository, cache); err != nil {
 		return err
 	}
-	bearer := r.cacheBearer(cache.Name)
-	if bearer == "" {
-		return fmt.Errorf("the repository cache %s of %s holds no token", cache.Name, l.spec.Repository)
+	bearer, ca := r.cacheBearer(cache.Name), r.cacheCA(cache.Name)
+	if bearer == "" || len(ca) == 0 {
+		return fmt.Errorf("the repository cache %s of %s holds no token or no CA", cache.Name, l.spec.Repository)
 	}
 	if err := r.upsertSecret(ctx, corev1.Secret{
 		ObjectMeta: r.secretMeta(s, *l, secretName(s.Name)),
 		Type:       corev1.SecretTypeOpaque,
-		Data:       r.provisionData(token, bearer),
+		Data:       r.provisionData(token, bearer, ca),
 	}); err != nil {
 		return fmt.Errorf("write its provisioning secret: %w", err)
 	}

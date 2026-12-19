@@ -337,7 +337,7 @@ func (v *issueVolume) cacheTarServer(t *testing.T, fault cacheFault) (string, in
 	}
 	body := stream.Bytes()
 	waited := false
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(workspace.CacheRepositoryHeader, winitRepo)
 		switch r.URL.Path {
 		case "/healthz":
@@ -372,6 +372,7 @@ func (v *issueVolume) cacheTarServer(t *testing.T, fault cacheFault) (string, in
 		}
 	}))
 	t.Cleanup(server.Close)
+	v.trustServer(t, server)
 	return server.URL, len(body)
 }
 
@@ -724,16 +725,16 @@ func TestWorkspaceInitRefusesBeforeTouchingTheVolume(t *testing.T) {
 			},
 		},
 		{
-			name: "a LEGION_REPOSITORY_CACHE_URL that is not an http URL",
-			env:  func(t *testing.T, v *issueVolume) { v.env[cacheURLEnv] = "10.0.0.5:8418" },
+			name: "a LEGION_REPOSITORY_CACHE_URL that is not an https URL",
+			env:  func(t *testing.T, v *issueVolume) { v.env[cacheURLEnv] = "http://10.0.0.5:8418" },
 			code: 3,
 			says: func(*issueVolume) string {
-				return `LEGION_REPOSITORY_CACHE_URL must be an http:// URL (got "10.0.0.5:8418")`
+				return `LEGION_REPOSITORY_CACHE_URL must be an https:// URL (got "http://10.0.0.5:8418")`
 			},
 		},
 		{
 			name: "a LEGION_REPOSITORY_CACHE_URL with no LEGION_REPOSITORY_CACHE_TOKEN_FILE",
-			env:  func(t *testing.T, v *issueVolume) { v.env[cacheURLEnv] = "http://10.0.0.5:8418" },
+			env:  func(t *testing.T, v *issueVolume) { v.env[cacheURLEnv] = "https://10.0.0.5:8418" },
 			code: 3,
 			says: func(*issueVolume) string {
 				return "LEGION_REPOSITORY_CACHE_TOKEN_FILE is not set: a repository cache needs its token"
@@ -742,11 +743,32 @@ func TestWorkspaceInitRefusesBeforeTouchingTheVolume(t *testing.T) {
 		{
 			name: "a cache token file that is blank",
 			env: func(t *testing.T, v *issueVolume) {
-				v.env[cacheURLEnv] = "http://10.0.0.5:8418"
+				v.env[cacheURLEnv] = "https://10.0.0.5:8418"
 				v.env[repocache.CacheTokenFileEnv] = writeCacheToken(t, "\n")
 			},
 			code: 3,
 			says: func(*issueVolume) string { return "LEGION_REPOSITORY_CACHE_TOKEN_FILE names " },
+		},
+		{
+			name: "a LEGION_REPOSITORY_CACHE_URL with no LEGION_REPOSITORY_CACHE_CA_FILE",
+			env: func(t *testing.T, v *issueVolume) {
+				v.env[cacheURLEnv] = "https://10.0.0.5:8418"
+				v.env[repocache.CacheTokenFileEnv] = writeCacheToken(t, cmdCacheToken)
+			},
+			code: 3,
+			says: func(*issueVolume) string {
+				return "LEGION_REPOSITORY_CACHE_CA_FILE is not set: a repository cache needs the CA its certificate chains to"
+			},
+		},
+		{
+			name: "a cache CA file that holds no CA certificate",
+			env: func(t *testing.T, v *issueVolume) {
+				v.env[cacheURLEnv] = "https://10.0.0.5:8418"
+				v.env[repocache.CacheTokenFileEnv] = writeCacheToken(t, cmdCacheToken)
+				v.env[repocache.CacheCAFileEnv] = writeCacheToken(t, "not a certificate\n")
+			},
+			code: 3,
+			says: func(*issueVolume) string { return "the repository cache's CA is not one PEM certificate" },
 		},
 		{
 			name: "no git on PATH",
@@ -1775,8 +1797,9 @@ func TestWorkspaceInitProvisionWritesNoURLCredentials(t *testing.T) {
 	// An address nothing listens on, so every ask of the cache fails at its dial.
 	cache := testport.Refused(t)
 	v.provisionEnv()
-	v.env[cacheURLEnv] = "http://legion-reader@" + cache + "/widgets?token=planted-query-token-7"
+	v.env[cacheURLEnv] = "https://legion-reader@" + cache + "/widgets?token=planted-query-token-7"
 	v.env[repocache.CacheTokenFileEnv] = writeCacheToken(t, cmdCacheToken)
+	v.cacheTLS(t)
 	clock := v.instantClock()
 
 	code, stdout, stderr := v.answered(t, "the provisioning of LEGION-42", v.args("LEGION-42"))

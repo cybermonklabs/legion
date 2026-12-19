@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,6 +35,51 @@ func writeCacheToken(t *testing.T, body string) string {
 		t.Fatal(err)
 	}
 	return file
+}
+
+// cacheTLS writes TLS material for 127.0.0.1, the address a test's cache listens on, and points the
+// volume's environment at it: the cache's certificate and key, and the CA file a provision trusts.
+func (v *issueVolume) cacheTLS(t *testing.T) {
+	t.Helper()
+	m, err := repocache.NewTLS(time.Now(), "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for variable, body := range map[string][]byte{repocache.TLSCertFileEnv: m.Cert, repocache.TLSKeyFileEnv: m.Key, repocache.CacheCAFileEnv: m.CA} {
+		file := filepath.Join(dir, variable)
+		if err := os.WriteFile(file, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		v.env[variable] = file
+	}
+}
+
+// trustServer writes the certificate server presents, a self-signed CA, into the file the volume's
+// repocache.CacheCAFileEnv names, as an issue pod's provisioning Secret holds its cache's CA.
+func (v *issueVolume) trustServer(t *testing.T, server *httptest.Server) {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v.env[repocache.CacheCAFileEnv] = file
+}
+
+// cacheClient is a client that trusts the CA the volume's repocache.CacheCAFileEnv names.
+func (v *issueVolume) cacheClient(t *testing.T) *http.Client {
+	t.Helper()
+	ca, err := os.ReadFile(v.env[repocache.CacheCAFileEnv])
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := repocache.CAPool(ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}
+	t.Cleanup(transport.CloseIdleConnections)
+	return &http.Client{Transport: transport}
 }
 
 // cacheArgs are a cache pod's container's: the volume's root, and an address of the test's own.
@@ -129,6 +177,18 @@ func TestWorkspaceInitCacheRefusesBeforeServing(t *testing.T) {
 			says: func(*issueVolume) string { return "git is not on PATH" },
 		},
 		{
+			name: "no serving certificate",
+			env:  func(t *testing.T, v *issueVolume) { delete(v.env, repocache.TLSCertFileEnv) },
+			code: 1,
+			says: func(*issueVolume) string { return repocache.TLSCertFileEnv + " is not set" },
+		},
+		{
+			name: "no serving certificate's key",
+			env:  func(t *testing.T, v *issueVolume) { delete(v.env, repocache.TLSKeyFileEnv) },
+			code: 1,
+			says: func(*issueVolume) string { return repocache.TLSKeyFileEnv + " is not set" },
+		},
+		{
 			name: "an unknown flag",
 			args: func(v *issueVolume) []string { return append(v.cacheArgs(), "--unused-option", v.root) },
 			code: 2,
@@ -145,6 +205,7 @@ func TestWorkspaceInitCacheRefusesBeforeServing(t *testing.T) {
 			v := newIssueVolume(t).withRemote(t, "main")
 			v.env["LEGION_PROVISION_TOKEN_FILE"] = v.token
 			v.env["LEGION_REPOSITORY_CACHE_TOKEN_FILE"] = writeCacheToken(t, cmdCacheToken)
+			v.cacheTLS(t)
 			if tc.env != nil {
 				tc.env(t, v)
 			}
@@ -182,6 +243,7 @@ func TestWorkspaceInitCacheExitsOneWhenGitHubRefusesItsFirstClone(t *testing.T) 
 	attempts := v.failFetches(t, 128, "remote: Write access to repository not granted.\nfatal: unable to access 'https://github.com/acme/widgets/': The requested URL returned error: 403\n")
 	v.env["LEGION_PROVISION_TOKEN_FILE"] = v.token
 	v.env["LEGION_REPOSITORY_CACHE_TOKEN_FILE"] = writeCacheToken(t, cmdCacheToken)
+	v.cacheTLS(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var stdout, stderr lockedBuffer
@@ -212,6 +274,8 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 	v := newIssueVolume(t).withRemote(t, "main")
 	v.env["LEGION_PROVISION_TOKEN_FILE"] = v.token
 	v.env["LEGION_REPOSITORY_CACHE_TOKEN_FILE"] = writeCacheToken(t, cmdCacheToken+"\n")
+	v.cacheTLS(t)
+	client := v.cacheClient(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var stdout, stderr lockedBuffer
@@ -239,11 +303,11 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 	readyCtx, readyCancel := context.WithTimeout(context.Background(), wait)
 	defer readyCancel()
 	if !testwait.Holds(wait, 20*time.Millisecond, func() bool {
-		request, err := http.NewRequestWithContext(readyCtx, http.MethodGet, "http://"+address+"/healthz", nil)
+		request, err := http.NewRequestWithContext(readyCtx, http.MethodGet, "https://"+address+"/healthz", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		response, err := http.DefaultClient.Do(request)
+		response, err := client.Do(request)
 		if err != nil {
 			t.Fatalf("GET /healthz: %v (each read's bound ends %s before the test binary's deadline); stdout %q, stderr %q", err, 30*time.Second, stdout.String(), stderr.String())
 		}
@@ -293,9 +357,9 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 // placeholder bucket the double's fixtures name.
 const cmdTestBucket = "example-legion-packs"
 
-// cacheGet is GET url, presenting bearer where it is not empty, within ctx: the status, the
-// headers and the body read whole.
-func cacheGet(t *testing.T, ctx context.Context, url, bearer string) (int, http.Header, []byte) {
+// cacheGet is GET url through client, presenting bearer where it is not empty, within ctx: the
+// status, the headers and the body read whole.
+func cacheGet(t *testing.T, ctx context.Context, client *http.Client, url, bearer string) (int, http.Header, []byte) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -304,7 +368,7 @@ func cacheGet(t *testing.T, ctx context.Context, url, bearer string) (int, http.
 	if bearer != "" {
 		request.Header.Set("Authorization", "Bearer "+bearer)
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		t.Fatalf("GET %s: %v", request.URL.Path, err)
 	}
@@ -340,7 +404,7 @@ func TestWorkspaceInitCacheUsesTheBucketWhenSet(t *testing.T) {
 			ctx := testwait.Context(t)
 			var addresses []string
 			if tc.bucket {
-				status, _, body := cacheGet(t, ctx, cache.base+"/packs", cmdCacheToken)
+				status, _, body := cacheGet(t, ctx, cache.client, cache.base+"/packs", cmdCacheToken)
 				if status != http.StatusOK {
 					t.Fatalf("/packs answered %d, not 200: %s; stdout %q, stderr %q", status, body, cache.stdout.String(), cache.stderr.String())
 				}
@@ -350,14 +414,14 @@ func TestWorkspaceInitCacheUsesTheBucketWhenSet(t *testing.T) {
 				}
 				for _, object := range objects {
 					addresses = append(addresses, object.URL)
-					status, _, got := cacheGet(t, ctx, object.URL, "")
+					status, _, got := cacheGet(t, ctx, cache.client, object.URL, "")
 					sum := sha256.Sum256(got)
 					if status != http.StatusOK || int64(len(got)) != object.Size || hex.EncodeToString(sum[:]) != object.SHA256 {
 						t.Errorf("the signed download of %s answered %d and %d bytes, not 200 and the %d bytes of SHA-256 %s", object.Name, status, len(got), object.Size, object.SHA256)
 					}
 				}
 			} else {
-				status, header, body := cacheGet(t, ctx, cache.base+"/packs", cmdCacheToken)
+				status, header, body := cacheGet(t, ctx, cache.client, cache.base+"/packs", cmdCacheToken)
 				if status != http.StatusNotFound || header.Get(workspace.CacheRepositoryHeader) != "" {
 					t.Errorf("/packs with no bucket answered %d naming %q: %s; want the mux's 404 naming nothing", status, header.Get(workspace.CacheRepositoryHeader), body)
 				}

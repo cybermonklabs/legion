@@ -2,6 +2,7 @@ package repocache
 
 import (
 	"context"
+	"crypto/x509"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -86,14 +87,16 @@ func TestACheckOfTheWholeHistoryHoldsNoReadiness(t *testing.T) {
 	}
 }
 
-// fill is an issue pod's fill of a clone from the cache c serves at url, with a runner of its own:
-// its report, and how many `git fsck` it ran.
-func fill(t *testing.T, remote, url string) (workspace.StreamReport, int, error) {
+// fill is an issue pod's fill of a clone from the cache c serves over TLS at server, trusting
+// server's certificate, with a runner of its own: its report, and how many `git fsck` it ran.
+func fill(t *testing.T, remote string, server *httptest.Server) (workspace.StreamReport, int, error) {
 	t.Helper()
 	pod := newTestRunner(t, remote)
 	gitDir := filepath.Join(t.TempDir(), "widgets.git")
+	ca := x509.NewCertPool()
+	ca.AddCert(server.Certificate())
 	report, err := workspace.StreamCache(context.Background(), pod, workspace.CacheStream{
-		Repo: ghrepo.MustParse("acme/widgets"), URL: url, Token: testCacheToken,
+		Repo: ghrepo.MustParse("acme/widgets"), URL: server.URL, Token: testCacheToken, CA: ca,
 		Log: func(string) {}, Clock: clock.Real(), Bound: workspace.FetchTimeout,
 	}, gitDir)
 	if err == nil {
@@ -120,7 +123,7 @@ func TestTheCacheChecksItsHistoryOnceAndVouchesForIt(t *testing.T) {
 	log := &syncLog{}
 	opts.Log = log.log
 	c := cacheOn(t, opts)
-	server := httptest.NewServer(c.handler())
+	server := httptest.NewTLSServer(c.handler())
 	t.Cleanup(server.Close)
 	ctx := context.Background()
 
@@ -131,7 +134,7 @@ func TestTheCacheChecksItsHistoryOnceAndVouchesForIt(t *testing.T) {
 	if first == nil || !checkedLine(log.all(), c.dir, "the whole history") {
 		t.Fatalf("the first refresh recorded %+v and logged %q, want the whole history checked", first, log.all())
 	}
-	report, checks, err := fill(t, remote, server.URL)
+	report, checks, err := fill(t, remote, server)
 	if err != nil || report.VouchedHistory != first.Digest || checks != 0 {
 		t.Fatalf("the fill reported %q, ran git fsck %d times, failed %v; want the vouched %s and no fsck", report.VouchedHistory, checks, err, first.Digest)
 	}
@@ -145,7 +148,7 @@ func TestTheCacheChecksItsHistoryOnceAndVouchesForIt(t *testing.T) {
 	if second == nil || second.Digest == first.Digest || !checkedLine(log.all(), c.dir, "since "+first.Digest) || run.ran("fsck") != fscks {
 		t.Fatalf("after a fetch the cache recorded %+v, ran git fsck %d more times and logged %q; want only what the fetch added checked", second, run.ran("fsck")-fscks, log.all())
 	}
-	if report, checks, err := fill(t, remote, server.URL); err != nil || report.VouchedHistory != second.Digest || checks != 0 {
+	if report, checks, err := fill(t, remote, server); err != nil || report.VouchedHistory != second.Digest || checks != 0 {
 		t.Fatalf("the fill after the fetch reported %q, ran git fsck %d times, failed %v; want the vouched %s and no fsck", report.VouchedHistory, checks, err, second.Digest)
 	}
 
@@ -162,7 +165,7 @@ func TestTheCacheChecksItsHistoryOnceAndVouchesForIt(t *testing.T) {
 	if third == nil {
 		t.Fatalf("the due refresh recorded no checked history; it logged %q", log.all())
 	}
-	if report, checks, err := fill(t, remote, server.URL); err != nil || report.VouchedHistory != third.Digest || checks != 0 {
+	if report, checks, err := fill(t, remote, server); err != nil || report.VouchedHistory != third.Digest || checks != 0 {
 		t.Fatalf("the fill after the repack reported %q, ran git fsck %d times, failed %v; want the vouched %s and no fsck", report.VouchedHistory, checks, err, third.Digest)
 	}
 
@@ -195,7 +198,7 @@ func TestTheCacheVouchesForNoHistoryThatIsNotWhole(t *testing.T) {
 	log := &syncLog{}
 	opts.Log = log.log
 	c := cacheOn(t, opts)
-	server := httptest.NewServer(c.handler())
+	server := httptest.NewTLSServer(c.handler())
 	t.Cleanup(server.Close)
 	ctx := context.Background()
 	if err := tick(ctx, c); err != nil {
@@ -216,7 +219,7 @@ func TestTheCacheVouchesForNoHistoryThatIsNotWhole(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(opts.Root, verifiedHistoryFile)); !os.IsNotExist(err) {
 		t.Errorf("the record of the checked history is still on the volume (%v)", err)
 	}
-	response, err := http.DefaultClient.Do(tarRequest(t, server.URL))
+	response, err := server.Client().Do(tarRequest(t, server.URL))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +227,7 @@ func TestTheCacheVouchesForNoHistoryThatIsNotWhole(t *testing.T) {
 	if vouched := response.Header.Get(workspace.VerifiedHistoryHeader); vouched != "" {
 		t.Errorf("/tar vouched for %s", vouched)
 	}
-	if _, checks, err := fill(t, remote, server.URL); err == nil || !strings.Contains(err.Error(), "the repository cache's history is not whole") || checks != 1 {
+	if _, checks, err := fill(t, remote, server); err == nil || !strings.Contains(err.Error(), "the repository cache's history is not whole") || checks != 1 {
 		t.Fatalf("the fill ran git fsck %d times and answered %v, want one check that refuses the history", checks, err)
 	}
 }
@@ -310,7 +313,7 @@ func TestTheCacheVouchesOnlyForWhatTarStreams(t *testing.T) {
 			log := &syncLog{}
 			opts.Log = log.log
 			c := cacheOn(t, opts)
-			server := httptest.NewServer(c.handler())
+			server := httptest.NewTLSServer(c.handler())
 			t.Cleanup(server.Close)
 			ctx := context.Background()
 			if err := tick(ctx, c); err != nil {
@@ -325,10 +328,10 @@ func TestTheCacheVouchesOnlyForWhatTarStreams(t *testing.T) {
 			if got := c.verified.Load(); got != nil {
 				t.Fatalf("the cache recorded %+v for a history /tar does not stream whole; it logged %q", got, log.all())
 			}
-			if vouched := tarVouched(t, server.URL); vouched != "" {
+			if vouched := tarVouched(t, server); vouched != "" {
 				t.Errorf("/tar vouched for %s", vouched)
 			}
-			if _, checks, err := fill(t, remote, server.URL); err == nil || !strings.Contains(err.Error(), "the repository cache's history is not whole") || checks != 1 {
+			if _, checks, err := fill(t, remote, server); err == nil || !strings.Contains(err.Error(), "the repository cache's history is not whole") || checks != 1 {
 				t.Fatalf("the fill ran git fsck %d times and answered %v, want one check that refuses the history", checks, err)
 			}
 		})
@@ -344,7 +347,7 @@ func TestAFailedCheckSinceTheLastOneFallsBackToAWholeCheck(t *testing.T) {
 	log := &syncLog{}
 	opts.Log = log.log
 	c := cacheOn(t, opts)
-	server := httptest.NewServer(c.handler())
+	server := httptest.NewTLSServer(c.handler())
 	t.Cleanup(server.Close)
 	ctx := context.Background()
 	if err := tick(ctx, c); err != nil {
@@ -363,7 +366,7 @@ func TestAFailedCheckSinceTheLastOneFallsBackToAWholeCheck(t *testing.T) {
 	if got == nil || run.ran("fsck") != fscks+1 || !checkedLine(log.all(), c.dir, "the whole history") {
 		t.Fatalf("the cache recorded %+v, ran git fsck %d more times and logged %q; want the whole history checked and recorded", got, run.ran("fsck")-fscks, log.all())
 	}
-	if vouched := tarVouched(t, server.URL); vouched != got.Digest {
+	if vouched := tarVouched(t, server); vouched != got.Digest {
 		t.Errorf("/tar vouched for %q, want %s", vouched, got.Digest)
 	}
 }
@@ -431,35 +434,35 @@ func TestTarVouchesForNoSnapshotItHasNotChecked(t *testing.T) {
 	opts := testOptions(t, run)
 	opts.Log = (&syncLog{}).log
 	c := cacheOn(t, opts)
-	server := httptest.NewServer(c.handler())
+	server := httptest.NewTLSServer(c.handler())
 	t.Cleanup(server.Close)
 	ctx := context.Background()
 	if err := tick(ctx, c); err != nil {
 		t.Fatalf("first refresh: %v", err)
 	}
 	first := c.verified.Load()
-	if first == nil || tarVouched(t, server.URL) != first.Digest {
-		t.Fatalf("after the first check the cache recorded %+v and /tar vouched for %q", first, tarVouched(t, server.URL))
+	if first == nil || tarVouched(t, server) != first.Digest {
+		t.Fatalf("after the first check the cache recorded %+v and /tar vouched for %q", first, tarVouched(t, server))
 	}
 	advance(t, remote, "a fetch's worth")
 	if err := c.refresh(ctx); err != nil {
 		t.Fatalf("second refresh: %v", err)
 	}
-	if vouched := tarVouched(t, server.URL); vouched != "" {
+	if vouched := tarVouched(t, server); vouched != "" {
 		t.Fatalf("/tar vouched for %s before the new snapshot was checked", vouched)
 	}
 	c.checkHistory(ctx)
 	second := c.verified.Load()
-	if second == nil || second.Digest == first.Digest || tarVouched(t, server.URL) != second.Digest {
-		t.Fatalf("after the second check the cache recorded %+v and /tar vouched for %q", second, tarVouched(t, server.URL))
+	if second == nil || second.Digest == first.Digest || tarVouched(t, server) != second.Digest {
+		t.Fatalf("after the second check the cache recorded %+v and /tar vouched for %q", second, tarVouched(t, server))
 	}
 }
 
-// tarVouched is the digest GET <url>/tar names in workspace.VerifiedHistoryHeader, its answer read
-// whole.
-func tarVouched(t *testing.T, url string) string {
+// tarVouched is the digest GET <server>/tar names in workspace.VerifiedHistoryHeader, its answer
+// read whole.
+func tarVouched(t *testing.T, server *httptest.Server) string {
 	t.Helper()
-	response, err := http.DefaultClient.Do(tarRequest(t, url))
+	response, err := server.Client().Do(tarRequest(t, server.URL))
 	if err != nil {
 		t.Fatal(err)
 	}

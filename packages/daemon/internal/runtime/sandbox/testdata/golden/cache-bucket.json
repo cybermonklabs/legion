@@ -23,6 +23,7 @@
         },
         "labels": {
           "legion.dev/cache": "true",
+          "legion.dev/cache-tls": "true",
           "legion.dev/project": "legion"
         }
       },
@@ -61,6 +62,14 @@
                 "value": "/var/run/legion/provision/LEGION_REPOSITORY_CACHE_TOKEN"
               },
               {
+                "name": "LEGION_REPOSITORY_CACHE_TLS_CERT_FILE",
+                "value": "/var/run/legion/provision/LEGION_REPOSITORY_CACHE_TLS_CERT"
+              },
+              {
+                "name": "LEGION_REPOSITORY_CACHE_TLS_KEY_FILE",
+                "value": "/var/run/legion/provision/LEGION_REPOSITORY_CACHE_TLS_KEY"
+              },
+              {
                 "name": "LEGION_REPOSITORY_CACHE_BUCKET",
                 "value": "example-legion-packs"
               }
@@ -78,7 +87,8 @@
               "failureThreshold": 3,
               "httpGet": {
                 "path": "/readyz",
-                "port": 8418
+                "port": 8418,
+                "scheme": "HTTPS"
               },
               "periodSeconds": 10,
               "timeoutSeconds": 5
@@ -155,6 +165,18 @@
                 {
                   "key": "LEGION_REPOSITORY_CACHE_TOKEN",
                   "path": "LEGION_REPOSITORY_CACHE_TOKEN"
+                },
+                {
+                  "key": "LEGION_REPOSITORY_CACHE_CA",
+                  "path": "LEGION_REPOSITORY_CACHE_CA"
+                },
+                {
+                  "key": "LEGION_REPOSITORY_CACHE_TLS_CERT",
+                  "path": "LEGION_REPOSITORY_CACHE_TLS_CERT"
+                },
+                {
+                  "key": "LEGION_REPOSITORY_CACHE_TLS_KEY",
+                  "path": "LEGION_REPOSITORY_CACHE_TLS_KEY"
                 }
               ],
               "secretName": "legion-legion-cache-acme-widgets-d782c874-token"

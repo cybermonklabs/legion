@@ -1416,6 +1416,7 @@ func (r *Runtime) initEnvironment(l launch) []corev1.EnvVar {
 		{Name: "LEGION_PROVISION_TOKEN_FILE", Value: ProvisionDir + "/" + provisionTokenKey},
 		{Name: "LEGION_REPOSITORY_CACHE_URL", Value: l.cacheURL},
 		{Name: repocache.CacheTokenFileEnv, Value: ProvisionDir + "/" + cacheTokenKey},
+		{Name: repocache.CacheCAFileEnv, Value: ProvisionDir + "/" + cacheCAKey},
 	}, xdgEnvironment(), r.gitOriginEnvironment())
 }
 

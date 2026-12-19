@@ -29,17 +29,19 @@ import (
 
 // cacheStreamLine is workspace-init's line after it fills a clone from the repository cache: the
 // tar's bytes, the cache's address, and the bytes and refs GitHub's delta brought.
-var cacheStreamLine = regexp.MustCompile(`workspace-init: ([0-9,]+) bytes from the repository cache (http://\S+) in \S+, its history verified in \S+; ([0-9,]+) bytes from GitHub for the delta \(([0-9]+) refs?\)`)
+var cacheStreamLine = regexp.MustCompile(`workspace-init: ([0-9,]+) bytes from the repository cache (https://\S+) in \S+, its history verified in \S+; ([0-9,]+) bytes from GitHub for the delta \(([0-9]+) refs?\)`)
 
 // repository-cache: the cache the root's launch made (root-ready) is Ready as the runtime's stores
 // show it, at its Service, which the cluster holds as the controller made it — controlled by the
 // cache's Sandbox, selecting the hash of its name, and headless with no external name, the shape
 // the launch checked before telling
-// the root's pod the cache's address. Asked inside the cache's own pod, its /healthz answers with
-// no token, ready with a fetch no older than its refresh and two minutes, at the head GitHub named
-// for the repository's default branch at that fetch (headAtFetch), and its /tar refuses a request
-// without its token, 401 naming nothing, and answers its own token, which reaches curl on its
-// standard input (`-H @-`) from the file the pod mounts, never in a process's argv.
+// the root's pod the cache's address. Asked inside the cache's own pod, over TLS at its Service's
+// name, which resolves there to the pod itself, trusting the CA its Secret holds (cacheCurl), its
+// /healthz answers with no token, ready with a fetch no older than its refresh and two minutes, at
+// the head GitHub named for the repository's default branch at that fetch (headAtFetch), and its
+// /tar refuses a request without its token, 401 naming nothing, and answers its own token, which
+// reaches curl on its standard input (`-H @-`) from the file the pod mounts, never in a process's
+// argv.
 func (r *liveRig) checkRepositoryCache() error {
 	name := CacheSandboxName(r.env.project, r.env.repo)
 	status, err := r.awaitCacheReady()
@@ -60,7 +62,7 @@ func (r *liveRig) checkRepositoryCache() error {
 	if err != nil {
 		return err
 	}
-	curl := fmt.Sprintf(`curl -s -w ' %%{http_code}' localhost:%d`, repocache.Port)
+	curl := r.cacheCurl(name)
 	head, err := r.githubHead(r.defaultBranch)
 	if err != nil {
 		return err
@@ -91,14 +93,23 @@ func (r *liveRig) checkRepositoryCache() error {
 		return fmt.Errorf("the cache's /tar with its token answered %q, want 200", strings.TrimSpace(served))
 	}
 	note("runtime", "RepositoryCache(%s): %s at %s; its Service %s", r.env.repo, status.State, status.Address, strings.TrimSpace(service))
-	note("operator", "exec %s -c %s -- curl localhost:%d: /healthz with no token %s; /tar 401 without its token, %s with it on stdin; GitHub's %s is %s", name, cacheContainer, repocache.Port, body, strings.TrimSpace(served), r.defaultBranch, head)
+	note("operator", "exec %s -c %s -- curl https://%s:%d over TLS: /healthz with no token %s; /tar 401 without its token, %s with it on stdin; GitHub's %s is %s", name, cacheContainer, r.rt.cacheHost(name), repocache.Port, body, strings.TrimSpace(served), r.defaultBranch, head)
 	return nil
 }
 
-// cacheHealth is the cache name's /healthz, asked inside its own pod with no token, decoded, with
-// the body as it answered: an error unless it answered 200 and its JSON.
+// cacheCurl is the curl a check runs inside the cache name's own pod to ask it: over TLS at its
+// Service's name, resolved to the pod's own loopback address, trusting only the CA the pod mounts
+// from its Secret, so a certificate that does not chain to that CA for that name fails the ask. It
+// prints the status after the body; a route goes at its end.
+func (r *liveRig) cacheCurl(name string) string {
+	host := r.rt.cacheHost(name)
+	return fmt.Sprintf(`curl -s -w ' %%{http_code}' --cacert %s/%s --resolve %s:%d:127.0.0.1 https://%s:%d`, ProvisionDir, cacheCAKey, host, repocache.Port, host, repocache.Port)
+}
+
+// cacheHealth is the cache name's /healthz, asked inside its own pod with no token (cacheCurl),
+// decoded, with the body as it answered: an error unless it answered 200 and its JSON.
 func (r *liveRig) cacheHealth(name string) (repocache.Health, string, error) {
-	out, err := r.kubectl("exec", name, "-c", cacheContainer, "--", "sh", "-c", fmt.Sprintf(`curl -s -w ' %%{http_code}' localhost:%d/healthz`, repocache.Port))
+	out, err := r.kubectl("exec", name, "-c", cacheContainer, "--", "sh", "-c", r.cacheCurl(name)+"/healthz")
 	if err != nil {
 		return repocache.Health{}, "", err
 	}

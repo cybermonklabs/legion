@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,6 +51,8 @@ type testRunner struct {
 	remote string
 	others map[string]string
 	runner workspace.Runner
+	// git is the real git the cache's own processes run (Options.Git).
+	git string
 
 	mu      sync.Mutex
 	argv    [][]string
@@ -82,7 +86,7 @@ func newTestRunner(t *testing.T, remote string) *testRunner {
 		t.Fatal(err)
 	}
 	tools["git"] = wrapper
-	return &testRunner{remote: remote, others: map[string]string{}, runner: workspace.NewRunner(procgroup.NoReaper, testTimeout, tools)}
+	return &testRunner{remote: remote, others: map[string]string{}, runner: workspace.NewRunner(procgroup.NoReaper, testTimeout, tools), git: path}
 }
 
 // serves has the runner's git reach repo's GitHub URL at the local bare remote too.
@@ -244,11 +248,15 @@ func (l *syncLog) all() []string {
 	return append([]string(nil), l.lines...)
 }
 
-// running is one running Serve: its options, its address, its log, and Serve's answer once it ends.
+// running is one running Serve: its options, its address, the CA its certificate chains to (as
+// PEM, and as a pool) with a client that trusts it, its log, and Serve's answer once it ends.
 type running struct {
 	opts   Options
 	run    *testRunner
 	url    string
+	caPEM  []byte
+	ca     *x509.CertPool
+	client *http.Client
 	log    *syncLog
 	cancel context.CancelFunc
 	done   chan error
@@ -264,7 +272,8 @@ func testOptions(t *testing.T, run *testRunner) Options {
 	return repoOptions(t, run, "acme/widgets", testCacheToken)
 }
 
-// repoOptions are the options of a cache of repo on a fresh volume, taking bearer.
+// repoOptions are the options of a cache of repo on a fresh volume, taking bearer, serving a
+// certificate for the loopback address it listens on (testTLS).
 func repoOptions(t *testing.T, run *testRunner, repo, bearer string) Options {
 	t.Helper()
 	dir := t.TempDir()
@@ -275,10 +284,31 @@ func repoOptions(t *testing.T, run *testRunner, repo, bearer string) Options {
 	if err := os.WriteFile(bearerFile, []byte(bearer+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	certFile, keyFile := testTLS(t, dir)
 	return Options{
 		Repo: ghrepo.MustParse(repo), Root: t.TempDir(), TokenFile: tokenFile, CacheTokenFile: bearerFile, CredentialDir: t.TempDir(),
-		Refresh: time.Hour, Listen: "127.0.0.1:0", Run: run,
+		Refresh: time.Hour, Listen: "127.0.0.1:0", Run: run, Git: run.git, TLSCertFile: certFile, TLSKeyFile: keyFile,
 	}
+}
+
+// testCAFile is the name, beside a test cache's certificate, of the CA that signed it.
+const testCAFile = "ca.pem"
+
+// testTLS writes into dir TLS material for 127.0.0.1, the address a test cache listens on, and
+// answers its certificate's and key's files; the CA goes beside them in testCAFile.
+func testTLS(t *testing.T, dir string) (certFile, keyFile string) {
+	t.Helper()
+	m, err := NewTLS(time.Now(), "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	certFile, keyFile = filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")
+	for path, body := range map[string][]byte{certFile: m.Cert, keyFile: m.Key, filepath.Join(dir, testCAFile): m.CA} {
+		if err := os.WriteFile(path, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return certFile, keyFile
 }
 
 // get is GET path of the cache, presenting bearer when it is not empty.
@@ -291,7 +321,7 @@ func (c *running) get(t *testing.T, path, bearer string) *http.Response {
 	if bearer != "" {
 		request.Header.Set("Authorization", "Bearer "+bearer)
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := c.client.Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,10 +343,20 @@ func start(t *testing.T, opts Options) *running {
 	t.Helper()
 	log := &syncLog{}
 	opts.Log = log.log
+	caPEM, err := os.ReadFile(filepath.Join(filepath.Dir(opts.TLSCertFile), testCAFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := CAPool(caPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &running{opts: opts, run: opts.Run.(*testRunner), log: log, cancel: cancel, done: make(chan error, 1)}
+	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: ca, MinVersion: tls.VersionTLS12}}
+	c := &running{opts: opts, run: opts.Run.(*testRunner), caPEM: caPEM, ca: ca, client: &http.Client{Transport: transport}, log: log, cancel: cancel, done: make(chan error, 1)}
 	go func() { c.done <- Serve(ctx, opts) }()
 	t.Cleanup(func() {
+		transport.CloseIdleConnections()
 		cancel()
 		select {
 		case err := <-c.done:
@@ -330,7 +370,7 @@ func start(t *testing.T, opts Options) *running {
 	if !testwait.Holds(testTimeout, testwait.Poll, func() bool {
 		for _, line := range log.all() {
 			if address, ok := strings.CutPrefix(line, "serving "+opts.Repo.String()+" on "); ok {
-				c.url = "http://" + address
+				c.url = "https://" + address
 				return true
 			}
 		}
@@ -565,7 +605,7 @@ func TestATarAskedForDuringAFetchWaitsForIt(t *testing.T) {
 	}
 	request.Header.Set("Authorization", "Bearer "+c.bearer(t))
 	go func() {
-		response, err := http.DefaultClient.Do(request)
+		response, err := c.client.Do(request)
 		if err != nil {
 			t.Error(err)
 			streamed <- nil
@@ -674,7 +714,7 @@ func TestATarPastTheStreamBoundWaitsForAStreamToEnd(t *testing.T) {
 			t.Fatal(err)
 		}
 		request.Header.Set("Authorization", "Bearer "+c.bearer(t))
-		return http.DefaultClient.Do(request)
+		return c.client.Do(request)
 	}
 	impatient, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
@@ -1039,6 +1079,18 @@ func TestServeRefusesIncompleteOptions(t *testing.T) {
 		{"no listen address", func(o *Options) { o.Listen = "" }, "repository cache listen address is required"},
 		{"no log", func(o *Options) { o.Log = nil }, "repository cache log is required"},
 		{"no runner", func(o *Options) { o.Run = nil }, "repository cache runner is required"},
+		{"no git", func(o *Options) { o.Git = "" }, "repository cache git is required"},
+		{"no certificate file", func(o *Options) { o.TLSCertFile = "" }, "repository cache TLS certificate file is required"},
+		{"no key file", func(o *Options) { o.TLSKeyFile = "" }, "repository cache TLS key file is required"},
+		{"a key of another pair", func(o *Options) {
+			other, err := NewTLS(time.Now(), "127.0.0.1")
+			if err != nil {
+				panic(err)
+			}
+			if err := os.WriteFile(o.TLSKeyFile, other.Key, 0o600); err != nil {
+				panic(err)
+			}
+		}, "the repository cache's certificate "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run := newTestRunner(t, newRemote(t))
@@ -1065,7 +1117,7 @@ func TestAnIssuePodsWorkspaceInitStreamsItsCloneFromTheCache(t *testing.T) {
 	c.ready(t)
 	gitDir := filepath.Join(t.TempDir(), "widgets.git")
 	report, err := workspace.StreamCache(context.Background(), run, workspace.CacheStream{
-		Repo: ghrepo.MustParse("acme/widgets"), URL: c.url, Token: testCacheToken,
+		Repo: ghrepo.MustParse("acme/widgets"), URL: c.url, Token: testCacheToken, CA: c.ca,
 		Log: func(string) {}, Clock: clock.Real(), Bound: workspace.FetchTimeout,
 	}, gitDir)
 	if err != nil {
@@ -1149,7 +1201,7 @@ func TestAnIssuePodTakesNothingFromAnotherRepositorysCache(t *testing.T) {
 	stream := func(cache *running, bearer string) (workspace.StreamReport, string, error) {
 		gitDir := filepath.Join(t.TempDir(), "widgets.git")
 		report, err := workspace.StreamCache(context.Background(), run, workspace.CacheStream{
-			Repo: ghrepo.MustParse("acme/widgets"), URL: cache.url, Token: bearer,
+			Repo: ghrepo.MustParse("acme/widgets"), URL: cache.url, Token: bearer, CA: cache.ca,
 			Log: func(string) {}, Clock: clock.Real(), Bound: workspace.FetchTimeout,
 		}, gitDir)
 		return report, gitDir, err
@@ -1223,7 +1275,7 @@ func TestATarIsServedWhileARepackRuns(t *testing.T) {
 	request.Header.Set("Authorization", "Bearer "+c.bearer(t))
 	served := make(chan int, 1)
 	go func() {
-		response, err := http.DefaultClient.Do(request)
+		response, err := c.client.Do(request)
 		if err != nil {
 			served <- 0
 			return
@@ -2569,7 +2621,7 @@ func TestAFetchWhoseRefUpdateFailedLeavesNoObjectOffTheDefaultBranch(t *testing.
 	}
 	server := httptest.NewServer(c.handler())
 	defer server.Close()
-	served := &running{opts: opts, url: server.URL}
+	served := &running{opts: opts, url: server.URL, client: server.Client()}
 	assertTarObjectsAreOnMain(t, served)
 	tip := git(t, remote, "rev-parse", "refs/heads/main")
 	advance(t, remote, "fetched before its ref update failed")

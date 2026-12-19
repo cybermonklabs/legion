@@ -115,21 +115,21 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		mints[key] = token
 		return token
 	}
-	cacheReads := map[string]string{}
+	cacheReads := map[string]cacheCredentials{}
 	secrets := r.kube.CoreV1().Secrets(r.namespace)
-	readCacheToken := func(repo ghrepo.Repository, cache, bootToken string) string {
+	readCacheToken := func(repo ghrepo.Repository, cache, bootToken string) cacheCredentials {
 		// A memo hit can leave the cache key alone, but it cannot supply a token to write.
-		if token, read := cacheReads[cache]; read && (token == "" || token == bootToken) {
-			return token
+		if read, done := cacheReads[cache]; done && (read.token == "" || read.token == bootToken) {
+			return read
 		}
 		reading, cancel := call(ctx)
 		secret, err := secrets.Get(reading, cacheSecretName(cache), metav1.GetOptions{})
 		cancel()
-		var token string
+		var read cacheCredentials
 		switch {
 		case err == nil:
 			if bearer := secret.Data[cacheTokenKey]; cacheBearerShape.Match(bearer) {
-				token = string(bearer)
+				read = cacheCredentials{token: string(bearer), ca: secret.Data[cacheCAKey]}
 			} else {
 				err = errors.New("the token is not 64 lowercase hex characters")
 			}
@@ -139,8 +139,8 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		if err != nil {
 			r.log.Warn("sandbox runtime: repository cache token read failed", "repo", repo.String(), "cache", cache, "err", err)
 		}
-		cacheReads[cache] = token
-		return token
+		cacheReads[cache] = read
+		return read
 	}
 	// The slot holders are read for the issues of the issue pods this tick refreshes alone, each
 	// pod's exact key from its workspace-init (provisionedIssue): the controller's pod refreshes its
@@ -197,7 +197,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		}
 		lease := provisioning(repo)
 		cache := CacheSandboxName(r.project, repo)
-		r.refreshProvisioningToken(ctx, pod, owner.UID, repo, lease, cache, func(bootToken string) string {
+		r.refreshProvisioningToken(ctx, pod, owner.UID, repo, lease, cache, func(bootToken string) cacheCredentials {
 			return readCacheToken(repo, cache, bootToken)
 		})
 	}
@@ -210,13 +210,22 @@ func refreshable(pod *corev1.Pod) bool {
 	return (phase == corev1.PodPending || phase == corev1.PodRunning) && pod.DeletionTimestamp == nil
 }
 
+// cacheCredentials is what a boot Secret takes from its repository cache's Secret: the bearer token
+// and the CA certificate, both empty where the cache's Secret could not supply them.
+type cacheCredentials struct {
+	token string
+	ca    []byte
+}
+
 // refreshProvisioningToken updates the provisioning Secret of pod, owned by the Sandbox with uid,
-// with the implement App's lease for repo and the token held by its repository cache's Secret.
-// Workspace-init reads the lease's file anew before every transfer from GitHub (workspace.Fetch),
-// and the kubelet rewrites the projected files within its sync period. This keeps both tokens
-// current even after the kubelet rebuilds the pod's sandbox and runs its init containers again.
+// with the implement App's lease for repo and the token and CA certificate held by its repository
+// cache's Secret. Workspace-init reads the lease's file anew before every transfer from GitHub
+// (workspace.Fetch), and the kubelet rewrites the projected files within its sync period. This
+// keeps the tokens and the CA current even after the kubelet rebuilds the pod's sandbox and runs
+// its init containers again, a cache made again with a new CA among them.
 // An empty lease or cache token means that its source could not supply it, so that key is left
-// as it was. Only differing, known tokens are set, in one write that leaves all other keys as
+// as it was, and the CA is written only with a token read from the same Secret. Only differing,
+// known values are set, in one write that leaves all other keys as
 // they were. Each attempt reads the pod's boot Secret first and skips a Secret another Sandbox
 // owns. It writes a cache token only from a cache Secret read made after that boot Secret read
 // in the same attempt, and updates at the version it read, so a launch on the same repository
@@ -226,7 +235,7 @@ func refreshable(pod *corev1.Pod) bool {
 // A conflicting write is retried once: the walk reads the boot Secret again, and reads the
 // cache's Secret again only when the tick's read found a usable token that the boot Secret does
 // not hold. Other failures are logged and tried at the next tick.
-func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod, uid types.UID, repo ghrepo.Repository, lease, cache string, readCacheToken func(bootToken string) string) {
+func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod, uid types.UID, repo ghrepo.Repository, lease, cache string, readCacheToken func(bootToken string) cacheCredentials) {
 	name := secretName(pod.Name)
 	failed := func(err error) {
 		r.log.Warn("sandbox runtime: provisioning token refresh failed", "sandbox", pod.Name, "repo", repo.String(), "err", err)
@@ -242,10 +251,11 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 			return
 		}
 		bootToken := string(secret.Data[cacheTokenKey])
-		cacheToken := readCacheToken(bootToken)
+		held := readCacheToken(bootToken)
 		leaseChanged := lease != "" && string(secret.Data[provisionTokenKey]) != lease
-		cacheChanged := cacheToken != "" && bootToken != cacheToken
-		if !leaseChanged && !cacheChanged {
+		cacheChanged := held.token != "" && bootToken != held.token
+		caChanged := held.token != "" && len(held.ca) > 0 && string(secret.Data[cacheCAKey]) != string(held.ca)
+		if !leaseChanged && !cacheChanged && !caChanged {
 			return
 		}
 		if secret.Data == nil {
@@ -255,7 +265,10 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 			secret.Data[provisionTokenKey] = []byte(lease)
 		}
 		if cacheChanged {
-			secret.Data[cacheTokenKey] = []byte(cacheToken)
+			secret.Data[cacheTokenKey] = []byte(held.token)
+		}
+		if caChanged {
+			secret.Data[cacheCAKey] = held.ca
 		}
 		_, err = secrets.Update(ctx, secret, metav1.UpdateOptions{})
 		if err == nil {
@@ -264,6 +277,9 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 			}
 			if cacheChanged {
 				r.log.Info("sandbox runtime: repository cache token refreshed", "sandbox", pod.Name, "repo", repo.String(), "cache", cache)
+			}
+			if caChanged {
+				r.log.Info("sandbox runtime: repository cache CA refreshed", "sandbox", pod.Name, "repo", repo.String(), "cache", cache)
 			}
 			return
 		}

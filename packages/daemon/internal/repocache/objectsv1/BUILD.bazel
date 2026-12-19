@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# The generated Go is checked in (doc.go), so the build needs no protoc.
+# gazelle:proto disable
+
+go_library(
+    name = "objectsv1",
+    srcs = [
+        "doc.go",
+        "objects.pb.go",
+        "objects_grpc.pb.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/repocache/objectsv1",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
+        "@org_golang_google_protobuf//reflect/protoreflect",
+        "@org_golang_google_protobuf//runtime/protoimpl",
+    ],
+)

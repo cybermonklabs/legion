@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -187,18 +188,20 @@ type issuePod struct {
 }
 
 // ForIssuePod reaches GitHub with the mounted provisioning token and, when cacheURL is non-empty,
-// starts the clone from the repository cache. The cache's bearer token is separate from the GitHub
-// token, and it carries the cache's /packs answer and its tar stream alike. clock is what the fill's waits read and sleep on:
-// its polls of a cache that is not ready and its backoff between transfers from GitHub. bound is
-// the time each clocked stage of the fill gets — the check of what the cache streamed, and the
-// transfers from GitHub — zero being FetchTimeout. start starts the curl of the record a download
-// from the cache's bucket writes when it meets a TLS handshake timeout (CacheStream.Start):
-// workspace-init's is procgroup.NoReaper, since it reaps no child it did not start.
-func ForIssuePod(token func() (string, error), credentialDir, cacheURL, cacheToken string, clock Clock, bound time.Duration, start procgroup.Starter, log func(string)) Source {
+// starts the clone from the repository cache, over TLS trusting cacheCA alone. The cache's bearer
+// token is separate from the GitHub token, and it carries the cache's /packs answer and its tar
+// stream alike. clock is what the fill's waits read and sleep on: its polls of a cache that is not
+// ready and its backoff between transfers from GitHub. bound is the time each clocked stage of the
+// fill gets — the check of what the cache streamed, and the transfers from GitHub — zero being
+// FetchTimeout. start starts the curl of the record a download from the cache's bucket writes when
+// it meets a TLS handshake timeout (CacheStream.Start): workspace-init's is procgroup.NoReaper,
+// since it reaps no child it did not start.
+func ForIssuePod(token func() (string, error), credentialDir, cacheURL, cacheToken string, cacheCA *x509.CertPool, clock Clock, bound time.Duration, start procgroup.Starter, log func(string)) Source {
 	return issuePodSource{
 		gitHubSource: gitHubSource{token: token, credentialDir: credentialDir},
 		cacheURL:     cacheURL,
 		cacheToken:   cacheToken,
+		cacheCA:      cacheCA,
 		clock:        clock,
 		bound:        bound,
 		start:        start,
@@ -210,6 +213,7 @@ type issuePodSource struct {
 	gitHubSource
 	cacheURL   string
 	cacheToken string
+	cacheCA    *x509.CertPool
 	clock      Clock
 	bound      time.Duration
 	start      procgroup.Starter
@@ -222,6 +226,9 @@ func (s issuePodSource) check(repository ghrepo.Repository) error {
 	}
 	if s.cacheURL != "" && s.cacheToken == "" {
 		return errors.New("workspace provision: a repository cache needs its token")
+	}
+	if s.cacheURL != "" && s.cacheCA == nil {
+		return errors.New("workspace provision: a repository cache needs the CA its certificate chains to")
 	}
 	if s.clock == nil {
 		return errors.New("workspace provision clock is required")
@@ -429,7 +436,7 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 	if issue.cacheURL != "" {
 		var err error
 		stream, err = StreamCache(ctx, run, CacheStream{
-			Repo: issue.repository, URL: issue.cacheURL, Token: issue.cacheToken,
+			Repo: issue.repository, URL: issue.cacheURL, Token: issue.cacheToken, CA: issue.cacheCA,
 			Log: issue.log, Clock: issue.clock, Bound: issue.bound, Steps: source.steps(), Start: issue.start,
 		}, gitDir)
 		logCacheSource(issue.log, stream)

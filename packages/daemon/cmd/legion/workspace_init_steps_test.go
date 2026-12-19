@@ -193,7 +193,8 @@ func (v *issueVolume) bucketCacheServer(t *testing.T, fault bucketFault) string 
 		t.Fatalf("the bucket's cache %s holds the objects %v, want one pack and its index", clone, manifest.Objects)
 	}
 	proxy := httputil.NewSingleHostReverseProxy(upstream)
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	proxy.Transport = v.cacheClient(t).Transport
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		object, isObject := objects[r.URL.Path]
 		switch {
 		case r.URL.Path == "/packs":
@@ -213,13 +214,19 @@ func (v *issueVolume) bucketCacheServer(t *testing.T, fault bucketFault) string 
 		default:
 			proxy.ServeHTTP(w, r)
 		}
-	}))
-	base := "http://" + server.Listener.Addr().String()
+	})
+	// The cache answers over TLS alone; the signed downloads go to the bucket, which a cache on a
+	// loopback address may name over plain HTTP, as the emulator does.
+	bucket := httptest.NewUnstartedServer(handler)
+	base := "http://" + bucket.Listener.Addr().String()
 	for i, object := range manifest.Objects {
 		manifest.Objects[i].URL = base + "/" + cmdTestBucket + "/" + object.Name + "?X-Goog-Signature=steps"
 	}
-	server.Start()
+	bucket.Start()
+	t.Cleanup(bucket.Close)
+	server := httptest.NewTLSServer(handler)
 	t.Cleanup(server.Close)
+	v.trustServer(t, server)
 	return server.URL
 }
 

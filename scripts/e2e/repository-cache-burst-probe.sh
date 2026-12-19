@@ -849,10 +849,11 @@ fetch_worker() { # fetch_worker <arm> <n>: waits at the barrier, then one provis
     nap 0.02
   done
   start=${EPOCHREALTIME/./}
-  # As the pod's one init container runs it: the provisioning token, the cache's address and token,
-  # and an in-memory TMPDIR of its own (here a directory of its own); its root is the issue volume.
+  # As the pod's one init container runs it: the provisioning token, the cache's address, token and
+  # CA, and an in-memory TMPDIR of its own (here a directory of its own); its root is the issue volume.
   TMPDIR=$dir/tmp-$n LEGION_PROVISION_TOKEN_FILE=$run/secrets/provision-token \
-    LEGION_REPOSITORY_CACHE_URL="http://$cache_listen" LEGION_REPOSITORY_CACHE_TOKEN_FILE=$run/secrets/cache-token \
+    LEGION_REPOSITORY_CACHE_URL="https://$cache_listen" LEGION_REPOSITORY_CACHE_TOKEN_FILE=$run/secrets/cache-token \
+    LEGION_REPOSITORY_CACHE_CA_FILE=$run/secrets/cache-tls.crt \
     timeout -k 30 "$arm_budget_s" legion workspace-init provision --issue "BURST-$n" --repo "$repo" \
     --default-branch "$default_branch" --root "$dir/root-$n" --credential-helper '!legion git-credential' \
     > "$dir/fetch-$n.log" 2>&1 < /dev/null
@@ -950,6 +951,7 @@ start_cache() { # start_cache <arm>
   env -u STORAGE_EMULATOR_HOST -u LEGION_REPOSITORY_CACHE_BUCKET -u GCE_METADATA_HOST \
     HOME="$cache_dir/home" TMPDIR="$cache_dir/tmp" "${envs[@]}" \
     LEGION_PROVISION_TOKEN_FILE="$run/secrets/provision-token" LEGION_REPOSITORY_CACHE_TOKEN_FILE="$run/secrets/cache-token" \
+    LEGION_REPOSITORY_CACHE_TLS_CERT_FILE="$run/secrets/cache-tls.crt" LEGION_REPOSITORY_CACHE_TLS_KEY_FILE="$run/secrets/cache-tls.key" \
     setsid legion workspace-init cache --repo "$repo" --root "$cache_dir/root" --listen "$cache_listen" --refresh 24h \
     > "$cache_dir/logs/cache-$arm.log" 2>&1 < /dev/null &
   cache_pid=$!
@@ -975,7 +977,7 @@ stop_cache() {
 wait_ready() {
   local started=$SECONDS health
   while :; do
-    if health=$(curl -fsS --max-time 10 "http://$cache_listen/healthz" 2> /dev/null) && [ "$(jq -r .ready <<< "$health" 2> /dev/null)" = true ]; then
+    if health=$(curl -fsS --max-time 10 --cacert "$run/secrets/cache-tls.crt" "https://$cache_listen/healthz" 2> /dev/null) && [ "$(jq -r .ready <<< "$health" 2> /dev/null)" = true ]; then
       ready_health=$health
       return 0
     fi
@@ -991,7 +993,7 @@ wait_ready() {
 wait_packs() {
   local started=$SECONDS status body=$cache_dir/tmp/manifest.json
   while :; do
-    status=$(curl -sS --max-time 60 -o "$body" -w '%{http_code}' -H "@$run/secrets/auth-header" "http://$cache_listen/packs" 2> /dev/null) || true
+    status=$(curl -sS --max-time 60 -o "$body" -w '%{http_code}' --cacert "$run/secrets/cache-tls.crt" -H "@$run/secrets/auth-header" "https://$cache_listen/packs" 2> /dev/null) || true
     if [ "$status" = 200 ]; then
       if manifest_complete "$body" "$clone" "$repo" "$fixture_bucket" "$2"; then
         rm -f "$body"
@@ -1009,22 +1011,17 @@ wait_packs() {
 # packs_status: the HTTP status GET /packs answers with the cache's token, 000 with none.
 packs_status() {
   local status
-  status=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' -H "@$run/secrets/auth-header" "http://$cache_listen/packs" 2> /dev/null) || true
+  status=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' --cacert "$run/secrets/cache-tls.crt" -H "@$run/secrets/auth-header" "https://$cache_listen/packs" 2> /dev/null) || true
   printf '%s' "${status:-000}"
 }
 
-# read_streams: sets streams_now to /healthz's `streams`, the /tar requests in flight, with no fork.
+# read_streams: sets streams_now to /healthz's `streams`, the /tar requests in flight. It is the
+# conductor's one fork in a tick, since the cache serves TLS alone and bash speaks none; its CPU
+# lands in the counter the tick reads (docs/repository-cache-burst-job.md gives what it measured).
 read_streams() {
-  local reply="" line="" hfd tries=0
+  local reply
   streams_now=""
-  { exec {hfd}<> "/dev/tcp/${cache_listen%:*}/${cache_listen##*:}"; } 2> /dev/null || return 1
-  printf 'GET /healthz HTTP/1.0\r\nHost: cache\r\n\r\n' >&"$hfd"
-  while { IFS= read -r -t 5 -u "$hfd" line || [ -n "$line" ]; } && [ "$tries" -lt 100 ]; do
-    reply+=$line
-    line=""
-    tries=$((tries + 1))
-  done
-  exec {hfd}>&-
+  reply=$(curl -sS --max-time 5 --cacert "$run/secrets/cache-tls.crt" "https://$cache_listen/healthz" 2> /dev/null) || return 1
   [[ $reply =~ \"streams\":([0-9]+) ]] || return 1
   streams_now=${BASH_REMATCH[1]}
 }

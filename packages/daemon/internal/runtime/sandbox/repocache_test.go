@@ -240,8 +240,15 @@ func TestEnsureRepositoryCacheCreatesSuspendedWritesTheSecretThenSetsRunning(t *
 		t.Errorf("the cache Secret is owned by %+v, want the Sandbox %s uid %s", refs, name, stored.UID)
 	}
 	bearer := string(secret.Data[cacheTokenKey])
-	if got := string(secret.Data[provisionTokenKey]); got != "ghs_provision_acme" || !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(bearer) || len(secret.Data) != 2 {
-		t.Errorf("the cache Secret holds %v, want the implement token for acme and a 32-byte bearer token", secret.Data)
+	material := repocache.TLS{CA: secret.Data[cacheCAKey], CAKey: secret.Data[cacheCAKeyKey], Cert: secret.Data[cacheTLSCertKey], Key: secret.Data[cacheTLSKeyKey]}
+	if got := string(secret.Data[provisionTokenKey]); got != "ghs_provision_acme" || !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(bearer) || len(secret.Data) != 6 {
+		t.Errorf("the cache Secret holds the keys %v, want the implement token for acme, a 32-byte bearer token, the CA, its key, the certificate and its key", slices.Sorted(maps.Keys(secret.Data)))
+	}
+	if err := material.CheckCA(time.Now()); err != nil {
+		t.Errorf("the cache Secret's CA cannot sign: %v", err)
+	}
+	if err := material.Check(time.Now(), name+"."+testNamespace+".svc"); err != nil {
+		t.Errorf("the cache Secret's certificate does not serve the cache's Service name: %v", err)
 	}
 	template := templatePatch(t, writes[2].patch)
 	if template == nil || !modePatched(t, writes[2].patch, modeRunning) {
@@ -255,8 +262,8 @@ func TestEnsureRepositoryCacheCreatesSuspendedWritesTheSecretThenSetsRunning(t *
 	if want := []string{"/opt/legion/bin/legion", "workspace-init", "cache", "--repo", "acme/widgets", "--root", CacheRoot, "--listen", ":8418", "--refresh", "10m0s"}; c.Name != cacheContainer || !slices.Equal(c.Command, want) || c.Image != testImage {
 		t.Errorf("the cache container is %s running %q on %s, want %s running %q on %s", c.Name, c.Command, c.Image, cacheContainer, want, testImage)
 	}
-	if p := c.ReadinessProbe; p == nil || p.HTTPGet == nil || p.HTTPGet.Path != "/readyz" || p.HTTPGet.Port.IntValue() != 8418 || len(p.HTTPGet.HTTPHeaders) != 0 {
-		t.Errorf("the cache container's readiness probe is %+v, want GET /readyz on 8418 with no header", p)
+	if p := c.ReadinessProbe; p == nil || p.HTTPGet == nil || p.HTTPGet.Path != "/readyz" || p.HTTPGet.Port.IntValue() != 8418 || p.HTTPGet.Scheme != corev1.URISchemeHTTPS || len(p.HTTPGet.HTTPHeaders) != 0 {
+		t.Errorf("the cache container's readiness probe is %+v, want GET /readyz over HTTPS on 8418 with no header", p)
 	}
 	mounts := map[string]corev1.VolumeMount{}
 	for _, m := range c.VolumeMounts {
@@ -272,11 +279,17 @@ func TestEnsureRepositoryCacheCreatesSuspendedWritesTheSecretThenSetsRunning(t *
 	for _, e := range c.Env {
 		env[e.Name] = e.Value
 	}
-	if env["LEGION_PROVISION_TOKEN_FILE"] != ProvisionDir+"/"+provisionTokenKey || env["LEGION_REPOSITORY_CACHE_TOKEN_FILE"] != ProvisionDir+"/"+cacheTokenKey {
-		t.Errorf("LEGION_PROVISION_TOKEN_FILE = %q, LEGION_REPOSITORY_CACHE_TOKEN_FILE = %q", env["LEGION_PROVISION_TOKEN_FILE"], env["LEGION_REPOSITORY_CACHE_TOKEN_FILE"])
+	files := map[string]string{
+		"LEGION_PROVISION_TOKEN_FILE": provisionTokenKey, repocache.CacheTokenFileEnv: cacheTokenKey,
+		repocache.TLSCertFileEnv: cacheTLSCertKey, repocache.TLSKeyFileEnv: cacheTLSKeyKey,
+	}
+	for variable, key := range files {
+		if env[variable] != ProvisionDir+"/"+key {
+			t.Errorf("%s = %q, want %s", variable, env[variable], ProvisionDir+"/"+key)
+		}
 	}
 	for name, value := range env {
-		if strings.HasPrefix(name, "DISPATCH") || strings.HasSuffix(name, "_FILE") && name != "LEGION_PROVISION_TOKEN_FILE" && name != "LEGION_REPOSITORY_CACHE_TOKEN_FILE" || value == bearer {
+		if _, told := files[name]; strings.HasPrefix(name, "DISPATCH") || strings.HasSuffix(name, "_FILE") && !told || value == bearer {
 			t.Errorf("the cache container is told %s=%q", name, value)
 		}
 	}
@@ -284,8 +297,9 @@ func TestEnsureRepositoryCacheCreatesSuspendedWritesTheSecretThenSetsRunning(t *
 		if v.Name == providersVolume {
 			t.Errorf("the cache pod mounts the providers Secret")
 		}
-		if v.Name == provisionVolume && (v.Secret == nil || v.Secret.SecretName != cacheSecretName(name) || len(v.Secret.Items) != 2) {
-			t.Errorf("the token volume is %+v, want both keys of the cache Secret %s", v, cacheSecretName(name))
+		if v.Name == provisionVolume && (v.Secret == nil || v.Secret.SecretName != cacheSecretName(name) || len(v.Secret.Items) != 5 ||
+			slices.ContainsFunc(v.Secret.Items, func(k corev1.KeyToPath) bool { return k.Key == cacheCAKeyKey })) {
+			t.Errorf("the token volume is %+v, want the tokens, the CA, the certificate and its key of the cache Secret %s, and not the CA's key", v, cacheSecretName(name))
 		}
 		if v.Name == cacheVolume && (v.PersistentVolumeClaim == nil || v.PersistentVolumeClaim.ClaimName != cacheVolume+"-"+name) {
 			t.Errorf("the cache volume is %+v, want the claim %s", v, cacheVolume+"-"+name)
@@ -361,7 +375,10 @@ func TestTheCachePodProjectsItsTokenSoTheKubeletKeepsItCurrent(t *testing.T) {
 	for _, item := range secret.Items {
 		items = append(items, item.Key+" at "+item.Path)
 	}
-	want := []string{provisionTokenKey + " at " + provisionTokenKey, cacheTokenKey + " at " + cacheTokenKey}
+	want := []string{
+		provisionTokenKey + " at " + provisionTokenKey, cacheTokenKey + " at " + cacheTokenKey, cacheCAKey + " at " + cacheCAKey,
+		cacheTLSCertKey + " at " + cacheTLSCertKey, cacheTLSKeyKey + " at " + cacheTLSKeyKey,
+	}
 	if !slices.Equal(items, want) {
 		t.Errorf("the %s volume projects %q, want %q", provisionVolume, items, want)
 	}
@@ -775,7 +792,7 @@ func TestRepositoryCacheReadsReadiness(t *testing.T) {
 		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
 	})
 	g.eventually("the cache ready", func() bool { status, _ := g.r.RepositoryCache(cacheRepo); return status.Ready })
-	want := "http://" + name + "." + testNamespace + ".svc:8418"
+	want := "https://" + name + "." + testNamespace + ".svc:8418"
 	if status, _ := g.r.RepositoryCache(cacheRepo); status.Address != want || !status.RetainedUntil.IsZero() {
 		t.Errorf("RepositoryCache once ready = %+v, want %s and no retention", status, want)
 	}
@@ -1115,16 +1132,16 @@ func TestTheSweepKeepsNoCacheWhileTheProjectIsPaused(t *testing.T) {
 	const pauseID = 7
 	var pause atomic.Int64
 	var streams atomic.Int64
-	served := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	served := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(workspace.CacheRepositoryHeader, cacheRepo.String())
 		n := int(streams.Load())
 		_ = json.NewEncoder(w).Encode(repocache.Health{Ready: true, Repo: cacheRepo.String(), Streams: &n})
 	}))
-	t.Cleanup(served.Close)
+	network := &podNetwork{routes: map[string]string{}}
 	gadgets := ghrepo.MustParse("acme/gadgets")
 	logs := &logBuffer{}
 	g := newRig(t, nil, withLog(logs),
-		withCacheDial((&podNetwork{routes: map[string]string{"10.0.0.5:8418": served.Listener.Addr().String()}}).dial),
+		withCacheDial(network.dial),
 		withOptions(func(o *Options) {
 			o.CacheRepositories = func() []ghrepo.Repository { return []ghrepo.Repository{cacheRepo} }
 			o.Paused = func() (int64, bool) {
@@ -1170,6 +1187,8 @@ func TestTheSweepKeepsNoCacheWhileTheProjectIsPaused(t *testing.T) {
 	cacheStored(g, gadgets)
 	sweep("while the project runs")
 	cacheStored(g, cacheRepo)
+	serveAsCache(t, g, widgetsCache, served)
+	network.route("10.0.0.5:8418", served.Listener.Addr().String())
 	g.eventually("the cache outside the set marked", func() bool {
 		s, _ := g.r.storedSandbox(gadgetsCache)
 		return s != nil && s.Annotations[annotationCacheUnusedAt] != ""
@@ -2254,7 +2273,7 @@ func TestAnIssuePodsWorkspaceInitIsToldItsRepositorysCacheAndTokens(t *testing.T
 		}
 		bearer := string(g.secret(cacheSecretName(cache)).Data[cacheTokenKey])
 		env := g.initEnv(loc.Sandbox.Name)
-		if want := "http://" + cache + "." + testNamespace + ".svc:8418"; env["LEGION_REPOSITORY_CACHE_URL"] != want {
+		if want := "https://" + cache + "." + testNamespace + ".svc:8418"; env["LEGION_REPOSITORY_CACHE_URL"] != want {
 			t.Errorf("workspace-init is told LEGION_REPOSITORY_CACHE_URL=%q, want %q", env["LEGION_REPOSITORY_CACHE_URL"], want)
 		}
 		if env["LEGION_REPOSITORY_CACHE_TOKEN_FILE"] != ProvisionDir+"/"+cacheTokenKey {
@@ -2333,7 +2352,7 @@ func TestRepositoryCachesCarryTheirLastHealthRead(t *testing.T) {
 	volume, available := uint64(20<<30), uint64(107374182)
 	var presented atomic.Value
 	presented.Store("")
-	served := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	served := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/healthz" {
 			http.NotFound(w, r)
 			return
@@ -2343,8 +2362,7 @@ func TestRepositoryCachesCarryTheirLastHealthRead(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(repocache.Health{Ready: true, Repo: "acme/widgets", Head: "0123abcd", LastFetchAt: fetched, Bytes: 6612345678,
 			VolumeBytes: &volume, AvailableBytes: &available, RepackOutOfSpaceAt: repackFailed})
 	}))
-	t.Cleanup(served.Close)
-	network := &podNetwork{routes: map[string]string{"10.0.0.5:8418": served.Listener.Addr().String()}}
+	network := &podNetwork{routes: map[string]string{}}
 	gadgets := ghrepo.MustParse("acme/gadgets")
 	var inSet atomic.Bool
 	inSet.Store(true)
@@ -2362,6 +2380,8 @@ func TestRepositoryCachesCarryTheirLastHealthRead(t *testing.T) {
 		}
 		cacheStored(g, repo)
 	}
+	serveAsCache(t, g, CacheSandboxName(testProject, cacheRepo), served)
+	network.route("10.0.0.5:8418", served.Listener.Addr().String())
 	g.update(g.pod(CacheSandboxName(testProject, cacheRepo)), func(p *corev1.Pod) {
 		p.Status.PodIP = "10.0.0.5"
 		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
@@ -2463,20 +2483,21 @@ func (n *podNetwork) addresses() []string {
 	return slices.Clone(n.dialed)
 }
 
-// healthServer is a cache's /healthz at an httptest listener, naming repo and recording the
-// Authorization header of every request it answers.
-func healthServer(t *testing.T, repo string) (*httptest.Server, func() []string) {
+// healthServer is a cache's /healthz at an httptest listener over TLS, naming repo and recording
+// the Authorization header of every request it answers; serve starts it, with the certificate it
+// serves.
+func healthServer(t *testing.T, repo string, serve func(*httptest.Server)) (*httptest.Server, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
 	var credentials []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		credentials = append(credentials, r.Header.Get("Authorization"))
 		mu.Unlock()
 		w.Header().Set(workspace.CacheRepositoryHeader, repo)
 		_ = json.NewEncoder(w).Encode(repocache.Health{Ready: true, Repo: repo, Head: "0123abcd"})
 	}))
-	t.Cleanup(server.Close)
+	serve(server)
 	return server, func() []string {
 		mu.Lock()
 		defer mu.Unlock()
@@ -2507,12 +2528,13 @@ func readyCache(t *testing.T, g *rig, podIP string) string {
 // successor shows none until it is read.
 func TestTheHealthReadAsksThePodAddressWithNoCredential(t *testing.T) {
 	t.Parallel()
-	served, credentials := healthServer(t, cacheRepo.String())
-	network := &podNetwork{routes: map[string]string{"10.0.0.5:8418": served.Listener.Addr().String()}}
+	network := &podNetwork{routes: map[string]string{}}
 	// The test counts the health reads; the rig's runtime runs no refresher tick of its own
 	// (testOptions), which would read once more.
 	g := newRig(t, nil, withCacheDial(network.dial))
 	name := readyCache(t, g, "10.0.0.5")
+	served, credentials := healthServer(t, cacheRepo.String(), func(s *httptest.Server) { serveAsCache(t, g, name, s) })
+	network.route("10.0.0.5:8418", served.Listener.Addr().String())
 
 	g.r.readCacheHealth(g.ctx)
 
@@ -2534,24 +2556,26 @@ func TestTheHealthReadAsksThePodAddressWithNoCredential(t *testing.T) {
 }
 
 // A stranger holding the cache pod's address, as a pod that took it once the cache's pod was gone
-// would, is asked the health with no credential, so it learns nothing: the cache's token goes to
-// no health read. Its answer names another repository, which the read refuses: the cache shows that
-// read's failure, and no health, until the next.
+// would, holds no certificate the cache's CA signed for the cache's Service name, so the read ends
+// at its handshake: the stranger gets no request, so no credential and no question, and the cache
+// shows that read's failure, and no health, until the next.
 func TestAStrangerAtTheCachePodsAddressGetsNoCredential(t *testing.T) {
 	t.Parallel()
-	stranger, credentials := healthServer(t, "acme/gadgets")
+	network := &podNetwork{routes: map[string]string{}}
 	// The test counts the stranger's requests; the rig's runtime runs no refresher tick of its own.
-	g := newRig(t, nil, withCacheDial((&podNetwork{routes: map[string]string{"10.0.0.5:8418": stranger.Listener.Addr().String()}}).dial))
+	g := newRig(t, nil, withCacheDial(network.dial))
 	readyCache(t, g, "10.0.0.5")
+	stranger, credentials := healthServer(t, "acme/gadgets", func(s *httptest.Server) { s.StartTLS(); t.Cleanup(s.Close) })
+	network.route("10.0.0.5:8418", stranger.Listener.Addr().String())
 
 	g.r.readCacheHealth(g.ctx)
 
-	if got := credentials(); len(got) != 1 || got[0] != "" {
-		t.Errorf("the stranger was asked with Authorization %q, want one request carrying none", got)
+	if got := credentials(); len(got) != 0 {
+		t.Errorf("the stranger was asked %d times (Authorization %q), want no request", len(got), got)
 	}
 	caches := g.r.RepositoryCaches()
-	if len(caches) != 1 || caches[0].Health != nil || !strings.Contains(caches[0].HealthError, `naming the repository "acme/gadgets", not acme/widgets`) {
-		t.Fatalf("RepositoryCaches = %+v, want the read refused for naming acme/gadgets and no health", caches)
+	if len(caches) != 1 || caches[0].Health != nil || !strings.Contains(caches[0].HealthError, "certificate") {
+		t.Fatalf("RepositoryCaches = %+v, want the read refused at the stranger's certificate and no health", caches)
 	}
 }
 

@@ -47,6 +47,7 @@ bazel/tools/served-modules/** quality-class=config
 *.lean         quality-class=lean
 lean-toolchain quality-class=lean
 *.qnt          quality-class=quint
+*.proto        quality-class=vendored
 *.jq           quality-class=jq
 *.toml         quality-class=toml
 Dockerfile     quality-class=dockerfile

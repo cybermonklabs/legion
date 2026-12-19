@@ -266,11 +266,15 @@
               },
               {
                 "name": "LEGION_REPOSITORY_CACHE_URL",
-                "value": "http://legion-legion-cache-sjawhar-legion-smoke-6687cbae.legion.svc:8418"
+                "value": "https://legion-legion-cache-sjawhar-legion-smoke-6687cbae.legion.svc:8418"
               },
               {
                 "name": "LEGION_REPOSITORY_CACHE_TOKEN_FILE",
                 "value": "/var/run/legion/provision/LEGION_REPOSITORY_CACHE_TOKEN"
+              },
+              {
+                "name": "LEGION_REPOSITORY_CACHE_CA_FILE",
+                "value": "/var/run/legion/provision/LEGION_REPOSITORY_CACHE_CA"
               },
               {
                 "name": "XDG_CONFIG_HOME",
@@ -390,6 +394,10 @@
                 {
                   "key": "LEGION_REPOSITORY_CACHE_TOKEN",
                   "path": "LEGION_REPOSITORY_CACHE_TOKEN"
+                },
+                {
+                  "key": "LEGION_REPOSITORY_CACHE_CA",
+                  "path": "LEGION_REPOSITORY_CACHE_CA"
                 }
               ],
               "secretName": "legion-legion-legion-208-boot"
