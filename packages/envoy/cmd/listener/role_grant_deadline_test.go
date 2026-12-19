@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"testing"
 	"time"
@@ -13,7 +14,8 @@ import (
 )
 
 // One handover's grant probe gets no answer. A second caller that loses its receive term must
-// return without waiting for the first handover's context to end.
+// return without waiting for the first handover's context to end, with no grant and its own
+// context's error, as a probe that drew no answer returns.
 func TestATakeoverGrantWaiterStopsWhenItsContextEnds(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -31,18 +33,25 @@ func TestATakeoverGrantWaiterStopsWhenItsContextEnds(t *testing.T) {
 	relay.Arm(2)
 	first, stopFirst := context.WithCancel(testwait.Context(t))
 	defer stopFirst()
-	probe := make(chan bool, 1)
-	go func() { probe <- delivery.holdsConsumerGrant(first) }()
+	probe := make(chan struct{}, 1)
+	go func() { _, _ = delivery.holdsConsumerGrant(first); probe <- struct{}{} }()
 	testwait.Eventually(t, "the first grant probe to be sent and left unanswered", func() bool { return relay.Sent() == 1 })
 
 	second, stopSecond := context.WithCancel(t.Context())
 	stopSecond()
-	answer := make(chan bool, 1)
-	go func() { answer <- delivery.holdsConsumerGrant(second) }()
+	type grantAnswer struct {
+		granted bool
+		err     error
+	}
+	answer := make(chan grantAnswer, 1)
+	go func() { granted, err := delivery.holdsConsumerGrant(second); answer <- grantAnswer{granted, err} }()
 	select {
-	case granted := <-answer:
-		if granted {
+	case got := <-answer:
+		if got.granted {
 			t.Fatal("the canceled grant waiter returned true while the probe drew no answer")
+		}
+		if !errors.Is(got.err, context.Canceled) {
+			t.Fatalf("the canceled grant waiter returned %v, want its context's error", got.err)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("the canceled grant waiter still waits for the first handover's outstanding grant probe")

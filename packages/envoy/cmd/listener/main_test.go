@@ -2904,11 +2904,14 @@ func TestTheHolderMigratesALegacyDurableConsumer(t *testing.T) {
 	if err := rig.client.Conn.Flush(); err != nil {
 		t.Fatalf("flush migrated listener subscriptions: %v", err)
 	}
-	publishDurable(t, rig.client, "durable")
+	// The two setup publishes go out on a publisher of the test's own (connectPublisher): rig.client
+	// is the one the listener's subscriptions run on.
+	publisher := connectPublisher(t, uri)
+	publishDurable(t, publisher, "durable")
 	if message := awaitReceived(t, received, listenerWaitBound(t), "the migrated durable"); message.data != "durable" {
 		t.Fatalf("migrated durable delivered %q", message.data)
 	}
-	if err := rig.client.Publish(contracts.Envelope{
+	if err := publisher.Publish(contracts.Envelope{
 		EventID:        "evt-listener-migration-role",
 		Source:         "agent",
 		SourceEventID:  "source-listener-migration-role",
@@ -3931,7 +3934,10 @@ func newListenerDeliveryHarnessAt(t *testing.T, client *bus.Client, now func() t
 		// Whether the test's NATS user holds the session consumers' calls, asked of the server
 		// at each call: the harness opens no session delivery, whose answer main.go wires. A rig
 		// that opens one sets its answer instead (crashRig).
-		consumerGrant: answeredBy(func(ctx context.Context) bool { return client.ProbeConsumerCalls(ctx) == nil }),
+		consumerGrant: answeredBy(func(ctx context.Context) (bool, error) {
+			err := client.ProbeConsumerCalls(ctx)
+			return err == nil, err
+		}),
 	}
 	// The role lane's forwards run on the role forwarder, as main.go wires them: it is the one
 	// path those messages take. It is wired last, from the configuration above, so a test that
