@@ -301,7 +301,7 @@ func searchAsOfWindowMatchSQL(versions store.TextVersions, kind string, oneProje
 	window := `n.kind = ` + store.QuoteLiteral(kind) + ` and n.started_at >= $3 and n.started_at <= ` + cut + project +
 		` and (n.project_key = '' or ` + searchPlanNeutral(access.ProjectClause("n.project_key", "$2::jsonb")) + `)`
 	selects := make([]string, 0, 2)
-	for _, gate := range []string{`querytree(q.tsq) <> 'T' and n.search @@ regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&', 'g')::tsquery`, `querytree(q.tsq) = 'T'`} {
+	for _, gate := range []string{`querytree(q.tsq) <> 'T' and (n.search || ''::tsvector) @@ regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&', 'g')::tsquery`, `querytree(q.tsq) = 'T'`} {
 		selects = append(selects, `(select v.id, v.event_seq
   from `+versions.Of(`(select n.* from public.search_text_versions n, `+q+`
     where `+gate+` and `+window+`)`)+` v, `+q+`
