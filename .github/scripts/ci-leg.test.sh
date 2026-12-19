@@ -2094,8 +2094,8 @@ GITHUB_OUTPUT="$temp/output-arm" leg restores test-arm64 2
 check "  and for the infra module's darwin vet" "$(has "$(cat "$temp/output-arm")" "go-envoy-infra=true")"
 
 # Every other test of the infra module reads nothing of the entry: a Bazel go_test, a test on the
-# declared Go SDK (go_vet_live) or on a provider Bazel built (plugin_schema), or a host-go build of
-# the envoy module's commands, which go-envoy-test serves (core_natslive_test).
+# declared Go SDK (go_vet_live) or on a provider Bazel built (plugin_schema), or on Envoy commands
+# Bazel built (core_natslive_test).
 new_case "restores writes go-envoy-infra=false for a part with no host-go reader of the entry"
 select_leg test-arm64 1 '["//:pass_test", "//packages/envoy/infrastructure:fake_test", "//packages/envoy:infra_test", "//packages/envoy/infra:go_vet_live", "//packages/envoy/infra:plugin_schema", "//packages/envoy/infra/core:core_natslive_test", "//packages/envoy/infra/gcp:gcp_test", "//packages/envoy/infra/host:host_test", "//packages/envoy/infra:go_vet_darwin_extra", "//packages/envoy/infra/host:host_pulumilive_test_inner"]'
 GITHUB_OUTPUT="$temp/output" leg restores test-arm64 1
@@ -2113,8 +2113,12 @@ check "writes empty=true, which every restore, install and setup step of ci.yaml
 check "writes no empty=false" "$(is "$(has "$(cat "$temp/output")" "empty=false")" false)"
 check "writes go-envoy-infra=false" "$(has "$(cat "$temp/output")" "go-envoy-infra=false")"
 check "writes go-envoy-darwin-vet=false" "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=false")"
+check "writes go-envoy-test=false" "$(has "$(cat "$temp/output")" "go-envoy-test=false")"
 check "says the leg skips its setup" "$(contains "$out" "an empty part, so the leg skips its restores, installs and setup")"
 check "runs no Bazel command" "$(is "$calls" "")"
+select_leg test-x86_64 1 '[]'
+GITHUB_OUTPUT="$temp/output-x86" leg restores test-x86_64 1
+check "  and an empty test-x86_64 part writes go-envoy-test=false too" "$(has "$(cat "$temp/output-x86")" "go-envoy-test=false")"
 
 new_case "restores names go-envoy-darwin-vet for a part that holds the envoy module's darwin vet"
 select_leg test-x86_64 1 '["//:pass_test", "//packages/envoy:go_vet_darwin"]'
@@ -2133,6 +2137,29 @@ check "exits 0" "$(is "$status" 0)"
 check "writes go-envoy-darwin-vet=false" "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=false")"
 check "writes no go-envoy-darwin-vet=true" "$(is "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=true")" false)"
 check "writes go-envoy-infra=true for the infra module's vet" "$(has "$(cat "$temp/output")" "go-envoy-infra=true")"
+
+# go-envoy-test: every test-x86_64 leg that runs a test restores it, since that job's host-go tests
+# build the envoy module's commands; in test-arm64 only readme_guard builds them, the base commit's
+# Dispatch server from git history, and every other arm64 test that once read the entry runs
+# Envoy commands Bazel built.
+new_case "restores writes go-envoy-test=true for a test-x86_64 part and for readme_guard's test-arm64 part"
+select_leg test-x86_64 1 '["//:pass_test"]'
+GITHUB_OUTPUT="$temp/output" leg restores test-x86_64 1
+check "exits 0" "$(is "$status" 0)"
+check "writes go-envoy-test=true for a test-x86_64 part that holds a label" "$(has "$(cat "$temp/output")" "go-envoy-test=true")"
+check "says so" "$(contains "$out" "go-envoy-test=true")"
+select_leg test-arm64 1 '["//:pass_test", "//packages/envoy/cmd/dispatch-readme-guard:readme_guard"]'
+GITHUB_OUTPUT="$temp/output-arm" leg restores test-arm64 1
+check "  and for a test-arm64 part that holds readme_guard" "$(has "$(cat "$temp/output-arm")" "go-envoy-test=true")"
+check "runs no Bazel command" "$(is "$calls" "")"
+
+new_case "restores writes go-envoy-test=false for a test-arm64 part without readme_guard"
+select_leg test-arm64 1 '["//:pass_test", "//packages/envoy/infra/core:core_natslive_test", "//packages/envoy/infra/gcp:gcp_natslive_test", "//packages/envoy/scripts:e2e_local", "//packages/envoy/scripts:callout_check_stack_test", "//packages/envoy/cmd/dispatch-readme-guard:dispatch-readme-guard_test", "//packages/envoy/cmd/dispatch-readme-guard:readme_guard_extra"]'
+GITHUB_OUTPUT="$temp/output" leg restores test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "writes go-envoy-test=false, for the readers Bazel now serves and near names alike" \
+  "$(has "$(cat "$temp/output")" "go-envoy-test=false")"
+check "writes no go-envoy-test=true" "$(is "$(has "$(cat "$temp/output")" "go-envoy-test=true")" false)"
 
 # targets.py writes each job's legs 1 to the count its selection needs, and the job's matrix is
 # those numbers: restores, the leg's first step after the download, accepts each and refuses
@@ -2186,7 +2213,7 @@ select_leg test-x86_64 1 '["//:pass_test"]' '[]' \
   '.legs["test-x86_64"]["1"].env_inherit = ["LEGION_TEST_UVX", "XENVOY_INFRA_DOCKER_PLUGIN"]'
 GITHUB_OUTPUT="$temp/output-near" leg restores test-x86_64 1
 check "a variable whose name only holds a tool's variable installs nothing" \
-  "$(is "$(grep -c '=true$' "$temp/output-near" || true)" 0)"
+  "$(is "$(grep -c -E '^(uv|docker-plugin)=true$' "$temp/output-near" || true)" 0)"
 select_leg test-x86_64 1 '[]'
 GITHUB_OUTPUT="$temp/output-empty" leg restores test-x86_64 1
 check "an empty part installs none of them" \

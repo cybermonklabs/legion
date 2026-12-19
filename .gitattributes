@@ -19,10 +19,14 @@ go.mod         quality-class=go-module
 go.sum         quality-class=go-module
 go.work        quality-class=go-module
 go.work.sum    quality-class=go-module
-# Module manifests with no package, read by @go_module_proxy or @go_module_proxy_served alone
-# (bazel/go/module_proxy.bzl): no Go tool has a package to read in them.
+# Module manifests with no package, read by @go_module_proxy, @go_module_proxy_served or
+# //bazel/tools's builds of upstream commands alone (bazel/go/module_proxy.bzl,
+# bazel/go/module_command.bzl): no Go tool has a package to read in them.
 bazel/tools/nats-server-modules/** quality-class=config
 bazel/tools/served-modules/** quality-class=config
+bazel/tools/nats-server-config-reloader/** quality-class=config
+bazel/tools/go-licenses-module/** quality-class=config
+bazel/tools/golangci-lint-module/** quality-class=config
 *.ts           quality-class=typescript
 *.tsx          quality-class=typescript
 *.mts          quality-class=typescript
