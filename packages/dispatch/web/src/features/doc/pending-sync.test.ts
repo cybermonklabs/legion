@@ -89,7 +89,7 @@ test("a connection presents its schema version and creatable version, and its ve
       onSynced() {},
       onUpdateRefused() {},
       schemaCreatable: 1,
-      schemaVersion: 2,
+      blockSchema: { types: [], version: 2 },
       writer: { document: undefined, login: "alice" },
     });
     await waitFor(() => expect(OpenSocket.opened).toHaveLength(1));
@@ -143,7 +143,7 @@ async function admitted(
     },
     onUpdateRefused() {},
     schemaCreatable: compiledSchemaCreatable,
-    schemaVersion: compiledBlockSchema.version,
+    blockSchema: compiledBlockSchema,
     writer: { document: undefined, login: "alice" },
   });
   await waitFor(() => expect(OpenSocket.opened[0]?.sent.length).toBeGreaterThan(0));

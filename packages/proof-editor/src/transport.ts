@@ -9,6 +9,7 @@
  */
 
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
+import type { BlockSchema } from "@legion/contracts";
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
 import {
   DOCUMENT_DELETED_CLOSE_CODE,
@@ -20,6 +21,7 @@ import {
 import type { Awareness } from "y-protocols/awareness";
 import { Doc } from "yjs";
 
+import { heldBlockIds } from "./held-blocks";
 import { openPendingEdits, type RowWriter } from "./pending-edits";
 import {
   NOTHING_DROPPED,
@@ -68,8 +70,9 @@ export interface DocumentConnection {
 }
 
 export interface ConnectionCallbacks {
-  /** V, the schema version of the editor this connection serves: its manifest's `version`. */
-  schemaVersion: number;
+  /** The manifest of the editor this connection serves, whose `version` is V and whose content
+   *  shapes the restore of unsent edits holds to (`heldBlockIds`). */
+  blockSchema: BlockSchema;
   /** R, the highest `since` among the elements that editor may create (`schemaCreatable`). */
   schemaCreatable: number;
   /**
@@ -242,7 +245,7 @@ export function createDocumentConnection({
     connect: false,
     parameters: {
       schema_creatable: callbacks.schemaCreatable,
-      schema_version: callbacks.schemaVersion,
+      schema_version: callbacks.blockSchema.version,
       ...(callbacks.deleteCount === undefined ? {} : { delete_count: callbacks.deleteCount }),
     },
     url,
@@ -359,7 +362,7 @@ export function createDocumentConnection({
     // that answer replaces the first. A server that predates `schema_creatable` compares the
     // whole token with its own schema version, so the token stays the version alone: any other
     // token would make every socket of that server read-only.
-    token: String(callbacks.schemaVersion),
+    token: String(callbacks.blockSchema.version),
     websocketProvider: websocket,
   });
   const awareness = provider.awareness;
@@ -384,6 +387,9 @@ export function createDocumentConnection({
     deleteCount: callbacks.deleteCount,
     writer: callbacks.writer,
     store: openPendingEdits(artifactId, doc.clientID, callbacks.deleteCount, callbacks.writer),
+    // A row whose restore would erase a block holding a content shape this page may not create
+    // parks (`heldBlockIds` of the manifest the page was built with).
+    heldBlocks: (restoring) => heldBlockIds(callbacks.blockSchema, restoring),
   });
   void websocket.connect();
   return {

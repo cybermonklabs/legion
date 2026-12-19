@@ -87,6 +87,7 @@ import { ChangeView } from "./ChangeView";
 import { type ConnectionState, colorForLogin, type ShownPending } from "./connection";
 import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
+import { clearDeclinedEdit, noteDeclinedEdit } from "./declined-edit";
 import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
@@ -985,6 +986,8 @@ export function ProofDocument({
     // edits from its first, so the teardown and an admission reach the editor being built through
     // this. Its `destroy` and `setAccess` are the bound handle's own.
     let construction: EditorConstruction | undefined;
+    // The editor's own place in the status corner's notice of a declined edit.
+    const declineOwner = {};
     // Whether the host has this effect's editor: its view as it was constructed, or its handle.
     let handedOver = false;
     let disposeEditorBindings: (() => void) | undefined;
@@ -1030,6 +1033,7 @@ export function ProofDocument({
       // The construction is the editor, built or still building: destroying it tears a bound
       // editor down and stops a build still running alike.
       void construction?.destroy();
+      clearDeclinedEdit(declineOwner);
       document?.destroy();
       if (editorRef.current === tornDown) {
         editorRef.current = undefined;
@@ -1243,8 +1247,8 @@ export function ProofDocument({
           if (syncWaitOver) setSyncGivenUp(true);
           const connection = connect(artifact.id, {
             deleteCount,
+            blockSchema: compiledBlockSchema,
             schemaCreatable: compiledSchemaCreatable,
-            schemaVersion: compiledBlockSchema.version,
             onAdmission: (readOnly) => {
               schemaReadOnlyRef.current = readOnly;
               setSchemaReadOnly(readOnly);
@@ -1341,6 +1345,10 @@ export function ProofDocument({
                 heatMapMode: "hidden",
                 onAskBlockHosts: setAskBlockHosts,
                 onDefine: definable ? define : undefined,
+                // The status corner says why the editor declined a deletion or a move, until the
+                // person's next edit here or this editor's teardown (./declined-edit.ts).
+                onEditDeclined: (edit) => noteDeclinedEdit(declineOwner, edit),
+                onLocalEdit: () => clearDeclinedEdit(declineOwner),
                 onMarkAction: (action) => {
                   switch (action.kind) {
                     case "comment":

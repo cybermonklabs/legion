@@ -50,10 +50,11 @@ function acceptedTypedBlock(blockSchema: BlockSchema | undefined, written = fals
  * block schema) is drawn in place as its literal fence lines around its formatted content, and
  * the paragraph-line directive refusals are not applied, so those lines read as the text they
  * are. Accepted typed blocks stay typed, at any depth the tokenizer opens, as long as their
- * content fits their content rule: Milkdown drops a node whose content breaks its rule, silently
- * and with all its text, so checked against the ProseMirror `schema` the parse builds with, a
- * typed block whose content would not fit (a heading in a `paragraph+` block, or a drawn
- * directive's paragraphs after its list) is drawn as text too. Blocks are decided innermost first,
+ * content fits their content rule, or the wider rule of a content shape the block schema reads (a
+ * requirement holding a list): Milkdown drops a node whose content breaks its rule, silently and
+ * with all its text, so checked against the ProseMirror `schema` the parse builds with, a typed
+ * block whose content would fit neither (a heading in an ask, or a drawn directive's paragraphs
+ * after an ask's list) is drawn as text too. Blocks are decided innermost first,
  * so a drawn block's lines are checked against its parent's rule in turn. Directives nest at most
  * `maxDirectiveNesting` (32) deep: an opener inside that many open directive containers is
  * already text from the tokenizer (./directive-container), so it reaches this transform as a line
@@ -93,8 +94,9 @@ export function remarkReadOnlyDirectives(blockSchema: BlockSchema | undefined, s
  *
  * `written` marks the parse of a write, the shared parser's (a paste, a suggestion's accept): it
  * draws as its lines a typed block holding a value no write may set, such as a `minutes` value in
- * the stored `<n>m` form or outside the bound (`typedBlockRefusal`). `setMarkdown`'s load is no
- * write, so it reads every value a stored document may hold.
+ * the stored `<n>m` form or outside the bound (`typedBlockRefusal`), and a block holding a content
+ * shape, which no write takes in (`remarkDecideTypedBlocks`). `setMarkdown`'s load is no write, so
+ * it reads every value a stored document may hold and keeps such a block typed.
  */
 export function remarkLiveTypedBlocks(
   blockSchema: BlockSchema,
@@ -104,7 +106,11 @@ export function remarkLiveTypedBlocks(
   validateBlockSchema(blockSchema);
   let decide: ReturnType<typeof remarkDecideTypedBlocks> | undefined;
   return (tree: MdastNode, file: { toString(): string }): void => {
-    decide ??= remarkDecideTypedBlocks(getSchema(), acceptedTypedBlock(blockSchema, written));
+    decide ??= remarkDecideTypedBlocks(
+      getSchema(),
+      acceptedTypedBlock(blockSchema, written),
+      written
+    );
     decide(tree, file);
   };
 }

@@ -39,7 +39,7 @@ import { pendingNotice } from "./connection";
 import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
 import { type DocumentToolbar, ProofDocument } from "./ProofDocument";
 import { DocumentRuntime } from "./runtime";
-import { compiledSchemaCreatable } from "./schema";
+import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -1547,7 +1547,8 @@ test("ProofDocument connects with the schema it was built with and reads none fr
 
   try {
     await waitFor(() => expect(connections).toHaveLength(1));
-    expect(callbacks[0]?.schemaVersion).toBe(manifest.version);
+    expect(callbacks[0]?.blockSchema).toBe(compiledBlockSchema);
+    expect(callbacks[0]?.blockSchema.version).toBe(manifest.version);
     expect(callbacks[0]?.schemaCreatable).toBe(compiledSchemaCreatable);
     expect(schemaReads).toEqual([]);
   } finally {

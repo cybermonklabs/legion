@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.ts
 +++ b/src/lib.ts
-@@ -21,83 +21,215 @@
+@@ -21,83 +21,217 @@
   * any app-shell singleton.
   */
  
@@ -16,6 +16,7 @@
    defaultValueCtx,
 +  Editor,
    editorViewCtx,
++  editorViewOptionsCtx,
    parserCtx,
 +  prosePluginsCtx,
    remarkCtx,
@@ -129,7 +130,6 @@
 +import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
 +import type { Awareness } from "y-protocols/awareness";
 +import type * as Y from "yjs";
-+import { relaxAskContentCheck } from "./ask-content";
 +import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
 +import { authoredTrackerPlugin } from "./authored-tracker";
 +import { autolinkHandlers } from "./autolink-address";
@@ -159,7 +159,9 @@
 +import type { CodeHighlighter } from "./code-highlighting";
 +import { codeHighlightingPlugin } from "./code-highlighting-plugin";
 +import { collabCursorPlugin } from "./collab-cursor-plugin";
++import { relaxContentChecks } from "./content-shapes";
 +import { copySelectionPlugin } from "./copy-selection";
++import { type EditDeclined, reportingDispatch, setEditReporter } from "./declined-edits";
 +import type { ProofEditorAccess } from "./dispatch-action-bar";
 +import {
 +  commentOnSelection,
@@ -278,12 +280,13 @@
  export type {
    BlockAttributeKind,
    BlockAttributeSchema,
-@@ -105,22 +237,83 @@ export type {
+@@ -105,22 +239,85 @@ export type {
    BlockTypeSchema,
    HostBlockRenderer,
  } from "./block-schema";
 -export type { StoredMark } from "./editor/plugins/marks";
 +export type { CodeHighlighter, CodeToken } from "./code-highlighting";
++export type { EditDeclined } from "./declined-edits";
 +export type { ProofEditorAccess } from "./dispatch-action-bar";
 +export type {
 +  MarkAction,
@@ -355,6 +358,7 @@
 +  readingsInOpenAsksPlugin,
 +  SlottedBlockView,
 +} from "./typed-block-views";
++export type { UncreatableShapeError } from "./uncreatable-shape-error";
 +
 +/** How `focusMark` and `focusBlock` bring their target into view. The scroll does not animate:
 + *  a script scroll during a smooth one cuts it short, and the host corrects the landing as the
@@ -366,7 +370,7 @@
  
  export interface ProofEditorUser {
    name: string;
-@@ -137,15 +330,27 @@ export interface CreateProofEditorOptions {
+@@ -137,15 +334,36 @@ export interface CreateProofEditorOptions {
    awareness?: Awareness | null;
    /** Local user identity for cursor labels. */
    user: ProofEditorUser;
@@ -394,10 +398,19 @@
 +   *  is called when the reader presses it (or `defineSelection`). It writes nothing: the host
 +   *  reads the selected words and their place on screen from the selection itself. */
 +  onDefine?: () => void;
++  /** Called once for each edit the person asked for that the editor declines because it would
++   *  delete, or move through a cut, a block holding content this version reads and may not create
++   *  (./declined-edits.ts), naming that block's type; the host says why. A structural edit
++   *  inside such a block is declined without a call. */
++  onEditDeclined?: (edit: EditDeclined) => void;
++  /** Called for each local edit that applied and changed the document: no Undo or Redo, no
++   *  change of another writer's, no load, no selection alone, so a host lets go of a decline it
++   *  showed at the person's next edit. */
++  onLocalEdit?: () => void;
    /** Margin mode: report clicks and hover on mark spans and register neither
     *  the mark popover nor the arrow-comment plugin; the host renders threads
     *  itself. */
-@@ -157,18 +362,99 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +375,99 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -501,7 +514,7 @@
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +463,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +476,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -613,7 +626,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +574,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +587,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -627,7 +640,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +605,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +618,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -644,7 +657,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,57 +619,285 @@ function installCollabCursorsWhenReady(
+@@ -244,57 +632,285 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -949,7 +962,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,49 +907,127 @@ export async function createProofEditor(
+@@ -304,49 +920,138 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -1045,6 +1058,11 @@
 +        join: [...(prev.join ?? []), nonInterruptingSublistJoin],
        }));
        ctx.set(heatmapCtx.key, { mode: heatMapMode });
++      // The view's dispatch reports each declined edit and each local edit (./declined-edits.ts).
++      ctx.update(editorViewOptionsCtx, (prev) => ({
++        ...prev,
++        dispatchTransaction: reportingDispatch(prev.dispatchTransaction),
++      }));
      })
      .create();
  
@@ -1056,6 +1074,12 @@
  
    const view = editor.ctx.get(editorViewCtx);
 +  keepTheEditableInItsBox(editor.ctx, view); // a plugin change leaves the editable in its box (./view-container.ts)
++  // The edits the editor declines in a block holding a content shape it may not create, and the
++  // local edits after which the host lets go of one (./declined-edits.ts).
++  setEditReporter(view, {
++    declined: (edit) => opts.onEditDeclined?.(edit),
++    localEdit: () => opts.onLocalEdit?.(),
++  });
  
 -  let currentReadOnly = Boolean(opts.readOnly);
 -  view.setProps({ editable: () => !currentReadOnly });
@@ -1088,7 +1112,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +1035,208 @@ export async function createProofEditor(
+@@ -354,91 +1059,209 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1108,8 +1132,9 @@
 -    }
 +  const collabService = editor.ctx.get(collabServiceCtx);
 +  // Before the shared document renders: an ask or a decision two collaborators left off its
-+  // content rule must not be deleted from it (see ./ask-content.ts).
-+  relaxAskContentCheck(editor.ctx.get(schemaCtx));
++  // content rule, and a block holding a content shape the block schema reads, must not be deleted
++  // from it (see ./content-shapes.ts).
++  relaxContentChecks(editor.ctx.get(schemaCtx), opts.blockSchema);
 +  relaxTableContentCheck(editor.ctx.get(schemaCtx));
 +  collabService.bindDoc(opts.ydoc);
 +  collabService.mergeOptions({
@@ -1252,12 +1277,12 @@
 +    ): RemarkOutcome {
 +      if (view.isDestroyed) return { refused: "gone" };
 +      return remarkRecordMark(view, markId, kind, opts.user.name, quote, placement);
-+    },
+     },
+-    focusMark(markId: string): void {
 +    commentOnSelection(): boolean {
 +      if (view.isDestroyed) return false;
 +      return commentOnSelection(view);
-     },
--    focusMark(markId: string): void {
++    },
 +    defineSelection(): boolean {
 +      if (view.isDestroyed) return false;
 +      return defineSelection(view);
@@ -1342,7 +1367,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1246,147 @@ export async function createProofEditor(
+@@ -448,16 +1271,148 @@ export async function createProofEditor(
        }
        return null;
      },
@@ -1365,6 +1390,7 @@
 +        delete root.dataset.writePath;
 +      }
        unregisterPopoverHook();
++      setEditReporter(view, undefined);
        editor.action((ctx) => {
          const collabService = ctx.get(collabServiceCtx);
          collabService.disconnect();

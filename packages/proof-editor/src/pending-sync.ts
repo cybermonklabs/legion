@@ -190,6 +190,12 @@ export interface PendingSyncOptions {
    *  edit's write, hold as `store`'s rows do (`memoryPendingEdits`, `keepInMemory`). */
   deleteCount?: number;
   writer?: RowWriter;
+  /**
+   * The ids of the blocks of `doc` that hold a content shape this page reads and may not create
+   * (`heldBlockIds` of the manifest the page was built with), which the connection binds. A
+   * writable admission's restore parks a stored row after which the document would lack one.
+   */
+  heldBlocks(doc: Y.Doc): ReadonlySet<string>;
 }
 
 /** The origin a recovery row is applied with: an update of this page's to send, never to record. */
@@ -272,6 +278,16 @@ function addsParking(scratch: Y.Doc, update: Uint8Array): boolean {
     (client) => !beforeMissing.has(client)
   );
   return addsMissingClient || addsPendingDeletes(beforeDeletes, scratch.store.pendingDs);
+}
+
+/** Whether `after` lacks a block id `before` holds. */
+function loses(before: ReadonlySet<string>, after: ReadonlySet<string>): boolean {
+  for (const id of before) {
+    if (!after.has(id)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -573,6 +589,7 @@ export function startPendingSync({
   store,
   deleteCount,
   writer = { document: undefined, login: undefined },
+  heldBlocks,
 }: PendingSyncOptions): PendingSync {
   let destroyed = false;
   // Whether the current socket's admission is read-only, from its authentication on.
@@ -1035,13 +1052,41 @@ export function startPendingSync({
       const parked: PendingKey[] = [];
       restoring = true;
       try {
+        // Each row is judged on a scratch copy before the live document takes it. A row after
+        // which the document would lack a block holding a content shape this page may not create
+        // (`heldBlocks`) parks, unapplied: a page of an earlier build may have written it, or
+        // stored it at that page's refusal, before the shape reached that page, and the server
+        // judges what this page sends by this page's version, so it would erase the shape. Where
+        // the document holds no such block no row can lose one, and no page that restores rows
+        // creates one, so then no row is read for them.
+        let scratch = scratchOf(doc);
+        let held = heldBlocks(scratch);
+        // Whether `row`, which the scratch copy has just taken, parks: `stale` where it adds
+        // parking, or where it loses a held block. One that parks leaves a fresh copy behind it.
+        const parks = (row: RestoredEdit, stale: boolean): boolean => {
+          const after = stale || held.size === 0 ? held : heldBlocks(scratch);
+          if (!stale && !loses(held, after)) {
+            held = after;
+            return false;
+          }
+          parked.push(row.key);
+          scratch = scratchOf(doc);
+          held = heldBlocks(scratch);
+          return true;
+        };
         // A recovery row is applied as this page's own update, so the provider sends the diff
         // it makes. If there is no diff, send its original bytes: this document may hold its
         // effect through another unanswered row, which is no server answer to this one.
+        let recovered = false;
         for (const row of restored) {
           if (row.kind !== "recovery") {
             continue;
           }
+          Y.applyUpdate(scratch, row.update);
+          if (parks(row, false)) {
+            continue;
+          }
+          recovered = true;
           nextOrdinal += 1;
           const restoredRow: RestoredRow = {
             key: row.key,
@@ -1067,21 +1112,25 @@ export function startPendingSync({
             send(row.update);
           }
         }
+        // The editor may have repaired what a recovery row brought, so the ordinary rows are
+        // judged on a copy of the document that holds the repair.
+        if (recovered) {
+          scratch = scratchOf(doc);
+          held = heldBlocks(scratch);
+        }
         // Every ordinary row is judged and applied in one synchronous pass, so the scratch copy
         // stays the live document's equal: it takes each row the live document takes, and is
         // copied afresh only after a row it refused, whose parked structs would otherwise hide the
-        // next stale row from the same lost history. One document encode, plus one per refused
-        // row. A row that applies is applied as the server's, so no diff of it is sent or
-        // recorded, and goes to the server as the bytes it was stored as.
-        let scratch = scratchOf(doc);
+        // next stale row from the same lost history. A row that applies is applied as the
+        // server's, so no diff of it is sent or recorded, and goes to the server as the bytes it
+        // was stored as. A row that builds on a parked row adds parking, and parks too.
         for (const row of restored) {
           if (row.kind === "recovery") {
             continue;
           }
-          if (addsParking(scratch, row.update)) {
-            // Typed against a history the document no longer holds: kept and marked, never sent.
-            parked.push(row.key);
-            scratch = scratchOf(doc);
+          // Typed against a history the document no longer holds, or erasing a block this page
+          // may not create again: kept and marked, never sent.
+          if (parks(row, addsParking(scratch, row.update))) {
             continue;
           }
           nextOrdinal += 1;

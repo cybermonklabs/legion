@@ -235,6 +235,36 @@ export async function restoreStagedType(): Promise<void> {
   await writeStagedCreatableSince(shippedStagedCreatableSince());
 }
 
+/** The typed blocks whose supertags declare the list-bearing content shape (`content_versions`'
+ *  `block+` entry), read and never created by this release. */
+const CONTENT_SHAPE_TYPES = ["requirement", "check", "plan_task", "reading"] as const;
+
+/** Writes `version`, or null, as the creatable_since of the `block+` content shape of each of the
+ *  four types' supertags, in one statement: the write announces itself, as
+ *  `writeStagedCreatableSince`'s does, and the server installs the schema the nodes then build. */
+async function writeContentCapability(version: number | null): Promise<void> {
+  const value = version === null ? "'null'::jsonb" : `to_jsonb(${version}::int)`;
+  await sql(
+    `update graph_nodes set attributes = jsonb_set(attributes, '{content_versions,block+,creatable_since}', ${value})
+     where kind = 'supertag' and id in (${CONTENT_SHAPE_TYPES.map((type) => `'${type}'`).join(", ")})
+       and attributes->'content_versions'->'block+' is not null`
+  );
+}
+
+/** Has the store create the four types' list-bearing shape from this build's own version, where
+ *  it ships read and never created: the test-only way to seed a widened block into a stack whose
+ *  served creation is off. A caller then waits for the server to serve it so, writes the blocks,
+ *  and puts it back with `restoreContentCapability`. */
+export async function makeContentCapabilityCreatable(): Promise<void> {
+  await writeContentCapability(builtSchemaVersion);
+}
+
+/** Puts the four types' list-bearing shape back to null, never created, as the store ships it. A
+ *  caller then waits for the server to serve it so. */
+export async function restoreContentCapability(): Promise<void> {
+  await writeContentCapability(null);
+}
+
 /** The creatable_since of `plan_role` in the schema the server serves now, 1 where it names none,
  *  and undefined where it serves no such type (`stagedCreatableSince`). With `process` the read is
  *  pinned to that process of the two-process lane, each of which installs the schema itself. */

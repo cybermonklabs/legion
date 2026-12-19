@@ -9,7 +9,7 @@ import { borderDefault, dangerText } from "../../theme/shell-classes";
 import { colorForLogin } from "../doc/connection";
 import { DocumentRefPicker } from "../doc/DocumentRefPicker";
 import { DocumentReferences, useReferenceClick } from "../doc/document-references";
-import { createDoc, type EditorHandle } from "../doc/editor";
+import { createDoc, type EditorHandle, isUncreatableShapeError } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { compiledBlockSchema } from "../doc/schema";
 import { ReadTogether } from "../refs/reference-reads-together";
@@ -32,6 +32,10 @@ const DESCRIPTION_BOX = dispatchWritingBox("priority-description", "priority-des
  *  does not take the description whole. */
 const NOT_MARKDOWN =
   "Dispatch cannot read this description as markdown, so it cannot be edited on this page.";
+/** The line under a description a writer's editor refused to take in, for content it reads and
+ *  may not create. */
+const SHAPE_HELD =
+  "This version of Dispatch can show this description but not edit it, because it holds content that this version cannot create.";
 
 /** The editor a description is drawn in, and where it stands against the server's text
  *  (`FieldStand`). */
@@ -90,6 +94,16 @@ interface Latest {
 interface Failure {
   readonly reason: string;
   readonly text: string;
+  /** Whether the editor refused the text for a content shape it reads and may not create. */
+  readonly shapeHeld: boolean;
+}
+
+function failureOf(error: unknown, text: string): Failure {
+  return {
+    reason: error instanceof Error ? error.message : String(error),
+    shapeHeld: isUncreatableShapeError(error),
+    text,
+  };
 }
 
 /** Stops the write waiting for the typing to rest, if one waits. */
@@ -168,7 +182,7 @@ function redraw(
     held.base = held.handle.getMarkdown();
     held.made = held.base;
   } catch (error) {
-    fail({ reason: error instanceof Error ? error.message : String(error), text: markdown });
+    fail(failureOf(error, markdown));
   }
   stop(held);
 }
@@ -340,9 +354,14 @@ export function PriorityDescription({
   // The server's reading of a description it cannot read as markdown: drawn read-only for every
   // reader, a writer too, and never written back.
   const unreadable = descriptionTree !== undefined && descriptionTreeExact === false;
+  // A text holding a content shape the editor reads and may not create, which an editor the
+  // writer writes in refuses to take in (`isUncreatableShapeError`): until the server's text
+  // changes, the editor is drawn read-only, from the server's reading of it, and writes nothing.
+  const [heldShapeText, setHeldShapeText] = useState<string>();
+  const shapeHeld = heldShapeText === description;
   // Whether the reader writes in the editor: one who may write the description, where the
-  // server's parser takes it whole or the server says nothing of that.
-  const writes = canWrite && !unreadable;
+  // server's parser takes it whole or the server says nothing of that, and holds no such shape.
+  const writes = canWrite && !unreadable && !shapeHeld;
   // The tree the editor draws the server's text from (`draw`): none for an editor the reader
   // writes in, which takes its markdown in, and the server's reading for every other.
   const reading = writes ? undefined : descriptionTree;
@@ -354,6 +373,10 @@ export function PriorityDescription({
   const [editor, setEditor] = useState<EditorHandle | undefined>(undefined);
   // A text the editor could not take in, with the reason, until the server's text changes.
   const [failure, setFailure] = useState<Failure>();
+  const refuse = (refused: Failure) => {
+    if (refused.shapeHeld) setHeldShapeText(refused.text);
+    else setFailure(refused);
+  };
   // Each write the editor makes goes through the page (`onSave`), which answers that very write
   // (`answered`): one refused never comes back, so the editor waits for no answer with it, and
   // moves to the form the server's text is drawn in where that waited on it (`follow`), while it
@@ -362,7 +385,7 @@ export function PriorityDescription({
     void onSave(entry.text, current.from, on).then((answer) => {
       current.sent = answered(current.sent, entry, answer);
       if (answer === "landed" || held.current !== current) return;
-      follow(current, latest.current, setFailure);
+      follow(current, latest.current, refuse);
     });
   };
   const latest = useRef({ description, kept, reading, send, setKept, writes });
@@ -380,6 +403,8 @@ export function PriorityDescription({
   // A reader who may not write it has nothing to read in an empty editor.
   const drawn = failed === undefined && (canWrite || !none);
 
+  // A text an editor the writer writes in refused for a held shape mounts the editor again, read
+  // only (`shapeHeld`), and the text after it mounts it again for writing.
   useEffect(() => {
     const parent = root.current;
     if (!drawn || parent === null || login === undefined) return;
@@ -393,10 +418,7 @@ export function PriorityDescription({
       const current = held.current;
       if (current === undefined) return;
       stop(current);
-      current.timer = window.setTimeout(
-        () => rest(current, latest.current, setFailure),
-        SAVE_AFTER_MS
-      );
+      current.timer = window.setTimeout(() => rest(current, latest.current, refuse), SAVE_AFTER_MS);
     };
     const mount = async () => {
       const doc = await createDoc();
@@ -444,12 +466,7 @@ export function PriorityDescription({
     mount().catch((error: unknown) => {
       void handle?.destroy();
       handle = undefined;
-      if (mounted) {
-        setFailure({
-          reason: error instanceof Error ? error.message : String(error),
-          text: latest.current.description,
-        });
-      }
+      if (mounted) refuse(failureOf(error, latest.current.description));
     });
 
     return () => {
@@ -464,7 +481,7 @@ export function PriorityDescription({
       ydoc?.destroy();
       setEditor(undefined);
     };
-  }, [createEditor, drawn, login, queryClient]);
+  }, [createEditor, drawn, login, queryClient, shapeHeld]);
 
   // The documents' editor is named "Document editor"; this one is named for the description it
   // holds, says it is read-only where the reader does not write in it, and is described by the
@@ -478,9 +495,9 @@ export function PriorityDescription({
     box.setAttribute("aria-label", label);
     if (writes) box.removeAttribute("aria-readonly");
     else box.setAttribute("aria-readonly", "true");
-    if (unreadable) box.setAttribute("aria-describedby", why);
+    if (unreadable || shapeHeld) box.setAttribute("aria-describedby", why);
     else box.removeAttribute("aria-describedby");
-  }, [editor, label, unreadable, why, writes]);
+  }, [editor, label, shapeHeld, unreadable, why, writes]);
 
   // The server's text, as it changes under the editor (`arrival`, and the component's own doc).
   // An editor drawn from a reading holds nothing of the reader's - what it holds is the
@@ -509,7 +526,7 @@ export function PriorityDescription({
     // here, until the next read.
     current.from = description;
     if (next.kept !== mine) keep(next.kept);
-    if (next.take) redraw(current, description, latest.current.reading, setFailure);
+    if (next.take) redraw(current, description, latest.current.reading, refuse);
   }, [description]);
 
   // The form the editor holds the text in follows `reading` (`follow`): as the form the server's
@@ -518,7 +535,7 @@ export function PriorityDescription({
   // biome-ignore lint/correctness/useExhaustiveDependencies: the text and the form it is drawn in are the triggers; the editor reads both as they stand (`latest`)
   useEffect(() => {
     const current = held.current;
-    if (current !== undefined) follow(current, latest.current, setFailure);
+    if (current !== undefined) follow(current, latest.current, refuse);
   }, [description, fromMarkdown]);
 
   // The page going is the editor left, as a blur is: a small write that starts now is let finish
@@ -527,7 +544,7 @@ export function PriorityDescription({
   // for a reload to make (`features/writes/write-storage.ts`).
   useEffect(() => {
     const leave = () => {
-      if (held.current !== undefined) rest(held.current, latest.current, setFailure);
+      if (held.current !== undefined) rest(held.current, latest.current, refuse);
     };
     window.addEventListener("pagehide", leave);
     return () => window.removeEventListener("pagehide", leave);
@@ -579,7 +596,7 @@ export function PriorityDescription({
               event.currentTarget.contains(event.relatedTarget)
             )
               return;
-            if (held.current !== undefined) rest(held.current, latest.current, setFailure);
+            if (held.current !== undefined) rest(held.current, latest.current, refuse);
           }}
           onClick={followReference}
         >
@@ -590,9 +607,9 @@ export function PriorityDescription({
           <DocumentRefPicker editor={editor} enabled={writes} writing={DESCRIPTION_BOX} />
         </div>
       ) : null}
-      {drawn && unreadable ? (
+      {drawn && (unreadable || shapeHeld) ? (
         <p className={textMutedOnCanvas} id={why}>
-          {NOT_MARKDOWN}
+          {unreadable ? NOT_MARKDOWN : SHAPE_HELD}
         </p>
       ) : null}
       {kept.length === 0 ? null : (

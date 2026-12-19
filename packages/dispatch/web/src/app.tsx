@@ -45,6 +45,7 @@ import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
+import { DeclinedEditNotice } from "./features/doc/DeclinedEditNotice";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
 import { InboxDrawer } from "./features/inbox/InboxDrawer";
@@ -1094,6 +1095,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         >
           <PendingWritesIndicator />
           <DraftsNotKept />
+          <DeclinedEditNotice />
           {connection === "stuck" ? (
             <p
               aria-live="polite"

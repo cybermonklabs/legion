@@ -2,12 +2,16 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { MINUTES_ATTRIBUTE_MAX } from "@legion/contracts/dispatch-api-limits";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { TextSelection } from "@milkdown/kit/prose/state";
 import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
 import minutesAttributeValues from "../../contracts/fixtures/minutes-attribute-values.json";
 import type { BlockSchema, TypedBlockAttributes } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
-import { withMarksEditor } from "./marks-editor";
+import { UncreatableShapeError } from "../src/uncreatable-shape-error";
+import { corpusFile, readerBlockSchema } from "./content-shapes-fixture";
+import { typeText, withMarksEditor } from "./marks-editor";
+import { HOST, labels } from "./menu-dom";
 import { pasteHtml, pastePlainText, withHTMLElementGlobal } from "./paste";
 
 /** The document schema manifest the document service embeds and serves. */
@@ -250,6 +254,77 @@ test("an HTML paste drops each element the editor cannot create yet and keeps it
       expect(uncreatable(view.state.doc)).toEqual(everyUncreatable);
     },
     { blockSchema: laterManifest }
+  );
+});
+
+/** Whether `doc` holds a requirement whose content breaks its own `paragraph+` rule. */
+function holdsWidenedRequirement(doc: ProseMirrorNode): boolean {
+  let widened = false;
+  doc.descendants((node) => {
+    if (
+      node.type.name === "requirement" &&
+      !node.type.contentMatch.matchFragment(node.content)?.validEnd
+    )
+      widened = true;
+    return !widened;
+  });
+  return widened;
+}
+
+test("no write of the editor creates a requirement holding a list, whose content shape it reads and may not create, and a paragraph-only requirement is still created and edited", async () => {
+  const requirement = corpusFile("requirement", "paragraph-then-list");
+  const listMarkdown = "Before\n\n- First item\n- Second item\n";
+  await withMarksEditor(
+    listMarkdown,
+    ({ handle, view }) => {
+      const list = view.state.doc.child(1);
+      expect(list.type.name).toBe("bullet_list");
+      expect(handle.retypeBlock(list.attrs.blockId, "requirement")).toBe(false);
+      expect(view.state.doc.child(1).type.name).toBe("bullet_list");
+
+      expect(handle.insertTypedBlock("requirement")).toBe(true);
+      const inserted = blockOfType(view.state.doc, "requirement");
+      let line = -1;
+      view.state.doc.descendants((node, pos) => {
+        if (node === inserted) line = pos + 2;
+        return line === -1;
+      });
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, line)));
+      typeText(view, "Words");
+      expect(blockOfType(view.state.doc, "requirement").textContent).toBe("Words");
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, line)));
+      typeText(view, "-");
+      typeText(view, " ");
+      expect(blockOfType(view.state.doc, "requirement").textContent).toBe("- Words");
+      expect(holdsWidenedRequirement(view.state.doc)).toBe(false);
+
+      const emptied = view.state.tr.delete(line, line + "- Words".length);
+      view.dispatch(emptied.setSelection(TextSelection.create(emptied.doc, line)));
+      expect(blockOfType(view.state.doc, "requirement").textContent).toBe("");
+      view.focus();
+      handle.setInsertHost(HOST);
+      typeText(view, "/");
+      expect(labels(view)).toEqual(["Image", "Link"]);
+      const slash = view.state.selection.from;
+      view.dispatch(view.state.tr.delete(slash - 1, slash));
+
+      withHTMLElementGlobal(() => pastePlainText(view, requirement.markdown));
+      expect(holdsWidenedRequirement(view.state.doc)).toBe(false);
+      expect(view.state.doc.textContent).toContain("late-requirement-1");
+      withHTMLElementGlobal(() =>
+        pasteHtml(
+          view,
+          '<section data-proof-block-type="requirement"><p>Pasted words</p><ul><li><p>Pasted item</p></li></ul></section>'
+        )
+      );
+      expect(holdsWidenedRequirement(view.state.doc)).toBe(false);
+      expect(view.state.doc.textContent).toContain("Pasted item");
+
+      const before = view.state.doc;
+      expect(() => handle.setMarkdown(requirement.markdown)).toThrow(UncreatableShapeError);
+      expect(view.state.doc).toBe(before);
+    },
+    { blockSchema: readerBlockSchema }
   );
 });
 

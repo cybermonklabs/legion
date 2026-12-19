@@ -25,6 +25,7 @@ import {
   defaultValueCtx,
   Editor,
   editorViewCtx,
+  editorViewOptionsCtx,
   parserCtx,
   prosePluginsCtx,
   remarkCtx,
@@ -95,7 +96,6 @@ import { unified } from "unified";
 import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
 import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
-import { relaxAskContentCheck } from "./ask-content";
 import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
 import { authoredTrackerPlugin } from "./authored-tracker";
 import { autolinkHandlers } from "./autolink-address";
@@ -115,7 +115,9 @@ import { clipboardPastePlugin } from "./clipboard-paste";
 import type { CodeHighlighter } from "./code-highlighting";
 import { codeHighlightingPlugin } from "./code-highlighting-plugin";
 import { collabCursorPlugin } from "./collab-cursor-plugin";
+import { relaxContentChecks } from "./content-shapes";
 import { copySelectionPlugin } from "./copy-selection";
+import { type EditDeclined, reportingDispatch, setEditReporter } from "./declined-edits";
 import type { ProofEditorAccess } from "./dispatch-action-bar";
 import {
   commentOnSelection,
@@ -238,6 +240,7 @@ export type {
   HostBlockRenderer,
 } from "./block-schema";
 export type { CodeHighlighter, CodeToken } from "./code-highlighting";
+export type { EditDeclined } from "./declined-edits";
 export type { ProofEditorAccess } from "./dispatch-action-bar";
 export type {
   MarkAction,
@@ -306,6 +309,7 @@ export {
   readingsInOpenAsksPlugin,
   SlottedBlockView,
 } from "./typed-block-views";
+export type { UncreatableShapeError } from "./uncreatable-shape-error";
 
 /** How `focusMark` and `focusBlock` bring their target into view. The scroll does not animate:
  *  a script scroll during a smooth one cuts it short, and the host corrects the landing as the
@@ -351,6 +355,15 @@ export interface CreateProofEditorOptions {
    *  is called when the reader presses it (or `defineSelection`). It writes nothing: the host
    *  reads the selected words and their place on screen from the selection itself. */
   onDefine?: () => void;
+  /** Called once for each edit the person asked for that the editor declines because it would
+   *  delete, or move through a cut, a block holding content this version reads and may not create
+   *  (./declined-edits.ts), naming that block's type; the host says why. A structural edit
+   *  inside such a block is declined without a call. */
+  onEditDeclined?: (edit: EditDeclined) => void;
+  /** Called for each local edit that applied and changed the document: no Undo or Redo, no
+   *  change of another writer's, no load, no selection alone, so a host lets go of a decline it
+   *  showed at the person's next edit. */
+  onLocalEdit?: () => void;
   /** Margin mode: report clicks and hover on mark spans and register neither
    *  the mark popover nor the arrow-comment plugin; the host renders threads
    *  itself. */
@@ -993,6 +1006,11 @@ async function theConstruction(
         join: [...(prev.join ?? []), nonInterruptingSublistJoin],
       }));
       ctx.set(heatmapCtx.key, { mode: heatMapMode });
+      // The view's dispatch reports each declined edit and each local edit (./declined-edits.ts).
+      ctx.update(editorViewOptionsCtx, (prev) => ({
+        ...prev,
+        dispatchTransaction: reportingDispatch(prev.dispatchTransaction),
+      }));
     })
     .create();
 
@@ -1004,6 +1022,12 @@ async function theConstruction(
 
   const view = editor.ctx.get(editorViewCtx);
   keepTheEditableInItsBox(editor.ctx, view); // a plugin change leaves the editable in its box (./view-container.ts)
+  // The edits the editor declines in a block holding a content shape it may not create, and the
+  // local edits after which the host lets go of one (./declined-edits.ts).
+  setEditReporter(view, {
+    declined: (edit) => opts.onEditDeclined?.(edit),
+    localEdit: () => opts.onLocalEdit?.(),
+  });
 
   // No input throws in an off-rule ask (./ask-content-plugin.ts), the menus take their keys before
   // the ask guard (./editor-menu.ts), and an Undo or Redo key, shared or local, goes before both
@@ -1037,8 +1061,9 @@ async function theConstruction(
   // mapping is populated.
   const collabService = editor.ctx.get(collabServiceCtx);
   // Before the shared document renders: an ask or a decision two collaborators left off its
-  // content rule must not be deleted from it (see ./ask-content.ts).
-  relaxAskContentCheck(editor.ctx.get(schemaCtx));
+  // content rule, and a block holding a content shape the block schema reads, must not be deleted
+  // from it (see ./content-shapes.ts).
+  relaxContentChecks(editor.ctx.get(schemaCtx), opts.blockSchema);
   relaxTableContentCheck(editor.ctx.get(schemaCtx));
   collabService.bindDoc(opts.ydoc);
   collabService.mergeOptions({
@@ -1264,6 +1289,7 @@ async function theConstruction(
         delete root.dataset.writePath;
       }
       unregisterPopoverHook();
+      setEditReporter(view, undefined);
       editor.action((ctx) => {
         const collabService = ctx.get(collabServiceCtx);
         collabService.disconnect();

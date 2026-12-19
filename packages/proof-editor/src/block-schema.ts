@@ -21,6 +21,7 @@ import type { NodeSchema, MarkdownNode as ParsedMarkdownNode } from "@milkdown/k
 import { $nodeSchema } from "@milkdown/kit/utils";
 
 import { assertScalarReference, otherIssueRefusal, parseBlockPointers } from "./block-pointers.js";
+import { readContentShapeNode, uncreatableShape } from "./content-shapes.js";
 import { maxDirectiveNesting } from "./directive-container.js";
 import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
@@ -32,6 +33,7 @@ import {
 } from "./minutes-attribute.js";
 import { firstRefusedParagraphLine } from "./paragraph-lines.js";
 import { markdownSource } from "./typed-block-drawing.js";
+import { UncreatableShapeError } from "./uncreatable-shape-error.js";
 
 // The shape the server declares (packages/contracts/schemas/block-schema.schema.json) is the one
 // this editor draws: its types are re-exported here, so an importer of this module and the server
@@ -84,15 +86,17 @@ export function elementVersions(
   );
 }
 
-function uncreatableNode(schema: BlockSchema, node: ProseMirrorNode): string | undefined {
+function uncreatableNode(schema: BlockSchema, node: ProseMirrorNode): Error | undefined {
   const name = node.type.name;
   const type = schema.types.find((candidate) => candidate.name === name);
   if (!creatable(schema.version, elementVersions(schema, "node", name))) {
-    return `this editor cannot create ${type ? "typed block" : "node"} ${JSON.stringify(name)} yet`;
+    return new Error(
+      `this editor cannot create ${type ? "typed block" : "node"} ${JSON.stringify(name)} yet`
+    );
   }
   for (const mark of node.marks) {
     if (!creatable(schema.version, elementVersions(schema, "mark", mark.type.name))) {
-      return `this editor cannot create mark ${JSON.stringify(mark.type.name)} yet`;
+      return new Error(`this editor cannot create mark ${JSON.stringify(mark.type.name)} yet`);
     }
   }
   for (const [attributeName, attribute] of Object.entries(type?.attributes ?? {})) {
@@ -102,19 +106,22 @@ function uncreatableNode(schema: BlockSchema, node: ProseMirrorNode): string | u
       value !== null &&
       !creatableValue(schema.version, attribute, value)
     ) {
-      return `this editor cannot write ${JSON.stringify(value)} into typed block ${JSON.stringify(name)} attribute ${JSON.stringify(attributeName)} yet`;
+      return new Error(
+        `this editor cannot write ${JSON.stringify(value)} into typed block ${JSON.stringify(name)} attribute ${JSON.stringify(attributeName)} yet`
+      );
     }
   }
-  return undefined;
+  const shape = uncreatableShape(schema, node);
+  return shape === undefined ? undefined : new UncreatableShapeError(shape);
 }
 
 export function assertCreatable(schema: BlockSchema, content: Fragment): void {
-  let refusal: string | undefined;
+  let refusal: Error | undefined;
   content.descendants((node) => {
     refusal ??= uncreatableNode(schema, node);
     return refusal === undefined;
   });
-  if (refusal !== undefined) throw new Error(refusal);
+  if (refusal !== undefined) throw refusal;
 }
 
 /**
@@ -534,7 +541,7 @@ export interface TypedBlockSpecContext {
  * editor of schema version `version`: a block it makes holds no attribute it may not create yet.
  * Its content is its own rule and then the types it admits after it (`typedBlockContent`), and a
  * type that names parents (`type.parents`) is in no node group, so it stands only there; the spec
- * carries those parents for the editor's other readers of content (`relaxAskContentCheck`).
+ * carries those parents for the editor's other readers of content (`relaxContentChecks`).
  */
 export function typedBlockSpec(
   type: BlockTypeSchema,
@@ -576,7 +583,17 @@ export function typedBlockSpec(
         const directive = node as MarkdownNode;
         state.openNode(nodeType, directiveAttrs(type, directive.attributes, version));
         state.next(directive.children as unknown as ParsedMarkdownNode[]);
-        state.closeNode();
+        // A read keeps a block whose content follows a content shape's wider rule, which
+        // Milkdown's `createAndFill` refuses (./content-shapes.ts).
+        const open = state.top();
+        const read =
+          open === undefined ? undefined : readContentShapeNode(nodeType, open.attrs, open.content);
+        if (read === undefined) {
+          state.closeNode();
+        } else {
+          state.close();
+          state.push(read);
+        }
       },
     },
     toMarkdown: {

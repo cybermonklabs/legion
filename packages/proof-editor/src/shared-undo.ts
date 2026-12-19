@@ -20,6 +20,7 @@ import {
   yUndoPluginKey,
 } from "y-prosemirror";
 import * as Y from "yjs";
+import { declinedEditOf, HISTORY_REPLAY_META, reportDeclinedEdit } from "./declined-edits";
 import { blockIdOf } from "./editor/schema/block-ids";
 import { captureFolds, restoreFolds } from "./outliner-folds";
 import {
@@ -80,15 +81,18 @@ function inverseMove(doc: Node, move: OutlineMove): MoveBack {
   };
 }
 
-/** Step `index` of the move `tr` as a transaction of its own on `state`. */
+/** Step `index` of the move `tr` as a transaction of its own on `state`; `replay` marks a part
+ *  of an Undo or Redo, which is no new local edit (`HISTORY_REPLAY_META`). */
 function movePart(
   state: EditorState,
   tr: Transaction,
   index: number,
   localHistory: boolean,
-  first: Transaction | undefined
+  first: Transaction | undefined,
+  replay: boolean
 ): Transaction {
   const part = state.tr.step(tr.steps[index]).setMeta("addToHistory", localHistory);
+  if (replay) part.setMeta(HISTORY_REPLAY_META, true);
   if (first) part.setMeta("appendedTransaction", first);
   else closeHistory(part);
   if (index === tr.steps.length - 1) {
@@ -106,18 +110,21 @@ function movePart(
  * not follow it. Undo/Redo instead read the moved blocks' current, post-delivery content.
  * A host's filter, such as the issue page's row hold, may refuse any part. A refused cut makes
  * the paste throw, and a refused paste loses the moved blocks, so every part first goes through
- * a probe state; where one is refused, nothing is dispatched and the result is undefined. */
+ * a probe state; where one is refused, nothing is dispatched and the result is that part, which
+ * the editor's own filter may have answered for (`declinedEditOf`). `replay` marks the parts of
+ * an Undo or Redo. */
 function dispatchMove(
   view: EditorView,
   tr: Transaction,
-  localHistory: boolean
-): MoveBack[] | undefined {
+  localHistory: boolean,
+  replay = false
+): { readonly inverse: MoveBack[] } | { readonly refused: Transaction } {
   let probe = view.state;
   let probeFirst: Transaction | undefined;
   for (let index = 0; index < tr.steps.length; index++) {
-    const part = movePart(probe, tr, index, localHistory, probeFirst);
+    const part = movePart(probe, tr, index, localHistory, probeFirst, replay);
     const applied = probe.applyTransaction(part);
-    if (applied.transactions.length === 0) return undefined;
+    if (applied.transactions.length === 0) return { refused: part };
     probe = applied.state;
     probeFirst ??= part;
   }
@@ -130,13 +137,13 @@ function dispatchMove(
   // heading IDs, can dispatch between the cut and the paste.
   let first: Transaction | undefined;
   for (let index = 0; index < tr.steps.length; index++) {
-    const part = movePart(view.state, tr, index, localHistory, first);
+    const part = movePart(view.state, tr, index, localHistory, first, replay);
     view.dispatch(part);
     first ??= part;
   }
   // A cut temporarily removes its fold anchors. Restore this reader's folds only after the paste.
   restoreFolds(view, folds);
-  return inverse;
+  return { inverse };
 }
 
 /** Add the inverse to `tr`, resolved against its current blocks, not saved paragraph contents.
@@ -446,12 +453,12 @@ export class EditorUndoManager extends Y.UndoManager {
       this.undoing = action === "undo";
       this.redoing = action === "redo";
       try {
-        const inverse = dispatchMove(this.view, tr, false);
+        const moved = dispatchMove(this.view, tr, false, true);
         // A host's filter refused the replay. That is the host's policy, not a stale entry:
         // the entry stays on its stack, and this Undo or Redo does nothing.
-        if (!inverse) break;
+        if ("refused" in moved) break;
         stack.pop();
-        const stackItem = moveItem(inverse);
+        const stackItem = moveItem(moved.inverse);
         opposite.push(stackItem);
         this.emit("stack-item-added", [
           {
@@ -580,14 +587,24 @@ function publishStacks(view: EditorView): void {
 }
 
 /** Record the action apart from typing on either side in both histories. A move a host's
- * filter refuses changes nothing: no document, no undo entry, no redo stack, no history step. */
+ * filter refuses changes nothing: no document, no undo entry, no redo stack, no history step. A
+ * move whose cut the editor declines as the deletion of a block holding a content shape it may
+ * not create (`declinedEditOf`), which no Undo could take back, is reported as a declined move of
+ * that block (`reportDeclinedEdit`), whichever gesture asked for it: the outline keys, the
+ * handle's buttons or its drag. */
 export function dispatchAsOwnUndoStep(view: EditorView, tr: Transaction): void {
   if (view.isDestroyed || !view.editable) return;
   if (tr.getMeta(outlineMoveKey)) {
     const manager = liveUndoManagers.get(view);
-    const inverse = dispatchMove(view, tr, !manager);
-    if (!inverse) return;
-    manager?.recordMove(inverse);
+    const moved = dispatchMove(view, tr, !manager);
+    if ("refused" in moved) {
+      const declined = declinedEditOf(moved.refused);
+      if (declined?.kind === "deletion") {
+        reportDeclinedEdit(view, { kind: "move", node: declined.node });
+      }
+      return;
+    }
+    manager?.recordMove(moved.inverse);
   } else {
     closeSharedUndoStep(view);
     view.dispatch(closeHistory(tr));

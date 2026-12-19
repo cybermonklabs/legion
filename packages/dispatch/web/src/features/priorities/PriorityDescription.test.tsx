@@ -5,10 +5,11 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { BeforeEffects, stepBeforeEffects } from "../../__tests__/before-effects";
+import { corpusMarkdown, readerManifest } from "../../__tests__/content-shapes";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { recordedEditors, selectText, writeAtEnd } from "../../__tests__/recorded-editors";
-import type { DisplayTree } from "../../api/types";
+import type { BlockSchema, DisplayTree } from "../../api/types";
 import type { CreateEditor } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -50,18 +51,29 @@ afterEach(() => {
  * text the editor took in as markdown (`setMarkdown`), its own parse of a text, which the browser
  * spec counts as a parse of the page
  * (`e2e/parse-counting.ts`). A text a test puts in `undrawable` is one the editor cannot take in:
- * `setMarkdown` throws for it, as for a text holding what it may not create yet. `beforeEffects`
+ * `setMarkdown` throws for it, as for a text holding what it may not create yet. `manifest` is the
+ * block schema the editor is built with in place of the page's, for a row of a manifest this build
+ * does not ship yet. `beforeEffects`
  * runs a step in the next commit `rerender` makes, before the editor's effects take in what it
  * drew. Queries are scoped to this render's container, since bun runs every test file in one
  * document.
  */
-function described(description: string, canWrite = true, tree?: DisplayTree, exact?: boolean) {
+function described(
+  description: string,
+  canWrite = true,
+  tree?: DisplayTree,
+  exact?: boolean,
+  manifest?: BlockSchema
+) {
   const editors = recordedEditors();
   const imports: number[] = [];
   const pickers: boolean[] = [];
   const undrawable = new Set<string>();
   const createEditor: CreateEditor = async (root, options) => {
-    const handle = await editors.runtime.createEditor(root, options);
+    const handle = await editors.runtime.createEditor(root, {
+      ...options,
+      blockSchema: manifest ?? options.blockSchema,
+    });
     const setMarkdown = handle.setMarkdown;
     handle.setMarkdown = (markdown, load) => {
       if (undrawable.has(markdown)) throw new Error('this editor cannot create node "undrawn" yet');
@@ -1070,4 +1082,69 @@ test("a writer's editor hosts the reference picker under the description's row o
   const reader = described("Speedruns run again.", false);
   await reader.editor();
   expect(reader.pickers).toEqual([]);
+});
+
+/** A requirement holding a paragraph and then a list, and the word only its whole list holds. */
+const LISTED = corpusMarkdown("requirement", "paragraph-then-list");
+const LATE = "late-requirement-1";
+
+const SHAPE_HELD =
+  "This version of Dispatch can show this description but not edit it, because it holds content that this version cannot create.";
+
+test("a writer's description holding a requirement with a list is drawn whole, read-only, under the line, and nothing is written", async () => {
+  const { editor, onSave, scope } = described(LISTED, true, undefined, undefined, readerManifest);
+  await waitFor(() => expect(scope.queryByText(SHAPE_HELD)).not.toBeNull());
+  const { box } = await editor();
+  await waitFor(() => expect(box.getAttribute("contenteditable")).toBe("false"));
+  expect(box.textContent).toContain(LATE);
+  expect(box.getAttribute("aria-readonly")).toBe("true");
+  const why = box.getAttribute("aria-describedby");
+  expect(why === null ? null : document.getElementById(why)?.textContent).toBe(SHAPE_HELD);
+  expect(scope.queryByRole("alert")).toBeNull();
+  act(() => box.blur());
+  expect(onSave).not.toHaveBeenCalled();
+});
+
+test("once the server's text holds no such shape, the writer edits and saves again", async () => {
+  const { editor, onSave, rerender, scope } = described(
+    LISTED,
+    true,
+    undefined,
+    undefined,
+    readerManifest
+  );
+  await waitFor(() => expect(scope.queryByText(SHAPE_HELD)).not.toBeNull());
+  rerender("Speedruns run again.");
+  await waitFor(() => expect(scope.queryByText(SHAPE_HELD)).toBeNull());
+  const { box, handle } = await editor();
+  await waitFor(() => expect(box.getAttribute("contenteditable")).toBe("true"));
+  handle.view.focus();
+  writeAtEnd(handle, " Today.");
+  act(() => handle.view.dom.blur());
+  expect(onSave.mock.calls.at(-1)?.[0]).toContain("Today.");
+});
+
+test("a writer's paragraph-only description under that manifest is still edited and saved", async () => {
+  const { editor, onSave, scope } = described(
+    "Speedruns run again.",
+    true,
+    undefined,
+    undefined,
+    readerManifest
+  );
+  const { box, handle } = await editor();
+  expect(box.getAttribute("contenteditable")).toBe("true");
+  handle.view.focus();
+  writeAtEnd(handle, " Today.");
+  act(() => handle.view.dom.blur());
+  expect(onSave.mock.calls).toEqual([["Speedruns run again. Today.\n", "Speedruns run again."]]);
+  expect(scope.queryByText(SHAPE_HELD)).toBeNull();
+});
+
+test("a reader's description holding a list shows every word, and no line", async () => {
+  const { editor, scope } = described(LISTED, false, undefined, undefined, readerManifest);
+  const { box } = await editor();
+  expect(box.textContent).toContain(LATE);
+  expect(box.getAttribute("contenteditable")).toBe("false");
+  expect(scope.queryByText(SHAPE_HELD)).toBeNull();
 });

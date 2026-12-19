@@ -129,14 +129,22 @@ export interface Scripted {
   type(text: string): Uint8Array;
 }
 
+/** A document's held blocks where it holds none, or the page's manifest creates every content
+ *  shape it reads: the `heldBlocks` of a pending sync whose restore parks nothing for them. */
+export function noHeldBlocks(): ReadonlySet<string> {
+  return new Set();
+}
+
 /**
  * A `startPendingSync` over a fresh document and its store. `wrapStore` stands in for the store
- * with one that changes how it behaves, given the real store of the document's client.
+ * with one that changes how it behaves, given the real store of the document's client, and
+ * `heldBlocks` answers the blocks a restored row may not erase (`noHeldBlocks` by default).
  */
 export async function scripted(
   artifact = artifactId(),
   seed?: Uint8Array,
-  wrapStore: (store: PendingEdits) => PendingEdits = (store) => store
+  wrapStore: (store: PendingEdits) => PendingEdits = (store) => store,
+  heldBlocks: (doc: Y.Doc) => ReadonlySet<string> = noHeldBlocks
 ): Promise<Scripted> {
   const doc = new Y.Doc();
   if (seed !== undefined) {
@@ -148,12 +156,12 @@ export async function scripted(
   const sync = startPendingSync({
     artifactId: artifact,
     doc,
+    heldBlocks,
     onChange: (state) => states.push(state),
     remoteOrigin: SERVER,
     send: (update) => sent.push(update),
     store: Promise.resolve(store),
   });
-  startedSyncs.push(sync);
   return {
     artifact,
     doc,

@@ -51,8 +51,9 @@
  * neither a virtual DOM nor a virtualized list. Each batch carries `ySyncPluginKey`'s
  * `isChangeOrigin` exactly as `_forceRerender`'s own transaction does, so every plugin that
  * tells a remote change from a reader's - the block-id stamp (`./editor/schema/block-ids.ts`)
- * and the ask content rule (`./ask-content.ts`) - reads the build as what it is, none of it is
- * undoable, and none of it is written back to the Yjs document. Each batch also carries
+ * and the editor's filter of off-rule content (`./ask-content-plugin.ts`) - reads the build as
+ * what it is, none of it is undoable, and none of it is written back to the Yjs document. Each
+ * batch also carries
  * `DOCUMENT_LOAD_META`, as `loadDocument` (`./document-load.ts`) marks the
  * transaction of `setMarkdown` and `setDocumentJSON`, because the build is a
  * load of the document and not an edit of it: neither prosemirror-tables'

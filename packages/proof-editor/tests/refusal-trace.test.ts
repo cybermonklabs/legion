@@ -38,6 +38,7 @@ import {
   browserDoc,
   changeOf,
   closeStores,
+  noHeldBlocks,
   rowsOf,
   SERVER,
   sortedKeys,
@@ -431,6 +432,7 @@ async function buildScene(
   const sync = startPendingSync({
     artifactId: artifact,
     doc,
+    heldBlocks: noHeldBlocks,
     onChange() {},
     remoteOrigin: SERVER,
     send() {},

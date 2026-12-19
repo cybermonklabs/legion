@@ -243,6 +243,39 @@ test("an element the page creates counts toward its creatable version, one it on
   );
 });
 
+/** The compiled manifest at the version after its own, its requirement holding a content shape
+ *  read from that version and created from `creatableSince`, or never where that is null. */
+function withRequirementShape(creatableSince: number | null): BlockSchema {
+  const version = compiledBlockSchema.version + 1;
+  return {
+    ...compiledBlockSchema,
+    types: compiledBlockSchema.types.map((type) =>
+      type.name === "requirement"
+        ? {
+            ...type,
+            content_versions: { "block+": { creatable_since: creatableSince, since: version } },
+          }
+        : type
+    ),
+    version,
+  };
+}
+
+test("a content shape created from no version counts nothing, also after an unrelated raise, and one created from the page's version counts its since", () => {
+  const since = compiledBlockSchema.version + 1;
+  const raisedTwice = raisedByOne(raisedByOne(compiledBlockSchema));
+  // Below the shape's since, so a shape counted by mistake would show.
+  expect(schemaCreatable(raisedTwice)).toBeLessThan(since);
+  expect(schemaCreatable(withRequirementShape(null))).toBe(
+    schemaCreatable(raisedByOne(compiledBlockSchema))
+  );
+  expect(schemaCreatable(raisedByOne(withRequirementShape(null)))).toBe(
+    schemaCreatable(raisedTwice)
+  );
+  expect(schemaCreatable(withRequirementShape(since))).toBe(since);
+  expect(schemaCreatable(raisedByOne(withRequirementShape(since)))).toBe(since);
+});
+
 test("nodes, marks, attributes and enum choices each count toward the creatable version", () => {
   const version = compiledBlockSchema.version + 1;
   const raised = schemaCreatable(raisedByOne(compiledBlockSchema));

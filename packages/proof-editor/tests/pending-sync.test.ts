@@ -13,6 +13,7 @@ import { createDecoder, readVarUint } from "lib0/decoding";
 import { ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 
+import { heldBlockIds } from "../src/held-blocks";
 import {
   discardPendingEdits,
   listKeptDocuments,
@@ -29,6 +30,7 @@ import {
   startPendingSync,
 } from "../src/pending-sync";
 import { readField } from "../src/sync-wire";
+import { creatorBlockSchema, readerBlockSchema, widenedYDoc } from "./content-shapes-fixture";
 import { withFakeIndexedDB } from "./fake-indexeddb";
 import {
   appendParagraph,
@@ -40,6 +42,7 @@ import {
   destroySyncs,
   frame,
   NAME,
+  noHeldBlocks,
   paragraphText,
   rowsOf,
   type Scripted,
@@ -863,6 +866,7 @@ test("a first sync parks every row that parks in one IndexedDB write and keeps e
   const sync = startPendingSync({
     artifactId: artifact,
     doc,
+    heldBlocks: noHeldBlocks,
     onChange() {},
     remoteOrigin: SERVER,
     send() {},
@@ -896,6 +900,7 @@ test("a later SyncStep2 acknowledgement retries an earlier row whose individual 
   const sync = startPendingSync({
     artifactId: artifact,
     doc,
+    heldBlocks: noHeldBlocks,
     onChange() {},
     remoteOrigin: SERVER,
     send() {},
@@ -1148,6 +1153,7 @@ async function retainingPage(
   const started = startPendingSync({
     artifactId: artifact,
     doc,
+    heldBlocks: noHeldBlocks,
     onChange() {},
     remoteOrigin: SERVER,
     send: (update) => sent.push(update),
@@ -1486,6 +1492,7 @@ test("a Discard while IndexedDB refuses to open removes the rows a page whose st
     const sync = startPendingSync({
       artifactId: artifact,
       doc,
+      heldBlocks: noHeldBlocks,
       onChange: () => {},
       remoteOrigin: SERVER,
       send: () => {},
@@ -1793,6 +1800,7 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal: the n
     const started = startPendingSync({
       artifactId: artifact,
       doc,
+      heldBlocks: noHeldBlocks,
       onChange: (state) => states.push(state),
       remoteOrigin: SERVER,
       send: (update) => sent.push(update),
@@ -2110,6 +2118,7 @@ async function writerPage(
   const sync = startPendingSync({
     artifactId: artifact,
     doc,
+    heldBlocks: noHeldBlocks,
     onChange: (state) => states.push(state),
     remoteOrigin: SERVER,
     send: (update) => sent.push(update),
@@ -2598,7 +2607,7 @@ for (const restored of [false, true]) {
       const artifact = artifactId();
       const server = serverWithRequirement("Edit the requirement body.");
       const requirement = requirementOf(server);
-      const invalid = listInRequirement(7001, server);
+      const invalid = bareItemInRequirement(7001, server);
       if (restored) {
         await storedRow(artifact, 7001, invalid);
       }
@@ -2858,11 +2867,151 @@ test("a recovery row cuts a collected struct that spans the refused clock, so it
   expect(Y.getState(reloaded.doc.store, client)).toBeLessThanOrEqual(refusedAt);
 });
 
+// A writable admission restores the rows other tabs and earlier pages left and sends them under
+// this page's version, which the server's gate does not refuse. A row a page wrote before a list
+// reached a requirement, which deletes that requirement, would erase the list: the restore judges
+// each row on a copy of the document by the blocks it holds that this page reads and may not
+// create (`heldBlocks`), and parks one after which a block is missing.
+
+/** A document holding two requirements of a paragraph each, the first `r-held`. */
+const TWO_REQUIREMENTS = [
+  ":::requirement{#r-held}",
+  "The held requirement's words.",
+  ":::",
+  "",
+  ":::requirement{#r-plain}",
+  "A paragraph-only requirement.",
+  ":::",
+  "",
+].join("\n");
+
+/** The blocks a page of the release that reads a list in a requirement and creates none may not
+ *  erase (`heldBlockIds`). */
+function readerHeldBlocks(doc: Y.Doc): ReadonlySet<string> {
+  return heldBlockIds(readerBlockSchema, doc);
+}
+
+/** The document before the list, and the server's document after a writer of the wider rule put
+ *  a list in its first requirement. */
+async function listReachedRequirement(): Promise<{ base: Y.Doc; server: Y.Doc }> {
+  const base = await widenedYDoc(TWO_REQUIREMENTS);
+  const server = browserDoc(100, base);
+  changeOf(server, (doc) => {
+    const requirement = doc.getXmlFragment("prosemirror").get(0);
+    if (!(requirement instanceof Y.XmlElement)) {
+      throw new Error("the document's first block is the requirement");
+    }
+    const paragraph = new Y.XmlElement("paragraph");
+    paragraph.setAttribute("blockId", "p-listed");
+    paragraph.insert(0, [new Y.XmlText("A listed line.")]);
+    const item = new Y.XmlElement("list_item");
+    item.setAttribute("blockId", "i-listed");
+    item.insert(0, [paragraph]);
+    const list = new Y.XmlElement("bullet_list");
+    list.setAttribute("blockId", "l-listed");
+    list.insert(0, [item]);
+    requirement.insert(requirement.length, [list]);
+  });
+  expect(readerHeldBlocks(server)).toEqual(new Set(["r-held"]));
+  return { base, server };
+}
+
+/** The deletion of the document's block at `index`, as a page makes it. */
+function deletesBlock(index: number): (doc: Y.Doc) => void {
+  return (doc) => doc.getXmlFragment("prosemirror").delete(index, 1);
+}
+
+test("a writable admission's restore parks a row of another client that deletes a requirement holding a list, written before the list reached its page: not applied, not sent, kept, counted and listed", async () => {
+  const artifact = artifactId();
+  const { base, server } = await listReachedRequirement();
+  const key = await storedRow(artifact, 7001, changeOf(browserDoc(7001, base), deletesBlock(0)));
+  const page = await scripted(artifact, Y.encodeStateAsUpdate(server), undefined, readerHeldBlocks);
+  const provided = sentByProvider(page.doc);
+
+  await admit(page.sync, false);
+
+  expect(readerHeldBlocks(page.doc)).toEqual(new Set(["r-held"]));
+  expect(shown(page.doc)).toContain("A listed line.");
+  expect(page.sent).toEqual([]);
+  expect(provided).toEqual([]);
+  expect(await rowsOf(artifact)).toEqual([key]);
+  expect((await storedRowsOf(artifact)).map((row) => row.parked)).toEqual([true]);
+  expect(page.states.at(-1)).toEqual({ count: 0, kept: 1, readOnly: false, stored: true });
+  expect((await readKeptRows(artifact, undefined)).map((row) => [row.key, row.parked])).toEqual([
+    [key, true],
+  ]);
+});
+
+test("a writable admission's restore parks a recovery row of another client that carries such a deletion, and the deletion's own row beside it: neither applied nor sent, both kept and listed", async () => {
+  const artifact = artifactId();
+  const { base, server } = await listReachedRequirement();
+  const stale = browserDoc(7001, base);
+  const ordinary = await storedRow(artifact, 7001, changeOf(stale, deletesBlock(0)));
+  const recovery = await storedRecovery(artifact, 7002, Y.encodeStateAsUpdate(stale));
+  const page = await scripted(artifact, Y.encodeStateAsUpdate(server), undefined, readerHeldBlocks);
+  const provided = sentByProvider(page.doc);
+
+  await admit(page.sync, false);
+
+  expect(readerHeldBlocks(page.doc)).toEqual(new Set(["r-held"]));
+  expect(shown(page.doc)).toContain("A listed line.");
+  expect(page.sent).toEqual([]);
+  expect(provided).toEqual([]);
+  expect(sortedKeys(await rowsOf(artifact))).toEqual(sortedKeys([ordinary, recovery]));
+  expect((await storedRowsOf(artifact)).map((row) => row.parked)).toEqual([true, true]);
+  expect(page.states.at(-1)).toEqual({ count: 0, kept: 2, readOnly: false, stored: true });
+  expect(
+    sortedKeys(
+      (await readKeptRows(artifact, undefined)).filter((row) => row.parked).map((row) => row.key)
+    )
+  ).toEqual(sortedKeys([ordinary, recovery]));
+});
+
+test("a writable admission's restore applies and sends a row that types inside a requirement holding a list, and one that deletes a paragraph-only requirement", async () => {
+  const artifact = artifactId();
+  const { server } = await listReachedRequirement();
+  const typing = changeOf(browserDoc(7001, server), (doc) => {
+    const requirement = doc.getXmlFragment("prosemirror").get(0) as Y.XmlElement;
+    const list = requirement.get(1) as Y.XmlElement;
+    const text = ((list.get(0) as Y.XmlElement).get(0) as Y.XmlElement).get(0) as Y.XmlText;
+    text.insert(text.length, " Typed in another tab.");
+  });
+  const removal = changeOf(browserDoc(7002, server), deletesBlock(1));
+  await storedRow(artifact, 7001, typing);
+  await storedRow(artifact, 7002, removal);
+  const page = await scripted(artifact, Y.encodeStateAsUpdate(server), undefined, readerHeldBlocks);
+
+  await admit(page.sync, false);
+
+  expect(page.sent).toEqual([typing, removal]);
+  expect(shown(page.doc)).toContain("A listed line. Typed in another tab.");
+  expect(shown(page.doc)).not.toContain("A paragraph-only requirement.");
+  expect(readerHeldBlocks(page.doc)).toEqual(new Set(["r-held"]));
+  expect((await storedRowsOf(artifact)).map((row) => row.parked)).toEqual([undefined, undefined]);
+});
+
+test("with held blocks the empty set, as for a manifest whose content shape is creatable, the deleting row is applied and sent", async () => {
+  const artifact = artifactId();
+  const { base, server } = await listReachedRequirement();
+  const deletion = changeOf(browserDoc(7001, base), deletesBlock(0));
+  await storedRow(artifact, 7001, deletion);
+  const page = await scripted(artifact, Y.encodeStateAsUpdate(server), undefined, (doc) =>
+    heldBlockIds(creatorBlockSchema, doc)
+  );
+
+  await admit(page.sync, false);
+
+  expect(page.sent).toEqual([deletion]);
+  expect(shown(page.doc)).not.toContain("A listed line.");
+  expect(shown(page.doc)).toContain("A paragraph-only requirement.");
+});
+
 // The editor's repair: y-prosemirror (`createNodeFromYElement`) deletes an element the editor's
 // schema cannot build, in a transaction of its own whose origin is its sync plugin key and which
-// carries no `addToHistory` meta. The rows below hold a pending row that puts a bullet list inside
-// a requirement, which neither the server nor the editor's schema takes: the editor deletes the
-// whole requirement, the person's text among it.
+// carries no `addToHistory` meta. The rows below hold a pending row that puts a bare list item
+// inside a requirement, outside every rule the server or the editor's schema takes, a content
+// shape's wider one among them: the editor deletes the whole requirement, the person's text among
+// it.
 
 /** A server document holding a requirement whose paragraph reads `text`. */
 function serverWithRequirement(text: string): Y.Doc {
@@ -2885,9 +3034,9 @@ function requirementOf(server: Y.Doc): Y.ID {
   return id;
 }
 
-/** A bullet list put in the requirement by client `clientId` over `base`: an update the server
+/** A bare list item put in the requirement by client `clientId` over `base`: an update the server
  *  refuses. */
-function listInRequirement(clientId: number, base: Y.Doc): Uint8Array {
+function bareItemInRequirement(clientId: number, base: Y.Doc): Uint8Array {
   return changeOf(browserDoc(clientId, base), (doc) => {
     const requirement = doc.getXmlFragment("prosemirror").get(0);
     if (!(requirement instanceof Y.XmlElement)) {
@@ -2897,9 +3046,7 @@ function listInRequirement(clientId: number, base: Y.Doc): Uint8Array {
     paragraph.insert(0, [new Y.XmlText("A listed line.")]);
     const item = new Y.XmlElement("list_item");
     item.insert(0, [paragraph]);
-    const list = new Y.XmlElement("bullet_list");
-    list.insert(0, [item]);
-    requirement.insert(requirement.length, [list]);
+    requirement.insert(requirement.length, [item]);
   });
 }
 
@@ -2958,7 +3105,7 @@ for (const kind of ["ordinary", "recovery"] as const) {
       const valid = changeOf(browserDoc(7000, server), (doc) =>
         appendParagraph(doc, "Another tab's paragraph.")
       );
-      const invalid = listInRequirement(7001, server);
+      const invalid = bareItemInRequirement(7001, server);
       const save = kind === "recovery" ? storedRecovery : storedRow;
       if (earlier) await save(artifact, 7000, valid);
       const invalidKey = await save(artifact, 7001, invalid);
@@ -2986,7 +3133,7 @@ for (const kind of ["ordinary", "recovery"] as const) {
           block instanceof Y.XmlElement &&
           block
             .toArray()
-            .some((child) => child instanceof Y.XmlElement && child.nodeName === "bullet_list")
+            .some((child) => child instanceof Y.XmlElement && child.nodeName === "list_item")
         ) {
           doc.transact(() => fragment.delete(0, 1), ySyncPluginKey);
         }
@@ -3041,7 +3188,7 @@ test("the editor's repair made while a restored row is unanswered is sent in no 
   const artifact = artifactId();
   const server = serverWithRequirement("Edit the requirement body.");
   const requirement = requirementOf(server);
-  const invalid = listInRequirement(7001, server);
+  const invalid = bareItemInRequirement(7001, server);
   await storedRow(artifact, 7001, invalid);
   const { doc, sent, sync } = await retainingPage(artifact, server);
   await admit(sync, false);
@@ -3067,7 +3214,7 @@ test("the editor's repair made while a restored row is unanswered is sent in no 
   const taken = browserDoc(6001, server);
   Y.applyUpdate(taken, payload);
   expect(shown(taken)).toContain("Edit the requirement body.");
-  expect(shown(taken)).toContain("<bullet_list><list_item><paragraph>A listed line.");
+  expect(shown(taken)).toContain("<list_item><paragraph>A listed line.");
 
   // The refusal drops the row, and its recovery row leaves the requirement standing.
   expect(await refuse(sync, [[7001, 0]])).toEqual(outcome(1));
@@ -3083,7 +3230,7 @@ test("the editor's repair made while the refusal of a restored row is handled is
   const artifact = artifactId();
   const server = serverWithRequirement("Edit the requirement body.");
   const requirement = requirementOf(server);
-  const invalid = listInRequirement(7001, server);
+  const invalid = bareItemInRequirement(7001, server);
   await storedRow(artifact, 7001, invalid);
   const { doc, sent, sync } = await retainingPage(artifact, server);
   await admit(sync, false);
@@ -3109,7 +3256,7 @@ test("the editor's repair kept while a restored row is unanswered is released an
   const artifact = artifactId();
   const server = serverWithRequirement("Edit the requirement body.");
   const requirement = requirementOf(server);
-  const invalid = listInRequirement(7001, server);
+  const invalid = bareItemInRequirement(7001, server);
   await storedRow(artifact, 7001, invalid);
   const { doc, sent, sync } = await retainingPage(artifact, server);
   await admit(sync, false);
@@ -3136,7 +3283,7 @@ test("the editor's repair kept while a restored row is unanswered is released an
 test("the editor's repair kept while restored rows are unanswered is never sent once the server refuses one of them, though its answer 1 to the other is cleared after the refusal", async () => {
   const artifact = artifactId();
   const server = serverWithRequirement("Edit the requirement body.");
-  const invalid = listInRequirement(7001, server);
+  const invalid = bareItemInRequirement(7001, server);
   await storedRow(artifact, 7001, invalid);
   const other = changeOf(browserDoc(7002, server), (doc) =>
     appendParagraph(doc, "Another tab's paragraph.")
@@ -3181,7 +3328,7 @@ test("the editor's repair is sent once the server answers 1 the edit unanswered 
   const artifact = artifactId();
   const server = serverWithRequirement("Edit the requirement body.");
   const requirement = requirementOf(server);
-  const invalid = listInRequirement(7001, server);
+  const invalid = bareItemInRequirement(7001, server);
   await storedRow(artifact, 7001, invalid);
   const { doc, sent, sync } = await retainingPage(artifact, server);
   await admit(sync, false);
@@ -3211,7 +3358,7 @@ test("the editor's repair stays kept and unsent while an edit made before it is 
   const artifact = artifactId();
   const server = serverWithRequirement("Edit the requirement body.");
   const requirement = requirementOf(server);
-  const invalid = listInRequirement(7001, server);
+  const invalid = bareItemInRequirement(7001, server);
   await storedRow(artifact, 7001, invalid);
   const { doc, sent, sync } = await retainingPage(artifact, server);
   await admit(sync, false);
@@ -3233,7 +3380,7 @@ test("the editor's repair kept while a restored row is unanswered is dropped uns
   const artifact = artifactId();
   const server = serverWithRequirement("Edit the requirement body.");
   const requirement = requirementOf(server);
-  const invalid = listInRequirement(7001, server);
+  const invalid = bareItemInRequirement(7001, server);
   await storedRow(artifact, 7001, invalid);
   const { doc, sent, sync } = await retainingPage(artifact, server);
   await admit(sync, false);
@@ -3257,7 +3404,7 @@ test("the editor's repair of a block the server sent, with no edit unanswered, g
   const artifact = artifactId();
   const server = serverWithRequirement("Edit the requirement body.");
   const requirement = requirementOf(server);
-  Y.applyUpdate(server, listInRequirement(7002, server));
+  Y.applyUpdate(server, bareItemInRequirement(7002, server));
   const { doc, sync } = await retainingPage(artifact, server);
   await admit(sync, false);
 

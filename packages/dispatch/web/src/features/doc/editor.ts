@@ -19,6 +19,7 @@ import type { WatchPicture } from "./picture-view";
 import type { AskBlockHost } from "./typed-block-drawing";
 
 export type {
+  EditDeclined,
   MarkAction,
   RecordMarkPlacement,
   RemarkOutcome,
@@ -30,6 +31,13 @@ export type {
 } from "@legion/proof-editor";
 
 export type EditorHandle = ProofEditorHandle;
+
+/** Whether `error` is the editor's refusal of content holding a shape it reads and may not create
+ *  (`UncreatableShapeError`), which this module tells by its name: it loads the editor's library
+ *  only once online, and a value import of the class would bundle it with this module. */
+export function isUncreatableShapeError(error: unknown): boolean {
+  return error instanceof Error && error.name === "UncreatableShapeError";
+}
 
 declare global {
   interface Window {
