@@ -332,6 +332,7 @@ bun_script_test(
 # declared patch.
 bun_script_test(
     name = "e2e_planted_faults_apply",
+    timeout = "long",  # 25 faults each type-check the app program; two took 50 s in run 50538808887, and short's 60 s cut the first in run 50540729495
     command = [
         "bash",
         "packages/dispatch/e2e/tools/apply-planted-faults.sh",
