@@ -694,21 +694,26 @@ event=workflow_dispatch ref=refs/heads/feature
 leg ordinary test-arm64 1
 check "a branch dispatch checks its head" \
   "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
-# The merge bot's dispatch takes the group route (the manifest's route) on its two refs: a group's
-# merged range, as a merge group's. A named job on such a ref checks its head.
+# The merge bot's push of its branch takes the group route (the manifest's route): a group's merged
+# range, as a merge group's. A push of another branch, and a named job on the bot's ref, check
+# their head.
 route_to() {
   jq --arg route "$1" '.route = $route' "$temp/ci-targets/selection.json" > "$temp/routed.json"
   mv "$temp/routed.json" "$temp/ci-targets/selection.json"
 }
 route_to group
-for ref in refs/heads/automation/merge-bot/0193b6c4-0000-7000-8000-000000000001/1 \
-  "refs/heads/gh-readonly-queue/main/pr-7-$head_sha"; do
-  rm -f "$temp/bazel.log"
-  leg ordinary test-arm64 1
-  check "the merge bot's group route on $ref checks the merged range" \
-    "$(has "$calls" "registry REGISTRY_MODE=merged-range REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
-done
+event=push ref=refs/heads/automation/merge-bot/0193b6c4-0000-7000-8000-000000000001/1
+rm -f "$temp/bazel.log"
+leg ordinary test-arm64 1
+check "the merge bot's push of $ref checks the merged range" \
+  "$(has "$calls" "registry REGISTRY_MODE=merged-range REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+event=push ref=refs/heads/feature
+rm -f "$temp/bazel.log"
+leg ordinary test-arm64 1
+check "a push of another branch checks its head" \
+  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
 route_to named
+event=workflow_dispatch ref=refs/heads/automation/merge-bot/0193b6c4-0000-7000-8000-000000000001/1
 rm -f "$temp/bazel.log"
 leg ordinary test-arm64 1
 check "a named job on the bot's ref checks its head" \

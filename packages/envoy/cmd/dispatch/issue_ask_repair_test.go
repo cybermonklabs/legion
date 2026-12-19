@@ -187,11 +187,17 @@ func TestRepairIssueAsksAtBootLogsNoDocumentText(t *testing.T) {
 func TestBootTaskKeepsNonDocumentErrorDiagnostics(t *testing.T) {
 	logs := &logtest.Recorder{}
 	logtest.SetDefault(t, logs)
+	slog.Info("unrelated background record")
 	failure := errors.New("storage diagnostic detail")
 	bootTask(context.Background(), clock.Real(), time.Hour, "boot task failed", "boot task finished", func(context.Context) ([]any, error) {
 		return []any{"changed", 2}, failure
 	})
-	records := logs.Records()
+	var records []slog.Record
+	for _, record := range logs.Records() {
+		if record.Message == "boot task failed" {
+			records = append(records, record)
+		}
+	}
 	if len(records) != 1 {
 		t.Fatalf("logged %d boot task records, want one", len(records))
 	}
@@ -203,7 +209,7 @@ func TestBootTaskKeepsNonDocumentErrorDiagnostics(t *testing.T) {
 	if logged, ok := fields["error"].Any().(error); !ok || logged != failure {
 		t.Errorf("non-document boot diagnostic changed: %s", fields["error"])
 	}
-	if records[0].Message != "boot task failed" || records[0].Level != slog.LevelError || fields["changed"].Int64() != 2 {
+	if records[0].Level != slog.LevelError || fields["changed"].Int64() != 2 {
 		t.Errorf("boot task lost its failure message, level or counts: %+v %v", records[0], fields)
 	}
 }
