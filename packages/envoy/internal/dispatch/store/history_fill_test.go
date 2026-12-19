@@ -249,6 +249,44 @@ func (h *historyRanges) all() []historyRange {
 	return slices.Clone(h.ranges)
 }
 
+// TestPickTakesAnOwedFillWithNoPassBeforeADuePassedOne holds the order RunHistoryFills takes the
+// owed fills in: a fill with no pass first, even beside a passed fill whose retry time has come;
+// a passed fill only once no fill without a pass is owed, and then the one passed longest ago;
+// and a rest, where every owed fill passed over an event too recently to try again.
+func TestPickTakesAnOwedFillWithNoPassBeforeADuePassedOne(t *testing.T) {
+	const retry = 5 * time.Minute
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	at := func(ago time.Duration) *time.Time { passed := now.Add(-ago); return &passed }
+	owed := historyFillRow{present: true, now: now}
+	passed := func(ago time.Duration) historyFillRow { row := owed; row.passedAt = at(ago); return row }
+	done := historyFillRow{present: true, done: true, now: now}
+	for _, row := range []struct {
+		name string
+		rows []historyFillRow
+		want int
+		rest time.Duration
+	}{
+		{"a due passed fill read first, and an owed fill with no pass", []historyFillRow{passed(2 * retry), owed}, 1, 0},
+		{"a due passed fill, and the fill with no pass done", []historyFillRow{passed(2 * retry), done}, 0, 0},
+		{"a passed fill not yet due, and nothing else owed", []historyFillRow{passed(retry / 4), done}, -1, retry * 3 / 4},
+		{"two due passed fills", []historyFillRow{passed(2 * retry), passed(3 * retry)}, 1, 0},
+		{"no fill owed", []historyFillRow{done, {}}, -1, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var rows [len(HistoryEntities)]historyFillRow
+			candidates := make([]int, len(row.rows))
+			for index, fill := range row.rows {
+				rows[index] = fill
+				candidates[index] = index
+			}
+			filler := &historyFiller{opts: HistoryFillOptions{passedRetry: retry}, candidates: candidates}
+			if got, rest := filler.pick(&rows); got != row.want || rest != row.rest {
+				t.Errorf("pick takes %d with a rest of %v, want %d with a rest of %v", got, rest, row.want, row.rest)
+			}
+		})
+	}
+}
+
 // TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd runs each history's fill as the server runs it,
 // over events stored before its trigger: the progress row reads done only once every event the
 // fill selects up to end_id has its row, over a fixture whose event at end_id it selects; a fill
