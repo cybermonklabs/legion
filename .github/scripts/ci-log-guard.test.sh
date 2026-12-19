@@ -169,8 +169,9 @@ echo
 echo "The inline guard of the steps that hold credentials or check nothing out"
 
 # Every inline definition in every workflow and composite action, not the first definition in a
-# fixed list of files. Each definition gets its own executable library. A step's whole publish
-# body is driven only once.
+# fixed list of files, found by the function's name however its line is spaced. Each
+# ci_log_guard_stderr definition gets its own executable library, with the ci_log_guard defined
+# after it in the same step, if any. A step's whole publish body is driven only once.
 repo=$(cd "$script_dir/../.." && pwd)
 python3 - "$repo" "$work" <<'PY'
 import pathlib
@@ -179,14 +180,35 @@ import sys
 import yaml
 
 repo, work = map(pathlib.Path, sys.argv[1:3])
-guard = 'ci_log_guard() { ci_log_guard_stderr "$@" >&2; }'
+
+
+def opener(name):
+    return re.compile(rf"^[ \t]*(?:function[ \t]+)?{name}[ \t]*\([ \t]*\)[ \t]*\{{", re.M)
+
+
+def definitions(lines, name):
+    """Each definition of the function `name` among a step's lines, as (first, last): one line
+    where its body follows the brace, else up to the first line that is `}` alone."""
+    pattern, found = opener(name), []
+    for start, line in enumerate(lines):
+        match = pattern.match(line)
+        if not match:
+            continue
+        if line[match.end():].strip():
+            found.append((start, start))
+        else:
+            found.append((start, next(i for i in range(start + 1, len(lines)) if lines[i].strip() == "}")))
+    return found
+
+
+publishes = re.compile(r"^[^#\n]*(?<![\w./-])npm[ \t]+publish(?![\w-])", re.M)
 rows, defined_files, found_files = [], set(), set()
 paths = sorted((repo / ".github/workflows").glob("*.y*ml"))
 paths += sorted((repo / ".github/actions").glob("**/action.y*ml"))
 for path in paths:
     rel = path.relative_to(repo).as_posix()
     text = path.read_text()
-    if re.search(r"(?m)^\s*ci_log_guard_stderr\(\) \{", text):
+    if opener("ci_log_guard_stderr").search(text):
         defined_files.add(rel)
     document = yaml.safe_load(text) or {}
     holders = list((document.get("jobs") or {}).values()) + [document.get("runs") or {}]
@@ -196,23 +218,21 @@ for path in paths:
         for step in holder.get("steps") or []:
             run = step.get("run") or ""
             lines = run.split("\n")
-            spans = []
-            for start, line in enumerate(lines):
-                if line.strip() != "ci_log_guard_stderr() {":
-                    continue
-                end = next(i for i in range(start + 1, len(lines)) if lines[i].strip() == "}")
-                both = end + 1 < len(lines) and lines[end + 1].strip() == guard
-                spans.append((start, end + int(both), both))
+            spans = definitions(lines, "ci_log_guard_stderr")
             if not spans:
                 continue
             found_files.add(rel)
-            for index, (start, end, both) in enumerate(spans):
+            guards = definitions(lines, "ci_log_guard")
+            for index, (start, end) in enumerate(spans):
+                until = spans[index + 1][0] if index + 1 < len(spans) else len(lines)
+                guard = next((g for g in guards if end < g[0] < until), None)
+                body = lines[start:end + 1] + ([] if guard is None else lines[guard[0]:guard[1] + 1])
                 n = len(rows) + 1
                 (work / f"inline.{n}.run").write_text(run)
-                (work / f"inline.{n}.def").write_text("\n".join(lines[start:end + 1]) + "\n")
-                publish = index == 0 and "npm publish" in run
+                (work / f"inline.{n}.def").write_text("\n".join(body) + "\n")
+                publish = index == 0 and publishes.search(run) is not None
                 rows.append(f"{n}\t{rel}\t{step.get('name') or step.get('id')}\t"
-                            f"{'publish' if publish else 'other'}\t{'both' if both else 'stderr'}\t{index}")
+                            f"{'publish' if publish else 'other'}\t{'stderr' if guard is None else 'both'}\t{index}")
 if defined_files != found_files:
     sys.exit(f"inline definitions not reached as steps: {sorted(defined_files - found_files)}")
 (work / "inline.rows").write_text("\n".join(rows) + "\n")
@@ -298,7 +318,8 @@ for row in "${inline[@]}"; do
   # A step that reads the package first and prints npm's reply when the read fails: the read
   # answers with the planted forms and exits 1, which is no E404, so the step prints its own error
   # and npm's reply and exits 1.
-  if [ "$definition_index" = 0 ] && grep -q -F 'read_name=$(npm view "$NAME" name 2>&1)' "$work/inline.$n.run"; then
+  if [ "$definition_index" = 0 ] &&
+    grep -q -E '^([^#]*[^#[:alnum:]_./-])?npm[[:space:]]+view[[:space:]]+[^[:space:]]+[[:space:]]+name([^[:alnum:]_-]|$)' "$work/inline.$n.run"; then
     NPM_VIEW_EXIT=1 publish_step "read-$n" "$work/inline.$n.run"
     got=$(parse "$work/read-$n.out" "$work/read-$n.err")
     check "$file \"$name\" run whole, npm view fails: no planted command in any order" \

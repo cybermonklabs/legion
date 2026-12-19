@@ -265,14 +265,31 @@ ci_tools__error() {
   printf '::error::ci-tools: %s\n' "$*" >&2
 }
 
-# ci_tools__guarded <command…>: runs the command with its stderr held, and once it ends writes what
-# it held to stderr inside a stop-commands block (ci-log-guard.sh), and nothing where it wrote
-# nothing: curl's and tar's words can carry a server's text. Its stdout goes where the caller sent it.
+# ci_tools__guarded <command…>: runs the command with its stderr sent to stderr as the command
+# writes it, inside a stop-commands block (ci-log-guard.sh, through ci_tools__in_block), so curl's
+# retry warnings show while its ladder still waits: curl's and tar's words can carry a server's
+# text. Its stdout goes where the caller sent it. It returns the command's exit status, or the
+# block's where the command succeeded and the block failed.
 ci_tools__guarded() {
-  local held status=0
-  { held=$("$@" 2>&1 1>&3 3>&-) || status=$?; } 3>&1
-  [ -z "$held" ] || ci_log_guard printf '%s\n' "$held"
-  return "$status"
+  local -a statuses
+  { "$@" 2>&1 1>&3 3>&- | ci_tools__in_block
+    statuses=("${PIPESTATUS[@]}")
+  } 3>&1
+  [ "${statuses[0]}" -ne 0 ] || return "${statuses[1]}"
+  return "${statuses[0]}"
+}
+
+# ci_tools__in_block: copies standard input to standard error as it comes, inside a stop-commands
+# block opened before its first byte and closed after its last, and writes nothing for no input,
+# so a command that writes no stderr leaves no empty block in the log.
+ci_tools__in_block() {
+  local first token
+  IFS= read -r -d '' -n 1 first || [ -n "$first" ] || return 0
+  token=$(ci_log_token) || return 1
+  ci_log_block_open "$token" || return 1
+  printf '%s' "$first" >&2
+  cat >&2
+  ci_log_block_close "$token"
 }
 
 # The two exit codes ci_tools_extract's zip reader answers with, for the two causes it can

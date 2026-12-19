@@ -896,7 +896,8 @@ def main(argv):
         args.run(args)
     except Refusal as refusal:
         # A refusal can quote Bazel's lines, and a line break in it would start a log line the runner
-        # reads on its own, so each is written as a space, as ci_log_first_line does.
+        # reads on its own, so each carriage return and line feed is written as a space and every
+        # line stays in the one ::error:: line. ci_log_first_line keeps the first line alone.
         print("::error::" + re.sub(r"[\r\n]", " ", str(refusal)), file=sys.stderr)
         return 1
     return 0

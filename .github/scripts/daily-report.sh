@@ -198,14 +198,18 @@ ci_log_guard_stderr jq -r '
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   cat "$out/report.md" >> "$GITHUB_STEP_SUMMARY"
 fi
-# The ::error:: lines are read first and printed after the block closes, outside it, where the
-# runner acts on them; each value they quote has its `\r` and `\n` written as spaces.
-annotations=$(ci_log_guard_stderr jq -r '
+# Each ::error:: line goes to standard error as jq makes it, outside any block, where the runner
+# acts on it, so a jq that fails part way keeps the lines it made. jq's own words, which can quote
+# the report's text, are held and printed after it inside a block. Each value an ::error:: line
+# quotes has its `\r` and `\n` written as spaces.
+annotating=0
+{ jq_words=$(jq --unbuffered -r '
   def one: tostring | gsub("[\r\n]"; " ");
   (.differ[] | "::error::daily comparison: \(.target | one) (\(.leg | one)) differs: \(.problems | join("; ") | one)"),
   (.failed[] | "::error::daily comparison: \(.target | one) (\(.leg | one)) failed on both sides: \(.statuses | one)"),
   (.unknown[] | "::error::daily comparison: UNKNOWN \(if .target then "\(.target | one) (\(.leg | one))" else .leg | one end): \(.reason | one)")
-' "$out/report.json")
-[ -z "$annotations" ] || printf '%s\n' "$annotations" >&2
+' "$out/report.json" 2>&1 1>&3 3>&-) || annotating=$?; } 3>&2
+[ -z "$jq_words" ] || ci_log_guard printf '%s\n' "$jq_words"
+[ "$annotating" -eq 0 ] || exit "$annotating"
 jq -r '"daily-report: \(.verdict): \(.counts.selected) selected, \(.counts.compared) compared (\(.counts.same_cached) the same with the cache serving, \(.counts.same_executed) the same with both sides executed, \(.counts.failed) failed on both sides, \(.counts.differ) differ), \(.counts.not_compared) not compared, \(.counts.unknown) UNKNOWN entries, \(.counts.external) tagged external, \(.counts.withheld) withheld"' "$out/report.json"
 [ "$(jq -r .verdict "$out/report.json")" = PASS ]

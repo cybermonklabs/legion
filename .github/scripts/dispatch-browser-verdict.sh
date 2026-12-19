@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The merge job's verdict, which its four readings do not give: they report, and this one fails
 # the job on an upstream job whose result is neither success nor skipped, on a merged report that
-# holds a failed row, and on one whose count of failed rows is no whole number.
+# holds a failed row, and on one whose count of failed rows is no whole number of at most 18 digits.
+# Tests: .github/scripts/dispatch-browser-verdict.test.sh.
 #
 # Who runs it, and what it takes:
 #
@@ -54,10 +55,12 @@ report="$RUNNER_TEMP/report.json"
 if [ -f "$report" ]; then
   unexpected=$(jq '.stats.unexpected' "$report")
   # The report is merged from the blob reports the legs uploaded, so the count is held to digits
-  # before bash's test, whose error quotes it, or this job's own ::error:: prints it.
-  if [[ ! $unexpected =~ ^[0-9]+$ ]]; then
-    echo "::error::the merged report's stats.unexpected is no whole number, so its failed rows" \
-      "cannot be counted" >&2
+  # before bash's test, whose error quotes it, or this job's own ::error:: prints it; and to 18 of
+  # them, which bash's 64-bit integers always hold: past them `[ -gt ]` errors, and an `elif` that
+  # errors takes no branch, so the job would pass.
+  if [[ ! $unexpected =~ ^[0-9]{1,18}$ ]]; then
+    echo "::error::the merged report's stats.unexpected is no whole number of at most 18 digits," \
+      "so its failed rows cannot be counted" >&2
     failed=1
   elif [ "$unexpected" -gt 0 ]; then
     echo "::error::the merged report holds $unexpected failed rows;" \

@@ -59,12 +59,12 @@ claim_nats_host() {
     nats_host_bin=${nats_host_bin%$'\n'x}
   else
     _nats_host_envoy="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+    # shellcheck source=.github/scripts/ci-log-guard.sh
+    . "$_nats_host_envoy/../../.github/scripts/ci-log-guard.sh" || return 1
     mkdir -p -- "$_nats_host_dir" || return 1
     _nats_host_dir="$(cd -- "$_nats_host_dir" && pwd)" || return 1
     nats_host_bin="$_nats_host_dir/loopbackhost"
     _nats_host_build="$(mktemp -d "$_nats_host_dir/loopbackhost.XXXXXX")" || return 1
-    # shellcheck source=.github/scripts/ci-log-guard.sh
-    . "$_nats_host_envoy/../../.github/scripts/ci-log-guard.sh" || return 1
     ci_log_guard go -C "$_nats_host_envoy" build -o "$_nats_host_build/loopbackhost" ./internal/testnats/cmd/loopbackhost || {
       echo "nats-host.sh: internal/testnats/cmd/loopbackhost did not build" >&2
       rm -rf -- "$_nats_host_build"

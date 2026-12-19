@@ -353,6 +353,32 @@ report
 check "fails" "$(is "$(test "$status" -ne 0 && echo yes)" yes)"
 check "jq's words, which quote the problems, are inside a block" "$(in_block '##[error]p')"
 
+new_case "a jq that fails part way through the ::error:: lines: each line it made is printed"
+# The jq here makes the first ::error:: line and then fails, as one that meets a value it cannot
+# read part way would: that line still acts, and jq's words, which quote the report, stay in a
+# block. Every other jq the tool runs is the real one.
+selection "$USUAL"
+usual_legs
+compared test-arm64 1 //a:one_test differs cache PASSED FAILED 'first problem'
+compared test-arm64 1 //a:two_test differs cache PASSED FAILED 'second problem'
+mkdir -p "$work/partial-jq"
+cat > "$work/partial-jq/jq" <<SH
+#!/usr/bin/env bash
+case "\$*" in
+  *'def one:'*)
+    "$(command -v jq)" "\$@" | head -n 1
+    echo 'jq: error (at report.json:0): ##[error]planted' >&2
+    exit 5 ;;
+esac
+exec "$(command -v jq)" "\$@"
+SH
+chmod 0755 "$work/partial-jq/jq"
+PATH="$work/partial-jq:$PATH" report
+check "exits with jq's status" "$(is "$status" 5)"
+check "the line jq made before it failed is the step's own command" \
+  "$(contains "$(unblocked)" '^::error::daily comparison: //a:one_test (test-arm64 leg 1) differs: first problem$')"
+check "jq's words, which quote the report, are inside a block" "$(in_block '##[error]planted')"
+
 # ------------------------------------------------------------------------- the real comparator
 
 # real <cached BEP> <fresh BEP> <label>: one leg of arm64 over the label, compared by the real

@@ -60,6 +60,16 @@ def browser_targets():
         ],
     )
 
+    # Job test-arm64: the merge job's verdict over the merged report's count of failed rows.
+    harness_test(
+        name = "dispatch_browser_verdict_test",
+        src = "dispatch-browser-verdict.test.sh",
+        data = [
+            "dispatch-browser-verdict.sh",
+            "test-lib.sh",
+        ],
+    )
+
     # Job test-arm64: the browser lane's reading of its rows. Cases read the browser lane's
     # workflow.
     harness_test(

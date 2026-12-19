@@ -24,8 +24,10 @@
 # and its .. (link/../claimer), runs the file beside the link's target. Names with newlines are
 # taken whole: (n) an --out whose name holds a newline and climbs into the bundle is refused, (o)
 # an --out beside the bundle whose name ends in a newline is admitted, and (p) a loopbackhost whose
-# name ends in a newline runs as itself. Before any case, the snapshot that "as they were" compares
-# is shown to see a changed byte, mode and link target under the same names.
+# name ends in a newline runs as itself. And (q): claim_nats_host given no loopbackhost, from a tree
+# whose log guard cannot be sourced, fails and leaves no build directory in its BIN_DIR. Before any
+# case, the snapshot that "as they were" compares is shown to see a changed byte, mode and link
+# target under the same names.
 set -euo pipefail
 
 script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/e2e-refill.sh"
@@ -225,8 +227,22 @@ else
   fail "p-trailing-newline-loopbackhost: got '${claimed}'"
 fi
 
+# (q) given no loopbackhost, claim_nats_host builds one, under the log guard of its checkout. From a
+# copy of nats-host.sh in a tree with no .github/scripts/ci-log-guard.sh, the source fails: the
+# claim fails, and BIN_DIR is left empty.
+mkdir -p "${work}/q/packages/envoy/scripts/lib" "${work}/q/bin"
+cp "$(dirname "$script")/lib/nats-host.sh" "${work}/q/packages/envoy/scripts/lib/"
+claim_status=0
+claimed="$(PATH=/usr/bin:/bin bash -c '. "$1" && claim_nats_host "$2"' _ "${work}/q/packages/envoy/scripts/lib/nats-host.sh" "${work}/q/bin" 2>&1)" || claim_status=$?
+left="$(ls -A "${work}/q/bin")"
+if [[ "$claim_status" -ne 0 && -z "$left" ]]; then
+  printf 'PASS: q-no-log-guard-leaves-no-build-directory\n'
+else
+  fail "q-no-log-guard-leaves-no-build-directory: exit ${claim_status}, BIN_DIR holds '${left}', said '${claimed}'"
+fi
+
 if ((failures)); then
   printf '%d check(s) failed\n' "$failures"
   exit 1
 fi
-printf 'all 16 cases passed, and the snapshot control\n'
+printf 'all 17 cases passed, and the snapshot control\n'

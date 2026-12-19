@@ -74,6 +74,10 @@ note ""
 note '```'
 # merge-bot-check's lines carry GitHub's and Bazel's text, so the log's copy sits inside a block.
 ci_log_guard cat "$work/output.txt"
-if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then cat "$work/output.txt" >> "$GITHUB_STEP_SUMMARY"; fi
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+  cat "$work/output.txt" >> "$GITHUB_STEP_SUMMARY"
+  # The closing fence needs a line of its own, and merge-bot-check's last line may have no line feed.
+  [ -z "$(tail -c 1 "$work/output.txt")" ] || echo >> "$GITHUB_STEP_SUMMARY"
+fi
 note '```'
 finish

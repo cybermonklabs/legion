@@ -1,6 +1,9 @@
 # shellcheck shell=bash
 # Sourced, never executed.
 
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/.github/scripts/ci-log-guard.sh"
+
 # .github/scripts/fetch-ci-tool.sh of this checkout, named when this file is sourced: a caller may
 # build from the envoy module of an older tree, which has none.
 nats_server_fetch=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/.github/scripts/fetch-ci-tool.sh
@@ -34,8 +37,6 @@ build_nats_server() {
   # The toolchain's own go, under its own GOROOT: an activated mise shell exports mise's Go's
   # GOROOT, whose compiler a newer toolchain's go refuses.
   goroot=$(go -C "$envoy" env GOROOT) || return 1
-  # shellcheck source=.github/scripts/ci-log-guard.sh
-  . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/.github/scripts/ci-log-guard.sh" || return 1
   pinned=$(GOWORK=off GOROOT=$goroot ci_log_guard_stderr "$goroot/bin/go" -C "$envoy" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) || return 1
   if [ "$pinned" != "$version" ]; then
     echo "$envoy/go.mod pins nats-server $pinned, and this run asks for $version" >&2

@@ -710,6 +710,50 @@ check "and its record carries that bound and that row's own URL, so --max-time f
   "$(is "$other_ladder" "$(whole_record "$other_bound" "$base/$PLUGIN_ASSET_PATH")")"
 check "and neither fetch left a temporary file" "$(is "$(temporary_files)" "")"
 
+echo "case: curl's retry warnings reach the log inside a block while its ladder still waits"
+# ci_tools__guarded hands curl's standard error on as curl writes it, inside a stop-commands block,
+# so a ladder's warnings show while it waits and not once curl returns. The curl here writes one
+# warning that quotes a server, then waits until the case releases it (30 s at most) and exits 28,
+# as a ladder that runs out does. The case reads standard error while that curl still waits.
+mkdir -p "$work/waiting-bin"
+waiting_release="$work/waiting-release"
+cat > "$work/waiting-bin/curl" <<SH
+#!/usr/bin/env bash
+printf '::warning::planted\nWarning: Problem : timeout. Will retry in 1 seconds. 7 retries left.\n' >&2
+for _ in \$(seq 300); do
+  [ ! -e "$waiting_release" ] || break
+  sleep 0.1
+done
+exit 28
+SH
+chmod 0755 "$work/waiting-bin/curl"
+waiting_err="$work/waiting.err"
+PATH="$work/waiting-bin:$PATH" bash -euo pipefail -c 'source "$1"; ci_tools__guarded curl -fsS http://127.0.0.1:9/' \
+  bash "$helper" 2>"$waiting_err" &
+waiting=$!
+servers+=("$waiting")
+for _ in $(seq 50); do
+  ! grep -qs 'Will retry' "$waiting_err" || break
+  sleep 0.1
+done
+while_waiting=$(cat "$waiting_err")
+still_running=$(kill -0 "$waiting" 2>/dev/null && echo true || echo false)
+touch "$waiting_release"
+waiting_status=0
+wait "$waiting" || waiting_status=$?
+token=$(sed -n 's/^::stop-commands::\([0-9a-f]\{32\}\)$/\1/p' "$waiting_err")
+warned=$(printf '::warning::planted\nWarning: Problem : timeout. Will retry in 1 seconds. 7 retries left.')
+check "curl had not returned when the case read standard error" "$(is "$still_running" true)"
+check "by then the warning was there, after the block's open and before any close" \
+  "$(is "$while_waiting" "$(printf '\n::stop-commands::%s\n%s' "$token" "$warned")")"
+check "the block closes after it with the same token" \
+  "$(is "$(cat "$waiting_err")" "$(printf '\n::stop-commands::%s\n%s\n\n::%s::' "$token" "$warned" "$token")")"
+check "curl's exit status comes back" "$(is "$waiting_status" 28)"
+set +e
+quiet_err=$(bash -euo pipefail -c 'source "$1"; ci_tools__guarded printf value' bash "$helper" 2>&1 >/dev/null)
+set -e
+check "a command that writes no standard error leaves no block" "$(is "$quiet_err" "")"
+
 echo "case: ghcr-mirror — the primary refuses and the copy serves the bytes"
 origin primary-refuses
 rm -- "$root/$ASSET_PATH"

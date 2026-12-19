@@ -14,9 +14,11 @@ import {
 // v2.15.3, standing for a nats-server row that pins another release than packages/envoy's, and
 // `go` answers for a packages/envoy whose go.mod pins nats-server v2.15.4, this file's nats_pin,
 // and records each build, writing a nats-server of that version. Each written nats-server prints
-// its version. Nothing is fetched or compiled.
+// its version. Nothing is fetched or compiled. build_nats_server runs go through the log guard,
+// which nats-server.sh sources when it is sourced, so the harness sources the real guard first.
 const proofLib = join(import.meta.dir, "live-daemon-proof.sh");
 const natsLib = join(import.meta.dir, "nats-server.sh");
+const logGuard = join(import.meta.dir, "..", "..", "..", ".github", "scripts", "ci-log-guard.sh");
 const fn = scriptFunctions(proofLib, natsLib);
 const assignment = scriptAssignments(proofLib);
 const helperGuard = nameMissingHelpers(proofLib);
@@ -69,6 +71,7 @@ esac
       "-c",
       `set -euo pipefail
 ${helperGuard}
+. ${JSON.stringify(logGuard)}
 ${fn("note")}
 ${fn("fail")}
 ${fn("fetch_nats_release")}
