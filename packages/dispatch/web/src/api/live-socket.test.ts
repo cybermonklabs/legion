@@ -63,6 +63,7 @@ import {
   reconnectDelayMs,
   useLiveSocketPill,
 } from "./live-socket";
+import { DispatchQueryClient } from "./query-client";
 import { refreshQueries } from "./query-refresh";
 import { BACKGROUND_READ, INTERACTIVE_READ } from "./read-purpose";
 import { webBrowserIdentifier, webSocketParameters, webTabIdentifier } from "./request-context";
@@ -188,7 +189,9 @@ let live: LiveSocket;
 beforeEach(() => {
   // These rows answer every frame themselves, a credential view's snapshot too.
   sockets = installFakeLiveSockets({ answerCredentialRequests: false });
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // A Dispatch client, which binds each read's fetch to its reader (`readerOf`): a list view's
+  // route read after a refusal reads through it.
+  queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   live = createLiveSocket(queryClient);
 });
 

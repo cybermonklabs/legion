@@ -62,6 +62,14 @@ function timedWaits(): TimedWaits {
   };
 }
 
+/** How many HTTP reads `client` has out. A live view's hold waits on the page's socket, which
+ *  sends no request and takes no admission, so it is no read these rows count. */
+function readsOut(client: DispatchQueryClient): number {
+  return client.isFetching({
+    predicate: (query) => query.queryKey[0] !== "live" && query.meta?.live !== true,
+  });
+}
+
 interface Tab {
   readonly admission: ReadAdmission;
   readonly waits: TimedWaits;
@@ -279,7 +287,7 @@ async function checkPick(
     let notifications: HeldNotifications | undefined;
     try {
       await act(() =>
-        runUntil([tab], [tab.waits], () => queryClient.isFetching() === 0, "the card drawn")
+        runUntil([tab], [tab.waits], () => readsOut(queryClient) === 0, "the card drawn")
       );
       expect(unmatched).toEqual([]);
       sent.length = 0;
@@ -885,7 +893,7 @@ for (const owed of ["present as the picker opens", "arriving after the picker op
       const user = userOnFakeClock();
       const page = within(document.body);
       try {
-        await onRealTurns(() => client.isFetching() === 0, "the card's reads settled");
+        await onRealTurns(() => readsOut(client) === 0, "the card's reads settled");
         trackQueryFetches(client);
         const startedAt = Date.now();
         await act(async () => {
@@ -1036,7 +1044,7 @@ test("read ownership: a pick of the person shown writes nothing while a refresh 
     const page = within(document.body);
     const unrendered = () => client.getQueryCache().find({ exact: true, queryKey: unrenderedKey });
     try {
-      await onRealTurns(() => client.isFetching() === 0, "the card's reads settled");
+      await onRealTurns(() => readsOut(client) === 0, "the card's reads settled");
       await budgetOf(shared, 0);
       sent.length = 0;
       act(() => {

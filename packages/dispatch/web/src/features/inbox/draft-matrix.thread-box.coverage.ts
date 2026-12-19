@@ -406,7 +406,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[17] }
   ),
   ...answers(
-    "InboxBody | AnsweredCardRow | early return | if (inbox.isError || standsFailed(inbox) || viewer === undefined || place === undefined) return …",
+    "InboxBody | AnsweredCardRow | early return | if (inbox.isLoadingError || standsFailed(inbox) || viewer === undefined || place === undefined) return …",
     { reason: REASONS[17] }
   ),
   ...answers(

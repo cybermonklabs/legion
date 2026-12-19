@@ -1696,8 +1696,8 @@ async function boxStoppedReviewerDetail(aim: BoxAim): Promise<string> {
   (
     api.getIssueCollaborators as unknown as Mock<typeof api.getIssueCollaborators>
   ).mockResolvedValue(issueCollaborators({ agents: [STOPPED_REVIEWER] }));
+  serveRegistry([plannerAgent()]);
   const page = renderPage({}, messageOutline());
-  act(() => page.client.setQueryData(["agents"], [plannerAgent()]));
   await aim(page, user);
   await user.click(writeField());
   await user.keyboard("{End}");
