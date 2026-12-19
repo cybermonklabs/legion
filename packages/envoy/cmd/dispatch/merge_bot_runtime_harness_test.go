@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -596,18 +597,9 @@ func (h *mergeBotRuntime) command(name string, command *exec.Cmd) (int, string) 
 func (h *mergeBotRuntime) cli(args ...string) string {
 	h.t.Helper()
 	home := h.t.TempDir()
-	bun, err := exec.LookPath("bun")
+	bun, err := fixtureenv.HostTool("bun")
 	if err != nil {
 		h.t.Fatal(err)
-	}
-	// Resolve mise's shim before the child is given a home with no tool configuration.
-	if strings.Contains(bun, "shims") {
-		c := exec.Command("mise", "which", "bun")
-		out, err := c.Output()
-		if err != nil {
-			h.t.Fatal(err)
-		}
-		bun = strings.TrimSpace(string(out))
 	}
 	command := exec.CommandContext(testwait.Context(h.t), bun, append([]string{filepath.Join(h.root, "packages/envoy-client/bin/dispatch.ts")}, args...)...)
 	command.Dir = home

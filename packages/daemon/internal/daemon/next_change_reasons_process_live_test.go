@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -34,6 +35,9 @@ type reasonRun struct {
 	expect   string
 	contract int
 	version  string
+	// python is the python3 the wrapper and each keeper run under PATH alone, with no HOME
+	// (fixtureenv.HostTool, since a shim of python3 refuses there).
+	python string
 
 	// localEnded is the local wrapper's reasonProcess ended. It is nil in image mode, whose
 	// wrapper runs in another container.
@@ -70,6 +74,11 @@ func TestANewCheckJoinsTheSameChangeProcessLive(t *testing.T) {
 	if len(seen) == 0 {
 		t.Fatal("no replay cases selected")
 	}
+	python, err := fixtureenv.HostTool("python3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.python = python
 	r.startWrapper()
 	for _, name := range selected {
 		if !t.Run(name, func(t *testing.T) { newReasonFixture(t, r, name).exercise() }) {
@@ -241,7 +250,7 @@ func (r *reasonRun) startWrapper() {
 			t.Fatalf("unreadable or non-executable daemon binary %s: %v", binary, err)
 		}
 		wrapper := filepath.Join(r.root, "scripts/e2e/lib/next-change-reasons-image.py")
-		cmd := exec.Command("python3", wrapper, "--fixture-dir", r.shared, "--daemon-bin", binary)
+		cmd := exec.Command(r.python, wrapper, "--fixture-dir", r.shared, "--daemon-bin", binary)
 		cmd.Dir = r.shared
 		cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
 		stop, ended := reasonProcess(t, cmd, evidenceFile(t, filepath.Join(r.evidence, "wrapper.log")))
@@ -290,7 +299,7 @@ func (f *reasonFixture) startDaemon() {
 		t.Fatal(err)
 	}
 	reasonCopy(t, filepath.Join(r.root, "scripts/e2e/lib/held-port.py"), filepath.Join(caseDir, "held-port.py"))
-	keeper := exec.Command("python3", filepath.Join(caseDir, "held-port.py"), "keep", "--port-file", filepath.Join(caseDir, "daemon.port"), "--socket", filepath.Join(caseDir, "daemon.sock"))
+	keeper := exec.Command(r.python, filepath.Join(caseDir, "held-port.py"), "keep", "--port-file", filepath.Join(caseDir, "daemon.port"), "--socket", filepath.Join(caseDir, "daemon.sock"))
 	keeper.Dir = caseDir
 	keeper.Env = []string{"PATH=" + os.Getenv("PATH")}
 	stopKeeper, keeperEnded := reasonProcess(t, keeper, evidenceFile(t, filepath.Join(f.evidence, "keeper.log")))

@@ -62,7 +62,10 @@ async function commitFile(
 }
 
 function sameCode(repo: Repository, from: string, to: string) {
-  return Bun.spawnSync(["bun", SCRIPT, from, to], { cwd: repo.directory, env: repo.env });
+  return Bun.spawnSync([process.execPath, SCRIPT, from, to], {
+    cwd: repo.directory,
+    env: repo.env,
+  });
 }
 
 const goBefore = `package demo

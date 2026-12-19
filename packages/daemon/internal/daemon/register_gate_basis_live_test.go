@@ -55,6 +55,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
@@ -106,11 +107,13 @@ const (
 // the go test timeout.
 const registerGateToolDeadline = 2 * time.Minute
 
-// registerGateBasisLive is one run of the proof: the rig, the checkout whose tool runs, the home
+// registerGateBasisLive is one run of the proof: the rig, the checkout whose tool runs, the bun
+// that runs it (fixtureenv.HostTool, since a shim of bun refuses the run's own home) and the home
 // bun runs in, and the world the steps build.
 type registerGateBasisLive struct {
 	*personHandoverRig
 	toolRoot string
+	bun      string
 	home     string
 	// across is a run across projects, and ticks then the daemon's one source of controller ticks.
 	across bool
@@ -187,7 +190,8 @@ func newRegisterGateBasisLive(t *testing.T) *registerGateBasisLive {
 	// testbuild builds the packages/envoy of the checkout testbuild.RootEnv names, once for this
 	// process: named here, before the rig starts Dispatch, it builds dispatchRoot's.
 	t.Setenv(testbuild.RootEnv, dispatchRoot)
-	if _, err := exec.LookPath("bun"); err != nil {
+	bun, err := fixtureenv.HostTool("bun")
+	if err != nil {
 		t.Fatalf("bun is not on PATH, and the legion tool runs under it: %v", err)
 	}
 	board := scratchDispatchOptions{natsURL: natsURL, root: dispatchRoot}
@@ -215,7 +219,7 @@ func newRegisterGateBasisLive(t *testing.T) *registerGateBasisLive {
 	} else {
 		rig = newPersonHandoverRigOn(t, board, 2)
 	}
-	r := &registerGateBasisLive{personHandoverRig: rig, toolRoot: toolRoot, home: t.TempDir(), across: across, linkBySQL: linkBySQL}
+	r := &registerGateBasisLive{personHandoverRig: rig, toolRoot: toolRoot, bun: bun, home: t.TempDir(), across: across, linkBySQL: linkBySQL}
 	if across {
 		r.ticks = make(chan time.Time)
 		r.tune = func(o *overrides) { o.controllerTicks = r.ticks }
@@ -566,7 +570,7 @@ func (r *registerGateBasisLive) tool(root scratchIssue, call map[string]any) reg
 	pane := filepath.Join(r.toolRoot, "packages", "pi-legion")
 	ctx, cancel := context.WithTimeout(t.Context(), registerGateToolDeadline)
 	defer cancel()
-	command := exec.CommandContext(ctx, "bun", filepath.Join(pane, "test", "register-gate-basis-driver.ts"))
+	command := exec.CommandContext(ctx, r.bun, filepath.Join(pane, "test", "register-gate-basis-driver.ts"))
 	// A child bun leaves holding the output pipes would hold Run past the kill; this bounds that.
 	command.WaitDelay = time.Second
 	command.Dir = pane

@@ -183,6 +183,10 @@ github_apps:
   implement: {app_id: "1", token_command: %q}
   review: {app_id: "2", token_command: %q}
 `, r.cfg.Project, host, port, base, r.cfg.PostgresDSN, r.cfg.StateDir, r.cfg.OperatorTokenFile, r.cfg.DispatchURL, r.cfg.DispatchTokenFile, r.cfg.EnvoyURL, p.broker, r.cfg.AdmissionCap, r.cfg.Project, wrapper, app("implement"), app("review")))
+	tmuxPath, err := fixtureenv.HostTool("tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
 	env := archivedDaemonEnv(home, r.cfg.StateDir, p.baseLegion, wrapper, proxy, ca)
 	cmd := exec.Command(p.baseLegion, "start", "--config", cfg)
 	cmd.Dir = home
@@ -204,7 +208,7 @@ github_apps:
 	stop := func() {
 		once.Do(func() {
 			stopLegion(cmd, exited)
-			cleanup := exec.Command("tmux", "-L", "legion-"+strings.ToLower(r.cfg.Project), "kill-server")
+			cleanup := exec.Command(tmuxPath, "-L", "legion-"+strings.ToLower(r.cfg.Project), "kill-server")
 			cleanup.Env = env
 			_ = cleanup.Run()
 		})
