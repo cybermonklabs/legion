@@ -816,8 +816,9 @@ func (r *repositoryRoles) keep(key string, file roleFile) {
 }
 
 // keepController keeps file as the controller's answer (controllerRoleKey), unless the copy of the
-// repository's controller file, under repoKey, is at another commit: a read that started later kept
-// that copy (atCommit), so the answer of this older read leaves the controller's answer as it was.
+// repository's controller file, under repoKey, is at another commit: a read of that file that
+// started later kept that copy (atCommit), or file is unsure and so kept under neither key
+// (keepLocked). Either way the controller's answer stays as it was.
 func (r *repositoryRoles) keepController(repoKey string, file roleFile) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -323,8 +323,8 @@ func TestAControllerWalkOfManyHealthyRequestsIsNeverCutByTheBound(t *testing.T) 
 
 // The controller's answer is guarded as the copy of its repository's controller file is: a read of
 // the controller's file at an older commit, which GitHub answers after a read at the commit the
-// default branch moved to, leaves both the copy and the controller's answer at the newer commit, so
-// a controller is never given skills older than the file its repository's copy holds.
+// default branch moved to, leaves both the copy and the controller's kept answer at the newer
+// commit. The older read's own caller still gets the file at the commit it read.
 func TestAnOlderControllerReadNeverReplacesTheControllersNewerAnswer(t *testing.T) {
 	t.Parallel()
 	const path = "/repos/acme/widgets/contents/.legion/roles/controller.md"
