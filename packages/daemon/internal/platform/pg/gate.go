@@ -60,10 +60,14 @@ const (
 )
 
 // admitWrite refuses a write transaction before anything is sent: one at another level than READ
-// COMMITTED, and on a gated pool one before the take or after a deposal.
+// COMMITTED, one that names its own BEGIN text (pgx sends that text in place of the level the
+// opening batch sets), and on a gated pool one before the take or after a deposal.
 func (p *Pool) admitWrite(options pgx.TxOptions) error {
 	if options.IsoLevel != "" && options.IsoLevel != pgx.ReadCommitted {
 		return fmt.Errorf("%w: %s was asked for", ErrIsolation, options.IsoLevel)
+	}
+	if options.BeginQuery != "" {
+		return fmt.Errorf("%w: a write named its own BEGIN text %q", ErrIsolation, options.BeginQuery)
 	}
 	if p.gate.Project == "" {
 		return nil

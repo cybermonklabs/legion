@@ -479,6 +479,11 @@ func TestAWriteTransactionRefusesAnIsolationAboveReadCommitted(t *testing.T) {
 			t.Fatalf("a write at %s = %v, want ErrIsolation", level, err)
 		}
 	}
+	// A write that names its own BEGIN text could open at any level, so the layer refuses it too.
+	custom := pgx.TxOptions{BeginQuery: "begin isolation level serializable"}
+	if err := TransactRaw(ctx, begins{pool}, custom, func(context.Context, pgx.Tx) error { return nil }); !errors.Is(err, ErrIsolation) {
+		t.Fatalf("a write with the BEGIN text %q = %v, want ErrIsolation", custom.BeginQuery, err)
+	}
 	if got := sent.with(""); len(got) != before {
 		t.Fatalf("the refused writes sent %q, want nothing", got[before:])
 	}
