@@ -139,6 +139,10 @@ type listenerDeliveryHandlerConfig struct {
 	// session to read when it answers again.
 	fanoutUnresponsiveSkips *metrics.Counter
 	deliveryDuration        *metrics.Histogram
+	// notificationsDropped counts the messages the session relay acknowledged undelivered as no
+	// publish of their lane's own publisher (notificationDroppedMetric, refusesLaneCopy). main.go
+	// registers it once on the process's registry; nil counts nothing.
+	notificationsDropped *metrics.Counter
 	// roleKeptExpired counts the kept role copies a walk dropped at the end of their keep windows
 	// (envoy_role_kept_expired_total, keptRoleDroppedReport), whether or not a session held the
 	// role, under two labels: kept_by, listener, dispatch_outbox for a copy Dispatch's outbox

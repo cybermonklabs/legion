@@ -306,7 +306,8 @@ func (rig *sessionConsumerRig) awaitCount(t *testing.T, sessionID string, want u
 // store stores an envelope on subject and returns its stream sequence.
 func (rig *sessionConsumerRig) store(t *testing.T, subject string) uint64 {
 	t.Helper()
-	ack, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, listenerTestEnvelope(subject, "session-consumer-"+subject)))
+	item := listenerTestEnvelope(subject, "session-consumer-"+subject)
+	ack, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item), laneMsgID(subject, item))
 	if err != nil {
 		t.Fatalf("store a message on %s: %v", subject, err)
 	}

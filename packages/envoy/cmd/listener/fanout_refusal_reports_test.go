@@ -310,7 +310,7 @@ func TestTheFanoutReportsARefusalOfASessionOnConsumerDelivery(t *testing.T) {
 
 			item := listenerTestEnvelope(topic, "consumer-mode-"+id.New())
 			item.Payload = tc.payload
-			ack, err := rig.harness.client.JS().Publish(topic, marshalListenerEnvelope(t, item))
+			ack, err := rig.harness.client.JS().Publish(topic, marshalListenerEnvelope(t, item), laneMsgID(topic, item))
 			if err != nil {
 				t.Fatalf("store the message: %v", err)
 			}
@@ -349,7 +349,7 @@ func TestTheRelaySendsAFollowedTopicTheDurablePathAlsoReads(t *testing.T) {
 	bindTestDurable(t, rig, durable, topic)
 
 	item := listenerTestEnvelope(topic, "consumer-take-"+id.New())
-	ack, err := rig.harness.client.JS().Publish(topic, marshalListenerEnvelope(t, item))
+	ack, err := rig.harness.client.JS().Publish(topic, marshalListenerEnvelope(t, item), laneMsgID(topic, item))
 	if err != nil {
 		t.Fatalf("store the message: %v", err)
 	}
