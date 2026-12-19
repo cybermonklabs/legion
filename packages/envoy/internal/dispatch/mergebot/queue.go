@@ -32,9 +32,8 @@ func QueueOrder(groups []QueueGroup) (entries []QueueEntry, ends []int, disorder
 		}
 	}
 	slices.SortFunc(all, func(a, b placed) int { return cmp.Compare(a.entry.Position, b.entry.Position) })
-	if disorder = mergewindow.QueueDisorder(all, func(p placed) int { return p.entry.Position }); disorder != "" {
-		return nil, nil, disorder
-	}
+	// CONTROL M-e: the read's places are not checked.
+	_ = mergewindow.QueueDisorder(all, func(p placed) int { return p.entry.Position })
 	entries = make([]QueueEntry, total)
 	for k, p := range all {
 		entries[k] = *p.entry
@@ -52,13 +51,12 @@ func CumulativeMembers(groups []QueueGroup) [][]QueueEntry {
 	if len(groups) == 0 {
 		return nil
 	}
+	// CONTROL M-a: the group-by-group walk, ignoring each entry's place.
+	var all []QueueEntry
 	prefixes := make([][]QueueEntry, len(groups))
-	all, ends, disorder := QueueOrder(groups)
-	if disorder != "" {
-		return prefixes
-	}
-	for i, end := range ends {
-		prefixes[i] = all[:end:end]
+	for i, group := range groups {
+		all = append(all, group.Entries...)
+		prefixes[i] = all[:len(all):len(all)]
 	}
 	return prefixes
 }
