@@ -48,12 +48,16 @@ const eventModelPackage = "github.com/sjawhar/envoy/internal/dispatch/model"
 // of a slice the source builds at run time, a parameter of a function literal or of a function the
 // source also uses as a value, a parameter of a function no call in the source reaches (one only
 // another module calls, through an interface it implements) - is a fault the census names by its
-// place, so no writer passes unseen: follow the new shape here, or set the type from a constant.
-// The census does not see a value written through a pointer (a row's Scan into &v), which is no
-// store, nor an element of a slice literal written without its keys and without its type
-// (`[]T{{"a.b"}}`), which names no field; no writer on this tree sets a type either way. Nor does
-// it see an argument another module passes, through an interface, to a method that a call in the
-// source also reaches: it follows the calls in the source alone.
+// place, so no writer of these shapes passes unseen: follow the new shape here, or set the type
+// from a constant. The census does not see a value written through a pointer (a row's Scan into
+// &v), which is no store, nor an element of a slice literal written without its keys and without
+// its type (`[]T{{"a.b"}}`), which names no field; no writer on this tree sets a type either way.
+// Where a call in the source reaches a method, the census follows the calls it indexes and no
+// other: it does not see an argument another module passes to the method through an interface, a
+// call through a method value of an interface method (f := i.M; f(x)), or a call through an
+// interface of a method of a generic type or of a type declared in a function, which
+// lockGraph.funcTargets does not resolve. Nor does it see what a concatenation onto a variable's
+// own value adds: for t = t + ".x" it finds t's other values alone (t += ".x" is a fault).
 //
 // The empty string is no type: a writer that only takes an event owner's lock may build an event
 // with none (owner.event("", ...) before events.Broker.LockOwners), and never appends it.
