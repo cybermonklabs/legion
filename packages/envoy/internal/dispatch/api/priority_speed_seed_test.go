@@ -451,6 +451,36 @@ func unsettledSpeedRelations(t *testing.T, database *store.Store) ([]string, str
 	return unsettled, strings.Join(readings, "; ")
 }
 
+// settleKeywordTable waits until every page of the keyword table that holds a row is all-visible,
+// vacuuming it again each time it is not. The cut's later-version check (TextVersions' not exists)
+// reads search_text_versions_item_start index-only only while the planner finds the table's pages
+// all-visible (relallvisible): with none, the primary key's probe costs the same, and it reads the
+// heap row of every later version, 133 blocks more on this test's corpus, which takes the cut past
+// cutReadsBound (TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent). A vacuum marks a page all-visible only once the commit of each row's transaction,
+// and of every transaction in that one's group of 32 in the commit log, is flushed, which on the
+// test servers (synchronous_commit=off) is up to three of the WAL writer's rounds after the
+// commit, and only past every older snapshot another session of the database holds
+// (settleSpeedCorpus says more): so the one vacuum after the fill can mark none.
+func settleKeywordTable(t *testing.T, database *store.Store) {
+	t.Helper()
+	vacuums := 0
+	testwait.Until(t, "an index-only scan of search_text_versions to read no row from its heap", func() (float64, bool) {
+		scan, fetches := speedHeapFetches(t, database, "public.search_text_versions")
+		if scan != "Index Only Scan" {
+			t.Fatalf("a count of every row of search_text_versions reads it by a %s, so no index-only scan says whether its pages are all-visible", scan)
+		}
+		if fetches == 0 {
+			return fetches, true
+		}
+		if _, err := database.Pool.Exec(t.Context(), "vacuum (index_cleanup on, disable_page_skipping on) public.search_text_versions"); err != nil {
+			t.Fatalf("vacuum search_text_versions again: %v", err)
+		}
+		vacuums++
+		return fetches, false
+	})
+	t.Logf("an index-only count of search_text_versions read 0 heap fetches after %d more vacuums", vacuums)
+}
+
 // speedHeapFetches counts every row of relation through an index and answers the scan it read
 // them by and that scan's heap fetches: the rows it read from the heap because the visibility map
 // did not mark their page all-visible. With sequential and bitmap scans barred, the planner reads
