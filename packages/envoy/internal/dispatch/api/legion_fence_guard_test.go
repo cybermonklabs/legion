@@ -227,10 +227,10 @@ func daemonWriteRoutes(routes []apiRoute) map[string]bool {
 // the first check, and into each layer routeLayers puts inside the fence's check
 // (fenceInnerLayers). It refuses every bare write it reaches, of the shared pool or of any other
 // pool or connection (a batch or a copy whatever it holds), every transaction another pool's own
-// Begin, BeginTx or BeginFunc method opens, and every transaction of the shared pool begun on a
-// context that is not the request's (fenceContexts), but those fenceGuardStops and
-// fenceGuardAllowed name with their reasons. It must see each route's handler and the writes
-// behind them, or it would pass by seeing nothing.
+// Begin, BeginTx or BeginFunc method opens, but a read-only one, and every transaction of the
+// shared pool begun on a context that is not the request's (fenceContexts), but those
+// fenceGuardStops and fenceGuardAllowed name with their reasons. It must see each route's handler
+// and the writes behind them, or it would pass by seeing nothing.
 //
 // Its known limits, through none of which anyone has shown a write:
 //
@@ -239,16 +239,15 @@ func daemonWriteRoutes(routes []apiRoute) map[string]bool {
 //     replayKeptOrRecovered(s, s.replayUpload(...)), the walk reaches replayKeptOrRecovered but not
 //     what replayUpload returns. Such a function is followed only where the called function, or
 //     one it hands the parameter on to, stores it in a struct field (addHanded).
-//   - A variable or a field holds a function written in place, a named one, one a call returns,
-//     and a field also one addHanded fills, but a function copied from another variable or field
-//     is lost: a call
-//     through, or a call handed, a variable that a field or another variable fills is not followed
-//     (refs' load := registry[kind].load; in f := m.release; run(f) the walk reaches run but not
-//     what f holds); a field written from another field, or from a variable that is no parameter
-//     of a declared function, holds nothing; a multi-value assignment (acquired, err := ...) fills
-//     nothing; a function returned through a variable is lost to returnedBy; and a parameter
-//     handed a field, or a variable that is no parameter of a declared function, fills nothing in
-//     addHanded.
+//   - A variable or a field holds a function written in place, a named one, one a call returns, and
+//     a field also one addHanded fills, but a function copied from another variable or field is
+//     lost: a call through, or a call handed, a variable that a field or another variable fills is
+//     not followed (refs' load := registry[kind].load; in f := m.release; run(f) the walk reaches
+//     run but not what f holds); a field written from another field, or from a variable that is no
+//     parameter of a declared function, holds nothing; a multi-value assignment (acquired, err :=
+//     ...) fills nothing; a function returned through a variable is lost to returnedBy; and a
+//     parameter handed a field, or a variable that is no parameter of a declared function, fills
+//     nothing in addHanded.
 //   - addHanded follows only a declared function called by name, not one called through a
 //     function value, and for an interface method it reads the interface's own parameters, not an
 //     implementation's.
