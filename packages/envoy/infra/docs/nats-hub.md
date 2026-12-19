@@ -1065,6 +1065,15 @@ only buckets the hub reports missing, takes no writer proof and needs no listene
 after `pulumi up`, with none of the stops and starts in steps 1, 2 and 4. The pull request that
 removes the listener users' create grant at the cutover deletes the flag and this paragraph.
 
+## Purging `ENVOY_CI_EVENTS`
+
+Purge `ENVOY_CI_EVENTS` only whole or by sequence (`$JS.API.STREAM.PURGE.ENVOY_CI_EVENTS` with no
+filter, or with `seq`), never by subject. Dispatch's CI-lane intake finds the messages a purge took
+before it read them by comparing the stream's first and last sequence with the sequence it has
+fetched, and records them as a gap, which raises the backfill alert
+([the CI-lane intake](../../cmd/dispatch/README.md#the-ci-lane-intake)). A purge filtered by subject
+leaves the first and last sequence as they were, so nothing records the messages it removed.
+
 ## What a first Google Cloud deployment proves
 
 The unit tests run the hub under Pulumi's mocks, check its cloud-config against the golden, and

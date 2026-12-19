@@ -1282,6 +1282,51 @@ A release that brings the recorded runs to a cancel already on applies migration
 While it rolls, a process of the build before records no run, so a run whose deliveries such a process took has no row: an event lists the runs from GitHub where that run is its asking run, or the run of a destroyed head no other row names, and otherwise leaves that run to CI, as for a lost delivery.
 A rollback to that build leaves the table, which that build neither reads nor writes.
 
+## The CI-lane intake
+
+Dispatch keeps its own CI record in its Postgres, written only by its CI-lane intake (`delivery.CIIntake`, `internal/dispatch/delivery/ci_event_intake.go`, applying through `internal/dispatch/cievents`).
+The intake reads the CI events stream `ENVOY_CI_EVENTS` through its one durable, `dispatch-ci`, which the webhook listener creates with six filter subjects (`check_run`, `check_suite`, `status`, `workflow_run`, `workflow_job` and `repair` of `notifications.ci.<owner>.<repo>.<kind>`).
+It runs whenever the process has NATS, with or without the GitHub App, on a NATS connection of its own (`dispatch-ci-intake`).
+Of every envoy-dispatch process, one reads the durable at a time: the one holding its hold (`delivery-intake-dispatch-ci` in `duty_holds`), taken and renewed on two connections of the lease pool (`delivery.ReserveCIIntakeLeases`).
+It never creates, changes or deletes the durable.
+A process that starts before the listener created it logs WARN `dispatch ci intake: durable dispatch-ci is not on the hub yet` once a minute, tries again every 2 seconds, and never exits for it.
+
+- **Batches.** One fetch takes up to 100 messages.
+  The intake first commits the newest sequence it fetched (`ci_event_positions.fetched_seq`), that message's publish time and the oldest open message's publish time, in a short transaction of its own.
+  Then it applies the batch in one transaction, each message under a savepoint of its own: the claim of (the message's id, each handler's effect) in `applied_deliveries`, then each handler of its kind.
+  A delivery's id is its `X-GitHub-Delivery`, a repair answer's its message id, so a message the stream holds twice, beyond its two-minute duplicate window, applies once.
+  The batch writes the position by `greatest` (`last_applied_seq`, `last_applied_published_at`), clears the open time, commits, and only then acknowledges each message.
+  A batch whose commit or apply fails transiently (a serialization failure, a deadlock, a lost connection, any error but the ones below) is handed back whole and applied again on its redelivery.
+  A message the server has delivered 5 times is applied alone after its batch, and parked `poison` with the error text on any error.
+- **Parking** (`ci_event_parked`, keyed by the stream's epoch and sequence).
+  A message that does not decode is parked `undecodable`; a handler's `cievents.ErrPoison`, or a write Postgres refuses with a data or integrity error (SQLSTATE class 22 or 23), rolls back to the message's savepoint and parks it `poison` with the error text; a message of a kind this build has no handler for is parked `no_handler` with its whole envelope, a repair answer under its payload's kind, never `repair`.
+  Each parked message is acknowledged.
+  A parked repair answer that names its object still records that object's read (`read_at`, `read_status` 0).
+  `workflow_job` is never parked: the build applies it with a handler that writes nothing.
+  Rows parked `poison` or `undecodable` are never replayed, even after a build fixes their cause; an operator reads them and runs the backfill for the heads they name.
+- **Replay.** At each bind, and after each fetch that brought a message, one index-only query asks whether a `no_handler` row of a kind this build handles is due (`not_before <= now()`); no timer replays.
+  While rows remain, one parked batch of up to 100 rows, in stream order, runs between two fetched batches, each row under a savepoint with its claims, and each replayed row is deleted.
+  A replayed row has no message to hold, so its handler finishes it inline or answers `RetryLater`, which leaves it parked with `attempts + 1` and `not_before` `2^attempts` minutes on, at most an hour; past 24 attempts it is parked `poison` with the last error.
+  A handler whose work for the row needs a hold answers `NeedsMessage`: the intake publishes the row again on `notifications.ci.<owner>.<repo>.repair` as a replay message (reason `replay`, id `replay:<kind>:<stream_epoch>:<stream_seq>`), and deletes the row only once the stream acknowledged it.
+  The replay message reaches the handler as the delivery it stands for, with the parked message's own epoch, sequence and publish time, and its claim is the original delivery's.
+  `ci_event_projections` holds each kind's projection version; a handler whose version is above it runs its `Rederive` once at the bind, and the replay never depends on the version.
+- **Held messages.** A handler may hold a message: it writes its claim in the batch, registers its work, and the intake starts that work once the batch commits, neither acknowledging nor handing the message back, and skipping a redelivered copy while it is held.
+  At most 500 messages are held at once; past that the handler answers `RetryLater` and the intake hands the message back with a delay of a minute.
+- **Gaps and lag.** Every 30 seconds and at each bind the intake compares the stream's first and last sequence and its epoch (its `created` time in microseconds) with the stored `fetched_seq` and epoch.
+  A first sequence above `fetched_seq + 1` is a gap of the sequences between; an epoch that differs, or a last sequence below `fetched_seq`, is a stream created again, a gap counted as 1, after which the position starts from the new stream's last sequence.
+  A gap logs ERROR `dispatch ci intake: messages left the stream before Dispatch read them`, counts its messages, and writes a `ci_event_gaps` row with the publish time of the last message applied before it and of the stream's first message after it.
+  The first bind, with no stored position, records no gap and starts from the durable's delivered sequence.
+  **Only whole-stream or sequence purges are allowed on `ENVOY_CI_EVENTS`:** a purge filtered by subject leaves the first and last sequence as they were, so the intake records no gap for it.
+- **Metrics** on `/metrics`:
+  `envoy_dispatch_ci_intake_apply_seconds` (each batch's apply and commit, by `size` class),
+  `envoy_dispatch_ci_intake_lag_messages` (the durable's `num_pending`),
+  `envoy_dispatch_ci_intake_oldest_pending_seconds` (now less the last applied message's publish time while messages are pending, else 0),
+  `envoy_dispatch_ci_intake_gap_messages_total`,
+  `envoy_dispatch_ci_intake_parked_total{kind,reason}`,
+  `envoy_dispatch_ci_intake_held_messages`,
+  `envoy_dispatch_ci_intake_replayed_total{kind}` (replay messages applied, never counted as repair answers),
+  and `envoy_dispatch_ci_parked_retry_attempts{kind}` (the most `RetryLater` attempts of a waiting parked row of each kind, from the rows the replay retried and the rows read at the bind).
+
 ## CI reconcile
 
 The Envoy listener records a check run and a check suite from the webhook GitHub sends it, and the Legion daemon reads the settlement those records produce.
