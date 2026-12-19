@@ -30,24 +30,18 @@
 // the event writers, run after S, that finds none below X shows T had ended: its row is visible
 // to every later statement, or it rolled back and g is a gap for good.
 //
-// Online event writers draw each event id through the insert's column default. The migrated
-// catalog has no other dependency on events_id_seq, no child or partition of events, no
-// replacement of Postgres's sequence functions or of set_config, pg_reload_conf and lo_export, no
-// function whose SET clause changes how its body reads, and no function outside an extension in a
-// language other than sql or plpgsql (store.TestOnlyTheEventsIDDefaultDrawsFromItsSequence).
-// Migration SQL is parsed for draws, sequence/default changes (a TRUNCATE ... RESTART IDENTITY
-// that can reach events among them), direct event-id writes that omit a column list or write id,
-// tables derived from events and unreadable dynamic SQL; and, since it is read under PostgreSQL's
-// default settings, for any change of a setting that decides how SQL text reads, or of a setting
-// no literal names (a computed set_config, a write of pg_settings or of another catalog, COPY TO
-// a server file, pg_reload_conf), COPY with PROGRAM, and an extension other than btree_gin,
-// pg_textsearch and vector (store.TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault). Go
-// statements must keep the same writer invariant and id-draw rule. The Go insert guard
-// (api.TestOnlyTheBrokerInsertsEvents) counts INSERT spelling, not COPY or UPDATE; Go review also
-// covers indirect writer forms outside the SQL guards' stated coverage. The offline seed fills an
-// empty database it migrated, using explicit ids and setval. No server is expected to serve that
-// database; the seed does not enforce server absence. LatestEventID reads the insert's currval
-// through pg_catalog's own functions and draws nothing.
+// Online event writers draw each event id through the insert's column default. Nothing else may
+// draw an event id or move events_id_seq, and no event row takes its id any other way. Two guards
+// hold the migrations to this, and each names every offence it finds:
+// store.TestOnlyTheEventsIDDefaultDrawsFromItsSequence reads the catalog the migrations build, and
+// store.TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault parses each migration's text, as
+// PostgreSQL reads it under its default settings, and refuses whatever could break the rule or
+// that it cannot read. Go statements must keep the same writer invariant and id-draw rule. The Go
+// insert guard (api.TestOnlyTheBrokerInsertsEvents) counts INSERT spelling, not COPY or UPDATE; Go
+// review also covers indirect writer forms outside the SQL guards' stated coverage. The offline
+// seed fills an empty database it migrated, using explicit ids and setval. No server is expected
+// to serve that database; the seed does not enforce server absence. LatestEventID reads the
+// insert's currval through pg_catalog's own functions and draws nothing.
 //
 // Every insert holds RowExclusiveLock even if its transaction also holds a stronger lock; a
 // maintenance lock of another mode alone holds no event id. A lock whose transaction id is not

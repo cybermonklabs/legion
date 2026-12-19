@@ -28,18 +28,16 @@ const (
 )
 
 // Finding is one unsafe SQL construct. Name identifies a called function where there is one, and
-// Statement is the top-level statement of the analysed text that contains it, with Location its
-// byte offset in that text: a sequence function's own call where the call is in that statement's
-// text, else the statement's start, so a finding inside a routine body, a constant EXECUTE or a
-// ts_stat query names the statement that holds it. Safe is a sequence call that draws no event id:
-// the one pg_catalog.currval read of the latest event id (store.LatestEventID), or a nextval or
-// setval of one plain string literal naming another sequence. A SequenceFunctionNamed finding is
-// nextval or setval named anywhere else in the tree, where no call shows which sequence it draws
-// from; its Name says which function, and in which kind of statement. A TextReadingSetting
-// finding is SQL that sets, or may set, one of TextReadingSettings: one named anywhere in the
-// tree, or a change whose setting no literal names (RESET ALL, DISCARD ALL, a set_config of a name
-// the migration computes, a write of pg_settings or pg_db_role_setting, a write of a server file,
-// pg_reload_conf); its Name says which, and in which kind of statement.
+// otherwise says what was found. Statement is the top-level statement of the analysed text that
+// contains it, with Location its byte offset in that text: a sequence function's own call where
+// the call is in that statement's text, else the statement's start, so a finding inside a routine
+// body, a constant EXECUTE or a ts_stat query names the statement that holds it. Safe is a
+// sequence call that draws no event id: the one pg_catalog.currval read of the latest event id
+// (store.LatestEventID), or a nextval or setval of one plain string literal naming another
+// sequence. A SequenceFunctionNamed finding is nextval or setval named other than as the function
+// a call calls, where no call shows which sequence it draws from. A TextReadingSetting finding is
+// SQL that sets, or may set, one of TextReadingSettings, by its name or by a change whose setting
+// no literal names.
 type Finding struct {
 	Kind      FindingKind
 	Name      string
@@ -195,16 +193,10 @@ func (w *sqlWalker) readNestedSQLOrFlag(sql, unreadable string) error {
 	return nil
 }
 
-// walkSQLValue reads every node of a parse tree. A call's name is read by readFunction, the one
-// site where nextval or setval may stand, since the call shows which sequence it draws from; every
-// other String node, and every string constant, that names nextval or setval is refused, whatever
-// kind of statement holds it: an operator's, aggregate's or cast's function, a trigger's, a
-// conversion's or a language handler's, or a regproc literal. The guard reads text under
-// PostgreSQL's default settings, so it refuses, the same way, every name of TextReadingSettings or
-// of a function that sets a setting or runs SQL text, and each other way SQL changes a setting
-// that no literal names: RESET ALL, DISCARD ALL, a set_config of a computed name, a write of a
-// catalog of PostgreSQL's own (pg_settings included), COPY TO a server file and pg_reload_conf. It
-// refuses COPY with PROGRAM and an extension other than readableExtensions too.
+// walkSQLValue reads every node of a parse tree, at any depth. A call's name is read by
+// readFunction alone, since the call shows which sequence it draws from; every other String node,
+// and every string constant, is read wherever it stands, so a name the guard refuses is refused
+// whatever kind of statement holds it.
 func (w *sqlWalker) walkSQLValue(raw json.RawMessage) error {
 	if object, ok := objectFields(raw); ok {
 		for kind, body := range object {
@@ -239,6 +231,14 @@ func (w *sqlWalker) walkSQLValue(raw json.RawMessage) error {
 				w.readUpdate(body)
 			case "DeleteStmt":
 				w.readSystemWrite(body)
+			case "ViewStmt":
+				w.readViewQuery(body)
+			case "CreateTableAsStmt":
+				if fields, _ := objectFields(body); rawString(fields["objtype"]) == "OBJECT_MATVIEW" {
+					w.readViewQuery(body)
+				}
+			case "RuleStmt":
+				w.readRuleActions(body)
 			case "CopyStmt":
 				w.readCopyTarget(body)
 				w.readCopy(body)
@@ -322,13 +322,29 @@ var TextReadingSettings = []string{"standard_conforming_strings", "backslash_quo
 var settingFunctions = []string{"set_config", "pg_reload_conf", "lo_export", "pg_file_write", "pg_file_rename",
 	"pg_file_unlink", "pg_file_sync"}
 
-// sqlTextFunctions are dblink's functions, which run SQL text in a session of their own.
-var sqlTextFunctions = []string{"dblink", "dblink_exec", "dblink_send_query", "dblink_open"}
+// sqlTextFunctions run SQL text they are given: dblink's, in a session of their own, and ts_stat,
+// ts_rewrite and the query_to_xml functions, whose direct calls readFunction reads. Named anywhere
+// else, as an operator's, aggregate's or cast's function or in a string, such a function runs text
+// the guard cannot see. cursor_to_xml reads an open cursor and runs no text.
+var sqlTextFunctions = []string{"dblink", "dblink_exec", "dblink_send_query", "dblink_open", "ts_stat", "ts_rewrite",
+	"query_to_xml", "query_to_xmlschema", "query_to_xml_and_xmlschema"}
+
+// settingAndSQLTextNames are the names refuseSettingAndSQLTextNames refuses, each row's names as
+// its kind of finding, with its suffix after the name.
+var settingAndSQLTextNames = []struct {
+	names  []string
+	kind   FindingKind
+	suffix string
+}{
+	{TextReadingSettings, TextReadingSetting, ""},
+	{settingFunctions, TextReadingSetting, ""},
+	{sqlTextFunctions, DynamicSQL, ", which runs SQL text,"},
+}
 
 // readName refuses a String node of the tree, an identifier or a name given as a string, that is
 // nextval or setval: a name list's last part, an operator's or aggregate's function, a cast's,
-// trigger's or handler's; or that is a name readSettingNames refuses. Case is ignored, so a quoted
-// name in other case is refused too.
+// trigger's or handler's; or that is a name refuseSettingAndSQLTextNames refuses. Case is ignored,
+// so a quoted name in other case is refused too.
 func (w *sqlWalker) readName(raw json.RawMessage) {
 	fields, _ := objectFields(raw)
 	name := rawString(fields["sval"])
@@ -337,13 +353,13 @@ func (w *sqlWalker) readName(raw json.RawMessage) {
 			w.add(SequenceFunctionNamed, function+" in a "+w.statementKind)
 		}
 	}
-	w.readSettingNames(name, false, "a "+w.statementKind)
+	w.refuseSettingAndSQLTextNames(name, false, "a "+w.statementKind)
 }
 
 // readStringConstant refuses a string constant that holds the name nextval or setval, or a name
-// readSettingNames refuses, anywhere in it, such as a regproc literal or set_config's first
-// argument: the guard does not read the string as a name, so it refuses every string that could
-// be one.
+// refuseSettingAndSQLTextNames refuses, anywhere in it, such as a regproc literal or set_config's
+// first argument: the guard does not read the string as a name, so it refuses every string that
+// could be one.
 func (w *sqlWalker) readStringConstant(raw json.RawMessage) {
 	fields, _ := objectFields(raw)
 	value, _ := objectFields(fields["sval"])
@@ -353,13 +369,12 @@ func (w *sqlWalker) readStringConstant(raw json.RawMessage) {
 			w.add(SequenceFunctionNamed, function+" in a string constant of a "+w.statementKind)
 		}
 	}
-	w.readSettingNames(text, true, "a string constant of a "+w.statementKind)
+	w.refuseSettingAndSQLTextNames(text, true, "a string constant of a "+w.statementKind)
 }
 
-// readSettingNames refuses each name of TextReadingSettings, settingFunctions and
-// sqlTextFunctions that text is, or holds anywhere when within is set, case ignored; where says in
-// what it stands.
-func (w *sqlWalker) readSettingNames(text string, within bool, where string) {
+// refuseSettingAndSQLTextNames refuses each name of settingAndSQLTextNames that text is, or holds
+// anywhere when within is set, case ignored; where says in what it stands.
+func (w *sqlWalker) refuseSettingAndSQLTextNames(text string, within bool, where string) {
 	lower := strings.ToLower(text)
 	names := func(name string) bool {
 		if within {
@@ -367,34 +382,27 @@ func (w *sqlWalker) readSettingNames(text string, within bool, where string) {
 		}
 		return strings.EqualFold(text, name)
 	}
-	for _, setting := range TextReadingSettings {
-		if names(setting) {
-			w.add(TextReadingSetting, setting+" in "+where)
-		}
-	}
-	for _, function := range settingFunctions {
-		if names(function) {
-			w.add(TextReadingSetting, function+" in "+where)
-		}
-	}
-	for _, function := range sqlTextFunctions {
-		if names(function) {
-			w.add(DynamicSQL, function+", which runs SQL text, in "+where)
+	for _, row := range settingAndSQLTextNames {
+		for _, name := range row.names {
+			if names(name) {
+				w.add(row.kind, name+row.suffix+" in "+where)
+			}
 		}
 	}
 }
 
-// readSetting refuses a SET, SET LOCAL, RESET or SET ... FROM CURRENT of a name readSettingNames
-// refuses, wherever it stands: a statement of its own, a routine's SET clause, ALTER FUNCTION,
-// ALTER DATABASE, ALTER ROLE or ALTER SYSTEM. It refuses RESET ALL too, which puts every setting
-// back to the database's or role's value, not the value the runner reads migrations under.
+// readSetting refuses a SET, SET LOCAL, RESET or SET ... FROM CURRENT of a name
+// refuseSettingAndSQLTextNames refuses, wherever it stands: a statement of its own, a routine's SET
+// clause, ALTER FUNCTION, ALTER DATABASE, ALTER ROLE or ALTER SYSTEM. It refuses RESET ALL too,
+// which puts every setting back to the database's or role's value, not the value the runner reads
+// migrations under.
 func (w *sqlWalker) readSetting(raw json.RawMessage) {
 	fields, _ := objectFields(raw)
 	if rawString(fields["kind"]) == "VAR_RESET_ALL" {
 		w.add(TextReadingSetting, "RESET ALL, which resets every setting, in a "+w.statementKind)
 		return
 	}
-	w.readSettingNames(rawString(fields["name"]), false, "a "+w.statementKind)
+	w.refuseSettingAndSQLTextNames(rawString(fields["name"]), false, "a "+w.statementKind)
 }
 
 func (w *sqlWalker) readFunction(raw json.RawMessage) error {
@@ -435,7 +443,7 @@ func (w *sqlWalker) readFunction(raw json.RawMessage) error {
 			return w.readQueryArgument(fields, 1, name)
 		}
 	default:
-		w.readSettingNames(name, false, "a "+w.statementKind)
+		w.refuseSettingAndSQLTextNames(name, false, "a "+w.statementKind)
 	}
 	return nil
 }
@@ -468,26 +476,15 @@ func (w *sqlWalker) readAlterSequence(raw json.RawMessage, field string) {
 	}
 }
 
-// readTruncate refuses a TRUNCATE ... RESTART IDENTITY that can reach events, since it restarts
-// events_id_seq as a setval would: one that names a table called events, in any schema, with or
-// without ONLY; and one with CASCADE, whatever it names, because the tables a CASCADE reaches
-// follow foreign keys that other migrations make, which this text cannot show. A TRUNCATE without
-// RESTART IDENTITY draws no id and moves no sequence.
+// readTruncate refuses every TRUNCATE ... RESTART IDENTITY, since restarting events_id_seq moves
+// the id the next insert draws as a setval would, and the text cannot show which tables the
+// statement reaches: a CASCADE follows foreign keys, a parent reaches the tables that inherit it,
+// a partitioned table reaches its partitions, and a renamed events keeps its sequence. A TRUNCATE
+// without RESTART IDENTITY draws no id and moves no sequence.
 func (w *sqlWalker) readTruncate(raw json.RawMessage) {
 	fields, _ := objectFields(raw)
-	if string(fields["restart_seqs"]) != "true" {
-		return
-	}
-	if rawString(fields["behavior"]) == "DROP_CASCADE" {
-		w.add(SequenceAlter, "a restart, through a CASCADE that can reach events, by TRUNCATE ... RESTART IDENTITY")
-		return
-	}
-	relations, _ := rawList(fields["relations"])
-	for _, relation := range relations {
-		if names, ok := relationFields(relation); ok && strings.EqualFold(rawString(names["relname"]), "events") {
-			w.add(SequenceAlter, "a restart by TRUNCATE ... RESTART IDENTITY")
-			return
-		}
+	if string(fields["restart_seqs"]) == "true" {
+		w.add(SequenceAlter, "a possible restart, as every TRUNCATE ... RESTART IDENTITY is,")
 	}
 }
 
@@ -533,23 +530,81 @@ func (w *sqlWalker) readUpdate(raw json.RawMessage) {
 	}
 }
 
-// readSystemWrite refuses an INSERT, UPDATE, DELETE, MERGE or COPY FROM of pg_settings or
-// pg_db_role_setting, which set a setting by the rows they write, as a setting change no literal
-// names; and of any other relation of PostgreSQL's own (schema pg_catalog, or a name starting
-// pg_), such as pg_proc's proconfig or pg_operator's oprcode, as SQL it cannot read: no migration
-// writes one, and the guard reads none of the routines or settings such a write changes.
+// readSystemWrite refuses an INSERT, UPDATE, DELETE, MERGE or COPY FROM of a relation
+// refuseSystemRelation refuses.
 func (w *sqlWalker) readSystemWrite(raw json.RawMessage) {
 	fields, _ := objectFields(raw)
-	relation, ok := relationFields(fields["relation"])
+	w.refuseSystemRelation(fields["relation"], "a write of")
+}
+
+// refuseSystemRelation refuses a relation of PostgreSQL's own (schema pg_catalog, or a name
+// starting pg_, in any schema and case) that how reaches: pg_settings or pg_db_role_setting, which
+// set a setting by the rows written to them, as a setting change no literal names; and any other,
+// such as pg_proc's proconfig or pg_operator's oprcode, as SQL it cannot read: no migration writes
+// one, and the guard reads none of the routines or settings such a write changes.
+func (w *sqlWalker) refuseSystemRelation(raw json.RawMessage, how string) {
+	relation, ok := relationFields(raw)
 	if !ok {
 		return
 	}
 	name := strings.ToLower(rawString(relation["relname"]))
 	switch {
 	case name == "pg_settings" || name == "pg_db_role_setting":
-		w.add(TextReadingSetting, "a write of "+name+" in a "+w.statementKind)
+		w.add(TextReadingSetting, how+" "+name+" in a "+w.statementKind)
 	case strings.EqualFold(rawString(relation["schemaname"]), "pg_catalog") || strings.HasPrefix(name, "pg_"):
-		w.add(DynamicSQL, "a write of "+name+", a catalog of PostgreSQL's own")
+		w.add(DynamicSQL, how+" "+name+", a catalog of PostgreSQL's own")
+	}
+}
+
+// readViewQuery refuses a view or a materialized view whose query reads, at any depth, a relation
+// refuseSystemRelation refuses. PostgreSQL rewrites a write to a simple view onto the relation
+// under it, so an UPDATE of a view over pg_settings runs pg_settings' update rule, which calls
+// set_config, and one of a view over pg_proc writes pg_proc, though neither write names the
+// catalog. The query is refused for what it reads, whether or not PostgreSQL can write through the
+// view, so a view over such a view is refused at the inner one.
+func (w *sqlWalker) readViewQuery(raw json.RawMessage) {
+	fields, _ := objectFields(raw)
+	w.refuseSystemReads(fields["query"], "a view reading")
+}
+
+// readRuleActions refuses a rule whose actions read, at any depth, a relation
+// refuseSystemRelation refuses, as readViewQuery refuses a view's query: an action runs in place
+// of, or beside, a write to the rule's table, which does not name what the action reaches. An
+// action's own target is left to readSystemWrite, which refuses it by its name.
+func (w *sqlWalker) readRuleActions(raw json.RawMessage) {
+	fields, _ := objectFields(raw)
+	actions, _ := rawList(fields["actions"])
+	for _, action := range actions {
+		statement, _ := objectFields(action)
+		for _, body := range statement {
+			parts, _ := objectFields(body)
+			for field, value := range parts {
+				if field != "relation" {
+					w.refuseSystemReads(value, "a rule's action reading")
+				}
+			}
+		}
+	}
+}
+
+// refuseSystemReads refuses, as how, each relation under raw, at any depth (a subquery's, a CTE's
+// or a join's included), that refuseSystemRelation refuses. A relation is read by its shape, a
+// node with a relname, since libpg_query writes one without its RangeVar node name where the
+// field can hold nothing else.
+func (w *sqlWalker) refuseSystemReads(raw json.RawMessage, how string) {
+	if fields, ok := objectFields(raw); ok {
+		if _, relation := fields["relname"]; relation {
+			w.refuseSystemRelation(raw, how)
+		}
+		for _, value := range fields {
+			w.refuseSystemReads(value, how)
+		}
+		return
+	}
+	if list, ok := rawList(raw); ok {
+		for _, value := range list {
+			w.refuseSystemReads(value, how)
+		}
 	}
 }
 
@@ -721,10 +776,6 @@ func (w *sqlWalker) readRoutine(raw json.RawMessage, isDo bool) error {
 	if isDo && language == "" {
 		language = "plpgsql"
 	}
-	from := -1
-	if asLocation >= w.location {
-		from = asLocation - w.location
-	}
 	for _, body := range bodies {
 		switch strings.ToLower(language) {
 		case "plpgsql":
@@ -738,7 +789,7 @@ func (w *sqlWalker) readRoutine(raw json.RawMessage, isDo bool) error {
 			if err != nil {
 				return err
 			}
-			at, found, err := dollarQuotedBody(w.statement, body, from)
+			at, found, err := dollarQuotedBody(w.statement, body, asLocation-w.location)
 			if err != nil {
 				return err
 			}

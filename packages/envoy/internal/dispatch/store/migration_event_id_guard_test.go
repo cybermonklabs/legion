@@ -73,8 +73,14 @@ func TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault(t *testing.T) {
 			"Let the insert's default draw every event id (events.Broker.Append): the safe horizon dates a "+
 			"writer by the RowExclusiveLock its insert takes before the default draws (events/horizon.go), "+
 			"and an id drawn any other way is held where the lock table cannot show it. Change a setting only "+
-			"by its literal name, and never standard_conforming_strings, backslash_quote or client_encoding: "+
-			"this guard reads SQL text under PostgreSQL's default settings.", strings.Join(offences, "\n\t"))
+			"by its literal name, and never %s: this guard reads SQL text under PostgreSQL's default settings.",
+			strings.Join(offences, "\n\t"), textReadingSettingNames())
 	}
 	t.Logf("read %d migration files", read)
+}
+
+// textReadingSettingNames lists eventidtest.TextReadingSettings as a sentence does: "a, b or c".
+func textReadingSettingNames() string {
+	names := eventidtest.TextReadingSettings
+	return strings.Join(names[:len(names)-1], ", ") + " or " + names[len(names)-1]
 }

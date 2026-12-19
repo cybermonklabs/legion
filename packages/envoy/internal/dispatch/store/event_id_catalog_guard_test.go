@@ -129,11 +129,10 @@ func TestOnlyTheEventsIDDefaultDrawsFromItsSequence(t *testing.T) {
 			"insert into events, or holds a function the migration guard cannot have read:\n\t%s\nLet only "+
 			"events.id's default draw from events_id_seq, keep events a plain table with no child or "+
 			"partition, and define no function of a sequence function's, set_config's, pg_reload_conf's or "+
-			"lo_export's name or code but Postgres's own. Give no function a SET clause of "+
-			"standard_conforming_strings, backslash_quote or client_encoding, and write each function that "+
-			"no extension owns in sql or plpgsql: the safe horizon dates a writer by the RowExclusiveLock its "+
-			"insert takes on events (events/horizon.go), and the migration guard reads each body under "+
-			"PostgreSQL's default settings.", strings.Join(offences, "\n\t"))
+			"lo_export's name or code but Postgres's own. Give no function a SET clause of %s, and write "+
+			"each function that no extension owns in sql or plpgsql: the safe horizon dates a writer by the "+
+			"RowExclusiveLock its insert takes on events (events/horizon.go), and the migration guard reads "+
+			"each body under PostgreSQL's default settings.", strings.Join(offences, "\n\t"), textReadingSettingNames())
 	}
 }
 
