@@ -59,23 +59,35 @@ func TestTheInstalledSchemaIsOneAtomicValue(t *testing.T) {
 // race detector is on, so a map written after it was published fails the run too.
 func requireReadersSeeWholeValues(t *testing.T, ctx context.Context, pool *store.Pool, built int) {
 	t.Helper()
+	// Each type's content_versions as the store holds it at this build's version, which a flip
+	// below an entry's since takes out and a flip back puts back.
+	var held []byte
+	if err := pool.QueryRow(ctx, `
+		select coalesce(jsonb_object_agg(id, attributes->'content_versions'), '{}'::jsonb)
+		from graph_nodes where kind = $1 and attributes ? 'content_versions'
+	`, KindSupertag).Scan(&held); err != nil {
+		t.Fatalf("read the store's content_versions: %v", err)
+	}
 	flip := func(version int, claimState string) {
 		// One statement, so the store itself never answers half a change: the version every
 		// type carries and whether the claim type is live move together. An element whose since
-		// is above the version - check's ci_check, read from version 4 - is in no store at that
-		// version, since a manifest holding one is refused, so it leaves with the version and
-		// comes back with it.
+		// is above the version - check's ci_check, read from version 4, or a type's content_versions
+		// entry - is in no store at that version, since a manifest holding one is refused, so it
+		// leaves with the version and comes back with it.
 		if _, err := pool.Exec(ctx, `
 			update graph_nodes
 			set attributes = case when kind = $3 and coalesce((attributes->>'block_type')::boolean, false)
-					then jsonb_set(attributes, '{version}', to_jsonb($1::int))
+					then (select case when kept is null then base else base || jsonb_build_object('content_versions', kept) end
+						from (select jsonb_set(attributes - 'content_versions', '{version}', to_jsonb($1::int)) as base,
+							(select jsonb_object_agg(rule, entry) from jsonb_each($5::jsonb -> id) as e(rule, entry)
+								where (entry->>'since')::int <= $1) as kept) as moved)
 					else attributes end,
 				state = case
 					when kind = $3 and id = 'claim' then $2::text
 					when attributes ? 'since' then case when (attributes->>'since')::int > $1 then 'gone' else 'live' end
 					else state end
 			where kind in ($3, $4)
-		`, version, claimState, KindSupertag, KindAttribute); err != nil {
+		`, version, claimState, KindSupertag, KindAttribute, held); err != nil {
 			t.Errorf("flip the store's schema to version %d: %v", version, err)
 		}
 	}
