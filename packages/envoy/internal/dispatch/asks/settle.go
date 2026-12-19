@@ -101,7 +101,7 @@ func Recorded(state string, answer *model.AskAnswer, resolution *model.AskResolu
 // record and the row its projection.
 //
 // The node holds the answer only once the row names it (asks.node_kind): a row a process of the
-// release before wrote names none until the boot step's backfill states the whole row on the node
+// release before wrote names none until `backfill-graph-store` states the whole row on the node
 // and marks it (graphcensus' asks batch), so Settle writes such a row alone and leaves the node to
 // that backfill, which reads the row this writes. A marked row's node is the one its foreign key
 // names, so it always exists.
@@ -431,7 +431,7 @@ var (
 )
 
 // AnswerFacts is what the node of an ask holds of the answer state an asks row records, as the
-// boot step's backfill states it for a row written before this release: the answer state, the
+// asks backfill states it for a row written before this release: the answer state, the
 // answer and its person where the row holds one, and the resolution where it holds one. The node
 // of such a row holds none of them yet, so nothing is retracted. at is when the row's state was
 // written and event the event that wrote it, or graphstore.NoEvent where none is found.
@@ -593,7 +593,7 @@ var answerKindsList = `'` + strings.Join(AnswerKinds(), `', '`) + `'`
 //
 // Named says the ask's row names the node (asks.node_kind), which its reader reads beside the
 // facts. Settle states an answer on the node only once the row names it, so the row of an ask a
-// process of the release before wrote, until the boot step's backfill marks it, and of an ask
+// process of the release before wrote, until `backfill-graph-store` marks it, and of an ask
 // whose relations are past the store's bound (graphstore.AskFacts) is its answer's only record,
 // and every read of such an ask reads its answer off the row (ApplyTo).
 type NodeAnswer struct {

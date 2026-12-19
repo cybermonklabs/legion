@@ -125,8 +125,9 @@ func readingAnswers(ctx context.Context, tx pgx.Tx, blockIDs []string, rows map[
 // lays the answer state over the row (asks.NodeStateOf), decoded as every ask read decodes it
 // (asks.NodeAnswer.Read): the newest answer_state value of the ask's node (asks.NodeValueOf),
 // which asks.Settle appends, or open where a node the row names holds none; and the row's own
-// state where the row names no node - an ask a process of the release before wrote, before the
-// boot step marks it, and one whose relations are past the store's bound (graphstore.AskFacts) -
+// state where the row names no node - an ask a process of the release before wrote, before
+// `backfill-graph-store` marks it, and one whose relations are past the store's bound
+// (graphstore.AskFacts) -
 // whose answer Settle writes on the row alone. The asks row names the ask and its document's
 // address beside it.
 func askAnswers(ctx context.Context, tx pgx.Tx, ids []string) (map[string]askAnswer, error) {

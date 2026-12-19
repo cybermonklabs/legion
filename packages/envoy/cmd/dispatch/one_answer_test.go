@@ -526,8 +526,9 @@ func requireAnswerHeldOnce(t *testing.T, ctx context.Context, p *dispatchProcess
 // and leaves an approval stale, and the reopen restores the request with the person and carries
 // the approval back. A copy is one copied_from tuple and no attribute on any node; its stored block
 // keeps its provenance, which the text route takes off, and it settles again once its source is
-// answered. The whole case holds again over asks the base release wrote and this head's boot step
-// carried forward. That the source of docs and pmdoc declares neither deleted writer is the
+// answered. The whole case holds again over asks the base release wrote, which
+// `backfill-graph-store` states on the store after the upgrade, as no boot step of this head does.
+// That the source of docs and pmdoc declares neither deleted writer is the
 // code-rule analyzer deletedwriters' (internal/lint/deletedwriters).
 func TestAnAnswerIsHeldOnceOnTheAskNode(t *testing.T) {
 	ctx := context.Background()
@@ -579,12 +580,17 @@ func TestAnAnswerIsHeldOnceOnTheAskNode(t *testing.T) {
 		source: blockAskOf(t, current, issue, "source"), sourceBlock: "source", sourceMarkdown: oneAnswerSourceBlock,
 	})
 
-	// The whole case again over the asks the base release wrote, compared with the capture.
+	// The whole case again over the asks the base release wrote, compared with the capture. The
+	// base release wrote them before ask nodes, and no boot step of this head states them: the
+	// backfill does, as an operator runs it after such an upgrade.
+	if code, out := runDispatchCommand(t, head, databaseURL, "backfill-graph-store"); code != 0 {
+		t.Fatalf("backfill-graph-store exited %d:\n%s", code, out)
+	}
 	for id, want := range captured {
 		var question string
 		var marked bool
 		if err := database.QueryRow(ctx, `select question, node_kind is not null from asks where id = $1::uuid`, id).Scan(&question, &marked); err != nil || !marked || question != want.question {
-			t.Fatalf("the carried ask %s reads %q, marked %t (%v), want the captured question %q on a node the boot step stated", id, question, marked, err, want.question)
+			t.Fatalf("the carried ask %s reads %q, marked %t (%v), want the captured question %q on a node backfill-graph-store stated", id, question, marked, err, want.question)
 		}
 		if state := askNodeHolds(t, ctx, database, id)[graphstore.TupleAnswerState].ToID; state != want.state {
 			t.Errorf("the carried ask %s's node holds answer_state %q, want the captured %q", id, state, want.state)

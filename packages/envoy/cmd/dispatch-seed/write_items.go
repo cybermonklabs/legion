@@ -302,7 +302,8 @@ func (r *seedRun) drawAsk(index int) (askRow, error) {
 // document's address is past the store's bound, which no seeded address is. An ask the seed writes
 // answered or resolved, and whose row names its node, is stated beside that as the one writer of
 // an answer state states the answer state a marked row holds (asks.Settle), through the builder
-// the boot step's backfill states a row's answer state with (asks.AnswerFacts): its answer state,
+// the asks backfill (backfill-graph-store) states a row's answer state with (asks.AnswerFacts):
+// its answer state,
 // the answer's words, selection and time and the person who gave it, or the resolution. That
 // answer and that resolution are the seed's person's at the ask's own time (drawAsk, askAnswer),
 // so each is stated by that person then.
