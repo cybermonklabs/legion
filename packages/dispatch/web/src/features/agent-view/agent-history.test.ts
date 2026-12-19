@@ -270,6 +270,106 @@ test("an overlapping replay closes the gap left by an empty replay before any li
   expect(closed.conversation.messages.map(({ id }) => id)).toEqual(["t4", "t1"]);
 });
 
+/** Turn `n<at>` as a later process of the session numbers it: from `seq`, above the last one's. */
+function laterTurn(at: number, seq: number): Extract<AgentStreamFrame, { kind: "message" }> {
+  return { ...turn(at, `n${at}`), seq };
+}
+
+// A later process replays the session's lines under ids of its own (`r…` are the last process's).
+// A cursorless replay keeps a pageable line as it stood, so a line that ended at a turn the replay
+// took the place of ends at the replay's copy of it.
+test("a line that ended at a turn a later process replaced ends at the turn the replay holds there", () => {
+  const initial = acceptHistoryReplay(empty, [turn(1)], null, 1, true, undefined);
+  const split = acceptHistoryReplay(
+    { ...initial, history: pauseHistory(initial) },
+    [turn(3, "r3")],
+    "before r3",
+    2,
+    true,
+    undefined
+  );
+  expect(split.history.gaps).toMatchObject([{ newer: { id: "r3" }, older: { id: "t1" } }]);
+  const replaced = acceptHistoryReplay(
+    { ...split, history: pauseHistory(split, true) },
+    [laterTurn(3, 100), laterTurn(4, 101)],
+    undefined,
+    3,
+    true,
+    undefined
+  );
+  expect(replaced.conversation.messages.map(({ id }) => id)).toEqual(["t1", "n3", "n4"]);
+  expect(replaced.history.gaps).toMatchObject([
+    { before: "before r3", kind: "gap", newer: { id: "n3" }, older: { id: "t1" } },
+  ]);
+});
+
+test("a line inside the stretch a later process's replay speaks for goes", () => {
+  // From a turn the replay took the place of to the later process's first live turn.
+  const initial = acceptHistoryReplay(empty, [turn(1), turn(3, "r3")], null, 1, true, undefined);
+  const pending = acceptHistoryReplay(
+    { ...initial, history: pauseHistory(initial) },
+    [],
+    "before end",
+    2,
+    true,
+    undefined
+  );
+  const live = applyFrame(pending.conversation, laterTurn(9, 150));
+  const fromReplaced = { conversation: live, history: anchorPendingGap(pending.history, live) };
+  expect(fromReplaced.history.gaps).toMatchObject([{ newer: { id: "n9" }, older: { id: "r3" } }]);
+  const afterReplaced = acceptHistoryReplay(
+    fromReplaced,
+    [laterTurn(3, 100), laterTurn(4, 101)],
+    undefined,
+    3,
+    true,
+    undefined
+  );
+  expect(afterReplaced.conversation.messages.map(({ id }) => id)).toEqual(["t1", "n3", "n4", "n9"]);
+  expect(afterReplaced.history.gaps).toEqual([]);
+
+  // From a turn the replay carries under the same id to a turn it took the place of.
+  const shared = acceptHistoryReplay(empty, [turn(1), turn(3, "m3")], null, 1, true, undefined);
+  const toReplaced = acceptHistoryReplay(
+    { ...shared, history: pauseHistory(shared) },
+    [turn(5, "r5")],
+    "before r5",
+    2,
+    true,
+    undefined
+  );
+  expect(toReplaced.history.gaps).toMatchObject([{ newer: { id: "r5" }, older: { id: "m3" } }]);
+  const beforeReplaced = acceptHistoryReplay(
+    { ...toReplaced, history: pauseHistory(toReplaced, true) },
+    [{ ...turn(3, "m3"), seq: 100 }, laterTurn(4, 101)],
+    undefined,
+    3,
+    true,
+    undefined
+  );
+  expect(beforeReplaced.conversation.messages.map(({ id }) => id)).toEqual(["t1", "m3", "n4"]);
+  expect(beforeReplaced.history.gaps).toEqual([]);
+});
+
+// The last process's turn r3 was never written where the later process reads, whose replay ends
+// before it: nothing stands after r3 to load.
+test("the pending line after a turn a later process replaced goes", () => {
+  const initial = acceptHistoryReplay(empty, [turn(1), turn(3, "r3")], null, 1, true, undefined);
+  const pending = acceptHistoryReplay(
+    { ...initial, history: pauseHistory(initial) },
+    [],
+    undefined,
+    2,
+    true,
+    undefined
+  );
+  expect(pending.history.pendingGap?.older.id).toBe("r3");
+  const replaced = acceptHistoryReplay(pending, [laterTurn(2, 100)], undefined, 3, true, undefined);
+  expect(replaced.conversation.messages.map(({ id }) => id)).toEqual(["t1", "n2"]);
+  const live = applyFrame(replaced.conversation, laterTurn(5, 102));
+  expect(anchorPendingGap(replaced.history, live).gaps).toEqual([]);
+});
+
 test("a retimed replay closes the same gap whether it started pending or anchored", () => {
   const initial = acceptHistoryReplay(empty, [turn(1)], null, 1, true, undefined);
   const paused = { ...initial, history: pauseHistory(initial) };

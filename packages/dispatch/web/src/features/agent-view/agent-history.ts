@@ -8,6 +8,7 @@ import {
   mergeReplay,
   resetStreamedTurns,
   transcriptKey,
+  withoutTurns,
 } from "./conversation";
 import { readRenderableFrame } from "./renderable-frame";
 
@@ -161,6 +162,15 @@ export interface AgentHistory {
   readonly predecessors?: Readonly<Record<string, string>>;
   /** The first record after each cursor a replay or page gave with its records. */
   readonly recordAfterCursor?: Readonly<Record<string, string>>;
+  /**
+   * The lowest sequence among the records of the last replay from a later process of the session
+   * than the turns the view held: every record the view had applied was numbered below it, as a new
+   * process numbers its frames above the last one's. A page takes the place of each held turn of
+   * its stretch numbered below it that it does not carry (`replacedTurns`). A replay of the same
+   * process that holds only records newer than every turn the view held sets it too, and that
+   * process's pages carry every turn of their stretch.
+   */
+  readonly replacedBelow?: number;
   /**
    * A replay's replacement for an expired top cursor. A replay does not move a working top or a
    * line walked in this connection; a line walked before an end takes the next replay's cursor
@@ -589,6 +599,113 @@ function topAfterReplay(
   return shouldProbe ? { kind: "probe", previous } : { kind: previous };
 }
 
+/** The turns a replay or a page carries: their ids, the times of the first and of the last, and the
+ *  lowest sequence among its records. */
+interface CarriedTurns {
+  readonly ids: ReadonlySet<string>;
+  readonly from: number;
+  readonly to: number;
+  readonly lowest: number;
+}
+
+function carriedTurns(frames: readonly unknown[]): CarriedTurns | undefined {
+  let from = Number.POSITIVE_INFINITY;
+  let to = Number.NEGATIVE_INFINITY;
+  let lowest = Number.POSITIVE_INFINITY;
+  const ids = new Set<string>();
+  for (const value of frames) {
+    const frame = readRenderableFrame(value);
+    if (frame?.kind !== "message" && frame?.kind !== "tool-result") continue;
+    lowest = Math.min(lowest, frame.seq);
+    if (frame.kind !== "message") continue;
+    ids.add(frame.message.id);
+    from = Math.min(from, frame.message.at);
+    to = Math.max(to, frame.message.at);
+  }
+  return ids.size === 0 ? undefined : { from, ids, lowest, to };
+}
+
+/** Whether the view applied records and numbered every one below `lowest`, as a later process of
+ *  the session numbers each record it sends. */
+function appliedBelow(conversation: AgentConversation, lowest: number): boolean {
+  let applied = false;
+  for (const [key, seq] of Object.entries(conversation.applied)) {
+    if (!key.startsWith("m:") && !key.startsWith("t:")) continue;
+    if (seq >= lowest) return false;
+    applied = true;
+  }
+  return applied;
+}
+
+interface ReplacedTurns {
+  /** The time of the reply's first turn, where the stretch it speaks for starts. */
+  readonly from: number;
+  readonly ids: ReadonlySet<string>;
+}
+
+/**
+ * The held turns a replay or a page takes the place of: each from its first turn's time to `to` that
+ * it does not carry and that was applied below `below`, as a turn a page brought counts. A replay
+ * carries every turn its publisher holds from its first turn on, and a page every turn of its
+ * stretch, so such a turn is a copy an earlier process of the session sent: a new process numbers
+ * its frames above the last one's, and one whose plugin changed sends the same lines under ids of
+ * its own. Time bounds the stretch, not place, since two copies of one line can share their time
+ * and differ in their tie.
+ */
+function replacedTurns(
+  conversation: AgentConversation,
+  carried: CarriedTurns,
+  below: number,
+  to = Number.POSITIVE_INFINITY
+): ReplacedTurns | undefined {
+  const ids = new Set<string>();
+  for (const { at, id } of conversation.messages) {
+    if (
+      at >= carried.from &&
+      at <= to &&
+      !carried.ids.has(id) &&
+      (conversation.applied[`m:${id}`] ?? 0) < below
+    ) {
+      ids.add(id);
+    }
+  }
+  return ids.size === 0 ? undefined : { from: carried.from, ids };
+}
+
+/**
+ * The transcript without the turns a replay or a page took the place of (`replacedTurns`), which go
+ * only once the reply is accepted: where they stood shows where the held turns met it. A line or the
+ * pending line after one of them lies in the stretch the reply speaks for, and goes, as does a line
+ * inside that stretch; a line from before the stretch to one of them ends at the turn now held next.
+ */
+function withoutReplaced(
+  transcript: HistoryTranscript,
+  replaced: ReplacedTurns | undefined
+): HistoryTranscript {
+  if (replaced === undefined) return transcript;
+  const { from, ids } = replaced;
+  const conversation = withoutTurns(transcript.conversation, ids);
+  const { history } = transcript;
+  const gaps = history.gaps.flatMap((gap): HistoryGap[] => {
+    if (ids.has(gap.older.id)) return [];
+    if (!ids.has(gap.newer.id)) return [gap];
+    const newer =
+      gap.older.at < from
+        ? conversation.messages.find((message) => compareMessages(message, gap.older) > 0)
+        : undefined;
+    return newer === undefined ? [] : [{ ...gap, newer }];
+  });
+  const { pendingGap } = history;
+  return {
+    conversation,
+    history: {
+      ...history,
+      gaps,
+      pendingGap: pendingGap !== undefined && ids.has(pendingGap.older.id) ? undefined : pendingGap,
+    },
+  };
+}
+
 export function acceptHistoryReplay(
   previous: HistoryTranscript,
   frames: readonly unknown[],
@@ -784,7 +901,19 @@ export function acceptHistoryReplay(
     boundary === undefined ? previous.conversation : conversation
   );
   const open = withoutProvenGaps(anchored.gaps, records.links);
-  return { conversation, history: open === anchored.gaps ? anchored : { ...anchored, gaps: open } };
+  const carried = carriedTurns(frames);
+  const replacedBelow =
+    carried !== undefined && appliedBelow(previous.conversation, carried.lowest)
+      ? carried.lowest
+      : anchored.replacedBelow;
+  const accepted =
+    open === anchored.gaps && replacedBelow === anchored.replacedBelow
+      ? anchored
+      : { ...anchored, gaps: open, ...(replacedBelow !== undefined && { replacedBelow }) };
+  return withoutReplaced(
+    { conversation, history: accepted },
+    carried && replacedTurns(previous.conversation, carried, carried.lowest)
+  );
 }
 
 export function finishHistoryProbe(
@@ -1083,26 +1212,33 @@ export function acceptHistoryPage(
       top = topAt("page", next, replay);
     }
   }
-  return {
-    conversation: merged,
-    history: {
-      ...history,
-      earlierPages: read.kind === "top" ? history.earlierPages + 1 : history.earlierPages,
-      gaps: filled,
-      loadingGap: undefined,
-      pages: history.pages + 1,
-      pendingGap: remaining,
-      // The host's cursors only move older, so a press of the top control reads on until a page
-      // adds a turn, the host has nothing older, or a read fails (`dueTopRead`).
-      run:
-        nextBefore === undefined
-          ? undefined
-          : { ...run, next: nextBefore, top: run.top && !addedTurns },
-      top,
-      ...(records.links !== undefined && { predecessors: records.links }),
-      recordAfterCursor: withRecordAfter(history.recordAfterCursor, nextBefore, records.first),
+  const carried = carriedTurns(frames);
+  const { replacedBelow } = history;
+  return withoutReplaced(
+    {
+      conversation: merged,
+      history: {
+        ...history,
+        earlierPages: read.kind === "top" ? history.earlierPages + 1 : history.earlierPages,
+        gaps: filled,
+        loadingGap: undefined,
+        pages: history.pages + 1,
+        pendingGap: remaining,
+        // The host's cursors only move older, so a press of the top control reads on until a page
+        // adds a turn, the host has nothing older, or a read fails (`dueTopRead`).
+        run:
+          nextBefore === undefined
+            ? undefined
+            : { ...run, next: nextBefore, top: run.top && !addedTurns },
+        top,
+        ...(records.links !== undefined && { predecessors: records.links }),
+        recordAfterCursor: withRecordAfter(history.recordAfterCursor, nextBefore, records.first),
+      },
     },
-  };
+    carried === undefined || replacedBelow === undefined
+      ? undefined
+      : replacedTurns(conversation, carried, replacedBelow, carried.to)
+  );
 }
 
 /**

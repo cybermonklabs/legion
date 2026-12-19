@@ -125,6 +125,26 @@ export function resetStreamedTurns(state: AgentConversation, boundary: number): 
   };
 }
 
+/** The conversation as if it had never held the turns `ids` names. */
+export function withoutTurns(
+  state: AgentConversation,
+  ids: ReadonlySet<string>
+): AgentConversation {
+  const { historyMessages } = state;
+  return {
+    ...state,
+    applied: Object.fromEntries(
+      Object.entries(state.applied).filter(
+        ([key]) => !(key.startsWith("m:") && ids.has(key.slice(2)))
+      )
+    ),
+    messages: state.messages.filter(({ id }) => !ids.has(id)),
+    ...(historyMessages !== undefined && {
+      historyMessages: new Set([...historyMessages].filter((id) => !ids.has(id))),
+    }),
+  };
+}
+
 function readableHistoryTie({
   historyTie,
 }: Pick<AgentStreamMessage, "historyTie">): string | undefined {

@@ -9,13 +9,15 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type {
-  AgentConversationRead,
-  AgentInterruptResponse,
-  AgentStreamCommand,
-  AgentStreamFrame,
-  AgentStreamSettingsReported,
-  AgentStreamTurnFrame,
+import {
+  AGENT_STREAM_TRANSCRIPT_SEQ,
+  type AgentConversationRead,
+  type AgentInterruptResponse,
+  type AgentStreamCommand,
+  type AgentStreamFrame,
+  type AgentStreamReplayNeededFrame,
+  type AgentStreamSettingsReported,
+  type AgentStreamTurnFrame,
 } from "@legion/contracts";
 import {
   formatAgentStreamDeliveredMessage,
@@ -4443,6 +4445,270 @@ test("a rotation keeps older turns while the replay adds new turns", async () =>
   await within(thread).findByText("After the rotation.");
   expect(within(thread).getByText("Before the rotation.")).toBeInTheDocument();
   expect(connectionStatus()).toEqual(["Live"]);
+});
+
+/** `frame`'s line under the id another plugin's publisher gives it. */
+function renamed<F extends Extract<AgentStreamFrame, { kind: "message" }>>(
+  frame: F,
+  id: string
+): F {
+  return { ...frame, message: { ...frame.message, id } };
+}
+
+/** The session's replay with the host's cursor `earlier` before its first turn, on the page's
+ *  current subscription. */
+async function replayWithCursor(frames: AgentStreamFrame[], earlier: string): Promise<void> {
+  const socket = sockets.latest();
+  await act(async () => {
+    socket.receive({
+      type: "agent",
+      sub: agentSubscription(socket),
+      event: "replay",
+      data: { earlier, frames, session_id: SESSION, v: 1 },
+    });
+  });
+}
+
+/**
+ * The session's publisher starting again in a new process while the page watches, as a change of
+ * the session's plugin starts it: the process's notice on the live subject has the page subscribe
+ * again, and the new subscription brings its replay, `earlier` its cursor.
+ */
+async function replayFromNewProcess(
+  frames: AgentStreamFrame[],
+  notice: number,
+  earlier: string | null = null
+): Promise<void> {
+  const socket = sockets.latest();
+  const replayNeeded: AgentStreamReplayNeededFrame = { kind: "replay-needed", seq: notice, v: 1 };
+  act(() => {
+    socket.receive({
+      type: "agent",
+      sub: agentSubscription(socket),
+      event: "frame",
+      data: replayNeeded,
+    });
+  });
+  await act(async () => {
+    const sub = agentSubscription(socket);
+    socket.receive({ type: "agent", sub, event: "responder", data: { responding: true, v: 1 } });
+    socket.receive({
+      type: "agent",
+      sub,
+      event: "replay",
+      data: { earlier, frames, session_id: SESSION, unwatchedThrough: notice, v: 1 },
+    });
+  });
+}
+
+// A Codex session watched across two changes of its plugin: each new process replays the whole
+// rollout under ids of its own and numbers its frames from its clock at its start, above the last
+// process's. The page draws each line once, live, as a reload does, after a change back to the
+// older plugin as well.
+test("a later publisher process's replay of the same lines under its own ids draws each line once", async () => {
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const words = "SO7 words W. Do not call a tool. Reply only ACK-W.";
+  const ack = "ACK-W";
+  const line = "01a28bb8-b2d2-7c33-b014-8e52fb6dd056";
+  const reply = "msg_04c48c545d63bf7a016b25d114469887d18bfede3708369b40";
+  const olderPlugin = (start: number) => [
+    renamed(userFrame(start * 1_000 + 1, at, words), `u${at}:${line}`),
+    renamed(assistantFrame(start * 1_000 + 2, at + 1_000, ack), `a${at + 1_000}`),
+  ];
+  const newerPlugin = (start: number) => [
+    renamed(userFrame(start * 1_000 + 1, at, words), line),
+    renamed(assistantFrame(start * 1_000 + 2, at + 1_000, ack), reply),
+  ];
+  renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: olderPlugin(at + 2_000),
+  });
+  const thread = within(await screen.findByTestId("agent-thread"));
+  await thread.findByText(ack);
+  expect(drawnTurns()).toEqual([`u${at}:${line}`, `a${at + 1_000}`]);
+
+  const newer = at + 60_000;
+  await replayFromNewProcess(newerPlugin(newer), newer * 1_000 + 2);
+  expect(drawnTurns()).toEqual([line, reply]);
+  expect(thread.getAllByText(words)).toHaveLength(1);
+  expect(thread.getAllByText(ack)).toHaveLength(1);
+
+  const older = at + 120_000;
+  await replayFromNewProcess(olderPlugin(older), older * 1_000 + 2);
+  expect(drawnTurns()).toEqual([`u${at}:${line}`, `a${at + 1_000}`]);
+});
+
+// The same change while the page holds turns an earlier page read and a Send no turn took yet. The
+// new process's replay starts after the turns the page read, which stay, as does the Send; the
+// lines it repeats stand once, under its ids, and the stretch before them, which the page held
+// whole, asks for no read.
+test("a later publisher process's replay keeps a Send and the turns an earlier page read", async () => {
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const older = at * 1_000;
+  const newer = (at + 60_000) * 1_000;
+  const first = "The first line, which a page read.";
+  const second = "The second line, which the same page read.";
+  const third = "The third line, which both processes replay.";
+  const fourth = "The fourth line, which both processes replay.";
+  const fifth = "A line only the new process wrote.";
+  const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
+    frames: [
+      renamed(userFrame(AGENT_STREAM_TRANSCRIPT_SEQ, at, first), "older-first"),
+      renamed(assistantFrame(AGENT_STREAM_TRANSCRIPT_SEQ, at + 1_000, second), "older-second"),
+    ],
+    kind: "history",
+    session_id: SESSION,
+    v: 1,
+  });
+  spies.push(read);
+  renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: true,
+  });
+  await replayWithCursor(
+    [
+      renamed(userFrame(older + 3, at + 2_000, third), "older-third"),
+      renamed(assistantFrame(older + 4, at + 3_000, fourth), "older-fourth"),
+    ],
+    "before:older-third"
+  );
+  const thread = within(await screen.findByTestId("agent-thread"));
+  await userEvent.setup().click(await thread.findByRole("button", { name: "Load earlier turns" }));
+  await thread.findByText(first);
+  await sendMade(GAP_SEND);
+
+  await replayFromNewProcess(
+    [
+      renamed(userFrame(newer + 3, at + 2_000, third), "newer-third"),
+      renamed(assistantFrame(newer + 4, at + 3_000, fourth), "newer-fourth"),
+      renamed(userFrame(newer + 5, at + 4_000, fifth), "newer-fifth"),
+    ],
+    newer + 5,
+    "before:newer-third"
+  );
+  await thread.findByText(fifth);
+  const lines = [first, second, third, fourth, fifth, GAP_SEND];
+  expect(lines.map((text) => thread.queryAllByText(text).length)).toEqual(lines.map(() => 1));
+  expect(drawnTurns().filter((turn) => turn !== "dispatch:sent")).toEqual([
+    "older-first",
+    "older-second",
+    "newer-third",
+    "newer-fourth",
+    "newer-fifth",
+  ]);
+  expect(drawnTurns()).toContain("dispatch:sent");
+  expect(thread.queryByTestId("agent-history-gap")).toBeNull();
+  expect(read.mock.calls.map(([, cursor]) => cursor)).toEqual(["before:older-third"]);
+});
+
+// A later process whose replay starts after every turn the page held, as when the page missed more
+// than a replay's worth while the plugin changed: the line between them reads the new process's
+// pages, the last of which repeats the turns the page held under its own ids. Each line stands
+// once, and the Send and the stored message stay.
+test("a later publisher process's page takes the place of the turns it repeats under its own ids", async () => {
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const older = at * 1_000;
+  const newer = (at + 60_000) * 1_000;
+  const stored = "A message Dispatch stored for the session.";
+  const lines = ["Line one.", "Line two.", "Line three.", "Line four.", "Line five.", "Line six."];
+  const names = ["first", "second", "third", "fourth", "fifth", "sixth"];
+  const line = (seq: number, index: number, process: "older" | "newer") =>
+    renamed(userFrame(seq, at + index * 1_000, lines[index] ?? ""), `${process}-${names[index]}`);
+  const pages: Partial<Record<string, { earlier?: string; frames: AgentStreamFrame[] }>> = {
+    "before:newer-fifth": {
+      earlier: "before:newer-third",
+      frames: [2, 3].map((index) => line(AGENT_STREAM_TRANSCRIPT_SEQ, index, "newer")),
+    },
+    "before:newer-third": {
+      frames: [0, 1].map((index) => line(AGENT_STREAM_TRANSCRIPT_SEQ, index, "newer")),
+    },
+  };
+  const read = spyOn(api, "getAgentStreamHistory").mockImplementation(async (_session, cursor) => {
+    const page = pages[cursor];
+    if (page === undefined) throw new Error(`no page before ${cursor}`);
+    return { ...page, kind: "history", session_id: SESSION, v: 1 };
+  });
+  spies.push(read);
+  renderLiveView({
+    agentState: {},
+    messages: [{ message: message("m1", stored), replies: [] }],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [line(older + 1, 0, "older"), line(older + 2, 1, "older")],
+  });
+  const thread = within(await screen.findByTestId("agent-thread"));
+  await thread.findByText("Line two.");
+  await sendMade(GAP_SEND);
+
+  await replayFromNewProcess(
+    [line(newer + 5, 4, "newer"), line(newer + 6, 5, "newer")],
+    newer + 6,
+    "before:newer-fifth"
+  );
+  await waitFor(() =>
+    expect(
+      drawnTurns().filter((turn) => turn.startsWith("newer-") || turn.startsWith("older-"))
+    ).toEqual(names.map((name) => `newer-${name}`))
+  );
+  const shown = [...lines, stored, GAP_SEND];
+  expect(shown.map((text) => thread.queryAllByText(text).length)).toEqual(shown.map(() => 1));
+  expect(drawnTurns()).toEqual(expect.arrayContaining(["dispatch:m1", "dispatch:sent"]));
+  expect(read.mock.calls.map(([, cursor]) => cursor)).toEqual([
+    "before:newer-fifth",
+    "before:newer-third",
+  ]);
+});
+
+// With no replay of a later process, a page only adds, even where it leaves out a turn the page
+// holds in its stretch: here one that arrived after the replay that left it out.
+test("with no later publisher process, a page only adds to the turns, the Send and the stored message", async () => {
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const older = at * 1_000;
+  const stored = "A message Dispatch stored for the session.";
+  const early = "A turn the page leaves out.";
+  const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
+    frames: [
+      renamed(userFrame(AGENT_STREAM_TRANSCRIPT_SEQ, at, "Line one."), "older-first"),
+      renamed(assistantFrame(AGENT_STREAM_TRANSCRIPT_SEQ, at + 1_000, "Line two."), "older-second"),
+    ],
+    kind: "history",
+    session_id: SESSION,
+    v: 1,
+  });
+  spies.push(read);
+  const view = renderLiveView({
+    agentState: {},
+    messages: [{ message: message("m1", stored), replies: [] }],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: true,
+  });
+  const tail = [
+    renamed(userFrame(older + 3, at + 2_000, "Line three."), "older-third"),
+    renamed(assistantFrame(older + 4, at + 3_000, "Line four."), "older-fourth"),
+  ];
+  await replayWithCursor(tail, "before:older-third");
+  view.frame(renamed(userFrame(older + 2, at + 500, early), "older-early"));
+  const thread = within(await screen.findByTestId("agent-thread"));
+  await thread.findByText(early);
+  await sendMade(GAP_SEND);
+  // The same process again, after a reconnect: its replay repeats the turns it held.
+  await replayAfterDrop(tail, "before:older-third");
+
+  await userEvent.setup().click(await thread.findByRole("button", { name: "Load earlier turns" }));
+  await thread.findByText("Line one.");
+  const shown = ["Line one.", early, "Line two.", "Line three.", "Line four.", stored, GAP_SEND];
+  expect(shown.map((text) => thread.queryAllByText(text).length)).toEqual(shown.map(() => 1));
+  expect(drawnTurns().filter((turn) => turn.startsWith("older-"))).toEqual([
+    "older-first",
+    "older-early",
+    "older-second",
+    "older-third",
+    "older-fourth",
+  ]);
+  expect(drawnTurns()).toEqual(expect.arrayContaining(["dispatch:m1", "dispatch:sent"]));
 });
 
 test("a gap shows before a streamed turn that borrowed its identically spelled stored key", async () => {
