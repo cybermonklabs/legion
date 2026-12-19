@@ -259,16 +259,24 @@ func (l *Layout) totalsStored() ([]blockStored, string) {
 	case totals.Unaligned != 0:
 		return nil, "unaligned blocks"
 	}
+	// A block the edit left unread keeps its bytes and so its own reading (the splice carries it),
+	// so each stored misread it holds stands in the old document as in the new one, the same
+	// reading excusing it: the verdict turns on the blocks the edit measured alone, and only its
+	// list of excused misreads, which nothing but the edit's log reads (logExcusedBlocks), names
+	// fewer. A spread reading excuses by the ids of list items in another block (keptSpread), so a
+	// document holding one in a block the edit left unread takes the whole judgment.
 	indexes := make([]int, 0, len(l.partial.blocks))
-	holding := int64(0)
+	spreading := int64(0)
 	for index, block := range l.partial.blocks {
+		if len(block.stored.spreads) > 0 {
+			spreading++
+		}
 		if block.stored.nonEmpty() {
-			holding++
 			indexes = append(indexes, index)
 		}
 	}
-	if holding != totals.Stored {
-		return nil, "stored readings beside the edit"
+	if spreading != totals.Spreading {
+		return nil, "spread readings beside the edit"
 	}
 	slices.Sort(indexes)
 	stored := make([]blockStored, 0, len(indexes))

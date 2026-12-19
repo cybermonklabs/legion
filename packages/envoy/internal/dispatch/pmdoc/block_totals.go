@@ -44,10 +44,12 @@ type DocumentTotals struct {
 	NotReadingBack int64 `json:"not_reading_back"`
 	PaddingRefused int64 `json:"padding_refused"`
 	// Stored is the blocks holding a stored reading (blockStored.nonEmpty): a misread, a spread
-	// slot or a reading that is not the block as written. Unaligned is the written blocks whose
-	// bytes read back as other than one node, Reads the nodes every block reads back as, and
-	// Written the written blocks (Layout.writtenBlock): what the stored verdict's alignment reads.
+	// slot or a reading that is not the block as written, and Spreading those among them holding a
+	// spread slot. Unaligned is the written blocks whose bytes read back as other than one node,
+	// Reads the nodes every block reads back as, and Written the written blocks
+	// (Layout.writtenBlock): what the stored verdict's alignment reads.
 	Stored    int64 `json:"stored"`
+	Spreading int64 `json:"spreading"`
 	Unaligned int64 `json:"unaligned"`
 	Reads     int64 `json:"reads"`
 	Written   int64 `json:"written"`
@@ -81,6 +83,7 @@ func (t *DocumentTotals) add(block measuredBlock, written bool, sign int64) {
 	count(&t.Written, written)
 	count(&t.Unaligned, written && record.c != 1)
 	count(&t.Uncreatable, block.uncreatable)
+	count(&t.Spreading, len(block.stored.spreads) > 0)
 }
 
 // measuredBlock is what MeasureBlocks measures of one top-level block that the totals count:

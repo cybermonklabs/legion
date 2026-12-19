@@ -1,9 +1,6 @@
 package pmdoc
 
-import (
-	"reflect"
-	"testing"
-)
+import "testing"
 
 // totalsCopy is an edit's copy of doc's rendering holding totals, the totals of the measured
 // layout of the same rendering, with the blocks change replaces or deletes measured into it, as
@@ -98,8 +95,21 @@ func TestATotalsCopyAnswersAsTheMeasuredLayout(t *testing.T) {
 			wantVerdict, wantCause := measuredNext.StoredVerdictFromBlocks(measured.layout, shape.tree, change.next)
 			if gotCause == "" {
 				verdicts++
-				if wantCause != "" || !reflect.DeepEqual(gotVerdict, wantVerdict) {
-					t.Errorf("%s: the copies' stored verdict %+v; the measured layouts' %+v (cause %q)", name, gotVerdict, wantVerdict, wantCause)
+				// The totals decide over the blocks the edit measured, so the misreads they excuse
+				// are those of the measured verdict's that stand in those blocks: every one of
+				// theirs is the measured verdict's, which names the untouched blocks' too.
+				left := map[StoredMisread]int{}
+				for _, misread := range wantVerdict.Excused {
+					left[misread]++
+				}
+				for _, misread := range gotVerdict.Excused {
+					if left[misread] == 0 {
+						t.Errorf("%s: the copies' stored verdict excuses %+v, which the measured layouts' does not (%+v, cause %q)", name, misread, wantVerdict, wantCause)
+					}
+					left[misread]--
+				}
+				if wantCause != "" {
+					t.Errorf("%s: the copies' stored verdict decides %+v; the measured layouts' takes the whole judgment for %q", name, gotVerdict, wantCause)
 				}
 			}
 		}
