@@ -89,11 +89,13 @@ function ownedEnd(end: AgentWorkEnd): AgentWorkEnd {
   return end === "failed" ? "incomplete" : end;
 }
 
-/** Whether `end` may end `work`: work with no end, or work that ended with no record of how
- *  (`incomplete`), which a recorded end replaces. */
+/** Whether `end` may end `work`: work with no end, or work that ended with no record of how and
+ *  no time (`incomplete` from the process's end), which a recorded end replaces. An `incomplete`
+ *  end a dated record gave, such as a stop, is final as any recorded end is. */
 function ends(work: Work, end: AgentWorkEnd): boolean {
   return (
-    !agentStreamSubagentEnded(work.state) || (work.state === "incomplete" && end !== "incomplete")
+    !agentStreamSubagentEnded(work.state) ||
+    (work.state === "incomplete" && work.endedAt === undefined && end !== "incomplete")
   );
 }
 
@@ -255,9 +257,10 @@ export class AgentWork<T> {
   /**
    * The child or job `id` ended at `at` as `end.state` says, with `end.message`. A child's end ends
    * each job it owns that has no end, or none on record, with the same end, but a failed child's
-   * as `incomplete`, whenever that job started. An end is final, but for one with no record of how
-   * it went (`incomplete`), which a recorded end replaces. Whether it ended: false for an id the
-   * module does not know, older news, and work that has ended already.
+   * as `incomplete`, whenever that job started. An end is final, but for an undated `incomplete`
+   * one, the process's end, which a recorded end replaces; a stop a dated record says is final.
+   * Whether it ended: false for an id the module does not know, older news, and work that has
+   * ended already.
    */
   ended(
     id: string,

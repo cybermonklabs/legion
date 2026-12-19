@@ -348,6 +348,24 @@ const ROWS: readonly (readonly [string, Row])[] = [
     },
   ],
   [
+    "a stop a dated record says is final: neither its child's end nor a later recorded end replaces it",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 2, call: "J", job: "j1", owner: "c1" },
+        { at: 3, ended: "j1", state: "incomplete" },
+        { at: 5, ended: "c1", state: "completed" },
+        { at: 6, ended: "j1", state: "completed" },
+      ],
+      returned: [true, true, true, true, false],
+      calls: { A: "completed", J: "incomplete" },
+      states: {
+        c1: { endedAt: 5, startedAt: 1, state: "completed" },
+        j1: { endedAt: 3, startedAt: 2, state: "incomplete" },
+      },
+    },
+  ],
+  [
     "a record of the ended process read after its end leaves the work it ended incomplete",
     {
       steps: [
