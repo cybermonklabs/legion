@@ -507,7 +507,10 @@ describe("a command that names the count its content was made at", () => {
   // A write's count travels in one place, its own delete_count (--delete-count): the precondition
   // object carries no count, on the wire or in a tool's input.
   test.each([
-    { tool: "dispatch_doc_edit", args: { ...DOC_EDIT.args, precondition: { ...EARLIER, delete_count: 0 } } },
+    {
+      tool: "dispatch_doc_edit",
+      args: { ...DOC_EDIT.args, precondition: { ...EARLIER, delete_count: 0 } },
+    },
     {
       tool: "dispatch_doc_edit",
       args: { ...DOC_EDIT.args, precondition: { ...EARLIER, delete_count: 1 }, delete_count: 1 },
@@ -522,15 +525,18 @@ describe("a command that names the count its content was made at", () => {
         precondition: { ...EARLIER, delete_count: 0 },
       },
     },
-  ])("$tool with a count inside --precondition-json is refused before any request, naming --delete-count", async (row) => {
-    const { sent, fetchImpl } = dispatch(1);
+  ])(
+    "$tool with a count inside --precondition-json is refused before any request, naming --delete-count",
+    async (row) => {
+      const { sent, fetchImpl } = dispatch(1);
 
-    const refused = await refusal(run(row.tool, row.args, fetchImpl));
+      const refused = await refusal(run(row.tool, row.args, fetchImpl));
 
-    expect(refused).toBeInstanceOf(ToolInputError);
-    expect(String((refused as Error).message)).toContain("--delete-count");
-    expect(sent).toEqual([]);
-  });
+      expect(refused).toBeInstanceOf(ToolInputError);
+      expect(String((refused as Error).message)).toContain("--delete-count");
+      expect(sent).toEqual([]);
+    }
+  );
 
   test("doc-edit naming no count reads the text first and sends the read's count", async () => {
     const { sent, fetchImpl } = dispatch(1, undefined, { fenced: true });
