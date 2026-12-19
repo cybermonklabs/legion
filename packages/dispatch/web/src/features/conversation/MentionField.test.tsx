@@ -545,6 +545,170 @@ test("an inline field of two or more lines grows as typed without a reset, and s
   }
 });
 
+// A fit holds for the width it was measured at. A classic scrollbar takes width from the inside of
+// the box while its text overflows it, before the fit grows it, and leaves the box's own width as
+// it is: that key still grows the box from where it stands. A change of the box's own width fits
+// it again from `auto`, whether the next key meets it or the observer reports it with no key.
+test("an inline field refits when its own width changes, and grows where it stands when a scrollbar narrows it", async () => {
+  const user = userEvent.setup();
+  const sizes = installResizeObserver();
+  const host = renderField(dispatchWritingBox("margin-thread-reply", "comment"), true);
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    let width = 300;
+    const readAtHeights: string[] = [];
+    // 26px lines of one character per 10px of the box's width.
+    const lines = () => Math.max(1, Math.ceil(field.value.length / Math.floor(width / 10)));
+    const inner = () => Math.max(26, Number.parseFloat(field.style.height) || 0);
+    Object.defineProperties(field, {
+      clientHeight: { configurable: true, get: inner },
+      clientWidth: { configurable: true, get: () => width - (26 * lines() > inner() ? 15 : 0) },
+      offsetWidth: { configurable: true, get: () => width },
+      scrollHeight: {
+        configurable: true,
+        get: () => {
+          readAtHeights.push(field.style.height);
+          return Math.max(26 * lines(), inner());
+        },
+      },
+    });
+    await user.click(field);
+    await user.keyboard("x".repeat(30));
+    expect(field.style.height).toBe("26px");
+    readAtHeights.length = 0;
+    await user.keyboard("x".repeat(5));
+    expect(field.style.height).toBe("52px");
+    expect(readAtHeights).not.toContain("auto");
+
+    // Twice as wide, met by the next key: 36 characters take one line.
+    width = 600;
+    await user.keyboard("y");
+    expect(field.style.height).toBe("26px");
+    // Back to 300, reported by the observer with no key: two lines again.
+    width = 300;
+    sizes.resize(field);
+    expect(field.style.height).toBe("52px");
+  } finally {
+    host.restore();
+    sizes.restore();
+  }
+});
+
+/** Gives every textarea, from its first layout, 26px lines of 30 characters with each line break
+ *  starting a line, and `scrollHeight` floored by the box's height, as in a browser. Each
+ *  scroll-height read records the height it saw. `restore` takes the geometry away. */
+function lineGeometry(): { readAtHeights: string[]; restore: () => void } {
+  const prototype = HTMLTextAreaElement.prototype;
+  const before = {
+    clientHeight: Object.getOwnPropertyDescriptor(prototype, "clientHeight"),
+    scrollHeight: Object.getOwnPropertyDescriptor(prototype, "scrollHeight"),
+  };
+  const readAtHeights: string[] = [];
+  Object.defineProperties(prototype, {
+    clientHeight: {
+      configurable: true,
+      get(this: HTMLTextAreaElement) {
+        return Math.max(26, Number.parseFloat(this.style.height) || 0);
+      },
+    },
+    scrollHeight: {
+      configurable: true,
+      get(this: HTMLTextAreaElement) {
+        readAtHeights.push(this.style.height);
+        const lines = this.value
+          .split("\n")
+          .reduce((count, line) => count + Math.max(1, Math.ceil(line.length / 30)), 0);
+        return Math.max(26 * lines, this.clientHeight);
+      },
+    },
+  });
+  return {
+    readAtHeights,
+    restore: () => {
+      for (const name of ["clientHeight", "scrollHeight"] as const) {
+        const descriptor = before[name];
+        if (descriptor === undefined) Reflect.deleteProperty(prototype, name);
+        else Object.defineProperty(prototype, name, descriptor);
+      }
+    },
+  };
+}
+
+// Text only added can take more lines but never fewer. A replacement can take fewer though it
+// makes the text longer - here line breaks under a selection, replaced by more characters - so it
+// fits the box from `auto`, and the box shrinks.
+test("an inline field shrinks when a paste over a selection lengthens its text but takes away its line breaks", async () => {
+  const user = userEvent.setup();
+  const geometry = lineGeometry();
+  const host = renderField(
+    dispatchWritingBox("margin-thread-reply", "comment"),
+    true,
+    undefined,
+    "a\nb\nc\nd"
+  );
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    expect(field.style.height).toBe("104px");
+    await user.click(field);
+    field.setSelectionRange(1, 6);
+    await user.paste("bbbbbb");
+    expect(field.value).toBe("abbbbbbd");
+    expect(field.style.height).toBe("26px");
+  } finally {
+    host.restore();
+    geometry.restore();
+  }
+});
+
+// A mention's pick replaces what was typed with the mention's link, which is longer: a
+// replacement, not text only added, so the box is fitted from `auto`.
+test("an inline field refits from auto when a mention's pick replaces what was typed", async () => {
+  const user = userEvent.setup();
+  const geometry = lineGeometry();
+  const host = renderField(dispatchWritingBox("margin-thread-reply", "comment"), true);
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await user.click(field);
+    await user.paste("Ask @");
+    await screen.findByRole("option", PLANNER_ROW);
+    geometry.readAtHeights.length = 0;
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(field.value).toContain("[@Planner](dispatch://agent/"));
+    expect(geometry.readAtHeights).toContain("auto");
+  } finally {
+    host.restore();
+    geometry.restore();
+  }
+});
+
+// Below its cap a fitted box holds its whole text, so it hides its vertical overflow: a classic
+// scrollbar, shown while new text overflows before the fit, would narrow the text and make the
+// reading count lines the box does not need. At its cap the box scrolls.
+test("a fitted box hides its vertical overflow below its cap and scrolls at it", async () => {
+  const user = userEvent.setup();
+  const line = renderLookLine("x".repeat(45));
+  try {
+    expect([line.field.style.height, line.field.style.overflowY]).toEqual(["52px", "hidden"]);
+    line.rerender("x".repeat(300));
+    expect([line.field.style.height, line.field.style.overflowY]).toEqual(["150px", ""]);
+    line.rerender("x".repeat(45));
+    expect([line.field.style.height, line.field.style.overflowY]).toEqual(["52px", "hidden"]);
+  } finally {
+    line.unmount();
+  }
+  const geometry = lineGeometry();
+  const host = renderField(dispatchWritingBox("margin-thread-reply", "comment"), true);
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await user.click(field);
+    await user.keyboard("x".repeat(35));
+    expect([field.style.height, field.style.overflowY]).toEqual(["52px", "hidden"]);
+  } finally {
+    host.restore();
+    geometry.restore();
+  }
+});
+
 // A draft the box is drawn with - one kept from before a reload, which the host hands it as it
 // mounts - is fitted as the box mounts, so its second line is not cut off until the next key. The
 // geometry is on the prototype, as a browser's is, so it holds from the box's first layout.
@@ -680,6 +844,7 @@ function renderLookLine(body = "", border = 0) {
         get: () => Math.max(26, (Number.parseFloat(node.style.height) || 0) - 2 * border),
       },
       clientWidth: { configurable: true, get: () => width },
+      offsetWidth: { configurable: true, get: () => width },
       scrollHeight: {
         configurable: true,
         get: () => {

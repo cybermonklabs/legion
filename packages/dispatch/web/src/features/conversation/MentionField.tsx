@@ -86,6 +86,9 @@ function fitToText(
       }
     }
   }
+  // Below the cap the box will hold its whole text, so the reading at `auto` is taken with no
+  // scrollbar in it, at the width the text will have.
+  setOverflowY(node, "hidden");
   node.style.height = "auto";
   const minimum = node.clientHeight;
   holdInnerHeight(node, node.scrollHeight, maximumHeight);
@@ -95,7 +98,10 @@ function fitToText(
 /** Sets the height that gives `node` an inner height of `inner`, the padding box that
  *  `scrollHeight` and `clientHeight` measure, up to `maximumHeight` in all. A border-box box's
  *  height holds its borders too, so a height of `inner` alone would leave the text that much
- *  taller than the box, and the box would scroll. */
+ *  taller than the box, and the box would scroll. Below the cap the box holds its whole text and
+ *  hides its vertical overflow: a scrollbar there, shown while new text overflows before the fit,
+ *  would narrow the text, and the reading taken with it would count lines the box does not need.
+ *  At the cap the box scrolls. */
 function holdInnerHeight(node: HTMLTextAreaElement, inner: number, maximumHeight: number): void {
   const style = getComputedStyle(node);
   const px = (value: string) => Number.parseFloat(value) || 0;
@@ -103,7 +109,14 @@ function holdInnerHeight(node: HTMLTextAreaElement, inner: number, maximumHeight
     style.boxSizing === "border-box"
       ? px(style.borderTopWidth) + px(style.borderBottomWidth)
       : -(px(style.paddingTop) + px(style.paddingBottom));
-  node.style.height = `${Math.min(maximumHeight, inner + frame)}px`;
+  const height = inner + frame;
+  node.style.height = `${Math.min(maximumHeight, height)}px`;
+  setOverflowY(node, height > maximumHeight ? "" : "hidden");
+}
+
+/** Writes `overflow-y` only when it changes, so a fit that keeps it adds no style change. */
+function setOverflowY(node: HTMLTextAreaElement, value: "" | "hidden"): void {
+  if (node.style.overflowY !== value) node.style.overflowY = value;
 }
 
 /** Whether `after` is `before` with text added at one place and nothing taken away, as typing or
@@ -322,10 +335,11 @@ export function MentionField({
    *  width it was fitted at. */
   const inlineFit = useRef({ minimum: 0, text: "", width: 0 });
   /** Fits an inline box, which grows with its text without a cap. Text only added at the width of
-   *  the last fit grows the box from where it stands. */
+   *  the last fit grows the box from where it stands. The width is the box's own, which a
+   *  scrollbar taking room inside it leaves as it is. */
   const fitInline = useCallback((node: HTMLTextAreaElement) => {
     const last = inlineFit.current;
-    const width = node.clientWidth;
+    const width = node.offsetWidth;
     const grown = width === last.width && onlyAdded(last.text, node.value);
     last.minimum = fitToText(node, last.minimum, Number.POSITIVE_INFINITY, grown);
     last.text = node.value;
@@ -481,24 +495,28 @@ export function MentionField({
 
   // A fit holds for the width it was measured at: on a phone the issue page's line gives the box
   // its whole width while it holds the focus and shares it with Send once the focus leaves, so a
-  // draft fitted while focused takes more lines after. The box is fitted again whenever its width
-  // changes; the fit's own change of height leaves the width as it is, so it does not loop.
+  // draft fitted while focused takes more lines after, and an inline box narrowed with its page
+  // takes more lines too. The box is fitted again whenever its own width changes; the fit's own
+  // change of height, and a scrollbar's room inside the box, leave that width as it is, so it
+  // does not loop.
   const lookLineMinimum = useRef(0);
   /** The text the look box held at its last fit. */
   const lookLineText = useRef("");
   useLayoutEffect(() => {
     lookLineMinimum.current = 0;
     const node = element.current;
-    if (look === undefined || node === null || typeof ResizeObserver === "undefined") return;
-    let width = node.clientWidth;
+    const fitted = look !== undefined || inline;
+    if (!fitted || node === null || typeof ResizeObserver === "undefined") return;
+    let width = node.offsetWidth;
     const widths = new ResizeObserver(() => {
-      if (node.clientWidth === width) return;
-      width = node.clientWidth;
-      lookLineMinimum.current = fitToText(node);
+      if (node.offsetWidth === width) return;
+      width = node.offsetWidth;
+      if (look === undefined) fitInline(node);
+      else lookLineMinimum.current = fitToText(node);
     });
-    widths.observe(node);
+    widths.observe(node, { box: "border-box" });
     return () => widths.disconnect();
-  }, [look]);
+  }, [fitInline, inline, look]);
 
   // A box in a host's look grows with what is typed and shrinks on deletion or a send, including
   // the host's own writes. A width or look change discards the previous minimum above. The body
