@@ -3,7 +3,7 @@
   "commit": "49c6a355c8d3758573cd917e23fd7599fdb0198b",
   "command": "bash packages/envoy/scripts/capture-release-records.sh --tag legion-envoy-v37.0.0 --out <dir>",
   "record": "state",
-  "head_sha256": "f89384884dcf05d5533efb8e763158c3fcd52b9e5316ac0870b1da3bb6977e2d",
+  "head_sha256": "4a1015e66daba274867b2686336cee7b49221ce23e7755264cea2d5b821d45e1",
   "cases": [
     {
       "name": "full",
@@ -28,6 +28,15 @@
               "observed_at": "2026-12-12T10:00:00Z",
               "app_id": "15368",
               "merge_window": true
+            },
+            "merge-bot": {
+              "name": "merge-bot",
+              "check_run_id": 9007,
+              "url": "https://github.com/octo-org/octo-repo/runs/9007",
+              "status": "completed",
+              "conclusion": "success",
+              "observed_at": "2026-12-12T10:00:03Z",
+              "app_id": "424242"
             }
           },
           "Claim": {
@@ -78,7 +87,7 @@
         },
         "derived": {
           "kept": true,
-          "ordinary_runs_hash": "52462cff4c9a25d00c1e88197ede9331e8bc86ae89bd1b462fb26055d46b2c2b"
+          "ordinary_runs_hash": "796635e5e04ca4e710409d3115f4fd0a128b2bc1fbce8bb726b7d98963017a81"
         }
       }
     },
@@ -146,6 +155,15 @@
               "observed_at": "2026-12-12T10:00:00Z",
               "app_id": "15368",
               "merge_window": true
+            },
+            "merge-bot": {
+              "name": "merge-bot",
+              "check_run_id": 9007,
+              "url": "https://github.com/octo-org/octo-repo/runs/9007",
+              "status": "completed",
+              "conclusion": "success",
+              "observed_at": "2026-12-12T10:00:03Z",
+              "app_id": "424242"
             }
           },
           "Claim": {
@@ -196,7 +214,7 @@
         },
         "derived": {
           "kept": true,
-          "ordinary_runs_hash": "52462cff4c9a25d00c1e88197ede9331e8bc86ae89bd1b462fb26055d46b2c2b"
+          "ordinary_runs_hash": "796635e5e04ca4e710409d3115f4fd0a128b2bc1fbce8bb726b7d98963017a81"
         }
       }
     }

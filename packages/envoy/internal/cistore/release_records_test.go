@@ -123,6 +123,18 @@ func headCIRecords(t *testing.T) map[string][]releaserecordtest.HeadCase {
 				ObservedAt: "2026-12-12T10:00:02Z",
 				Concluded:  ConcludedRun{CheckRunID: 9003, Conclusion: "failure", URL: "https://github.com/octo-org/octo-repo/runs/9003", ObservedAt: "2026-12-12T09:58:00Z"},
 			},
+			// A run marked as the merge bot's own (Check.MergeBot), with its own App, which the
+			// snapshot (Hash) leaves out as it leaves out the merge window's.
+			"merge-bot": {
+				Name:       "merge-bot",
+				CheckRunID: 9007,
+				AppID:      "424242",
+				MergeBot:   true,
+				URL:        "https://github.com/octo-org/octo-repo/runs/9007",
+				Status:     "completed",
+				Conclusion: "success",
+				ObservedAt: "2026-12-12T10:00:03Z",
+			},
 		},
 		Suites: map[string]Suite{"7001": {
 			ID:            "7001",
@@ -281,6 +293,22 @@ var laterStateFields = []struct {
 		releases: []string{"legion-envoy-v36.7.0", "legion-envoy-v36.9.0", "legion-envoy-v36.13.0", "legion-envoy-v37.0.0", "legion-envoy-v38.2.0"},
 		decision: "State.VerifyHeldRev's comment: a listener of an earlier release ignores them and drops them at its next write",
 		clear:    func(st *State) { st.VerifyHeldRev, st.VerifyHeldStream, st.VerifyHeldAt = 0, 0, 0 },
+	},
+	{
+		// Check.MergeBot, the merge bot's mark on its own run, newer than every deployed release:
+		// Check.MergeBot's comment says an earlier-release writer drops the mark as it drops
+		// MergeWindow's, and such a release takes the run in Hash.
+		paths:    []string{"Checks/*/merge_bot"},
+		releases: []string{"legion-envoy-v36.7.0", "legion-envoy-v36.9.0", "legion-envoy-v36.13.0", "legion-envoy-v37.0.0", "legion-envoy-v38.2.0", "legion-envoy-v40.7.0", "legion-envoy-v40.10.2"},
+		decision: "Check.MergeBot's comment: the mark follows its CheckRunID as MergeWindow does, and an earlier-release writer drops it the same way",
+		clear: func(st *State) {
+			checks := make(map[string]Check, len(st.Checks))
+			for name, check := range st.Checks {
+				check.MergeBot = false
+				checks[name] = check
+			}
+			st.Checks = checks
+		},
 	},
 }
 

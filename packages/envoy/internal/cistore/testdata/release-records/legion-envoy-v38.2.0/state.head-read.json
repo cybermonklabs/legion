@@ -3,7 +3,7 @@
   "commit": "9e78cb990a2efe948a5a6f99921e11fcb0d1f243",
   "command": "bash packages/envoy/scripts/capture-release-records.sh --tag legion-envoy-v38.2.0 --out <dir>",
   "record": "state",
-  "head_sha256": "f89384884dcf05d5533efb8e763158c3fcd52b9e5316ac0870b1da3bb6977e2d",
+  "head_sha256": "4a1015e66daba274867b2686336cee7b49221ce23e7755264cea2d5b821d45e1",
   "cases": [
     {
       "name": "full",
@@ -34,6 +34,15 @@
               "observed_at": "2026-12-12T10:00:00Z",
               "app_id": "15368",
               "merge_window": true
+            },
+            "merge-bot": {
+              "name": "merge-bot",
+              "check_run_id": 9007,
+              "url": "https://github.com/octo-org/octo-repo/runs/9007",
+              "status": "completed",
+              "conclusion": "success",
+              "observed_at": "2026-12-12T10:00:03Z",
+              "app_id": "424242"
             }
           },
           "Claim": {
@@ -84,7 +93,7 @@
         },
         "derived": {
           "kept": true,
-          "ordinary_runs_hash": "05abc8b3b019d598057bb50684ae029117660a0a176954810fd66d30dab6ce18"
+          "ordinary_runs_hash": "b46f9254d7ed4011924efc1c42162b61c9e2327902e2ecfdaf58192d12fac480"
         }
       }
     },
@@ -158,6 +167,15 @@
               "observed_at": "2026-12-12T10:00:00Z",
               "app_id": "15368",
               "merge_window": true
+            },
+            "merge-bot": {
+              "name": "merge-bot",
+              "check_run_id": 9007,
+              "url": "https://github.com/octo-org/octo-repo/runs/9007",
+              "status": "completed",
+              "conclusion": "success",
+              "observed_at": "2026-12-12T10:00:03Z",
+              "app_id": "424242"
             }
           },
           "Claim": {
@@ -208,7 +226,7 @@
         },
         "derived": {
           "kept": true,
-          "ordinary_runs_hash": "05abc8b3b019d598057bb50684ae029117660a0a176954810fd66d30dab6ce18"
+          "ordinary_runs_hash": "b46f9254d7ed4011924efc1c42162b61c9e2327902e2ecfdaf58192d12fac480"
         }
       }
     }
