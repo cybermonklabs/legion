@@ -190,10 +190,16 @@ run "$out" --tree --scope=dir --scope=web/ "$origin" "$second" "$out"
 check "a scope: it exits 0" "$(is "$status" 0)"
 check "the listing holds the entries below the scope's directories alone" \
   "$(is "$(tr '\0' '\n' < "$out/tree.z" | cut -f2 | paste -sd ' ')" "dir/added.txt dir/inside.txt web/scripts/baseline.json")"
+check "each entry is in ls-tree's form, as the whole listing's are" \
+  "$(cmp -s "$out/tree.z" <(git -C "$origin" ls-tree -r -z --full-tree "$second" -- dir web) && echo true || echo false)"
+out=$work/listing-glob
+run "$out" --tree "--scope=:(glob)**/*.txt" "$origin" "$second" "$out"
+check "a glob pathspec: the listing holds the entries it matches alone" \
+  "$(is "$(tr '\0' '\n' < "$out/tree.z" | cut -f2 | paste -sd ' ')" "$(git -C "$origin" ls-tree -r --name-only --full-tree "$second" | grep '\.txt$' | paste -sd ' ')")"
 out=$work/listing-empty
 run "$out" --tree --scope=missing "$origin" "$second" "$out"
 check "a scope the commit holds nothing below: it exits 1, a listing of nothing being no listing" "$(is "$status" 1)"
-check "it says the commit lists nothing there" "$(contains "$err" "lists no file below missing")"
+check "it says the commit lists nothing there" "$(contains "$err" "lists no file matching missing")"
 
 echo "case: the base's files as one archive, and its module files"
 out=$work/archive

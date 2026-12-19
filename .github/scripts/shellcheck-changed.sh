@@ -56,10 +56,11 @@ base_rows=$(rows "$BASE") || { echo "::error file=$pin::could not read the Shell
 head_rows=$(rows HEAD) || { echo "::error file=$pin::could not read the ShellCheck rows of $pin at HEAD" >&2; exit 2; }
 [ "$head_rows" != '[]' ] || { echo "::error file=$pin::$pin holds no shellcheck row at HEAD, and that row pins the ShellCheck this check runs" >&2; exit 2; }
 
-# The ::error line escapes the file property's %, : and , as GitHub reads them. Extended analysis
-# stays on although it is most of ShellCheck's time and memory: SC2218, an error, needs its control
-# flow (checkUseBeforeDefinition in ShellCheck 0.11.0's src/ShellCheck/Analytics.hs).
-# shellcheck disable=SC2016 # sh expands these
+# The ::error line escapes the file property's %, : and , as GitHub reads them, with bash's
+# ${var//pattern/text}, which the runner's sh (dash) does not have. Extended analysis stays on
+# although it is most of ShellCheck's time and memory: SC2218, an error, needs its control flow
+# (checkUseBeforeDefinition in ShellCheck 0.11.0's src/ShellCheck/Analytics.hs).
+# shellcheck disable=SC2016 # bash expands these
 check='shellcheck --norc --severity=error --format=gcc -- "$1" || {
   s=$?
   f=${1//%/%25}
@@ -80,6 +81,6 @@ echo "ShellCheck $(shellcheck --version | sed -n 's/^version: //p') reads $(tr -
 # Largest first: du prints "size<tab>name", sort orders by the leading number, cut keeps the name.
 du -0b --files0-from="$work/shell-files" | sort -z -nr | cut -z -f2- > "$work/by-size"
 [ -s "$work/by-size" ] || exit 0
-# shellcheck disable=SC2016 # sh expands these
-run='ulimit -v 4194304 && exec xargs -0 -r -n 1 -P "$1" sh -c "$2" sh'
-sh -c "$run" sh "$(nproc)" "$check" < "$work/by-size"
+# shellcheck disable=SC2016 # bash expands these
+run='ulimit -v 4194304 && exec xargs -0 -r -n 1 -P "$1" bash -c "$2" bash'
+bash -c "$run" bash "$(nproc)" "$check" < "$work/by-size"

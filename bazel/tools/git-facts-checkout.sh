@@ -8,12 +8,15 @@
 #
 # The index is the one LEGION_GIT_INDEX names, the runfiles path of a git_facts repository's
 # index.z (bazel/git-index.sh): each path the checkout's index holds, or each of those below the
-# repository's scope, with its mode, and the bytes of each file as the test declares them, so where
-# the working tree holds what the index does, as CI's clean checkout does, git answers as it would
-# in the checkout. A tracked file the test does not declare fails here, naming it, rather than
-# reading as deleted. A tracked link is made the link it is (the copy holds what it points to), and
-# a submodule names its commit. The test's own executable, which Bazel writes beside its package's
-# files, is taken out of the copy, since the checkout holds no such file.
+# repository's scope, with its mode and object id, as the checkout's index holds them. No file's
+# bytes are read to make it, so it costs no read of the tree: HEAD is what the checkout stages,
+# and a check that reads the working tree (git grep, git ls-files --others) reads the declared
+# files, which in CI's clean checkout are those bytes. A tracked file the test does not declare
+# fails here, naming it, rather than reading as deleted. A tracked link is made the link it is (the
+# copy holds what it points to), and a submodule names its commit. The test's own executable,
+# which Bazel writes beside its package's files, is taken out of the copy, since the checkout holds
+# no such file. HEAD's blobs are written only for the paths LEGION_GIT_HEAD_BLOBS names, from the
+# declared files that hold the bytes the index names; a read of any other blob at HEAD fails.
 #
 # HEAD is a commit of that index's tree. With LEGION_GIT_BASE_TREE, the runfiles path of a
 # repository's :base whose facts hold the base's listing (tree.z), the change base is a commit of
@@ -53,56 +56,80 @@ index=$(runfile "${LEGION_GIT_INDEX:?git_facts_test names the index facts in LEG
 [ -s "$index" ] || fail "the index facts $LEGION_GIT_INDEX are empty"
 cd "$tree"
 git init -q -b main . || fail "could not make $tree a git repository"
+# The repository lives as long as the test: an object written need not reach the disk.
+git config core.fsync none || fail "could not configure $tree"
 work=$(git rev-parse --absolute-git-dir)/git-facts
 mkdir -p "$work"
 
-# The index's entries: a file's path goes to git hash-object, which writes each file's bytes as an
-# object and prints its id, in order; a link's and a submodule's entry is whole already.
-files=() modes=()
-records=0
-: > "$work/entries"
-while IFS= read -r -d '' mode && IFS= read -r -d '' path && IFS= read -r -d '' extra; do
-  records=$((records + 1))
-  if [[ -z $path || $path == /* || /$path/ == */../* || /$path/ == */./* ]]; then
-    fail "the index facts hold the path '$path', which is no path below the repository's root"
-  fi
-  case $mode in
-    100644 | 100755)
-      [ -z "$extra" ] || fail "the index facts hold the file $path with a third field, which only a link or a submodule has"
-      [[ $path != *$'\n'* ]] || fail "the index tracks a path holding a newline, which git hash-object --stdin-paths cannot name: $path"
-      [ -f "$path" ] && [ ! -L "$path" ] || fail "the index tracks $path, which the test's declared files do not hold as a file: declare it (//:tree holds every package's all_files)"
-      files+=("$path") modes+=("$mode")
-      ;;
-    120000)
-      [ -n "$extra" ] || fail "the index facts hold the link $path with no text it points to"
-      rm -rf -- "$path"
-      mkdir -p -- "$(dirname -- "$path")"
-      ln -s -- "$extra" "$path"
-      oid=$(printf '%s' "$extra" | git hash-object -w --stdin) || fail "could not write the link $path"
-      printf '%s %s\t%s\0' "$mode" "$oid" "$path" >> "$work/entries"
-      ;;
-    160000)
-      [[ $extra =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || fail "the index facts hold the submodule $path naming '$extra', which is no commit id"
-      rm -rf -- "$path"
-      mkdir -p -- "$path"
-      printf '%s %s\t%s\0' "$mode" "$extra" "$path" >> "$work/entries"
-      ;;
-    *) fail "the index facts hold $path with mode $mode" ;;
-  esac
-done < "$index"
+# The index's entries, each the facts' mode, object id and path, as git's own index holds them: no
+# file's bytes are read. A link is made in the copy, its text the object the facts name; a
+# submodule is a directory naming its commit.
+records=0 files=0
+{
+  while IFS= read -r -d '' mode && IFS= read -r -d '' oid && IFS= read -r -d '' path && IFS= read -r -d '' extra; do
+    records=$((records + 1))
+    if [[ -z $path || $path == /* || /$path/ == */../* || /$path/ == */./* ]]; then
+      fail "the index facts hold the path '$path', which is no path below the repository's root"
+    fi
+    [[ $oid =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || fail "the index facts hold $path with the object '$oid', which is no object id"
+    case $mode in
+      100644 | 100755)
+        [ -z "$extra" ] || fail "the index facts hold the file $path with a fourth field, which only a link has"
+        [ -f "$path" ] && [ ! -L "$path" ] || fail "the index tracks $path, which the test's declared files do not hold as a file: declare it (//:tree holds every package's all_files)"
+        files=$((files + 1))
+        ;;
+      120000)
+        [ -n "$extra" ] || fail "the index facts hold the link $path with no text it points to"
+        rm -rf -- "$path"
+        mkdir -p -- "$(dirname -- "$path")"
+        ln -s -- "$extra" "$path"
+        written=$(printf '%s' "$extra" | git hash-object -w --stdin) || fail "could not write the link $path"
+        [ "$written" = "$oid" ] || fail "the index facts hold the link $path as object $oid, and its text is object $written"
+        ;;
+      160000)
+        [ -z "$extra" ] || fail "the index facts hold the submodule $path with a fourth field, which only a link has"
+        rm -rf -- "$path"
+        mkdir -p -- "$path"
+        ;;
+      *) fail "the index facts hold $path with mode $mode" ;;
+    esac
+    printf '%s %s\t%s\0' "$mode" "$oid" "$path"
+  done < "$index"
+} > "$work/entries"
 # A record cut short ends the loop above as the file's end does, so the fields are counted too.
 fields=$(tr -cd '\0' < "$index" | wc -c)
-[ "$fields" -eq $((records * 3)) ] ||
-  fail "the index facts hold $fields fields, which are not $records records of three ended by a NUL"
-[ "${#files[@]}" -gt 0 ] || fail "the index facts hold no file"
-mapfile -t oids < <(printf '%s\n' "${files[@]}" | git hash-object -w --no-filters --stdin-paths) ||
-  fail "could not write the declared files as objects"
-[ "${#oids[@]}" -eq "${#files[@]}" ] || fail "git hash-object wrote ${#oids[@]} objects for ${#files[@]} files"
-for i in "${!files[@]}"; do
-  printf '%s %s\t%s\0' "${modes[$i]}" "${oids[$i]}" "${files[$i]}"
-done >> "$work/entries"
+[ "$fields" -eq $((records * 4)) ] ||
+  fail "the index facts hold $fields fields, which are not $records records of four ended by a NUL"
+[ "$files" -gt 0 ] || fail "the index facts hold no file"
 git update-index -z --index-info < "$work/entries" || fail "could not write the index"
-head_tree=$(git write-tree) || fail "could not write the index's tree"
+head_tree=$(git write-tree --missing-ok) || fail "could not write the index's tree"
+
+# HEAD's blobs of the paths LEGION_GIT_HEAD_BLOBS names (space-separated pathspecs, for a check that
+# reads HEAD's files through git, as git show HEAD:<path> does), written from the declared files.
+# A declared file whose bytes are not the object the index names (an edit not staged) writes no
+# object of the index's, so a read of that file at HEAD fails: HEAD holds what is staged.
+if [ -n "${LEGION_GIT_HEAD_BLOBS:-}" ]; then
+  # shellcheck disable=SC2086 # the variable is a list of pathspecs
+  git ls-files -z -s -- $LEGION_GIT_HEAD_BLOBS > "$work/head-blobs" ||
+    fail "could not list $LEGION_GIT_HEAD_BLOBS in the index"
+  want=() paths=()
+  while IFS= read -r -d '' line; do
+    meta=${line%%$'\t'*} path=${line#*$'\t'}
+    case ${meta%% *} in 100644 | 100755) ;; *) continue ;; esac
+    [[ $path != *$'\n'* ]] || fail "HEAD's blob of $path, whose path holds a newline, cannot be named to git hash-object --stdin-paths"
+    rest=${meta#* }
+    want+=("${rest%% *}") paths+=("$path")
+  done < "$work/head-blobs"
+  [ "${#paths[@]}" -gt 0 ] || fail "the index holds no file of $LEGION_GIT_HEAD_BLOBS, whose blobs the check reads at HEAD"
+  mapfile -t got < <(printf '%s\n' "${paths[@]}" | git hash-object -w --no-filters --stdin-paths) ||
+    fail "could not write HEAD's blobs of $LEGION_GIT_HEAD_BLOBS"
+  [ "${#got[@]}" -eq "${#want[@]}" ] || fail "git hash-object wrote ${#got[@]} objects for ${#want[@]} files"
+  written=0 differ=0
+  for i in "${!want[@]}"; do
+    if [ "${got[$i]}" = "${want[$i]}" ]; then written=$((written + 1)); else differ=$((differ + 1)); fi
+  done
+  echo "git-facts-checkout.sh: HEAD holds $written blobs of $LEGION_GIT_HEAD_BLOBS; $differ declared files differ from the index, whose blobs it does not hold" >&2
+fi
 
 # The test's own executable is no file of the checkout.
 if [ -n "${TEST_BINARY:-}" ] && [ -z "$(git ls-files -- ":(literal)$TEST_BINARY")" ]; then

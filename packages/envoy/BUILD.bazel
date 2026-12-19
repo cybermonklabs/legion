@@ -1569,44 +1569,47 @@ step_test(
 # .github/scripts/squawk-migrations.sh over the migrations added since the base, the commit the
 # change lands onto (LEGION_BASE_SHA), with Squawk 2.75.0, the release .github/ci-tools.yaml's
 # squawk rows pin for each CPU (the squawk tool), within a 3-minute deadline. It runs in the
-# sandbox, in a copy of this module made a git repository whose index is the checkout's and whose
-# HEAD's parent is the base, from git facts of this module alone (@git_envoy, git_facts_test), and
-# with-legion-base.sh hands the script that commit as BASE: so its key holds this module's files
-# and the base's listing of it, and no commit id, and a result is reused until either changes.
+# sandbox, in a copy of the module's migrations made a git repository whose index is the
+# checkout's and whose HEAD's parent is the base, from git facts of the migrations alone
+# (@git_migrations, git_facts_test), and with-legion-base.sh hands the script that commit as BASE:
+# so its key holds the migrations and the base's listing of them, and no commit id, and a result is
+# reused until a migration changes at the head or the base. A new store's migrations, which those
+# facts hold, fail the copy until this target declares them.
 # keep
 git_facts_test(
     name = "squawk_migrations",
     base = [],
-    base_tree = "@git_envoy//:base",
+    base_tree = "@git_migrations//:base",
     command = [
         ".github/scripts/with-legion-base.sh",
         "BASE",
         ".github/scripts/squawk-migrations.sh",
     ],
     data = [
-        ":tree",
         "//:.squawk.toml",
         "//.github/scripts:squawk-migrations.sh",
         "//.github/scripts:with-legion-base.sh",
+        "//packages/envoy/internal/cipher/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
     ],
     deadline = 180,
-    index = "@git_envoy//:index",
+    index = "@git_migrations//:index",
     tools = ["squawk"],
 )
 
 # Job test-x86_64: the check that no migration a database may have run is edited without its
 # replaces line: the edited-migrations command with `--base`, the commit the change lands onto
 # (LEGION_BASE_SHA), which reads the migrations at that commit through git and in the tree. It runs
-# in the sandbox, in a copy of this module made a git repository whose HEAD's parent is the base,
-# from git facts of this module alone and of each store's migrations at the base
-# (@edited_migrations_base, git_facts_test); with-legion-base.sh hands that commit to the command,
-# which `bash -c` runs by its runfiles path (checkout.sh expands TEST_SRCDIR) with `--base` where
-# there is a base, and without it beside the no-base fact.
+# in the sandbox, in a copy of the module's migrations made a git repository whose HEAD's parent is
+# the base, from git facts of the migrations alone and of each store's migrations at the base
+# (@git_migrations, @edited_migrations_base, git_facts_test); with-legion-base.sh hands that
+# commit to the command, which `bash -c` runs by its runfiles path (checkout.sh expands
+# TEST_SRCDIR) with `--base` where there is a base, and without it beside the no-base fact.
 # keep
 git_facts_test(
     name = "edited_migrations",
     base = ["@edited_migrations_base//:base"],
-    base_tree = "@git_envoy//:base",
+    base_tree = "@git_migrations//:base",
     command = [
         ".github/scripts/with-legion-base.sh",
         "EDITED_MIGRATIONS_BASE",
@@ -1615,11 +1618,12 @@ git_facts_test(
         'exec "$${TEST_SRCDIR}/_main/$(rootpath //packages/envoy/internal/pgmigrate/cmd/edited-migrations)" $${EDITED_MIGRATIONS_BASE:+--base "$$EDITED_MIGRATIONS_BASE"}',
     ],
     data = [
-        ":tree",
         "//.github/scripts:with-legion-base.sh",
+        "//packages/envoy/internal/cipher/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
     ],
-    index = "@git_envoy//:index",
+    index = "@git_migrations//:index",
     tags = ["x86_64"],
 )
 

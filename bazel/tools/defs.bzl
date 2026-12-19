@@ -295,20 +295,23 @@ def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], ca
         **kwargs
     )
 
-def git_facts_test(name, command, data = [], base = None, index = "@git_index//:index", base_tree = "@git_base_tree//:base", tools = [], env = {}, tags = [], cacheable = False, **kwargs):
+def git_facts_test(name, command, data = [], base = None, head_blobs = [], index = "@git_index//:index", base_tree = "@git_base_tree//:base", tools = [], env = {}, tags = [], cacheable = False, **kwargs):
     """A check that asks git about the checkout, run in the sandbox with git's facts as declared
     inputs: bazel/sh/checkout.sh runs command, a script of the repository by its path from the root
     and its arguments (checkout.sh's @<path> and ${NAME} arguments stand for what they do there),
     in the copy of the target's declared files that the git_facts tool makes the checkout's git
     repository (git-facts-checkout.sh). Its index is the checkout's, as index holds it (a git_facts
     repository's :index, bazel/git_facts.bzl: the whole tree's, or that of the paths its scope
-    names), so `git ls-files`, `git grep` and `git check-attr` answer as in CI's checkout, and HEAD
-    is a commit of it. With base, a list of git_facts repositories' :base targets whose files the
-    check reads at the base, maybe none, HEAD's parent is the change base: a commit of the base's
-    tree, whose listing base_tree holds (of the same scope as index), with the bytes of each of
-    those repositories' files. The run then gets LEGION_GIT_BASE_STATE (base, none or unset) and,
-    under base, LEGION_GIT_BASE, which .github/scripts/with-legion-base.sh hands the check. The key
-    holds those facts and the declared files, and no commit id, so the result is reused until one of
+    names), each path with its mode and object id, so `git ls-files`, `git grep` and
+    `git check-attr` answer as in CI's checkout, and HEAD is a commit of it, made without reading a
+    file's bytes. head_blobs: the pathspecs whose blobs the check reads at HEAD through git (git
+    show HEAD:<path>, git grep <commit>), written from the declared files; a read of another blob
+    at HEAD fails. With base, a list of git_facts repositories' :base targets whose files the check
+    reads at the base, maybe none, HEAD's parent is the change base: a commit of the base's tree,
+    whose listing base_tree holds (of the same scope as index), with the bytes of each of those
+    repositories' files. The run then gets LEGION_GIT_BASE_STATE (base, none or unset) and, under
+    base, LEGION_GIT_BASE, which .github/scripts/with-legion-base.sh hands the check. The key holds
+    those facts and the declared files, and no commit id, so the result is reused until one of
     them changes.
 
     Each word of command reaches checkout.sh as written (step_test says why the macro quotes it).
@@ -316,6 +319,8 @@ def git_facts_test(name, command, data = [], base = None, index = "@git_index//:
     beside git (TOOLS)."""
     test_env = dict(env)
     test_env["LEGION_GIT_INDEX"] = "$(rlocationpath %s)" % index
+    if head_blobs:
+        test_env["LEGION_GIT_HEAD_BLOBS"] = " ".join(head_blobs)
     facts = [index]
     if base != None:
         test_env["LEGION_GIT_BASE_TREE"] = "$(rlocationpath %s)" % base_tree

@@ -70,11 +70,15 @@ echo "case: git-index.sh"
 facts=$work/facts
 run bash "$index_reader" "$checkout" "$facts/index"
 check "it exits 0" "$(is "$status" 0)"
-check "it holds each path with its mode, a link's text and nothing for a file" \
-  "$(is "$(tr '\0' '|' < "$facts/index/index.z")" "100644|.gitattributes||100644|dir/added.sh||100644|dir/inside.txt||120000|link|top.txt|100755|run.sh||100644|top.txt||")"
+oid() { git -C "$checkout" rev-parse ":$1"; }
+check "it holds each path with its mode, object id, a link's text and nothing for a file" \
+  "$(is "$(tr '\0' '|' < "$facts/index/index.z")" "100644|$(oid .gitattributes)|.gitattributes||100644|$(oid dir/added.sh)|dir/added.sh||100644|$(oid dir/inside.txt)|dir/inside.txt||120000|$(oid link)|link|top.txt|100755|$(oid run.sh)|run.sh||100644|$(oid top.txt)|top.txt||")"
 run bash "$index_reader" "$checkout" "$work/index-scoped" dir
 check "a scope: it holds the paths below it alone" \
-  "$(is "$(tr '\0' '|' < "$work/index-scoped/index.z")" "100644|dir/added.sh||100644|dir/inside.txt||")"
+  "$(is "$(tr '\0' '|' < "$work/index-scoped/index.z")" "100644|$(oid dir/added.sh)|dir/added.sh||100644|$(oid dir/inside.txt)|dir/inside.txt||")"
+run bash "$index_reader" "$checkout" "$work/index-glob" ':(glob)**/*.sh'
+check "a glob pathspec: it holds the paths it matches alone" \
+  "$(is "$(tr '\0' '\n' < "$work/index-glob/index.z" | awk 'NR % 4 == 3' | paste -sd ' ')" "dir/added.sh run.sh")"
 run bash "$index_reader" "$checkout" "$work/index-empty" missing
 check "a scope that holds no path: it exits 1" "$(is "$status" 1)"
 check "it says the index holds no path" "$(contains "$err" "holds no path")"
@@ -135,7 +139,11 @@ check "it names the base's state" "$(contains "$out" 'LEGION_GIT_BASE_STATE=base
 facts_base=$(sed -n 's/^LEGION_GIT_BASE=//p' <<< "$out")
 check "the copy's tracked paths are the checkout's" "$(is "$(git -C "$tree" ls-files -s | cut -c1-6,49- | paste -sd ' ')" "$(git -C "$checkout" ls-files -s | cut -c1-6,49- | paste -sd ' ')")"
 check "a link is the link it is" "$(is "$(readlink "$tree/link")" top.txt)"
-check "a file's object is the checkout's" "$(is "$(git -C "$tree" rev-parse HEAD:dir/inside.txt)" "$(git -C "$checkout" rev-parse HEAD:dir/inside.txt)")"
+check "a file's object is the checkout's index's" "$(is "$(git -C "$tree" rev-parse HEAD:dir/inside.txt)" "$(git -C "$checkout" rev-parse HEAD:dir/inside.txt)")"
+status=0
+git -C "$tree" cat-file blob HEAD:dir/inside.txt > /dev/null 2>&1 || status=$?
+check "with no head blobs named, a read of a blob at HEAD fails, and never reads empty" "$(is "$([ "$status" -ne 0 ] && echo failed)" failed)"
+check "the working tree's bytes are the declared files', which git grep reads" "$(is "$(git -C "$tree" grep -l edited -- dir)" dir/inside.txt)"
 check "the diff of the base and HEAD is the checkout's" \
   "$(is "$(git -C "$tree" diff --name-status --no-renames "$facts_base" HEAD | paste -sd ' ')" "$(git -C "$checkout" diff --name-status --no-renames "$base" HEAD | paste -sd ' ')")"
 check "the attributes are the checkout's" \
@@ -167,22 +175,52 @@ rm "$tree/dir/inside.txt"
 make "$tree"
 check "a tracked file the copy does not hold: it exits 2" "$(is "$status" 2)"
 check "it names the file" "$(contains "$err" "the index tracks dir/inside.txt, which the test's declared files do not hold as a file")"
-printf '100600\0top.txt\0\0' > "$runfiles/idx/bad-mode.z"
+printf '100600\0%s\0top.txt\0\0' "$(oid top.txt)" > "$runfiles/idx/bad-mode.z"
 tree=$(copy copy-bad-mode)
 make "$tree" LEGION_GIT_INDEX=idx/bad-mode.z
 check "a mode git has no other kind of: it exits 2" "$(is "$status" 2)"
 check "it names the mode" "$(contains "$err" "with mode 100600")"
 cp "$runfiles/idx/index.z" "$runfiles/idx/cut.z"
-printf '100644\0top.txt\0' >> "$runfiles/idx/cut.z"
+printf '100644\0%s\0top.txt\0' "$(oid top.txt)" >> "$runfiles/idx/cut.z"
 tree=$(copy copy-cut)
 make "$tree" LEGION_GIT_INDEX=idx/cut.z
 check "a record cut short: it exits 2" "$(is "$status" 2)"
 check "it says the fields are no whole records" "$(contains "$err" "which are not")"
-printf '100644\0../escape\0\0' > "$runfiles/idx/escape.z"
+printf '100644\0%s\0../escape\0\0' "$(oid top.txt)" > "$runfiles/idx/escape.z"
 tree=$(copy copy-escape)
 make "$tree" LEGION_GIT_INDEX=idx/escape.z
 check "a path that leaves the copy: it exits 2" "$(is "$status" 2)"
 check "it names the path" "$(contains "$err" "the path '../escape'")"
+printf '100644\0not-an-object\0top.txt\0\0' > "$runfiles/idx/no-object.z"
+tree=$(copy copy-no-object)
+make "$tree" LEGION_GIT_INDEX=idx/no-object.z
+check "an object id that is none: it exits 2" "$(is "$status" 2)"
+check "it names the field" "$(contains "$err" "with the object 'not-an-object'")"
+printf '120000\0%s\0link\0elsewhere.txt\0' "$(oid link)" > "$runfiles/idx/link.z"
+tree=$(copy copy-link)
+make "$tree" LEGION_GIT_INDEX=idx/link.z
+check "a link whose text is not the object the facts name: it exits 2" "$(is "$status" 2)"
+check "it names the link" "$(contains "$err" "the index facts hold the link link as object")"
+
+echo "case: git-facts-checkout.sh writes the head blobs it is told to"
+tree=$(copy copy-head-blobs)
+printf 'not staged\n' > "$tree/top.txt"
+make "$tree" LEGION_GIT_HEAD_BLOBS="dir :(glob)*.txt"
+check "it exits 0" "$(is "$status" 0)"
+check "a named blob reads as the index holds it" "$(is "$(git -C "$tree" show HEAD:dir/inside.txt)" edited)"
+check "it counts what it wrote and the declared file that differs from the index" \
+  "$(is "$(grep -c -F 'HEAD holds 2 blobs of dir :(glob)*.txt; 1 declared files differ from the index' <<< "$err")" 1)"
+check "it writes no warning into the check's git output" "$(is "$(grep -c -i warning <<< "$err" || true)" 0)"
+status=0
+git -C "$tree" cat-file blob HEAD:top.txt > /dev/null 2>&1 || status=$?
+check "a declared file that differs from the index writes no blob of the index's: its read at HEAD fails" "$(is "$([ "$status" -ne 0 ] && echo failed)" failed)"
+status=0
+git -C "$tree" cat-file blob HEAD:run.sh > /dev/null 2>&1 || status=$?
+check "a blob no pathspec names is not written" "$(is "$([ "$status" -ne 0 ] && echo failed)" failed)"
+tree=$(copy copy-head-none)
+make "$tree" LEGION_GIT_HEAD_BLOBS="missing"
+check "head blobs whose pathspecs match no file: it exits 2" "$(is "$status" 2)"
+check "it names them" "$(contains "$err" "the index holds no file of missing")"
 mkdir -p "$runfiles/no-listing"
 printf 'base\n' > "$runfiles/no-listing/state"
 tree=$(copy copy-no-listing)

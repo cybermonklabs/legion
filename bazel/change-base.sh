@@ -12,9 +12,10 @@
 # not see the files below it; name that directory with --archive instead.
 #
 # --tree also writes <out>/tree.z, the commit's whole listing (`git ls-tree -r -z --full-tree`), or
-# with each --scope=<path> only its entries below those paths, from which a test's copy builds the
-# base's tree. Each --archive=<path> writes the commit's files at that path into <out>/archive.tar,
-# links and modes kept, for a test that builds the base or reads its files: one file, whose bytes
+# with each --scope=<pathspec> (git's own pathspecs, magic among them) only its entries those match,
+# from which a test's copy builds the base's tree. Each --archive=<path> writes the commit's files
+# at that path into <out>/archive.tar, links and modes kept, for a test that builds the base or
+# reads its files: one file, whose bytes
 # are those files' alone (entries sorted, no time, no owner, and no commit id, which git archive of
 # a commit would write), and which no package file inside it can split. A path the commit does not
 # hold writes nothing into it. Each --module=<path> writes <out>/modules/<path>, the bytes the commit
@@ -135,9 +136,27 @@ done
 
 if [ "$tree" = true ]; then
   mkdir -p "$out"
-  "${store[@]}" --literal-pathspecs ls-tree -r -z --full-tree "$commit" -- "${scopes[@]%/}" > "$out/tree.z" ||
-    fail "could not list the files of $commit"
-  [ -s "$out/tree.z" ] || fail "$commit lists no file${scopes[*]:+ below ${scopes[*]}}"
+  if [ "${#scopes[@]}" -eq 0 ]; then
+    "${store[@]}" ls-tree -r -z --full-tree "$commit" > "$out/tree.z" ||
+      fail "could not list the files of $commit"
+  else
+    # The scopes are pathspecs, magic among them, which ls-tree does not take: the commit's tree in
+    # an index of its own (trees only, no file's bytes), listed by ls-files, in ls-tree's form.
+    scoped=$(mktemp -d)
+    GIT_INDEX_FILE=$scoped/index "${store[@]}" read-tree "$commit" ||
+      { rm -rf -- "$scoped"; fail "could not read the tree of $commit"; }
+    GIT_INDEX_FILE=$scoped/index "${store[@]}" ls-files -s -z -- "${scopes[@]}" > "$scoped/listing" ||
+      { rm -rf -- "$scoped"; fail "could not list ${scopes[*]} at $commit"; }
+    while IFS= read -r -d '' line; do
+      meta=${line%%$'\t'*}
+      mode=${meta%% *} rest=${meta#* }
+      type=blob
+      [ "$mode" != 160000 ] || type=commit
+      printf '%s %s %s\t%s\0' "$mode" "$type" "${rest%% *}" "${line#*$'\t'}"
+    done < "$scoped/listing" > "$out/tree.z"
+    rm -rf -- "$scoped"
+  fi
+  [ -s "$out/tree.z" ] || fail "$commit lists no file${scopes[*]:+ matching ${scopes[*]}}"
 fi
 
 if [ "${#archives[@]}" -gt 0 ]; then

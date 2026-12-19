@@ -629,8 +629,8 @@ git_facts(
 # The checks that ask git about the checkout (bazel/tools/defs.bzl's git_facts_test): the paths the
 # checkout's index holds, which each one's copy makes its own index of, and the change base's whole
 # listing, which the copy of each one that compares the change with its base builds the base's
-# tree from; and the same two of the envoy module alone, for the checks of its migrations, whose
-# keys then change only where that module does.
+# tree from; and the same two of the envoy module's migrations alone (testdata left out), for the
+# checks of the migrations, whose keys then change only where a migration does.
 git_facts(
     name = "git_index",
     index = True,
@@ -642,9 +642,12 @@ git_facts(
 )
 
 git_facts(
-    name = "git_envoy",
+    name = "git_migrations",
     index = True,
-    scope = ["packages/envoy"],
+    scope = [
+        ":(glob)packages/envoy/**/migrations/**",
+        ":(exclude,glob)packages/envoy/**/testdata/**",
+    ],
     tree = True,
 )
 

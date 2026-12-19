@@ -281,7 +281,9 @@ def tree_checks_targets():
     # Job test-arm64: "Check the whole tree with Biome", Biome over the whole tree with the Biome
     # bun.lock pins, in the sandbox: the Bun runner copies the tree the target declares and puts the
     # install of bazel/bun/repositories.bzl in the copy's node_modules (bazel/bun/runner.sh), so the
-    # key holds the tree and the install's inputs and a result is reused until either changes.
+    # key holds the tree and the install's inputs and a result is reused until either changes. The
+    # install's key, bun-install-key.json, which an action writes at the root and no checkout holds,
+    # stays out of the copy (a runfile-only file), or Biome would check it as a file of the tree.
     # Biome ignores the nested biome.json files of a tree under a directory named .cache, as that
     # copy under Bazel's output base (~/.cache/bazel in CI) is, and then checks packages/claude-envoy
     # and packages/test-fixtures with the root configuration, so the script checks a copy under /tmp
@@ -295,6 +297,7 @@ def tree_checks_targets():
         ],
         data = ["//:tree"],
         directory = "",
+        env = {"BUN_RUNNER_RUNFILE_ONLY_INSTALL_KEY": "$(rlocationpath //:bun_install_key)"},
     )
 
     # Job test-arm64: "Check each image stage copies every file its Bun builds read". It runs each
@@ -337,11 +340,13 @@ def tree_checks_targets():
     # with-legion-base.sh hands each that commit. Each holds the base's files it reads: the daemon
     # API contract check its entries, fixtures and frozen records (@daemon_api_contract_base), and
     # ShellCheck .github/ci-tools.yaml, whose ShellCheck rows decide whether a change moves its pin
-    # (@shellcheck_pin_base). So each key holds the base's listing and those files, and no commit
-    # id: a result is reused until the tree or those facts change. With no LEGION_BASE_SHA each fails,
-    # naming it, but where the run carries the no-base fact CI_COMPARISON_KIND=none, which
-    # with-legion-base.sh hands the check, and which the daemon API contract check reads for its
-    # head-only rules.
+    # (@shellcheck_pin_base). Each also names the blobs it reads at HEAD (head_blobs): the daemon API
+    # contract check its entries, fixtures and frozen records, every package.json and every
+    # changelog fragment, ShellCheck its pin file. So each key holds the base's listing and those
+    # files, and no commit id: a result is reused until the tree or those facts change. With no
+    # LEGION_BASE_SHA each fails, naming it, but where the run carries the no-base fact
+    # CI_COMPARISON_KIND=none, which with-legion-base.sh hands the check, and which the daemon API
+    # contract check reads for its head-only rules.
     git_facts_test(
         name = "check_daemon_api_contract",
         base = ["@daemon_api_contract_base//:base"],
@@ -351,6 +356,12 @@ def tree_checks_targets():
             ".github/scripts/check-daemon-api-contract.sh",
         ],
         data = ["//:tree"],
+        head_blobs = [
+            "packages/daemon/internal/api",
+            "packages/contracts/fixtures/daemon-api",
+            ":(glob)**/package.json",
+            ":(glob)**/.changes/**",
+        ],
     )
 
     # ShellCheck is the release .github/ci-tools.yaml's shellcheck rows pin (the shellcheck tool),
@@ -364,6 +375,7 @@ def tree_checks_targets():
         name = "shellcheck_changed",
         timeout = "long",
         base = ["@shellcheck_pin_base//:base"],
+        head_blobs = [".github/ci-tools.yaml"],
         command = [
             ".github/scripts/with-legion-base.sh",
             "BASE",
