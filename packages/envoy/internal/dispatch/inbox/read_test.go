@@ -138,6 +138,25 @@ func TestReadKeepsTheViewersProjects(t *testing.T) {
 			}
 		}
 	}
+	// An ask of SECRET that waits on the reader is in no count of a viewer that does not see
+	// SECRET, and in both shapes' counts of one that does: the counts alone and the list's counts
+	// are one number for each viewer (R23).
+	created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+secretKey+"/asks", map[string]any{
+		"question": "Hidden for you?", "asked_of": alice, "actor": sessionActor,
+	}, ""))
+	for _, test := range []struct {
+		name        string
+		viewer      []byte
+		asksWaiting int
+	}{{"a viewer that sees only CORE", coreOnly, 2}, {"a viewer that sees every project", request(alice, "", "").Viewer, 3}} {
+		for _, countsOnly := range []bool{false, true} {
+			r := request(alice, inbox.WaitingOnMe, inbox.StateInbox)
+			r.Viewer, r.CountsOnly = test.viewer, countsOnly
+			if counts := read(t, s.db.Pool, r).Counts; counts.AsksWaiting != test.asksWaiting {
+				t.Fatalf("%s, counts only %t: %d asks waiting, want %d (%+v)", test.name, countsOnly, counts.AsksWaiting, test.asksWaiting, counts)
+			}
+		}
+	}
 }
 
 func read(t *testing.T, pool *store.Pool, r inbox.Request) inbox.Page {

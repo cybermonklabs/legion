@@ -234,17 +234,20 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	if asks && st.counting && !atCut {
 		// A statement that counts reads the asks waiting on the reader and nothing of the others':
 		// the open asks on open issues (InboxOpenAsk, the part of the list's filter that reads no
-		// document and no project), whose person is the reader, whose turn is a person's and whose
-		// snooze, if any, is past. It reads the person through the issue alone, and the project
-		// only for an ask whose recipient and issue name nobody (AskedOfPersonLookup), so the asks
-		// that name their person spend no join on the document and the project; the newest reply
-		// is read only for the reader's own asks.
+		// document and no project), of the projects the viewer sees, as the list keeps them
+		// (ProjectVisible, with the document's project looked up rather than joined), whose
+		// person is the reader, whose turn is a person's and whose snooze, if any, is past. It
+		// reads the person through the issue alone, and the project only for an ask whose
+		// recipient and issue name nobody (AskedOfPersonLookup), so the asks that name their
+		// person spend no join on the document and the project; the newest reply is read only for
+		// the reader's own asks.
 		ctes = `
 	waiting_asks as materialized (
 		select ` + askType + ` as type
 		from asks a
 		left join issues i on i.key = a.issue_key` + inboxsql.LastReplyJoin + snoozeJoin + `
 		where ` + inboxsql.InboxOpenAsk + `
+		  and ` + inboxsql.ProjectVisible("coalesce(i.project_key, (select ar.project_key from artifacts ar where ar.id = a.artifact_id))", viewer()) + `
 		  and ` + inboxsql.AskedOfPersonLookup + ` = ` + login + `
 		  and ` + inboxsql.WaitingOnExpression + ` = 'human'
 		  and (` + snoozeColumn + ` is null or ` + snoozeColumn + ` <= now())
