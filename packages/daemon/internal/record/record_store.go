@@ -27,6 +27,9 @@ type Store interface {
 	// every per-fact read take, so a fact's cost does not grow with the done records a project
 	// keeps; a done record is read only by key (Issue, IssuesOf) or by tree (TreeIssues).
 	LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
+	// PublicationIssues is every issue of project that Dispatch does not show as done, with each
+	// done root an unfinished issue of its tree still names, by key.
+	PublicationIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
 	// IssuesOf is the record of each of keys that is an issue of project, by key, leaving out a key
 	// with no record; no keys read nothing.
 	IssuesOf(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]Issue, error)

@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/poolguard"
@@ -127,6 +128,10 @@ func (startup *startupState) startStoreLoops() {
 	// from, are filled the same way, by a fill with a progress row of its own; the listing reads them
 	// once `priority_members_order_fill.done` reads true (api.RunPriorityMembersOrderFill).
 	go api.RunPriorityMembersOrderFill(ctx, database)
+	// The merge window's decision journal and the Dispatch changes its evaluator journals are
+	// pruned in every process, whether or not its window runs, so a repository the window stopped
+	// reading, or a stack whose window never runs, keeps no row for ever (mergewindow.PruneJournal).
+	go mergewindow.RunJournalPrune(ctx, database.Pool, slog.Default())
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)

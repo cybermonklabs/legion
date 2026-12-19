@@ -1457,6 +1457,14 @@ func (c *Client) CheckSource(ctx context.Context, owner, repo string) (Source, e
 	return Source{InstallationID: installation.ID, AppSlug: installation.AppSlug}, nil
 }
 
+// AppID is the numeric id of the App this client signs as, 0 where its configuration names none.
+func (c *Client) AppID() int64 {
+	if c == nil {
+		return 0
+	}
+	return c.app.ID
+}
+
 // TokenScope is the shared rate-limit scope of a call made with token: its installation's when
 // this client minted the token, until the next mint after its expiry forgets it, and empty
 // otherwise, since nothing then says whose it is.
@@ -1465,6 +1473,19 @@ func (c *Client) TokenScope(token string) string {
 		return InstallationScope(minted.installation)
 	}
 	return ""
+}
+
+// RegisterInstallationToken makes token, a token of installation that this client did not mint,
+// such as a placeholder a credential broker released for that installation's token, scope its
+// calls as installation's (TokenScope) and count them under it, as a minted token's are, until
+// expires.
+func (c *Client) RegisterInstallationToken(token string, installation int64, expires time.Time) {
+	if c == nil || token == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.rememberTokenLocked(token, installation, expires)
 }
 
 func (c *Client) mintedToken(token string) (mintedToken, bool) {
@@ -1805,26 +1826,48 @@ func (c *Client) Dir(ctx context.Context, token, owner, repo, sha, dir string, k
 
 // CommitTree reads the root tree of a commit.
 func (c *Client) CommitTree(ctx context.Context, token, owner, repo, sha string) (string, error) {
+	commit, err := c.GitCommit(ctx, token, owner, repo, sha)
+	return commit.Tree, err
+}
+
+// GitCommit is a commit's root tree and its parents, as GitHub's git data names them.
+type GitCommit struct {
+	Tree    string
+	Parents []string
+}
+
+// GitCommit reads the root tree and the parents of a commit (`GET /repos/{owner}/{repo}/git/commits/{sha}`).
+func (c *Client) GitCommit(ctx context.Context, token, owner, repo, sha string) (GitCommit, error) {
 	if c == nil {
-		return "", ErrNoAppKey
+		return GitCommit{}, ErrNoAppKey
 	}
 	body, _, err := c.readRepositoryJSON(ctx, token, RepoPath(owner, repo)+"/git/commits/"+url.PathEscape(sha), owner+"/"+repo)
 	if err != nil {
-		return "", err
+		return GitCommit{}, err
 	}
 	var commit struct {
 		SHA  string `json:"sha"`
 		Tree struct {
 			SHA string `json:"sha"`
 		} `json:"tree"`
+		Parents []struct {
+			SHA string `json:"sha"`
+		} `json:"parents"`
 	}
 	if err := json.Unmarshal(body, &commit); err != nil {
-		return "", fmt.Errorf("decode commit tree: %w", err)
+		return GitCommit{}, fmt.Errorf("decode commit tree: %w", err)
 	}
 	if commit.SHA != sha || !commitSHA.MatchString(commit.Tree.SHA) {
-		return "", fmt.Errorf("commit %s: GitHub answered another commit or no whole root tree", sha)
+		return GitCommit{}, fmt.Errorf("commit %s: GitHub answered another commit or no whole root tree", sha)
 	}
-	return commit.Tree.SHA, nil
+	answer := GitCommit{Tree: commit.Tree.SHA, Parents: make([]string, len(commit.Parents))}
+	for i, p := range commit.Parents {
+		if !commitSHA.MatchString(p.SHA) {
+			return GitCommit{}, fmt.Errorf("commit %s: GitHub answered a parent that is no whole commit", sha)
+		}
+		answer.Parents[i] = p.SHA
+	}
+	return answer, nil
 }
 
 // DirFiles reads every file of a Dir listing (one blob read each, base64),
