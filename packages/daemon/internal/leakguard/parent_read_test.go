@@ -591,6 +591,7 @@ func TestTheParentIsReadWithNoCredential(t *testing.T) {
 // through a fork's parent either. The origin here serves the parent as acme/sample-project.git, so
 // the parent's history still counts as held and the push of a clean line passes.
 func TestTheParentIsReadAtTheOriginOfTheGuardsReadsWithNoCredential(t *testing.T) {
+	t.Parallel()
 	h := newForkHarness(t)
 	h.commit(t, h.clone, "parent-base.md", "the parent's push base names "+leakguardtest.RulesHost+"\n")
 	h.publishParentMain(t)

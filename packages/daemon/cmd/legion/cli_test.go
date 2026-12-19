@@ -455,6 +455,15 @@ func TestNoGuardOfTheseTestsReachesTheNetwork(t *testing.T) {
 	const unserved, served = "other-owner/invented-repo", "acme/widgets"
 	tlsTimeout := ghStandInHelp(help) + "case \" $* \" in\n" + ghVisibilityReadArgv + ")\n" +
 		"  echo 'Get \"https://api.github.com/repos/" + served + "\": net/http: TLS handshake timeout' >&2\n  exit 1;;\nesac\nexit 0\n"
+	// repository is a repository whose visibility a command's guard reads: its case's name, its
+	// slug, the whole stand-in gh (stub: ghStandInPrefix's, which answers every visibility read,
+	// unless the case fails those reads) and what the refusal names beside ls-remote's (says).
+	type repository struct {
+		name, slug, stub string
+		says             []string
+	}
+	unservedOwner := repository{name: "an unserved owner's repository", slug: unserved, stub: ghStandInPrefix(help)}
+	tlsFailure := repository{name: "gh fails its TLS handshake", slug: served, stub: tlsTimeout, says: []string{"there is no curl at " + leakguardtest.NoCurl}}
 	for _, legion := range []struct {
 		name string
 		// path is the program the gh wrapper runs as `legion gh`, and env what it runs with
@@ -473,44 +482,30 @@ func TestNoGuardOfTheseTestsReachesTheNetwork(t *testing.T) {
 			env   func(slug string) []string
 			stdin string
 			code  int
-			// unserved is whether the command's guard reads a repository of an owner the bundle
-			// holds no directory for.
-			unserved bool
+			// repositories are the repositories the command's guard reads, a case each.
+			repositories []repository
 		}{
 			{
-				name: "the shared check's visibility read", code: 1, unserved: true,
+				name: "the shared check's visibility read", code: 1, repositories: []repository{unservedOwner, tlsFailure},
 				args: func(slug string) []string { return append([]string{"gh"}, leakguard.VisibilityReadArgs(slug)...) },
 				env:  func(slug string) []string { return []string{leakguard.VisibilityReadVar + "=" + slug} },
 			},
 			{
-				name: "a guarded gh call", code: 2,
+				name: "a guarded gh call", code: 2, repositories: []repository{tlsFailure},
 				args: func(slug string) []string {
 					return []string{"gh", "pr", "create", "-R", slug, "--title", "a title the rules pass"}
 				},
 				env: func(string) []string { return nil },
 			},
 			{
-				name: "a pre-push", stdin: refusedRefDeletion, code: leakguard.StatusSetupFailure, unserved: true,
+				name: "a pre-push", stdin: refusedRefDeletion, code: leakguard.StatusSetupFailure, repositories: []repository{unservedOwner, tlsFailure},
 				args: func(slug string) []string {
 					return []string{"leak-check", "pre-push", "origin", "https://github.com/" + slug + ".git"}
 				},
 				env: func(string) []string { return nil },
 			},
 		} {
-			for _, tc := range []struct {
-				name, slug string
-				// stub is the whole stand-in gh: ghStandInPrefix's, which answers every visibility
-				// read, unless the case fails those reads.
-				stub string
-				// says is what the refusal names beside ls-remote's.
-				says []string
-			}{
-				{name: "an unserved owner's repository", slug: unserved, stub: ghStandInPrefix(help)},
-				{name: "gh fails its TLS handshake", slug: served, stub: tlsTimeout, says: []string{"there is no curl at " + leakguardtest.NoCurl}},
-			} {
-				if tc.slug == unserved && !command.unserved {
-					continue
-				}
+			for _, tc := range command.repositories {
 				t.Run(legion.name+": "+command.name+": "+tc.name, func(t *testing.T) {
 					program := legion.path(t)
 					stub := filepath.Join(t.TempDir(), "gh")
@@ -518,7 +513,7 @@ func TestNoGuardOfTheseTestsReachesTheNetwork(t *testing.T) {
 						t.Fatal(err)
 					}
 					wrappers, calls := t.TempDir(), filepath.Join(t.TempDir(), "git-calls")
-					if err := execfile.Write(filepath.Join(wrappers, "gh"), []byte("#!/bin/sh\nexec '"+program+"' gh \"$@\"\n"), 0o700); err != nil {
+					if err := execfile.Write(filepath.Join(wrappers, "gh"), []byte("#!/bin/sh\nexec "+shellprefix.Literal(program)+" gh \"$@\"\n"), 0o700); err != nil {
 						t.Fatal(err)
 					}
 					git := "#!/bin/sh\nprintf '%s\\n' \"$*\" >>" + shellprefix.Literal(calls) + "\n" +

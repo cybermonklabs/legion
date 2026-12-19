@@ -40,21 +40,9 @@ func legionBuildCandidate(src []byte) bool {
 	return bytes.Contains(src, []byte("build")) || bytes.ContainsRune(src, '\\')
 }
 
-// legionBuildsLinkingNoNetwork are the places a test of this module builds `legion` from
-// ./cmd/legion and links leakguardtest.NoNetworkLinked, alone or through
-// leakguardtest.LegionLinkFlags, each as its test file's path from the module root, "#", and the
-// function or package variable that makes the build. The guards of such a legion read through no
-// curl and ask no github.com with ls-remote (leakguardtest.NoCurl and NoGitHub), as this package's
-// test binary run as `legion` does (TestMain). Each build here makes a legion whose `legion gh` or
-// `legion leak-check` the tests run, whose guard would otherwise read GitHub wherever the read
-// through a test's stand-in gh fails, so the network would decide the test.
-var legionBuildsLinkingNoNetwork = []string{
-	"internal/leakguard/prepush_kit_test.go#buildLegion",
-	"internal/runtime/tmux/tmux_real_test.go#standins",
-}
-
-// legionBuildsReachingNoGuardRead are the other places a test of this module builds `legion` from
-// ./cmd/legion, each with why the legion it builds needs no such link. Three commands build a leak
+// legionBuildsReachingNoGuardRead are the places a test of this module builds `legion` from
+// ./cmd/legion that link no leakguardtest.NoNetworkLinked in the declaration that makes the build,
+// each with why the legion it builds needs no such link there. Three commands build a leak
 // guard that the link reaches and that reads GitHub: `legion gh` (runGh, answerVisibilityRead),
 // `legion leak-check` (runLeakCheckPrePush) and `legion git-credential` (readForkUpstream). The
 // daemon builds two more. One only resolves the shared check (internal/runtime/tmux's
@@ -64,6 +52,11 @@ var legionBuildsLinkingNoNetwork = []string{
 // the daemon and in tests that run the daemon's code in their own process, where no -X link reaches
 // it. The shim only reads the check's install (internal/shim, leakguard.Installed).
 var legionBuildsReachingNoGuardRead = map[string]string{
+	"cmd/legion/cli_test.go#legionBuildCommand": "it links the ldflags its caller names: legionBuild and " +
+		"startLegionBuild name legionLinkFlags, which composes leakguardtest.LegionLinkFlags and which the " +
+		"built-legion cases of TestNoGuardOfTheseTestsReachesTheNetwork hold, and goBuildLegion's callers, " +
+		"releaseBuild and TestVersionContractsPrintsTheBuildsEntriesAndItsOrder, name a release's stamps and run " +
+		"the legion they build as `legion version` alone",
 	"internal/runtime/sandbox/boundary_test.go#buildLegion": "it runs an issue pod's one init container alone, `legion " +
 		"workspace-init provision` (initRig.initialize), and the rig's PATH holds no `legion` for the clone's `!legion " +
 		"git-credential` helper to start",
@@ -82,15 +75,14 @@ var legionBuildsReachingNoGuardRead = map[string]string{
 }
 
 // Every place a test of this module builds `legion` from ./cmd/legion either links
-// leakguardtest.NoNetworkLinked or says why the legion it builds needs no link: a legion a test
-// builds has no other way to learn of an origin a test names (NoGitHub), so a build that runs
-// `legion gh` without the link asks github.com from the test whenever its guard reads with
-// ls-remote, and the network decides the test. The module's test files are walked,
-// the e2e build's included (legionBuildSites), and the check fails for a build in neither list,
-// for one listed as linking NoNetworkLinked that does not, and for a listed build the walk no
-// longer finds. cmd/legion's own builds go through legionBuildCommand, whose directory is its
-// caller's, so the walk reads them as builds of another module, and the built-legion cases of
-// TestNoGuardOfTheseTestsReachesTheNetwork hold legionBuild's link instead.
+// leakguardtest.NoNetworkLinked, alone or through leakguardtest.LegionLinkFlags, in the declaration
+// that makes the build, or says in legionBuildsReachingNoGuardRead why the legion it builds needs
+// no link there. A legion a test builds has no other way to learn of an origin a test names
+// (NoGitHub), so a build that runs `legion gh` without the link asks github.com from the test
+// whenever its guard reads with ls-remote, and the network decides the test. The module's test
+// files are walked, the e2e build's included (legionBuildSites), and the check fails for a build
+// that does neither, for a listed build that links, and for a listed build the walk no longer
+// finds.
 func TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead(t *testing.T) {
 	t.Parallel()
 	root := testcheckout.In(t, filepath.Join("..", ".."))
@@ -105,18 +97,16 @@ func TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead(t *testing.T) 
 	for _, site := range sites {
 		found[site.at] = true
 		_, says := legionBuildsReachingNoGuardRead[site.at]
-		switch links := slices.Contains(legionBuildsLinkingNoNetwork, site.at); {
-		case links && says:
-			t.Errorf("%s is in both legionBuildsLinkingNoNetwork and legionBuildsReachingNoGuardRead; keep it in the one that holds", site.at)
-		case links && !site.links:
-			t.Errorf("%s builds legion and links no leakguardtest.NoNetworkLinked, which legionBuildsLinkingNoNetwork says it links: a guard of that legion whose read through gh fails reads GitHub through curl or with ls-remote of github.com", site.at)
-		case !links && !says:
-			t.Errorf("%s builds legion: link leakguardtest.NoNetworkLinked into it and add it to legionBuildsLinkingNoNetwork, or add to legionBuildsReachingNoGuardRead why the legion it builds reaches no read of the leak guard", site.at)
+		switch {
+		case site.links && says:
+			t.Errorf("%s links leakguardtest.NoNetworkLinked, and legionBuildsReachingNoGuardRead says why it needs no link: remove it from legionBuildsReachingNoGuardRead", site.at)
+		case !site.links && !says:
+			t.Errorf("%s builds legion and links no leakguardtest.NoNetworkLinked: link it into the build, or add to legionBuildsReachingNoGuardRead why the legion it builds reaches no read of the leak guard", site.at)
 		}
 	}
-	for _, at := range slices.Concat(legionBuildsLinkingNoNetwork, slices.Sorted(maps.Keys(legionBuildsReachingNoGuardRead))) {
+	for _, at := range slices.Sorted(maps.Keys(legionBuildsReachingNoGuardRead)) {
 		if !found[at] {
-			t.Errorf("%s is listed as a build of legion, and the walk finds no build of legion there: remove it from its list, or name the place the build moved to", at)
+			t.Errorf("%s is in legionBuildsReachingNoGuardRead, and the walk finds no build of legion there: remove it, or name the place the build moved to", at)
 		}
 	}
 }
@@ -126,7 +116,11 @@ func TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead(t *testing.T) 
 // directory built as ".", an import path in gathered arguments, a method's call and an e2e file.
 // In cmd/legion, a "." build of another directory is left out only where its command's own
 // receiver takes that directory, so neither an unrelated command's Dir nor a shadowed receiver
-// hides a build of legion, and a "." that the walk cannot tie to one receiver keeps the build in.
+// hides a build of legion, and a "." that the walk cannot tie to one receiver keeps the build in:
+// a receiver passed to a call or returned is one, as an alias is. A variable that a var
+// declaration binds to the package's own checkout, in a function or the file, names that
+// checkout as one an assignment binds does. A CommandContext build of another directory is left
+// out as a Command build is, its context argument read as no argument of the command.
 // Noncandidate files need not parse, but a malformed candidate must refuse the walk.
 func TestTheLegionBuildWalkFindsEachShapeOfABuild(t *testing.T) {
 	t.Parallel()
@@ -255,6 +249,39 @@ func conditionalDir(src string, foreign bool) {
 	}
 	build.Run()
 }
+func appended(src string, builds []*exec.Cmd) []*exec.Cmd {
+	build := exec.Command("go", "build", "-o", "legion", ".")
+	build.Dir = src
+	return append(builds, build)
+}
+func handedOn(t *testing.T, src string) {
+	build := exec.Command("go", "build", "-o", "legion", ".")
+	build.Dir = src
+	inCheckout(t, build)
+	build.Run()
+}
+func returned(src string) *exec.Cmd {
+	build := exec.Command("go", "build", "-o", "legion", ".")
+	build.Dir = src
+	return build
+}
+func ownVarDir(t *testing.T) {
+	var dir = testcheckout.Dir(t)
+	build := exec.Command("go", "build", "-o", "legion", ".")
+	build.Dir = dir
+}
+var (
+	checkoutDir, _ = testcheckout.Find()
+)
+func ownPackageVar() {
+	build := exec.Command("go", "build", "-o", "legion", ".")
+	build.Dir = checkoutDir
+}
+func contextForeign(ctx context.Context, src string) {
+	build := exec.CommandContext(ctx, "go", "build", "-o", "git", ".")
+	build.Dir = src
+	build.Run()
+}
 `,
 		"internal/rig/rig_test.go": "package rig\n\n" +
 			"func standins() {\n\targs := []string{\"build\", \"-o\", \"legion\"}\n" +
@@ -327,6 +354,7 @@ func cyclicConst() { const (a = b; b = a); exec.Command("go", a, "./cmd/legion")
 	for _, name := range []string{
 		"explicitBeside", "gathered", "aliased", "reassigned", "findTuple", "contextBesideCommand", "commandBesideContext",
 		"runner.selectorReceiver", "helperBuilt", "conditionalDir",
+		"appended", "handedOn", "returned", "ownVarDir", "ownPackageVar",
 	} {
 		want = append(want, legionBuildSite{at: "cmd/legion/receivers_test.go#" + name})
 	}
@@ -421,7 +449,9 @@ func legionBuildSites(root string) ([]legionBuildSite, error) {
 // "build" and the package, as ./cmd/legion or an import path ending in /daemon/cmd/legion, or, in
 // cmd/legion itself, as "." unless every "." builds another directory (legionDotBuildsAreForeign).
 // It reads literals and scoped const references wherever they stand, since arguments can be
-// gathered before the call (standins).
+// gathered before the call (standins). The package's own checkout is a call of testcheckout's Dir
+// or Find, or a variable of the file that such a call binds, by an assignment or a var
+// declaration, in a function or at the file's top.
 func legionBuildsIn(file *ast.File, rel string) []legionBuildSite {
 	ofLegion := path.Dir(rel) == "cmd/legion"
 	leakguardtest := importName(file, leakguardtestPath)
@@ -440,6 +470,28 @@ func legionBuildsIn(file *ast.File, rel string) []legionBuildSite {
 		}
 		x, ok := sel.X.(*ast.Ident)
 		return ok && x.Name == testcheckout && (sel.Sel.Name == "Dir" || sel.Sel.Name == "Find")
+	}
+	ownDirs := map[*ast.Object]bool{}
+	ast.Inspect(file, func(node ast.Node) bool {
+		var bound ast.Expr
+		switch n := node.(type) {
+		case *ast.AssignStmt:
+			if len(n.Rhs) == 1 && isOwnCheckoutCall(n.Rhs[0]) {
+				bound = n.Lhs[0]
+			}
+		case *ast.ValueSpec:
+			if len(n.Values) == 1 && isOwnCheckoutCall(n.Values[0]) {
+				bound = n.Names[0]
+			}
+		}
+		if id, ok := bound.(*ast.Ident); ok && id.Obj != nil {
+			ownDirs[id.Obj] = true
+		}
+		return true
+	})
+	isOwnCheckout := func(expr ast.Expr) bool {
+		id, named := expr.(*ast.Ident)
+		return isOwnCheckoutCall(expr) || named && id.Obj != nil && ownDirs[id.Obj]
 	}
 	stringValue := legionConstStrings(file)
 	var sites []legionBuildSite
@@ -460,7 +512,7 @@ func legionBuildsIn(file *ast.File, rel string) []legionBuildSite {
 			}
 			return true
 		})
-		if build && (legion || ofLegion && dot && !legionDotBuildsAreForeign(decl, stringValue, isOwnCheckoutCall)) {
+		if build && (legion || ofLegion && dot && !legionDotBuildsAreForeign(decl, stringValue, isOwnCheckout)) {
 			sites = append(sites, legionBuildSite{at: rel + "#" + name, links: links})
 		}
 	}
@@ -504,22 +556,15 @@ type legionReceiver struct {
 // is a direct argument of an exec.Command, or of an exec.CommandContext after its context, whose
 // other arguments name the build verb; one identifier receives the call's command by a plain
 // assignment or declaration, and is assigned nothing else; and that identifier's Dir, assigned
-// once, names a directory other than the package's own checkout (ownCheckout, or a variable that
-// one of its calls bound). The identifier is the parser's lexical object, so a shadowed receiver is
-// another one. Any other "." keeps the declaration, and so does one with no such call: a gathered
-// argument list, a helper's command, a selector receiver, an alias, a reassigned receiver or a
-// command or Dir that a branch assigns leaves the build's directory unknown. A branch is the body
-// of an if, else, for, range, switch or select; a call of the command in an if's condition is none.
+// once, names a directory other than the package's own checkout (ownCheckout). The identifier is
+// the parser's lexical object, so a shadowed receiver is another one. Any other "." keeps the
+// declaration, and so does one with no such call: a gathered argument list, a helper's command, a
+// selector receiver, an alias, a reassigned receiver or a command or Dir that a branch assigns
+// leaves the build's directory unknown. An alias is a receiver bound to another name, put in a
+// composite literal, taken by &, passed to a call or returned, since the code it reaches can set
+// its Dir. A branch is the body of an if, else, for, range, switch or select; a call of the
+// command in an if's condition is none.
 func legionDotBuildsAreForeign(decl ast.Node, stringValue func(ast.Expr) (string, bool), ownCheckout func(ast.Expr) bool) bool {
-	ownDirVars := map[*ast.Object]bool{}
-	ast.Inspect(decl, func(node ast.Node) bool {
-		if n, ok := node.(*ast.AssignStmt); ok && len(n.Rhs) == 1 && ownCheckout(n.Rhs[0]) {
-			if id, ok := n.Lhs[0].(*ast.Ident); ok && id.Obj != nil {
-				ownDirVars[id.Obj] = true
-			}
-		}
-		return true
-	})
 	candidate := func(expr ast.Expr) (*ast.CallExpr, bool) {
 		for paren, ok := expr.(*ast.ParenExpr); ok; paren, ok = expr.(*ast.ParenExpr) {
 			expr = paren.X
@@ -593,8 +638,7 @@ func legionDotBuildsAreForeign(decl ast.Node, stringValue func(ast.Expr) (string
 				got := receiver(x.Obj)
 				got.dirs++
 				got.branch = got.branch || branch
-				id, named := r.(*ast.Ident)
-				got.ownDir = ownCheckout(r) || named && id.Obj != nil && ownDirVars[id.Obj]
+				got.ownDir = ownCheckout(r)
 			}
 		}
 		if len(rhs) == len(lhs) {
@@ -639,6 +683,13 @@ func legionDotBuildsAreForeign(decl ast.Node, stringValue func(ast.Expr) (string
 						if _, bound := builds[call]; !bound {
 							builds[call] = nil
 						}
+					}
+					for _, arg := range n.Args {
+						alias(arg)
+					}
+				case *ast.ReturnStmt:
+					for _, result := range n.Results {
+						alias(result)
 					}
 				case *ast.AssignStmt:
 					bind(n.Lhs, n.Rhs, branch)

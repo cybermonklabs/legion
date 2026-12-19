@@ -2130,6 +2130,7 @@ func TestConfigCheckNamesTheControllersOwnServiceAccount(t *testing.T) {
 // The check reads dispatch_token_transition_file as it reads dispatch_token_file.
 // A readable file passes. An unreadable file is refused with its key and reason, never its path.
 // Adding dispatch_token_file to that configuration is refused with both keys named.
+// The test keeps the name of the command's form before the CLI moved onto cobra, `legion start --check-config`, because a check outside this repository names the test.
 func TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState, fixtureenv.Unset).
 	legionState(t)
@@ -3529,7 +3530,7 @@ func TestPlainStateLeavesAMemoryUnitSettledAtNoArmOutOfTheMemoryLine(t *testing.
 	}
 }
 
-// The CLI must also read daemons that serve no `assignments` or `settings.projects.<KEY>.experiments`.
+// The documented rollback to an earlier release leaves this `legion` reading a daemon that serves no `assignments` and no `settings.projects.<KEY>.experiments`.
 // Every daemon from contract 49 serves each issue's draw in three memory fields.
 // The memory line counts those fields only when the issue has no `assignments`.
 // An issue with `assignments` must not have its memory fields counted a second time.
@@ -3600,12 +3601,14 @@ func TestPlainStateCountsTheMemoryLineFromTheMemoryFieldsOfADaemonThatServesNoAs
 // and role under the move that brings it back (api.StrandedClaim.Move), on one line however many
 // there are; with none the line says so.
 //
-// The state body omits each claim's suspender because plugins can reject keys outside their contract's schema.
-// strandedSuspenders reads it from the operator claim list with the bearer named by --operator-token-file.
-// Without that flag the command presents no bearer: a daemon of this release refuses the state read
-// itself, and a daemon of the release before serves the state and refuses the claim list, so a
-// released claim reads as suspended. The stand-in serves the state to every caller, as that earlier
-// daemon does, and the claim list to the operator's bearer alone.
+// The state body names no claim's suspender: every plugin parses it with the schema of its own
+// contract, and a plugin of an earlier contract refuses a key it does not know. So the command
+// reads the suspender from the operator claim list, presenting the token that
+// --operator-token-file names (strandedSuspenders). Without that flag the command presents no
+// bearer: a daemon of this release refuses the state read itself, and a daemon of the release
+// before serves the state and refuses the claim list, so a released claim reads as the suspended
+// worker it is. The stand-in serves the state to every caller, as that earlier daemon does, and
+// the claim list to the operator's bearer alone.
 //
 // Each case serves the record its stranded claims stand in: the daemon names a stranded claim
 // only on an issue it records, and every claim of an issue is on that issue's view (projection's

@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "legion_lib",
@@ -149,6 +149,11 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# The census of the module's test builds of legion: it is legion_builds_census_test's, whose data
+# is //packages/daemon:tree; legion_test skips it, so a change to the daemon outside legion_test's
+# data reaches that part alone.
+LEGION_BUILDS_CENSUS = ["TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead"]
+
 go_test(
     name = "legion_test",
     srcs = [
@@ -280,6 +285,10 @@ go_test(
         "workspace_init_steps_test.go",
         "workspace_init_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(LEGION_BUILDS_CENSUS),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "//:.github/go-release-targets.json",  # keep
         "//:.github/workflows/release.yaml",  # keep
@@ -289,8 +298,6 @@ go_test(
         # TestThePushStepsStopBoundIsTheStepsOwnBound reads the step's bound from it.
         "//packages/daemon:docker/githooks/prepush-check",  # keep
         "//packages/daemon:docker/jj",  # keep
-        # TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead walks every *_test.go in the module.
-        "//packages/daemon:tree",  # keep
         # The stand-in curl of the credential helper's and gh's tests serves
         # leakguard/testdata/fork-read/*.http (forkReadFixture).
         "//packages/daemon/internal/leakguard:all_files",  # keep
@@ -392,6 +399,24 @@ go_test(
         "@org_golang_x_net//http2/hpack",
         "@org_golang_x_sys//unix",
     ],
+)
+
+# The census walks every *_test.go of the daemon module in the tree of the files declared here
+# (source_tree, testcheckout): //packages/daemon:tree, every file under packages/daemon. It parses
+# them alone, running no go command and reaching no network, so it runs in the sandbox and its
+# passes are cached. Its own tags, not legion_test's: it runs none of the host go that takes
+# legion_test out of the sandbox, to the network and to x86_64's legs, so it runs in test-arm64.
+# keep
+go_test_part(
+    name = "legion_builds_census_test",
+    of = "legion_test",
+    args = [
+        "-test.run",
+        anchored(LEGION_BUILDS_CENSUS),
+    ],
+    data = ["//packages/daemon:tree"],
+    tags = [],
+    tools = ["source_tree"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
