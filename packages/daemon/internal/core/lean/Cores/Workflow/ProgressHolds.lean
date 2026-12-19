@@ -539,7 +539,7 @@ theorem review_holds_none :
     ((Workflow.reviewHandler reviewBeneath 300 approval).1.tasks.getD 0 default).state = TaskRunning := by
   refine ⟨?_, by decide +kernel, EngineWrite.reviewHandler _ _ _ (by decide +kernel)
     (by unfold RoundFresh; dsimp only; intro h; exact absurd h (by decide +kernel))
-    (fun hw => absurd hw (by decide +kernel)), by decide +kernel,
+    (fun hw _ => absurd hw (by decide +kernel)), by decide +kernel,
     by decide +kernel⟩
   intro t ht
   simp only [reviewBeneath, List.mem_singleton] at ht

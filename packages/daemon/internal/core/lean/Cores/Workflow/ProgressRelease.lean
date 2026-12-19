@@ -3,7 +3,7 @@ import Cores.Workflow.ReportRuleSettle
 import Cores.Workflow.C5Queue
 import Cores.Workflow.LackingOnce
 import Cores.Workflow.OwnHeadRead
-import Cores.Workflow.ProgressHeads
+import Cores.Workflow.ProgressJoinedHead
 
 /-!
 # The release lemmas: each next move is a move

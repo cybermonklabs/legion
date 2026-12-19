@@ -5226,7 +5226,7 @@ theorem reviewOnMain_rejoins :
     by decide +kernel, by decide +kernel, by decide +kernel⟩
   exact EngineWrite.reviewHandler _ _ _ (by decide +kernel)
     (by unfold RoundFresh; dsimp only; intro _ _ _ himpl; exact absurd himpl (by decide +kernel))
-    (fun hw => absurd hw (by decide +kernel))
+    (fun hw _ => absurd hw (by decide +kernel))
 
 
 /-! ## Every write, every act list, every fact and every run -/

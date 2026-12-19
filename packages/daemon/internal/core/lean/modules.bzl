@@ -1408,6 +1408,9 @@ MODULES = {
     "Cores.Workflow.ProgressHolds": [
         "Cores.Workflow.ProgressWrites",
     ],
+    "Cores.Workflow.ProgressJoinedHead": [
+        "Cores.Workflow.ProgressHeads",
+    ],
     "Cores.Workflow.ProgressKept": [
         "Cores.Workflow.ProgressPassHead",
         "Cores.Workflow.ProgressPassedNoMerge",
@@ -1431,7 +1434,7 @@ MODULES = {
         "Cores.Workflow.C5Queue",
         "Cores.Workflow.LackingOnce",
         "Cores.Workflow.OwnHeadRead",
-        "Cores.Workflow.ProgressHeads",
+        "Cores.Workflow.ProgressJoinedHead",
         "Cores.Workflow.ProgressRelease2",
         "Cores.Workflow.ReportRuleSettle",
     ],

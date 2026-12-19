@@ -1,0 +1,169 @@
+import Cores.Workflow.ProgressHeads
+
+/-!
+# The joined head of a task at its acceptance (`JoinedHeadKept`, INFRA-6532)
+
+The owner's sign-off of a task that implements nothing, at the acceptance that is its last recording place, writes the
+task's joined head as its passed head (LEGION 2026-12-19 06:55:33Z, `SignOffRules.passHead_signOff`). That head must not
+be empty: `acceptance_releases` (`ProgressRelease.lean`) took it as a premise. `JoinedHeadKept s` gives it: on a plan
+that attests, a task that implements nothing, whose last step place is an acceptance (`LastAccept`), past place 0, has
+a joined head, or waits for its first join (its join wait, with no run of its own).
+
+The field holds because Go joins a task before it runs (`moveTask`, `workflow/line.go:532-546`, `joinsNeeds` `:617-619`;
+every task with no implementer has a need, `noImplementer`, `plan/validate_steps.go:99-108`), takes only a join answer
+that names a head (`requeueJoin`, `workflow/task_copy.go:100, 108-110`), and keeps or writes a non-empty joined head with
+a passed head (`engine_transition.go:150-158`). The copy's writes carry these as premises (`Fact.lean`, ProgressProof's
+ruling (B), 2026-12-19). Two moves out of a join wait remain named gaps of kind G (`EngineWrite.engineMove`,
+`EngineWrite.reviewHandler`): the routes below show what each would break.
+-/
+
+namespace Workflow
+namespace Progress
+namespace JoinedHead
+
+/-- The last step place of `u`'s line is an acceptance: a step place (`Heads.stepPlaced`, neither the retro nor the
+merge) at index `j` whose phase is accepting, after which no step place comes. It reads `u`'s line alone. -/
+def LastAccept (u : Task) : Prop :=
+  ∃ j < u.line.length, Heads.stepPlaced (u.line.getD j default) = true ∧
+    (u.line.getD j default).phase = Accepting ∧
+    ∀ k < u.line.length, Heads.stepPlaced (u.line.getD k default) = true → k ≤ j
+
+/-- `u` is a task the field reads, on a plan whose attests is `a`: the plan attests, `u` implements nothing and its last
+step place is an acceptance. It reads `a` and `u`'s line alone. -/
+def Reads (a : Bool) (u : Task) : Prop := a = true ∧ implements u = false ∧ LastAccept u
+
+/-- `u` keeps the field on a plan whose attests is `a`: where the field reads it and it stands past place 0, it has a
+joined head or waits for its join. -/
+def JGt (a : Bool) (u : Task) : Prop := Reads a u → u.«at» ≠ 0 → u.joinedHead ≠ "" ∨ u.wait = WaitJoin
+
+/-- A task of `s` with a run has started, and where the field reads it, it has a joined head. -/
+def RunJ (a : Bool) (s : State) : Prop :=
+  ∀ r ∈ s.runs, ∀ u ∈ s.tasks, u.id = r.task → ¬ Unstarted u ∧ (Reads a u → u.joinedHead ≠ "")
+
+/-- **The invariant.** Every task with no implementer has a need (the plan contract); a task with a run has started,
+and has a joined head where the field reads it; and every task keeps `JGt`. -/
+def JoinedHeadKept (s : State) : Prop :=
+  (∀ u ∈ s.tasks, implements u = false → u.needs ≠ []) ∧ RunJ s.attests s ∧ ∀ u ∈ s.tasks, JGt s.attests u
+
+/-- `u`, a task of `s`, as the field reads it: on a plan that attests, where `u` implements nothing, its last step place
+is an acceptance and it stands past place 0, it has a joined head or waits for its first join with no run of its own. -/
+def JG (s : State) (u : Task) : Prop :=
+  s.attests = true → implements u = false → LastAccept u → u.«at» ≠ 0 →
+    u.joinedHead ≠ "" ∨ (u.wait = WaitJoin ∧ ∀ r ∈ s.runs, r.task ≠ u.id)
+
+/-- The invariant gives `JG` of each task. -/
+theorem jg_of_kept {s : State} (h : JoinedHeadKept s) {u : Task} (hu : u ∈ s.tasks) : JG s u := by
+  intro ha hi hl h0
+  rcases h.2.2 u hu ⟨ha, hi, hl⟩ h0 with hj | hw
+  · exact Or.inl hj
+  · by_cases hj : u.joinedHead = ""
+    · exact Or.inr ⟨hw, fun r hr hid => (h.2.1 r hr u hu hid.symm).2 ⟨ha, hi, hl⟩ hj⟩
+    · exact Or.inl hj
+
+/-! ## The named gaps' routes -/
+
+namespace Routes
+
+/-- The owner's acceptance. -/
+def acceptStep : LineStep :=
+  { (default : LineStep) with phase := Accepting, role := Architect, claim := "LEG-9/architect", type := "acceptance",
+                              owner := true }
+
+/-- `x` implements nothing, needs `a`, and its line is a review that attests `a`, then the owner's acceptance. Started
+at its review, it waits for its first join: no joined head, no run. -/
+def firstJoin : Task :=
+  { (default : Task) with
+    id := "x", line := [ReviewHandler.reviewStep, acceptStep], «at» := 1, state := TaskRunning, wait := WaitJoin,
+    needs := ["a"], joinAttempt := 1 }
+
+/-- An attesting plan: `a` implements, passed at `a1` (`ReviewHandler.inputA`); `x` waits for its first join; the
+issue's own pull request, of `x`, is open at `a1`; `a`'s implementer ran entry 1 and `x` has no run. -/
+def fjState : State :=
+  { (default : State) with
+    issue := "LEG-9", tree := "LEG-9", generation := 2, owner := "LEG-9/architect", attests := true,
+    pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "a1", number := 9, task := "x" },
+    tasks := [ReviewHandler.inputA, firstJoin],
+    runs := [{ (default : Run) with
+               task := "a", place := 1, role := Implementer, claim := "LEG-9/impl", entry := 1, given := true }] }
+
+/-- A request for changes on the pull request at `a1`, by the App, not under the reviewer's claim, fresh. -/
+def fjReview : ReviewFact :=
+  { task := "x", pull := 0, state := DecisionChangesRequested, decides := true, head := "a1", body := "a is wrong",
+    byApp := true, byReviewer := false, answered := false, earlierByTime := false, hasId := true, fresh := true,
+    refusal := "", refusalLasts := false, inRound := true, entryStands := false }
+
+end Routes
+
+open Routes in
+/-- **Route of the first join's gap (`EngineWrite.reviewHandler`, `roundSettle`).** A request for changes on a task
+that waits for its first join, with no run of its own, moves it to its attestation wait with no joined head: the
+handler's one-input branch (`engineRejectedAttestation`, the decision at `a`'s passed head) writes a fail at entry 0 (no
+reviewer run: `entryRun`'s default; Go's `entryRunIn` gives the zero run too, `workflow/engine_workers.go:201-210`), and
+`engineReturnAttested` returns `a` and makes `x` wait for its attestation over its join wait (`engineWait`). The
+handler's premises before the gap hold (`LoadedState`, `RoundFresh`); `x` keeps `JG` before and breaks it after. A task
+the settle rejoined at its reviewer is not this case: it has a run, and the joined head its rejoin kept stays
+(ClassifyJoinWait 2026-12-19, trigger (2a)). Classified SHARED (2026-12-19): Go takes this path, and its settle then
+skips `x` once `a` passes again (`core/workflow/attest.go:1026-1027`); the fix recommended to LEGION rejoins a task that
+waits for its attestation with no joined head once its inputs pass again. -/
+theorem fj_moves :
+    LoadedState (fjState.tasks.getD 1 default) ∧ RoundFresh fjState "x" ∧
+      (fjState.tasks.getD 1 default).wait = WaitJoin ∧ (∀ r ∈ fjState.runs, r.task ≠ "x") ∧
+      JG fjState (fjState.tasks.getD 1 default) ∧
+      (Workflow.reviewHandler fjState 200 fjReview).1.attests = true ∧
+      ((Workflow.reviewHandler fjState 200 fjReview).1.tasks.getD 1 default).wait = WaitAttestation ∧
+      ((Workflow.reviewHandler fjState 200 fjReview).1.tasks.getD 0 default).state = TaskRunning ∧
+      ¬ JG (Workflow.reviewHandler fjState 200 fjReview).1
+        ((Workflow.reviewHandler fjState 200 fjReview).1.tasks.getD 1 default) := by
+  refine ⟨by decide +kernel, ?_, by decide +kernel, by decide +kernel, by unfold JG LastAccept; decide +kernel,
+    by decide +kernel, by decide +kernel, by decide +kernel, by unfold JG LastAccept; decide +kernel⟩
+  unfold RoundFresh
+  intro _ _ _ _ himp
+  exact absurd himp (by decide +kernel)
+
+namespace Routes
+
+/-- `x` as the engine's move leaves it where it stands, its join wait cleared. -/
+def stayed : Task := { firstJoin with wait := "", joinUnqueued := false }
+
+/-- The state `x`'s move leaves. -/
+def stayedState : State := { moveWrite fjState 1 stayed false with runningAgents := fjState.runningAgents }
+
+end Routes
+
+open Routes in
+/-- **Route of `engineMove`'s gap (`(taskAt s i).wait ≠ WaitJoin`).** Without the gap, `engineMove` takes `x` out of its
+first join wait where it stands (the move that stays, `EngineMoveAhead`'s first case): every other premise holds, and
+`x`, waiting for nothing with no joined head at its review, breaks `JG`. The owner's sign-off of an acceptance-first task
+before its join (ClassifyJoinWait's trigger (1)) is refused on a plan that attests by the head premises already: it moves
+past the acceptance, so the head the move keeps must be recorded (`HeadRecordedAt`), and the head it may write there is
+the joined head, empty; on a plan that does not attest `JG` asks nothing. Go's `transition` reaches a task that waits for
+its join only through that sign-off and the review handler (ClassifyJoinWait 2026-12-19), so the gap is a guard for
+every other trigger of the move. -/
+theorem joinWaitMove_breaks :
+    1 < fjState.tasks.length ∧
+      stayed = { taskAt fjState 1 with «at» := stayed.«at», state := stayed.state, wait := stayed.wait,
+                                       pass := stayed.pass, passedHead := stayed.passedHead,
+                                       joinedHead := stayed.joinedHead, joinUnqueued := false } ∧
+      stayed.pass = (taskAt fjState 1).pass ∧ stayed.passedHead = (taskAt fjState 1).passedHead ∧
+      EngineMoveAhead (taskAt fjState 1) stayed ∧ ¬ HeadRecordedAt stayed ∧
+      ¬ isDone stayed = true ∧ ¬ Unstarted (taskAt fjState 1) ∧
+      ¬ ((taskAt fjState 1).state = TaskPassed ∨ isDone (taskAt fjState 1) = true) ∧
+      (stayed.state = TaskRunning ∧ stayed.wait = "" ∧ (stepAt stayed stayed.«at»).2 = true) ∧
+      stayed.joinedHead = (taskAt fjState 1).joinedHead ∧
+      (taskAt fjState 1).wait = WaitJoin ∧ JG fjState (taskAt fjState 1) ∧
+      stayedState.tasks.getD 1 default = stayed ∧ stayedState.attests = true ∧ stayedState.runs = fjState.runs ∧
+      ¬ JG stayedState stayed := by
+  refine ⟨by decide +kernel, by decide +kernel, rfl, rfl, Or.inl (by decide +kernel),
+    not_headRecordedAt_one _ rfl rfl, by decide +kernel, by unfold Unstarted; decide +kernel, by decide +kernel,
+    ⟨rfl, rfl, by decide +kernel⟩, rfl, rfl, by unfold JG LastAccept; decide +kernel, by decide +kernel,
+    by decide +kernel, by decide +kernel, by unfold JG LastAccept; decide +kernel⟩
+
+end JoinedHead
+end Progress
+end Workflow
+
+/-- info: 'Workflow.Progress.JoinedHead.fj_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.JoinedHead.fj_moves
+
+/-- info: 'Workflow.Progress.JoinedHead.joinWaitMove_breaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.JoinedHead.joinWaitMove_breaks

@@ -686,13 +686,14 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   another issue's branch (`engine_phase_start.go:151-170`, `steps.go:563-575`). Go rewrites the running steps in the
   same write (`moveTask`, `workflow/line.go:559-563`). The joined head of a task that implements nothing it keeps, or
   writes as the head its pass records (`SetJoinedHeads` beside `SetPassedHead`, `engine_transition.go:150-158`, never
-  empty, `record/attestations.go:248`). **Named gap (kind G): no move of a task out of its join wait.** Go's transition
-  can move a task that waits for its join (the owner's sign-off of a task whose acceptance is its first step; a GitHub
-  review of a task rejoined at its reviewing step), leaving its joined head empty (FactNext 2026-12-19,
-  `infra-6532-progress-b/scratch/FactNext/JoinWaitMove.md`; ClassifyJoinWait pending); the proposed Go guard:
-  `transition` refuses a move where the walk waits for its join, as `attestation.go:339-342` refuses one for its wait.
-  The route showing the old move breaks `JoinedHeadKept` is `JoinedHead.joinWaitMove_breaks`
-  (`ProgressJoinedHead.lean`). -/
+  empty, `record/attestations.go:248`). **Named gap (kind G): no move of a task out of its join wait.** Its trigger is
+  the owner's sign-off of a task whose acceptance is its first step, before its join (ClassifyJoinWait 2026-12-19,
+  `origin/infra-6532/classify-join-wait` 949fac16, trigger (1)): unreachable today, `acceptedRoleOn` fails it
+  (`engine_acceptance.go:327-333`, `:329-330`), reachable on a plan that does not attest once LEGION's sign-off change
+  a83289d2 lands, where the move leaves the joined head empty. LEGION ruled 11:10:53Z: `signOffRefusal` refuses a
+  sign-off while the task waits for the join of its needs, writing no sign-off mark; this premise goes by its theorem
+  when that change merges. The review handler's triggers are `reviewHandler`'s. The route showing the old move breaks
+  `JoinedHeadKept` is `JoinedHead.joinWaitMove_breaks` (`ProgressJoinedHead.lean`). -/
   | engineMove (s : State) (i : Nat) (t : Task) (merger : Bool) (ra : List AgentOccupant) : i < s.tasks.length →
       t = { taskAt s i with «at» := t.«at», state := t.state, wait := t.wait, pass := t.pass,
                             passedHead := t.passedHead, joinedHead := t.joinedHead, joinUnqueued := false } →
@@ -755,22 +756,34 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   a passed task stands in done and no round of it is judged, and moves as Go's `transition` does, its start handed
   off): the decision written on the reviewer's row, then the round settled. LEGION 2026-12-18 08:34Z, item (9). The
   reviewed task's state is a state the loader gives (`LoadedState`); the starts the write hands off are left owed to
-  the fact (`handedOff`). **Named gap (kind G), as `engineMove`'s**: Go's `transition` can move a task that waits for
-  its join out of its wait (a GitHub review of a task rejoined at its reviewing step, FactNext 2026-12-19,
-  `infra-6532-progress-b/scratch/FactNext/JoinWaitMove.md` case 2; ClassifyJoinWait pending); under the proposed guard
-  a refused move rolls the fact back and an outcome that moves nothing writes no task, so the handler of a task that
-  waits for its join leaves the tasks as they are. -/
+  the fact (`handedOff`). A request for changes on a task the settle rejoined at its reviewer is applied as Go applies it
+  (ClassifyJoinWait 2026-12-19, `origin/infra-6532/classify-join-wait` 949fac16, trigger (2a), SHARED): `returnAttested`
+  writes the attestation wait over the join wait (`engineReturnAttested`, `engineWait`; Go `attestation.go:257,
+  331-345`), the joined head the rejoin kept stays, and the core's settle rejoins it at the input's next pass (`settle`'s
+  rejoin of an attester whose work does not stand; Go `core/workflow/attest.go:1026-1031`, `corerun/workflowcore/
+  carry.go:818-831`). Pending with LEGION: an approval after such a rejoin may pass the task on its reviewer's
+  pre-rejoin report, which `carry.go:818-831` keeps. An approval moves no task that waits (trigger (2b), UNREACHABLE:
+  `approveAttestation` answers false while any wait stands, Go `attestation.go:177`, the copy's `Review.lean`
+  `approveAttestation`). **Named gap (kind G), the first join**: a request for changes on a task that waits for its
+  first join, with no run of its own, moves it to its attestation wait with no joined head (`JoinedHead.fj_moves`,
+  `ProgressJoinedHead.lean`). Classified SHARED (2026-12-19): Go takes the same path (`entryRunIn`'s zero run,
+  `engine_workers.go:201-210`), and its settle then skips the task once its inputs pass again (`core/workflow/
+  attest.go:1026-1027`); the fix recommended to LEGION rejoins a task that waits for its attestation with no joined head
+  once its inputs pass again. Until that ruling the handler of such a task leaves the tasks as they are. -/
   | reviewHandler (s : State) («at» : Core.Time) (v : ReviewFact) :
       LoadedState (s.tasks.getD (taskIndex s.tasks v.task).1 default) → RoundFresh s v.task →
       ((s.tasks.getD (taskIndex s.tasks v.task).1 default).wait = WaitJoin →
+        (∀ r ∈ s.runs, r.task ≠ (s.tasks.getD (taskIndex s.tasks v.task).1 default).id) →
         (Workflow.reviewHandler s «at» v).1.tasks = s.tasks) →
       EngineWrite s (Workflow.reviewHandler s «at» v).1 (handedOff s (Workflow.reviewHandler s «at» v).1) []
   /-- The engine's settle of a task's review round on the row the record holds (`roundSettle`): the task's state is
-  one the loader gives (`LoadedState`), and the starts it hands off are left owed to the fact (`handedOff`). The named
-  gap of `reviewHandler`: of a task that waits for its join it writes no task. -/
+  one the loader gives (`LoadedState`), and the starts it hands off are left owed to the fact (`handedOff`). As
+  `reviewHandler`: the named gap of the first join, of a task that waits for its join with no run of its own it writes
+  no task. -/
   | roundSettle (s : State) («at» : Core.Time) (task : String) (before : Round) (said : String) (answered : Bool) :
       LoadedState (s.tasks.getD (taskIndex s.tasks task).1 default) → RoundFresh s task →
       ((s.tasks.getD (taskIndex s.tasks task).1 default).wait = WaitJoin →
+        (∀ r ∈ s.runs, r.task ≠ (s.tasks.getD (taskIndex s.tasks task).1 default).id) →
         (roundSettle s «at» task before said answered).1.tasks = s.tasks) →
       EngineWrite s (roundSettle s «at» task before said answered).1
         (handedOff s (roundSettle s «at» task before said answered).1) []
