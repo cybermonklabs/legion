@@ -790,6 +790,11 @@ theorem KeepsStarts.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice
   ok_unfold [Workflow.moveOn]
   repeat' keeps_step
 
+theorem KeepsStarts.reenterReview {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
+    KeepsStarts a (reenterReview x ti) := by
+  ok_unfold [Workflow.reenterReview]
+  repeat' keeps_step
+
 theorem KeepsStarts.settlePass {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (settlePass x) := by
   ok_unfold [Workflow.settlePass]
   repeat' keeps_step

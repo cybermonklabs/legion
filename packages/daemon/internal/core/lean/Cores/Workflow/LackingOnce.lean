@@ -772,7 +772,8 @@ structure Low (sa sb : State) : Prop where
   evidence : sb.evidence = sa.evidence
   runs : ∀ r ∈ sa.runs, ∃ r' ∈ sb.runs, r'.task = r.task ∧ r'.place = r.place
 
-/-- A task the last pass returns on `sb` it returns on `sa`. -/
+/-- A task the last pass returns on `sb` it returns on `sa`; whether its own pull request moved after its pass reads
+the task alone (`pullMovedAfterPass`). -/
 theorem returnsLacking_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : returnsLacking sb t = true) :
     returnsLacking sa t = true := by
   unfold returnsLacking at hl ⊢
@@ -780,18 +781,22 @@ theorem returnsLacking_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : retu
   simp only [Bool.and_eq_true, Bool.or_eq_true] at hl ⊢
   obtain ⟨hA, hE⟩ := hl
   refine ⟨hA, ?_⟩
-  rcases hE with hE | ⟨hi, hu⟩
-  · exact Or.inl (readLacksInput_low h.tasks h.evidence t hE)
-  · exact Or.inr ⟨hi, unreadable_low h.tasks h.evidence h.runs t hu⟩
+  rcases hE with (hE | ⟨hi, hu⟩) | ⟨hi, hm⟩
+  · exact Or.inl (Or.inl (readLacksInput_low h.tasks h.evidence t hE))
+  · exact Or.inl (Or.inr ⟨hi, unreadable_low h.tasks h.evidence h.runs t hu⟩)
+  · exact Or.inr ⟨hi, hm⟩
 
 /-- A task the last pass rejoins on `sb` it rejoins on `sa`. -/
 theorem rejoinsUnread_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : rejoinsUnread sb t = true) :
     rejoinsUnread sa t = true := by
   unfold rejoinsUnread at hl ⊢
   rw [h.attests, h.lingers] at hl
-  simp only [Bool.and_eq_true] at hl ⊢
+  simp only [Bool.and_eq_true, Bool.or_eq_true] at hl ⊢
   obtain ⟨hA, hu⟩ := hl
-  exact ⟨hA, unreadable_low h.tasks h.evidence h.runs t hu⟩
+  refine ⟨hA, ?_⟩
+  rcases hu with hu | hm
+  · exact Or.inl (unreadable_low h.tasks h.evidence h.runs t hu)
+  · exact Or.inr hm
 
 /-! ## The last pass leaves no return and no rejoin for the next -/
 

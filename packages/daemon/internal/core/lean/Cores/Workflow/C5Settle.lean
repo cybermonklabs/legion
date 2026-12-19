@@ -484,6 +484,11 @@ theorem AddsOwes.rejoinAttester {a x : Stepping} {ti : Nat} (h : AddsOwes a x) :
   ok_unfold [Workflow.rejoinAttester]
   repeat' adds_step
 
+theorem AddsOwes.reenterReview {a x : Stepping} {ti : Nat} (h : AddsOwes a x) :
+    AddsOwes a (reenterReview x ti) := by
+  ok_unfold [Workflow.reenterReview]
+  repeat' adds_step
+
 /-- No step record a step ends with is `stopped` (`NoStop`): `endingOf` ends a step passed, failed or unset. -/
 theorem endingOf_not_stopped (s : State) (t : Task) (stands : Phase) (row : Row) (entry : Run) :
     (endingOf s t stands row entry).2.result ≠ ResultStopped := by

@@ -816,6 +816,10 @@ main (`returnLacking`, `Step.lean`). INFRA-3570. -/
 def unreadable (s : State) (t : Task) : Bool :=
   inputsDone s.tasks t && (readInputs s t).2 && !readStands s t && !(latestRunAt s.runs t.id t.«at»).2
 
+/-- A passed task whose own pull request moved cannot finish at the old joined head. -/
+def pullMovedAfterPass (t : Task) : Bool :=
+  ownHeadCovered t && t.pullState != "" && t.pullHead != t.joinedHead
+
 /-- Go's `queueAttestationRead`, main's (`workflow/attestation.go:1003-1027` at 22fa0ba1): the ancestry read of `t`'s
 head, asked where its needs are done and no read of its own current head stands for the inputs it needs now
 (`readStands`), once in a step. A head is read once for those inputs: a read that stands answers for them, whether it

@@ -2533,7 +2533,7 @@ theorem input_entered {input : Task} (hrep : e.kind = EventReport ∧ Taken s e.
       ⟨ha, original, ho, hid, (lastImplementation_line hline).symm⟩
     rcases hrep with hrep | hs
     · exact Or.inl ⟨hrep.1, hrep.2, Or.inr (Or.inl hE)⟩
-    · exact Or.inr (Or.inr (Or.inr (Or.inr ⟨hs, Or.inr (Or.inr hE)⟩)))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr ⟨hs, Or.inr (Or.inr (Or.inl hE))⟩)))
 
 /-- A task written at the first index of its id, which it keeps, stands there. -/
 theorem stands_put' {l : List Task} {i : Nat} {x : Task} (hti : taskIndex l (l.getD i default).id = (i, true))
@@ -2762,12 +2762,39 @@ theorem Ok.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {
        rw [happ.2]
        exact ⟨hti, hmo⟩)
 
-/-- Each task the settle can move on is, by the event, to enter the place after its own: the tasks that
-run and wait for their attestation, on a plan that attests and does not linger. -/
+/-- The review of the task at `ti` of `st` enters again, by the event, at the task's own place: an entry of the event
+(R13's stale-pass rerun, LEGION 2026-12-18 08:34Z). -/
+def ReentersAgain (s : State) (e : Event) (st : Stepping) (ti : Nat) : Prop :=
+  C5Frames.DistinctTasks s → taskIndex st.s.tasks (st.s.tasks.getD ti default).id = (ti, true) ∧
+    C5Frames.EnteredByEvent s e (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
+
+set_option maxHeartbeats 2000000 in
+theorem Ok.reenterReview {st : Stepping} {ti : Nat} (h : Ok s e A st) (hre : ReentersAgain s e st ti) :
+    Ok s e A (reenterReview st ti) := by
+  unfold Workflow.reenterReview
+  dsimp only
+  split
+  · have hl : C5Frames.Linked s { st.s.tasks.getD ti default with wait := "" } :=
+      C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl
+    have hu : Ok s e A { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := "" } } :=
+      ok_update h (C5Frames.lines_putTask h.lines hl)
+    have he : Ok s e A
+        (enter { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := "" } }
+          { st.s.tasks.getD ti default with wait := "" } false default "" default) := by
+      refine Ok.enter hu hl (fun hd => (hre hd).2) ?_
+      intro hd
+      exact ⟨ti, stands_put (hre hd).1 rfl⟩
+    exact ok_update he he.lines
+  · exact h
+
+/-- Each task the settle can move on is, by the event, to enter the place after its own, and each review it can enter
+again is to enter its own place: the tasks that run and wait for their attestation, on a plan that attests and does
+not linger. -/
 def SettleOK (s : State) (e : Event) (st : Stepping) : Prop :=
   C5Frames.DistinctTasks s → (st.s.tasks.map (·.id)).Nodup ∧
     (st.s.attests = true → st.s.lingers = false → ∀ T ∈ st.s.tasks, T.state = TaskRunning →
-      T.wait = WaitAttestation → C5Frames.EnteredByEvent s e T.id (T.«at» + 1))
+      T.wait = WaitAttestation → C5Frames.EnteredByEvent s e T.id (T.«at» + 1) ∧
+        C5Frames.EnteredByEvent s e T.id T.«at»)
 
 set_option maxHeartbeats 1000000 in
 theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
@@ -2824,16 +2851,24 @@ theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
       rw [hxn]
       refine ⟨by rw [← hxn]; exact SettleFrame.taskIndex_nodup hxN hxl, ?_⟩
       rw [hT] at hr hw ⊢
-      exact hwait hg'.1 hg'.2 _ (by simp [List.getD_eq_getElem?_getD, hstl]) hr hw
+      exact (hwait hg'.1 hg'.2 _ (by simp [List.getD_eq_getElem?_getD, hstl]) hr hw).1
+    have hre : ReentersAgain s e x n := by
+      intro _
+      rw [hxn]
+      refine ⟨by rw [← hxn]; exact SettleFrame.taskIndex_nodup hxN hxl, ?_⟩
+      rw [hT] at hr hw ⊢
+      exact (hwait hg'.1 hg'.2 _ (by simp [List.getD_eq_getElem?_getD, hstl]) hr hw).2
     repeat' split
     all_goals refine ⟨_, rfl, ?_, fun _ => ?_⟩
     all_goals first
       | exact hx
       | exact Ok.rejoinAttester hx hev hsa hsl
       | exact Ok.moveOn hx hmv
+      | exact Ok.reenterReview hx hre
       | exact hxi'.skip
       | exact SettleFrame.rejoin_step hxi'
       | exact SettleFrame.move_step hxi' hS hxl hxN hr hw _ _ _ (SettleFrame.endingOf_task _ _ _ _ _)
+      | exact SettleFrame.reenter_step hxi' hS hxl hxN hr hw (SettleFrame.review_of_guard (by assumption))
   · try dsimp only
     repeat' split
     all_goals refine ⟨_, rfl, ?_, fun hd' => absurd hd' hd⟩
@@ -2841,6 +2876,7 @@ theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
       | exact hx
       | exact Ok.rejoinAttester hx hev hsa hsl
       | exact Ok.moveOn hx (fun hd' => absurd hd' hd)
+      | exact Ok.reenterReview hx (fun hd' => absurd hd' hd)
 
 /-- A pass of the settle keeps `SettleOK`: each task it leaves running and waiting for its attestation is one its
 input held so (`SettleWaits.waits_pass`), so a later pass moves on only a task the settle's input could. -/
@@ -3077,9 +3113,12 @@ theorem taken_ok (hT : Taken s e.report) (he : e.kind = EventReport) :
   simp only [C5Reach.ids] at hid
   refine ⟨by rw [hid]; exact hd, fun ha hl T hT' hs hwt => ?_⟩
   rcases hw T hT' hs hwt with ⟨t0, ht0, hid0, hat, hs0, hw0⟩ | ⟨hid0, hat⟩
-  · exact Or.inl ⟨he, hT, Or.inr (Or.inr ⟨hok.settings.1 ▸ ha, hok.settings.2 ▸ hl, t0, ht0, hid0, hs0, hw0,
-      by rw [hat]⟩)⟩
-  · exact Or.inl ⟨he, hT, Or.inl ⟨hid0, Or.inl (by rw [hat])⟩⟩
+  · exact ⟨Or.inl ⟨he, hT, Or.inr (Or.inr (Or.inl ⟨hok.settings.1 ▸ ha, hok.settings.2 ▸ hl, t0, ht0, hid0, hs0,
+      hw0, by rw [hat]⟩))⟩,
+      Or.inl ⟨he, hT, Or.inr (Or.inr (Or.inr ⟨hok.settings.1 ▸ ha, hok.settings.2 ▸ hl, t0, ht0, hid0, hs0, hw0,
+        by rw [hat]⟩))⟩⟩
+  · exact ⟨Or.inl ⟨he, hT, Or.inl ⟨hid0, Or.inl (by rw [hat])⟩⟩,
+      Or.inl ⟨he, hT, Or.inl ⟨hid0, Or.inr (Or.inr (Or.inr hat))⟩⟩⟩
 
 theorem report_good (he : e.kind = EventReport) : Good s e (report s e.«at» e.report).2 := by
   rcases report_cases s e.report with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
@@ -3791,7 +3830,9 @@ made again, and the tasks whose own head's read lacks an input return (`doc.go`,
 theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (settle s t).2 := by
   have h0 : Ok s e s.applied { s, effects := [], «at» := t } := ok_initAt t (by rw [he]; decide)
   have h1 := Ok.settleAttestations h0 (fun hd => ⟨hd, fun ha hl T hT hs hw =>
-    Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inl ⟨ha, hl, T, hT, rfl, hs, hw, rfl⟩⟩)))⟩) (Or.inr he)
+    ⟨Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inl ⟨ha, hl, T, hT, rfl, hs, hw, rfl⟩⟩))),
+      Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inr (Or.inr (Or.inr ⟨ha, hl, T, hT, rfl, hs, hw, rfl⟩))⟩)))⟩⟩)
+    (Or.inr he)
   have h2 := Ok.endOverRuns (starting := none) h1 (Or.inl he)
   have h3 := Ok.releaseHeldRetro h2 he fun hd => by
     rw [endOverRuns_tasks]

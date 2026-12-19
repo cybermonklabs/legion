@@ -5455,6 +5455,16 @@ theorem keeps_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Not
     · exact keeps_end hg _
     · exact hk rfl
 
+/-- A review entered again starts its step (`SettleFrame.reenter_starts_of`), so it emits; where its task is not its
+id's first or stands at no review, it leaves the stepping. -/
+theorem keeps_reenterReview (i : Nat) (st : Stepping) (ti : Nat) : KeepsAt i st (reenterReview st ti) := by
+  by_cases hc : taskIndex st.s.tasks (st.s.tasks.getD ti default).id = (ti, true) ∧
+      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.phase = Reviewing
+  · obtain ⟨l, hl, f, hf, -⟩ := SettleFrame.reenter_starts_of st ti hc.1 hc.2
+    exact ⟨l, hl, fun h0 => by subst h0; simp at hf⟩
+  · rw [SettleFrame.reenterReview_of_not st ti hc]
+    exact KeepsAt.refl i st
+
 theorem KeepsAt.grows {i : Nat} {a b : Stepping} (h : KeepsAt i a b) : Grows a b := by
   obtain ⟨m, hm, -⟩ := h
   exact ⟨m, hm⟩
@@ -5472,6 +5482,7 @@ theorem pass_grows (st : Stepping) : Grows st (settlePass st) := by
       | exact ⟨_, rfl, hx⟩
       | exact ⟨_, rfl, hx.trans (keeps_rejoinAttester 0 _ _).grows⟩
       | exact ⟨_, rfl, hx.trans (keeps_moveOn 0 _ _ _ _ _).grows⟩
+      | exact ⟨_, rfl, hx.trans (keeps_reenterReview 0 _ _).grows⟩
 
 /-- The settle of the attestations only appends effects. -/
 theorem settle_grows (st : Stepping) : Grows st (settleAttestations st) :=
@@ -5494,6 +5505,7 @@ theorem pass_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i defau
       | exact ⟨_, rfl, hx⟩
       | exact ⟨_, rfl, hx.step (keeps_rejoinAttester i _ _)⟩
       | exact ⟨_, rfl, hx.step (keeps_moveOn i _ _ _ _ _)⟩
+      | exact ⟨_, rfl, hx.step (keeps_reenterReview i _ _)⟩
 
 /-- The settle, its pass repeated until a pass changes nothing, keeps a task waiting for its attestation, or makes it
 done, unless it emits: a pass that emitted nothing kept it so, and the next pass starts from it so. -/
@@ -6209,6 +6221,10 @@ theorem Al.leftFrom {st : Stepping} {t : Task} {d : Int64} (h : Al L st) : Al L 
   ok_unfold [Workflow.leftFrom]
   repeat' al_step
 
+theorem Al.reenterReview {st : Stepping} {ti : Nat} (h : Al L st) : Al L (reenterReview st ti) := by
+  ok_unfold [Workflow.reenterReview]
+  repeat' al_step
+
 theorem Al.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
     (h : Al L st) : Al L (returnInput st id place why c) := by
   ok_unfold [Workflow.returnInput]
@@ -6720,8 +6736,8 @@ end
 
 /-- What the settle of the attestations does to the stepping `pre` it settles into `out` (doc.go rule 17, "Last,
 whatever r moved, the attestations settle"): it only appends effects, and each task is as `pre` left it, made done,
-or, waiting for attestation or not implementing, waits for attestation or has its run ended or its attester
-rejoined by an emitted effect. -/
+or, waiting for attestation or not implementing, waits for attestation or has its run ended, its attester rejoined, or
+its review's start owed or held again (R13's stale-pass rerun, LEGION 2026-12-18 08:34Z) by an emitted effect. -/
 def SettleFacts (pre : Stepping) (out : State × List Effect) : Prop :=
   out.1.tasks.map (·.id) = pre.s.tasks.map (·.id) ∧
   ∃ m, out.2 = pre.effects ++ m ∧
@@ -6730,7 +6746,9 @@ def SettleFacts (pre : Stepping) (out : State × List Effect) : Prop :=
          (((pre.s.tasks.getD j default).wait = WaitAttestation ∨ implements (pre.s.tasks.getD j default) = false) ∧
           ((out.1.tasks.getD j default).wait = WaitAttestation ∨
            ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (pre.s.tasks.getD j default).id) ∨
-                    (f.kind = EffectJoin ∧ f.join.task = (pre.s.tasks.getD j default).id)))
+                    (f.kind = EffectJoin ∧ f.join.task = (pre.s.tasks.getD j default).id) ∨
+                    ((f.kind = EffectOweTask ∨ f.kind = EffectAwaitAgent ∨ f.kind = EffectAwaitChildren) ∧
+                      f.owe.task = (pre.s.tasks.getD j default).id)))
 
 theorem settleFacts_of {pre : Stepping} {out : State × List Effect} (hS : Settles pre out)
     (hN : (pre.s.tasks.map (·.id)).Nodup) : SettleFacts pre out := by

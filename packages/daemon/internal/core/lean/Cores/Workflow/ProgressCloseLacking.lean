@@ -551,6 +551,11 @@ theorem settleFix_keeps (s : State) («at» : Core.Time) (hN : (s.tasks.map (·.
       (settleFix s «at»).s.lingers = s.lingers :=
   ⟨(SettleFrame.settled_settle { s, effects := [], «at» := «at» } hN).2.2.1, (ok_settleFix s «at»).settings⟩
 
+/-- The settle's stepping keeps the input's task contract. -/
+theorem settleFix_contract (s : State) («at» : Core.Time) (hc : Rows.Contract s) :
+    Rows.Contract (settleFix s «at»).s :=
+  contract_of_lines hc (settleFix_keeps s «at» hc.1).1 (ok_settleFix s «at»).lines
+
 /-- **One more pass of the settle changes nothing of the settle's stepping**: the settle repeats its pass until a pass
 changes nothing (`SettleFixpoint.settle_fixpoint`). -/
 theorem settleFix_fixpoint (s : State) («at» : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
@@ -619,7 +624,8 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
         (stepAt (Z.s.tasks.getD j default) (firstAttesting (Z.s.tasks.getD j default))).2 = false) ∧
       (SettleAttest.MovesOn Z.s (Z.s.tasks.getD j default) →
         SettleAttest.GateRead (Z.s.tasks.getD j default) ∧
-          ¬ SettleAttest.GateOpen Z.s (Z.s.tasks.getD j default)) := by
+          ¬ SettleAttest.GateOpen Z.s (Z.s.tasks.getD j default)) ∧
+      ¬ SettleAttest.ReentersReview Z.s (Z.s.tasks.getD j default) := by
   obtain ⟨m, -, hR⟩ := SettleAttest.settle_rule Z hN ha hl
   have hout : ∀ k, (settlePass Z).s.tasks.getD k default = Z.s.tasks.getD k default := fun k => by
     rw [hfix]
@@ -634,6 +640,12 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
     · have h := congrArg Task.pass ((hR k hk).2.1 hr hok).1
       rw [hout] at h
       simp [SettleAttest.Rejoined] at h
+  have noReenter : ∀ k, k < Z.s.tasks.length →
+      ¬ SettleAttest.ReentersReview Z.s (Z.s.tasks.getD k default) := by
+    intro k hk hr
+    have h := (SettleAttest.reenters_after_pass Z hN ha hl k hk hr).2.1
+    rw [hout k] at h
+    exact h hr.1.2.1
   -- no task the rule moves on where its gate is not read, or opens where the pass reaches it
   have noMove : ∀ k, k < Z.s.tasks.length → SettleAttest.MovesOn Z.s (Z.s.tasks.getD k default) →
       SettleAttest.GateRead (Z.s.tasks.getD k default) ∧
@@ -643,13 +655,14 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
     by_cases hg : SettleAttest.GateRead (Z.s.tasks.getD k default)
     · exact ⟨hg, fun ho => movedOn_ne ((hR k hk).2.2.1 hmv (Or.inr ho)).2 hrun (hout k)⟩
     · exact absurd (hout k) (movedOn_ne ((hR k hk).2.2.1 hmv (Or.inl hg)).2 hrun)
-  refine ⟨fun hp hc => ?_, noRej j hj, fun hmv => ?_⟩
+  refine ⟨fun hp hc => ?_, noRej j hj, ?_, noReenter j hj⟩
   · have h := congrArg Task.state ((hR j hj).1 hp hc)
     rw [hout] at h
     simp only at h
     rw [hp] at h
     exact absurd h (by decide)
-  · obtain ⟨hg, hno⟩ := noMove j hj hmv
+  · intro hmv
+    obtain ⟨hg, hno⟩ := noMove j hj hmv
     refine ⟨hg, fun ho => hno ?_⟩
     -- the finish of `Z` makes no task done: the rule would leave such a task done, and the pass left it as `Z` had it
     have hfin : SettleAttest.finishedTasks Z.s = Z.s.tasks := by
@@ -680,7 +693,7 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
         have hkl : k < (finishAttested Z).s.tasks.length := by rw [hlenF]; omega
         have hS := hL.2.2.2.2.2.1 k hkl
         rw [← ih (by omega)]
-        obtain ⟨hs1, -, hs3⟩ := hS
+        obtain ⟨hs1, -, -, hs3⟩ := hS
         by_cases hr : SettleAttest.RejoinsIdle Z.s (Z.s.tasks.getD k default) ∨
             SettleAttest.RejoinsWaiting Z.s (Z.s.tasks.getD k default)
         · exact (hs1 hr).2 (noRej k (by omega) hr)
@@ -691,7 +704,7 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
             have h2 := Rows.taskIndex_nodup hN hj
             rw [hid] at h1
             omega
-          · exact hs3 hr hm
+          · exact hs3 hr hm (noReenter k (by omega))
     rw [hstay j (Nat.le_refl j)]
     have hK : SettleAttest.Keeps3 Z.s (finishAttested Z).s :=
       SettleAttest.finishRounds_inv (fun y => SettleAttest.Keeps3 Z.s y.s)

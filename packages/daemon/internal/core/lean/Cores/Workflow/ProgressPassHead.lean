@@ -914,6 +914,11 @@ theorem Ph.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : 
   ok_unfold [Workflow.enter]
   repeat' ph_step
 
+/-- Re-entering a review changes no evidence, including when the person's held approval is restored. -/
+theorem Ph.reenterReview {st : Stepping} {ti : Nat} (h : Ph st) : Ph (reenterReview st ti) := by
+  ok_unfold [Workflow.reenterReview]
+  repeat' ph_step
+
 theorem Ph.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Ph st) :
     Ph (moveOn st ti c n w) := by
   ok_unfold [Workflow.moveOn]

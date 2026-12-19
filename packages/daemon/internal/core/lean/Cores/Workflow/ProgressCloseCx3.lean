@@ -29,12 +29,6 @@ open Stalls
 
 /-! ## An attester that implements failed itself at its current head (`FailedAtHead`) -/
 
-/-- `PullMovedAfterPass` reads an open attesting task, a task of the state, so it is decided over the state's tasks. -/
-instance (s : State) : Decidable (PullMovedAfterPass s) :=
-  decidable_of_iff (∃ t ∈ s.tasks, OpenAttesting s t ∧ onMain t = false ∧
-      (t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true) ∧
-      readStands s t = true ∧ t.pullState ≠ "" ∧ t.pullHead ≠ t.joinedHead)
-    ⟨fun ⟨t, _, h⟩ => ⟨t, h⟩, fun ⟨t, h⟩ => ⟨t, h.1.1, h⟩⟩
 
 /-- `selfStale`, its test's evidence a fail of `a` at `h1`, `a`'s passed head. -/
 def selfFail : State :=

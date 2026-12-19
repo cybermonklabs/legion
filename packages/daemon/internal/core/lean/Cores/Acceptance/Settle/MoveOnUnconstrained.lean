@@ -141,7 +141,8 @@ theorem junkOut_is_not_a_settle :
   have hL : ∀ k, k < 1 →
       ¬ (RejoinsIdle completeCase.s (completeCase.s.tasks.getD k default) ∨
         RejoinsWaiting completeCase.s (completeCase.s.tasks.getD k default)) ∧
-      ¬ SettleAttest.MovesOn completeCase.s (completeCase.s.tasks.getD k default) := by decide +kernel
+      ¬ SettleAttest.MovesOn completeCase.s (completeCase.s.tasks.getD k default) ∧
+      ¬ ReentersReview completeCase.s (completeCase.s.tasks.getD k default) := by decide +kernel
   have key : SettleChain completeCase junkOut → False := by
     intro hc
     obtain ⟨-, -, -, -, -, l, hl, hf⟩ := (chain_left hc (fun k hk => hL k (by rw [hlen] at hk; exact hk))).2

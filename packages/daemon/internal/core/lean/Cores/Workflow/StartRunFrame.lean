@@ -508,6 +508,10 @@ theorem Rf.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : Ste
   ok_unfold [Workflow.moveOn]
   repeat' rf_step
 
+theorem Rf.reenterReview {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (reenterReview st ti) := by
+  ok_unfold [Workflow.reenterReview]
+  repeat' rf_step
+
 theorem Rf.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
     (h : Rf X G st) : Rf X G (returnInput st id place why c) := by
   ok_unfold [Workflow.returnInput]

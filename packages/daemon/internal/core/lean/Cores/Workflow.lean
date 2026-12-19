@@ -188,6 +188,10 @@ import Cores.Workflow.Faults.FinishOwed
 import Cores.Workflow.Faults.StaleJoinUnrejoined
 import Cores.Workflow.Faults.AttestationReleasable
 import Cores.Workflow.LackingOnce
+import Cores.Workflow.PullHeadRules
+import Cores.Workflow.Witnesses.PullHead
+import Cores.Workflow.Faults.PullMovedStays
+import Cores.Workflow.Faults.ApprovalBehindWaits
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

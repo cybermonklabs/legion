@@ -617,7 +617,8 @@ theorem fixRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv 
     exact closeMoved_joined _
   exact ⟨hR.length.trans (by rw [ht, List.length_map]), fun j => (hmZA j).trans (hR.moved j),
     hR.evidence.trans hev, hR.attests.trans hat, hR.lingers.trans hli, hR.outOfWorkflow.trans hoo,
-    fun j ha p r => (hrows j ha p r).trans (by rw [hrw]), settleFix_fixpoint s «at» (nodup_of_inv hs)⟩
+    fun j ha p r => (hrows j ha p r).trans (by rw [hrw]), settleFix_contract s «at» hs.1.1,
+    settleFix_fixpoint s «at» (nodup_of_inv hs)⟩
 
 /-- `HeldBlocked` reads the tasks, the held starts, the running steps, the generation and the issue's architect alone. -/
 theorem heldBlocked_congr {a b : State} (ht : b.tasks = a.tasks) (hw : b.agentWaiters = a.agentWaiters)
@@ -732,16 +733,6 @@ theorem closeProgress_step : CloseProgressKept step := by
     -- `Workflow.Progress.Stalls.finishedAttester_stalls`, `Workflow.Witnesses.ReachFinishedOnMain.route_stalls` (on
     -- main) and `route_off_main_stalls` (off main)
     sorry
-  by_cases h5 : PullMovedAfterPass (closeFact step s «at» mid post)
-  · -- SHARED stall: Pull request moved after the pass; review approved behind the head. After-cutover PR: pull moved
-    -- after its pass and the approval re-entry (`infra-6532/pull-moved-after-pass`). Reached by:
-    -- `Workflow.Progress.Stalls.pullMoved_stalls`
-    sorry
-  by_cases h6 : ApprovalNotAtHead (closeFact step s «at» mid post)
-  · -- SHARED stall: Pull request moved after the pass; review approved behind the head. After-cutover PR: pull moved
-    -- after its pass and the approval re-entry (`infra-6532/pull-moved-after-pass`). Reached by:
-    -- `Workflow.Progress.Stalls.approvalNotAtHead_stalls`
-    sorry
   by_cases h7 : TesterMissingAttestationHead (closeFact step s «at» mid post)
   · -- SHARED stall: Attestation-head scope. After-cutover PR: attestation-head scope (`infra-6532/attest-head-scope`).
     -- Reached by: `Workflow.Progress.Stalls.attestHeadScope_stalls`
@@ -771,7 +762,7 @@ theorem closeProgress_step : CloseProgressKept step := by
   · -- GAP: SelfCovered. Closed by: the self-cover invariant over every engine write, proved on infra-6532/progress (05e22ad4: ProgressSelfCoveredStep10.runFacts_selfCovered, with KeptAll.frame in ProgressKeptAll.lean), ported to #10082 after the cutover
     sorry
   exact close_progress reaches s «at» mid post hs hX hS hM hK
-    ⟨fun t ht h => h1 ⟨t, ht, h⟩, fun t ht h => h2 ⟨t, ht, h⟩, h3, h4, h5, h6, h7, h8, h9,
+    ⟨fun t ht h => h1 ⟨t, ht, h⟩, fun t ht h => h2 ⟨t, ht, h⟩, h3, h4, h7, h8, h9,
       Classical.not_not.mp h10, h11, h12, h13⟩ hR
 
 /-- info: 'Workflow.Progress.Close.close_progress' depends on axioms: [propext, Classical.choice, Quot.sound] -/

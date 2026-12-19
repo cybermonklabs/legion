@@ -790,6 +790,22 @@ theorem KeepsDone.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} 
          rw [getD_default_of_le (by omega)] at hc
          exact hc (by decide))
 
+/-- A review entered again: its task's wait is ended, it enters, and only the entered rows can then change. -/
+theorem KeepsDone.reenterReview {a x : Stepping} {ti : Nat} (h : KeepsDone a x) :
+    KeepsDone a (reenterReview x ti) := by
+  by_cases hc : taskIndex x.s.tasks (x.s.tasks.getD ti default).id = (ti, true) ∧
+      (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).1.phase = Reviewing
+  · rw [SettleFrame.reenterReview_of_index x ti hc.1 hc.2]
+    have hti : ti < x.s.tasks.length := by
+      have := SettleFrame.taskIndex_bound (l := x.s.tasks) (id := (x.s.tasks.getD ti default).id) (by rw [hc.1])
+      rwa [hc.1] at this
+    have hput : KeepsDone a
+        { x with s.tasks := putTask x.s.tasks ti { x.s.tasks.getD ti default with wait := "" } } :=
+      KeepsDone.put h rfl rfl rfl (TaskOK.congr (h.task ti) rfl rfl)
+    exact KeepsDone.enter hput (EnterOK.congr (KeepsDone.fresh_at h hti) rfl rfl)
+  · rw [SettleFrame.reenterReview_of_not x ti hc]
+    exact h
+
 /-- One failed input's return: its task written running at its last implementation step, then entered. -/
 theorem KeepsDone.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carried : Handoff} {id : String}
     (h : KeepsDone a p) : KeepsDone a (returnInputStep p t row carried id) := by
