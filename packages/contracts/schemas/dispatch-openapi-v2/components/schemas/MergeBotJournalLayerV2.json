@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "commit": {
+      "type": "string"
+    },
+    "head": {
+      "type": "string"
+    },
+    "number": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "number",
+    "head",
+    "commit"
+  ],
+  "type": "object"
+}

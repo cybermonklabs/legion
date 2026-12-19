@@ -212,8 +212,8 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		"PullRequestCommitMessages": true, "ScanCommitCheckRuns": true,
 		"Ref": true, "RepositoryInstallation": true, "RequestDeadline": true, "SecondaryUntil": true,
 		"TokenScope": true, "UpdateCheckRunOutput": true,
-		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "DispatchWorkflow": true, "MergeBase": true,
-		"DispatchStagingWorkflow": true, "CancelWorkflowRun": true, "CheckRunAnnotationMessages": true,
+		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "CheckRunAnnotationMessages": true,
+		"AppID": true, "GitCommit": true, "SquashMergePullRequest": true, "MergePullRequestAsync": true, "MergeRequestStatus": true,
 	}
 	noActionsItems := func([]byte) (int, int, error) { return 0, 0, nil }
 	minting := []struct {
@@ -239,10 +239,6 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		}},
 		{"RepositoryChecksToken", "checks", "write", func(ctx context.Context, c *Client) error {
 			_, _, err := c.RepositoryChecksToken(ctx, "acme", "web")
-			return err
-		}},
-		{"RepositoryActionsWriteToken", "actions", "write", func(ctx context.Context, c *Client) error {
-			_, _, err := c.RepositoryActionsWriteToken(ctx, "acme", "web")
 			return err
 		}},
 		{"RepositoryContentsToken", "contents", "read", func(ctx context.Context, c *Client) error {

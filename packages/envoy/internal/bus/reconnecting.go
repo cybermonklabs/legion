@@ -85,8 +85,9 @@ func Reconnecting(err error) error {
 // at the loss of its connection. Subscribe alone keeps the durable bind's own bound.
 type namedRequests struct {
 	nats.JetStreamContext
-	conn      *nats.Conn
-	unwatched bool
+	conn             *nats.Conn
+	bucketCreateWait time.Duration
+	unwatched        bool
 }
 
 func (j namedRequests) connection() *nats.Conn { return j.conn }
@@ -96,11 +97,20 @@ func (j namedRequests) connection() *nats.Conn { return j.conn }
 // (namedRequests). Every legacy JetStream context this package builds is built here; a caller
 // outside the package that sends requests through its own context builds it here too.
 func JetStreamOn(conn *nats.Conn, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
+	return jetStreamOn(conn, 0, opts...)
+}
+
+// jetStreamOn builds a context with named requests. A nonzero bucketCreateWait sets MaxWait
+// and enables raw copied-bucket creates. That caller uses the default API subject prefix.
+func jetStreamOn(conn *nats.Conn, bucketCreateWait time.Duration, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
+	if bucketCreateWait != 0 {
+		opts = append(opts, nats.MaxWait(bucketCreateWait))
+	}
 	js, err := conn.JetStream(opts...)
 	if err != nil {
 		return nil, err
 	}
-	return namedRequests{JetStreamContext: js, conn: conn}, nil
+	return namedRequests{JetStreamContext: js, conn: conn, bucketCreateWait: bucketCreateWait}, nil
 }
 
 // namedJetStream is js, a context a caller handed this package, with its requests named
@@ -339,6 +349,19 @@ func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
 func (j namedRequests) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
 	return namedCall(j, requestContext(opts), func() (*nats.StreamInfo, error) {
 		return j.JetStreamContext.AddStream(cfg, opts...)
+	})
+}
+
+// createStream names the error of a copied bucket's STREAM.CREATE, including when the
+// underlying context offers only the legacy AddStream. Either send is made through namedCall, as
+// every other request of j is, so the loss of j's connection ends a create still in flight
+// (watchedRequest).
+func (j namedRequests) createStream(cfg *nats.StreamConfig) (streamCreateOutcome, error) {
+	return namedCall(j, context.Background(), func() (streamCreateOutcome, error) {
+		if j.bucketCreateWait != 0 {
+			return requestStreamCreate(j.conn, j.bucketCreateWait, cfg)
+		}
+		return createStream(j.JetStreamContext, cfg)
 	})
 }
 
