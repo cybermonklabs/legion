@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -9,6 +9,7 @@ import { afterFrameAndTasks, nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
 import type { ArtifactBlock, Ask, Comment, IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
+import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { artifact, issueDetails, SPEC_SLUG, specRef } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
 import { framesByHand, TWO_THREADS, waitInAct } from "../outline-fixtures";
@@ -48,6 +49,13 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   for (const stub of stubs) stub.mockRestore();
+});
+
+// The views' rows and the outline's draw their words through the shared engine, which loads
+// lazily: a load a row's mount starts can land after that row's body, outside `act`, so the file
+// loads the engine before its first row.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
 });
 
 /** The plan and the Verification document of the issue the cases draw (`verifiedIssue`), beside
