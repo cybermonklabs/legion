@@ -212,6 +212,26 @@ func AuthorCredentialIsSQL(column, param string) string {
 	return `coalesce((` + namesCredentialSQL(column) + `) and ` + authorNameSQL(column) + ` = ` + actingCredentialSQL(param) + `, false)`
 }
 
+// CredentialSQL is the stored side of that comparison as a value: the credential a node's
+// `made_by` column records, as the jsonb AuthorCredentialIsSQL compares the bound one with
+// (authorNameSQL), and null for a stored author that names no credential (namesCredentialSQL),
+// which that comparison reads by no credential. A value kept apart for each credential is keyed by
+// it, as one kept for each author is keyed by AuthorSQL: the backlink count's worker stores each
+// credential's part of an issue's count under it (refs, backlink_worker.go). Bound as the acting
+// credential, the value is read by AuthorCredentialIsSQL as that credential and by AuthorIsSQL as
+// no author, since it carries no author beside the four fields.
+func CredentialSQL(column string) string {
+	return `case when ` + namesCredentialSQL(column) + ` then ` + authorNameSQL(column) + ` end`
+}
+
+// BoundCredentialSQL is the bound side of that comparison: the credential bound at param
+// (ActingCredential) as AuthorCredentialIsSQL compares it, its four fields with the author taken
+// off, so a read finds the value kept for its reader's credential by it, and a credential that
+// binds null names none.
+func BoundCredentialSQL(param string) string {
+	return actingCredentialSQL(param)
+}
+
 // NamesCredential reports whether a recorded actor names a credential at all: an id, an owner or
 // a workload. It is the test a run's owner is held to beside model.Actor.SameCredential (api's
 // goingRunIsTheCallers), as AuthorCredentialIsSQL holds it in SQL (namesCredentialSQL): the
