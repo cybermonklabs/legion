@@ -109,7 +109,8 @@ export function useAskThreadRead({
   // no party to a private project's document ask as an ask that does not exist: such a reader sees
   // the thread as the host's list row holds it now. The result is built here because TanStack
   // keeps a failed refetch's error, which neither `select`, run on data alone, nor `placeholderData`,
-  // shown only while a query is pending, can replace.
+  // shown only while a query is pending, can replace; and it is cast because a spread of the query
+  // result's union with its status fields overridden fits no single variant of that union.
   if (initialThread === undefined || !answeredMissing(threadQuery.error)) return threadQuery;
   return {
     ...threadQuery,
