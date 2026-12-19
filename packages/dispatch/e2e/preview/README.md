@@ -110,7 +110,8 @@ the copy that way: the same people read these INFRA issues in production.
   done
   ```
 
-- `OMP_SESSION_ID`, the session the Jobs report to.
+- `OMP_SESSION_ID` (else `DISPATCH_SESSION_ID`, else `PI_SESSION_ID`), the session the Jobs
+  report to.
 - `TAILSCALE_API_KEY` for `serve`, a key that may create tagged auth keys.
 - `dispatch` signed in, and `bun`, for `copy`.
 

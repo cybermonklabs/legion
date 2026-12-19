@@ -84,6 +84,16 @@ const fixtures: Record<string, unknown> = {
       },
       replies: [],
     },
+    // A key at the start of a line inside a code block: JSON writes the newline before it as `\n`.
+    {
+      message: {
+        author: { id: "s-2", kind: "session" },
+        body: `the key:\n\`\`\`\n${canary}\n\`\`\``,
+        created_at: "2026-01-01T00:00:06Z",
+        id: "66666666-6666-4666-8666-666666666666",
+      },
+      replies: [],
+    },
   ],
   projects: [{ key: "INFRA", name: "Infrastructure" }],
 };
@@ -198,6 +208,7 @@ test("the copy writes the issue at its key, as its people and sessions, and send
     "ask: credential shape": 1,
     "comment: author visibility": 1,
     "comment: credential shape": 1,
+    "message: credential shape": 1,
   });
   expect(summary.issues["INFRA-2"].refused).toEqual([]);
 });

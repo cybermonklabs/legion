@@ -71,6 +71,8 @@ const scope: Scope = await Bun.file(values.scope).json();
 // imported only once that names the preview (local-instance.ts imports it after the harness
 // starts for the same reason).
 process.env.PLAYWRIGHT_BASE_URL = new URL(values.preview).origin;
+// A deployed run's E2E_AGENT_TOKEN would replace the harness's `e2e-token` in e2e/api.ts.
+delete process.env.E2E_AGENT_TOKEN;
 const api = await import("../api");
 
 const keyRule = /^([A-Z][A-Z0-9]{1,9})-([1-9][0-9]*)$/;
@@ -164,9 +166,11 @@ function admitted(key: string, kind: string, item: object): boolean {
   return false;
 }
 
-/** Every write of the copy: `send(body, writer)`, unless the body or its actor holds a
- *  credential's shape, which is counted as `<kind>: credential shape` and sent nowhere. The check
- *  reads the whole write, so no field of it can skip the check. */
+/** Every write of the copy: `send(body, writer)`, unless a string anywhere in the body or its
+ *  actor holds a credential's shape, which is counted as `<kind>: credential shape` and sent
+ *  nowhere. The walk reads every value of the write, so no field can skip the check, and it tests
+ *  each string as written: JSON's escapes would put a letter (`\n`, `\t`) before a key that starts
+ *  a line, and the pattern's left boundary would then miss it. */
 async function written<B extends object, T>(
   key: string,
   kind: string,
@@ -175,7 +179,12 @@ async function written<B extends object, T>(
   send: (body: B, writer: Writer) => Promise<T>
 ): Promise<T | undefined> {
   const actor = "actor" in writer ? writer.actor : undefined;
-  if (CREDENTIAL.test(JSON.stringify({ actor, body }))) {
+  let shaped = false;
+  JSON.stringify({ actor, body }, (_, value: unknown) => {
+    if (typeof value === "string" && CREDENTIAL.test(value)) shaped = true;
+    return value;
+  });
+  if (shaped) {
     count(tally(key).left_out, `${kind}: credential shape`);
     return undefined;
   }
