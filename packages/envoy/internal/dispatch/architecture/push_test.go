@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -304,16 +305,7 @@ func TestAPushWorkerStoppedByCloseSaysWhichPushesNoImportCovered(t *testing.T) {
 		t.Fatalf("the push's import held in its blob read cost %d head lookups; want 1: it looked the head up before the hold", heads-before)
 	}
 	// Close ends the held read by cancelling its request, and waits for the worker.
-	closed := make(chan struct{})
-	go func() {
-		importer.Close()
-		close(closed)
-	}()
-	select {
-	case <-closed:
-	case <-time.After(30 * time.Second):
-		t.Fatal("Close did not return within 30s of a push's import held in its blob read; want it to end the import and wait for the worker")
-	}
+	testwait.Returns(t, "Close to return after ending the push's held import and waiting for its worker", importer.Close)
 
 	if left := pendingPushes(importer); left != 0 {
 		t.Fatalf("%d sources hold pushes after Close; want none", left)
@@ -537,7 +529,7 @@ func TestAPushDuringAWorkersLastLookIsNotLost(t *testing.T) {
 }
 
 // pushFixture is GitHub's push event as the webhook's fixtures hold it (packages/envoy/scripts).
-const pushFixture = "../../../scripts/fixtures/github/push.json"
+const pushFixture = "../../../scripts/fixtures/github/recorded/push.json"
 
 // pushBus is the way a push of GitHub's reaches the importer in the server: a NATS server, the
 // delivery intakes (delivery.StartIntakes), which hand each push of a branch to the importer, and
@@ -582,7 +574,7 @@ func startPushBus(t *testing.T, importer *Importer, database *store.Store) *push
 	ctx, cancel := context.WithCancel(t.Context())
 	stop, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, leases, importer.github, events.NewBroker(), nil, importer, delivery.NewAttributor(), nil, nil)
+	}, database.Pool, leases, importer.github, events.NewBroker(), nil, importer, delivery.NewAttributor(), nil, nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
@@ -624,7 +616,7 @@ func (b *pushBus) push(t *testing.T, owner, name, ref string) {
 	b.sent++
 	id := fmt.Sprintf("push-%d", b.sent)
 	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
-		Event: "push", Delivery: id, Body: body, EventID: "event-" + id, TraceID: "trace-" + id,
+		Event: "push", Delivery: id, Body: contractstest.Github(t, "push", body), EventID: "event-" + id, TraceID: "trace-" + id,
 	}, "@legion")
 	if len(items) != 1 {
 		t.Fatalf("a push of %s to %s/%s makes %d envelopes, want 1", ref, owner, name, len(items))

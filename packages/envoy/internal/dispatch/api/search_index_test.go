@@ -1582,12 +1582,12 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				if !bm25Read[project] {
 					bm25Read[project] = true
-					read := bm25ReadPlan(t, ctx, fixture.database, parameters, searchPlanSettings...)
+					read, path := bm25ReadPlan(t, ctx, fixture.database, parameters, searchPlanSettings...)
 					requireKeyed(t, name+", its bm25 read", "with values", read, true)
-					requireBM25ReadThroughItsIndexes(t, name, read, set.candidateKinds())
+					requireBM25ReadThroughItsIndexes(t, name, read, set.candidateKinds(), path)
 					// The count is a statement of its own, which pgx prepares and a keyword
 					// transaction leaves to plan_cache_mode's default, so both its plans count.
-					_, count := parameters.statements().bm25For(parameters)
+					count := parameters.bm25Count()
 					engine, err := readSearchEngine(ctx, connection, parameters.text)
 					if err != nil {
 						t.Fatalf("read %q: %v", parameters.text, err)
@@ -1632,9 +1632,9 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 					mode := fmt.Sprintf("with values for %s", query)
 					arguments, cached := operatorArguments[[2]string{project, query}]
 					if !cached {
-						read := bm25ReadPlan(t, ctx, fixture.database, operator, searchPlanSettings...)
+						read, path := bm25ReadPlan(t, ctx, fixture.database, operator, searchPlanSettings...)
 						requireKeyed(t, name+", its bm25 read", mode, read, true)
-						requireBM25ReadThroughItsIndexes(t, name+" for "+query, read, set.candidateKinds())
+						requireBM25ReadThroughItsIndexes(t, name+" for "+query, read, set.candidateKinds(), path)
 						arguments = presentSearchArguments(t, ctx, fixture.database, operator,
 							searchMeaningQueryArguments(ctx, operator, queryVector(), fixture.embedder.Identity()))
 						operatorArguments[[2]string{project, query}] = arguments

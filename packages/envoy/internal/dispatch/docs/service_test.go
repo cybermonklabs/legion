@@ -6182,6 +6182,28 @@ func (s failingVersionedStore) DocumentStamp(ctx context.Context, room string) (
 	return s.VersionedStore.DocumentStamp(ctx, room)
 }
 
+// DocumentStamps answers every room as DocumentStamp answers it: the same injected failure or
+// stand-in stamp, else the store's own batch.
+func (s failingVersionedStore) DocumentStamps(ctx context.Context, rooms []string) ([]DocumentStamp, error) {
+	if len(rooms) == 0 {
+		return nil, nil
+	}
+	if s.respectContext && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if s.loadErr != nil {
+		return nil, s.loadErr
+	}
+	if s.loadUpdate != nil {
+		stamps := make([]DocumentStamp, len(rooms))
+		for index := range stamps {
+			stamps[index] = DocumentStamp{Version: 1}
+		}
+		return stamps, nil
+	}
+	return s.VersionedStore.DocumentStamps(ctx, rooms)
+}
+
 func (s failingVersionedStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
 	if s.respectContext && ctx.Err() != nil {
 		return LoadedDocument{}, ctx.Err()
@@ -6426,12 +6448,12 @@ func joinedReplaceText(service *Service, artifactID, markdown string, actor mode
 // joinedReplaceTextNaming is joinedReplaceText for a test that read the token itself: one
 // counting what a write reads, where this helper's own read would be one read more.
 func joinedReplaceTextNaming(service *Service, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error) {
-	var canonical string
+	var stored Stored
 	err := joinedWrite(service, func(ctx context.Context) (err error) {
-		canonical, err = service.ReplaceText(ctx, artifactID, markdown, actor, precondition)
+		stored, err = service.ReplaceText(ctx, artifactID, markdown, actor, precondition)
 		return err
 	})
-	return canonical, err
+	return stored.Markdown, err
 }
 
 // ownTextUpload is an upload of a document's own text with a line added, beside a browser's copy

@@ -5,6 +5,7 @@ package topology_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	command "github.com/sjawhar/envoy/infra/topology"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -68,8 +71,9 @@ func writeFile(t *testing.T, dir, name, value string) string {
 	return path
 }
 
-// startHub starts calloutd after preparing check's clean topology, when requested, so its
-// refusal interval starts immediately before the command rather than before the admin's writes.
+// startHub starts calloutd, after preparing check's clean topology when requested, refusing every
+// service for refusal after its first service request (-refuse-services-for): the command's first
+// connect.
 func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool) *commandHub {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
@@ -308,8 +312,18 @@ func (l *refusalLog) snapshot() (string, []time.Time) {
 	return l.buffer.String(), append([]time.Time(nil), l.times...)
 }
 
-// requireRefusals checks the logged server text, timestamp and fixed ten-second retry spacing.
-func requireRefusals(t *testing.T, text string, times []time.Time) {
+// retrySpacing is the wait between authorization refusals the usage text promises ("retried every
+// 10 seconds"), written here rather than read from the code, so a wrong interval fails.
+const retrySpacing = 10 * time.Second
+
+// requireRefusals checks each logged refusal's server text and timestamp, and the retry spacing the
+// loop planned (waits, from command.RecordAdmissionWaits): every wait between refusals is
+// retrySpacing, save the last, which the admission wait's end may cut short, and together they fit
+// in admitWait, the row's --admit-wait. A refusal is followed by a wait unless the loop ends there.
+// A wait never ends early, so each gap between two refusals, as written and as logged, is at least
+// the wait planned between them; the gap also holds the next connect attempt, which a loaded
+// machine stretches, so it has no upper bound here.
+func requireRefusals(t *testing.T, text string, times []time.Time, waits []time.Duration, admitWait time.Duration) {
 	t.Helper()
 	var stamps []time.Time
 	for _, line := range lines(text) {
@@ -323,16 +337,33 @@ func requireRefusals(t *testing.T, text string, times []time.Time) {
 		stamps = append(stamps, when)
 	}
 	require.Len(t, stamps, len(times))
+	if len(times) == 0 {
+		require.Empty(t, waits)
+		return
+	}
+	require.GreaterOrEqual(t, len(waits), len(times)-1, "a refusal the loop retried without a wait: %v", waits)
+	require.LessOrEqual(t, len(waits), len(times), "a wait with no refusal before it: %v", waits)
+	var planned time.Duration
+	for i, wait := range waits {
+		if i < len(waits)-1 {
+			require.Equal(t, retrySpacing, wait, "planned retry spacing")
+		} else {
+			require.Positive(t, wait, "planned retry spacing")
+			require.LessOrEqual(t, wait, retrySpacing, "planned retry spacing")
+		}
+		planned += wait
+	}
+	require.LessOrEqual(t, planned, admitWait, "planned waits %v past the admission wait", waits)
 	for i := 1; i < len(times); i++ {
-		require.InDelta(t, 10, times[i].Sub(times[i-1]).Seconds(), 1, "retry spacing")
-		require.InDelta(t, 10, stamps[i].Sub(stamps[i-1]).Seconds(), 1, "logged retry spacing")
+		require.GreaterOrEqual(t, times[i].Sub(times[i-1]), waits[i-1], "a retry before its planned wait ended")
+		require.GreaterOrEqual(t, stamps[i].Sub(stamps[i-1]), waits[i-1], "a logged retry before its planned wait ended")
 	}
 }
 
 // Each admission state is exercised for both words, on the real callout service. Only the
 // successful check rows start provisioned; refusal rows must send no topology write.
 func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
-	// Not parallel: A3's 10-second spacing and A4's 25-to-37-second bound are wall-clock bounds.
+	// Not parallel: each row plants a recorder in the package's admission timer.
 	binary := calloutBinary(t)
 	for _, word := range []string{"apply", "check"} {
 		t.Run(word, func(t *testing.T) {
@@ -340,7 +371,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 				t.Run(row, func(t *testing.T) {
 					refuseFor := time.Duration(0)
 					if row == "A3" {
-						refuseFor = 20 * time.Second
+						refuseFor = 2 * retrySpacing
 					}
 					var h *commandHub
 					var watch *writeWatch
@@ -362,26 +393,43 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					case "A2", "A2b", "A4", "A6":
 						args = []string{word, "--servers", h.url, "--token-file", h.unlistedFile}
 					}
+					// admit adds the row's --admit-wait and keeps it for requireRefusals.
+					var admitWait time.Duration
+					admit := func(d time.Duration) {
+						admitWait = d
+						args = append(args, "--admit-wait", d.String())
+					}
 					switch row {
 					case "A2b":
-						args = append(args, "--admit-wait", "0")
+						admit(0)
 					case "A3":
-						args = append(args, "--admit-wait", "1m")
+						admit(time.Minute)
 						wantCode = 0
 					case "A4":
-						args = append(args, "--admit-wait", "25s")
+						admit(25 * time.Second)
 					case "A5":
 						// A port the test holds bound and never listening: every dial to it is refused,
 						// and no other process can take the port and answer (testport.Refused).
 						url := "nats://" + testport.Refused(t)
-						args = []string{word, "--servers", url, "--token-file", h.tokenFile, "--admit-wait", "1m"}
-						// A retry-every-error fault must fail this row without making the test wait a minute.
-						var stop context.CancelFunc
-						ctx, stop = context.WithTimeout(ctx, 6*time.Second)
-						defer stop()
+						args = []string{word, "--servers", url, "--token-file", h.tokenFile}
+						admit(time.Minute)
+						// A retry-every-error fault plans a wait: the recorder below cancels the run at
+						// its first, and requireRefusals finds that wait with no refusal before it.
 					case "A6":
-						args = append(args, "--admit-wait", "1m")
+						admit(time.Minute)
 						stderr.cancel = cancel
+					}
+					var waits []time.Duration
+					record := func(d time.Duration) { waits = append(waits, d) }
+					switch row {
+					case "A5":
+						command.RecordAdmissionWaits(t, func(d time.Duration) { record(d); cancel() })
+					case "A6":
+						// The wait never ends of itself, so a loop that does not watch its context while
+						// it waits never returns.
+						command.HoldAdmissionWaits(t, record)
+					default:
+						command.RecordAdmissionWaits(t, record)
 					}
 					started := time.Now()
 					code := run(ctx, args, "", &stdout, stderr)
@@ -391,33 +439,34 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					require.Equal(t, wantCode, code, text)
 					require.NotContains(t, stdout.String()+text, listedToken)
 					require.NotContains(t, stdout.String()+text, unlistedToken)
-					requireRefusals(t, text, times)
+					requireRefusals(t, text, times, waits, admitWait)
 					switch row {
 					case "A1":
 						require.Empty(t, text)
 						require.Empty(t, times)
 					case "A2", "A2b":
-						require.Less(t, elapsed, 5*time.Second)
 						require.Len(t, times, 1)
 						require.Contains(t, text, "connect: "+serverAuthorizationRefusal)
 					case "A3":
-						require.GreaterOrEqual(t, elapsed, 19*time.Second)
-						require.LessOrEqual(t, elapsed, 40*time.Second)
-						require.GreaterOrEqual(t, len(times), 2)
-						require.LessOrEqual(t, len(times), 3)
+						// Admission comes at the first request at least 2*retrySpacing after the first
+						// one: a slow connect can make the second request that one, so one refusal or two.
+						require.GreaterOrEqual(t, elapsed, 2*retrySpacing)
+						require.NotEmpty(t, times)
+						require.LessOrEqual(t, len(times), 2)
 					case "A4":
 						require.GreaterOrEqual(t, elapsed, 25*time.Second)
-						require.LessOrEqual(t, elapsed, 37*time.Second)
-						require.GreaterOrEqual(t, len(times), 3)
-						require.LessOrEqual(t, len(times), 4)
-						require.Contains(t, text, "last refusal: "+serverAuthorizationRefusal)
+						require.NotEmpty(t, times)
+						// The loop connects at most three times in 25 s: at 0, after 10 s and after 20 s.
+						require.LessOrEqual(t, len(times), 3)
+						require.Contains(t, text, "admission wait of 25s ended; last refusal: "+serverAuthorizationRefusal)
 					case "A5":
-						require.Less(t, elapsed, 5*time.Second)
 						require.Empty(t, times)
 						require.Contains(t, text, "connect:")
 						require.Contains(t, text, nats.ErrNoServers.Error())
+						// A dial error ends the command at once; a loop that retried it until the
+						// admission wait ended says so.
+						require.NotContains(t, text, "admission wait of")
 					case "A6":
-						require.Less(t, elapsed, 5*time.Second)
 						require.Len(t, times, 1)
 						require.Contains(t, text, context.Canceled.Error())
 					}
@@ -590,5 +639,191 @@ func TestTopologyRefusesAnUnknownConsumerNamesMode(t *testing.T) {
 				finish()
 			})
 		}
+	}
+}
+
+// applyRun is one run of an apply stand-in, or what the apply command's wait returned: the
+// changes made and the error it ended on.
+type applyRun struct {
+	made []reconcile.Change
+	err  error
+}
+
+// standIn is an apply that answers its runs in order, and every run past them as the last one;
+// runs counts its runs.
+type standIn struct {
+	answers []applyRun
+	runs    atomic.Int32
+}
+
+func (s *standIn) apply(context.Context) ([]reconcile.Change, error) {
+	run := s.answers[min(int(s.runs.Add(1)), len(s.answers))-1]
+	return run.made, run.err
+}
+
+// startWait runs the apply command's wait over apply on c in a goroutine of its own, and returns
+// the channel that receives what the wait returned.
+func startWait(ctx context.Context, c *clocktest.Fake, stderr io.Writer, apply func(context.Context) ([]reconcile.Change, error)) <-chan applyRun {
+	returned := make(chan applyRun, 1)
+	go func() {
+		made, err := command.ApplyWhilePeerOffline(ctx, c, stderr, apply)
+		returned <- applyRun{made, err}
+	}()
+	return returned
+}
+
+// endingClock ends a context in each Sleep and still reports that the pause's timer won, as a
+// Sleep may when both are ready at once; each Sleep moves its time on by the pause.
+type endingClock struct {
+	now time.Time
+	end context.CancelFunc
+}
+
+func (c *endingClock) Now() time.Time { return c.now }
+
+func (c *endingClock) Sleep(_ context.Context, d time.Duration) error {
+	c.end()
+	c.now = c.now.Add(d)
+	return nil
+}
+
+// noPlacement is a create of the revisions stream refused with nats-server's "no suitable peers
+// for placement" answer whose description is description, as Apply returns it.
+func noPlacement(description string) error {
+	return fmt.Errorf("make stream %s: %w", topology.CIRevisionsStream,
+		&reconcile.APIError{Code: 400, ErrCode: reconcile.ErrCodeNoSuitablePeers, Description: description})
+}
+
+// The apply command applies again while a run's only error is the meta leader's "peer offline"
+// answer, after each pause, and fails with the last run's answer once its wait has passed since
+// the first such end, its last pause cut short to end there. A "peer offline" that clears within
+// the wait ends in success, listing every change any run made once, in order. A context that ends
+// during a pause, or as it ends, ends the wait with the context's error beside the answer. "No suitable peers" for
+// another reason, or with a second reason, a "peer offline" beside another refusal and any other
+// error end it at the first run.
+func TestTopologyApplyAppliesAgainWhileAPeerIsOffline(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, time.December, 19, 5, 0, 0, 0, time.UTC)
+	revisions := reconcile.Change{Stream: topology.CIRevisionsStream}
+	durable := reconcile.Change{Stream: topology.CIRevisionsStream, Consumer: topology.DispatchCIRevisionsDurable}
+	listener := reconcile.Change{Stream: "KV_envoy_listener"}
+	peerOffline := noPlacement("no suitable peers for placement, peer offline")
+	refusal := errors.New("stream ENVOY_MEASURE: max_bytes: a lower limit would cut stored messages")
+
+	t.Run("a peer that stays offline", func(t *testing.T) {
+		t.Parallel()
+		const runTime = 300 * time.Millisecond
+		fake := clocktest.New(start)
+		laterPeerOffline := noPlacement("no suitable peers for placement, peer offline")
+		apply := &standIn{answers: []applyRun{
+			{made: []reconcile.Change{revisions, durable}, err: errors.Join(peerOffline)},
+			{err: errors.Join(laterPeerOffline)},
+		}}
+		// Each run takes runTime, as a run against a hub takes time, and moves the fake on by it.
+		// The test moves the fake only forward (Advance), so a run that the end of a pause wakes
+		// first is never moved back.
+		run := func(ctx context.Context) ([]reconcile.Change, error) {
+			fake.Advance(runTime)
+			return apply.apply(ctx)
+		}
+		var stderr bytes.Buffer
+		returned := startWait(testwait.Context(t), fake, &stderr, run)
+		bound := start.Add(runTime + command.PeerOfflineWait)
+		pauses := 0
+		for at := start.Add(runTime); ; at = at.Add(command.PeerOfflinePause + runTime) {
+			armed := fake.AwaitArmed(t, "the pause before the next apply", 1)
+			want := at.Add(command.PeerOfflinePause)
+			if want.After(bound) {
+				want = bound
+			}
+			if len(armed) != 1 || !armed[0].Equal(want) {
+				t.Fatalf("after %d pauses the wait armed %v, want one pause ending at %s", pauses, armed, want)
+			}
+			pauses++
+			if want.Equal(bound) {
+				require.True(t, at.Add(command.PeerOfflinePause).After(bound), "the last pause was a whole one, so this case shows no cut")
+				break
+			}
+			fake.Advance(want.Sub(fake.Now()))
+		}
+		fake.Advance(bound.Sub(fake.Now()))
+		got := testwait.Receive(t, "the wait's return at its bound", returned)
+		if !errors.Is(got.err, laterPeerOffline) || errors.Is(got.err, peerOffline) {
+			t.Fatalf("the wait at its bound returned %v, want the last run's peer-offline answer", got.err)
+		}
+		require.Equal(t, []reconcile.Change{revisions, durable}, got.made)
+		require.EqualValues(t, pauses+1, apply.runs.Load())
+		logged := lines(stderr.String())
+		require.Len(t, logged, pauses)
+		require.Contains(t, logged[0], peerOffline.Error()+"; applying again until "+bound.Format(time.RFC3339Nano))
+	})
+	t.Run("a peer offline that clears within the wait", func(t *testing.T) {
+		t.Parallel()
+		fake := clocktest.New(start)
+		apply := &standIn{answers: []applyRun{
+			{made: []reconcile.Change{revisions, durable}, err: peerOffline},
+			{made: []reconcile.Change{revisions, listener}},
+		}}
+		returned := startWait(testwait.Context(t), fake, io.Discard, apply.apply)
+		fake.AwaitArmedAt(t, "the pause before the second apply", start.Add(command.PeerOfflinePause))
+		fake.Set(start.Add(command.PeerOfflinePause))
+		got := testwait.Receive(t, "the wait's return after the second apply", returned)
+		require.NoError(t, got.err)
+		require.Equal(t, []reconcile.Change{revisions, durable, listener}, got.made)
+		require.EqualValues(t, 2, apply.runs.Load())
+	})
+	t.Run("a context that ends during a pause", func(t *testing.T) {
+		t.Parallel()
+		fake := clocktest.New(start)
+		apply := &standIn{answers: []applyRun{{err: peerOffline}}}
+		ctx, cancel := context.WithCancel(testwait.Context(t))
+		defer cancel()
+		returned := startWait(ctx, fake, io.Discard, apply.apply)
+		fake.AwaitArmed(t, "the pause before the second apply", 1)
+		cancel()
+		got := testwait.Receive(t, "the wait's return at its context's end", returned)
+		if !errors.Is(got.err, peerOffline) || !errors.Is(got.err, context.Canceled) {
+			t.Fatalf("the wait whose context ended returned %v, want the peer-offline answer and context.Canceled", got.err)
+		}
+		require.EqualValues(t, 1, apply.runs.Load())
+	})
+	t.Run("a context that ends as its pause ends", func(t *testing.T) {
+		t.Parallel()
+		apply := &standIn{answers: []applyRun{{err: peerOffline}}}
+		ctx, cancel := context.WithCancel(testwait.Context(t))
+		defer cancel()
+		_, err := command.ApplyWhilePeerOffline(ctx, &endingClock{now: start, end: cancel}, io.Discard, apply.apply)
+		if !errors.Is(err, peerOffline) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("the wait whose context ended with its pause returned %v, want the peer-offline answer and context.Canceled", err)
+		}
+		require.EqualValues(t, 1, apply.runs.Load())
+	})
+	for _, row := range []struct {
+		name string
+		err  error
+	}{
+		{"insufficient storage", noPlacement("no suitable peers for placement, insufficient storage")},
+		{"peer offline and insufficient storage", noPlacement("no suitable peers for placement, peer offline, insufficient storage")},
+		{"peer offline beside a refusal", errors.Join(refusal, peerOffline)},
+		{"jetstream not enabled", noPlacement("no suitable peers for placement, jetstream not enabled in cluster")},
+		{"temporarily unavailable", fmt.Errorf("make stream %s: %w", topology.CIRevisionsStream,
+			&reconcile.APIError{Code: 503, ErrCode: reconcile.ErrCodeTemporarilyUnavailable, Description: "JetStream system temporarily unavailable"})},
+		{"a read with no answer", fmt.Errorf("read stream %s: %w", topology.CIRevisionsStream, nats.ErrTimeout)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(start)
+			// A wait that wrongly starts runs through its pauses at once, so it fails the checks
+			// below rather than holding the test until its context ends.
+			fake.MoveAtEachArm(t)
+			apply := &standIn{answers: []applyRun{{made: []reconcile.Change{revisions}, err: row.err}}}
+			changes, err := command.ApplyWhilePeerOffline(testwait.Context(t), fake, io.Discard, apply.apply)
+			if !errors.Is(err, row.err) || reconcile.IsPeerOffline(err) {
+				t.Fatalf("the wait after %v returned %v, want that error", row.err, err)
+			}
+			require.Equal(t, []reconcile.Change{revisions}, changes)
+			require.EqualValues(t, 1, apply.runs.Load())
+			require.Zero(t, fake.Arms(), "the wait armed a pause")
+		})
 	}
 }

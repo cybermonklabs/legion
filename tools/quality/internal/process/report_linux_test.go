@@ -37,7 +37,7 @@ func (tool cleanupTool) Run(ctx context.Context, _ run.Env, _ run.Side, _ run.Pl
 	cmd := process.CommandContext(ctx, "sh", "-c", "echo ready; exec sleep 60")
 	cmd.Dir = tool.dir
 	cmd.Stdout = &readiness{ready: tool.ready}
-	process.FailSessionScanForTest(cmd, tool.proc)
+	process.AlsoStopSessionAtForTest(cmd, tool.proc)
 	err := cmd.Run()
 	tool.ran <- err
 	return run.Result{}, err
@@ -56,7 +56,7 @@ func (w *readiness) Write(p []byte) (int, error) {
 func TestReportKeepsCancellationCauseAndLogsIncompleteSessionCleanup(t *testing.T) {
 	proc := t.TempDir()
 	// A real malformed-membership read, not an injected cleanup error: cleanup must keep
-	// rescanning until its bound and report that it could not observe an empty session. The
+	// walking until its bound and report that it could not observe an empty session. The
 	// cleanup walks this process's descendants, so the malformed entry is listed as its child.
 	self := strconv.Itoa(os.Getpid())
 	if err := os.MkdirAll(filepath.Join(proc, self, "task", self), 0o700); err != nil {

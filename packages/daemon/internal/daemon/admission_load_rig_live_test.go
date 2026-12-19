@@ -797,17 +797,18 @@ func startLoadRig(t *testing.T, in loadInputs, shape loadShape) *loadRig {
 
 // seedBootWork writes what a production daemon's records hold of the boot's own work, with the
 // engine the arm's configuration builds (engineConfig), on the direct connection, never through
-// the delay proxy. The step_starts row of every run the seed stands in, as a production daemon
-// holds one for each run in progress: the engine's own boot pass over the runs no start counted
-// (workflow.Engine.OpenUncountedRuns), in one transaction. And the once-only record of the cutover
-// merger repair (event id cutover-merger-repair:<project>, which a production daemon's
-// processed_events holds since its first boot of that release): the real fact, applied once
-// through the engine, as the daemon's repairCutoverMergers applies it. This engine holds no pod
-// records (Config.Pods), so its repair owes no merger; the daemon's would owe none either, since
-// the repair owes only a merger the idle release suspended and every seeded claim is
-// operator-suspended. Without these records every boot opens a run for each running issue and
-// repairs the whole project, work no production boot does; with them each boot opens none and
-// takes the repair as a duplicate, as a production boot does.
+// the delay proxy. The engine's own boot pass over the runs no start counted
+// (workflow.Engine.OpenUncountedRuns), in one transaction, which opens none: the seed writes the
+// step_starts row of every run it stands in (seedRecords' recordtest.SeedAt), as a production
+// daemon holds one for each run in progress. And the once-only record of the cutover merger repair
+// (event id cutover-merger-repair:<project>, which a production daemon's processed_events holds
+// since its first boot of that release): the real fact, applied once through the engine, as the
+// daemon's repairCutoverMergers applies it. This engine holds no pod records (Config.Pods), so its
+// repair owes no merger; the daemon's would owe none either, since the repair owes only a merger
+// the idle release suspended and every seeded claim is operator-suspended. Without these records
+// every boot opens a run for each running issue and repairs the whole project, work no production
+// boot does; with them each boot opens none and takes the repair as a duplicate, as a production
+// boot does.
 // The boot's other steps up to the consumers' start keep no once-only record: they run at every
 // boot, as production's do.
 func (r *loadRig) seedBootWork() {
@@ -1022,10 +1023,13 @@ func (r *loadRig) serveBoard(w http.ResponseWriter, req *http.Request) {
 }
 
 // seedRecords writes every recorded issue of the seed into the arm's database as the daemon holds
-// it at its boot: each slot holder its tree's root with its slot, its lifecycle open, its pull
-// request and its worker's claim, operator-suspended with its session kept (the boot resumes no
-// such claim); a completion root's planner mid-launch with its start's task pending, so the boot
-// starts its stand-in; each running child's implementer operator-suspended; each root of the line
+// it at its boot, each standing at its phase as the workflow leaves it there (recordtest.SeedAt):
+// each slot holder its tree's root with its slot, its lifecycle open, its pull request and its
+// worker's claim on the open run of its step, operator-suspended with its session kept (the boot
+// resumes no such claim), and each reviewer's entry on its run (recordtest.SeedEntry); a
+// completion root's planner mid-launch with its start's task pending, so the boot starts its
+// stand-in; each running child's implementer operator-suspended; each parent of running children
+// in awaiting_children, its wait holding its task's start of implementing; each root of the line
 // in todo. Phase rows match the seeded claims, so the boot owes no entry repair.
 func (r *loadRig) seedRecords() {
 	t := r.t
@@ -1067,12 +1071,14 @@ func (r *loadRig) seedRecords() {
 				LastDispatchSeq: i.seq, HandedOver: i.handed, Priority: priority, Resolved: record.Resolved{Priority: priority, From: i.key, Known: true},
 			}
 			if i.phase == phase.AwaitingChildren {
-				since := time.Now().Add(-time.Hour)
-				issue.ChildrenWaitedAt = &since
-				issue.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: "Continue " + i.key,
-					Reason: "the seeded tree waits for its open children", Since: since}
+				issue.SetChildrenWait(&record.ChildrenWait{Start: phase.Implementing, Task: "Continue " + i.key,
+					Reason: "the seeded tree waits for its open children", Since: time.Now().Add(-time.Hour)})
 			}
-			if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
+			// The daemon reads where an issue stands from its plan rows, its runs and its own
+			// states, never from the copy of its phase (workflow's derivedStanding), and the store
+			// refuses a wait whose owner is no task of the issue's generation: SeedAt writes those
+			// rows, with the open run of its worker's step where it works one.
+			if _, err := recordtest.SeedAt(ctx, tx, records, issue, i.phase); err != nil {
 				return err
 			}
 			// What Dispatch says of a blocked root and of its blocker, as the blockers mirror
@@ -1084,11 +1090,13 @@ func (r *loadRig) seedRecords() {
 				}
 			}
 			if i.role != "" {
-				row := record.PhaseRow{Issue: i.key, Role: i.role, Claim: r.token(i.key, i.role)}
-				if i.role == claim.RoleReviewer {
-					row.Entry, row.EntryTask, row.EntryRaisedAt = 1, "Review "+i.key, time.Now().Add(-time.Hour)
+				if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: i.key, Role: i.role, Claim: r.token(i.key, i.role)}); err != nil {
+					return err
 				}
-				if err := records.PutPhase(ctx, tx, row); err != nil {
+			}
+			if i.role == claim.RoleReviewer {
+				if _, err := recordtest.SeedEntry(ctx, tx, records, i.key, claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "Review " + i.key},
+					time.Now().Add(-time.Hour)); err != nil {
 					return err
 				}
 			}
