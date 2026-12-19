@@ -174,6 +174,16 @@ const (
 	       set_config('enable_sort', $3, true)`
 )
 
+// issueContinuationAsyncCommitStatement is the first statement of a first page's transaction with
+// continuation=true: synchronous_commit off for that transaction alone, so its COMMIT returns
+// without waiting for its WAL to reach the disk, a wait that the about 0.9 MB of key rows of the
+// largest list's first page makes long on a slow disk. The transaction writes nothing but the
+// continuation's rows in issue_continuations and issue_continuation_keys: the caller's resolution
+// (a DPoP proof, a token's last_used_at) runs before it begins. A crash can then lose only
+// continuations committed in the last moments, and their readers' next page is refused as for a
+// row that is gone, so they start again from a first page.
+const issueContinuationAsyncCommitStatement = `select set_config('synchronous_commit', 'off', true)`
+
 // keyStatementTakesPins reports whether read's key statement (or its routes form under
 // route_status) runs under issueContinuationPinPlanStatement and
 // issueContinuationRestorePlanStatement (spec v9,
@@ -189,8 +199,9 @@ func keyStatementTakesPins(read v2IssueListRead) bool {
 // readContinuedFirstPage reads, on tx, the first page of read's list, reading the list once, and,
 // only where more keys stand than the page takes, keeps the list as row's continuation
 // (dispatch://INFRA-7641/spec, "The first page's statements"). It never runs the page statement of
-// the same list without continuation=true. Where keyStatementTakesPins(read) holds (a plain list),
-// the key statement (or its routes form under route_status) runs bracketed by
+// the same list without continuation=true. Its first statement turns synchronous_commit off for the
+// transaction (issueContinuationAsyncCommitStatement). Where keyStatementTakesPins(read) holds (a
+// plain list), the key statement (or its routes form under route_status) runs bracketed by
 // issueContinuationPinPlanStatement and issueContinuationRestorePlanStatement so the planner reads
 // the list-order index in order and no other statement of the request runs under those pins.
 // Without route_status the key statement is continuedText(false) (the index form
@@ -209,6 +220,9 @@ func readContinuedFirstPage(ctx context.Context, tx pgx.Tx, read v2IssueListRead
 	var page continuedFirstPage
 	var pageKeys []string
 	var candidates []v2IssueRouteCandidate
+	if _, err := tx.Exec(ctx, issueContinuationAsyncCommitStatement); err != nil {
+		return continuedFirstPage{}, err
+	}
 	pin := keyStatementTakesPins(read)
 	var prevSeqScan, prevBitmapScan, prevSort string
 	if pin {

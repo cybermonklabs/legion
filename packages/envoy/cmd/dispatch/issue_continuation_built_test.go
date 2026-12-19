@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -19,13 +18,11 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
-	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
@@ -35,8 +32,7 @@ import (
 // issueContinuationCaptureDirEnv names a directory into which
 // TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer writes its captured fixtures for
 // the load client and judge (first, later and last pages, one 400 and one 410 with their headers
-// and access-log lines, healthz-head.json, healthz-head-unannounced.json, and beside a base build
-// base-refused-continuation.json and healthz-base.json). Unset, the test writes nothing.
+// and access-log lines). Unset, the test writes nothing.
 const issueContinuationCaptureDirEnv = "ISSUE_CONTINUATION_CAPTURE_DIR"
 
 // continuationNextLinks returns every Link header value whose rel is "next".
@@ -103,22 +99,6 @@ func continuationTargetWith(t *testing.T, target, key, value string) string {
 	query.Set(key, value)
 	parsed.RawQuery = query.Encode()
 	return parsed.String()
-}
-
-// continuationHeadCommit returns the git HEAD commit SHA of this checkout.
-func continuationHeadCommit(t *testing.T) string {
-	t.Helper()
-	cmd := exec.Command("git", "rev-parse", "HEAD")
-	cmd.Dir = "."
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("read HEAD commit with git rev-parse HEAD: %v", err)
-	}
-	commit := strings.TrimSpace(string(out))
-	if len(commit) != 40 {
-		t.Fatalf("git rev-parse HEAD = %q, want a 40-character commit SHA", commit)
-	}
-	return commit
 }
 
 // walkProjectSeed holds the keys and values written for project WALK: 120 issues with a 40-issue
@@ -258,20 +238,19 @@ func waitForBuiltAccessLine(t *testing.T, process *dispatchProcess, userAgent st
 }
 
 // TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer is check c-continuation on the
-// built server: envoy-dispatch built from this tree and stamped with the head's commit, running
-// with a 1 s maintenance sweep interval against AccessTree, arrangeChangedAfterPages's padding,
-// and project WALK (120 issues: a 40-issue subtree, 20 routed issues, 20 pinned issues, and the
-// named label, priority and advances values of walkProjectSeed). It proves opt-in behaviour,
-// single-page no-write, cut-token 403 AS_OF_TOKEN_NOT_SERVED through a stub broker with DPoP,
-// whole-list continued walks under concurrent HTTP writers (plain in each of sort=status, -status,
-// rank and -rank, route_status=unknown, pinned=true, ancestor=, key= with next_number, a read-only
-// personal token, priority=, advances=, advances= with own=true, whose lists it first holds apart,
-// and label=), each compared with the
-// same filters' list read whole just before its first page, beside an offset negative control,
-// every row of plan section 13's refusal table including the 1 s sweep's deletion of expired rows
-// (row 7 and row 9 held FOR KEY SHARE), access loss between pages, the changed_after rel="next"
-// cursor link, and beside DISPATCH_BASE_SERVER the base build's refusal of continuation=true. When
-// ISSUE_CONTINUATION_CAPTURE_DIR is set, it also captures the load client and judge fixtures there.
+// built server: envoy-dispatch built from this tree (cmdtest.Build), running with a 1 s
+// maintenance sweep interval against AccessTree, arrangeChangedAfterPages's padding, and project
+// WALK (120 issues: a 40-issue subtree, 20 routed issues, 20 pinned issues, and the named label,
+// priority and advances values of walkProjectSeed). It proves opt-in behaviour, single-page
+// no-write, cut-token 403 AS_OF_TOKEN_NOT_SERVED through a stub broker with DPoP, whole-list
+// continued walks under concurrent HTTP writers (plain in each of sort=status, -status, rank and
+// -rank, route_status=unknown, pinned=true, ancestor=, key= with next_number, a read-only personal
+// token, priority=, advances=, advances= with own=true, whose lists it first holds apart, and
+// label=), each compared with the same filters' list read whole just before its first page,
+// beside an offset negative control, every row of plan section 13's refusal table including the
+// 1 s sweep's deletion of expired rows (row 7 and row 9 held FOR KEY SHARE), access loss between
+// pages, and the changed_after rel="next" cursor link. When ISSUE_CONTINUATION_CAPTURE_DIR is set,
+// it also captures the load client and judge fixtures there.
 //
 // Base verdict: fails at the base commit (continuation=true and page_token are each 400
 // QUERY_KEY_UNKNOWN on both /api/v2 issue-list routes).
@@ -279,11 +258,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 	t.Parallel()
 	ctx := context.Background()
 	captureDir := os.Getenv(issueContinuationCaptureDirEnv)
-	baseServer := os.Getenv(filtersBaseServerEnv)
-	if baseServer != "" {
-		// The base's process starts while this tree's still serves.
-		dispatchSlots.reserve(t, 2)
-	}
 	if captureDir != "" {
 		if err := os.MkdirAll(captureDir, 0o755); err != nil {
 			t.Fatalf("create %s: %v", captureDir, err)
@@ -307,9 +281,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		}
 		captureFile(t, stem+".headers.json", append(encodedHeaders, '\n'))
 	}
-
-	headCommit := continuationHeadCommit(t)
-	headBinary := cmdtest.BuildStamped(t, "envoy-dispatch", headCommit)
 
 	database := storetest.Open(t)
 	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
@@ -337,20 +308,8 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 	cutIntrospection.Person = member
 	broker.Says(cutTokenValue, cutIntrospection)
 
-	// Hold the announcer's advisory lock before starting envoy-dispatch so its first passes announce
-	// nothing and /healthz reports fleet_commit: null (captured as healthz-head-unannounced.json).
-	announceHoldTx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin announcer lock transaction: %v", err)
-	}
-	defer func() { _ = announceHoldTx.Rollback(context.Background()) }()
-	if _, err := announceHoldTx.Exec(ctx, `select pg_advisory_xact_lock($1)`, startup.AnnounceLock); err != nil {
-		t.Fatalf("hold announcer lock: %v", err)
-	}
-
 	const continuationServerOrigin = "https://dispatch.example.test"
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		Binary: headBinary,
 		Env: map[string]string{
 			"DISPATCH_SERVER_URL":                       continuationServerOrigin,
 			"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL":  "1s",
@@ -364,34 +323,6 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 		}
 	})
 	process.waitHealthy(t)
-
-	// Read /healthz while the announcer's lock is held: commit is stamped, fleet_commit is null.
-	// The fixtures are the bodies as the server wrote them.
-	reading := testwait.Context(t)
-	unannounced := process.readHealthz(t, reading)
-	if unannounced.status != http.StatusOK {
-		t.Fatalf("GET /healthz: %d %s, want 200", unannounced.status, unannounced.body)
-	}
-	if unannounced.Commit == nil || *unannounced.Commit != headCommit {
-		t.Fatalf("unannounced /healthz commit = %v, want %s (%s)", unannounced.Commit, headCommit, unannounced.body)
-	}
-	if unannounced.FleetCommit != nil {
-		t.Fatalf("unannounced /healthz fleet_commit = %v, want null while startup.AnnounceLock is held (%s)", *unannounced.FleetCommit, unannounced.body)
-	}
-	captureFile(t, "healthz-head-unannounced.json", []byte(unannounced.body))
-
-	// Release the announcer's lock and wait until /healthz reports fleet_commit == headCommit.
-	if err := announceHoldTx.Rollback(ctx); err != nil {
-		t.Fatalf("release announcer lock: %v", err)
-	}
-	announcedRaw := testwait.Until(t, "/healthz fleet_commit to name the stamped commit", func() (string, bool) {
-		health := process.readHealthz(t, reading)
-		if health.status != http.StatusOK {
-			t.Fatalf("GET /healthz: %d %s, want 200", health.status, health.body)
-		}
-		return health.body, health.Commit != nil && *health.Commit == headCommit && health.FleetCommit != nil && *health.FleetCommit == headCommit
-	})
-	captureFile(t, "healthz-head.json", []byte(announcedRaw))
 
 	sendAs := func(t *testing.T, login, method, path, body string) httpAnswer {
 		t.Helper()
@@ -1380,45 +1311,5 @@ func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T)
 			lines = append(lines, line)
 		}
 		captureFile(t, "access-log.txt", []byte(strings.Join(lines, "\n")+"\n"))
-	})
-
-	t.Run("beside a base build the base refuses continuation=true and serves /healthz", func(t *testing.T) {
-		if baseServer == "" {
-			t.Logf("%s is unset: build envoy-dispatch at the base commit and name it there to read the base's refusal and /healthz", filtersBaseServerEnv)
-			return
-		}
-		base := startDispatchProcessWith(t, storetest.Empty(t), dispatchOptions{Binary: baseServer})
-		base.waitHealthy(t)
-
-		reading := testwait.Context(t)
-		baseHealth := base.readHealthz(t, reading)
-		if baseHealth.status != http.StatusOK {
-			t.Fatalf("GET /healthz of the base build: %d %s, want 200", baseHealth.status, baseHealth.body)
-		}
-		baseHealthRaw := baseHealth.body
-		if baseHealth.Commit != nil && *baseHealth.Commit != "" {
-			baseCommit := *baseHealth.Commit
-			baseHealthRaw = testwait.Until(t, "base /healthz fleet_commit to name its stamped commit", func() (string, bool) {
-				h := base.readHealthz(t, reading)
-				if h.status != http.StatusOK {
-					t.Fatalf("GET /healthz of the base build: %d %s, want 200", h.status, h.body)
-				}
-				return h.body, h.FleetCommit != nil && *h.FleetCommit == baseCommit
-			})
-		}
-		captureFile(t, "healthz-base.json", []byte(baseHealthRaw))
-
-		refused := base.send(t, http.MethodGet, "/api/v2/issues?project="+corpus.PublicProject+"&limit=1&continuation=true", "", asUser(owner))
-		var body struct {
-			Code     string   `json:"code"`
-			Key      string   `json:"key"`
-			Declared []string `json:"declared"`
-		}
-		_ = json.Unmarshal(refused.body, &body)
-		if refused.status != http.StatusBadRequest || body.Code != apicode.QueryKeyUnknown.Name() || body.Key != "continuation" || len(body.Declared) == 0 {
-			t.Fatalf("base build answered continuation=true with %s, want 400 %s naming continuation with declared", refused, apicode.QueryKeyUnknown.Name())
-		}
-		captureFile(t, "base-refused-continuation.json", refused.body)
-		t.Logf("the base build at %s refuses continuation=true with 400 %s (%d declared keys)", baseServer, body.Code, len(body.Declared))
 	})
 }

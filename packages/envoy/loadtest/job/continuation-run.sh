@@ -16,14 +16,13 @@
 #                     SQL hooks, below). Then
 #                     TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer of cmd/dispatch
 #                     at the head, against the Job's own PostgreSQL 18 (an initdb of its own, started
-#                     with the settings of CI's Postgres services), beside a base server built from a
-#                     git archive of the pinned commit f7f505871338dfc9b4a39771776c6cbdf2920f12
-#                     (DISPATCH_BASE_SERVER) and with ISSUE_CONTINUATION_CAPTURE_DIR, so the fixtures
-#                     it captures reach the bucket too: the place the tester runs section 10's test
-#                     where the issue pod cannot compile it. Then stack.sh reset, which starts
-#                     Dispatch on a clone of the seeded template, and loadgen continuation-cost as
-#                     person-0's personal agent token from seed-tokens: its preflight (the first
-#                     page's total of GET /api/v2/issues?limit=250 exactly CONTINUATION_ISSUES and of
+#                     with the settings of CI's Postgres services), with ISSUE_CONTINUATION_CAPTURE_DIR,
+#                     so the fixtures it captures reach the bucket too: the place the tester runs
+#                     section 10's test where the issue pod cannot compile it. Then stack.sh reset,
+#                     which starts Dispatch on a clone of the seeded template, and loadgen
+#                     continuation-cost as person-0's personal agent token from seed-tokens: its
+#                     preflight (the first page's total of GET /api/v2/issues?limit=250 exactly
+#                     CONTINUATION_ISSUES and of
 #                     GET /api/v2/projects/P01/issues?limit=250 exactly P01's count by SQL, before any
 #                     timing), its wait until the database Dispatch serves is quiet (no other backend
 #                     active in pg_stat_activity at 30 reads in a row 1 s apart before the first
@@ -62,9 +61,8 @@
 #   tests             the internal/dispatch/api test binary and the cmd/dispatch test binary built at
 #                     the head, each run against the Job's own PostgreSQL 18 with the tests that
 #                     CONTINUATION_API_TESTS and CONTINUATION_CMD_TESTS name (space-separated names,
-#                     one -test.run expression a package), the cmd/dispatch run with
-#                     DISPATCH_BASE_SERVER at the pinned base's server, as issue-list-run.sh's
-#                     check-stream runs a test binary: so tests too heavy for the issue pod run here.
+#                     one -test.run expression a package), as issue-list-run.sh's check-stream runs
+#                     a test binary: so tests too heavy for the issue pod run here.
 #                     Each named test must report PASS.
 #   copy              c-continuation-cost on INFRA-7159's copy of production's data, in namespace
 #                     dispatch-scratch of cluster dispatch: stack.sh setup with
@@ -179,9 +177,6 @@ pg_bin=/usr/lib/postgresql/18/bin
 # copy of the 178,440-issue seed states the rows SQL wrote before it listens, [placeholder] 30 min
 # at most, since no run has timed it (negative-control-4's waited out stack.sh's 120 s).
 continuation_healthz=1800
-# The base of the built-server test's base server: this branch's base on the INFRA-7548 branch,
-# which declares no continuation (plan section 17's capture command pins it).
-base_commit=f7f505871338dfc9b4a39771776c6cbdf2920f12
 built_test=TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer
 test_name='^Test[A-Za-z0-9_]+$'
 api_rel=packages/envoy/internal/dispatch/api
@@ -523,26 +518,9 @@ EOF
   upload "$out/testpg.txt"
 }
 
-# build_base_server: the base server of the built-server test, from a git archive of the pinned base
-# commit's packages/envoy, stamped with that commit (plan section 17's capture command), into
-# base_server, with the base, its sha256 and the build's log in the bucket.
-build_base_server() {
-  local tree=$work/base-tree
-  fetch_commit "$base_commit"
-  rm -rf -- "$tree"
-  mkdir -p -- "$tree"
-  git -C "$src" archive "$base_commit" packages/envoy | tar -x -C "$tree" || fail "could not export packages/envoy at $base_commit"
-  base_server=$tree/envoy-dispatch
-  logged base-build env GOWORK=off go -C "$tree/packages/envoy" build -ldflags "-X main.buildCommit=$base_commit" -o "$base_server" ./cmd/dispatch ||
-    fail "the base server did not build at $base_commit (base-build.log)"
-  printf 'base=%s\nbase_server_sha256=%s\n' "$base_commit" "$(sha256sum "$base_server" | awk '{ print $1 }')" >"$out/base-server.txt"
-  upload "$out/base-server.txt" "$out/base-build.log"
-}
-
 # run_tests BIN DIR NAME TEST...: TEST... in one run of the test binary BIN, from the package
-# directory DIR, against the Job's Postgres, with DISPATCH_BASE_SERVER at the base server where one
-# was built; its -test.v output to $out/NAME.test.log and the bucket, and each test's verdict to
-# $verdicts as "NAME<TAB>TEST<TAB>VERDICT".
+# directory DIR, against the Job's Postgres; its -test.v output to $out/NAME.test.log and the
+# bucket, and each test's verdict to $verdicts as "NAME<TAB>TEST<TAB>VERDICT".
 run_tests() {
   local bin=$1 dir=$2 name=$3 re t rc=0
   shift 3
@@ -551,7 +529,7 @@ run_tests() {
     echo "$*"
   ))\$"
   note "$name: $*"
-  (cd -- "$dir" && DISPATCH_TEST_DATABASE_URL=$test_db DISPATCH_BASE_SERVER=${base_server:-} \
+  (cd -- "$dir" && DISPATCH_TEST_DATABASE_URL=$test_db \
     "$bin" -test.count=1 -test.v -test.timeout="$test_timeout" -test.run "$re") >"$out/$name.test.log" 2>&1 || rc=$?
   upload "$out/$name.test.log"
   for t in "$@"; do
@@ -599,7 +577,6 @@ run_tests_mode() {
     run_tests "$work/bin/api.test" "$src/$api_rel" api "${api_names[@]}"
   fi
   if ((${#cmd_names[@]} > 0)); then
-    build_base_server
     logged cmd-build env GOWORK=off go -C "$src/packages/envoy" test -c -o "$work/bin/cmd.test" ./cmd/dispatch/ ||
       fail "the cmd/dispatch test binary did not build at $head_commit (cmd-build.log)"
     run_tests "$work/bin/cmd.test" "$src/$cmd_rel" cmd "${cmd_names[@]}"
@@ -650,9 +627,8 @@ apply_negative_control() {
 run_built_test() {
   local rc=0
   start_test_pg
-  build_base_server
   mkdir -p -- "$out/continuation-fixtures"
-  (cd -- "$src/packages/envoy" && DISPATCH_BASE_SERVER=$base_server DISPATCH_TEST_DATABASE_URL=$test_db \
+  (cd -- "$src/packages/envoy" && DISPATCH_TEST_DATABASE_URL=$test_db \
     ISSUE_CONTINUATION_CAPTURE_DIR=$out/continuation-fixtures GOWORK=off \
     go test -count=1 -v -timeout "$test_timeout" -run "^$built_test\$" ./cmd/dispatch/) >"$out/built-test.log" 2>&1 || rc=$?
   upload "$out/built-test.log"
@@ -950,7 +926,7 @@ caller=${CONTINUATION_COPY_CALLER:-}
 cpus=${CONTINUATION_CPUS:-}
 work=${CONTINUATION_WORK:-/scratch}
 test_timeout=${CONTINUATION_TEST_TIMEOUT:-2h}
-syncer="" own_dispatch="" base_server="" built_verdict="" cost_rc=0 lt="" stack_json=""
+syncer="" own_dispatch="" built_verdict="" cost_rc=0 lt="" stack_json=""
 
 # Everything the run writes is on the claim: Go's caches, the stack's root, the trees, the Job's
 # Postgres and gcloud's configuration, so nothing fills the node's disk or the container's own.

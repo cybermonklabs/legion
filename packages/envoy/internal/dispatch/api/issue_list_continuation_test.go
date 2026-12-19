@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -702,9 +703,12 @@ func requireKeyStatementTerms(t testing.TB, name, text string) {
 
 // requireOneRead holds statements, those a first page with continuation=true sent, to reading the
 // list once (dispatch://INFRA-7641/spec, "The first page's statements"): between its BEGIN and its
-// COMMIT it sent want, in order, and nothing else; no statement before the BEGIN or after the
-// COMMIT reads the issues or writes a continuation; and under route_status (routeStatus) it read
-// the roster once, before its BEGIN. It reports through Errorf alone.
+// COMMIT it sent issueContinuationAsyncCommitStatement, then want, in order, and nothing else; no
+// statement in the transaction writes but an insert into issue_continuations or
+// issue_continuation_keys, so the transaction its synchronous_commit off covers loses nothing else
+// to a crash; no statement before the BEGIN or after the COMMIT reads the issues or writes a
+// continuation; and under route_status (routeStatus) it read the roster once, before its BEGIN. It
+// reports through Errorf alone.
 func requireOneRead(t testing.TB, label string, statements []speedStatement, want []string, routeStatus bool) {
 	t.Helper()
 	begin := slices.IndexFunc(statements, func(s speedStatement) bool { return isBeginStatement(s.sent) })
@@ -716,8 +720,14 @@ func requireOneRead(t testing.TB, label string, statements []speedStatement, wan
 	var between []string
 	for _, statement := range statements[begin+1 : commit] {
 		between = append(between, statement.sent)
+		writes, readable := driveWritesOf(statement.sent)
+		for _, write := range writes {
+			if write != "insert issue_continuations" && write != "insert issue_continuation_keys" {
+				t.Errorf("%s: a statement of its transaction writes %s (every write word placed: %v): %s", label, write, readable, abbreviatedStatement(statement.sent))
+			}
+		}
 	}
-	if !slices.Equal(between, want) {
+	if want = append([]string{issueContinuationAsyncCommitStatement}, want...); !slices.Equal(between, want) {
 		t.Errorf("%s: between its BEGIN and its COMMIT the first page sent\n%s\nwant\n%s", label, abbreviatedAll(between), abbreviatedAll(want))
 	}
 	for index, statement := range statements {
@@ -738,11 +748,12 @@ func requireOneRead(t testing.TB, label string, statements []speedStatement, wan
 // writes in the status order, each set of ancestor= and key=, pinned or not, in each form of the
 // filter terms (priority=, advances=, advances= with own=true, both and none) and each in its routes
 // form under route_status, on both routes, listed by name from v2IssueListBuiltByKey so a key
-// statement with no row fails, one row for ref=, and in each other order of sort= the index form on
-// both routes and ancestor=, whose oracle is in that order. Each row reads the list without
-// continuation=true whole by
-// offset pages, then a first page with continuation=true over continuationCorpus, more than 250
-// matches where its filters allow, so its key rows cross a chunk, and holds: the list read whole,
+// statement with no row fails, one row for ref=, the index form with status= on both routes (the
+// statuses that hold more than a page, short of all), and in each other order of sort= the index
+// form on both routes and ancestor=, whose oracle is in that order. Each row reads the list without
+// continuation=true whole by offset pages, then a first page with continuation=true over
+// continuationCorpus, more than 250 matches where its filters allow, so its key rows cross a
+// chunk, and holds: the list read whole,
 // the Go oracle's keys (oracleCompareIssues); its items, the oracle's first keys; its total, the
 // oracle's count; its Link, the literal next target; one issue_continuations row with the owner,
 // route, path, digest, projects, total and an expires_at 15 minutes after its created_at; and key
@@ -803,6 +814,30 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 			path: on.path, route: on.route, query: url.Values{"limit": {strconv.Itoa(limit)}},
 			limit: limit, crossesChunk: true,
 			keep: func(m storedIssueMeta) bool { return on.project == "" || m.Project == on.project },
+		})
+		// The index form binds status= ($2) as well as the project: the statuses that, most common
+		// first, hold more issues of the route than a page takes, leaving at least one status out.
+		inScope := map[string]int{}
+		for _, m := range corpus.issues {
+			if on.project == "" || m.Project == on.project {
+				inScope[m.Status]++
+			}
+		}
+		byCount := slices.SortedFunc(maps.Keys(inScope), func(a, b string) int { return cmp.Or(inScope[b]-inScope[a], strings.Compare(a, b)) })
+		var statuses []string
+		for held := 0; held <= limit && len(statuses) < len(byCount); held += inScope[statuses[len(statuses)-1]] {
+			statuses = append(statuses, byCount[len(statuses)])
+		}
+		if len(statuses) == len(byCount) {
+			t.Fatalf("on %s no set of statuses short of all of them holds more than %d issues: %v", on.path, limit, inScope)
+		}
+		rows = append(rows, row{
+			name: plainPrefix + "_index_continued", label: " by status",
+			path: on.path, route: on.route, query: url.Values{"limit": {strconv.Itoa(limit)}, "status": statuses},
+			limit: limit,
+			keep: func(m storedIssueMeta) bool {
+				return (on.project == "" || m.Project == on.project) && slices.Contains(statuses, m.Status)
+			},
 		})
 		for _, set := range []struct {
 			prefix        string
@@ -988,8 +1023,8 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 				t.Errorf("projects %v, want each project of the kept keys once %v", stored.projects, wantProjects)
 			case stored.total != len(want):
 				t.Errorf("total %d, want %d", stored.total, len(want))
-			case stored.expiresAt.Sub(stored.createdAt) != continuation.Life:
-				t.Errorf("expires_at %s is %s after created_at %s, want %s", stored.expiresAt, stored.expiresAt.Sub(stored.createdAt), stored.createdAt, continuation.Life)
+			case stored.expiresAt.Sub(stored.createdAt) != 15*time.Minute:
+				t.Errorf("expires_at %s is %s after created_at %s, want the spec's 15 minutes", stored.expiresAt, stored.expiresAt.Sub(stored.createdAt), stored.createdAt)
 			}
 			for chunk, keys := range stored.chunks {
 				if wantKeys := want[chunk*continuation.ChunkSize : min(len(want), (chunk+1)*continuation.ChunkSize)]; !slices.Equal(keys, wantKeys) {
@@ -1088,8 +1123,7 @@ func requireNothingKept(t testing.TB, label string, database *store.Store, opted
 		return
 	}
 	requireSameAnswer(t, label, opted, plain)
-	requireNoNextLink(t, label, opted.resp)
-	requireNoContinuationRows(t, label, database)
+	requireNoKeptList(t, label, database, opted, keyStatements)
 
 	if got, want := listStatements(opted.statements), listStatements(plain.statements); !slices.Equal(got, want) {
 		t.Errorf("%s: the list statements\n%s\ndiffer from the same request's without continuation\n%s", label, abbreviatedAll(got), abbreviatedAll(want))
@@ -1102,7 +1136,18 @@ func requireNothingKept(t testing.TB, label string, database *store.Store, opted
 			t.Errorf("%s: sent %d more %s statements than without continuation, want none", label, more, bound.what)
 		}
 	}
-	for _, statement := range opted.statements {
+}
+
+// requireNoKeptList holds answer, a first page that keeps nothing, to the parts of that rule that
+// need no other request to compare with: no Link rel="next", no row in either continuation table,
+// no statement that names either continuation table, no key statement (keyStatements) and no
+// asynchronous commit (issueContinuationAsyncCommitStatement), which only a page with
+// continuation=true sends. It reports through Errorf alone.
+func requireNoKeptList(t testing.TB, label string, database *store.Store, answer continuationAnswer, keyStatements map[string]bool) {
+	t.Helper()
+	requireNoNextLink(t, label, answer.resp)
+	requireNoContinuationRows(t, label, database)
+	for _, statement := range answer.statements {
 		switch {
 		case namesContinuationTable(statement.sent):
 			at := strings.Index(statement.sent, "insert into issue_continuation")
@@ -1112,6 +1157,8 @@ func requireNothingKept(t testing.TB, label string, database *store.Store, opted
 			t.Errorf("%s: sent a statement of the continuation tables: …%s", label, abbreviatedStatement(statement.sent[at:]))
 		case keyStatements[statement.sent]:
 			t.Errorf("%s: sent a key statement: %s", label, abbreviatedStatement(statement.sent))
+		case statement.sent == issueContinuationAsyncCommitStatement:
+			t.Errorf("%s: turned synchronous_commit off", label)
 		}
 	}
 }
@@ -1148,9 +1195,10 @@ func keyStatementTexts(texts map[string]string) map[string]bool {
 
 // TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements reads, on both routes
 // and with and without route_status (every open issue routed to a role the fake listener lists), a
-// first page without continuation and with continuation=false, and holds each to
-// requireNothingKept beside the same request without continuation: today's statements, no key
-// statement, no row. It reads a first page with continuation=true over a list that fits one page,
+// first page without continuation, held to requireNoKeptList (no rel="next", no row, no key
+// statement, no asynchronous commit), and one with continuation=false, held to requireNothingKept
+// beside the same request without continuation: today's statements, no key statement, no row. It
+// reads a first page with continuation=true over a list that fits one page,
 // over an empty list, over a key= set that matches nothing and with own=true alone, and holds each
 // to the same items and total as without continuation, no rel="next" and no row in either table,
 // having read the list once (requireOneRead): the key statement, or under route_status its routes
@@ -1198,11 +1246,11 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 				}
 				t.Run(label, func(t *testing.T) {
 					plain := rig.get(t, reader, path+"?"+filters)
-					target := path + "?" + filters
-					if row.continued != "" {
-						target += "&" + row.continued
+					if row.continued == "" {
+						requireNoKeptList(t, label, database, plain, keyStatements)
+						return
 					}
-					requireNothingKept(t, label, database, rig.get(t, reader, target), plain, keyStatements)
+					requireNothingKept(t, label, database, rig.get(t, reader, path+"?"+filters+"&"+row.continued), plain, keyStatements)
 				})
 			}
 		}
@@ -3038,6 +3086,72 @@ func TestAContinuationBelongsToItsKeyOwner(t *testing.T) {
 	})
 }
 
+// TestAContinuedFirstPageCommitsOnlyItsContinuationAsynchronously holds the transaction of a first
+// page with continuation=true, whose synchronous_commit it turns off
+// (issueContinuationAsyncCommitStatement), to writing nothing a crash may not lose
+// (dispatch://INFRA-7641/comment/e605c7d7-38d5-49f2-a154-df4b80056ad9): a caller by a cookie, by
+// a personal token, whose first use the request records in agent_tokens.last_used_at, and by a
+// broker token under DPoP, whose proof the request records in dpop_proofs, each reads the first
+// page of GET /api/v2/projects/{key}/issues?continuation=true. The caller's own write comes before
+// the transaction's BEGIN, and between its BEGIN and its COMMIT the first statement turns
+// synchronous_commit off and every write is an insert into issue_continuations or
+// issue_continuation_keys (requireOneRead).
+//
+// Base verdict: fails at the base commit (continuation=true is refused 400 QUERY_KEY_UNKNOWN).
+func TestAContinuedFirstPageCommitsOnlyItsContinuationAsynchronously(t *testing.T) {
+	t.Parallel()
+	trace := &speedTrace{}
+	rig := newBrokerTokenRigOn(t, testServerOptions{clock: clocktest.Held(), tracer: trace})
+	corpus, err := issuelistseed.Seed(t.Context(), rig.database.Pool, issuelistseed.Scale(120))
+	if err != nil {
+		t.Fatalf("seed Scale(120): %v", err)
+	}
+	first := "/api/v2/projects/" + corpus.LargestProject + "/issues?limit=10&continuation=true"
+	person := issuelistseed.Login(1)
+	minted := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]string{"name": "continuation reader"}, person)
+	if minted.Code != http.StatusCreated {
+		t.Fatalf("mint %s's personal token: status=%d body=%s", person, minted.Code, minted.Body.String())
+	}
+	personal := decodeBody[agentTokenResponse](t, minted).Token
+	reader := newBrokerCaller(t)
+	const readerToken = "a-reader-token-reading-a-continued-list-asynchronously"
+	rig.broker.Says(readerToken, readOnlyToken(reader.jkt))
+	texts := builtV2IssueListTexts(rig.served)
+	want := []string{issueContinuationPinPlanStatement, texts["plain_project_index_continued"], issueContinuationRestorePlanStatement, texts["key_paged"]}
+
+	byPersonalToken := httptest.NewRequest(http.MethodGet, first, nil)
+	byPersonalToken.Header.Set("Authorization", "Bearer "+personal)
+	for _, caller := range []struct {
+		name, callerWrite string
+		request           *http.Request
+	}{
+		{"a cookie", "", newDispatchRequest(t, http.MethodGet, first, nil, person)},
+		{"a personal token", "update agent_tokens", byPersonalToken},
+		{"a broker token under DPoP", "insert dpop_proofs", reader.presenting(t, http.MethodGet, first, readerToken, nil)},
+	} {
+		t.Run(caller.name, func(t *testing.T) {
+			trace.take()
+			resp := rig.serve(caller.request.WithContext(context.WithValue(caller.request.Context(), countedRead{}, true)))
+			statements, _ := trace.take()
+			if resp.Code != http.StatusOK || !hasNextLink(resp) {
+				t.Fatalf("the first page: status=%d next=%v body=%s, want 200 with rel=\"next\"", resp.Code, hasNextLink(resp), resp.Body.String())
+			}
+			requireOneRead(t, caller.name, statements, want, false)
+			if caller.callerWrite == "" {
+				return
+			}
+			begin := slices.IndexFunc(statements, func(s speedStatement) bool { return isBeginStatement(s.sent) })
+			wrote := slices.IndexFunc(statements, func(s speedStatement) bool {
+				writes, _ := driveWritesOf(s.sent)
+				return slices.Contains(writes, caller.callerWrite)
+			})
+			if wrote < 0 || wrote > begin {
+				t.Errorf("the request's %s is statement %d, want one before the transaction's BEGIN at %d:\n%s", caller.callerWrite, wrote, begin, abbreviatedAll(listStatements(statements)))
+			}
+		})
+	}
+}
+
 // planSettings are the three planner settings a plain continued first page pins off for its key
 // statement alone (enable_seqscan, enable_bitmapscan and enable_sort).
 type planSettings struct {
@@ -3074,9 +3188,11 @@ func readPlanSettings(t testing.TB, ctx context.Context, connection *pgx.Conn) p
 // dispatch://INFRA-7641/comment/6270ee83-674b-4990-8c52-5c5414ccf58e): where wantPinned is true
 // (a plain list), keyText ran with all three settings off, the restore statement ran right after
 // it, and every other statement of the request ran with baseline, the settings the connection held
-// before the transaction; where wantPinned is false (ancestor= or key=), no statement sets
-// config and every statement ran with baseline. It reports through Errorf alone so a negative
-// control can hold it to failing and naming the statement.
+// before the transaction; where wantPinned is false (ancestor= or key=), no statement sets a
+// planner setting and every statement ran with baseline. The asynchronous commit
+// (issueContinuationAsyncCommitStatement) sets no planner setting, so it is held to baseline as
+// any other statement. It reports through Errorf alone so a negative control can hold it to failing
+// and naming the statement.
 func requirePlanPins(t testing.TB, label string, observed []observedPlanSettings, keyText string, wantPinned bool, baseline planSettings) {
 	t.Helper()
 	sawKey := false
@@ -3099,7 +3215,7 @@ func requirePlanPins(t testing.TB, label string, observed []observedPlanSettings
 			}
 			continue
 		}
-		if !wantPinned && strings.Contains(entry.sql, "set_config") {
+		if !wantPinned && strings.Contains(entry.sql, "set_config") && entry.sql != issueContinuationAsyncCommitStatement {
 			t.Errorf("%s: statement %d sent a settings statement (%s), want none for a non-plain key statement", label, index, abbreviatedStatement(entry.sql))
 		}
 		if entry.settings != baseline {
@@ -3116,10 +3232,10 @@ func requirePlanPins(t testing.TB, label string, observed []observedPlanSettings
 // a plain first page (both the index form and the routes form under route_status, on both routes)
 // runs its key statement alone with enable_seqscan, enable_bitmapscan and enable_sort off, and
 // every other statement of the request (including keepIssueList and readPageSummaries) with the
-// values the connection held before the transaction; an ancestor= first page sends no settings
-// statement at all and runs every statement with those baseline values. Its negative control runs
-// a scratch hook that re-disables enable_seqscan right before readPageSummaries (skipping the
-// restore) and requires requirePlanPins to fail naming that statement.
+// values the connection held before the transaction; an ancestor= first page sends no planner
+// settings statement at all and runs every statement with those baseline values. Its negative
+// control runs a scratch hook that re-disables enable_seqscan right before readPageSummaries
+// (skipping the restore) and requires requirePlanPins to fail naming that statement.
 //
 // Base verdict: fails at the base commit (plain_index_continued does not exist, and no key
 // statement runs with enable_seqscan, enable_bitmapscan and enable_sort off).

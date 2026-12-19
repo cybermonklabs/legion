@@ -2,10 +2,9 @@ package main
 
 // The continuation cost run of dispatch://INFRA-7641 (README.md, "The continuation cost run in a
 // Job"): `loadgen continuation-cost`, which times the continued /api/v2 issue lists as one caller
-// and measures what the server's own executions read of the continuation tables;
+// and measures what the server's own executions read of the continuation tables, and
 // `loadgen continuation-judge`, which holds a run's access lines, or production's, to the read
-// limits and its measurements to the growth verdict; and `loadgen continuation-check`, the walk of
-// one list to its end that the production check runs.
+// limits and its measurements to the growth verdict.
 
 import (
 	"bufio"
@@ -21,7 +20,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -65,9 +63,6 @@ const (
 	continuationPassKey = continuationLease + "/60000000000"
 	// continuationBlockBytes is the size of a block the statistics count: Postgres's 8 KiB page.
 	continuationBlockBytes = 8192
-	// continuationHealthzReads is how many reads of /healthz, each over a new connection, the
-	// check makes on each side of its walk.
-	continuationHealthzReads = 30
 	// headerTable and keysTable are the continuation tables (migration 20261204160000).
 	headerTable = "issue_continuations"
 	keysTable   = "issue_continuation_keys"
@@ -153,40 +148,34 @@ func (l continuationList) rankFirstTarget() string {
 	return l.firstTarget() + "&sort=rank"
 }
 
-// continuationClient sends the cost run's and the check's requests, one at a time, as one caller:
-// each with that caller's bearer (none where token is empty) and with its form as its User-Agent.
-// afterEach, where set, runs after each answered request with the count sent so far.
+// continuationClient sends the cost run's requests, one at a time, as one caller: each with that
+// caller's bearer (none where token is empty) and with its form as its User-Agent. afterEach,
+// where set, runs after each answered request with the count sent so far.
 type continuationClient struct {
 	base      string
 	token     string
 	http      *http.Client
-	fresh     *http.Client
 	sent      int
 	afterEach func(ctx context.Context, sent int) error
 }
 
-// newContinuationClient is a client of the Dispatch at base. Its pages share connections; its
-// reads of /healthz each take a new one (fresh), so a deployment's front door spreads them over
-// its live processes.
+// newContinuationClient is a client of the Dispatch at base, whose pages share connections.
 func newContinuationClient(base, token string) *continuationClient {
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &continuationClient{
 		base: strings.TrimRight(base, "/"), token: token,
-		http:  &http.Client{Timeout: 2 * time.Minute, CheckRedirect: noRedirect},
-		fresh: &http.Client{Timeout: 30 * time.Second, CheckRedirect: noRedirect, Transport: &http.Transport{DisableKeepAlives: true}},
+		http: &http.Client{Timeout: 2 * time.Minute, CheckRedirect: noRedirect},
 	}
 }
 
 // continuationPage is one answer of a list's route: its status; a 200's total, keys and rel="next"
-// target; a refusal's code, the key it names and the keys the route declares.
+// target; a refusal's code.
 type continuationPage struct {
-	Status   int
-	Total    int
-	Keys     []string
-	Next     string
-	Code     string
-	Key      string
-	Declared []string
+	Status int
+	Total  int
+	Keys   []string
+	Next   string
+	Code   string
 }
 
 // answer is the page's status as a report names it: the status, and a refusal's code.
@@ -241,13 +230,11 @@ func (c *continuationClient) get(ctx context.Context, target, form string) (cont
 		}
 	} else {
 		var refusal struct {
-			Code     string   `json:"code"`
-			Key      string   `json:"key"`
-			Declared []string `json:"declared"`
+			Code string `json:"code"`
 		}
 		// A body that is no refusal leaves the code empty, and the status says what there is.
 		_ = json.Unmarshal(body, &refusal)
-		page.Code, page.Key, page.Declared = refusal.Code, refusal.Key, refusal.Declared
+		page.Code = refusal.Code
 	}
 	c.sent++
 	if c.afterEach != nil {
@@ -256,43 +243,6 @@ func (c *continuationClient) get(ctx context.Context, target, form string) (cont
 		}
 	}
 	return page, nil
-}
-
-// continuationHealthz is what GET /healthz answers of the builds: the commit of the process that
-// answered and fleet_commit, null until every live process announced one build.
-type continuationHealthz struct {
-	Commit      string  `json:"commit"`
-	FleetCommit *string `json:"fleet_commit"`
-}
-
-// fleet is fleet_commit as a report names it, "null" for none.
-func (h continuationHealthz) fleet() string {
-	if h.FleetCommit == nil {
-		return "null"
-	}
-	return *h.FleetCommit
-}
-
-// healthz reads GET /healthz over a new connection.
-func (c *continuationClient) healthz(ctx context.Context) (continuationHealthz, error) {
-	var h continuationHealthz
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/healthz", nil)
-	if err != nil {
-		return h, err
-	}
-	request.Header.Set("User-Agent", continuationAgent+"healthz")
-	response, err := c.fresh.Do(request)
-	if err != nil {
-		return h, fmt.Errorf("GET /healthz: %w", err)
-	}
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusOK {
-		return h, fmt.Errorf("GET /healthz answered %d", response.StatusCode)
-	}
-	if err := json.NewDecoder(response.Body).Decode(&h); err != nil {
-		return h, fmt.Errorf("GET /healthz answered no JSON: %w", err)
-	}
-	return h, nil
 }
 
 // nextLink is the target of the rel="next" link among h's Link values, "" where none names it.
@@ -1658,6 +1608,7 @@ type continuationCostSummary struct {
 	QuietWaitBoundSeconds int64                      `json:"quiet_wait_bound_s"`
 	QuietWaits            []quietWait                `json:"quiet_waits,omitempty"`
 	IssuesVisibility      []issuesVisibility         `json:"issues_visibility,omitempty"`
+	GroupWAL              []groupWAL                 `json:"first_page_group_wal,omitempty"`
 	IssuesAutovacuum      *issuesAutovacuum          `json:"issues_autovacuum,omitempty"`
 	Lists                 []continuationListSummary  `json:"lists"`
 	Largest               *continuationSize          `json:"largest_continuation,omitempty"`
@@ -1681,6 +1632,15 @@ type continuationListSummary struct {
 	Renewed         []string      `json:"renewed,omitempty"`
 	Reads           *pageReadPair `json:"reads,omitempty"`
 	MeasuredWindows []string      `json:"measured_again,omitempty"`
+}
+
+// groupWAL is the WAL that one first-page group outside a list's timed phases wrote (its sort=rank
+// group and its dirty group): pg_stat_wal read before its first request and after its last.
+type groupWAL struct {
+	Phase  string     `json:"phase"`
+	Before walReading `json:"before"`
+	After  walReading `json:"after"`
+	Bytes  int64      `json:"wal_bytes"`
 }
 
 // pageReadPair is what one list's second and last pages read.
@@ -2100,20 +2060,41 @@ func (r *continuationCost) dirtyFirstPages(ctx context.Context, list continuatio
 	if _, err := r.quiet(ctx, phase); err != nil {
 		return err
 	}
-	_, err = r.client.firstPages(ctx, list, list.firstTarget(), phase)
-	return err
+	return r.groupFirstPages(ctx, list, list.firstTarget(), phase)
 }
 
 // rankFirstPages sends continuationRequests first pages of list with continuation=true in the one
-// board order (rankFirstTarget, form first-<list>-rank) once the database is quiet: each keeps the
-// list in that order, which the judge holds to the same read limits as the other groups.
+// board order (rankFirstTarget, form first-<list>-rank) once the database is quiet, with a reading
+// of the pages of issues at its start (readIssuesPages): each keeps the list in that order, which
+// the judge holds to the same read limits as the other groups.
 func (r *continuationCost) rankFirstPages(ctx context.Context, list continuationList) error {
 	phase := "first-" + list.Name + continuationRankSuffix
 	if _, err := r.quiet(ctx, phase); err != nil {
 		return err
 	}
-	_, err := r.client.firstPages(ctx, list, list.rankFirstTarget(), phase)
-	return err
+	if err := r.readIssuesPages(ctx, phase); err != nil {
+		return err
+	}
+	return r.groupFirstPages(ctx, list, list.rankFirstTarget(), phase)
+}
+
+// groupFirstPages sends continuationRequests first pages of list to target as phase, between two
+// readings of pg_stat_wal (readWAL), and keeps the WAL the group wrote under phase in summary.json
+// (first_page_group_wal), as a list's timed phases keep their first pages'.
+func (r *continuationCost) groupFirstPages(ctx context.Context, list continuationList, target, phase string) error {
+	before, err := r.readWAL(ctx, "before-"+phase, false)
+	if err != nil {
+		return err
+	}
+	if _, err := r.client.firstPages(ctx, list, target, phase); err != nil {
+		return err
+	}
+	after, err := r.readWAL(ctx, "after-"+phase, true)
+	if err != nil {
+		return err
+	}
+	r.summary.GroupWAL = append(r.summary.GroupWAL, groupWAL{Phase: phase, Before: before, After: after, Bytes: walBytesBetween(before, after)})
+	return r.writeSummary("wal-" + phase)
 }
 
 // dirtyGroup runs one more first-page group of list, form first-<list>-dirty10, once a tenth of
@@ -2243,6 +2224,12 @@ func (r *continuationCost) writeReport(w io.Writer) error {
 	b.WriteString("| list | SQL count | first page's total | last page's place | its chunk | pages walked | WAL bytes of the 200 first pages |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 	for _, l := range s.Lists {
 		fmt.Fprintf(&b, "| `%s` | %d | %d | %d | %d | %d | %d |\n", l.Path, l.SQLTotal, l.FirstTotal, l.LastPlace, l.LastChunk, l.Pages, l.WALFirstPages)
+	}
+	if len(s.GroupWAL) > 0 {
+		b.WriteString("\n| first-page group | WAL bytes of its 200 first pages |\n| --- | ---: |\n")
+		for _, g := range s.GroupWAL {
+			fmt.Fprintf(&b, "| `%s` | %d |\n", g.Phase, g.Bytes)
+		}
 	}
 	b.WriteString("\nWhat the server's own executions of one second page and of one last page read of the continuation (rows: seq_tup_read + idx_tup_fetch; bytes: every block hit and read of the heap, its indexes, its TOAST table and the TOAST index, 8,192 bytes each):\n\n")
 	b.WriteString("| list | page | header rows | header bytes | key rows | key bytes | rows | bytes |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
@@ -2460,228 +2447,6 @@ func runContinuationCost(args []string) error {
 		return err
 	}
 	if !cost.summary.Judge.Passed {
-		return errContinuationVerdict
-	}
-	return nil
-}
-
-// ---- continuation-check ------------------------------------------------------------------------
-
-// continuationCheck is `loadgen continuation-check` against a deployment: with expectUnknown, the
-// negative control a build before the merge answers; else the fleet gate on /healthz and the walk
-// of the project's list. carries answers whether commit carries merge; out takes every line the
-// check prints, none of which holds the bearer or a page_token's value.
-type continuationCheck struct {
-	client        *continuationClient
-	project       string
-	merge         string
-	expectUnknown bool
-	carries       func(merge, commit string) (bool, error)
-	out           io.Writer
-}
-
-// say prints one line of the check.
-func (c continuationCheck) say(format string, args ...any) {
-	fmt.Fprintf(c.out, "continuation-check: "+format+"\n", args...)
-}
-
-// verdict prints the check's last line and answers whether it passed.
-func (c continuationCheck) verdict(failures []string) bool {
-	if len(failures) == 0 {
-		c.say("PASS")
-		return true
-	}
-	c.say("FAIL: %s", strings.Join(failures, "; "))
-	return false
-}
-
-// run is the check. Its error is a check that could not run (a read that did not answer, an
-// ancestry that git could not read); a check that ran answers its verdict.
-func (c continuationCheck) run(ctx context.Context) (bool, error) {
-	project := url.QueryEscape(c.project)
-	h, err := c.client.healthz(ctx)
-	if err != nil {
-		return false, err
-	}
-	c.say("GET /healthz: commit %s, fleet_commit %s", h.Commit, h.fleet())
-	if c.expectUnknown {
-		return c.unknown(ctx, project)
-	}
-	if h.FleetCommit == nil {
-		return c.verdict([]string{"fleet_commit null: no announcement that every live process serves one build, so the walk does not start"}), nil
-	}
-	ok, err := c.carries(c.merge, *h.FleetCommit)
-	if err != nil {
-		return false, err
-	}
-	if !ok {
-		return c.verdict([]string{fmt.Sprintf("fleet_commit %s does not carry the merge %s, so the walk does not start", *h.FleetCommit, c.merge)}), nil
-	}
-	// Whether each commit the reads answer carries the merge, so git judges each one once.
-	carried := map[string]bool{}
-	failure, err := c.fleetReads(ctx, "before the walk", carried)
-	if err != nil {
-		return false, err
-	}
-	if failure != "" {
-		return c.verdict([]string{failure + ", so the walk does not start"}), nil
-	}
-	var failures []string
-	first := "/api/v2/issues?project=" + project + "&limit=" + strconv.Itoa(continuationLimit) + "&continuation=true"
-	walk, err := c.client.walk(ctx, first, "check-walk")
-	switch {
-	case err != nil && walk.Pages == 0:
-		return false, err
-	case err != nil:
-		failures = append(failures, fmt.Sprintf("the walk of %s stopped: %v", "GET "+first, err))
-	default:
-		seen := make(map[string]int, len(walk.Keys))
-		var repeated []string
-		for _, key := range walk.Keys {
-			if seen[key]++; seen[key] == 2 {
-				repeated = append(repeated, key)
-			}
-		}
-		c.say("the walk of GET %s: %d pages, %d keys, %d distinct, the first page's total %d", first, walk.Pages, len(walk.Keys), len(seen), walk.Total)
-		if len(repeated) > 0 {
-			failures = append(failures, fmt.Sprintf("%d keys came more than once, among them %s", len(repeated), strings.Join(repeated[:min(5, len(repeated))], ", ")))
-		}
-		if len(walk.Keys) != walk.Total {
-			failures = append(failures, fmt.Sprintf("the walk read %d keys where the first page's total is %d", len(walk.Keys), walk.Total))
-		}
-	}
-	plain := "/api/v2/issues?project=" + project + "&limit=50"
-	page, err := c.client.get(ctx, plain, "check-plain")
-	if err != nil {
-		return false, err
-	}
-	switch {
-	case page.Status != http.StatusOK:
-		failures = append(failures, fmt.Sprintf("GET %s answered %s", plain, page.answer()))
-	case page.Next != "":
-		failures = append(failures, fmt.Sprintf(`GET %s, without continuation, carries a rel="next" link`, plain))
-	default:
-		c.say(`GET %s: 200 with no rel="next"`, plain)
-	}
-	failure, err = c.fleetReads(ctx, "after the walk", carried)
-	if err != nil {
-		return false, err
-	}
-	if failure != "" {
-		failures = append(failures, failure)
-	}
-	return c.verdict(failures), nil
-}
-
-// fleetReads reads /healthz continuationHealthzReads times, each over a new connection, and
-// answers the failure of a read whose commit does not carry the merge, "" where each carries it.
-// carried holds whether each commit judged so far carries the merge, which fleetReads adds to, so
-// each distinct commit is judged once (c.carries, a git merge-base) over all of the check's reads.
-func (c continuationCheck) fleetReads(ctx context.Context, when string, carried map[string]bool) (string, error) {
-	commits := map[string]int{}
-	var lacking []string
-	for range continuationHealthzReads {
-		h, err := c.client.healthz(ctx)
-		if err != nil {
-			return "", err
-		}
-		commits[h.Commit]++
-		ok, judged := carried[h.Commit]
-		if !judged {
-			if ok, err = c.carries(c.merge, h.Commit); err != nil {
-				return "", err
-			}
-			carried[h.Commit] = ok
-		}
-		if !ok && !slices.Contains(lacking, h.Commit) {
-			lacking = append(lacking, h.Commit)
-		}
-	}
-	var counted []string
-	for _, commit := range slices.Sorted(maps.Keys(commits)) {
-		counted = append(counted, fmt.Sprintf("%s ×%d", commit, commits[commit]))
-	}
-	c.say("%d reads of /healthz %s answered the commits %s", continuationHealthzReads, when, strings.Join(counted, ", "))
-	if len(lacking) > 0 {
-		return fmt.Sprintf("reads of /healthz %s answered %s, which does not carry the merge %s", when, strings.Join(lacking, " and "), c.merge), nil
-	}
-	return "", nil
-}
-
-// unknown is the negative control a build before the merge answers: GET /api/v2/issues with
-// continuation=true refused 400 QUERY_KEY_UNKNOWN, naming continuation as the key it does not
-// declare.
-func (c continuationCheck) unknown(ctx context.Context, project string) (bool, error) {
-	target := "/api/v2/issues?project=" + project + "&limit=1&continuation=true"
-	page, err := c.client.get(ctx, target, "check-unknown")
-	if err != nil {
-		return false, err
-	}
-	named := ""
-	if page.Key != "" {
-		named = " naming " + page.Key
-	}
-	c.say("GET %s answered %s%s", target, page.answer(), named)
-	if page.Status == http.StatusBadRequest && page.Code == "QUERY_KEY_UNKNOWN" && page.Key == "continuation" && !slices.Contains(page.Declared, "continuation") {
-		return c.verdict(nil), nil
-	}
-	return c.verdict([]string{"the build does not refuse continuation=true as a key it does not declare (400 QUERY_KEY_UNKNOWN naming continuation)"}), nil
-}
-
-// gitCarries answers whether commit carries merge in the checkout at repo: git merge-base
-// --is-ancestor, whose 1 is no and whose other failures (a commit the checkout lacks) are errors.
-func gitCarries(repo string) func(merge, commit string) (bool, error) {
-	return func(merge, commit string) (bool, error) {
-		if commit == "" {
-			return false, nil
-		}
-		err := exec.Command("git", "-C", repo, "merge-base", "--is-ancestor", merge, commit).Run()
-		var exit *exec.ExitError
-		switch {
-		case err == nil:
-			return true, nil
-		case errors.As(err, &exit) && exit.ExitCode() == 1:
-			return false, nil
-		}
-		return false, fmt.Errorf("git merge-base --is-ancestor %s %s in %s: %w (fetch both commits)", merge, commit, repo, err)
-	}
-}
-
-// runContinuationCheck is `loadgen continuation-check` (README.md, "The continuation cost run in a
-// Job", and plan section 12 of dispatch://INFRA-7641): the walk of one project's list to its end
-// against a live deployment behind the fleet gate, or with --expect-unknown the negative control
-// of a build before the merge. It prints counts, commits and statuses, never a token, and exits
-// non-zero on a failed verdict.
-func runContinuationCheck(args []string) error {
-	fs := flag.NewFlagSet("continuation-check", flag.ExitOnError)
-	base := fs.String("base-url", "", "the deployment's base URL (DISPATCH_URL)")
-	tokenFile := fs.String("token-file", "", "file holding the caller's bearer (DISPATCH_TOKEN_FILE)")
-	project := fs.String("project", "", "the project of the walked list (?project=)")
-	expectUnknown := fs.Bool("expect-unknown", false, "the negative control of a build before the merge: continuation=true must be refused 400 QUERY_KEY_UNKNOWN")
-	merge := fs.String("merge", "", "the merge commit that fleet_commit and each read's commit must carry (required without --expect-unknown)")
-	repo := fs.String("repo", ".", "a checkout holding the merge and the deployment's commits, for git merge-base --is-ancestor")
-	if err := parseArgs(fs, args); err != nil {
-		return err
-	}
-	if fs.NArg() > 0 {
-		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
-	}
-	if *base == "" || *project == "" || (!*expectUnknown && *merge == "") {
-		return errors.New("continuation-check takes --base-url, --token-file, --project and, without --expect-unknown, --merge")
-	}
-	var token string
-	if err := readRequiredCredentials(credentialFile{"--token", "--token-file", *tokenFile, &token}); err != nil {
-		return err
-	}
-	check := continuationCheck{
-		client: newContinuationClient(*base, token), project: *project, merge: *merge, expectUnknown: *expectUnknown,
-		carries: gitCarries(*repo), out: os.Stdout,
-	}
-	passed, err := check.run(context.Background())
-	if err != nil {
-		return err
-	}
-	if !passed {
 		return errContinuationVerdict
 	}
 	return nil

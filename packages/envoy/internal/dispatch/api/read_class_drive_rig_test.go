@@ -305,10 +305,12 @@ func readMayWrite(row, verb, table, statement string) bool {
 // issue_continuation_keys and no other write, and each key statement's routes form, which reads a
 // route_status read's candidates, as no write; and of every GET row of the table with its test
 // hooks in (readOnlyTable) and of "", the name of a window that is no row's, the rows under which a
-// read may make each of the two inserts are GET /api/v2/issues and GET /api/v2/projects/{key}/issues
-// and no other. GET /api/v1/issues, whose core the two share and which keeps no continuation, is one
-// of the others, and must be a row of the table, so the walk shows it refused rather than missing.
-// An update or a delete of either table is a read's write under no row.
+// read may make each of the two inserts are the GET rows whose read class the table declares with
+// issueContinuationWriteNote, read off the table, and no other: a row that gains or loses that
+// note fails here until readMayWrite follows it. GET /api/v1/issues, whose core the two lists share
+// and which keeps no continuation, is one of the others, and must be a row of the table, so the
+// walk shows it refused rather than missing. An update or a delete of either table is a read's
+// write under no row.
 //
 // Base verdict: fails at the base commit (readMayWrite reads no row, and allows neither insert
 // under any).
@@ -335,15 +337,21 @@ func TestTheDriveAllowsTheContinuationInsertOnTheTwoIssueListsAlone(t *testing.T
 	}
 	const v1Issues = "GET /api/v1/issues"
 	rows := []string{""}
+	var inserting []string
 	for _, route := range readOnlyTable() {
-		if route.Method == http.MethodGet {
-			rows = append(rows, route.Method+" "+route.Pattern)
+		if route.Method != http.MethodGet {
+			continue
+		}
+		row := route.Method + " " + route.Pattern
+		rows = append(rows, row)
+		if route.Read.WriteNote == issueContinuationWriteNote {
+			inserting = append(inserting, row)
 		}
 	}
 	if !slices.Contains(rows, v1Issues) {
 		t.Fatalf("%s is no GET row of the table, so the walk cannot show that it keeps no continuation", v1Issues)
 	}
-	inserting := []string{"GET /api/v2/issues", "GET /api/v2/projects/{key}/issues"}
+	slices.Sort(inserting)
 	for _, table := range []string{"issue_continuations", "issue_continuation_keys"} {
 		for _, verb := range []string{"insert", "update", "delete"} {
 			var allowed []string
@@ -358,7 +366,7 @@ func TestTheDriveAllowsTheContinuationInsertOnTheTwoIssueListsAlone(t *testing.T
 			}
 			slices.Sort(allowed)
 			if !slices.Equal(allowed, want) {
-				t.Errorf("readMayWrite allows %s %s under the rows %q of %d, want %q", verb, table, allowed, len(rows), want)
+				t.Errorf("readMayWrite allows %s %s under the rows %q of %d, want %q, the rows the table declares with issueContinuationWriteNote", verb, table, allowed, len(rows), want)
 			}
 		}
 	}

@@ -114,10 +114,23 @@ func init() {
 	// Both issue lists read a first page with continuation=true at limit=1 of the drive project,
 	// which holds more than one issue, so rows stay after the page and the read keeps its list: one
 	// statement inserts the continuation's row and its key rows (issueContinuationWrite), the write a
-	// read makes on these two rows alone (readMayWrite).
+	// read makes on these two rows alone (readMayWrite). Each row's plain read is the same page
+	// without continuation=true: rows stay after it too, so a plain read that kept its list would
+	// make that insert, in a window the drive judges as no row's (rowDrive.plain). Its keys are the
+	// offset page of the plain index text (issuePlainIndexListingV2Query), which no first page with
+	// continuation=true runs.
 	continued := `\binsert\s+into\s+issue_continuations\b.*\binsert\s+into\s+issue_continuation_keys\b`
 	read("/issues", "/issues?project=$project&continuation=true&limit=1", continued)
 	read("/projects/{key}/issues", "/projects/$project/issues?continuation=true&limit=1", continued)
+	plainPage := statementOf(`^\s*select\s+i\.key\s+from\s+issues\s+i\s+where\b.*\blimit\s+\$4\s+offset\s+\$5\b`)
+	for pattern, target := range map[string]string{
+		"/issues":                "/issues?project=$project&limit=1",
+		"/projects/{key}/issues": "/projects/$project/issues?limit=1",
+	} {
+		drive := readRowDrives["GET /api/v2"+pattern]
+		drive.plain = &rowDrive{target: "/api/v2" + target, statement: plainPage}
+		readRowDrives["GET /api/v2"+pattern] = drive
+	}
 	copyRead("/repositories/{owner}/{repo}/app-installation", "/github/app-installation/{owner}/{repo}", "/repositories/acme/widgets/app-installation")
 	readRowDrives["GET /api/v2/repositories/{owner}/{repo}/forward-merge"] = rowDrive{
 		target:     "/api/v2/repositories/acme/widgets/forward-merge?base=main&from=1111111111111111111111111111111111111111&to=2222222222222222222222222222222222222222",

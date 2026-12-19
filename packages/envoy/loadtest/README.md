@@ -31,7 +31,7 @@ same step before and after its change, and compares the two rows.
 | `accesslog.go` | `loadgen accesslog`: Dispatch's access lines read, reported by route and judged on the read limits, each line to its `first_byte_ms` where it carries one (The access-log report, below) |
 | `accesslog_issuelist.go` | The issue list's report of `loadgen accesslog`: its routes, the list of one priority, the `/api/v2` filters, the size classes beside production's shares, the forms and the streams' cost, and under `-v2-forms` the `/api/v2` forms' report, which judges each form on the read limits over the whole window and over its last 5 minutes, with the all-visible share of `issues` at the window's start and end under `-visibility` (The access-log report, below) |
 | `issuelist.go` | The issue list's load: a route line's form (its encoding, `trees` and the User-Agent `loadgen-issue-list/<form>`), the forms' own client, the `{il_*}` placeholders from `issue-list-corpus.json`, each `changed_after` line's cursor, and each paging line's pager, which pages a form through its whole answer (Route mix, below); and `loadgen issue-list-totals`, c-v2-tenfold's comparison of each page's total with its form's count by SQL (The issue list's checks in a Job, below) |
-| `continuation.go` | The continuation cost run of [INFRA-7641](dispatch://INFRA-7641): `loadgen continuation-cost` (the continued `/api/v2` issue lists timed as one caller, one request at a time, and what the server's own executions read of the continuation tables), `loadgen continuation-judge` (a run's or production's access lines held to the read limits, and the growth verdict) and `loadgen continuation-check` (the walk of one list to its end against a deployment, behind its fleet gate) (The continuation cost run in a Job, below) |
+| `continuation.go` | The continuation cost run of [INFRA-7641](dispatch://INFRA-7641): `loadgen continuation-cost` (the continued `/api/v2` issue lists timed as one caller, one request at a time, and what the server's own executions read of the continuation tables) and `loadgen continuation-judge` (a run's or production's access lines held to the read limits, and the growth verdict) (The continuation cost run in a Job, below) |
 | `refs.go` | The reference seed: the plan of 1,000 cited documents and their citations, the writes, the shape check (`refs-shape`) and the answer fetch (`refs-fetch`) |
 | `seed_polls.go` | `loadgen seed-polls`: the polls run's fixtures planned from `seed.json`, written through Dispatch, read back, and recorded in `polls-seed.json` (The polls run, below) |
 | `seed_polls_write.go` | Its writes: each fixture class through Dispatch's API under an idempotency key, and the id of a write that landed with no answer to give, read back from its route's own list |
@@ -127,7 +127,7 @@ same step before and after its change, and compares the two rows.
 | `routes-INFRA-7548-v2-tenfold.counts.sql` | The count by SQL of the issues each form of that mix keeps and its reader may read, with which the Job's `v2-tenfold` mode compares each page's `total` (The INFRA-7548 mix, below) |
 | `testdata/accesslog/` | Dispatch's access lines as the real systems wrote them, for `loadgen accesslog`'s tests: `production.txt`, one line of each shape from production's log, each host, caller, address and peer replaced by a placeholder; `issue-list-production.txt`, production's lines of the issue list in each size class and of `GET /api/v2/issues`, read the same way; `issue-list-new-shapes.txt`, the lines of each shape the request line gained for the issue list, which `TestTheRequestLineShapesForTheJudge` (`internal/dispatch/accesslog`) prints; and `issue-list-advances-forms.txt`, the lines of four advances forms, which `TestTheRequestLineNamesTheAdvancesFormAndNoID` (`internal/dispatch/api`) writes under `ISSUE_LIST_CAPTURE_DIR` (The access-log report, below) |
 | `testdata/changedafter/` | The `/api/v2` issue list's `changed_after` pages as a built server answered them, which `TestTheV2IssueFiltersAnswerOnABuiltServer` (`cmd/dispatch`) writes under `ISSUE_LIST_CAPTURE_DIR`, and the base's refusal of the filter, `base-refused.json`: the load client's cursor is tested on them |
-| `testdata/continuation/` | What the continued lists' readers read, as the real systems wrote it: the pages, refusals, access lines and `/healthz` bodies that `TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer` (`cmd/dispatch`) writes under `ISSUE_CONTINUATION_CAPTURE_DIR`, beside a base server; and the PostgreSQL counters and WAL bytes `capture-counters.sql` writes, `table-counters.tsv` and `pg-stat-wal.tsv` (The continuation cost run in a Job, below) |
+| `testdata/continuation/` | What the continued lists' readers read, as the real systems wrote it: the pages, refusals and access lines that `TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer` (`cmd/dispatch`) writes under `ISSUE_CONTINUATION_CAPTURE_DIR`; and the PostgreSQL counters and WAL bytes `capture-counters.sql` writes, `table-counters.tsv` and `pg-stat-wal.tsv` (The continuation cost run in a Job, below) |
 | `testdata/heaponly/` | Two made-up `heap-only.json` in `heap_only_summary`'s shape, a base run and a head run, over which `heaponly_test.go` runs `job/issue-list-run.sh heap-only-judge` (The issue list's checks in a Job, below) |
 | `testdata/rosterfront/sessions.json` | The stack's own listener's answer to `GET /v1/sessions?include=unresponsive` with three sessions, which `loadgen roster-front` clones its synthetic sessions from (The roster front, below) |
 | `job/lists-run.sh`, `job/lists-job.yaml` | One run of INFRA-7293's read limits in a Kubernetes Job, and its manifest (The lists run in a Job, below) |
@@ -4848,12 +4848,11 @@ script's header describes in full:
   concurrently`, after a checkpoint, its size and the build's milliseconds and WAL bytes in
   `rank-index-build.tsv`, since the migration built it at setup over an empty `issues`; then
   `TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer` of `cmd/dispatch` against the
-  Job's own PostgreSQL 18, beside a base server built from a `git archive` of the pinned base
-  `f7f505871338dfc9b4a39771776c6cbdf2920f12`, its captured fixtures in
-  `continuation-fixtures.tgz` (the place section 10's test runs where the issue pod cannot compile
-  it); then `stack.sh reset` and `loadgen continuation-cost`, below; then the run's updates of
-  `issues` and how many of them were heap-only (`pg_stat_user_tables`), read until two readings 11 s
-  apart agree, in `issues-updates.tsv`.
+  Job's own PostgreSQL 18, its captured fixtures in `continuation-fixtures.tgz` (the place section
+  10's test runs where the issue pod cannot compile it); then `stack.sh reset` and
+  `loadgen continuation-cost`, below; then the run's updates of `issues` and how many of them were
+  heap-only (`pg_stat_user_tables`), read until two readings 11 s apart agree, in
+  `issues-updates.tsv`.
 - `negative-control`: the same without the built-server test, after `git apply` of
   `job/continuation-negative-control.patch` onto the cloned head before anything is built, so
   `loadgen` and `envoy-dispatch` (built from the patched checkout) both carry it. The patch changes
@@ -4945,9 +4944,12 @@ first page it sends writes a continuation. As the caller, one request at a time,
    list's first pages start (dispatch://INFRA-7641/comment/c666a1fd-313c-4aae-ab6a-c69552c47290,
    point 4).
    After the largest list's timed phases, and before its dirty group, 200 more of its first pages
-   with `continuation=true` and `sort=rank` (`first-issues-rank`), once the gate passes again: each
-   keeps the list in the one board order, and the judge holds them like the other first-page
-   groups.
+   with `continuation=true` and `sort=rank` (`first-issues-rank`), once the gate passes again, after
+   a reading of `relpages` and `relallvisible` of `issues` under that name: each keeps the list in
+   the one board order, and the judge holds them like the other first-page groups.
+   `pg_stat_wal`, read before its first request and after its last, gives the WAL it wrote
+   (`summary.json`'s `first_page_group_wal`, and a table of `report.md`), as it does for each dirty
+   group below.
 4. After each list's timed phases, one more first-page group for that list, `first-issues-dirty10`
    and `first-project-dirty10`: 200 first pages at `limit=250`, one request at a time, judged like
    the other first-page groups, on a heap a tenth of whose pages are dirtied and with no vacuum,
@@ -4960,8 +4962,9 @@ first page it sends writes a continuation. As the caller, one request at a time,
    `relallvisible` and keeps them in `issues_visibility` under the group's name with the rows
    updated; and ends the run with no verdict, a harness failure naming the shares, unless 9% to
    12% of the pages are not all-visible. Then it waits through the gate (5 quiet reads in a row),
-   sends the group, and puts autovacuum back as the migration set it (`alter table public.issues
-   reset (autovacuum_enabled)`), also when the group or a statement of it failed. After the last
+   sends the group between two readings of `pg_stat_wal`, and puts autovacuum back as the
+   migration set it (`alter table public.issues reset (autovacuum_enabled)`), also when the group
+   or a statement of it failed. After the last
    group, the project's, the run measures one autovacuum of `issues` from that state: before the
    reset it sets `log_autovacuum_min_duration = 0` on `issues`; once autovacuum is back it reads
    `autovacuum_count` of `issues` in `pg_stat_user_tables` every 5 s, for at most 10 minutes,
@@ -5012,20 +5015,6 @@ continuation` groups production's lines by their `continuation` field, first pag
 pages, each held to p95 and p99 and to at most one 5xx in 1,000, as the two together are; a line
 with no such field, an offset page among them, is in neither. Every percentile is by nearest rank,
 as `loadgen accesslog`'s.
-
-`loadgen continuation-check --base-url "$DISPATCH_URL" --token-file "$DISPATCH_TOKEN_FILE" --project
-INFRA [--expect-unknown | --merge <commit>] [--repo <checkout>]` is the production check's walk:
-it reads `GET /healthz` and prints its `commit` and `fleet_commit`. With `--expect-unknown`, the
-negative control of a build before the merge, it passes only when
-`GET /api/v2/issues?project=INFRA&limit=1&continuation=true` answers `400 QUERY_KEY_UNKNOWN`
-naming `continuation`. Otherwise it refuses to walk while `fleet_commit` is `null` or does not carry
-the merge (`git merge-base --is-ancestor`), or while any of 30 reads of `/healthz` over new
-connections answers a `commit` that does not carry it; then it follows
-`GET /api/v2/issues?project=INFRA&limit=250&continuation=true` by `rel="next"` to its end, checks
-that each key comes once and that their count equals the first page's `total`, checks that
-`?project=INFRA&limit=50` without `continuation` carries no `rel="next"`, and reads `/healthz` 30
-times again. It prints counts, commits and statuses, never a token or a `page_token` value, and
-exits non-zero on a failed verdict.
 
 `testdata/continuation/table-counters.tsv` and `pg-stat-wal.tsv`, which the tests of the reading and
 of the judge read, are PostgreSQL's own output for the server's statements, captured in a database of

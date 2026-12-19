@@ -176,9 +176,8 @@ spec:
               valueFrom:
                 resourceFieldRef: {resource: limits.memory}
           command: ["/bin/bash", "-c"]
-          # The clone: the head commit alone, whole (--depth 1, no history); the script fetches the
-          # pinned base commit of the built-server test beside it when its mode needs it. This
-          # script names its variables as $NAME, never with braces, so the render leaves it as it is.
+          # The clone: the head commit alone, whole (--depth 1, no history). This script names its
+          # variables as $NAME, never with braces, so the render leaves it as it is.
           args:
             - |
               set -euo pipefail

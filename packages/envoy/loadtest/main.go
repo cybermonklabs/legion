@@ -57,10 +57,6 @@ commands:
                    a file of access lines grouped by the cost run's forms or by production's
                    continuation field and held to the read limits, with the cost run's growth
                    verdict; exit 1 on a failed verdict
-  continuation-check
-                   the walk of one project's continued list to its end against a deployment, behind
-                   the fleet gate of /healthz, or with -expect-unknown the refusal of a build before
-                   the merge; prints no token; exit 1 on a failed verdict
   refs-shape       check the references answers of the LGA issues against production's shape
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
   run              one load step against the stack in stack.json; writes summary.json and profiles
@@ -169,8 +165,6 @@ func main() {
 		err = runContinuationCost(os.Args[2:])
 	case "continuation-judge":
 		err = runContinuationJudge(os.Args[2:])
-	case "continuation-check":
-		err = runContinuationCheck(os.Args[2:])
 	case "refs-shape":
 		err = runRefsShape(os.Args[2:])
 	case "refs-fetch":

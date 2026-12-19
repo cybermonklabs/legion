@@ -1407,6 +1407,7 @@ go_test(
         "issue_link_intent_test.go",
         "issue_link_window_test.go",
         "issue_list_closed_by_client_test.go",
+        "issue_list_continuation_keys_test.go",
         "issue_list_continuation_test.go",
         "issue_list_equality_test.go",
         "issue_list_event_reset_test.go",

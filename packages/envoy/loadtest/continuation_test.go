@@ -244,158 +244,6 @@ func TestTheContinuationClientFollowsTheLinkOfEachCapturedPage(t *testing.T) {
 	}
 }
 
-// continuationMerge is the commit the captured healthz-head.json names, which the check's tests
-// take as the merge; healthz-base.json names the base, which does not carry it.
-const continuationMerge = "822af9aad32287828d0dfff32c3306b6b7914288"
-
-// fakeCheckDeployment answers the check's reads: /healthz with the captured bodies in turn, the
-// INFRA list of total issues in pages, a first page with continuation=true answering refusal where
-// it is set, and its faults where they are set: a repeated key, a total other than its keys, a
-// rel="next" on the plain read, and a second page answering the base's refusal.
-type fakeCheckDeployment struct {
-	healthz       [][]byte
-	keys          []string
-	total         int
-	refuseFirst   []byte
-	plainNext     bool
-	refuseSecond  []byte
-	healthzReads  atomic.Int32
-	pageRequests  atomic.Int32
-	issuedTokens  []string
-	mu            sync.Mutex
-	bearerMissing atomic.Int32
-}
-
-func (f *fakeCheckDeployment) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/healthz" {
-		n := f.healthzReads.Add(1) - 1
-		_, _ = w.Write(f.healthz[int(n)%len(f.healthz)])
-		return
-	}
-	f.pageRequests.Add(1)
-	if r.Header.Get("Authorization") != "Bearer check-bearer-not-a-secret" {
-		f.bearerMissing.Add(1)
-	}
-	query := r.URL.Query()
-	if r.URL.Path != "/api/v2/issues" || query.Get("project") != "INFRA" {
-		http.NotFound(w, r)
-		return
-	}
-	limit, _ := strconv.Atoi(query.Get("limit"))
-	place := 0
-	switch {
-	case query.Get("page_token") != "":
-		place, _ = strconv.Atoi(strings.TrimPrefix(query.Get("page_token"), "secret-page-token-"))
-		if f.refuseSecond != nil && place == limit {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write(f.refuseSecond)
-			return
-		}
-	case query.Get("continuation") == "true" && f.refuseFirst != nil:
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write(f.refuseFirst)
-		return
-	}
-	end := min(place+limit, len(f.keys))
-	items := []map[string]string{}
-	for _, key := range f.keys[place:end] {
-		items = append(items, map[string]string{"key": key})
-	}
-	if end < len(f.keys) && (query.Get("continuation") == "true" || query.Get("page_token") != "" || f.plainNext) {
-		token := "secret-page-token-" + strconv.Itoa(end)
-		f.mu.Lock()
-		f.issuedTokens = append(f.issuedTokens, token)
-		f.mu.Unlock()
-		w.Header().Add("Link", "</api/v2/issues?limit="+strconv.Itoa(limit)+"&project=INFRA&page_token="+token+`>; rel="next"`)
-	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "total": f.total, "limit": limit, "offset": place})
-}
-
-// TestTheContinuationCheckWalksAListOnceAndPrintsNoToken holds `loadgen continuation-check`
-// against fake deployments that answer the captured bodies of the built-server test: a walk under
-// healthz-head.json, whose fleet_commit is the merge, reads the list to its end once and passes,
-// and fails on a repeated key, on a count other than the first page's total, on a rel="next" the
-// read without continuation carries, and on a second page that answers the base's refusal; the
-// walk refuses to start, sending no page, under healthz-head-unannounced.json (fleet_commit null),
-// under healthz-base.json (a commit that does not carry the merge), and under a mixed fleet whose
-// reads answer healthz-head.json and healthz-base.json in turn; --expect-unknown passes on the
-// base's refusal of continuation=true (its code, key and declared keys) and fails on a 200, naming
-// the commit and the fleet_commit its /healthz answered. No output holds the bearer or a value of
-// page_token.
-//
-// Base verdict: fails at the base commit, which has no continuation-check, so the test does not
-// compile there.
-func TestTheContinuationCheckWalksAListOnceAndPrintsNoToken(t *testing.T) {
-	head, base := readContinuationFixture(t, "healthz-head.json"), readContinuationFixture(t, "healthz-base.json")
-	unannounced, refusal := readContinuationFixture(t, "healthz-head-unannounced.json"), readContinuationFixture(t, "base-refused-continuation.json")
-	keys := make([]string, 620)
-	for i := range keys {
-		keys[i] = "INFRA-" + strconv.Itoa(i+1)
-	}
-	repeated := slices.Clone(keys)
-	repeated[400] = repeated[10]
-	for _, row := range []struct {
-		name          string
-		deployment    *fakeCheckDeployment
-		expectUnknown bool
-		pass          bool
-		walked        bool
-		output        []string
-	}{
-		{name: "a walk under the announced merge", deployment: &fakeCheckDeployment{healthz: [][]byte{head}, keys: keys, total: 620},
-			pass: true, walked: true, output: []string{"commit " + continuationMerge, "fleet_commit " + continuationMerge, "620 keys", "PASS"}},
-		{name: "a repeated key", deployment: &fakeCheckDeployment{healthz: [][]byte{head}, keys: repeated, total: 620}, walked: true, output: []string{"INFRA-11", "FAIL"}},
-		{name: "a count other than total", deployment: &fakeCheckDeployment{healthz: [][]byte{head}, keys: keys, total: 621}, walked: true, output: []string{"621", "FAIL"}},
-		{name: "a rel=next without continuation", deployment: &fakeCheckDeployment{healthz: [][]byte{head}, keys: keys, total: 620, plainNext: true}, walked: true, output: []string{`rel="next"`, "FAIL"}},
-		{name: "a second page the base refuses", deployment: &fakeCheckDeployment{healthz: [][]byte{head}, keys: keys, total: 620, refuseSecond: refusal}, walked: true, output: []string{"QUERY_KEY_UNKNOWN", "FAIL"}},
-		{name: "an unannounced fleet", deployment: &fakeCheckDeployment{healthz: [][]byte{unannounced}, keys: keys, total: 620}, output: []string{"fleet_commit null", "FAIL"}},
-		{name: "a fleet of the base", deployment: &fakeCheckDeployment{healthz: [][]byte{base}, keys: keys, total: 620}, output: []string{"f7f505871338dfc9b4a39771776c6cbdf2920f12", "FAIL"}},
-		{name: "a mixed fleet", deployment: &fakeCheckDeployment{healthz: [][]byte{head, base}, keys: keys, total: 620}, output: []string{"f7f505871338dfc9b4a39771776c6cbdf2920f12", "FAIL"}},
-		{name: "the base's refusal under --expect-unknown", deployment: &fakeCheckDeployment{healthz: [][]byte{base}, keys: keys, total: 620, refuseFirst: refusal}, expectUnknown: true,
-			pass: true, output: []string{"commit f7f505871338dfc9b4a39771776c6cbdf2920f12", "fleet_commit f7f505871338dfc9b4a39771776c6cbdf2920f12", "400 QUERY_KEY_UNKNOWN", "PASS"}},
-		{name: "a 200 under --expect-unknown", deployment: &fakeCheckDeployment{healthz: [][]byte{head}, keys: keys, total: 620}, expectUnknown: true,
-			output: []string{"commit " + continuationMerge, "200", "FAIL"}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			deployment := row.deployment
-			server := httptest.NewServer(deployment)
-			defer server.Close()
-			var out bytes.Buffer
-			check := continuationCheck{
-				client: newContinuationClient(server.URL, "check-bearer-not-a-secret"), project: "INFRA",
-				merge: continuationMerge, expectUnknown: row.expectUnknown, out: &out,
-				carries: func(merge, commit string) (bool, error) { return commit == merge, nil },
-			}
-			passed, err := check.run(context.Background())
-			if err != nil {
-				t.Fatalf("the check gave no verdict: %v\n%s", err, out.String())
-			}
-			if passed != row.pass {
-				t.Errorf("the check passed=%t, want %t:\n%s", passed, row.pass, out.String())
-			}
-			for _, want := range row.output {
-				if !strings.Contains(out.String(), want) {
-					t.Errorf("the output names no %q:\n%s", want, out.String())
-				}
-			}
-			if walked := deployment.pageRequests.Load() > 1; walked != row.walked {
-				t.Errorf("the check sent %d page requests (walked=%t), want walked=%t:\n%s", deployment.pageRequests.Load(), walked, row.walked, out.String())
-			}
-			if row.walked && deployment.healthzReads.Load() != 1+2*continuationHealthzReads {
-				t.Errorf("the check read /healthz %d times, want once and %d times on each side of the walk", deployment.healthzReads.Load(), continuationHealthzReads)
-			}
-			if deployment.bearerMissing.Load() > 0 {
-				t.Errorf("%d page requests did not carry the caller's bearer", deployment.bearerMissing.Load())
-			}
-			for _, secret := range append([]string{"check-bearer-not-a-secret", "page_token=", "secret-page-token"}, deployment.issuedTokens...) {
-				if strings.Contains(out.String(), secret) {
-					t.Errorf("the output holds %q:\n%s", secret, out.String())
-				}
-			}
-		})
-	}
-}
-
 // continuationGroupOf is the group of verdict named name, failing the test where it holds none.
 func continuationGroupOf(t *testing.T, verdict continuationVerdict, name string) continuationGroup {
 	t.Helper()
@@ -907,7 +755,8 @@ func TestTheContinuationPhasesWaitForAQuietDatabaseInsideTheirContinuationsLife(
 // settle settles on its second read. Where vacuumErr is set, vacuum fails with it. issuesPages and
 // autovacuum answer the entries of pages and autovacuums in turn, the last again once they run
 // out. execIssues answers dirtied rows for the dirty statement, and fails a statement that has an
-// entry in execErrs with it.
+// entry in execErrs with it. wal records its label and answers walBytes, which grows by
+// fakeWALStep on each read.
 type fakeWindowDB struct {
 	costDatabase
 	mu              sync.Mutex
@@ -922,12 +771,22 @@ type fakeWindowDB struct {
 	execErrs        map[string]error
 	autovacuums     []autovacuumReading
 	autovacuumReads int
+	walBytes        int64
 }
 
 func (f *fakeWindowDB) record(call string) {
 	f.mu.Lock()
 	*f.calls = append(*f.calls, call)
 	f.mu.Unlock()
+}
+
+// fakeWALStep is the WAL bytes the fake database adds between two reads of pg_stat_wal.
+const fakeWALStep = 819_200
+
+func (f *fakeWindowDB) wal(_ context.Context, at string) (walReading, error) {
+	f.record("wal:" + at)
+	f.walBytes += fakeWALStep
+	return walReading{At: at, WALBytes: f.walBytes}, nil
 }
 
 func (f *fakeWindowDB) vacuum(context.Context) error {
@@ -1168,9 +1027,9 @@ func TestTheContinuationPhasesReadTheIssuesPagesRightAfterTheirFirstWait(t *test
 }
 
 // dirtyScenario is a cost run on db and the fake Dispatch of totals that has made its first wait
-// (a dirty group's wait is then a later one) and holds the reading of issues' pages at the start
-// of first-issues, 10,000 pages of which 50 are not all-visible. It answers the run and the calls
-// db has recorded since that wait.
+// (a later group's wait, a dirty or a rank group's, is then a later one) and holds the reading of
+// issues' pages at the start of first-issues, 10,000 pages of which 50 are not all-visible. It
+// answers the run and the calls db has recorded since that wait.
 func dirtyScenario(t *testing.T, db *fakeWindowDB, totals map[string]int) (*continuationCost, *[]string) {
 	t.Helper()
 	calls := new([]string)
@@ -1197,13 +1056,15 @@ var (
 // TestTheContinuationDirtyGroupRunsBetweenAutovacuumOffAndItsReset holds a dirty group
 // (continuationCost.dirtyGroup) over the fake database and the fake Dispatch: it turns autovacuum
 // off on issues, dirties a tenth of the heap's pages, analyzes issues, reads and keeps the pages,
-// waits through the gate (a later wait, 5 quiet reads), sends 200 first pages as
-// first-<list>-dirty10 and puts autovacuum back, in that order and with no vacuum; the reading
-// reaches summary.json with the rows dirtied and report.md in one line; and autovacuum goes back
-// when the group fails (its first pages answer no link), when a statement of it fails (the update,
-// whose failure ends the group before any reading), and when the reset itself fails beside a failed
-// group (both errors named), every one a harness failure, no verdict. A group that fails, or that
-// is not the last, sets no log_autovacuum_min_duration and reads no autovacuum_count.
+// waits through the gate (a later wait, 5 quiet reads), reads pg_stat_wal, sends 200 first pages
+// as first-<list>-dirty10, reads pg_stat_wal again and puts autovacuum back, in that order and
+// with no vacuum; the reading reaches summary.json with the rows dirtied and report.md in one
+// line, and the WAL between the two readings reaches summary.json and report.md as the group's
+// own; and autovacuum goes back when the group fails (its first pages answer no link), when a
+// statement of it fails (the update, whose failure ends the group before any reading), and when
+// the reset itself fails beside a failed group (both errors named), every one a harness failure,
+// no verdict. A group that fails, or that is not the last, sets no log_autovacuum_min_duration and
+// reads no autovacuum_count.
 //
 // Base verdict: fails at the base commit, which has no continuation cost run, and at 3a56ecbf,
 // whose cost run sends no first pages on a dirtied heap, so the test does not compile at either.
@@ -1214,7 +1075,8 @@ func TestTheContinuationDirtyGroupRunsBetweenAutovacuumOffAndItsReset(t *testing
 	if err := cost.dirtyGroup(ctx, continuationIssues, false); err != nil {
 		t.Fatalf("a dirty group failed: %v", err)
 	}
-	want := []string{callAutovacuumOff, callDirty, callAnalyze, "issues-pages", "quiet-read×5", "request:first-issues-dirty10×200", callAutovacuumReset}
+	walBefore, walAfter := "wal:before-first-issues-dirty10", "wal:after-first-issues-dirty10"
+	want := []string{callAutovacuumOff, callDirty, callAnalyze, "issues-pages", "quiet-read×5", walBefore, "request:first-issues-dirty10×200", walAfter, callAutovacuumReset}
 	if got := callRuns(*calls); !slices.Equal(got, want) {
 		t.Errorf("the dirty group ran %v, want %v", got, want)
 	}
@@ -1229,9 +1091,23 @@ func TestTheContinuationDirtyGroupRunsBetweenAutovacuumOffAndItsReset(t *testing
 	if got := summary.IssuesVisibility; len(got) != 2 || got[1] != wantReading || summary.IssuesAutovacuum != nil {
 		t.Errorf("summary.json holds issues_visibility %+v and issues_autovacuum %+v, want the reading %+v after the first-issues one and no autovacuum wait", got, summary.IssuesAutovacuum, wantReading)
 	}
+	wantWAL := groupWAL{
+		Phase:  "first-issues-dirty10",
+		Before: walReading{At: "before-first-issues-dirty10", WALBytes: fakeWALStep},
+		After:  walReading{At: "after-first-issues-dirty10", WALBytes: 2 * fakeWALStep},
+		Bytes:  fakeWALStep,
+	}
+	if got := summary.GroupWAL; len(got) != 1 || got[0] != wantWAL {
+		t.Errorf("summary.json holds first_page_group_wal %+v, want the one group %+v", got, wantWAL)
+	}
 	report := string(readCostOutput(t, cost, "report.md"))
-	if want := "Before `first-issues-dirty10`, once 1000 rows were updated, one on each of every tenth page, `issues` held 10000 pages (`relpages`), 8950 of them all-visible (`relallvisible`): 10.50% (1050 of 10000 pages) not all-visible."; !strings.Contains(report, want) {
-		t.Errorf("report.md names no %q:\n%s", want, report)
+	for _, want := range []string{
+		"Before `first-issues-dirty10`, once 1000 rows were updated, one on each of every tenth page, `issues` held 10000 pages (`relpages`), 8950 of them all-visible (`relallvisible`): 10.50% (1050 of 10000 pages) not all-visible.",
+		fmt.Sprintf("| `first-issues-dirty10` | %d |", fakeWALStep),
+	} {
+		if !strings.Contains(report, want) {
+			t.Errorf("report.md names no %q:\n%s", want, report)
+		}
 	}
 
 	// The group's first pages answer no link, so the group fails after its 200 requests; it is the
@@ -1241,8 +1117,8 @@ func TestTheContinuationDirtyGroupRunsBetweenAutovacuumOffAndItsReset(t *testing
 	if err == nil || errors.Is(err, errContinuationVerdict) || !strings.Contains(err.Error(), "first-issues-dirty10") {
 		t.Errorf("a dirty group whose first pages made no continuation ended with %v, want a harness failure naming its form", err)
 	}
-	if got := callRuns(*failedCalls); !slices.Equal(got, want) {
-		t.Errorf("the failed dirty group ran %v, want %v: autovacuum put back after the failed group, no setting of log_autovacuum_min_duration and no wait for an autovacuum", got, want)
+	if got, want := callRuns(*failedCalls), []string{callAutovacuumOff, callDirty, callAnalyze, "issues-pages", "quiet-read×5", walBefore, "request:first-issues-dirty10×200", callAutovacuumReset}; !slices.Equal(got, want) {
+		t.Errorf("the failed dirty group ran %v, want %v: no WAL reading after the failed group, autovacuum put back, no setting of log_autovacuum_min_duration and no wait for an autovacuum", got, want)
 	}
 
 	statementDB := &fakeWindowDB{pages: pages, execErrs: map[string]error{continuationDirtyStatement: errors.New("deadlock detected")}}
@@ -1339,7 +1215,7 @@ func TestTheContinuationCostWaitsForOneAutovacuumOfIssuesAfterItsLastDirtyGroup(
 	if err := cost.dirtyGroup(ctx, continuationIssues, true); err != nil {
 		t.Fatalf("the last dirty group failed: %v", err)
 	}
-	want := []string{callAutovacuumOff, callDirty, callAnalyze, "issues-pages", "quiet-read×5", "request:first-issues-dirty10×200",
+	want := []string{callAutovacuumOff, callDirty, callAnalyze, "issues-pages", "quiet-read×5", "wal:before-first-issues-dirty10", "request:first-issues-dirty10×200", "wal:after-first-issues-dirty10",
 		callLogAutovacuum, "autovacuum", callAutovacuumReset, "autovacuum×3", "issues-pages", callLogReset}
 	if got := callRuns(*calls); !slices.Equal(got, want) {
 		t.Errorf("the last dirty group ran %v, want %v", got, want)
@@ -1364,7 +1240,7 @@ func TestTheContinuationCostWaitsForOneAutovacuumOfIssuesAfterItsLastDirtyGroup(
 	if err := stuckCost.dirtyGroup(ctx, continuationIssues, true); err != nil {
 		t.Fatalf("a last dirty group whose autovacuum never came failed: %v", err)
 	}
-	want = []string{callAutovacuumOff, callDirty, callAnalyze, "issues-pages", "quiet-read×5", "request:first-issues-dirty10×200",
+	want = []string{callAutovacuumOff, callDirty, callAnalyze, "issues-pages", "quiet-read×5", "wal:before-first-issues-dirty10", "request:first-issues-dirty10×200", "wal:after-first-issues-dirty10",
 		callLogAutovacuum, "autovacuum", callAutovacuumReset, "autovacuum×121", "issues-pages", callLogReset}
 	if got := callRuns(*stuckCalls); !slices.Equal(got, want) {
 		t.Errorf("the last dirty group without an autovacuum ran %v, want %v", got, want)
@@ -1378,5 +1254,46 @@ func TestTheContinuationCostWaitsForOneAutovacuumOfIssuesAfterItsLastDirtyGroup(
 	}
 	if report := string(readCostOutput(t, stuckCost, "report.md")); !strings.Contains(report, "waited 600000 ms") || !strings.Contains(report, "a timeout, which fails nothing") {
 		t.Errorf("report.md of the timeout names no wait of 600000 ms and no timeout:\n%s", report)
+	}
+}
+
+// TestTheContinuationRankGroupReadsTheIssuesPagesAndItsWAL holds the rank group
+// (continuationCost.rankFirstPages) over the fake database and the fake Dispatch: once the gate
+// passes (a later wait, 5 quiet reads), it reads the pages of issues, reads pg_stat_wal, sends 200
+// first pages as first-<list>-rank and reads pg_stat_wal again, in that order; summary.json keeps
+// the reading of the pages under first-issues-rank and the WAL between the two readings as the
+// group's own, and report.md names that WAL.
+//
+// Base verdict: fails at the base commit, which has no continuation cost run, and at 5217afca,
+// whose rank group reads neither the pages of issues nor pg_stat_wal.
+func TestTheContinuationRankGroupReadsTheIssuesPagesAndItsWAL(t *testing.T) {
+	pages := []relationVisibility{{Pages: 10_000, AllVisible: 9_990}}
+	cost, calls := dirtyScenario(t, &fakeWindowDB{pages: pages}, map[string]int{"/api/v2/issues": 600})
+	if err := cost.rankFirstPages(context.Background(), continuationIssues); err != nil {
+		t.Fatalf("the rank group failed: %v", err)
+	}
+	want := []string{"quiet-read×5", "issues-pages", "wal:before-first-issues-rank", "request:first-issues-rank×200", "wal:after-first-issues-rank"}
+	if got := callRuns(*calls); !slices.Equal(got, want) {
+		t.Errorf("the rank group ran %v, want %v", got, want)
+	}
+	var summary continuationCostSummary
+	if err := json.Unmarshal(readCostOutput(t, cost, "summary.json"), &summary); err != nil {
+		t.Fatal(err)
+	}
+	wantReading := issuesVisibility{Phase: "first-issues-rank", relationVisibility: pages[0]}
+	if got := summary.IssuesVisibility; len(got) != 2 || got[1] != wantReading {
+		t.Errorf("summary.json holds issues_visibility %+v, want the reading %+v after the first-issues one", got, wantReading)
+	}
+	wantWAL := groupWAL{
+		Phase:  "first-issues-rank",
+		Before: walReading{At: "before-first-issues-rank", WALBytes: fakeWALStep},
+		After:  walReading{At: "after-first-issues-rank", WALBytes: 2 * fakeWALStep},
+		Bytes:  fakeWALStep,
+	}
+	if got := summary.GroupWAL; len(got) != 1 || got[0] != wantWAL {
+		t.Errorf("summary.json holds first_page_group_wal %+v, want the one group %+v", got, wantWAL)
+	}
+	if want, report := fmt.Sprintf("| `first-issues-rank` | %d |", fakeWALStep), string(readCostOutput(t, cost, "report.md")); !strings.Contains(report, want) {
+		t.Errorf("report.md names no %q:\n%s", want, report)
 	}
 }
