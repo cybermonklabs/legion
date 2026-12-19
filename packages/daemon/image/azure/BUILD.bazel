@@ -1,0 +1,83 @@
+load("@azure_cli_pip//:requirements.bzl", "all_whl_requirements")
+load("@rules_pkg//pkg:mappings.bzl", "pkg_mklink")
+load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
+load("//bazel/go:defs.bzl", "all_files")
+load("//bazel/image:testing.bzl", "tool_binary")
+load("//bazel/sh:defs.bzl", "harness_test")
+load(":azure.bzl", "azure_venv")
+
+# The worker image is linux/amd64 only, so each of its targets is skipped on any other platform.
+_LINUX_AMD64 = [
+    "@platforms//os:linux",
+    "@platforms//cpu:x86_64",
+]
+
+# Layer 8 of the worker image: /opt/azure-cli, azure-cli and every distribution its lock names in a
+# virtual environment on the CPython of MODULE.bazel's Python toolchain, each wheel fetched by the
+# hash the lock gives it, and the wrapper the image runs as az.
+azure_venv(
+    name = "toolchain_azure",
+    requirements = "//packages/daemon:docker/azure-cli/requirements.txt",
+    target_compatible_with = _LINUX_AMD64,
+    uv = "@uv_linux_amd64//:uv",
+    visibility = ["//packages/daemon/image:__subpackages__"],
+    wheels = all_whl_requirements,
+    wrapper = "//packages/daemon:docker/azure-cli/az",
+)
+
+# azure-cli's LICENSE.txt and its CPython's, for the image's notices.
+filegroup(
+    name = "azure_cli_license",
+    srcs = [":toolchain_azure"],
+    output_group = "azure_cli_license",
+    visibility = ["//packages/daemon/image:__subpackages__"],
+)
+
+filegroup(
+    name = "azure_cli_python_license",
+    srcs = [":toolchain_azure"],
+    output_group = "python_license",
+    visibility = ["//packages/daemon/image:__subpackages__"],
+)
+
+# /usr/local/bin/az: one of the tars packages/daemon/image's :toolchain_small layer is composed
+# from.
+pkg_mklink(
+    name = "az_link",
+    link_name = "usr/local/bin/az",
+    target = "/opt/azure-cli/bin/az",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_tar(
+    name = "az_tar",
+    srcs = [":az_link"],
+    target_compatible_with = _LINUX_AMD64,
+    visibility = ["//packages/daemon/image:__subpackages__"],
+)
+
+tool_binary(
+    name = "bsdtar",
+    tool = "bsdtar",
+)
+
+# azure-venv.sh with the image's uv over wheels and a lock the harness writes: the layer, its
+# bytecode and licences, and the failures of a layer holding the action's scratch path and of a
+# wheel the lock does not hash. uv's build is x86_64's alone.
+harness_test(
+    name = "azure_venv_test",
+    src = "azure-venv.test.sh",
+    args = [
+        "$(rlocationpath :bsdtar)",
+        "$(rlocationpath @uv_linux_amd64//:uv)",
+    ],
+    data = [
+        "azure-venv.sh",
+        ":bsdtar",
+        "@uv_linux_amd64//:uv",
+    ],
+    tags = ["x86_64"],
+    target_compatible_with = _LINUX_AMD64,
+)
+
+all_files()
