@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -326,7 +327,9 @@ func TestAQuietRowStandsWhileTheSandboxStillHasThePod(t *testing.T) {
 }
 
 // The loop on its own goroutine (runQuietReplacements) writes the start's rows, and a report that
-// makes the pod quiet wakes it to replace the pod: no pass is called by hand.
+// makes the pod quiet wakes it to replace the pod: no pass is called by hand. The loop runs under a
+// hold mark of its own (pg.Worker), as the daemon's start runs it (daemon_supervision.go), since
+// the test's goroutine writes the reports beside it under the rig's.
 func TestTheQuietLoopReplacesAPodAtTheEventThatMakesItQuiet(t *testing.T) {
 	t.Parallel()
 	rig := quietRig(t)
@@ -334,7 +337,7 @@ func TestTheQuietLoopReplacesAPodAtTheEventThatMakesItQuiet(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		rig.s.runQuietReplacements(ctx)
+		rig.s.runQuietReplacements(pg.Worker(ctx, pg.ClassSupervise))
 	}()
 	t.Cleanup(func() { cancel(); <-done; rig.s.wg.Wait() })
 	rig.reportsNothingRunning(claim.RoleImplementer)
