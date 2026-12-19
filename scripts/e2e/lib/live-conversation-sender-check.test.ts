@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { join } from "node:path";
@@ -72,8 +79,12 @@ import { nativeTurnEnd } from "./live-conversation-native-codex";
 import { appendixAnswer } from "./live-conversation-native-pi";
 import {
   type DrawnTerminal,
+  parsedRows,
+  pasteLanded,
   personInputs,
+  Screen,
   servedModelProvider,
+  terminalSettings,
 } from "./live-conversation-native-terminal";
 import { modelWords } from "./live-conversation-pi-terminal";
 import {
@@ -111,7 +122,16 @@ import {
   paneDelivery,
   paneSendRow,
 } from "./live-conversation-sender-origin";
-import { questionCases, turnEnded, typedBlockCase } from "./live-conversation-terminal-cases";
+import {
+  formPage,
+  pasteBlock,
+  questionCases,
+  reached,
+  terminalEvidence,
+  turnEnded,
+  turnOver,
+  typedBlockCase,
+} from "./live-conversation-terminal-cases";
 import { liveSocketURL } from "./live-socket";
 
 const temporary = temporaryDirectories("live-conversation-sender-check");
@@ -3937,7 +3957,7 @@ test("A person's block pasted at a Claude Code or Oh My Pi terminal is judged by
   }
 });
 
-test("A terminal session answered an input once a reply after it ends the turn, never at a tool call", () => {
+test("A terminal session answered an input once a reply after it ends the turn or the person interrupted it, never at a tool call", () => {
   const rows = [
     { line: 1, type: "user", message: { role: "user", content: "words" } },
     { line: 2, type: "assistant", message: { role: "assistant", stop_reason: "tool_use" } },
@@ -3948,10 +3968,38 @@ test("A terminal session answered an input once a reply after it ends the turn, 
     { line: 4, type: "assistant", message: { role: "assistant", stop_reason: "end_turn" } },
     { line: 4, type: "assistant", isApiErrorMessage: true, message: { role: "assistant" } },
     { line: 4, type: "message", message: { role: "assistant", stopReason: "stop" } },
+    { line: 4, type: "message", message: { role: "assistant", stopReason: "aborted" } },
+    // Claude Code's record of the person's Escape, on a reply and on a call.
+    {
+      line: 4,
+      type: "user",
+      message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] },
+    },
+    {
+      line: 4,
+      type: "user",
+      message: { role: "user", content: "[Request interrupted by user for tool use]" },
+    },
   ]) {
     expect(turnEnded([...rows, end], 1)).toBe(true);
     // A reply before the input answers an earlier one.
     expect(turnEnded([...rows, end], 4)).toBe(false);
+  }
+  // A person's next input, or a tool's result that quotes the interrupt's words, ends no turn.
+  for (const row of [
+    { line: 4, type: "user", message: { role: "user", content: "next words" } },
+    {
+      line: 4,
+      type: "user",
+      message: {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: "t1", content: "[Request interrupted by user]" },
+        ],
+      },
+    },
+  ]) {
+    expect(turnEnded([...rows, row], 1)).toBe(false);
   }
 });
 
@@ -4116,6 +4164,7 @@ test("A person's paste at a terminal is one bracketed paste, and Return follows 
       shown = "";
     },
     ready: () => true,
+    capture: async () => shown,
   };
   const check = () => {
     if (stopped) throw new Error("the test terminal stopped");
@@ -4130,6 +4179,14 @@ test("A person's paste at a terminal is one bracketed paste, and Return follows 
   written.length = 0;
   await inputs.paste(`${block}\nmore`);
   expect(written.at(-1)).toBe("\r");
+  // Oh My Pi 18.18.6 stands a long paste in its composer as an attachment card, with neither the
+  // text nor a `[Paste` marker.
+  echo = () => "╭── 📄 #1 ───╮\r\n│envoy:     │\r\n╰ +12 lines ─╯";
+  written.length = 0;
+  const card = `envoy:\n  to: you\n${"  field: value\n".repeat(11)}`;
+  const chipped = personInputs(terminal, check, "the test terminal", AbortSignal.timeout(2_000));
+  await chipped.paste(card);
+  expect(written).toEqual([`\x1b[200~${card}\x1b[201~`, "\r"]);
   // A block the composer never shows is never sent.
   echo = () => "";
   written.length = 0;
@@ -4340,4 +4397,230 @@ test("live-conversation.ts --help prints its usage and exits 0, starting nothing
   );
   expect({ exit: run.exitCode, stderr: run.stderr.toString() }).toEqual({ exit: 0, stderr: "" });
   expect(run.stdout.toString()).toStartWith("bun scripts/e2e/live-conversation.ts");
+});
+
+test("A paste has landed where the terminal drew its whole text or the placeholder it stands in for it, Claude Code's marker or Oh My Pi's attachment card", () => {
+  const card = `envoy:\n  to: you\n${"  field: value\n".repeat(11)}`;
+  expect(pasteLanded(card.replaceAll("\n", "\n  "), card)).toBe(true);
+  expect(pasteLanded("> [Pasted text #1 +12 lines]", card)).toBe(true);
+  expect(pasteLanded("╭── 📄 #1 ───╮\n│envoy:     │\n╰ +12 lines ─╯", card)).toBe(true);
+  // An empty composer, or one holding other words, holds no paste.
+  expect(pasteLanded("╭──────────────╮\n│ >            │\n╰──────────────╯", card)).toBe(false);
+  expect(pasteLanded("envoy:\n  to: you", card)).toBe(false);
+});
+
+test("A pasted block is confirmed from the session's transcript, its own row of exactly its words, and a paste joined to a block the composer still held fails naming what reached the session", async () => {
+  const file = join(temporary(), "session.jsonl");
+  const person = (content: string) =>
+    `${JSON.stringify({ type: "user", message: { role: "user", content } })}\n`;
+  writeFileSync(file, person("earlier words"));
+  const journal = new Journal(file);
+  const all = (rows: TranscriptRow[]) => rows;
+  // The bounds are waitFor's own deadlines on the platform clock, which this test runs out.
+  const bounds = { reach: 300, turn: 300, interrupt: 300 };
+  const signal = AbortSignal.timeout(10_000);
+  const card = "envoy:\n  to: you\n  summary: the person pasted this card.";
+  const delegation =
+    "<realtime_delegation>\n  <input>the person pasted this block.</input>\n</realtime_delegation>";
+  await expect(reached(journal, all, delegation, 1, bounds, signal)).rejects.toThrow(
+    "no input reached it"
+  );
+  appendFileSync(file, person(`${card}\n${delegation}`));
+  await expect(reached(journal, all, delegation, 1, bounds, signal)).rejects.toThrow(
+    `the inputs that reached it: line 2: ${JSON.stringify(`${card}\n${delegation}`.slice(0, 120))}`
+  );
+  appendFileSync(file, person(delegation));
+  expect((await reached(journal, all, delegation, 1, bounds, signal)).line).toBe(3);
+});
+
+test("A terminal takes no input while a turn runs: a turn still running at its bound is interrupted with Escape and fails, naming it", async () => {
+  const signal = AbortSignal.timeout(10_000);
+  const all = (rows: TranscriptRow[]) => rows;
+  // The bounds are waitFor's own deadlines on the platform clock, which this test runs out.
+  const bounds = { reach: 300, turn: 300, interrupt: 300 };
+  const row = (value: Fields) => `${JSON.stringify(value)}\n`;
+  const input = row({ type: "user", message: { role: "user", content: "the block" } });
+  const call = row({
+    type: "assistant",
+    message: { role: "assistant", stop_reason: "tool_use", content: [] },
+  });
+  const interrupt = row({
+    type: "user",
+    message: {
+      role: "user",
+      content: [{ type: "text", text: "[Request interrupted by user for tool use]" }],
+    },
+  });
+  const session = (rows: string) => {
+    const file = join(temporary(), "session.jsonl");
+    writeFileSync(file, rows);
+    return { file, journal: new Journal(file) };
+  };
+  const pressed: string[] = [];
+  const ended = session(
+    input + row({ type: "assistant", message: { role: "assistant", stop_reason: "end_turn" } })
+  );
+  await turnOver({ keys: (keys) => pressed.push(keys) }, ended.journal, all, 1, bounds, signal);
+  expect(pressed).toEqual([]);
+  // A call that waits on a dialog holds the turn: Escape interrupts it, and Claude Code records so.
+  const held = session(input + call);
+  const stops = {
+    keys: (keys: string) => {
+      pressed.push(keys);
+      appendFileSync(held.file, interrupt);
+    },
+  };
+  const failure = turnOver(stops, held.journal, all, 1, bounds, signal);
+  await expect(failure).rejects.toThrow(
+    /^The turn of line 1 did not end within 0\.3 s; Escape interrupted it$/
+  );
+  expect(pressed).toEqual(["\x1b"]);
+  const stuck = session(input + call);
+  await expect(
+    turnOver({ keys: (keys) => pressed.push(keys) }, stuck.journal, all, 1, bounds, signal)
+  ).rejects.toThrow("Escape interrupted it, and it had not ended 0.3 s later");
+});
+
+test("A paste step keeps the screen before the paste and after the turn, and returns only once the turn the block opened ended", async () => {
+  const file = join(temporary(), "session.jsonl");
+  const append = (value: Fields) => appendFileSync(file, `${JSON.stringify(value)}\n`);
+  writeFileSync(file, "");
+  append({ type: "user", message: { role: "user", content: "start" } });
+  const events: string[] = [];
+  // The session ends the block's turn only at the third read after the paste: once the step found
+  // the block's row and then saw the turn still running.
+  let readsAfterPaste: number | undefined;
+  class Session extends Journal {
+    override read() {
+      if (readsAfterPaste !== undefined && ++readsAfterPaste === 3) {
+        events.push("turn ends");
+        append({ type: "assistant", message: { role: "assistant", stop_reason: "end_turn" } });
+      }
+      return super.read();
+    }
+  }
+  const journal = new Session(file);
+  const all = (rows: TranscriptRow[]) => rows;
+  const signal = AbortSignal.timeout(10_000);
+  const bounds = { reach: 5_000, turn: 5_000, interrupt: 5_000 };
+  const block = "<local-command-stdout>the person pasted this block.</local-command-stdout>";
+  const keep = async (moment: string) => {
+    events.push(moment);
+  };
+  const terminal = {
+    paste: async (body: string) => {
+      events.push("paste");
+      append({ type: "user", message: { role: "user", content: body } });
+      readsAfterPaste = 0;
+    },
+    keys: (keys: string) => {
+      events.push(`keys ${JSON.stringify(keys)}`);
+    },
+  };
+  const row = await pasteBlock(terminal, journal, all, block, 1, keep, signal, bounds);
+  expect(row.line).toBe(2);
+  expect(events).toEqual(["before", "paste", "turn ends", "after"]);
+  // A paste the terminal never showed keeps the screen after it too, and fails with its reason.
+  events.length = 0;
+  const unshown = {
+    paste: async () => {
+      events.push("paste");
+      throw new Error("Timed out waiting for the test terminal to show the pasted block");
+    },
+    keys: terminal.keys,
+  };
+  await expect(pasteBlock(unshown, journal, all, block, 3, keep, signal, bounds)).rejects.toThrow(
+    "Timed out waiting for the test terminal to show the pasted block"
+  );
+  expect(events).toEqual(["before", "paste", "after"]);
+});
+
+test("A terminal phase keeps each screen it captures, numbered in order, and the session's transcript", async () => {
+  const directory = join(temporary(), "evidence");
+  let screen = "first screen";
+  const kept = terminalEvidence(directory, { capture: async () => screen });
+  await kept.screen("pasted Envoy card before");
+  screen = "second screen";
+  await kept.screen("pasted Envoy card after");
+  const transcript = join(temporary(), "0e3c.jsonl");
+  writeFileSync(transcript, '{"type":"user"}\n');
+  await kept.transcript(new Journal(transcript));
+  // A session that never wrote its file leaves none to keep.
+  await kept.transcript(new Journal(join(temporary(), "never-written.jsonl")));
+  expect(readdirSync(directory).sort()).toEqual([
+    "01-pasted-Envoy-card-before.txt",
+    "02-pasted-Envoy-card-after.txt",
+    "0e3c.jsonl",
+  ]);
+  expect(readFileSync(join(directory, "01-pasted-Envoy-card-before.txt"), "utf8")).toBe(
+    "first screen\n"
+  );
+  expect(readFileSync(join(directory, "0e3c.jsonl"), "utf8")).toBe('{"type":"user"}\n');
+});
+
+test("The question form's page is read from the terminal's emulated screen: each question where it offers its choices, then its review page, and never the prompt's words above it", async () => {
+  const screen = new Screen({ cols: 120, rows: 44, allowProposedApi: true });
+  const questions = ["Which color should Q-7 use?", "Which size should Q-7 use?"];
+  const prompt = `> Call AskUserQuestion: first "${questions[0]}", then "${questions[1]}".`;
+  screen.write(`\x1b[2J\x1b[H${prompt}\r\n\r\n`);
+  expect(formPage(await parsedRows(screen), questions)).toBeUndefined();
+  // Claude Code 2.1.310's form, as the terminal drew it in the standard run.
+  screen.write(
+    [
+      "─".repeat(50),
+      " ←  ☐ Color  ☐ Size  ✔ Submit  →",
+      "",
+      questions[0],
+      "",
+      "❯ 1. Blue",
+      "     Blue color option",
+      "  2. Green",
+      "     Green color option",
+      "",
+      "Enter to select · Tab/Arrow keys to navigate · Esc to cancel",
+    ].join("\r\n")
+  );
+  expect(formPage(await parsedRows(screen), questions)).toBe(0);
+  // The next question is drawn over the first, in place.
+  screen.write(`\x1b[6;1H\x1b[2K${questions[1]}`);
+  expect(formPage(await parsedRows(screen), questions)).toBe(1);
+  screen.write(
+    `\x1b[3;1H\x1b[J${[
+      "─".repeat(50),
+      " ←  ☒ Color  ☒ Size  ✔ Submit  →",
+      "",
+      "Review your answers",
+      "",
+      ` ● ${questions[0]}`,
+      "   → Blue",
+      ` ● ${questions[1]}`,
+      "   → Small",
+      "",
+      "Ready to submit your answers?",
+      "",
+      "❯ 1. Submit answers",
+      "  2. Cancel",
+    ].join("\r\n")}`
+  );
+  expect(formPage(await parsedRows(screen), questions)).toBe("submit");
+  // Once submitted, the form is gone.
+  screen.write("\x1b[3;1H\x1b[J⏺ CONVERSATION-QUESTION-DONE");
+  expect(formPage(await parsedRows(screen), questions)).toBeUndefined();
+});
+
+test("The Claude Code terminal's settings ask the model nothing for a `!` command, and with dontAsk refuse a call that would ask the person's permission", () => {
+  expect(terminalSettings("history", "/memory", true)).toEqual({
+    respondToBashCommands: false,
+    autoMemoryEnabled: false,
+    permissions: { defaultMode: "dontAsk" },
+  });
+  expect(terminalSettings("history", "/memory", false)).toEqual({
+    respondToBashCommands: false,
+    autoMemoryEnabled: false,
+  });
+  expect(terminalSettings("resource", "/memory", false)).toEqual({
+    respondToBashCommands: false,
+    autoMemoryEnabled: true,
+    autoMemoryDirectory: "/memory",
+  });
 });

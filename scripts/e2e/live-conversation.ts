@@ -532,6 +532,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
                     plugin: join(work, "pi-envoy/dist/envoy.js"),
                     envoyConfig: join(checkedRig.pi.home, "home/.config/legion/envoy.json"),
                   },
+                  evidence: join(evidence, "terminal-senders"),
                 }
               ))
             );
@@ -603,6 +604,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
               view,
               values.baseline === true,
               claudeTerminal,
+              join(evidence, "claude-question"),
               mainReference
             ))
           );

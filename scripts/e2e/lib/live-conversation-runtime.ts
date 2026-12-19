@@ -219,7 +219,7 @@ export class Journal {
   private reading: Promise<TranscriptRow[]> | undefined;
 
   constructor(
-    private readonly path: string,
+    readonly path: string,
     private offset = 0
   ) {
     this.first = offset;

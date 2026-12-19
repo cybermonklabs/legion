@@ -1,13 +1,22 @@
+/// <reference path="../../../packages/pi-shared/node_modules/@xterm/headless/typings/xterm-headless.d.ts" />
 import { randomUUID } from "node:crypto";
 import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import type { Terminal as ScreenTerminal } from "@xterm/headless";
 import {
   nativeMentionEntries,
   nativeMentionNames,
   nativeMentionWords,
 } from "./live-conversation-native-inputs";
 import { fields, fixturePng, Journal, text, waitFor } from "./live-conversation-runtime";
+
+// The headless terminal emulator pi-shared installs. It reads a native TUI's actual screen, as
+// the plugin's own native terminal test reads it through tmux (`codex-shared-real.test.ts`).
+export const { Terminal: Screen }: { Terminal: typeof ScreenTerminal } = createRequire(
+  new URL("../../../packages/pi-shared/package.json", import.meta.url)
+)("@xterm/headless");
 
 const resourceServer = "nativefixture";
 const resourceUri = "test://conversation/readme";
@@ -102,12 +111,12 @@ export type PersonInputs = {
   /** Types `prompt` and, once the terminal shows it, presses Return. */
   submit(prompt: string): Promise<void>;
   /** Pastes `text` as a terminal pastes it, in one bracketed paste, and presses Return once the
-   *  composer holds it. */
+   *  composer holds it (`pasteLanded`). */
   paste(text: string): Promise<void>;
   /** Writes `sequence` to the terminal, as a person presses those keys. */
   keys(sequence: string): void;
-  /** The words the terminal drew of late, without its control sequences. */
-  screen(): string;
+  /** The terminal's screen as it stands, its visible rows top to bottom. */
+  capture(): Promise<string>;
 };
 
 /** A started Claude Code terminal (`startNativeTerminal`). */
@@ -127,19 +136,44 @@ export type DrawnTerminal = {
   clear(): void;
   /** Whether the program has drawn what `ready` waits for, at any time since it started. */
   ready(): boolean;
+  /** The visible rows of the screen the program drew, once all it drew so far is parsed. */
+  capture(): Promise<string>;
 };
 
-/** A pseudo-terminal of 120 columns by 44 rows, which keeps what the program draws, and notes
- *  once the words it drew, white space left out, pass `ready`. */
+/** The visible rows of the emulated screen, top to bottom, as `tmux capture-pane` reads them. */
+export function visibleRows(screen: ScreenTerminal): string {
+  const buffer = screen.buffer.active;
+  return Array.from(
+    { length: screen.rows },
+    (_, row) => buffer.getLine(buffer.baseY + row)?.translateToString(true) ?? ""
+  ).join("\n");
+}
+
+/** `visibleRows` of `screen` once it parsed everything written to it so far. */
+export async function parsedRows(screen: ScreenTerminal): Promise<string> {
+  // The emulator parses what it is fed asynchronously; an empty write's callback runs once
+  // everything before it is parsed.
+  const parsed = Promise.withResolvers<void>();
+  screen.write("", () => parsed.resolve());
+  await parsed.promise;
+  return visibleRows(screen);
+}
+
+/** A pseudo-terminal of 120 columns by 44 rows, which keeps what the program draws, as text and
+ *  on an emulated screen of its size, and notes once the words it drew, white space left out,
+ *  pass `ready`. */
 export function drawnTerminal(ready: (visible: string) => boolean): DrawnTerminal {
+  const size = { cols: 120, rows: 44 };
   let output = "";
   let seen = false;
   const decoder = new TextDecoder();
+  const screen = new Screen({ ...size, allowProposedApi: true });
   const tty = new Bun.Terminal({
-    cols: 120,
-    rows: 44,
+    ...size,
     data(_terminal, bytes) {
-      output = (output + decoder.decode(bytes, { stream: true })).slice(-10_000);
+      const chunk = decoder.decode(bytes, { stream: true });
+      screen.write(chunk);
+      output = (output + chunk).slice(-10_000);
       seen ||= ready(stripVTControlCharacters(output).replaceAll(/\s/g, ""));
     },
   });
@@ -150,7 +184,22 @@ export function drawnTerminal(ready: (visible: string) => boolean): DrawnTermina
       output = "";
     },
     ready: () => seen,
+    capture: () => parsedRows(screen),
   };
+}
+
+/**
+ * Whether a terminal that drew `visible` since a paste of `text` holds the paste in its composer:
+ * it drew the whole text, or the placeholder it stands in for a long paste until it is sent,
+ * Claude Code's `[Pasted text #1 +12 lines]` or Oh My Pi's attachment card, `📄 #1` in its frame.
+ */
+export function pasteLanded(visible: string, text: string): boolean {
+  const drawn = visible.replaceAll(/\s/g, "");
+  return (
+    drawn.includes(text.replaceAll(/\s/g, "")) ||
+    /\[Pasted|\[paste/i.test(drawn) ||
+    /\u{1F4C4}#\d+/u.test(drawn)
+  );
 }
 
 /**
@@ -193,27 +242,41 @@ export function personInputs(
     },
     async paste(text) {
       once(text);
-      const expected = text.replaceAll(/\s/g, "");
       terminal.tty.write(`\x1b[200~${text}\x1b[201~`);
-      // A long paste stands in the composer as its placeholder until it is sent.
-      await enter(
-        "the pasted block",
-        (visible) => visible.includes(expected) || /\[Pasted|\[paste/i.test(visible)
-      );
+      await enter("the pasted block", (visible) => pasteLanded(visible, text));
     },
     keys(sequence) {
       check();
       terminal.tty.write(sequence);
     },
-    screen: () => terminal.drawn(),
+    capture: () => terminal.capture(),
+  };
+}
+
+/**
+ * The Claude Code terminal's `settings.json`: no fixture's `!` command asks the model
+ * (`respondToBashCommands`), the resource fixture keeps its memory in `memory`, and with
+ * `dontAsk`, a call that would ask the person for permission is refused at once, so no dialog
+ * holds a turn open (`permissions.defaultMode`, one of Claude Code 2.1.310's modes).
+ */
+export function terminalSettings(
+  fixture: "resource" | "mentions" | "history",
+  memory: string,
+  dontAsk: boolean
+): Record<string, unknown> {
+  return {
+    respondToBashCommands: false,
+    ...(fixture === "resource"
+      ? { autoMemoryEnabled: true, autoMemoryDirectory: memory }
+      : { autoMemoryEnabled: false }),
+    ...(dontAsk && { permissions: { defaultMode: "dontAsk" } }),
   };
 }
 
 /**
  * Start the rig's already installed Claude Code pin without the caller's HOME or credentials but
- * `provider`'s key. Every fixture runs a person's `!` command without a model turn after it
- * (`respondToBashCommands`). The model is a loopback stand-in at `modelUrl`, or, with
- * `provider`, the served stack's model at `modelUrl`, under that provider's key and model.
+ * `provider`'s key, with `terminalSettings`. The model is a loopback stand-in at `modelUrl`, or,
+ * with `provider`, the served stack's model at `modelUrl`, under that provider's key and model.
  */
 export async function startNativeTerminal(options: {
   scratch: string;
@@ -223,9 +286,20 @@ export async function startNativeTerminal(options: {
   modelUrl: string;
   provider?: Omit<ModelProvider, "url">;
   fixture: "resource" | "mentions" | "history";
+  dontAsk?: boolean;
   signal: AbortSignal;
 }): Promise<NativeTerminal> {
-  const { scratch, cli, plugin, envoyConfig, modelUrl, provider, fixture, signal } = options;
+  const {
+    scratch,
+    cli,
+    plugin,
+    envoyConfig,
+    modelUrl,
+    provider,
+    fixture,
+    dontAsk = false,
+    signal,
+  } = options;
   const url = new URL(modelUrl);
   if (
     (url.protocol !== "http:" && url.protocol !== "https:") ||
@@ -315,13 +389,7 @@ export async function startNativeTerminal(options: {
       writeFile(join(config, "envoy.json"), envoy, privateFile),
       writeFile(
         join(config, "settings.json"),
-        JSON.stringify({
-          // Each phase's earlier turns pad its history with `!` commands that ask no model.
-          respondToBashCommands: false,
-          ...(fixture === "resource"
-            ? { autoMemoryEnabled: true, autoMemoryDirectory: memory }
-            : { autoMemoryEnabled: false }),
-        }),
+        JSON.stringify(terminalSettings(fixture, memory, dontAsk)),
         privateFile
       ),
       ...(fixture === "resource"

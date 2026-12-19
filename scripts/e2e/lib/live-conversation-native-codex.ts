@@ -1,4 +1,3 @@
-/// <reference path="../../../packages/pi-shared/node_modules/@xterm/headless/typings/xterm-headless.d.ts" />
 import { appendFileSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -6,6 +5,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import type { Terminal as ScreenTerminal } from "@xterm/headless";
 import type { ConversationPage } from "./live-conversation-browser";
 import { userMessageOf } from "./live-conversation-codex";
+import { Screen, visibleRows } from "./live-conversation-native-terminal";
 import {
   blocks,
   type Fields,
@@ -18,12 +18,6 @@ import {
   waitFor,
 } from "./live-conversation-runtime";
 
-// The headless terminal emulator pi-shared installs. It reads the native TUI's actual screen, as
-// the plugin's own native terminal test reads it through tmux (`codex-shared-real.test.ts`).
-const { Terminal: Screen }: { Terminal: typeof ScreenTerminal } = createRequire(
-  new URL("../../../packages/pi-shared/package.json", import.meta.url)
-)("@xterm/headless");
-
 /** The ordinary model the private installation names; the full TUI's session header shows it. */
 const nativeModelName = "standin-model";
 /** The native terminal's size, which its emulator shares. */
@@ -31,15 +25,6 @@ const terminalSize = { cols: 140, rows: 42 };
 /** The most screen lines and raw output characters a failure keeps as evidence. */
 const keptScreenLines = 400;
 const keptOutputChars = 65536;
-
-/** The visible rows of the emulated screen, top to bottom, as `tmux capture-pane` reads them. */
-function visibleRows(screen: ScreenTerminal): string {
-  const buffer = screen.buffer.active;
-  return Array.from(
-    { length: screen.rows },
-    (_, row) => buffer.getLine(buffer.baseY + row)?.translateToString(true) ?? ""
-  ).join("\n");
-}
 
 /** Whether a session header on the screen still says `model: loading`, as the provisional startup
  *  composer draws it (`startup_session_header`, tui/src/startup_draft.rs in 0.154.0). */
