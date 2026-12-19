@@ -25,10 +25,13 @@ The issue-page write is the runner's obligation, which the guarantee rests on: t
 message as an outbox row of its own, in the transaction that settles the effect, and that row's
 executor posts it, retried until Dispatch takes it (`noticeOnIssue`,
 `internal/daemon/notice_core.go:313-322` and `:840-855` on `origin/infra-3570/notice-core`
-`d9ea37c8`). So the core reads the effect as done once the runner settles it. The one exception is
-a post Dispatch refuses permanently (`permanentRefusal`, `outbox.go:1165-1169`, such as
-`ISSUE_NOT_FOUND`): the row then ends, and the issue's architect gets a `message-refused` notice
-(`outbox.go:596-600`, `:757-765`), which goes through this core in turn.
+`d9ea37c8`). So the core reads the effect as done once the runner settles it. Dispatch refuses such
+a post for good in two cases (`permanentRefusal`, `outbox.go:1165-1169`): an issue Dispatch does not
+have (`ISSUE_NOT_FOUND`), and a block over Dispatch's limit, which the runner removes by cutting the
+post under that limit. A refused post of a moved notice ends its row and queues nothing further: no
+`message-refused` notice to the issue's architect, which would move onto the same issue and be
+refused again, but one ERROR log line. Its alert, which already went, is then its one word
+(LEGION's runner decision for NoticeCore, 2026-12-19; no change to the core).
 
 This module holds one project's state. Every identity is a `Nat`: a notice's id (producer-qualified
 in Go, so two producers never share one), a role, a time in milliseconds of runner time.
