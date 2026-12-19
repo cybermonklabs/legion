@@ -87,6 +87,7 @@ func (state *startupState) prepareServer() {
 		slog.Info(searchFillDeferredLine, append([]any{"setting", "DISPATCH_SEARCH_FILL", "value", "off"},
 			searchFillTableRows(ctx, database.Pool, clock.Real(), bounds)...)...)
 	} else {
+		// Held duty.
 		go func() {
 			defer close(fillStopped)
 			if err := textversions.Run(ctx, textversions.Config{
@@ -124,11 +125,13 @@ func (state *startupState) prepareServer() {
 		embedqueue.FailCoverageFillsForTest(boot.CoverageFillFailures)
 	}
 	countsStopped := make(chan struct{})
+	// Timer that stays.
 	go func() {
 		defer close(countsStopped)
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	}()
 	upkeepRecountStopped := make(chan struct{})
+	// Timer that stays.
 	go func() {
 		defer close(upkeepRecountStopped)
 		embedqueue.RunUpkeepRecount(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
@@ -216,6 +219,8 @@ func (state *startupState) serve() {
 	if embedder != nil {
 		embedderIdentity = embedder.Identity()
 	}
+	// joinRegistry starts this process's heartbeat, prune loop and startup announcer;
+	// registry.go classifies each start.
 	registration, err := joinRegistry(ctx, database, processes.Instance{
 		Commit:             buildCommit,
 		DashboardBuild:     dashboardBuild.Build,
@@ -268,6 +273,7 @@ func (state *startupState) serve() {
 	// like the keyword fill's (boot.SearchFillReleaseTimeout), which only a test process shortens.
 	close(serving)
 	upkeepStopped := make(chan struct{})
+	// Held duty, woken by its marks.
 	go func() {
 		defer close(upkeepStopped)
 		upkeep.Run(ctx, upkeep.Config{Leases: upkeepLeases, Wake: upkeepWake, ReleaseTimeout: boot.SearchFillReleaseTimeout})
@@ -315,6 +321,7 @@ func (state *startupState) startEmbeddingQueue() <-chan struct{} {
 		slog.Info("dispatch: starting embedding queue")
 	}
 	stopped := make(chan struct{})
+	// Held duty with a woken scan and a coverage pass while it holds, after registry admission.
 	go func() {
 		defer close(stopped)
 		embedqueue.Run(state.ctx, embedqueue.Deps{
