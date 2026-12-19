@@ -19,6 +19,7 @@ go_test(
     srcs = [
         "commands_test.go",
         "fixture_test.go",
+        "route_settle_test.go",
     ],
     args = [
         "-nats-server=$(rootpath :nats_server)",
