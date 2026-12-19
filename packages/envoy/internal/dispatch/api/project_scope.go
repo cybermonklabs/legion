@@ -337,27 +337,12 @@ func (s *server) projectOfMarkedDocument(ctx context.Context, q queryer, r *http
 	return artifactProject(ctx, q, r.PathValue("id"))
 }
 
-// projectOfMarkedAsk reads the project of the ask a mark's path names, as an ask or as its thread
-// (projectOfAsk, which resolves no comment and no message), and resolves a mark of any other kind
-// to no project.
-func (s *server) projectOfMarkedAsk(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
-	if kind := r.PathValue("kind"); kind != "ask" && kind != "thread" {
-		return "", false, nil
-	}
-	return s.projectOfAsk(ctx, q, r)
-}
-
-// projectOfAsk resolves an ask's owner project and visibility: an ask belongs to an issue or a
-// document, and takes that owner's project. It names public's tables, as issueProject does, so the
-// hidden-target check of a read at a past cut (withinSeenTarget) reads the present rows and no
-// shadow of them: nothing moves an ask between projects.
+// projectOfAsk resolves an ask's owner project and visibility through askedOfPersonJoins. An ask
+// belongs to an issue or a document, and takes that owner's project.
 func (s *server) projectOfAsk(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
 	return scanProjectKey(q.QueryRow(ctx, `
 		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
-		from public.asks a
-		left join public.issues i on i.key = a.issue_key
-		left join public.artifacts ar on ar.id = a.artifact_id
-		left join public.projects p on p.key = coalesce(i.project_key, ar.project_key)
+		from asks a`+askedOfPersonJoins+`
 		where a.id = $1
 	`, r.PathValue("id")))
 }
@@ -518,7 +503,7 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 			// will not read: refusing these is what makes the check fail closed. An object of a
 			// private project that the credential does not name gets the same answer, so the
 			// caller cannot tell it from an id nobody holds, and so does an ask or an issue its
-			// caller does not read, which the hidden-target layer outside marked
+			// caller does not see, which the hidden-target layer outside marked
 			// (withinSeenTarget). The check does not hide which ids exist, and it does not claim
 			// to (the file comment).
 			if belongsTo == "" || hidesPathTarget(r) || !access.CredentialCovers(credential, belongsTo, private) {

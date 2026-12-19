@@ -83,33 +83,33 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// session and the validator, then one read-only snapshot (its begin, the marks past the kept
 	// watermark, the marked rows, their side tables and its commit), then the trees of the new rows.
 	// The ask reads, the answers and the comment posts (an ask reply's among them) each first read
-	// the project of the ask or the issue their path names and then the projects the caller reads,
-	// one statement and one round trip each, before the handler: the hidden-target check
-	// (withinSeenTarget), which holds those routes to the caller's projects as the document check
-	// holds a document's.
+	// the caller's viewer, one statement and one round trip, before the handler: the hidden-target
+	// check (withinSeenTarget). Here no project is private, so that viewer sees every row and the
+	// check reads nothing more; where one is, it reads whether the caller sees the ask or the issue
+	// too (seenAskStatement, seenIssueStatement).
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             14,
-		"bearer-get-ask":             12,
+		"cookie-get-ask":             13,
+		"bearer-get-ask":             11,
 		expertPressColdComments:      5,
 		expertPressKeptComments:      8,
-		"cookie-post-answer":         37,
-		"cookie-post-comment":        36,
+		"cookie-post-answer":         36,
+		"cookie-post-comment":        35,
 		expertPressSendName:          36,
-		expertPressBlockAnswer:       51,
-		expertPressBlockAnswerChange: 56,
-		expertPressAskReply:          38,
+		expertPressBlockAnswer:       50,
+		expertPressBlockAnswerChange: 55,
+		expertPressAskReply:          37,
 	}
 	rig.wantRoundTrips = map[string]int{
-		"cookie-get-ask":             12,
-		"bearer-get-ask":             10,
+		"cookie-get-ask":             11,
+		"bearer-get-ask":             9,
 		expertPressColdComments:      5,
 		expertPressKeptComments:      8,
-		"cookie-post-answer":         13,
-		"cookie-post-comment":        12,
+		"cookie-post-answer":         12,
+		"cookie-post-comment":        11,
 		expertPressSendName:          21,
-		expertPressBlockAnswer:       18,
-		expertPressBlockAnswerChange: 22,
-		expertPressAskReply:          13,
+		expertPressBlockAnswer:       17,
+		expertPressBlockAnswerChange: 21,
+		expertPressAskReply:          12,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)
 	for _, cases := range [][]expertPressCase{reads, writes} {

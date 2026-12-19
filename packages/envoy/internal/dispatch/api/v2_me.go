@@ -857,14 +857,14 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 	return updated, true
 }
 
-// markHiddenMarkTargets is r with the targets writes mark that its credential does not read now
-// marked (markHiddenTargets), for PATCH /api/v2/me/marks, whose body names each mark's target: a
-// document of a project it does not read (documentProjectsByID), and an ask of one, marked as an
-// ask or as its thread (askProjectsByID). requireMarkTarget's read of each such target then
-// answers it as one that does not exist, before anything is written. A route whose path names the
-// mark's target, PATCH /api/v2/me/marks/{kind}/{id}, is held to the rule by the checks in front of
-// it (withinSeenDocument, withinSeenTarget), so this reads nothing for it, nor for writes that mark
-// no document and no ask whose id is a whole uuid.
+// markHiddenMarkTargets is r with the targets writes mark that its credential does not see marked
+// (markHiddenTargets), for PATCH /api/v2/me/marks, whose body names each mark's target: a document
+// of a project it does not read (documentProjectsByID), and an ask the access package's rule of an
+// ask refuses it, marked as an ask or as its thread (unseenAsks). requireMarkTarget's read of each
+// such target then answers it as one that does not exist, before anything is written. A route whose
+// path names the mark's target, PATCH /api/v2/me/marks/{kind}/{id}, is held to the rule by the
+// checks in front of it (withinSeenDocument, withinSeenTarget), so this reads nothing for it, nor
+// for writes that mark no document and no ask whose id is a whole uuid.
 func (s *server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*http.Request, error) {
 	if r.PathValue("kind") != "" {
 		return r, nil

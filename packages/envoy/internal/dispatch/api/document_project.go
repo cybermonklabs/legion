@@ -247,16 +247,11 @@ func documentAddressOf(ref text.Ref) (string, bool) {
 	return "", false
 }
 
-// The statements hiddenFromCaller reads the projects of a request's objects by: documents by their
-// address or their id, and asks by their id, an ask's project its issue's or its document's.
+// The statements hiddenFromCaller reads the projects of a request's documents by: by their address
+// or by their id.
 const (
 	documentProjectsByAddress = `select ref_key, project_key from public.artifacts where ref_key = any($1::text[]) and project_key is not null`
 	documentProjectsByID      = `select id::text, project_key from public.artifacts where id = any($1::uuid[]) and project_key is not null`
-	askProjectsByID           = `select a.id::text, coalesce(i.project_key, ar.project_key)
-		from public.asks a
-		left join public.issues i on i.key = a.issue_key
-		left join public.artifacts ar on ar.id = a.artifact_id
-		where a.id = any($1::uuid[]) and coalesce(i.project_key, ar.project_key) is not null`
 )
 
 // hiddenDocumentRefs is, at the index of each of references, whether it names a document, or a
@@ -281,12 +276,12 @@ func (s *server) hiddenDocumentRefs(ctx context.Context, references []text.Ref) 
 	return hidden, nil
 }
 
-// hiddenFromCaller is the objects of keys, read by statement (documentProjectsByAddress,
-// documentProjectsByID or askProjectsByID), that belong to a project the caller does not read now
-// (viewerReads), its projects the ones ctx carries (requestViewer). A key no object holds and an
-// object of no project, a file of an agent's conversation, are not hidden. The objects are read in
-// one statement, as they stand now (asof.WithoutCut), since nothing moves one between projects,
-// and the caller's projects are read only where one of them belongs to a project.
+// hiddenFromCaller is the documents of keys, read by statement (documentProjectsByAddress or
+// documentProjectsByID), that belong to a project the caller does not read now (viewerReads), its
+// projects the ones ctx carries (requestViewer). A key no document holds and a document of no
+// project, a file of an agent's conversation, are not hidden. The documents are read in one
+// statement, as they stand now (asof.WithoutCut), since nothing moves one between projects, and the
+// caller's projects are read only where one of them belongs to a project.
 func (s *server) hiddenFromCaller(ctx context.Context, statement string, keys []string) (map[string]bool, error) {
 	if len(keys) == 0 {
 		return nil, nil
