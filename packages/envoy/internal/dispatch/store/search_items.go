@@ -546,12 +546,23 @@ const SearchItemsFillBatchTarget = 250 * time.Millisecond
 // next kind's first batch, documents after issues, would read up to most items of a cost the pass
 // has not seen. One item is the first read of each kind, as it is of the pass.
 func nextSearchItemsFillBatch(size, most int, held time.Duration, newKind bool) int {
+	return NextTimedBatch(size, most, held, SearchItemsFillBatchTarget, newKind)
+}
+
+// NextTimedBatch is nextSearchItemsFillBatch's rule for any batched pass that sizes its batches
+// by the time each held rather than by a count: after a batch that read up to size rows and held
+// for held, in a pass whose batches read at most most, the next reads one row where the batch
+// moved to a kind of row the pass has not read yet (newKind); size scaled down by target over held,
+// and never fewer than one, where held passed target; twice size, and never more than most, where
+// held was under half of target; and size again in between. The one source seed sizes its batches
+// by it too (docs.Service.seedOneSource).
+func NextTimedBatch(size, most int, held, target time.Duration, newKind bool) int {
 	switch {
 	case newKind:
 		return 1
-	case held > SearchItemsFillBatchTarget:
-		return max(int(time.Duration(size)*SearchItemsFillBatchTarget/held), 1)
-	case held < SearchItemsFillBatchTarget/2:
+	case held > target:
+		return max(int(time.Duration(size)*target/held), 1)
+	case held < target/2:
 		return min(size*2, most)
 	}
 	return size

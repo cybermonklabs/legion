@@ -149,6 +149,17 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261211023100_refs_forms_result_relay_trigger": {
 			"refs_forms_owed": {"ShareRowExclusiveLock"},
 		},
+		"20261219031705_refs_one_source_owed": {},
+		"20261219031706_refs_forms_one_source_relay_trigger": {
+			"refs_forms_owed": {"ShareRowExclusiveLock"},
+		},
+		// The seed's cursor: one new table and its four rows. It reads no source table; the forms
+		// duty seeds in batches of its own (refs.SeedOneSourceBatch).
+		"20261219031707_refs_one_source_seed_cursor": {},
+		// The ask block trigger: create trigger on document_blocks, three times.
+		"20261219031708_document_blocks_asks_refs_forms_trigger": {
+			"document_blocks": {"ShareRowExclusiveLock"},
+		},
 		"20261205093459_issues_fillfactor": {
 			"issues": {"ShareUpdateExclusiveLock"},
 		},

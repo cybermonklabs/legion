@@ -518,8 +518,9 @@ func derefOrNil[T any](v *T) any {
 // written, its row taking at most a debt, as each retired document's may.
 //
 // The forms duty's passes (formsDutyPass) settle each row of the forms queues as gone, with the
-// row the settle of a forms queue's row relays into the decisions and the store forms queues
-// (migrations 20261126040100 and 20261206140100), with no index and without owing the document a
+// row the settle of a forms queue's row relays into the decisions, store forms, result forms and
+// one source queues (migrations 20261126040100, 20261206140100, 20261211023100 and
+// 20261219031706), with no index and without owing the document a
 // block index - the document_block_versions row is unchanged. After three ticks of the block index
 // and the window pass (windowDocument), no document is listed owed, neither the tick nor the
 // census's backlog reader counts a debt, no version was written, no version after version 1 is
@@ -1287,8 +1288,8 @@ func assertStandKept(t *testing.T, before, after blockRowState, pass, name strin
 
 // formsRowsGone is, by table, how many rows of each queue of the forms duty its pass
 // (formsDutyPass) settles as gone where each of documents is retired: each row the queue holds of
-// them now, and, in the decisions, store and result forms queues, each row the settle of a
-// document's row of the forms queue relays there.
+// them now, and, in the decisions, store, result forms and one source queues, each row the settle
+// of a document's row of the forms queue relays there.
 func formsRowsGone(t *testing.T, database *store.Store, documents []*retiredDocument) map[string]int {
 	t.Helper()
 	held := map[string]map[string]struct{}{}
@@ -1310,6 +1311,7 @@ func formsRowsGone(t *testing.T, database *store.Store, documents []*retiredDocu
 				hold(refs.RefsDecisionsFormsOwed.Table(), document.id)
 				hold(refs.RefsStoreFormsOwed.Table(), document.id)
 				hold(refs.RefsResultFormsOwed.Table(), document.id)
+				hold(refs.RefsOneSourceOwed.Table(), document.id)
 			}
 		}
 	}

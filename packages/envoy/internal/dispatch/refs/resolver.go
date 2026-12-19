@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
@@ -142,7 +145,10 @@ func writerOf(raw []byte) (model.Actor, error) {
 // message, a document, a block, an excerpt, the full rebuild (RebuildAll) and the
 // re-index of old text (ReindexOwed) all store the same edges for the same text. Each mention
 // keeps its byte offset, so a caller that places mentions in blocks passes the result through
-// unchanged.
+// unchanged. It answers what an index holds (text.Indexed): a bare key or a `#id` written in code
+// is shown rather than written, so no index holds it, while an address written there is held. A
+// document's markdown also leaves out what an ask block's opener holds of the ask's own answer
+// (DocumentIndexed).
 //
 // A lookup that fails is not a mention that fails: the reader answers "nothing resolved" for
 // that kind, and the text is indexed as it is written, the way a mention of a target that does
@@ -156,9 +162,55 @@ func (r *Reader) Mentions(body string) []text.Located {
 		// that gives it a reason to fail must still not fail the write, so the text is indexed
 		// as the grammar alone reads it.
 		r.failed("resolve the references of a text", err)
-		return text.ExtractAt(body, r.origins)
+		located = text.ExtractAt(body, r.origins)
 	}
-	return located
+	if r.kind == "artifact" {
+		located = DocumentIndexed(body, located)
+	}
+	return text.Indexed(located)
+}
+
+// DocumentIndexed is the mentions of a document's markdown that its index holds: located, less
+// each written inside the `selected` or `answer` value of an ask block's opening line
+// (pmdoc.AnswerAttributeSpans). Those two values are a copy of a person's answer that a version
+// written while a build that kept an answered ask's words in its opener served keeps, and the ask
+// is that answer's one source (AskIndexedText), so the document reads no reference in either.
+//
+// Reader.Mentions of a document source answers it, and the seed, which writes a document's edges
+// itself, reads the same through it (cmd/dispatch-seed). It costs the block scan of the markdown
+// only where the markdown holds a `:::` line, which opens an ask block, and an `answer=` or a
+// `selected=`, which an opener needs to record a range.
+func DocumentIndexed(markdown string, located []text.Located) []text.Located {
+	if len(located) == 0 || !strings.Contains(markdown, ":::") ||
+		!strings.Contains(markdown, "answer=") && !strings.Contains(markdown, "selected=") {
+		return located
+	}
+	spans := pmdoc.AnswerAttributeSpans(markdown)
+	if len(spans) == 0 {
+		return located
+	}
+	kept := make([]text.Located, 0, len(located))
+	for _, mention := range located {
+		if !inAnswerSpan(spans, mention.Offset) {
+			kept = append(kept, mention)
+		}
+	}
+	return kept
+}
+
+// inAnswerSpan reports whether offset falls in one of spans, which AnswerAttributeSpans wrote in
+// byte order: the mention starting there was written inside an ask opener's answer attribute.
+func inAnswerSpan(spans []pmdoc.AnswerSpan, offset int) bool {
+	_, found := slices.BinarySearchFunc(spans, offset, func(span pmdoc.AnswerSpan, offset int) int {
+		switch {
+		case span.End <= offset:
+			return -1
+		case span.Start > offset:
+			return 1
+		}
+		return 0
+	})
+	return found
 }
 
 // Issues reports which of keys names an issue that exists, so a bare key is stored as a

@@ -204,6 +204,7 @@ func assertNoRowNamesTheDocument(t *testing.T, database *store.Store, artifactID
 	// column the catalogue reads above, so each is read by name (refs.ForgetDocument settles them).
 	for _, queue := range []string{
 		"refs_grammar_owed", "refs_forms_owed", "refs_store_forms_owed", "refs_result_forms_owed",
+		"refs_one_source_owed", "refs_one_source_seed_owed",
 		"refs_decisions_forms_owed", "refs_decisions_forms_seed_owed",
 	} {
 		var owed bool
