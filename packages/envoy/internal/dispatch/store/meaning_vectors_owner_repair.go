@@ -180,11 +180,9 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 // trip sets meaningVectorOwnerPartitionBounds, in force when the statement is parsed (BeginTry): an
 // entry another transaction holds, or a table a migration holds, answers 55P03.
 func meaningVectorOwnerPartition(ctx context.Context, conn *pgxpool.Conn, repair meaningVectorOwnerRepair) (project string, attached bool, err error) {
-	tx, err := BeginTry(ctx, conn, "", meaningVectorOwnerPartitionBounds)
-	if err != nil {
-		return "", false, err
-	}
-	err = conn.QueryRow(ctx, `with owner as (
+	batch := &pgx.Batch{}
+	batch.Queue(meaningVectorOwnerPartitionBounds)
+	batch.Queue(`with owner as (
 		select o.project_key, public.meaning_vectors_partition_attached(o.project_key) as attached
 		  from public.meaning_vectors_owner($2::text, case when $2::text = 'issue' then $3::text else $3::text || '#' end) o
 		 limit 1
@@ -193,8 +191,10 @@ func meaningVectorOwnerPartition(ctx context.Context, conn *pgxpool.Conn, repair
 		  from owner where q.id = $1 and not owner.attached
 		returning q.id
 	)
-	select coalesce((select project_key from owner), ''), coalesce((select attached from owner), true)`, repair.id, repair.kind, repair.owner).Scan(&project, &attached)
-	if err := EndTry(ctx, tx, true, err); err != nil {
+	select coalesce((select project_key from owner), ''), coalesce((select attached from owner), true)`, repair.id, repair.kind, repair.owner).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&project, &attached)
+	})
+	if err := conn.SendBatch(ctx, batch).Close(); err != nil {
 		return "", false, err
 	}
 	return project, attached, nil
