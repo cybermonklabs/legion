@@ -186,7 +186,9 @@ export interface ConsumerDeliveryOptions {
   readonly publish: (reply: string, body: RelayReply | RefusedReply | RefusalSummary) => void;
   /**
    * The persisted ledger of frames written (`DeliveryLedger.delivered`), which also shows the
-   * failure notice of a frame given up on (`DeliveryLedger.liveFailed`).
+   * failure notice of a frame given up on (`DeliveryLedger.liveFailed`). A frame the ledger
+   * answers with a promise waits for it at the head of the queue, as a frame handed to the host
+   * does, and nothing else is done with it first; a rejection answers it `nak`.
    */
   readonly ledger: Pick<DeliveryLedger, "delivered" | "liveFailed">;
   /**
@@ -553,8 +555,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     pump();
   };
 
-  const alreadyWritten = (identity: DedupeIdentity | undefined): boolean =>
-    identity !== undefined && ledger.delivered(identity);
+  const alreadyWritten = (identity: DedupeIdentity | undefined): boolean | Promise<boolean> =>
+    identity === undefined ? false : ledger.delivered(identity);
 
   // The host failed this frame. Below the attempt limit it comes again; at it, the session is
   // told what it was never shown, and the frame is settled on whether that telling reached
@@ -681,6 +683,22 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     );
   };
 
+  const awaitWritten = (entry: Entry, written: Promise<boolean>) => {
+    blocking = entry;
+    written.then(
+      (seen) => {
+        if (blocking !== entry) return;
+        if (seen) settle(entry, "done");
+        else handOff(entry);
+      },
+      (error: unknown) => {
+        if (blocking !== entry) return;
+        log(`frame ${entry.frame.streamSeq} could not be checked against the ledger`, error);
+        settle(entry, "nak");
+      }
+    );
+  };
+
   function pump() {
     if (pumping) return;
     pumping = true;
@@ -690,7 +708,12 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         if (entry === undefined) return;
         if (entry.settled) continue;
         // Written while it waited (another copy of the event on another subject).
-        if (alreadyWritten(entry.identity)) {
+        const known = alreadyWritten(entry.identity);
+        if (known instanceof Promise) {
+          awaitWritten(entry, known);
+          return;
+        }
+        if (known) {
           settle(entry, "done");
           continue;
         }
@@ -764,7 +787,10 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     const since = followedAt(frame.subject);
     const unfollowed = since === undefined || frame.storedAtMs < since - FOLLOW_CLOCK_ALLOWANCE_MS;
     const identity = unfollowed ? undefined : parseIdentity(frame.data);
-    if (unfollowed || alreadyWritten(identity)) {
+    const known = alreadyWritten(identity);
+    // A frame the ledger answers only later is held and queued, and the queue asks again.
+    if (known instanceof Promise) void known.catch(() => undefined);
+    if (unfollowed || known === true) {
       send(frame.reply, "done");
       written = Math.max(written ?? 0, frame.streamSeq);
       if (told) persist();

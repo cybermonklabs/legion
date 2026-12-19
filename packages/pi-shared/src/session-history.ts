@@ -8,7 +8,7 @@ import * as host from "@oh-my-pi/pi-coding-agent";
 import type { HistoryFence, SessionContext } from "./pi-types";
 
 /** The host's class of the fence, or undefined on a build before session reducers. */
-function fenceClass(): (new (operation: string) => Error) | undefined {
+function fenceClass(): (new (operation: string, pastBound?: boolean) => Error) | undefined {
   const fence: typeof host.SessionHistoryNotLoadedError | undefined =
     host.SessionHistoryNotLoadedError;
   return fence;
@@ -16,17 +16,19 @@ function fenceClass(): (new (operation: string) => Error) | undefined {
 
 /**
  * The fence's error for a read past what a reducer's stored state retains, `operation` naming what
- * the read needed. Only a host with session reducers stores a state a reducer bounds, so a host
+ * the read needed. `pastBound` is true for a read the bound left out by design, which the host
+ * answers with a planned whole read, and false for a state or loaded entries that do not hold
+ * what they should. Only a host with session reducers stores a state a reducer bounds, so a host
  * without the class never reaches here; one that did is told so rather than handed another error.
  */
-export const historyFence: HistoryFence = (operation) => {
+export const historyFence: HistoryFence = (operation, pastBound = true) => {
   const Fence = fenceClass();
   if (Fence === undefined) {
     throw new Error(
       `${operation} needs the session's older entries, and this Oh My Pi build has no SessionHistoryNotLoadedError to say so`
     );
   }
-  return new Fence(operation);
+  return new Fence(operation, pastBound);
 };
 
 /** Whether `error` is the fence's: Oh My Pi's `SessionHistoryNotLoadedError`. */

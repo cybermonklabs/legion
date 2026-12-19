@@ -14,9 +14,20 @@ import { customEntryData } from "@legion/pi-shared/custom-entry";
 import { withinBudget } from "@legion/pi-shared/daemon-client";
 import {
   DROPPED_KEYS_FORMAT,
+  DROPPED_MESSAGE_KEYS_FORMAT,
+  DROPPED_POSITIONS_FORMAT,
+  type DroppedMessageKeys,
+  type DroppedPositions,
   isDroppedKeys,
+  isDroppedMessageKeys,
+  isDroppedPositions,
   mayHaveDropped,
+  mayHaveDroppedMessageKey,
+  mayHaveDroppedPosition,
+  NO_DROPPED_MESSAGE_KEYS,
   withDropped,
+  withDroppedMessageKeys,
+  withDroppedPositions,
 } from "@legion/pi-shared/dropped-keys";
 import type { HistoryFence, SessionReducer } from "@legion/pi-shared/pi-types";
 
@@ -434,14 +445,17 @@ interface MessagePosition {
 }
 
 interface ControllerRecordsState {
+  /** The positions, re-read records and failed calls met since the cut: a record keeps none. */
   messages: MessagePosition[];
   records: Reread[];
   failedCalls: string[];
   readAt: string | null;
   cursorDropped: boolean;
+  /** A dropped position held a value JSON does not keep, or its roles passed their bound. */
   uncertainPositions: boolean;
-  droppedPositions: string;
-  droppedRecords: string;
+  droppedPositions: DroppedPositions[];
+  droppedAnchors: DroppedMessageKeys;
+  droppedCalls: string;
 }
 
 export interface ControllerRecordsHistory {
@@ -450,47 +464,24 @@ export interface ControllerRecordsHistory {
   readonly readAt?: string;
 }
 
-const positionKey = (role: unknown, timestamp: unknown) => `${String(role)}@${String(timestamp)}`;
-const anchorKey = (after: string) => `anchor:${after}`;
-const callKey = (call: string) => `call:${call}`;
-
-function stablePositionValue(value: unknown): boolean {
-  return (
-    value === null ||
-    value === undefined ||
-    typeof value === "string" ||
-    typeof value === "boolean" ||
-    (typeof value === "number" && Number.isFinite(value))
-  );
-}
-
-function suffixStart<T>(values: readonly T[], count: number, limit: number): number {
-  let first = values.length;
-  let bytes = 2;
-  for (let index = values.length - 1; index >= Math.max(0, values.length - count); index--) {
-    const size = Buffer.byteLength(JSON.stringify(values[index]), "utf8") + 1;
-    if (bytes + size > limit) break;
-    bytes += size;
-    first = index;
-  }
-  return first;
-}
-
 /**
- * Only identities decide whether a conversion ends before the branch's last usable message.
- * The two filters preserve uncertainty when a byte or count bound drops an identity or anchor:
- * a read depending on one uses the host's existing history fence, never a shortened answer.
- * The stored state is under 48 KiB: 16 KiB of records, 4 KiB each of positions and failed-call
- * ids, two 10,924-byte base64 filters, a 256-byte cursor and fixed field overhead.
+ * Only identities decide whether a conversion ends before the branch's last usable message. A
+ * record keeps no position, re-read record or failed call: of the dropped positions it keeps each
+ * role's timestamp span (`DroppedPositions`), of the dropped records their anchors' time span and
+ * filter (`DroppedMessageKeys`), and of the failed calls a filter of their own. A request ends at
+ * the branch's last message or one not yet written, both after the cut, and carries messages
+ * from the cut on, so it reads the history only for a pre-cut message, a reused or stamp-0 key
+ * among them. The stored state is under 24 KiB: two 10,924-byte base64 filters, 32 roles'
+ * spans, a 256-byte cursor and fixed field overhead.
  */
 export function controllerRecordsReducer(
   fence: HistoryFence
 ): SessionReducer<ControllerRecordsState, ControllerRecordsHistory, readonly unknown[]> {
   return {
     id: "pi-legion.controller-records",
-    version: 1,
+    version: 2,
     scope: "path",
-    retains: `the newest suffix of at most 32 re-read records and 16384 JSON bytes, 128 message positions and 4096 JSON bytes, 128 failed-call ids and 4096 JSON bytes, the newest successful cursor up to 256 JSON bytes or a fence, and two of ${DROPPED_KEYS_FORMAT}: dropped positions; dropped anchors and failed calls`,
+    retains: `no message position, re-read record or failed call; of the dropped positions, ${DROPPED_POSITIONS_FORMAT}, or a fence for a position value JSON does not keep; of the dropped re-read records' anchors, ${DROPPED_MESSAGE_KEYS_FORMAT}; ${DROPPED_KEYS_FORMAT} of the dropped failed calls; the newest successful cursor up to 256 JSON bytes or a fence`,
     init: () => ({
       messages: [],
       records: [],
@@ -498,8 +489,9 @@ export function controllerRecordsReducer(
       readAt: null,
       cursorDropped: false,
       uncertainPositions: false,
-      droppedPositions: "",
-      droppedRecords: "",
+      droppedPositions: [],
+      droppedAnchors: NO_DROPPED_MESSAGE_KEYS,
+      droppedCalls: "",
     }),
     step(state, entry) {
       const message = entryMessage(entry);
@@ -529,35 +521,24 @@ export function controllerRecordsReducer(
       }
     },
     bound(state) {
-      let uncertainPositions = state.uncertainPositions;
-      const positions = state.messages.map((message) => {
-        if (stablePositionValue(message.role) && stablePositionValue(message.timestamp))
-          return message;
-        uncertainPositions = true;
-        return { ...message, role: undefined, timestamp: undefined };
-      });
-      const firstPosition = suffixStart(positions, 128, 4096);
-      const firstRecord = suffixStart(state.records, 32, 16384);
-      const firstCall = suffixStart(state.failedCalls, 128, 4096);
+      const positions = state.uncertainPositions
+        ? undefined
+        : withDroppedPositions(state.droppedPositions, state.messages);
       const cursorDropped =
         state.cursorDropped || Buffer.byteLength(JSON.stringify(state.readAt), "utf8") > 256;
       return {
-        messages: positions.slice(firstPosition),
-        records: state.records.slice(firstRecord),
-        failedCalls: state.failedCalls.slice(firstCall),
+        messages: [],
+        records: [],
+        failedCalls: [],
         readAt: cursorDropped ? null : state.readAt,
         cursorDropped,
-        uncertainPositions,
-        droppedPositions: withDropped(
-          state.droppedPositions,
-          state.messages
-            .slice(0, firstPosition)
-            .map((message) => positionKey(message.role, message.timestamp))
+        uncertainPositions: positions === undefined,
+        droppedPositions: positions ?? [],
+        droppedAnchors: withDroppedMessageKeys(
+          state.droppedAnchors,
+          state.records.map((record) => record.after)
         ),
-        droppedRecords: withDropped(state.droppedRecords, [
-          ...state.records.slice(0, firstRecord).map((record) => anchorKey(record.after)),
-          ...state.failedCalls.slice(0, firstCall).map(callKey),
-        ]),
+        droppedCalls: withDropped(state.droppedCalls, state.failedCalls),
       };
     },
     read(state, _now, messages) {
@@ -569,8 +550,8 @@ export function controllerRecordsReducer(
           (message) => message.role === last.role && message.timestamp === last.timestamp
         );
         if (found === -1) {
-          if (mayHaveDropped(state.droppedPositions, positionKey(last.role, last.timestamp)))
-            throw fence("read pi-legion.controller-records (a dropped request position)");
+          if (mayHaveDroppedPosition(state.droppedPositions, last.role, last.timestamp))
+            throw fence("read pi-legion.controller-records (a request position before the cut)");
         } else {
           let uncertain = false;
           for (let index = found + 1; index < state.messages.length; index++) {
@@ -578,7 +559,7 @@ export function controllerRecordsReducer(
             if (message === undefined || message.failed) continue;
             if (message.role === "toolResult") {
               if (state.failedCalls.includes(message.call)) continue;
-              if (mayHaveDropped(state.droppedRecords, callKey(message.call))) {
+              if (mayHaveDropped(state.droppedCalls, message.call)) {
                 uncertain = true;
                 continue;
               }
@@ -592,8 +573,8 @@ export function controllerRecordsReducer(
       for (const message of messages) {
         if (isPerRequestMessage(message)) continue;
         const key = messageKey(message);
-        if (mayHaveDropped(state.droppedRecords, anchorKey(key)))
-          throw fence("read pi-legion.controller-records (a dropped re-read anchor)");
+        if (mayHaveDroppedMessageKey(state.droppedAnchors, key))
+          throw fence("read pi-legion.controller-records (a re-read anchor before the cut)");
         anchors.add(key);
       }
       if (state.cursorDropped)
@@ -624,8 +605,9 @@ export function controllerRecordsReducer(
         (value.readAt === null || typeof value.readAt === "string") &&
         typeof value.cursorDropped === "boolean" &&
         typeof value.uncertainPositions === "boolean" &&
-        isDroppedKeys(value.droppedPositions) &&
-        isDroppedKeys(value.droppedRecords)
+        isDroppedPositions(value.droppedPositions) &&
+        isDroppedMessageKeys(value.droppedAnchors) &&
+        isDroppedKeys(value.droppedCalls)
       );
     },
   };

@@ -14,6 +14,19 @@ test("the reducer throws the host's canonical constructor, not a bundled duplica
   );
 });
 
+test("a reducer's fence is a deliberate eviction unless told the state or entries do not match", () => {
+  const evicted = historyFence("read example");
+  const mismatch = historyFence("read example", false);
+  if (
+    !(evicted instanceof TestSessionHistoryNotLoadedError) ||
+    !(mismatch instanceof TestSessionHistoryNotLoadedError)
+  ) {
+    throw new Error("the fence is not the host's class");
+  }
+  expect(evicted.pastBound).toBe(true);
+  expect(mismatch.pastBound).toBe(false);
+});
+
 test("loads and retries only the pure read before applying effects once", async () => {
   let loaded = false;
   let reads = 0;

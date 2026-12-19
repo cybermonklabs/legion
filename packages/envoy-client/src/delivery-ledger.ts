@@ -104,6 +104,23 @@ export const LedgerSnapshotSchema = z.object({
 export type LedgerSnapshot = z.infer<typeof LedgerSnapshotSchema>;
 
 /**
+ * What a host's bounded record of a session's ledger left out of the snapshot it restores
+ * (`DeliveryLedger.restore`): the entries its bound dropped, which a restore of every entry the
+ * host holds may still keep, and the frames it cannot tell are held. A frame they may hold is
+ * answered only from every entry (`load`, `DeliveryLedger.delivered`).
+ */
+export interface LedgerOmissions {
+  /** Whether a frame of `identity` may be held by an entry left out that is younger than 72
+   *  hours at `now`. */
+  mayHold(identity: LedgerIdentity, now: number): boolean;
+  /** At most how many of the entries left out are younger than 72 hours at `now`. */
+  live(now: number): number;
+  /** The snapshot of every entry the host holds for the restored session: what a restore with
+   *  nothing left out takes. Rejects when the host cannot read them. */
+  load(): Promise<LedgerSnapshot>;
+}
+
+/**
  * What `showFailureNotice` resolves: `shown` (or nothing) when the notice is written, `queued`
  * when the host handed it on, claimed the notice's frame in its own dedupe and records it itself
  * once written.
@@ -220,8 +237,14 @@ export interface DeliveryLedger {
   /** The state the ledger holds now: the followed subjects as it last took them, and the
    *  person's unfollows it records (`LedgerState`). */
   state(): LedgerState;
-  /** Whether the ledger holds the frame: a repeat of it after a restart is dropped. */
-  delivered(frame: DedupeIdentity): boolean;
+  /**
+   * Whether the ledger holds the frame: a repeat of it after a restart is dropped. After a
+   * restore that left entries out (`LedgerOmissions`), a frame they may hold is answered by a
+   * promise, never `false` at once: the ledger loads every entry the host holds once
+   * (`LedgerOmissions.load`), takes them in place of the restored ones while keeping what it
+   * recorded since, and answers from them. The promise rejects when that load fails.
+   */
+  delivered(frame: DedupeIdentity): boolean | Promise<boolean>;
   /**
    * Records a frame the host wrote to the session's record, so no redelivery shows it again. It
    * never rejects: a write that fails is logged, and its record goes with the next write.
@@ -256,15 +279,20 @@ export interface DeliveryLedger {
   /**
    * Replaces everything the ledger holds with what a host persisted for the session it is on now.
    * Entries recorded 72 hours ago or more are dropped; the state is kept at any age, so a session
-   * back after longer still follows its topics. Work in flight for before is dropped.
+   * back after longer still follows its topics. Work in flight for before is dropped. `omitted`
+   * is what a host's bounded record left out of `snapshot`.
    */
-  restore(snapshot: LedgerSnapshot): void;
+  restore(snapshot: LedgerSnapshot, omitted?: LedgerOmissions): void;
 }
 
 interface Ledger {
-  has(identity: LedgerIdentity): boolean;
+  /** Whether it holds the identity, or the omissions of the restore where only they can say. */
+  has(identity: LedgerIdentity): boolean | LedgerOmissions;
   record(identity: LedgerIdentity): LedgerEntry | undefined;
-  restore(entries: readonly LedgerEntry[]): void;
+  restore(entries: readonly LedgerEntry[], omitted: LedgerOmissions | undefined): void;
+  /** Takes `entries`, every entry the host holds, in place of the restored ones, keeping the
+   *  entries it recorded since that `entries` does not hold. */
+  complete(entries: readonly LedgerEntry[]): void;
   list(): LedgerEntry[];
 }
 
@@ -289,6 +317,32 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
   let writes: Promise<void> = Promise.resolve();
   // Bumped by restore: work started before it belongs to another session's record.
   let epoch = 0;
+  // The one load of every entry the host holds that the frames a restore's omissions may hold
+  // wait on, for the restore it started under.
+  let loading: { readonly epoch: number; readonly loaded: Promise<void> } | undefined;
+
+  const loadWhole = (omitted: LedgerOmissions): Promise<void> => {
+    if (loading?.epoch === epoch) return loading.loaded;
+    const bound = epoch;
+    const loaded = omitted
+      .load()
+      .then((snapshot) => {
+        if (bound === epoch) ledger.complete(snapshot.ledger);
+      })
+      .finally(() => {
+        if (loading?.loaded === loaded) loading = undefined;
+      });
+    loading = { epoch: bound, loaded };
+    return loaded;
+  };
+
+  // A restore that moved on while the load ran answers from what it restored, which can need a
+  // load of its own.
+  const delivered = (frame: DedupeIdentity): boolean | Promise<boolean> => {
+    const held = ledger.has(ledgerIdentity(frame));
+    if (typeof held === "boolean") return held;
+    return loadWhole(held).then(() => delivered(frame));
+  };
 
   const safely = (what: string, call: () => void) => {
     try {
@@ -444,7 +498,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
       await flush(alive);
     },
     state: currentState,
-    delivered: (frame) => ledger.has(ledgerIdentity(frame)),
+    delivered,
     async recordDelivered(frame) {
       const alive = bind()?.alive;
       if (alive === undefined) return;
@@ -485,9 +539,9 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
         return false;
       }
     },
-    restore(snapshot) {
+    restore(snapshot, omitted) {
       epoch += 1;
-      ledger.restore(snapshot.ledger);
+      ledger.restore(snapshot.ledger, omitted);
       topics = [...new Set(snapshot.state?.topics ?? [])];
       unfollowed = new Set(snapshot.state?.unfollowed ?? []);
       writtenState = snapshot.state === undefined ? undefined : stateJSON();
@@ -600,12 +654,24 @@ export function ledgerIdentity(frame: DedupeIdentity): LedgerIdentity {
   };
 }
 
+/** An entry as the host persists it, for telling a recorded entry from one the host read back. */
+function entryKey(entry: LedgerEntry): string {
+  return JSON.stringify([entry.at, entry.event_id ?? null, entry.dedupe_key ?? null]);
+}
+
 function createLedger(now: () => number): Ledger {
   // Insertion order is recording order, so the expired entries and the oldest one the limit drops
   // are always at the front. Each index maps a field to the entry that holds it.
   let entries = new Set<LedgerEntry>();
   const byEvent = new Map<string, LedgerEntry>();
   const byKey = new Map<string, LedgerEntry>();
+  // What a bounded restore left out, until every entry the host holds replaces it (`complete`).
+  let omitted: LedgerOmissions | undefined;
+  // Set once such a ledger forgets an entry for its limit: a restore of every entry would have
+  // forgotten other entries in its place, and this one cannot tell which.
+  let overflowed = false;
+  // The entries `record` made since the restore, which `complete` keeps.
+  let recorded = new WeakSet<LedgerEntry>();
 
   const drop = (entry: LedgerEntry) => {
     entries.delete(entry);
@@ -619,11 +685,28 @@ function createLedger(now: () => number): Ledger {
   const add = (entry: LedgerEntry) => {
     if (entries.size >= DELIVERY_LEDGER_LIMIT) {
       const oldest = entries.values().next();
-      if (oldest.done !== true) drop(oldest.value);
+      if (oldest.done !== true) {
+        drop(oldest.value);
+        if (omitted !== undefined) overflowed = true;
+      }
     }
     entries.add(entry);
     if (entry.event_id !== undefined) byEvent.set(entry.event_id, entry);
     if (entry.dedupe_key !== undefined) byKey.set(entry.dedupe_key, entry);
+  };
+  const fill = (restored: readonly LedgerEntry[]) => {
+    entries = new Set();
+    byEvent.clear();
+    byKey.clear();
+    const at = now();
+    const kept = restored
+      .filter(
+        (entry) =>
+          at - entry.at < DELIVERY_LEDGER_TTL_MS &&
+          (entry.event_id !== undefined || entry.dedupe_key !== undefined)
+      )
+      .sort((a, b) => a.at - b.at);
+    for (const entry of kept) add({ ...entry });
   };
   const expire = () => {
     const at = now();
@@ -632,36 +715,45 @@ function createLedger(now: () => number): Ledger {
       drop(entry);
     }
   };
-  const has = (identity: LedgerIdentity) => {
+  // An entry the restore kept is one a restore of every entry keeps too only while those entries
+  // stay under the limit together, so past it only every entry can say.
+  const has = (identity: LedgerIdentity): boolean | LedgerOmissions => {
     expire();
-    return (
+    const found =
       (identity.event_id !== undefined && byEvent.has(identity.event_id)) ||
-      (identity.dedupe_key !== undefined && byKey.has(identity.dedupe_key))
-    );
+      (identity.dedupe_key !== undefined && byKey.has(identity.dedupe_key));
+    if (omitted === undefined) return found;
+    const at = now();
+    if (overflowed) return omitted;
+    if (found) return entries.size + omitted.live(at) < DELIVERY_LEDGER_LIMIT ? true : omitted;
+    return omitted.mayHold(identity, at) ? omitted : false;
   };
 
   return {
     has,
     record(identity) {
       if (identity.event_id === undefined && identity.dedupe_key === undefined) return undefined;
-      if (has(identity)) return undefined;
+      // A frame only the omissions may hold is recorded again rather than wait on a load: a
+      // second record of a frame costs nothing, a lost one shows it twice.
+      if (has(identity) === true) return undefined;
       const entry = { ...identity, at: now() };
       add(entry);
+      recorded.add(entry);
       return entry;
     },
-    restore(restored) {
-      entries = new Set();
-      byEvent.clear();
-      byKey.clear();
-      const at = now();
-      const kept = restored
-        .filter(
-          (entry) =>
-            at - entry.at < DELIVERY_LEDGER_TTL_MS &&
-            (entry.event_id !== undefined || entry.dedupe_key !== undefined)
-        )
-        .sort((a, b) => a.at - b.at);
-      for (const entry of kept) add({ ...entry });
+    restore(restored, left) {
+      omitted = left;
+      overflowed = false;
+      recorded = new WeakSet();
+      fill(restored);
+    },
+    complete(whole) {
+      const since = [...entries].filter((entry) => recorded.has(entry));
+      const stored = new Set(whole.map(entryKey));
+      omitted = undefined;
+      overflowed = false;
+      fill(whole);
+      for (const entry of since) if (!stored.has(entryKey(entry))) add(entry);
     },
     list() {
       expire();

@@ -7,19 +7,28 @@ import {
   type LedgerEntry,
   LedgerEntrySchema,
   type LedgerIdentity,
+  type LedgerOmissions,
   type LedgerSnapshot,
   type LedgerState,
   LedgerStateSchema,
 } from "@legion/envoy-client/delivery-ledger";
 import { customEntries, customEntryData } from "@legion/pi-shared/custom-entry";
 import {
-  DROPPED_KEYS_FORMAT,
+  droppedKeysFormat,
   isDroppedKeys,
   mayHaveDropped,
   withDropped,
 } from "@legion/pi-shared/dropped-keys";
 import { ENVOY_MESSAGE } from "@legion/pi-shared/envoy-notice";
 import type { HistoryFence, SessionReducer } from "@legion/pi-shared/pi-types";
+import {
+  DROPPED_SLICES_FORMAT,
+  type DroppedSlice,
+  isDroppedSlices,
+  mayHaveDroppedIn,
+  sliceLive,
+  withDroppedSlices,
+} from "./dropped-slices";
 import { entryTime } from "./session-records";
 
 /**
@@ -268,18 +277,45 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** What `REPLAY_LEDGER`'s state holds: the ledger records of every branch, the frames of the
- *  written cards that might add one (`writtenCards`) with each card's time (null for an entry
- *  whose stamp does not parse, which a read dates by its own time), the newest state, and the
- *  identities (`event:<id>`, `key:<dedupe key>`) of the records and cards a bound dropped. */
+/** The newest ledger records and written cards a record's state keeps whole, and the most JSON
+ *  bytes they take (`replayLedgerReducer`). */
+const KEPT_ENTRIES = 128;
+const KEPT_ENTRY_BYTES = 16_384;
+
+/** What a bounded state left out of the ledger it answers (`ReplayRead`): the slices that hold an
+ *  entry younger than 72 hours at the read, and the written cards whose frame a dropped record or
+ *  card may have named, which a read of every entry would then leave out. Each holds its frames
+ *  only maybe (`replayOmissions`). */
+export interface ReplayOmitted {
+  readonly slices: readonly DroppedSlice[];
+  readonly uncertain: readonly LedgerEntry[];
+}
+
+/** What `replayLedgerReducer` answers: the newest replay state, and for a `restore` or `whole`
+ *  read the entries younger than 72 hours it holds whole, with what a bounded state left out of
+ *  them. A `state` read answers no entry. */
+export interface ReplayRead extends LedgerSnapshot {
+  readonly omitted?: ReplayOmitted;
+}
+
+/** What a read of `replayLedgerReducer` asks for: the newest state alone, which never throws; the
+ *  restore a ledger takes, with what a bounded state left out; or every entry, which throws the
+ *  fence where a bounded state left any out. */
+export type ReplayQuery = "state" | "restore" | "whole";
+
+/** What `replayLedgerReducer`'s state holds: the ledger records of every branch that name a
+ *  frame, the frames of the written cards (`writtenCardIdentity`) with each card's time (null for
+ *  an entry whose stamp does not parse, which a read dates by its own time), the newest state,
+ *  the time slices of the records and cards a bound dropped, and whether a bound dropped any. */
 interface ReplayLedgerState {
   records: LedgerEntry[];
   cards: [identity: LedgerIdentity, at: number | null][];
   state: LedgerState | null;
-  dropped: string;
+  slices: DroppedSlice[];
+  forgot: boolean;
 }
 
-/** `identity`'s keys in a ledger state's filter of dropped identities. */
+/** `identity`'s keys in a ledger state's filters of dropped identities. */
 function identityKeys(identity: LedgerIdentity): string[] {
   return [
     ...(identity.event_id === undefined ? [] : [`event:${identity.event_id}`]),
@@ -291,27 +327,35 @@ function identityKeys(identity: LedgerIdentity): string[] {
  * The replay ledger's restore (`replaySnapshot`, of every branch): the records, the frames of the
  * written cards no record or earlier card names, each dated by its entry, and the newest state
  * that parses, at any age. The answer holds only the records and cards of the 72 hours before the
- * read (`DELIVERY_LEDGER_TTL_MS`), all the ledger keeps of them (`DeliveryLedger.restore`). A
- * record's state keeps the records and cards of the 72 hours before its build, the cards among
- * them only where no record or earlier card names their frame, and the identities of what it drops
- * (`@legion/pi-shared/dropped-keys`): a card the read would add, whose frame a dropped record or card may have
- * named, throws the fence rather than be added on a shorter history.
+ * read (`DELIVERY_LEDGER_TTL_MS`), all the ledger keeps of them (`DeliveryLedger.restore`).
+ *
+ * A record's state keeps the newest records and cards whole, and drops each older one into the
+ * time slice its time falls in, until every entry the slice can hold is 72 hours old. A read
+ * answers the slices that can still hold a young entry as omissions: a frame they may hold is
+ * answered only from every entry (`replayOmissions`, `DeliveryLedger.delivered`). Once a bound
+ * dropped a record or card, any of them may have named a kept card's frame, which keeps that card
+ * out of a read of every entry, so such a card is an omission too. Every entry a bound drops is
+ * older than every one it keeps, and a slice's filter holds the same keys however it was built,
+ * so a state built on a bounded one is the state built from every entry.
  */
 export function replayLedgerReducer(
   fence: HistoryFence
-): SessionReducer<ReplayLedgerState, LedgerSnapshot> {
+): SessionReducer<ReplayLedgerState, ReplayRead, ReplayQuery> {
   return {
     id: "pi-envoy.replay-ledger",
-    version: 1,
+    version: 2,
     scope: "file",
-    retains: `the replay ledger's records and unrecorded written cards of every branch of the 72 hours before the record, the newest replay state, and ${DROPPED_KEYS_FORMAT} of the older frame identities`,
-    init: () => ({ records: [], cards: [], state: null, dropped: "" }),
+    retains: `the replay ledger's newest ${KEPT_ENTRIES} records and written cards of every branch younger than 72 hours before the record, within ${KEPT_ENTRY_BYTES} JSON bytes, the newest replay state, whether any record or card was dropped, and the frame identities of the dropped ones in ${DROPPED_SLICES_FORMAT}`,
+    init: () => ({ records: [], cards: [], state: null, slices: [], forgot: false }),
     step(state, entry) {
       if (entry.type === "custom") {
         // Only the ledger's own two types are parsed; every other entry passes untouched.
         if (entry.customType === REPLAY_DELIVERED_ENTRY) {
           const record = LedgerEntrySchema.safeParse(entry.data);
-          if (record.success) state.records.push(record.data);
+          // A record that names no frame holds nothing a restore keeps.
+          if (record.success && identityKeys(record.data).length > 0) {
+            state.records.push(record.data);
+          }
         } else if (entry.customType === REPLAY_STATE_ENTRY) {
           const replayState = LedgerStateSchema.safeParse(entry.data);
           if (replayState.success) state.state = replayState.data;
@@ -324,46 +368,79 @@ export function replayLedgerReducer(
     },
     bound(state, builtAt) {
       const after = builtAt - DELIVERY_LEDGER_TTL_MS;
-      const dropped: string[] = [];
-      const records = state.records.filter((record) => {
-        if (record.at > after) return true;
-        dropped.push(...identityKeys(record));
-        return false;
-      });
-      const noted = new NotedIdentities();
-      for (const record of records) noted.note(record);
-      const cards = state.cards.filter(([identity, at]) => {
-        // A card a kept record or kept card names adds nothing to any read: whatever names it
-        // goes into the dropped identities when it is dropped itself.
-        if (noted.has(identity)) return false;
-        if (at === null || at > after) {
-          noted.note(identity);
-          return true;
-        }
-        dropped.push(...identityKeys(identity));
-        return false;
-      });
-      return { records, cards, state: state.state, dropped: withDropped(state.dropped, dropped) };
+      // Newest first: by time, a card whose stamp does not parse newest of all, then a card
+      // before a record of the same time (a restore sorts records first), then by place.
+      const time = (at: number | null) => at ?? Number.POSITIVE_INFINITY;
+      const rows = [
+        ...state.records.map((record, place) => ({
+          card: false,
+          place,
+          at: record.at,
+          identity: record,
+          json: JSON.stringify(record),
+        })),
+        ...state.cards.map(([identity, at], place) => ({
+          card: true,
+          place,
+          at,
+          identity,
+          json: JSON.stringify([identity, at]),
+        })),
+      ].sort(
+        (left, right) =>
+          time(right.at) - time(left.at) ||
+          Number(right.card) - Number(left.card) ||
+          right.place - left.place
+      );
+      const kept = new Set<(typeof rows)[number]>();
+      let bytes = 0;
+      for (const row of rows) {
+        const size = Buffer.byteLength(row.json);
+        if (row.at !== null && row.at <= after) break;
+        if (kept.size === KEPT_ENTRIES || bytes + size > KEPT_ENTRY_BYTES) break;
+        kept.add(row);
+        bytes += size;
+      }
+      const keptRecords = new Set<number>();
+      const keptCards = new Set<number>();
+      for (const row of kept) (row.card ? keptCards : keptRecords).add(row.place);
+      return {
+        records: state.records.filter((_, place) => keptRecords.has(place)),
+        cards: state.cards.filter((_, place) => keptCards.has(place)),
+        state: state.state,
+        slices: withDroppedSlices(
+          state.slices,
+          rows
+            .filter((row) => !kept.has(row))
+            .map((row) => ({ at: row.at, keys: identityKeys(row.identity) })),
+          builtAt
+        ),
+        forgot: state.forgot || kept.size < rows.length,
+      };
     },
-    read(state, now) {
+    read(state, now, query) {
+      const replayState = state.state === null ? {} : { state: state.state };
+      if (query === "state") return { ...replayState, ledger: [] };
+      const live = (entry: LedgerEntry) => now - entry.at < DELIVERY_LEDGER_TTL_MS;
       const noted = new NotedIdentities();
       for (const record of state.records) noted.note(record);
       const written: LedgerEntry[] = [];
+      const uncertain: LedgerEntry[] = [];
       for (const [identity, at] of state.cards) {
         if (noted.has(identity)) continue;
-        const named = identityKeys(identity).find((key) => mayHaveDropped(state.dropped, key));
-        if (named !== undefined) {
-          throw fence(
-            `read pi-envoy.replay-ledger (whether a record older than its 72 hours named ${named})`
-          );
-        }
         noted.note(identity);
-        written.push({ ...identity, at: at ?? now });
+        (state.forgot ? uncertain : written).push({ ...identity, at: at ?? now });
       }
-      const ledger = [...state.records, ...written].filter(
-        (entry) => now - entry.at < DELIVERY_LEDGER_TTL_MS
-      );
-      return state.state === null ? { ledger } : { state: state.state, ledger };
+      const ledger = [...state.records, ...written].filter(live);
+      const slices = state.slices.filter(([through]) => sliceLive(through, now));
+      const cards = uncertain.filter(live);
+      if (slices.length === 0 && cards.length === 0) return { ...replayState, ledger };
+      if (query === "whole") {
+        throw fence(
+          `read pi-envoy.replay-ledger (the entries its record left out: ${slices.length} slices younger than 72 hours and ${cards.length} written cards a dropped record may name)`
+        );
+      }
+      return { ...replayState, ledger, omitted: { slices, uncertain: cards } };
     },
     validate: (state): state is ReplayLedgerState =>
       isObject(state) &&
@@ -377,55 +454,119 @@ export function replayLedgerReducer(
           (card[1] === null || typeof card[1] === "number")
       ) &&
       (state.state === null || LedgerStateSchema.safeParse(state.state).success) &&
-      isDroppedKeys(state.dropped),
+      isDroppedSlices(state.slices) &&
+      typeof state.forgot === "boolean",
   };
 }
 
-type HeldNoticesState = { held: [id: string, content: string][]; handed: string[] };
+/**
+ * The omissions a `restore` read's bounded answer hands `DeliveryLedger.restore`: a slice holds a
+ * frame maybe while it holds an entry younger than 72 hours and its filter may hold the frame's
+ * identity, an uncertain card while it is younger than 72 hours, and `load` reads every entry of
+ * the session, as a `whole` read does.
+ */
+export function replayOmissions(
+  omitted: ReplayOmitted,
+  load: () => Promise<LedgerSnapshot>
+): LedgerOmissions {
+  const current = (now: number) => ({
+    slices: omitted.slices.filter(([through]) => sliceLive(through, now)),
+    cards: omitted.uncertain.filter((entry) => now - entry.at < DELIVERY_LEDGER_TTL_MS),
+  });
+  return {
+    mayHold(identity, now) {
+      const { slices, cards } = current(now);
+      const named = new NotedIdentities();
+      for (const card of cards) named.note(card);
+      return named.has(identity) || mayHaveDroppedIn(slices, identityKeys(identity));
+    },
+    live(now) {
+      const { slices, cards } = current(now);
+      return slices.reduce((sum, [, count]) => sum + count, 0) + cards.length;
+    },
+    load,
+  };
+}
+
+/** The newest handed notices' ids a record's state keeps (`heldNoticesReducer`), and the bits of
+ *  its filter of the older ones: 1 KiB. */
+const KEPT_HANDED = 16;
+const HANDED_BITS = 1 << 13;
+
+type HeldNoticesState = {
+  held: [id: string, content: string][];
+  handed: string[];
+  dropped: string;
+  uncertain: boolean;
+};
 
 /**
  * The replay notices held and not handed, of every branch, in the order first held, each with its
- * first hold's text (`heldReplayNotices`). A record's state drops a notice once handed and keeps
- * every handed id, so a later hold of one is not held again: a notice is handed at most once, and
- * rarely.
+ * first hold's text (`heldReplayNotices`). A record's state drops a notice once handed, and keeps
+ * the newest handed ids and a filter of the older ones. A hold of a notice that filter may hold is
+ * one a read cannot tell from a handed one, so the read throws the fence for it; a notice is
+ * handed at most once, and rarely. A hold or hand of an id the filter may hold is one a state built
+ * from every entry keeps in another place, so `exact` refuses the state.
  */
-export const HELD_NOTICES: SessionReducer<HeldNoticesState, HeldReplayNotice[]> = {
-  id: "pi-envoy.held-notices",
-  version: 1,
-  scope: "file",
-  retains: "the replay notices still held of every branch, and every handed notice's id",
-  init: () => ({ held: [], handed: [] }),
-  step(state, entry) {
-    const data = customEntryData(entry, REPLAY_NOTICE_ENTRY);
-    if (typeof data !== "object" || data === null) return;
-    const id = stringField(data, "id");
-    if (id === undefined) return;
-    if (Reflect.get(data, "handed") === true) {
-      if (!state.handed.includes(id)) state.handed.push(id);
-      return;
-    }
-    const content = stringField(data, "content");
-    if (content !== undefined && !state.held.some(([held]) => held === id)) {
-      state.held.push([id, content]);
-    }
-  },
-  bound: (state) => ({
-    held: state.held.filter(([id]) => !state.handed.includes(id)),
-    handed: state.handed,
-  }),
-  read: (state) =>
-    state.held
-      .filter(([id]) => !state.handed.includes(id))
-      .map(([id, content]) => ({ id, content })),
-  validate: (state): state is HeldNoticesState =>
-    isObject(state) &&
-    Array.isArray(state.held) &&
-    state.held.every(
-      (pair) => Array.isArray(pair) && typeof pair[0] === "string" && typeof pair[1] === "string"
-    ) &&
-    Array.isArray(state.handed) &&
-    state.handed.every((id) => typeof id === "string"),
-};
+export function heldNoticesReducer(
+  fence: HistoryFence
+): SessionReducer<HeldNoticesState, HeldReplayNotice[]> {
+  return {
+    id: "pi-envoy.held-notices",
+    version: 2,
+    scope: "file",
+    retains: `the replay notices still held of every branch, the newest ${KEPT_HANDED} handed notices' ids, and ${droppedKeysFormat(HANDED_BITS)} of the older handed ids`,
+    init: () => ({ held: [], handed: [], dropped: "", uncertain: false }),
+    step(state, entry) {
+      const data = customEntryData(entry, REPLAY_NOTICE_ENTRY);
+      if (typeof data !== "object" || data === null) return;
+      const id = stringField(data, "id");
+      if (id === undefined) return;
+      const mayBeHanded = !state.handed.includes(id) && mayHaveDropped(state.dropped, id);
+      if (Reflect.get(data, "handed") === true) {
+        if (state.handed.includes(id)) return;
+        if (mayBeHanded) state.uncertain = true;
+        state.handed.push(id);
+        return;
+      }
+      const content = stringField(data, "content");
+      if (content !== undefined && !state.held.some(([held]) => held === id)) {
+        if (mayBeHanded) state.uncertain = true;
+        state.held.push([id, content]);
+      }
+    },
+    bound: (state) => ({
+      held: state.held.filter(([id]) => !state.handed.includes(id)),
+      handed: state.handed.slice(-KEPT_HANDED),
+      dropped: withDropped(state.dropped, state.handed.slice(0, -KEPT_HANDED), HANDED_BITS),
+      uncertain: false,
+    }),
+    exact: (state) => !state.uncertain,
+    read(state) {
+      const notices: HeldReplayNotice[] = [];
+      for (const [id, content] of state.held) {
+        if (state.handed.includes(id)) continue;
+        if (mayHaveDropped(state.dropped, id)) {
+          throw fence(
+            `read pi-envoy.held-notices (whether notice ${id} was handed before the newest ${KEPT_HANDED} handed notices)`
+          );
+        }
+        notices.push({ id, content });
+      }
+      return notices;
+    },
+    validate: (state): state is HeldNoticesState =>
+      isObject(state) &&
+      Array.isArray(state.held) &&
+      state.held.every(
+        (pair) => Array.isArray(pair) && typeof pair[0] === "string" && typeof pair[1] === "string"
+      ) &&
+      Array.isArray(state.handed) &&
+      state.handed.every((id) => typeof id === "string") &&
+      isDroppedKeys(state.dropped, HANDED_BITS) &&
+      typeof state.uncertain === "boolean",
+  };
+}
 
 /** One session's newest resume point and newest follows map, and whether it has an entry. */
 interface ConsumerRecord {

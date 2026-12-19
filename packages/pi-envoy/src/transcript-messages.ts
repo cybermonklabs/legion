@@ -1332,7 +1332,9 @@ export function liveContextReducer(fence: HistoryFence): SessionReducer<LiveStat
           found = true;
           break;
         }
-        if (!found) throw fence("read pi-envoy.live-context (no loaded context boundary)");
+        // The tail from a record's cut holds the record's own compaction, so a tail without a
+        // boundary is entries that do not match the record, not a read the bound planned for.
+        if (!found) throw fence("read pi-envoy.live-context (no loaded context boundary)", false);
       }
       const live = liveContext(state.entries);
       let pictures: readonly string[] | undefined;

@@ -1,11 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
-import {
-  DROPPED_KEYS_FORMAT,
-  isDroppedKeys,
-  mayHaveDropped,
-  withDropped,
-} from "@legion/pi-shared/dropped-keys";
 import { ENVOY_MESSAGE } from "@legion/pi-shared/envoy-notice";
 import { type EnvoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type {
@@ -17,7 +11,16 @@ import type {
 import type { HistoryManager } from "@legion/pi-shared/session-history";
 import type { ReducerManager } from "@legion/pi-shared/session-reducers";
 import { shorterInterval } from "@legion/pi-shared/shorter-interval";
+import {
+  DROPPED_SLICES_FORMAT,
+  type DroppedSlice,
+  isDroppedSlices,
+  mayHaveDroppedIn,
+  sliceHorizon,
+  withDroppedSlices,
+} from "./dropped-slices";
 import { findRow, pushRow, rowAt } from "./keyed-rows";
+import { entryTime } from "./session-records";
 
 /**
  * How an Envoy card is delivered, and the wake for a card the host folds into the context with no
@@ -414,14 +417,33 @@ interface CardReadsState {
   assistant: number;
   ending: number;
   afterTurn: number;
-  cards: [string, number][];
-  dropped: string;
+  newest: number | null;
+  cards: [id: string, order: number][];
+  seen: [id: string, at: number | null][];
+  slices: DroppedSlice[];
 }
 
 const cardIdOf = (row: CardReadsState["cards"][number]) => row[0];
 
-/** Branch-order card reading status. The newest 256 card ids are stored; an older queried id
- *  raises the fence, rather than being counted as absent and unread. */
+/**
+ * The newest card ids a record's state of `cardReadsReducer` keeps, and the most JSON bytes their
+ * rows take. A check asks about the cards seen since the last one (`CardWake`'s pending set), and
+ * the five replayed Legion sessions held at most 32 cards between two replies, 31 of them startup
+ * cards: twice that leaves the largest such burst before a cut among the kept ids. The byte cap
+ * holds 64 rows of card ids up to about 110 characters; the ids `deliveryFor` mints are 36.
+ */
+const KEPT_CARDS = 64;
+const KEPT_CARD_BYTES = 8_192;
+
+/** Branch-order card reading status. The newest card ids are stored with their places, and an
+ *  older queried id raises the fence rather than being counted as absent and unread. A record also
+ *  keeps a filter of every card id the branch showed, by its card's time (`./dropped-slices`,
+ *  counted from `sliceHorizon`), not only of those its bound dropped: each step adds its card to
+ *  `seen` and the next bound adds that to the filter once. So a card the bound dropped that comes
+ *  again leaves the filter and the newest ids as a fold of every entry leaves them, and a state
+ *  built on a bounded one is always the one built from every entry. An id is forgotten once its
+ *  card is 72 hours old: a check asks only about the cards whose `message_end` this process saw
+ *  since the check before it. */
 export function cardReadsReducer(
   fence: HistoryFence
 ): SessionReducer<
@@ -431,12 +453,25 @@ export function cardReadsReducer(
 > {
   return {
     id: "pi-envoy.card-reads",
-    version: 1,
+    version: 2,
     scope: "path",
-    retains: `the branch's reading status and the newest 256 card ids, and ${DROPPED_KEYS_FORMAT} of the older card ids`,
-    init: () => ({ order: 0, assistant: -1, ending: -1, afterTurn: -1, cards: [], dropped: "" }),
+    retains: `the branch's reading status, its newest message time, the newest ${KEPT_CARDS} card ids with their places within ${KEPT_CARD_BYTES} JSON bytes, and every card id shown by its card's time in ${DROPPED_SLICES_FORMAT}, ages counted from the earlier of the record's time and the newest message time before its cut`,
+    init: () => ({
+      order: 0,
+      assistant: -1,
+      ending: -1,
+      afterTurn: -1,
+      newest: null,
+      cards: [],
+      seen: [],
+      slices: [],
+    }),
     step(state, entry) {
       const order = state.order++;
+      if (entry.type === "message" || entry.type === "custom_message") {
+        const stamp = entryTime(entry);
+        if (stamp !== null) state.newest = Math.max(state.newest ?? stamp, stamp);
+      }
       if (
         entry.type === "message" &&
         typeof entry.message === "object" &&
@@ -450,20 +485,33 @@ export function cardReadsReducer(
       } else if (entry.type === "custom_message") {
         const marker = envoyCardMarker(entry.details);
         if (marker === undefined) return;
+        state.seen.push([marker.envoyCard, entryTime(entry)]);
         const index = rowAt(state.cards, cardIdOf, marker.envoyCard);
         const row: CardReadsState["cards"][number] = [marker.envoyCard, order];
         if (index === undefined) pushRow(state.cards, row);
         else state.cards[index] = row;
       }
     },
-    bound(state) {
-      const cards = state.cards.toSorted((left, right) => left[1] - right[1]);
+    bound(state, builtAt) {
+      const newestFirst = state.cards.toSorted((left, right) => right[1] - left[1]);
+      const kept: CardReadsState["cards"] = [];
+      let bytes = 0;
+      for (const row of newestFirst) {
+        // A place only grows when a card comes again, so the bytes of an id and its place never
+        // shrink, and a bound built on a bounded state keeps what one built from every entry does.
+        const size = Buffer.byteLength(JSON.stringify(row));
+        if (kept.length === KEPT_CARDS || bytes + size > KEPT_CARD_BYTES) break;
+        kept.push(row);
+        bytes += size;
+      }
       return {
         ...state,
-        cards: cards.slice(-256),
-        dropped: withDropped(
-          state.dropped,
-          cards.slice(0, -256).map(([id]) => id)
+        cards: kept.reverse(),
+        seen: [],
+        slices: withDroppedSlices(
+          state.slices,
+          state.seen.map(([id, at]) => ({ at, keys: [id] })),
+          sliceHorizon(builtAt, state.newest)
         ),
       };
     },
@@ -471,7 +519,7 @@ export function cardReadsReducer(
       let unread = 0;
       for (const id of query.cards) {
         const position = findRow(state.cards, cardIdOf, id)?.[1];
-        if (position === undefined && mayHaveDropped(state.dropped, id)) {
+        if (position === undefined && mayHaveDroppedIn(state.slices, [id])) {
           throw fence(`read pi-envoy.card-reads (card ${id} before its retained ids)`);
         }
         if (
@@ -493,14 +541,28 @@ export function cardReadsReducer(
       typeof state.ending === "number" &&
       "afterTurn" in state &&
       typeof state.afterTurn === "number" &&
+      "newest" in state &&
+      (state.newest === null || Number.isFinite(state.newest)) &&
       "cards" in state &&
       Array.isArray(state.cards) &&
       state.cards.every(
-        (pair: unknown) =>
-          Array.isArray(pair) && typeof pair[0] === "string" && typeof pair[1] === "number"
+        (row: unknown) =>
+          Array.isArray(row) &&
+          row.length === 2 &&
+          typeof row[0] === "string" &&
+          typeof row[1] === "number"
       ) &&
-      "dropped" in state &&
-      isDroppedKeys(state.dropped),
+      "seen" in state &&
+      Array.isArray(state.seen) &&
+      state.seen.every(
+        (row: unknown) =>
+          Array.isArray(row) &&
+          row.length === 2 &&
+          typeof row[0] === "string" &&
+          (row[1] === null || typeof row[1] === "number")
+      ) &&
+      "slices" in state &&
+      isDroppedSlices(state.slices),
   };
 }
 

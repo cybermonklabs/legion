@@ -10,13 +10,16 @@ import {
   storedState,
 } from "@legion/pi-shared/test/session-reducers";
 import { controllerRecordsReducer, REREAD_ENTRY, REREAD_MARKER } from "./controller-open-records";
-import { PHASE_STALL, WORKSPACE_NOTICES } from "./session-reducers";
+import { PHASE_STALL, workspaceNoticesReducer } from "./session-reducers";
 import {
   branchHoldsWorkspaceRecreatedNotice,
   WORKSPACE_RECREATED_MESSAGE,
 } from "./workspace-recreated";
 
 const START = Date.parse("2026-12-01T00:00:00.000Z");
+
+class NoticeFence extends Error {}
+const workspaceNotices = workspaceNoticesReducer((operation) => new NoticeFence(operation));
 
 test("generated phase-stall and workspace-notice answers survive repeated cuts and abandoned branches", () => {
   for (let seed = 1; seed <= 32; seed++) {
@@ -81,10 +84,126 @@ test("generated phase-stall and workspace-notice answers survive repeated cuts a
       restorePhaseStallEntry(branch)
     );
     for (const id of ["absent", ...Array.from({ length: 16 }, (_, index) => `notice-${index}`)]) {
-      expect(resumedAcross(WORKSPACE_NOTICES, entries, branch, id, cuts, now)).toBe(
+      expect(resumedAcross(workspaceNotices, entries, branch, id, cuts, now)).toBe(
         branchHoldsWorkspaceRecreatedNotice(branch, id)
       );
     }
+  }
+});
+
+/** A branch of `rows`, one a minute from START. */
+function noticeBranch(rows: readonly Record<string, unknown>[]): HostEntry[] {
+  return rows.map((row, index) => ({
+    id: `w${index}`,
+    parentId: index === 0 ? null : `w${index - 1}`,
+    timestamp: new Date(START + index * 60_000).toISOString(),
+    ...row,
+  }));
+}
+
+const workspaceNotice = (id: string) => ({
+  type: "custom_message",
+  customType: WORKSPACE_RECREATED_MESSAGE,
+  details: { id },
+  content: `notice ${id}`,
+});
+
+test("a workspace notice before the newest 16 fences its query, and one seen again after its bound dropped it is refused by exact", () => {
+  const entries = noticeBranch([
+    ...Array.from({ length: 40 }, (_, index) => workspaceNotice(`notice-${index}`)),
+    { type: "custom", customType: "cut" },
+    workspaceNotice("notice-3"),
+    workspaceNotice("notice-new"),
+  ]);
+  for (const id of ["notice-30", "notice-3", "notice-new", "absent"]) {
+    expect(resumedAcross(workspaceNotices, entries, entries, id, ["w40"], START)).toBe(
+      branchHoldsWorkspaceRecreatedNotice(entries, id)
+    );
+  }
+  expect(() =>
+    resumedAcross(workspaceNotices, entries, entries, "notice-10", ["w40"], START)
+  ).toThrow(NoticeFence);
+  expect(fullAnswer(workspaceNotices, entries, entries, START, "notice-10")).toBe(true);
+
+  const onPath = new Set(entries.map((entry) => entry.id));
+  const stored = storedState(workspaceNotices, entries, onPath, "w40", START).state;
+  if (!workspaceNotices.validate(stored)) throw new Error("workspace notices refused their state");
+  for (const entry of entries.slice(41)) workspaceNotices.step(stored, entry, { onPath: true });
+  expect(workspaceNotices.exact?.(stored)).toBe(false);
+});
+
+test("workspace-notice records built on the record before are those built from every entry unless exact refuses them", () => {
+  let refused = 0;
+  for (let seed = 1; seed <= 8; seed++) {
+    const { entries, branch, now } = generatedHistory(seed, 900, START, 60_000, (index, random) =>
+      random(3) === 0
+        ? workspaceNotice(`notice-${index % 150 === 149 ? index - 100 - random(40) : index}`)
+        : { type: "message", message: { role: "assistant", content: `reply ${index}` } }
+    );
+    const onPath = new Set(branch.map((entry) => entry.id));
+    const cuts = branch.filter((_, place) => place > 0 && place % 60 === 0);
+    let base: { readonly cut: string; readonly state: unknown } | undefined;
+    for (const cut of cuts) {
+      const builtAt = Date.parse(String(cut.timestamp));
+      const whole = storedState(workspaceNotices, entries, onPath, String(cut.id), builtAt);
+      if (base !== undefined) {
+        const state = JSON.parse(JSON.stringify(base.state));
+        if (!workspaceNotices.validate(state))
+          throw new Error("workspace notices refused a record");
+        const from = branch.findIndex((entry) => entry.id === base?.cut);
+        for (const entry of branch.slice(from, branch.indexOf(cut))) {
+          workspaceNotices.step(state, entry, { onPath: true });
+        }
+        if (workspaceNotices.exact?.(state) === false) refused += 1;
+        else {
+          const built = JSON.parse(JSON.stringify(workspaceNotices.bound?.(state, builtAt)));
+          expect(built).toEqual(whole.state);
+        }
+      }
+      base = whole;
+    }
+    const recent = branch.slice(-200).flatMap((entry) => {
+      const details = entry.details;
+      return typeof details === "object" &&
+        details !== null &&
+        "id" in details &&
+        typeof details.id === "string"
+        ? [details.id]
+        : [];
+    });
+    const resumed = JSON.parse(JSON.stringify(base?.state));
+    if (!workspaceNotices.validate(resumed)) throw new Error("workspace notices refused a record");
+    for (const entry of branch.slice(branch.findIndex((entry) => entry.id === base?.cut))) {
+      workspaceNotices.step(resumed, entry, { onPath: true });
+    }
+    for (const id of ["absent", ...recent]) {
+      let answer: boolean;
+      try {
+        answer = workspaceNotices.read(resumed, now, id);
+      } catch (error) {
+        if (!(error instanceof NoticeFence)) throw error;
+        continue;
+      }
+      expect(answer).toBe(branchHoldsWorkspaceRecreatedNotice(branch, id));
+    }
+  }
+  expect(refused).toBeGreaterThan(0);
+});
+
+test("the encoded workspace-notice state stays under a fixed bound as a session grows tenfold", () => {
+  for (const count of [100, 1_000]) {
+    const entries = noticeBranch(
+      Array.from({ length: count }, (_, index) =>
+        workspaceNotice(`notice-${String(index).padStart(36, "0")}`)
+      )
+    );
+    const onPath = new Set(entries.map((entry) => entry.id));
+    const last = String(entries.at(-1)?.id);
+    const state = storedState(workspaceNotices, entries, onPath, last, START).state;
+    const encoded = Buffer.from(Bun.zstdCompressSync(Buffer.from(JSON.stringify(state)))).toString(
+      "base64"
+    );
+    expect(encoded.length).toBeLessThan(2 * 1024);
   }
 });
 
@@ -181,30 +300,36 @@ test("controller records preserve anchors and the newest cursor independently ac
       timestamp: new Date(START + 3).toISOString(),
     },
     controllerEntry(4),
+    controllerRecord(4),
+    controllerEntry(5),
   ];
+  const cuts = ["controller-2", "controller-4"];
   expect(
-    resumedAcross(
-      controllerRecords,
-      entries,
-      entries,
-      [controllerMessage(2)],
-      ["controller-2", "controller-4"],
-      START + 5
-    )
+    resumedAcross(controllerRecords, entries, entries, [controllerMessage(4)], cuts, START + 6)
   ).toEqual({
     before: true,
     records: [],
   });
+  // The cursor of a record before both cuts outlives the record itself.
   expect(
     resumedAcross(
       controllerRecords,
       entries,
       entries,
-      [controllerMessage(1), controllerMessage(2), controllerMessage(4)],
-      ["controller-2", "controller-4"],
-      START + 5
+      [controllerMessage(4), controllerMessage(5)],
+      cuts,
+      START + 6
     )
   ).toEqual({
+    before: false,
+    records: [{ after: "user@4", text: `${REREAD_MARKER}: 4` }],
+    readAt,
+  });
+  const old = [controllerMessage(1), controllerMessage(2), controllerMessage(5)];
+  expect(() => resumedAcross(controllerRecords, entries, entries, old, cuts, START + 6)).toThrow(
+    ControllerHistoryFence
+  );
+  expect(fullAnswer(controllerRecords, entries, entries, START + 6, old)).toEqual({
     before: false,
     records: [
       { after: "user@1", text: `${REREAD_MARKER}: 1`, readAt },
@@ -288,7 +413,9 @@ test("generated controller positions and anchored records equal full reads acros
           }
         : { type: "message", message: controllerMessage(index) }
     );
+    // A request carries the messages from the newest cut on.
     const messages = branch
+      .slice(branch.findIndex((entry) => entry.id === cuts.at(-1)))
       .filter((entry) => entry.type === "message")
       .map((entry) => entry.message);
     const records = branch.flatMap((entry) => {
@@ -355,7 +482,8 @@ test("controller decoded state refuses malformed fields and fences an oversized 
     { cursorDropped: 1 },
     { uncertainPositions: 1 },
     { droppedPositions: "bad" },
-    { droppedRecords: "bad" },
+    { droppedAnchors: "bad" },
+    { droppedCalls: "bad" },
   ]) {
     expect(controllerRecords.validate({ ...controllerRecords.init(), ...replacement })).toBe(false);
   }
@@ -366,4 +494,136 @@ test("controller decoded state refuses malformed fields and fences an oversized 
   expect(() => controllerRecords.read(bounded, START, [controllerMessage(2)])).toThrow(
     ControllerHistoryFence
   );
+});
+
+/** A Gemini tool call's thought signature, which makes its id kilobytes long. */
+const GEMINI_SIGNATURE = "CiQBcsjafE".repeat(640);
+
+/**
+ * A long controller branch: each turn a person's message, a reply calling one tool under a Gemini
+ * call id, every 40th reply failed, and the call's result; every 6th turn a re-read anchored at the
+ * turn's result, with the cursor of its read.
+ */
+function longControllerBranch(turns: number) {
+  let call = "";
+  return generatedHistory(11, turns * 4, START, 1_000, (index, _random, at) => {
+    const turn = Math.floor(index / 4);
+    if (index % 4 === 0) {
+      call = `call_${turn}__thought__${GEMINI_SIGNATURE}`;
+      return { type: "message", message: controllerMessage(at) };
+    }
+    if (index % 4 === 1) {
+      return {
+        type: "message",
+        message: {
+          role: "assistant",
+          timestamp: at,
+          stopReason: turn % 40 === 39 ? "error" : "toolUse",
+          content: [{ type: "toolCall", id: call }],
+        },
+      };
+    }
+    if (index % 4 === 2) {
+      return {
+        type: "message",
+        message: { role: "toolResult", timestamp: at, toolCallId: call, content: [] },
+      };
+    }
+    if (turn % 6 !== 5) return { type: "custom", customType: "unrelated", data: {} };
+    return {
+      type: "custom",
+      customType: REREAD_ENTRY,
+      data: {
+        after: messageKey({ role: "toolResult", timestamp: at - 1_000, toolCallId: call }),
+        text: `${REREAD_MARKER}: ${turn}`,
+        readAt: new Date(at).toISOString(),
+      },
+    };
+  });
+}
+
+/** The controller record at each of `cuts` in turn, each built on the one before. */
+function chainedControllerRecord(
+  entries: readonly HostEntry[],
+  branch: readonly HostEntry[],
+  cuts: readonly string[]
+) {
+  const onPath = new Set(branch.map(({ id }) => id));
+  let stored: { readonly cut: string; readonly state: unknown } | undefined;
+  for (const cut of cuts)
+    stored = storedState(controllerRecords, entries, onPath, cut, START, stored);
+  if (stored === undefined) throw new Error("a record needs a cut");
+  return stored;
+}
+
+test("controller answers on a long branch of Gemini calls equal the full read, from a record built on each previous one", () => {
+  const { entries, branch, cuts, now } = longControllerBranch(750);
+  const tail = branch.slice(branch.findIndex(({ id }) => id === cuts.at(-1)));
+  const messages = tail.flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
+  for (const request of [messages, [...messages, { role: "user", timestamp: 0, content: [] }]]) {
+    const expected = fullAnswer(controllerRecords, entries, branch, now, request);
+    expect(resumedAcross(controllerRecords, entries, branch, request, cuts, now)).toEqual(expected);
+    expect(expected.before).toBe(false);
+    expect(expected.records.length).toBeGreaterThan(5);
+    expect(expected.readAt).toBeDefined();
+  }
+  const chained = chainedControllerRecord(entries, branch, cuts);
+  const state = chained.state;
+  if (!controllerRecords.validate(state)) throw new Error("the controller refuses its record");
+  expect(branch.findIndex(({ id }) => id === cuts.at(-1))).toBeGreaterThan(2_000);
+  expect(state.droppedAnchors.filter).not.toBe("");
+  expect(state.droppedCalls).not.toBe("");
+  const onPath = new Set(branch.map(({ id }) => id));
+  expect(chained).toEqual(
+    storedState(controllerRecords, entries, onPath, String(cuts.at(-1)), START)
+  );
+});
+
+test("a controller record stays under one fixed size while its branch grows tenfold", () => {
+  for (const turns of [300, 3_000]) {
+    const { entries, branch, cuts } = longControllerBranch(turns);
+    const { state } = chainedControllerRecord(entries, branch, cuts);
+    // Two 10,924-character filters, three roles' spans, a cursor and fixed fields.
+    expect(Buffer.byteLength(JSON.stringify(state))).toBeLessThan(24 * 1024);
+  }
+});
+
+test("a controller request message inside the dropped anchors' span fences where their filter may hold it", () => {
+  const entries = [
+    ...Array.from({ length: 10 }, (_, index) => [
+      controllerEntry(1_000 + index),
+      controllerRecord(1_000 + index),
+    ]).flat(),
+    controllerEntry(2_000),
+  ];
+  const cut = ["controller-2000"];
+  const inside = [controllerMessage(1_005), controllerMessage(2_000)];
+  expect(() => resumedAcross(controllerRecords, entries, entries, inside, cut, START)).toThrow(
+    ControllerHistoryFence
+  );
+  expect(fullAnswer(controllerRecords, entries, entries, START, inside).records).toHaveLength(1);
+  const other = [{ role: "custom", timestamp: 1_005 }, controllerMessage(2_000)];
+  expect(resumedAcross(controllerRecords, entries, entries, other, cut, START)).toEqual(
+    fullAnswer(controllerRecords, entries, entries, START, other)
+  );
+});
+
+test("a copied message keeps its timestamp, so a controller request holding the copy reaches the anchors' filter", () => {
+  const asked = controllerMessage(5_000);
+  const reply = { role: "assistant", timestamp: 6_000, stopReason: "stop", content: [] };
+  const entries = [
+    controllerEntry(5_000),
+    controllerRecord(5_000),
+    { id: "cut", type: "custom", customType: "cut", timestamp: new Date(START).toISOString() },
+    { ...controllerEntry(5_000), id: "copy", message: { ...asked } },
+    { id: "reply", type: "message", timestamp: new Date(START).toISOString(), message: reply },
+  ];
+  const request = [{ ...asked }, reply];
+  expect(() => resumedAcross(controllerRecords, entries, entries, request, ["cut"], START)).toThrow(
+    ControllerHistoryFence
+  );
+  expect(fullAnswer(controllerRecords, entries, entries, START, request)).toEqual({
+    before: false,
+    records: [{ after: "user@5000", text: `${REREAD_MARKER}: 5000` }],
+  });
 });

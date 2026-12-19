@@ -16,8 +16,13 @@ import {
 } from "@legion/envoy-client/session-answers";
 import { messageKey } from "@legion/pi-shared/context-request";
 import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
-import type { HostEntry } from "@legion/pi-shared/pi-types";
-import { fullAnswer, resumedAcross, storedState } from "@legion/pi-shared/test/session-reducers";
+import type { HostEntry, SessionReducer } from "@legion/pi-shared/pi-types";
+import {
+  fullAnswer,
+  generatedHistory,
+  resumedAcross,
+  storedState,
+} from "@legion/pi-shared/test/session-reducers";
 import { realTimeDeadline } from "@legion/test-fixtures/deadline";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
@@ -2030,13 +2035,21 @@ test("a Stop before the cut a session resumed from keeps its message out until a
     tag: queued.id,
     timestamp: 4,
   };
-  const stopped = [entry("ask", { type: "message", message: ask }), stop("stop", [queued.id]), cut];
+  // The request carries messages from the cut on; the Stop lies before it.
+  const stopped = [stop("stop", [queued.id]), cut, entry("ask", { type: "message", message: ask })];
   const redelivered = [...stopped, entry("delivered", { type: "message", message: delivered })];
   const afterRestore = async (entries: readonly HostEntry[], messages: readonly unknown[]) => {
     const restored = await withSessionAnswers([...messages], {
       ...requestOf(read, noBranch),
-      branch: (query, position) =>
-        resumedAcross(reducer, entries, entries, { messages: query, position }, ["cut"], now),
+      branch: (query, position, listed) =>
+        resumedAcross(
+          reducer,
+          entries,
+          entries,
+          { messages: query, position, listed },
+          ["cut"],
+          now
+        ),
     });
     expect(restored).toEqual(
       await withSessionAnswers(
@@ -2135,7 +2148,7 @@ test.each(["ids", "bytes"] as const)(
   }
 );
 
-test("snapshot bytes are bounded without dropping structured data from retained answers", async () => {
+test("the record keeps no answers record, and a request after the cut rebuilds a whole snapshot", async () => {
   const reducer = answersReducer(fence);
   const now = Date.parse("2026-10-27T12:00:00.000Z");
   const queued = {
@@ -2154,6 +2167,9 @@ test("snapshot bytes are bounded without dropping structured data from retained 
   }
   const entries: HostEntry[] = [];
   for (let index = 0; index < 32; index++) {
+    if (index === 31) {
+      entries.push({ id: "cut", type: "custom", timestamp: new Date(now).toISOString() });
+    }
     entries.push(
       { id: `message-${index}`, type: "message", message: { ...ask, timestamp: index + 1 } },
       {
@@ -2169,17 +2185,11 @@ test("snapshot bytes are bounded without dropping structured data from retained 
       }
     );
   }
-  entries.push({ id: "cut", type: "custom", timestamp: new Date(now).toISOString() });
   const onPath = new Set(entries.map(({ id }) => id));
   const stored = storedState(reducer, entries, onPath, "cut", now);
   if (!reducer.validate(stored.state)) throw new Error("the bounded answers state is invalid");
-  expect(Buffer.byteLength(JSON.stringify(stored.state.records), "utf8")).toBeLessThanOrEqual(
-    96 * 1024
-  );
-  expect(Buffer.byteLength(JSON.stringify(stored.state), "utf8")).toBeLessThan(256 * 1024);
-  expect(stored.state.records.length).toBeLessThan(32);
-  expect(stored.state.records.length).toBeGreaterThan(0);
-  expect(stored.state.records.at(-1)?.snapshot?.items).toEqual(items);
+  expect(stored.state.records).toEqual([]);
+  expect(Buffer.byteLength(JSON.stringify(stored.state), "utf8")).toBeLessThan(16 * 1024);
   const old = { messages: [ask], position: true };
   expect(() => resumedAcross(reducer, entries, entries, old, ["cut"], now)).toThrow(Fence);
   expect(fullAnswer(reducer, entries, entries, now, old)).toEqual(onWholeBranch(entries, [ask]));
@@ -2192,14 +2202,14 @@ test("snapshot bytes are bounded without dropping structured data from retained 
   });
   const anchor = { ...ask, timestamp: 32 };
   const query = { messages: [skill, anchor], position: true };
-  expect(resumedAcross(reducer, entries, entries, query, ["cut"], now)).toEqual(
-    onWholeBranch(entries, query.messages)
-  );
+  const restored = resumedAcross(reducer, entries, entries, query, ["cut"], now);
+  expect(restored).toEqual(onWholeBranch(entries, query.messages));
+  expect(restored.records.at(-1)?.snapshot?.items).toEqual(items);
   const request = requestOf(async () => undefined, noBranch);
   const result = await withSessionAnswers(query.messages, {
     ...request,
-    branch: (messages, position) =>
-      resumedAcross(reducer, entries, entries, { messages, position }, ["cut"], now),
+    branch: (messages, position, listed) =>
+      resumedAcross(reducer, entries, entries, { messages, position, listed }, ["cut"], now),
   });
   expect(result).toEqual([skill, anchor, listOf(keptText)]);
   expect(JSON.stringify(result)).not.toContain(queued.text);
@@ -3216,6 +3226,7 @@ test("unanchored target metadata survives record eviction and a partial resume",
       customType: ANSWERS_SENT_ENTRY,
       data: { after: `user@${100 + index}`, blocks: [LIST] },
     })),
+    { id: "cut", type: "custom", timestamp: new Date(TAKE_NOW).toISOString() },
     {
       id: "legacy",
       type: "custom",
@@ -3226,14 +3237,13 @@ test("unanchored target metadata survives record eviction and a partial resume",
         words: sessionAnswersWords([waitingSend, threadComment]),
       },
     },
-    { id: "cut", type: "custom", timestamp: new Date(TAKE_NOW).toISOString() },
   ];
   const request = requestOf(async () => failedRead("offline"), noBranch);
   const omitted: LegacyOmission[] = [];
   const restored = await withSessionAnswers([skill, ask, reply], {
     ...request,
-    branch: (messages, position) =>
-      resumedAcross(reducer, entries, entries, { messages, position }, ["cut"], TAKE_NOW),
+    branch: (messages, position, listed) =>
+      resumedAcross(reducer, entries, entries, { messages, position, listed }, ["cut"], TAKE_NOW),
     legacyOmitted: (cause) => omitted.push(cause),
   });
   expect(restored).toEqual([skill, ask, reply, sent(sessionAnswersFailureLine("offline"))]);
@@ -3274,4 +3284,324 @@ test("a take history load re-reads Stop and takes before recording without anoth
   expect(await pending).toEqual([skill, ask, listOf(listText(waitingSend, threadComment))]);
   expect([reads, loads]).toEqual([1, 1]);
   expect(recordedFor(request.session)).toHaveLength(1);
+});
+
+// Once the host serves another session, the request decides from its first branch read; that read
+// holds every target fact, so a fact only an unanchored list gives still reaches the decision.
+test("a request whose host moved while its read waited decides from every target fact", async () => {
+  const ended: SessionAnswer = { ...waitingSend, command_outcome: "ran" };
+  const branch = branchOf(
+    ask,
+    answersSentEntry(
+      { after: "user@999", blocks: [listText(ended)], snapshot: answeredWith(ended).snapshot },
+      "s0"
+    )
+  );
+  const read = async () => answeredWith(waitingSend);
+  const expected = await withSessionAnswers([skill, ask], requestOf(read, branch));
+  expect(expected).toEqual([skill, ask, listOf(listText(waitingSend))]);
+  const request = requestOf(read, branch);
+  let reads = 0;
+  const moved = {
+    ...request,
+    branch: (...args: Parameters<typeof request.branch>) =>
+      reads++ === 0 ? request.branch(...args) : undefined,
+  };
+  expect(await withSessionAnswers([skill, ask], moved)).toEqual(expected);
+  expect(reads).toBe(2);
+});
+
+const START = Date.parse("2026-12-01T00:00:00.000Z");
+const RESUME = START + 100 * 3_600_000;
+const custom = (customType: string, data: unknown) => ({ type: "custom", customType, data });
+
+/** `rows` as a linear branch of entries `m0`, `m1`, … an hour apart. */
+function history(rows: readonly Record<string, unknown>[]): HostEntry[] {
+  return rows.map((row, index) => ({
+    id: `m${index}`,
+    parentId: index === 0 ? null : `m${index - 1}`,
+    timestamp: new Date(START + index * 3_600_000).toISOString(),
+    ...row,
+  }));
+}
+
+/** A Dispatch message item a list marks targeted, whose command ran where `ended`. */
+const targetItem = (id: string, ended: boolean) => ({
+  kind: "message",
+  id,
+  targeted: true,
+  ...(ended ? { command_outcome: "ran" } : {}),
+});
+
+/** An answers record anchored at `after`, listing `items` (none: a list with no snapshot). */
+const answersRecord = (after: string, items?: readonly unknown[], words?: readonly string[]) =>
+  custom(ANSWERS_SENT_ENTRY, {
+    after,
+    blocks: [`${SESSION_ANSWERS_MARKER}\nanswer after ${after.slice(0, 40)}`],
+    ...(items === undefined ? {} : { snapshot: { items, options: { now: START }, shown: [] } }),
+    ...(words === undefined ? {} : { words }),
+  });
+
+/** A Gemini tool call's thought signature, which makes its id kilobytes long. */
+const GEMINI_SIGNATURE = "CiQBcsjafE".repeat(640);
+
+/**
+ * A long agent branch: each turn a person's message, a reply calling one tool under a Gemini
+ * call id, every 40th reply failed, and the call's result; every 6th turn an answers record
+ * anchored at the turn's result lists three new targeted messages, the first ended, and one the
+ * record five before listed.
+ */
+function longAnswersBranch(turns: number) {
+  let call = "";
+  return generatedHistory(7, turns * 4, START, 1_000, (index, _random, at) => {
+    const turn = Math.floor(index / 4);
+    if (index % 4 === 0) {
+      call = `call_${turn}__thought__${GEMINI_SIGNATURE}`;
+      return { type: "message", message: { role: "user", timestamp: at, content: `turn ${turn}` } };
+    }
+    if (index % 4 === 1) {
+      return {
+        type: "message",
+        message: {
+          role: "assistant",
+          timestamp: at,
+          stopReason: turn % 40 === 39 ? "error" : "toolUse",
+          content: [{ type: "toolCall", id: call }],
+        },
+      };
+    }
+    if (index % 4 === 2) {
+      return {
+        type: "message",
+        message: { role: "toolResult", timestamp: at, toolCallId: call, content: [] },
+      };
+    }
+    if (turn % 6 !== 5) return custom("unrelated", {});
+    return answersRecord(
+      messageKey({ role: "toolResult", timestamp: at - 1_000, toolCallId: call }),
+      [
+        targetItem(`target-${turn}-a`, true),
+        targetItem(`target-${turn}-b`, false),
+        targetItem(`target-${turn}-c`, false),
+        targetItem(`target-${turn - 30}-b`, turn % 12 === 11),
+      ]
+    );
+  });
+}
+
+/** The state of `reducer` folded on from `stored` over the branch from its cut on. */
+function foldedOn<State>(
+  reducer: SessionReducer<State, unknown, never>,
+  branch: readonly HostEntry[],
+  stored: { readonly cut: string; readonly state: unknown }
+): State {
+  const state = JSON.parse(JSON.stringify(stored.state)) as unknown;
+  if (!reducer.validate(state)) throw new Error(`${reducer.id} refuses its stored state`);
+  for (const entry of branch.slice(branch.findIndex(({ id }) => id === stored.cut))) {
+    reducer.step(state, entry, { onPath: true });
+  }
+  return state;
+}
+
+/** `reducer`'s records at each of `cuts` in turn, each built on the one before. */
+function chainedRecord<State>(
+  reducer: SessionReducer<State, unknown, never>,
+  entries: readonly HostEntry[],
+  branch: readonly HostEntry[],
+  cuts: readonly string[]
+) {
+  const onPath = new Set(branch.map(({ id }) => id));
+  let stored: { readonly cut: string; readonly state: unknown } | undefined;
+  for (const cut of cuts) stored = storedState(reducer, entries, onPath, cut, START, stored);
+  if (stored === undefined) throw new Error("a record needs a cut");
+  return stored;
+}
+
+test("answers on a long branch of Gemini calls equal the full read, from a record built on each previous one", () => {
+  const { entries, branch, cuts, now } = longAnswersBranch(750);
+  const reducer = answersReducer(fence);
+  const tail = branch.slice(branch.findIndex(({ id }) => id === cuts.at(-1)));
+  const messages = tail.flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
+  const newest = tail.findLast((entry) => entry.customType === ANSWERS_SENT_ENTRY)?.data as {
+    snapshot: { items: { id: string }[] };
+  };
+  const query = { messages, position: true, listed: newest.snapshot.items.map(({ id }) => id) };
+  const expected = onWholeBranch(branch, messages, query.listed);
+  expect(fullAnswer(reducer, entries, branch, now, query)).toEqual(expected);
+  expect(resumedAcross(reducer, entries, branch, query, cuts, now)).toEqual(expected);
+  expect(expected.position.at).toBe("last");
+  expect(expected.records.length).toBeGreaterThan(5);
+  expect(expected.targeted?.some(({ ended }) => ended)).toBe(true);
+  expect(expected.targeted?.some(({ ended }) => !ended)).toBe(true);
+
+  const chained = chainedRecord(reducer, entries, branch, cuts);
+  const state = chained.state;
+  if (!reducer.validate(state)) throw new Error("the answers reducer refuses its record");
+  expect(branch.findIndex(({ id }) => id === cuts.at(-1))).toBeGreaterThan(2_000);
+  expect(state.droppedAnchors.filter).not.toBe("");
+  expect(state.droppedCalls).not.toBe("");
+  expect(state.targetsDropped).toBe(true);
+  expect(state.seenTargets).not.toBe("");
+  expect(state.droppedPositions.map(({ role }) => role)).toEqual([
+    "assistant",
+    "toolResult",
+    "user",
+  ]);
+  const onPath = new Set(branch.map(({ id }) => id));
+  expect(reducer.exact?.(foldedOn(reducer, branch, chained))).toBe(true);
+  expect(chained).toEqual(storedState(reducer, entries, onPath, String(cuts.at(-1)), START));
+});
+
+test("an answers record stays under one fixed size while its branch grows tenfold", () => {
+  const reducer = answersReducer(fence);
+  const sizes = [300, 3_000].map((turns) => {
+    const { entries, branch, cuts } = longAnswersBranch(turns);
+    return Buffer.byteLength(JSON.stringify(chainedRecord(reducer, entries, branch, cuts).state));
+  });
+  // Three 10,924-character filters, 256 target facts and fixed fields.
+  for (const size of sizes) expect(size).toBeLessThan(48 * 1024);
+});
+
+test("an answers request message inside the dropped anchors' span fences where their filter may hold it", () => {
+  const rows: Record<string, unknown>[] = [];
+  for (let index = 0; index < 10; index++) {
+    rows.push({ type: "message", message: { role: "user", timestamp: 1_000 + index } });
+    rows.push(answersRecord(`user@${1_000 + index}`));
+  }
+  rows.push(custom("cut", {}), { type: "message", message: { role: "user", timestamp: 2_000 } });
+  const entries = history(rows);
+  const reducer = answersReducer(fence);
+  const inside = { messages: [{ role: "user", timestamp: 1_005 }], position: false };
+  expect(() => resumedAcross(reducer, entries, entries, inside, ["m20"], RESUME)).toThrow(Fence);
+  expect(fullAnswer(reducer, entries, entries, RESUME, inside).records).toHaveLength(1);
+  // A key inside the span the filter does not hold, and a message stamped 0 below it, answer.
+  for (const messages of [
+    [{ role: "custom", timestamp: 1_005 }],
+    [
+      { role: "user", timestamp: 0 },
+      { role: "user", timestamp: 2_000 },
+    ],
+  ]) {
+    const query = { messages, position: true };
+    expect(resumedAcross(reducer, entries, entries, query, ["m20"], RESUME)).toEqual(
+      onWholeBranch(entries, messages)
+    );
+  }
+});
+
+test("a copied message keeps its timestamp, so a request holding the copy reaches the anchors' filter", () => {
+  const asked = { role: "user", timestamp: 5_000, content: "ask" };
+  const reply = { role: "assistant", timestamp: 6_000, stopReason: "stop", content: [] };
+  const entries = history([
+    { type: "message", message: asked },
+    answersRecord(messageKey(asked)),
+    custom("cut", {}),
+    { type: "message", message: { ...asked } },
+    { type: "message", message: reply },
+  ]);
+  const reducer = answersReducer(fence);
+  const query = { messages: [{ role: "user", timestamp: 0 }, { ...asked }, reply], position: true };
+  expect(() => resumedAcross(reducer, entries, entries, query, ["m2"], RESUME)).toThrow(Fence);
+  const full = fullAnswer(reducer, entries, entries, RESUME, query);
+  expect(full).toEqual(onWholeBranch(entries, query.messages));
+  expect(full.records).toHaveLength(1);
+  expect(full.position.at).toBe("last");
+});
+
+test("the legacy scan of every target fences once a target was dropped", () => {
+  const reducer = answersReducer(fence);
+  const asked = { role: "user", timestamp: 10_000 };
+  for (const count of [100, 300]) {
+    const lists = Array.from({ length: count }, (_, index) =>
+      answersRecord(`user@${index}`, [targetItem(`target-${index}`, index % 2 === 0)])
+    );
+    for (const words of [
+      undefined,
+      [JSON.stringify(["message", `target-${count - 1}`, "", "2026-12-01T00:00:00.000Z"])],
+    ]) {
+      const entries = history([
+        ...lists,
+        custom("cut", {}),
+        { type: "message", message: asked },
+        answersRecord(messageKey(asked), undefined, words),
+      ]);
+      const query = { messages: [asked], position: true, listed: [] };
+      const expected = onWholeBranch(entries, query.messages, query.listed);
+      expect(fullAnswer(reducer, entries, entries, RESUME, query)).toEqual(expected);
+      expect(expected.targeted).toHaveLength(words === undefined ? count : 1);
+      const cut = [`m${count}`];
+      if (count > 256 && words === undefined) {
+        expect(() => resumedAcross(reducer, entries, entries, query, cut, RESUME)).toThrow(Fence);
+      } else {
+        expect(resumedAcross(reducer, entries, entries, query, cut, RESUME)).toEqual(expected);
+      }
+    }
+  }
+});
+
+test("a dropped target met again composes where it ended, and is refused and fenced where it did not", () => {
+  const reducer = answersReducer(fence);
+  const lists = Array.from({ length: 300 }, (_, index) =>
+    answersRecord(`user@${index}`, [targetItem(`target-${index}`, index % 2 === 1)])
+  );
+  for (const back of [
+    undefined,
+    { id: "target-1", ended: true },
+    { id: "target-1", ended: false },
+    { id: "target-299", ended: false },
+  ]) {
+    const entries = history([
+      ...lists,
+      custom("cut", {}),
+      ...(back === undefined ? [] : [answersRecord("user@400", [targetItem(back.id, back.ended)])]),
+      custom("second-cut", {}),
+    ]);
+    const onPath = new Set(entries.map(({ id }) => id));
+    const first = storedState(reducer, entries, onPath, "m300", START);
+    const second = `m${entries.length - 1}`;
+    const chained = storedState(reducer, entries, onPath, second, START, first);
+    const fromEvery = storedState(reducer, entries, onPath, second, START);
+    // target-1 was dropped with its command ended; only a mention without that outcome loses it.
+    const exact = back?.id !== "target-1" || back.ended;
+    expect(reducer.exact?.(foldedOn(reducer, entries, first))).toBe(exact);
+    if (exact) expect(chained).toEqual(fromEvery);
+    else expect(chained).not.toEqual(fromEvery);
+    const query = { messages: [], position: false, listed: [back?.id ?? "target-299"] };
+    if (exact) {
+      expect(resumedAcross(reducer, entries, entries, query, ["m300"], RESUME)).toEqual(
+        onWholeBranch(entries, [], query.listed)
+      );
+    } else {
+      expect(() => resumedAcross(reducer, entries, entries, query, ["m300"], RESUME)).toThrow(
+        Fence
+      );
+    }
+  }
+});
+
+test("Stop ids past their bound fence every read, and a record built on the previous one equals the full build", () => {
+  const reducer = answersReducer(fence);
+  const ids = Array.from({ length: 300 }, (_, index) => `withdrawn-${index}`);
+  const entries = history([
+    custom(STOP_WITHDRAWN_ENTRY, { messageIds: ids }),
+    custom("cut", {}),
+    // Deliveries bring the outstanding ids back under 256 after the record dropped them.
+    ...ids.slice(0, 100).map((tag, index) => ({
+      type: "message",
+      message: { role: "user", tag, timestamp: index + 1 },
+    })),
+    custom("second-cut", {}),
+  ]);
+  const onPath = new Set(entries.map(({ id }) => id));
+  const first = storedState(reducer, entries, onPath, "m1", START);
+  const chained = storedState(reducer, entries, onPath, "m102", START, first);
+  expect(reducer.exact?.(foldedOn(reducer, entries, first))).toBe(true);
+  expect(chained).toEqual(storedState(reducer, entries, onPath, "m102", START));
+  const query = { messages: [], position: false };
+  expect(() => resumedAcross(reducer, entries, entries, query, ["m1", "m102"], RESUME)).toThrow(
+    Fence
+  );
+  expect([...fullAnswer(reducer, entries, entries, RESUME, query).withdrawn]).toEqual(
+    ids.slice(100)
+  );
 });

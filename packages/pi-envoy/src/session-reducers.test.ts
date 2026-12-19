@@ -1,7 +1,14 @@
 // Compare reducer answers, not copies of transcript entries, against independent full-history
 // readers. The 100-hour fixture includes an abandoned branch and reply-only return.
 import { describe, expect, test } from "bun:test";
-import { DELIVERY_LEDGER_TTL_MS, type LedgerSnapshot } from "@legion/envoy-client/delivery-ledger";
+import { createHash } from "node:crypto";
+import type { DedupeIdentity } from "@legion/envoy-client/delivery";
+import {
+  createDeliveryLedger,
+  DELIVERY_LEDGER_TTL_MS,
+  type DeliveryLedgerHost,
+  type LedgerSnapshot,
+} from "@legion/envoy-client/delivery-ledger";
 import { SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers";
 import { liveContext, transcriptPictures } from "@legion/pi-shared/delivery-pictures";
 import {
@@ -9,6 +16,7 @@ import {
   handledAttempts,
   handledMessages,
 } from "@legion/pi-shared/dispatch-user-turn";
+import { mayHaveDropped, withDropped } from "@legion/pi-shared/dropped-keys";
 import { ENVOY_MESSAGE } from "@legion/pi-shared/envoy-notice";
 import type { HostEntry, HostModel, SessionReducer } from "@legion/pi-shared/pi-types";
 import {
@@ -30,16 +38,19 @@ import {
   commandReceipts,
   commandReceiptsReducer,
 } from "./dispatch-command-receipts";
+import type { DroppedSlice } from "./dropped-slices";
 import {
   CONSUMER_STATE,
   CONSUMER_STATE_ENTRY,
   consumerSnapshot,
-  HELD_NOTICES,
+  heldNoticesReducer,
   heldReplayNotices,
   REPLAY_DELIVERED_ENTRY,
   REPLAY_NOTICE_ENTRY,
   REPLAY_STATE_ENTRY,
+  type ReplayRead,
   replayLedgerReducer,
+  replayOmissions,
   replaySnapshot,
 } from "./missed-messages";
 import { ANSWERS_SENT_ENTRY, answersReducer, onWholeBranch } from "./session-answers-context";
@@ -67,6 +78,7 @@ import {
 
 class Fence extends Error {}
 const fence = (operation: string) => new Fence(operation);
+const heldNotices = heldNoticesReducer(fence);
 const HOUR = 3_600_000;
 const START = Date.parse("2026-12-01T00:00:00.000Z");
 const RESUME = START + 100 * HOUR;
@@ -164,6 +176,58 @@ function restored(snapshot: LedgerSnapshot, now: number) {
   };
 }
 
+/** A delivery ledger host that keeps nothing: these tests read only the ledger's answers. */
+const quietLedgerHost: DeliveryLedgerHost = {
+  sessionID: () => "ses_ledger",
+  followedSubjects: () => [],
+  showFailureNotice: async () => undefined,
+  failureNoticeFailed: () => undefined,
+  log: () => undefined,
+  write: () => undefined,
+};
+
+/** Every frame `whole` holds, by its event and apart by its dedupe key, as a Dispatch frame names
+ *  them, and two frames no entry names. */
+function framesOf(whole: LedgerSnapshot): DedupeIdentity[] {
+  const frames = new Map<string, DedupeIdentity>();
+  for (const entry of whole.ledger) {
+    if (entry.event_id !== undefined) {
+      frames.set(`event ${entry.event_id}`, { source: "dispatch", event_id: entry.event_id });
+    }
+    if (entry.dedupe_key !== undefined) {
+      frames.set(`key ${entry.dedupe_key}`, { source: "dispatch", dedupe_key: entry.dedupe_key });
+    }
+  }
+  frames.set("absent event", { source: "dispatch", event_id: "absent" });
+  frames.set("absent key", { source: "dispatch", dedupe_key: "dispatch:delivery:absent" });
+  return [...frames.values()];
+}
+
+/** What a delivery ledger restored at `now` from `read` answers for each of `frames`, a frame its
+ *  omissions may hold once it loaded `whole` (`replayOmissions`): the answers, how many frames
+ *  waited for the load, and how many loads ran. Every frame is asked before any load ends. */
+async function ledgerAnswers(
+  read: ReplayRead,
+  whole: LedgerSnapshot,
+  frames: readonly DedupeIdentity[],
+  now: number
+) {
+  let loads = 0;
+  const ledger = createDeliveryLedger({ host: quietLedgerHost, now: () => now });
+  ledger.restore(
+    read,
+    read.omitted === undefined
+      ? undefined
+      : replayOmissions(read.omitted, async () => {
+          loads += 1;
+          return whole;
+        })
+  );
+  const known = frames.map((frame) => ledger.delivered(frame));
+  const waited = known.filter((answer) => answer instanceof Promise).length;
+  return { answers: await Promise.all(known), waited, loads };
+}
+
 for (const branched of [false, true]) {
   describe(`full-history answers across compactions${branched ? " after leaving a branch" : ""}`, () => {
     const written = session(branched);
@@ -179,21 +243,29 @@ for (const branched of [false, true]) {
       )
       .map((entry) => String((entry.details as { event_id: string }).event_id));
 
-    test("replay restore keeps records, written-card fallback and state of every branch", () => {
-      const actual = resumedAcross(
+    test("a ledger restored from the bounded read answers every frame as one restored from every entry", async () => {
+      const read = resumedAcross(
         replayLedgerReducer(fence),
         entries,
         branch,
-        undefined,
+        "restore",
         cuts,
         RESUME
       );
-      const expected = restored(replaySnapshot(entries, RESUME), RESUME);
-      expect(restored(actual, RESUME)).toEqual(expected);
-      expect(expected.ledger.length).toBeGreaterThan(branched ? 60 : 70);
+      const whole = replaySnapshot(entries, RESUME);
+      const frames = framesOf(whole);
+      const expected = await ledgerAnswers(whole, whole, frames, RESUME);
+      const actual = await ledgerAnswers(read, whole, frames, RESUME);
+      expect(actual.answers).toEqual(expected.answers);
+      expect(read.state).toEqual(whole.state);
+      // Every seventh card's ledger record is lost, so its frame is held by its card alone, which a
+      // dropped record may name: those frames wait for one load of every entry.
+      expect(actual.waited).toBeGreaterThan(0);
+      expect(actual.loads).toBe(1);
+      expect(expected.answers.filter(Boolean).length).toBeGreaterThan(branched ? 60 : 70);
     });
     test("held notices keep first content and order, regardless of branch", () => {
-      expect(resumedAcross(HELD_NOTICES, entries, branch, undefined, cuts, RESUME)).toEqual(
+      expect(resumedAcross(heldNotices, entries, branch, undefined, cuts, RESUME)).toEqual(
         heldReplayNotices(entries)
       );
       expect(heldReplayNotices(entries).length).toBeGreaterThan(3);
@@ -236,6 +308,15 @@ function history(rows: readonly Record<string, unknown>[]): HostEntry[] {
 }
 
 const custom = (customType: string, data: unknown) => ({ type: "custom", customType, data });
+
+/** A card the host wrote for `event`, with card id `card`. */
+const envoyCardEntry = (event: string, card: string) => ({
+  type: "custom_message",
+  customType: ENVOY_MESSAGE,
+  content: `envoy:\n  id: ${event}\n---\ncard ${card}`,
+  details: { event_id: event, envoyCard: card, wake: "fold" },
+  display: true,
+});
 
 test("role releases, null precedence, legacy ownership, malformed records and abandoned claims", () => {
   const entries = history([
@@ -375,7 +456,7 @@ test("notice handed-before-hold markers and duplicate holds never revive or reor
     custom(REPLAY_NOTICE_ENTRY, { id: "b", content: "not first" }),
     custom(REPLAY_NOTICE_ENTRY, { id: "c", content: "second" }),
   ]);
-  expect(resumedAcross(HELD_NOTICES, entries, entries, undefined, ["m2", "m4"], RESUME)).toEqual([
+  expect(resumedAcross(heldNotices, entries, entries, undefined, ["m2", "m4"], RESUME)).toEqual([
     { id: "b", content: "first" },
     { id: "c", content: "second" },
   ]);
@@ -402,15 +483,17 @@ test("more than four anchored answers preserve blocks and order; an evicted anch
   }));
   const query = { messages, position: true };
   const expected = onWholeBranch(entries, messages);
-  expect(resumedAcross(reducer, entries, entries, query, ["m80"], RESUME)).toEqual(expected);
+  // The cut is at the 21st person message: a request carries messages from the cut on.
+  expect(resumedAcross(reducer, entries, entries, query, ["m40"], RESUME)).toEqual(expected);
   expect(expected.records).toHaveLength(10);
-  // Every anchored answer, past the 32 the record keeps: the read fences and a full read gives all.
+  // An anchored answer before the cut, which the record keeps none of: the read fences and a full
+  // read gives all.
   for (const old of [
     [{ role: "user", timestamp: 0 }],
     Array.from({ length: 40 }, (_, timestamp) => ({ role: "user", timestamp })),
   ]) {
     const read = { messages: old, position: true };
-    expect(() => resumedAcross(reducer, entries, entries, read, ["m80"], RESUME)).toThrow(Fence);
+    expect(() => resumedAcross(reducer, entries, entries, read, ["m40"], RESUME)).toThrow(Fence);
     expect(fullAnswer(reducer, entries, entries, RESUME, read)).toEqual(
       onWholeBranch(entries, old)
     );
@@ -621,130 +704,155 @@ test("generated mixed histories preserve every reader answer or fence before ret
   const successes = new Map<string, number>();
   const checked = new Set<string>();
   const fences = new Map<string, number>();
+  // A burst of cards from the 150th entry to the 330th, six minutes apart and each of its own
+  // event: more events than card times keeps and more cards than card reads keeps, inside a day.
+  // Every other entry comes an hour after the one before.
+  const inBurst = (index: number) => index >= 150 && index < 330;
+  const timeOf = (index: number) =>
+    START +
+    (Math.min(index, 150) + Math.max(index - 330, 0)) * HOUR +
+    (Math.min(Math.max(index, 150), 330) - 150) * 6 * 60_000;
+  const burstCard = (index: number) => envoyCardEntry(`burst-${index}`, `card-burst-${index}`);
   for (let seed = 1; seed <= 24; seed++) {
-    const { entries, branch, cuts, now } = generatedHistory(
-      seed,
-      600,
-      START,
-      HOUR,
-      (index, random, at) => {
-        const id = random(32);
-        if (index % 97 === 0) return { type: "reset_boundary" };
-        // More than 32 valid anchored records must precede the later cuts, not merely malformed
-        // records or anchors absent from the final branch.
-        if (index % 16 === 14) {
+    const generated = generatedHistory(seed, 600, START, HOUR, (index, random) => {
+      const at = timeOf(index);
+      const id = random(32);
+      // A card's event and card id come within a day, and its ledger time at most a day before:
+      // the stream keeps a message 72 hours, so it shows a card again only within them.
+      const card = `${Math.floor(index / 24)}-${id % 4}`;
+      if (index % 97 === 0) return { type: "reset_boundary" };
+      // More than 32 valid anchored records must precede the later cuts, not merely malformed
+      // records or anchors absent from the final branch.
+      if (index % 16 === 14) {
+        return {
+          type: "message",
+          message: { role: "user", timestamp: index, content: `anchored person ${index}` },
+        };
+      }
+      if (index % 16 === 15) {
+        return custom(ANSWERS_SENT_ENTRY, {
+          after: `user@${index - 1}`,
+          blocks: [`${SESSION_ANSWERS_MARKER}\nanchored answer ${index}`],
+          words: [`anchored-${index}`],
+        });
+      }
+      if (inBurst(index)) return burstCard(index);
+      // The burst's first events shown again after it, and in most seeds after the cut at 60%
+      // of the branch, within 72 hours of their first showing.
+      if (index >= 362 && index < 380 && index % 3 === 0) return burstCard(150 + random(30));
+      switch (random(20)) {
+        case 0:
+          return custom(ROLE_CLAIM_ENTRY, {
+            role: random(3) === 0 ? null : `role-${id}`,
+            session_id: "s",
+            client_instance_id: `process-${id}`,
+          });
+        case 1:
+          return custom(ROLE_CLAIM_ENTRY, { role: "malformed", session_id: null });
+        case 2:
+          return custom(LEGION_MANAGED_ENTRY, { session_id: random(2) === 0 ? "parent" : 42 });
+        case 3:
+          return custom(HANDLED_ATTEMPT_ENTRY, { message_id: `message-${id}`, attempt: 1 });
+        case 4:
+          return custom(COMMAND_RECEIPT_ENTRY, {
+            session_id: random(2) === 0 ? "s" : "other",
+            message_id: `message-${id}`,
+            attempt: 1,
+            state: random(2) === 0 ? "spent" : "answered",
+          });
+        case 5:
+          return custom(REPLAY_DELIVERED_ENTRY, {
+            event_id: `event-${card}`,
+            at: at - random(24) * HOUR,
+          });
+        case 6:
+          return custom(REPLAY_DELIVERED_ENTRY, { dedupe_key: `dedupe-${id}`, at });
+        case 7:
+          return custom(REPLAY_STATE_ENTRY, { topics: [`topic-${id}`], unfollowed: [] });
+        case 8:
+          return custom(REPLAY_NOTICE_ENTRY, {
+            id: `notice-${id}`,
+            content: `first or duplicate ${index}`,
+          });
+        case 9:
+          return custom(REPLAY_NOTICE_ENTRY, { id: `notice-${id}`, handed: true });
+        case 10:
+          return custom(CONSUMER_STATE_ENTRY, {
+            session_id: random(2) === 0 ? "s" : "other",
+            resume: { stream_id: "stream", seq: index },
+          });
+        case 11:
+          return custom(CONSUMER_STATE_ENTRY, {
+            session_id: "s",
+            follows: random(3) === 0 ? "bad" : { [`topic-${id}`]: index },
+          });
+        case 12:
           return {
-            type: "message",
-            message: { role: "user", timestamp: index, content: `anchored person ${index}` },
+            type: "custom_message",
+            customType: ENVOY_MESSAGE,
+            content: `envoy:\n  id: event-${card}\n---\ncard ${index}`,
+            details: { event_id: `event-${card}`, envoyCard: `card-${card}`, wake: "fold" },
+            display: true,
           };
-        }
-        if (index % 16 === 15) {
+        case 13:
+          return custom(CARD_DELIVERED_ENTRY, {
+            event_id: `event-${card}`,
+            at,
+            clock_offset: id,
+          });
+        case 14:
           return custom(ANSWERS_SENT_ENTRY, {
             after: `user@${index - 1}`,
-            blocks: [`${SESSION_ANSWERS_MARKER}\nanchored answer ${index}`],
-            words: [`anchored-${index}`],
+            blocks: [`${SESSION_ANSWERS_MARKER}\nanswer ${index}`],
+            words: [`word-${index}`],
           });
-        }
-        switch (random(20)) {
-          case 0:
-            return custom(ROLE_CLAIM_ENTRY, {
-              role: random(3) === 0 ? null : `role-${id}`,
-              session_id: "s",
-              client_instance_id: `process-${id}`,
-            });
-          case 1:
-            return custom(ROLE_CLAIM_ENTRY, { role: "malformed", session_id: null });
-          case 2:
-            return custom(LEGION_MANAGED_ENTRY, { session_id: random(2) === 0 ? "parent" : 42 });
-          case 3:
-            return custom(HANDLED_ATTEMPT_ENTRY, { message_id: `message-${id}`, attempt: 1 });
-          case 4:
-            return custom(COMMAND_RECEIPT_ENTRY, {
-              session_id: random(2) === 0 ? "s" : "other",
-              message_id: `message-${id}`,
-              attempt: 1,
-              state: random(2) === 0 ? "spent" : "answered",
-            });
-          case 5:
-            return custom(REPLAY_DELIVERED_ENTRY, {
-              event_id: `event-${id}`,
-              at: at - random(100) * HOUR,
-            });
-          case 6:
-            return custom(REPLAY_DELIVERED_ENTRY, { dedupe_key: `dedupe-${id}`, at });
-          case 7:
-            return custom(REPLAY_STATE_ENTRY, { topics: [`topic-${id}`], unfollowed: [] });
-          case 8:
-            return custom(REPLAY_NOTICE_ENTRY, {
-              id: `notice-${id}`,
-              content: `first or duplicate ${index}`,
-            });
-          case 9:
-            return custom(REPLAY_NOTICE_ENTRY, { id: `notice-${id}`, handed: true });
-          case 10:
-            return custom(CONSUMER_STATE_ENTRY, {
-              session_id: random(2) === 0 ? "s" : "other",
-              resume: { stream_id: "stream", seq: index },
-            });
-          case 11:
-            return custom(CONSUMER_STATE_ENTRY, {
-              session_id: "s",
-              follows: random(3) === 0 ? "bad" : { [`topic-${id}`]: index },
-            });
-          case 12:
-            return {
-              type: "custom_message",
-              customType: ENVOY_MESSAGE,
-              content: `envoy:\n  id: event-${id}\n---\ncard ${index}`,
-              details: { event_id: `event-${id}`, envoyCard: `card-${id}`, wake: "fold" },
-              display: true,
-            };
-          case 13:
-            return custom(CARD_DELIVERED_ENTRY, { event_id: `event-${id}`, at, clock_offset: id });
-          case 14:
-            return custom(ANSWERS_SENT_ENTRY, {
-              after: `user@${index - 1}`,
-              blocks: [`${SESSION_ANSWERS_MARKER}\nanswer ${index}`],
-              words: [`word-${index}`],
-            });
-          case 15:
-            return custom(USER_TURN_ORIGIN_ENTRY, {
-              message_entry_id: `generated-${seed}-${Math.max(0, index - 1 - random(4))}`,
-              origin: ["interactive", "dispatch", "rpc", "ordinary", "legion-daemon"][random(5)],
-            });
-          case 16:
-            return custom(USER_TURN_ORIGIN_ENTRY, {
-              message_entry_id: `generated-${seed}-${id}`,
-              origin: "legion-controller",
-            });
-          case 17:
-            return {
-              type: "message",
-              message: {
-                role: "assistant",
-                timestamp: index,
-                stopReason: random(2) === 0 ? "stop" : "error",
-                content: [{ type: "toolCall", id: `call-${id}` }],
-              },
-            };
-          case 18:
-            return {
-              type: "message",
-              message: {
-                role: "toolResult",
-                timestamp: index,
-                toolCallId: `call-${id}`,
-                content: [],
-              },
-            };
-          default:
-            return {
-              type: "message",
-              message: { role: "user", timestamp: index, content: `person ${index}` },
-            };
-        }
+        case 15:
+          return custom(USER_TURN_ORIGIN_ENTRY, {
+            message_entry_id: `generated-${seed}-${Math.max(0, index - 1 - random(4))}`,
+            origin: ["interactive", "dispatch", "rpc", "ordinary", "legion-daemon"][random(5)],
+          });
+        case 16:
+          return custom(USER_TURN_ORIGIN_ENTRY, {
+            message_entry_id: `generated-${seed}-${id}`,
+            origin: "legion-controller",
+          });
+        case 17:
+          return {
+            type: "message",
+            message: {
+              role: "assistant",
+              timestamp: index,
+              stopReason: random(2) === 0 ? "stop" : "error",
+              content: [{ type: "toolCall", id: `call-${id}` }],
+            },
+          };
+        case 18:
+          return {
+            type: "message",
+            message: {
+              role: "toolResult",
+              timestamp: index,
+              toolCallId: `call-${id}`,
+              content: [],
+            },
+          };
+        default:
+          return {
+            type: "message",
+            message: { role: "user", timestamp: index, content: `person ${index}` },
+          };
       }
+    });
+    const retimed = new Map(
+      generated.entries.map((entry, index): [unknown, HostEntry] => [
+        entry.id,
+        { ...entry, timestamp: new Date(timeOf(index)).toISOString() },
+      ])
     );
+    const entries = [...retimed.values()];
+    const branch = generated.branch.map((entry) => retimed.get(entry.id) ?? entry);
+    const { cuts } = generated;
+    const now = timeOf(600);
     const compare = <State, Answer, Query>(
       reducer: SessionReducer<State, Answer, Query>,
       query: Query,
@@ -789,15 +897,71 @@ test("generated mixed histories preserve every reader answer or fence before ret
       );
       compare(CONSUMER_STATE, session, consumerSnapshot(entries, session));
     }
-    compare(replayLedgerReducer(fence), undefined, replaySnapshot(entries, now), (answer) =>
+    compare(replayLedgerReducer(fence), "whole", replaySnapshot(entries, now), (answer) =>
       restored(answer, now)
     );
-    compare(HELD_NOTICES, undefined, heldReplayNotices(entries));
-    const events = Array.from({ length: 32 }, (_, index) => `event-${index}`);
-    compare(cardTimesReducer(fence), events, cardTimes(branch, events));
-    const cards = new Set(Array.from({ length: 32 }, (_, index) => `card-${index}`));
-    const owed = new Set(["card-1", "card-2"]);
-    compare(cardReadsReducer(fence), { cards, owed }, unreadCards(branch, cards, owed));
+    compare(heldNotices, undefined, heldReplayNotices(entries));
+    // The card readers ask about the cards of one request, or about those this process saw since
+    // its last check, which can come before the record's cut: card times about the cards from the
+    // newest cut on, card reads also about those of the 72 hours before it. Each run of records
+    // is built at its cuts' times, and again at `now`, long after them, as after an idle gap.
+    const compareCards = <State, Answer, Query>(
+      reducer: SessionReducer<State, Answer, Query>,
+      before: number,
+      ask: (shown: readonly Record<string, unknown>[]) => { query: Query; expected: Answer }
+    ): void => {
+      checked.add(reducer.id);
+      const tally = (outcomes: Map<string, number>) =>
+        outcomes.set(reducer.id, (outcomes.get(reducer.id) ?? 0) + 1);
+      for (let count = 1; count <= cuts.length; count++) {
+        const from = branch.findIndex((entry) => entry.id === cuts[count - 1]);
+        const since = Date.parse(String(branch[from]?.timestamp)) - before;
+        const shown = branch.flatMap((entry, place) =>
+          entry.type === "custom_message" &&
+          typeof entry.details === "object" &&
+          (place >= from || Date.parse(String(entry.timestamp)) >= since)
+            ? [entry.details as Record<string, unknown>]
+            : []
+        );
+        const { query, expected } = ask(shown);
+        expect(fullAnswer(reducer, entries, branch, now, query)).toEqual(expected);
+        const reads = [
+          () => resumedAcross(reducer, entries, branch, query, cuts.slice(0, count), now),
+          () => {
+            const { stored } = recordsAcross(
+              reducer as SessionReducer<State, unknown, never>,
+              entries,
+              branch,
+              cuts.slice(0, count),
+              now
+            );
+            return resumedRead(reducer, entries, branch, stored, now, query);
+          },
+        ];
+        for (const read of reads) {
+          let answer: Answer;
+          try {
+            answer = read();
+          } catch (error) {
+            if (!(error instanceof Fence)) throw error;
+            tally(fences);
+            continue;
+          }
+          tally(successes);
+          expect(answer).toEqual(expected);
+        }
+      }
+    };
+    compareCards(cardTimesReducer(fence), 0, (shown) => {
+      const events = [...new Set(shown.map((details) => String(details.event_id)))];
+      return { query: events, expected: cardTimes(branch, events) };
+    });
+    compareCards(cardReadsReducer(fence), 72 * HOUR, (shown) => {
+      const ids = [...new Set(shown.map((details) => String(details.envoyCard)))];
+      const cards = new Set(ids);
+      const owed = new Set(ids.slice(0, 2));
+      return { query: { cards, owed }, expected: unreadCards(branch, cards, owed) };
+    });
     const request = branch.flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
     for (const messages of [request, request.slice(-16)]) {
       compare(answersReducer(fence), { messages, position: true }, onWholeBranch(branch, messages));
@@ -837,7 +1001,12 @@ test("generated mixed histories preserve every reader answer or fence before ret
   expect(successes.size).toBeGreaterThanOrEqual(8);
   expect(fences.get("pi-envoy.handled-attempts")).toBeGreaterThan(0);
   expect(fences.get("pi-envoy.command-receipts")).toBeGreaterThan(0);
-  expect(fences.get("pi-envoy.card-times")).toBeGreaterThan(0);
+  // The burst drops card events and cards younger than 72 hours: card times fence for a dropped
+  // event a later card shows again, card reads for a dropped card a check asks about.
+  for (const id of ["pi-envoy.card-times", "pi-envoy.card-reads"]) {
+    expect(successes.get(id)).toBeGreaterThan(0);
+    expect(fences.get(id)).toBeGreaterThan(0);
+  }
   expect(fences.get("pi-envoy.answers")).toBeGreaterThan(0);
 });
 
@@ -961,25 +1130,93 @@ test("card ages keep late offsets and append-only prefixes across JSON compactio
 });
 
 test("card clock corrections fence when a dropped predecessor could make the offset late", () => {
+  const stamp = (hours: number) => ({ timestamp: new Date(RESUME + hours * HOUR).toISOString() });
   for (const at of [START, START + 99 * HOUR]) {
+    const correction = custom(CARD_DELIVERED_ENTRY, {
+      event_id: "corrected",
+      at,
+      clock_offset: HOUR,
+    });
     const entries = history([
       custom(CARD_DELIVERED_ENTRY, { event_id: "corrected", at: START }),
-      { type: "custom", customType: "cut", timestamp: new Date(RESUME).toISOString() },
-      custom(CARD_DELIVERED_ENTRY, { event_id: "corrected", at, clock_offset: HOUR }),
-      custom(CARD_DELIVERED_ENTRY, { event_id: "corrected", at, clock_offset: HOUR }),
-      { type: "custom", customType: "cut", timestamp: new Date(RESUME + HOUR).toISOString() },
+      // The newest message before the first cut sets the horizon the delivery above ages from.
+      { type: "message", message: { role: "user", content: "later" }, ...stamp(-1) },
+      { type: "custom", customType: "cut", ...stamp(0) },
+      { ...correction, ...stamp(1) },
+      { ...correction, ...stamp(2) },
+      { type: "custom", customType: "cut", ...stamp(3) },
+      { ...envoyCardEntry("corrected", "card-corrected"), ...stamp(4) },
+      { type: "custom", customType: "cut", ...stamp(5) },
     ]);
     const reducer = cardTimesReducer(fence);
     const events = ["corrected"];
     const expected = cardTimes(entries, events);
     expect(expected.recorded.get("corrected")?.lateOffset).toBe(at === START);
     expect(fullAnswer(reducer, entries, entries, RESUME, events)).toEqual(expected);
-    for (const cuts of [["m1"], ["m1", "m4"]]) {
-      const read = () => resumedAcross(reducer, entries, entries, events, cuts, RESUME);
-      if (at === START) expect(read).toThrow(Fence);
-      else expect(read()).toEqual(expected);
+    const read = (cuts: string[]) => () =>
+      resumedAcross(reducer, entries, entries, events, cuts, RESUME);
+    if (at === START) expect(read(["m2"])).toThrow(Fence);
+    else {
+      expect(read(["m2"])()).toEqual(expected);
+      expect(read(["m2", "m5"])()).toEqual(expected);
+    }
+    // The record after a correction that may be late, built on the one before, is refused, so
+    // the host builds it from every entry. That record, at the cut after a card of the corrected
+    // event, and built at its cut's time or long after it, answers the card's request.
+    expect(recordsAcross(reducer, entries, entries, ["m2", "m5"]).refused).toBe(
+      at === START ? 1 : 0
+    );
+    const onPath = new Set(entries.map((entry) => entry.id));
+    for (const builtAt of [RESUME + 5 * HOUR, RESUME + 200 * HOUR]) {
+      const whole = storedState(reducer, entries, onPath, "m7", builtAt);
+      expect(resumedRead(reducer, entries, entries, whole, builtAt, events)).toEqual(expected);
     }
   }
+});
+
+// A record built long after its cut, as after an idle gap, counts its 72 hours back from the
+// newest message before its cut, so it forgets nothing the entries from its cut ask about.
+test("card times keep the event of a card written again after the cut when the record is built long after it", () => {
+  const entries = history([
+    envoyCardEntry("original", "card-original"),
+    custom(CARD_DELIVERED_ENTRY, { event_id: "original", at: START }),
+    envoyCardEntry("original", "card-original"),
+  ]);
+  const reducer = cardTimesReducer(fence);
+  const events = ["original"];
+  const expected = cardTimes(entries, events);
+  expect(expected.recorded.get("original")?.at).toBe(START);
+  const builtAt = START + 100 * HOUR;
+  const stored = storedState(
+    reducer,
+    entries,
+    new Set(entries.map((entry) => entry.id)),
+    "m2",
+    builtAt
+  );
+  expect(resumedRead(reducer, entries, entries, stored, builtAt, events)).toEqual(expected);
+});
+
+test("card reads fence for a dropped card before the cut when the record is built long after it", () => {
+  const entries = history([
+    ...Array.from({ length: 70 }, (_, index) => envoyCardEntry(`event-${index}`, `card-${index}`)),
+    { type: "message", message: { role: "assistant", stopReason: "stop" } },
+    { type: "custom", customType: "cut" },
+  ]);
+  const reducer = cardReadsReducer(fence);
+  const query = { cards: new Set(["card-0"]), owed: new Set<string>() };
+  const builtAt = START + 171 * HOUR;
+  expect(fullAnswer(reducer, entries, entries, builtAt, query)).toBe(
+    unreadCards(entries, query.cards, query.owed)
+  );
+  const stored = storedState(
+    reducer,
+    entries,
+    new Set(entries.map((entry) => entry.id)),
+    "m71",
+    builtAt
+  );
+  expect(() => resumedRead(reducer, entries, entries, stored, builtAt, query)).toThrow(Fence);
 });
 
 test("card reading bounds keep the newest duplicate ids rather than first insertion order", () => {
@@ -1002,12 +1239,13 @@ test("card reading bounds keep the newest duplicate ids rather than first insert
   ]);
   const reads = cardReadsReducer(fence);
   const cuts = ["m200", "m401"];
-  const cards = new Set([...ids.slice(300), ...ids.slice(0, 50)]);
+  const cards = new Set([...ids.slice(-14), ...ids.slice(0, 50)]);
   const owed = new Set(ids.slice(0, 5));
   expect(resumedAcross(reads, entries, entries, { cards, owed }, cuts, RESUME)).toBe(
     unreadCards(entries, cards, owed)
   );
-  const old = { cards: new Set([ids[80] ?? ""]), owed: new Set<string>() };
+  // Dropped by the last record, younger than 72 hours there: a check asks about no older card.
+  const old = { cards: new Set([ids[333] ?? ""]), owed: new Set<string>() };
   expect(() => resumedAcross(reads, entries, entries, old, cuts, RESUME)).toThrow(Fence);
   expect(fullAnswer(reads, entries, entries, RESUME, old)).toBe(
     unreadCards(entries, old.cards, old.owed)
@@ -1068,33 +1306,29 @@ test("bounded failed-call ids never turn a later result of an old failure into a
       type: "message",
       message: { role: "assistant", timestamp: index + 2, stopReason: "error" },
     })),
-    { type: "message", message: requestMessage },
     { type: "custom", customType: "cut" },
+    { type: "message", message: requestMessage },
     { type: "message", message: { role: "toolResult", timestamp: 10000, toolCallId: "__proto__" } },
-    { type: "custom", customType: "second-cut" },
   ]);
   const reducer = answersReducer(fence);
   const query = { messages: [requestMessage], position: true };
+  const cuts = ["m1", "m131"];
   const stored = storedState(
     reducer,
     entries,
     new Set(entries.map((entry) => entry.id)),
-    "m132",
+    "m131",
     START
   );
-  if (!reducer.validate(stored.state))
-    throw new Error("the answers reducer rejected its bounded state");
-  expect(stored.state.failedCalls).toEqual([]);
+  const state = stored.state;
+  if (!reducer.validate(state)) throw new Error("the answers reducer rejected its bounded state");
+  expect(state.failedCalls).toEqual([]);
+  expect(failedIds.every((id) => mayHaveDropped(state.droppedCalls, id))).toBe(true);
   expect(fullAnswer(reducer, entries, entries, RESUME, query)).toEqual(
     onWholeBranch(entries, query.messages)
   );
   expect(onWholeBranch(entries, query.messages).position.at).toBe("last");
-  expect(() => resumedAcross(reducer, entries, entries, query, ["m132", "m134"], RESUME)).toThrow(
-    Fence
-  );
-  expect(resumedAcross(reducer, entries, entries, query, ["m134"], RESUME)).toEqual(
-    onWholeBranch(entries, query.messages)
-  );
+  expect(() => resumedAcross(reducer, entries, entries, query, cuts, RESUME)).toThrow(Fence);
 
   // A definite later message settles the position even when the old result's status is uncertain.
   const extended = [
@@ -1106,8 +1340,406 @@ test("bounded failed-call ids never turn a later result of an old failure into a
       message: { role: "user", timestamp: 10001 },
     },
   ];
-  expect(resumedAcross(reducer, extended, extended, query, ["m132", "m134"], RESUME)).toEqual(
+  expect(resumedAcross(reducer, extended, extended, query, cuts, RESUME)).toEqual(
     onWholeBranch(extended, query.messages)
   );
   expect(onWholeBranch(extended, query.messages).position.at).toBe("before");
+});
+
+/** The event id of card `card`: 32 hex digits, as Envoy mints them, so a state's size is the size
+ *  of ids that do not compress. */
+function eventId(card: number): string {
+  return createHash("sha256").update(`event-${card}`).digest("hex").slice(0, 32);
+}
+
+/**
+ * A seeded session of `cards` Envoy cards, one each `minutes` minutes, on the branches
+ * `generatedHistory` leaves: each card with its ledger record (every ninth lost to a process that
+ * ended) and its delivery record, now and then with a clock difference; a replay notice held each
+ * 30 cards and handed 10 cards later, and each 900 cards a hold of a notice handed 20 notices
+ * before; a frame known by its dedupe key alone each 50 cards; a replay state each 70 cards; and
+ * assistant replies. Every 397th card shows the event of 200 to 250 cards before again, and every
+ * 389th card carries the card id of 300 cards before. A record is built each 240 branch entries.
+ */
+function envoyTraffic(seed: number, cards: number, minutes: number) {
+  const interval = (minutes * 60_000) / 4;
+  const generated = generatedHistory(seed, cards * 4, START, interval, (index, random, at) => {
+    const card = Math.floor(index / 4);
+    const shown = card % 397 === 396 ? Math.max(0, card - 200 - random(50)) : card;
+    const event = eventId(shown);
+    const key = `dispatch:delivery:${event}`;
+    const reply = {
+      type: "message",
+      message: {
+        role: "assistant",
+        content: `reply ${index}`,
+        stopReason: random(2) === 0 ? "stop" : "toolUse",
+      },
+    };
+    switch (index % 4) {
+      case 0:
+        return {
+          type: "custom_message",
+          customType: ENVOY_MESSAGE,
+          content: `envoy:\n  id: ${event}\n---\ncard ${card}`,
+          display: true,
+          details: {
+            event_id: event,
+            dedupe_key: key,
+            envoyCard: `card-${card % 389 === 388 ? Math.max(0, card - 300) : card}`,
+            wake: "fold",
+          },
+        };
+      case 1:
+        return random(9) === 0
+          ? reply
+          : custom(REPLAY_DELIVERED_ENTRY, {
+              event_id: event,
+              dedupe_key: key,
+              at: at - random(3),
+            });
+      case 2:
+        return custom(CARD_DELIVERED_ENTRY, {
+          event_id: event,
+          at: at - 2 * interval,
+          ...(random(5) === 0 ? { clock_offset: random(100) } : {}),
+        });
+      default:
+        if (card % 30 === 0) {
+          return custom(REPLAY_NOTICE_ENTRY, { id: `notice-${card / 30}`, content: `gap ${card}` });
+        }
+        if (card % 30 === 10) {
+          return custom(REPLAY_NOTICE_ENTRY, { id: `notice-${(card - 10) / 30}`, handed: true });
+        }
+        if (card % 900 === 455) {
+          const again = Math.max(0, Math.floor(card / 30) - 20);
+          return custom(REPLAY_NOTICE_ENTRY, { id: `notice-${again}`, content: `again ${card}` });
+        }
+        if (card % 50 === 25) {
+          return custom(REPLAY_DELIVERED_ENTRY, {
+            dedupe_key: `dispatch:delivery:key-${card}`,
+            at,
+          });
+        }
+        if (card % 70 === 35) return custom(REPLAY_STATE_ENTRY, { topics: [`topic-${card}`] });
+        return reply;
+    }
+  });
+  const cuts = generated.branch
+    .filter((_, place) => place > 0 && place % 240 === 0)
+    .map((entry) => String(entry.id));
+  return { ...generated, cuts };
+}
+
+interface StoredRecord {
+  readonly cut: string;
+  readonly state: unknown;
+}
+
+/** `state` folded over `entries` from the entry `from` up to `to` (the end when undefined), the
+ *  branch's alone for a `path` reducer. */
+function foldFrom<State>(
+  reducer: SessionReducer<State, unknown, never>,
+  state: State,
+  entries: readonly HostEntry[],
+  onPath: ReadonlySet<unknown>,
+  from: string,
+  to?: string
+): State {
+  const start = entries.findIndex((entry) => entry.id === from);
+  const end = to === undefined ? entries.length : entries.findIndex((entry) => entry.id === to);
+  for (const entry of entries.slice(start, end)) {
+    const on = onPath.has(entry.id);
+    if (reducer.scope === "file" || on) reducer.step(state, entry, { onPath: on });
+  }
+  return state;
+}
+
+/**
+ * The records a session stores for `reducer` at each of `cuts`, as Oh My Pi builds them: each on
+ * the record before, folded over the entries between the two cuts and bounded, unless `exact`
+ * refuses the folded state, when it is built from every entry. A record built on the one before
+ * must be the one built from every entry. Each is built at its cut's time, or at `builtAt` when
+ * given. Answers the newest record and how many `exact` refused.
+ */
+function recordsAcross<State>(
+  reducer: SessionReducer<State, unknown, never>,
+  entries: readonly HostEntry[],
+  branch: readonly HostEntry[],
+  cuts: readonly string[],
+  builtAt?: number
+): { stored: StoredRecord; refused: number } {
+  const onPath = new Set(branch.map((entry) => entry.id));
+  let stored: StoredRecord | undefined;
+  let refused = 0;
+  for (const cut of cuts) {
+    const at = builtAt ?? Date.parse(String(entries.find((entry) => entry.id === cut)?.timestamp));
+    const whole = storedState(reducer, entries, onPath, cut, at);
+    if (stored !== undefined) {
+      const base = JSON.parse(JSON.stringify(stored.state)) as State;
+      const folded = foldFrom(reducer, base, entries, onPath, stored.cut, cut);
+      if (reducer.exact?.(folded) === false) refused += 1;
+      else {
+        const built = reducer.bound === undefined ? folded : reducer.bound(folded, at);
+        expect(JSON.parse(JSON.stringify(built))).toEqual(whole.state);
+      }
+    }
+    stored = whole;
+  }
+  if (stored === undefined) throw new Error("a record needs a cut");
+  return { stored, refused };
+}
+
+/** `reducer`'s answer for `query` at `now` as a session resumed from `stored` reads it. */
+function resumedRead<State, Answer, Query>(
+  reducer: SessionReducer<State, Answer, Query>,
+  entries: readonly HostEntry[],
+  branch: readonly HostEntry[],
+  stored: StoredRecord,
+  now: number,
+  query: Query
+): Answer {
+  const state = JSON.parse(JSON.stringify(stored.state)) as State;
+  const onPath = new Set(branch.map((entry) => entry.id));
+  foldFrom(reducer as SessionReducer<State, unknown, never>, state, entries, onPath, stored.cut);
+  return reducer.read(state, now, query);
+}
+
+describe("records built on the record before are those built from every entry unless exact refuses them, and resumed reads answer as full reads", () => {
+  const sessions = [1, 2, 3].map((seed) => envoyTraffic(seed, 3_000, 10));
+  /** Across every session: how many records `exact` refused, and how many resumed reads answered
+   *  (each equal to the full read's answer) rather than fenced. */
+  const across = <State, Answer, Query>(
+    reducer: SessionReducer<State, Answer, Query>,
+    asked: (session: (typeof sessions)[number]) => { query: Query; expected: Answer }
+  ) => {
+    let refusals = 0;
+    let answered = 0;
+    for (const session of sessions) {
+      const { entries, branch, cuts, now } = session;
+      const { query, expected } = asked(session);
+      const { stored, refused } = recordsAcross(
+        reducer as SessionReducer<State, unknown, never>,
+        entries,
+        branch,
+        cuts
+      );
+      refusals += refused;
+      expect(fullAnswer(reducer, entries, branch, now, query)).toEqual(expected);
+      let answer: Answer;
+      try {
+        answer = resumedRead(reducer, entries, branch, stored, now, query);
+      } catch (error) {
+        if (!(error instanceof Fence)) throw error;
+        continue;
+      }
+      answered += 1;
+      expect(answer).toEqual(expected);
+    }
+    return { refusals, answered };
+  };
+
+  // A notice held again and an event shown again after their bound dropped them make the records
+  // `exact` refuses; every other record is built on the one before. A card id written again after
+  // the bound dropped it refuses nothing: card reads' filter holds every card id shown, so the
+  // record built on the one before is the one built from every entry.
+  test("held notices", () => {
+    const { refusals } = across(heldNotices, ({ entries }) => ({
+      query: undefined,
+      expected: heldReplayNotices(entries),
+    }));
+    expect(refusals).toBeGreaterThan(0);
+    expect(refusals).toBeLessThan(3 * 10);
+  });
+
+  test("card times", () => {
+    const events = Array.from({ length: 100 }, (_, index) => eventId(2_900 + index));
+    const { refusals, answered } = across(cardTimesReducer(fence), ({ branch }) => ({
+      query: events,
+      expected: cardTimes(branch, events),
+    }));
+    expect(refusals).toBeGreaterThan(0);
+    expect(refusals).toBeLessThan(3 * 10);
+    expect(answered).toBeGreaterThan(0);
+  });
+
+  test("card reads", () => {
+    const cards = new Set([
+      ...Array.from({ length: 24 }, (_, index) => `card-${2_976 + index}`),
+      "card-unwritten",
+    ]);
+    const owed = new Set(["card-2990", "card-2991"]);
+    const { refusals, answered } = across(cardReadsReducer(fence), ({ branch }) => ({
+      query: { cards, owed },
+      expected: unreadCards(branch, cards, owed),
+    }));
+    expect(refusals).toBe(0);
+    expect(answered).toBe(3);
+  });
+
+  test("replay ledger", async () => {
+    let waited = 0;
+    for (const { entries, branch, cuts, now } of sessions) {
+      const ledger = replayLedgerReducer(fence);
+      const { stored, refused } = recordsAcross(ledger, entries, branch, cuts);
+      expect(refused).toBe(0);
+      const whole = replaySnapshot(entries, now);
+      expect(restored(fullAnswer(ledger, entries, branch, now, "whole"), now)).toEqual(
+        restored(whole, now)
+      );
+      expect(resumedRead(ledger, entries, branch, stored, now, "state")).toEqual({
+        state: whole.state,
+        ledger: [],
+      });
+      const read = resumedRead(ledger, entries, branch, stored, now, "restore");
+      const frames = framesOf(whole);
+      const expected = await ledgerAnswers(whole, whole, frames, now);
+      const actual = await ledgerAnswers(read, whole, frames, now);
+      expect(actual.answers).toEqual(expected.answers);
+      expect(actual.loads).toBe(actual.waited > 0 ? 1 : 0);
+      waited += actual.waited;
+    }
+    expect(waited).toBeGreaterThan(0);
+  });
+});
+
+test("the replay state read answers the newest state where the whole read fences", () => {
+  const { entries, branch, cuts, now } = envoyTraffic(4, 1_500, 10);
+  const reducer = replayLedgerReducer(fence);
+  expect(() => resumedAcross(reducer, entries, branch, "whole", cuts, now)).toThrow(Fence);
+  expect(resumedAcross(reducer, entries, branch, "state", cuts, now)).toEqual({
+    state: replaySnapshot(entries, now).state,
+    ledger: [],
+  });
+});
+
+test("card times drop whole events past the newest 128, and droppedThrough covers every dropped row", () => {
+  const recent = START + 400 * HOUR;
+  const rows: Record<string, unknown>[] = [];
+  for (let index = 0; index < 140; index++) {
+    const event = `event-${index}`;
+    rows.push(
+      { type: "custom_message", customType: ENVOY_MESSAGE, details: { event_id: event } },
+      custom(REPLAY_DELIVERED_ENTRY, { event_id: event, at: recent + index * 60_000 }),
+      custom(CARD_DELIVERED_ENTRY, { event_id: event, at: recent + index * 60_000 })
+    );
+  }
+  // The cut, then a clock difference measured later for the newest dropped event's delivery, at
+  // that delivery's own time: late, as a full read reads it.
+  rows.push({ type: "custom", customType: "cut" });
+  rows.push(
+    custom(CARD_DELIVERED_ENTRY, {
+      event_id: "event-11",
+      at: recent + 11 * 60_000,
+      clock_offset: 40,
+    })
+  );
+  const entries = history(rows);
+  const reducer = cardTimesReducer(fence);
+  const builtAt = Date.parse(String(entries[420]?.timestamp));
+  const onPath = new Set(entries.map((entry) => entry.id));
+  const stored = storedState(reducer, entries, onPath, "m420", builtAt);
+  if (!reducer.validate(stored.state)) throw new Error("card times refused their bounded state");
+  const kept = new Set(stored.state.deliveries.map(([event]) => event));
+  expect(kept.size).toBe(128);
+  expect([...kept].some((event) => ["event-0", "event-11"].includes(event))).toBe(false);
+  expect(stored.state.droppedThrough).toBeGreaterThanOrEqual(recent + 11 * 60_000);
+
+  const query = ["event-11"];
+  expect(cardTimes(entries, query).recorded.get("event-11")?.lateOffset).toBe(true);
+  expect(fullAnswer(reducer, entries, entries, RESUME, query)).toEqual(cardTimes(entries, query));
+  expect(() => resumedAcross(reducer, entries, entries, query, ["m420"], builtAt)).toThrow(Fence);
+  const folded = foldFrom(reducer, stored.state, entries, onPath, "m420");
+  expect(reducer.exact?.(folded)).toBe(false);
+});
+
+test("a hold again of a notice the handed filter may hold fences its read, and exact refuses the state", () => {
+  const rows: Record<string, unknown>[] = [];
+  for (let index = 0; index < 20; index++) {
+    rows.push(
+      custom(REPLAY_NOTICE_ENTRY, { id: `n-${index}`, content: `gap ${index}` }),
+      custom(REPLAY_NOTICE_ENTRY, { id: `n-${index}`, handed: true })
+    );
+  }
+  rows.push({ type: "custom", customType: "cut" });
+  rows.push(custom(REPLAY_NOTICE_ENTRY, { id: "n-1", content: "again" }));
+  rows.push(custom(REPLAY_NOTICE_ENTRY, { id: "n-new", content: "new" }));
+  const entries = history(rows);
+  expect(heldReplayNotices(entries)).toEqual([{ id: "n-new", content: "new" }]);
+  expect(fullAnswer(heldNotices, entries, entries, RESUME, undefined)).toEqual(
+    heldReplayNotices(entries)
+  );
+  const onPath = new Set(entries.map((entry) => entry.id));
+  const stored = storedState(heldNotices, entries, onPath, "m40", RESUME);
+  if (!heldNotices.validate(stored.state)) throw new Error("held notices refused their state");
+  const folded = foldFrom(heldNotices, stored.state, entries, onPath, "m40");
+  expect(heldNotices.exact?.(folded)).toBe(false);
+  expect(() => heldNotices.read(folded, RESUME, undefined)).toThrow(Fence);
+});
+
+test("a held notice the handed filter may hold is never taken as handed", () => {
+  const state = heldNotices.init();
+  state.dropped = withDropped("", ["n-held"], 1 << 13);
+  const hold = {
+    id: "m0",
+    type: "custom",
+    customType: REPLAY_NOTICE_ENTRY,
+    data: { id: "n-held", content: "gap" },
+  };
+  heldNotices.step(state, hold, { onPath: true });
+  expect(heldReplayNotices([hold])).toEqual([{ id: "n-held", content: "gap" }]);
+  expect(() => heldNotices.read(state, RESUME, undefined)).toThrow(Fence);
+  expect(heldNotices.exact?.(state)).toBe(false);
+});
+
+test("encoded states stay under fixed bounds as a session grows tenfold", () => {
+  const encoded = (state: unknown) =>
+    Buffer.from(Bun.zstdCompressSync(Buffer.from(JSON.stringify(state)))).toString("base64").length;
+  const bounds: [SessionReducer<unknown, unknown, never>, number][] = [
+    [replayLedgerReducer(fence), 48 * 1024],
+    [heldNotices, 4 * 1024],
+    [cardTimesReducer(fence), 24 * 1024],
+    [cardReadsReducer(fence), 24 * 1024],
+  ];
+  // Three days, then thirty, of a card each two minutes.
+  for (const cards of [2_160, 21_600]) {
+    const { entries, branch } = envoyTraffic(5, cards, 2);
+    const onPath = new Set(branch.map((entry) => entry.id));
+    const last = branch.at(-1);
+    const builtAt = Date.parse(String(last?.timestamp));
+    for (const [reducer, bound] of bounds) {
+      const size = encoded(storedState(reducer, entries, onPath, String(last?.id), builtAt).state);
+      expect(size).toBeLessThan(bound);
+    }
+  }
+});
+
+// A card the stream shows again is shown within 72 hours, so card times and card reads forget the
+// keys in their filters once those are 72 hours old: the keys a filter holds, and so how often a
+// new event or card reads as held, stay those of 72 hours of traffic however long the session runs.
+test("card times and card reads hold the keys of 72 hours of traffic only", () => {
+  const perDay = 300;
+  // Thirty days at about 300 cards a day.
+  const { entries, branch } = envoyTraffic(6, 30 * perDay, (24 * 60) / perDay);
+  const onPath = new Set(branch.map((entry) => entry.id));
+  const last = branch.at(-1);
+  const builtAt = Date.parse(String(last?.timestamp));
+  // 72 hours, the part of a slice that straddles their start, and an hour for a row dated before
+  // its card: at most the cards of the 82 hours before the record.
+  const recent = branch.filter(
+    (entry) =>
+      entry.type === "custom_message" && Date.parse(String(entry.timestamp)) > builtAt - 82 * HOUR
+  ).length;
+  const reducers: SessionReducer<{ slices: DroppedSlice[] }, unknown, never>[] = [
+    cardTimesReducer(fence),
+    cardReadsReducer(fence),
+  ];
+  for (const reducer of reducers) {
+    const { state } = storedState(reducer, entries, onPath, String(last?.id), builtAt);
+    if (!reducer.validate(state)) throw new Error(`${reducer.id} refused its bounded state`);
+    const held = state.slices.reduce((sum, [, count]) => sum + count, 0);
+    expect(held).toBeGreaterThan(0);
+    expect(held).toBeLessThanOrEqual(recent);
+    expect(state.slices.length).toBeLessThanOrEqual(10);
+  }
 });

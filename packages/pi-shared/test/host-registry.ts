@@ -50,9 +50,12 @@ export function testAgentRoster(): TestAgentRef[] {
  * throws is the one the plugin under test recognizes, whichever mock won.
  */
 export class TestSessionHistoryNotLoadedError extends Error {
-  constructor(operation: string) {
+  readonly pastBound: boolean;
+
+  constructor(operation: string, pastBound = false) {
     super(`Cannot ${operation}: the session's older entries are not loaded`);
     this.name = "SessionHistoryNotLoadedError";
+    this.pastBound = pastBound;
   }
 }
 

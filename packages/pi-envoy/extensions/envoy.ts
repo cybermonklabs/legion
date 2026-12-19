@@ -79,6 +79,7 @@ import {
   type DeliveryLedger,
   envoyNoticeText,
   failureNoticeFields,
+  type LedgerSnapshot,
   ledgerIdentity,
   releasedOnResume,
   storedText,
@@ -296,6 +297,7 @@ import {
   REPLAY_DELIVERED_ENTRY,
   REPLAY_NOTICE_ENTRY,
   REPLAY_STATE_ENTRY,
+  replayOmissions,
 } from "../src/missed-messages";
 import { opensAsk } from "../src/opens-ask";
 import {
@@ -1432,6 +1434,25 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     for (const address of addresses) shown.add(address);
   };
 
+  // Every ledger entry of session `restoredID`, which a restore from a bounded record left out
+  // (`replayOmissions`): read once the session's older entries are loaded, and only while that
+  // session is still the one open.
+  const wholeReplayLedger = async (
+    manager: SessionContext["sessionManager"],
+    restoredID: string
+  ): Promise<LedgerSnapshot> => {
+    const reading = readHistory(
+      manager,
+      () => readReducer(manager, SESSION_REDUCERS.replay, "whole"),
+      "pi-envoy replay ledger"
+    );
+    const whole = reading instanceof Promise ? await reading : reading;
+    if (!sessionOpen(restoredID)) {
+      throw new Error(`session ${restoredID} is no longer open to read its replay ledger`);
+    }
+    return whole;
+  };
+
   const restoreLocalSessionState = (
     context: SessionContext,
     starting = false
@@ -1446,7 +1467,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         const { pictures } = live;
         return {
           managed: readReducer(manager, SESSION_REDUCERS.managed, undefined),
-          replay: readReducer(manager, SESSION_REDUCERS.replay, undefined),
+          replay: readReducer(manager, SESSION_REDUCERS.replay, "restore"),
           notices: readReducer(manager, SESSION_REDUCERS.notices, undefined),
           pictures,
           // The branch move the session's ring observes, read against the same live view.
@@ -1514,9 +1535,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     bindStreamRuntimeContext(context);
     // The delivery ledger, from every entry of the session file as handled attempts are: what
     // this session was shown, on any branch, with the cards the host wrote, and the topics it
-    // follows. The notices it records held and not handed, which a
+    // follows; a frame of what a bounded record left out is answered once every entry is read.
+    // The notices it records held and not handed, which a
     // restart or a session change cut short, are held again for the first settled heartbeat.
-    ledger?.restore(restored.replay);
+    const restoredID = sessionID;
+    const omitted = restored.replay.omitted;
+    ledger?.restore(
+      restored.replay,
+      omitted === undefined
+        ? undefined
+        : replayOmissions(omitted, () => wholeReplayLedger(manager, restoredID))
+    );
     unwritten.requeueNotices(restored.notices);
     // The pictures the live context of the transcript the session is now on already shows (a
     // fork's, a handoff's, a resume's, a restart's) are in the history every request sends, so
@@ -3144,11 +3173,31 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         return settleMovedBtw(owner, relayed, replyToMovedBtw(session, btw, btwFile));
       }
     }
+    // An in-memory claim cannot see a frame written before this process restored the transcript.
+    // A ledger restored from a bounded record answers a frame that record left out only once
+    // every entry is read (`DeliveryLedger.delivered`): before the claim or any other effect.
+    let written = false;
+    if (!rendered.skip && identity !== undefined && ledger !== undefined) {
+      const known = ledger.delivered(identity);
+      if (known instanceof Promise) {
+        try {
+          written = await known;
+        } catch (error) {
+          logger.warn("envoy: could not read the replay ledger for a frame; it comes again", {
+            error: messageFor(error),
+          });
+          relayed.nak("other");
+          return;
+        }
+        if (!relayOpen(owner)) {
+          relayed.nak(closedRelayRefusal());
+          return;
+        }
+      } else written = known;
+    }
     const held = rendered.skip ? undefined : delivered.claim(identity);
     const claim = held === undefined ? undefined : createRelayDeliveryClaim(owner, relayed, held);
-    // An in-memory claim cannot see a frame written before this process restored the transcript.
-    const repeat =
-      held !== undefined && identity !== undefined && ledger?.delivered(identity) === true;
+    const repeat = held !== undefined && written;
     // Keep a live BTW on the closing relay's list until it can start its side turn.
     const returnBtw =
       held !== undefined && !repeat && btw !== undefined && btwFile !== undefined && !relayed.late
@@ -4197,15 +4246,20 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       ledger: {
         liveFailed: ledger.liveFailed,
         delivered: (identity) => {
-          if (!ledger.delivered(identity)) return false;
-          if (identity.source !== "dispatch" || identity.event_id === undefined) return true;
           // A live BTW records its event just before the side turn. If closure won while that
           // write was finishing, the returned frame must still wait for Dispatch's refusal.
-          try {
-            return readMovedBtw(movedBtwFile(id, `event:${identity.event_id}`)) !== "pending";
-          } catch {
-            return false; // Let deliver read the receipt before answering the frame.
-          }
+          const settledBtw = (): boolean => {
+            if (identity.source !== "dispatch" || identity.event_id === undefined) return true;
+            try {
+              return readMovedBtw(movedBtwFile(id, `event:${identity.event_id}`)) !== "pending";
+            } catch {
+              return false; // Let deliver read the receipt before answering the frame.
+            }
+          };
+          const known = ledger.delivered(identity);
+          return known instanceof Promise
+            ? known.then((seen) => seen && settledBtw())
+            : known && settledBtw();
         },
       },
       host: {
@@ -4679,7 +4733,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const requireWholeBranch = (manager: SessionContext["sessionManager"]): void => {
     if (manager.isHistoryLoaded?.() === false) {
       throw historyFence(
-        "read pi-envoy agent stream order (the whole branch a viewer's arm reads)"
+        "read pi-envoy agent stream order (the whole branch a viewer's arm reads)",
+        false
       );
     }
   };
@@ -6617,8 +6672,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const state =
       activeSessionContext === undefined
         ? undefined
-        : readReducer(activeSessionContext.sessionManager, SESSION_REDUCERS.replay, undefined)
-            .state;
+        : readReducer(activeSessionContext.sessionManager, SESSION_REDUCERS.replay, "state").state;
     const remembered = rememberedTopics(state?.topics);
     const own = new Set(remembered);
     const agentSubject = legacyAgentSubject(sessionID);
@@ -8136,14 +8190,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       };
       // Every pure query lifts its owning manager's fence. After any load all readers run again.
       const messages = await withSessionAnswers(queryMessages, {
-        branch: (messages, position) => {
+        branch: (messages, position, listed) => {
           const manager = context.sessionManager;
           return readHistory(
             manager,
             () =>
               manager.getSessionId() !== id
                 ? undefined
-                : readReducer(manager, SESSION_REDUCERS.answers, { messages, position }),
+                : readReducer(manager, SESSION_REDUCERS.answers, { messages, position, listed }),
             "pi-envoy answer anchors and Stop withdrawals"
           );
         },

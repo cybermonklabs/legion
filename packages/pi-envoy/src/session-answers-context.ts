@@ -34,9 +34,20 @@ import {
 import { customEntries, customEntryData } from "@legion/pi-shared/custom-entry";
 import {
   DROPPED_KEYS_FORMAT,
+  DROPPED_MESSAGE_KEYS_FORMAT,
+  DROPPED_POSITIONS_FORMAT,
+  type DroppedMessageKeys,
+  type DroppedPositions,
   isDroppedKeys,
+  isDroppedMessageKeys,
+  isDroppedPositions,
   mayHaveDropped,
+  mayHaveDroppedMessageKey,
+  mayHaveDroppedPosition,
+  NO_DROPPED_MESSAGE_KEYS,
   withDropped,
+  withDroppedMessageKeys,
+  withDroppedPositions,
 } from "@legion/pi-shared/dropped-keys";
 import type { HistoryFence, HostEntry, SessionReducer } from "@legion/pi-shared/pi-types";
 import { pushRow, rowAt } from "./keyed-rows";
@@ -95,7 +106,8 @@ export interface AnswersOnBranch {
   readonly position: BranchPosition;
   readonly records: readonly AnswersSent[];
   readonly withdrawn: ReadonlySet<string>;
-  /** Target identities and final outcomes from all lists, including unanchored records. */
+  /** The target identity and final outcome every list of the branch, anchored or not, gives
+   *  each Dispatch id the decision checks (`factIds`), by id; absent where it checks none. */
   readonly targeted?: readonly TargetFact[];
 }
 
@@ -105,16 +117,20 @@ function anchoredIn(messages: readonly unknown[], records: readonly AnswersSent[
   return records.filter((record) => keys.has(record.after));
 }
 
-/** Independent full-history reference for the answers reducer. */
+/** Independent full-history reference for the answers reducer, read for `messages` and the
+ *  message ids the request's read lists (`AnswersQuery.listed`). */
 export function onWholeBranch(
   branch: readonly unknown[],
-  messages: readonly unknown[]
+  messages: readonly unknown[],
+  listed?: readonly string[] | "every"
 ): AnswersOnBranch {
   const records = customEntries(branch, ANSWERS_SENT_ENTRY).filter(isAnswersSent);
-  const targeted = targetFacts(records);
+  const anchored = anchoredIn(messages, records);
+  const targeted =
+    listed === undefined ? [] : factsOf(targetFacts(records), factIds(anchored, listed));
   return {
     position: branchPosition(messages, branch),
-    records: anchoredIn(messages, records),
+    records: anchored,
     withdrawn: withdrawnMessages(branch),
     ...(targeted.length === 0 ? {} : { targeted }),
   };
@@ -136,6 +152,48 @@ function targetFacts(records: readonly AnswersSent[]): TargetFact[] {
     }
   }
   return [...facts].map(([id, ended]) => ({ id, ended }));
+}
+
+/** The Dispatch ids of the message items `snapshot` lists. */
+function listedMessages(snapshot: SessionAnswersSnapshot | undefined): string[] {
+  return (snapshot?.items ?? []).flatMap((item) => (item.kind === "message" ? [item.id] : []));
+}
+
+/**
+ * The Dispatch ids whose target facts a request's decision checks (`takeGate`): `listed`, those of
+ * its own read, which a legacy record's stand-in (`standIn`) carries too, and those of every
+ * message each of `records`, the anchored ones, lists, by its snapshot (`markedTargeted`) or its
+ * words (`takenSent`); every id (`"every"`) where `listed` asks for every one, or where one of the
+ * records is a list with neither, which `takenSent` checks against every target of the branch.
+ */
+function factIds(
+  records: readonly AnswersSent[],
+  listed: readonly string[] | "every"
+): ReadonlySet<string> | "every" {
+  if (listed === "every") return "every";
+  const ids = new Set(listed);
+  for (const sent of records) {
+    if (sent.snapshot !== undefined) {
+      for (const id of listedMessages(sent.snapshot)) ids.add(id);
+    } else if (sent.words !== undefined) {
+      for (const word of sent.words) {
+        const item = decodeSessionAnswerWord(word);
+        if (item?.kind === "message" && item.id !== undefined) ids.add(item.id);
+      }
+    } else if (isList(sent.blocks[0])) {
+      return "every";
+    }
+  }
+  return ids;
+}
+
+/** The facts of `facts` that `ids` names, as an answer gives them: by id, whatever order the
+ *  facts were kept in. */
+function factsOf(facts: readonly TargetFact[], ids: ReadonlySet<string> | "every"): TargetFact[] {
+  return facts
+    .filter((fact) => ids === "every" || ids.has(fact.id))
+    .map(({ id, ended }) => ({ id, ended }))
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
 /** These requests have their own conversation, not a new row in the main live view. */
@@ -964,17 +1022,20 @@ export interface SessionAnswersRequest {
    *  undefined once the host is on another session than the one the request was built from
    *  (`id`), whose branch holds none of this request's answers messages. `withSessionAnswers`
    *  reads it before anything is recorded, with `position` true, for where the request ends
-   *  (`branchPosition`; false for a request an older copy already gave its list), and again after
-   *  the read, with `position` false, once every earlier request of the session has
-   *  decided, for every answers message an earlier request of the session sent
-   *  (`ANSWERS_SENT_ENTRY`). Undefined means the host left this session, so only then does the
-   *  request use its first branch read. A read needing older entries either throws the canonical
-   *  fence synchronously or returns the `readHistory` promise that loads them on its manager.
-   *  After any load, both branch and withdrawal reads run again before the decision; Dispatch's
-   *  read and every decision effect run only once. */
+   *  (`branchPosition`; false for a request an older copy already gave its list), with every
+   *  target fact (`listed` `"every"`), and again after the read, with `position` false and
+   *  `listed`, the Dispatch ids of the message items the read lists (`AnswersQuery.listed`), once
+   *  every earlier request of the session has decided, for every answers message an earlier
+   *  request of the session sent (`ANSWERS_SENT_ENTRY`) and the target facts its decision checks.
+   *  Undefined means the host left this session, so only then does the request decide from its
+   *  first branch read, whose target facts cover whatever the read lists. A read needing older
+   *  entries either throws the canonical fence synchronously or returns the `readHistory` promise
+   *  that loads them on its manager. After any load, both branch and withdrawal reads run again
+   *  before the decision; Dispatch's read and every decision effect run only once. */
   readonly branch: (
     messages: readonly unknown[],
-    position: boolean
+    position: boolean,
+    listed?: readonly string[] | "every"
   ) => AnswersOnBranch | undefined | Promise<AnswersOnBranch | undefined>;
   /** A task subagent reads its parent's Stop state through that parent's history manager.
    *  Undefined selects this conversation's withdrawals. A pending load delays the decision,
@@ -1159,7 +1220,7 @@ function withAnswersContext(
   }
   const reading = skipped
     ? NO_BRANCH
-    : request.branch(legacy ? messages.slice(0, -1) : messages, !legacy);
+    : request.branch(legacy ? messages.slice(0, -1) : messages, !legacy, "every");
   if (reading instanceof Promise) {
     return reading.then(() => withAnswersContext(messages, request, older));
   }
@@ -1290,7 +1351,7 @@ function decideAfterRead(
   const retry = () => decideAfterRead(messages, initial, carried, request, previous, older);
   const withdrawals = request.withdrawals?.();
   if (withdrawals instanceof Promise) return withdrawals.then(retry);
-  const reading = request.branch(messages, false);
+  const reading = request.branch(messages, false, listedMessages(carried?.snapshot));
   if (reading instanceof Promise) return reading.then(retry);
   const branch = reading ?? initial;
   const ids = targetedIds(branch, carried);
@@ -1350,7 +1411,7 @@ async function placedLegacy(
   const finish = (): unknown[] | undefined | Promise<unknown[] | undefined> => {
     const withdrawals = request.withdrawals?.();
     if (withdrawals instanceof Promise) return withdrawals.then(finish);
-    const reading = request.branch(clean, false);
+    const reading = request.branch(clean, false, listedMessages(snapshot));
     if (reading instanceof Promise) return reading.then(finish);
     const branch = reading ?? initial;
     const withdrawn =
@@ -1415,59 +1476,54 @@ interface AnswerMessagePosition {
   call: string;
 }
 
-interface AnswersState {
-  messages: AnswerMessagePosition[];
-  records: AnswersSent[];
-  /** The failed calls a retained `toolResult` position names, and those met since the cut. */
-  failedCalls: string[];
-  /** The positions a bound dropped (`positionKey`). */
-  droppedPositions: string;
-  /** The anchors of the answers records (`anchorKey`) and the failed calls (`callKey`) a bound
-   *  dropped: both few, and kept apart from the many positions so a request's anchors rarely
-   *  meet a false positive. */
-  droppedRecords: string;
-  uncertainPositions: boolean;
-  /** Complete outstanding ids, or an empty list plus a fence after the storage bound overflowed. */
-  withdrawn: string[];
-  withdrawalsDropped: boolean;
-  targeted: TargetFact[];
-  targetsDropped: boolean;
+/** A target fact as the state keeps it: `uncertain` where its id was met again while a target
+ *  the record dropped may have held it, so `ended` may lack an outcome the dropped fact held. */
+interface TargetRow extends TargetFact {
+  readonly uncertain?: true;
 }
 
-/** What a request reads of the answers reducer: its `messages`, and whether it needs where the
- *  last of them sits on the branch (`position`); an answer read without it holds `absent` there,
- *  which no caller reads. */
+interface AnswersState {
+  /** The positions, answers records and failed calls met since the cut: a record keeps none. */
+  messages: AnswerMessagePosition[];
+  records: AnswersSent[];
+  failedCalls: string[];
+  droppedPositions: DroppedPositions[];
+  /** A dropped position held a value JSON does not keep, or its roles passed their bound. */
+  uncertainPositions: boolean;
+  droppedAnchors: DroppedMessageKeys;
+  droppedCalls: string;
+  /** Complete outstanding ids, or an empty list plus a fence once they passed their bound. */
+  withdrawn: string[];
+  withdrawalsDropped: boolean;
+  /** The outstanding ids passed their id or byte bound at some entry; never cleared, so a fold
+   *  from every entry and one on a record agree on `withdrawalsDropped`. */
+  withdrawalsOverflowed: boolean;
+  /** The newest mentioned last. */
+  targeted: TargetRow[];
+  /** A bound dropped a target fact. */
+  targetsDropped: boolean;
+  /** Every target id a bound met once one was dropped, kept or not: the same filter whichever
+   *  records the facts were dropped at. */
+  seenTargets: string;
+}
+
+/** What a request reads of the answers reducer: its `messages`; whether it needs where the last
+ *  of them sits on the branch (`position`), which an answer read without it holds `absent`, which
+ *  no caller reads; and `listed`, the Dispatch ids of the message items the request's own read
+ *  lists, or `"every"` for every target fact, for a read that decides takes, whose answer gives
+ *  `targeted` (`factIds`). */
 export interface AnswersQuery {
   readonly messages: readonly unknown[];
   readonly position: boolean;
+  readonly listed?: readonly string[] | "every";
 }
 
-/** The position keys kept in a record. This is a storage bound, not a reader limit: a query
- *  naming a dropped key loads full history. */
-const POSITION_KEYS_KEPT = 128;
-const ANSWER_RECORDS_KEPT = 32;
-// Leave room for other reducers and encoding overhead within a normal 256 KiB resume record.
-// Full snapshots remain intact; a query anchoring any record outside this suffix fences.
-const ANSWER_RECORD_BYTES = 96 * 1024;
 // Two fully reserved Stop batches (100 each), with headroom; cap bytes too, since ids are opaque.
 const WITHDRAWN_IDS_KEPT = 256;
 const WITHDRAWN_IDS_BYTES = 16 * 1024;
+const TARGETS_KEPT = 256;
+const TARGET_ID_BYTES = 16 * 1024;
 
-/** Whether JSON preserves the strict-equality value the position reader compares. */
-function stablePositionValue(value: unknown): boolean {
-  return (
-    value === null ||
-    value === undefined ||
-    typeof value === "string" ||
-    typeof value === "boolean" ||
-    (typeof value === "number" && Number.isFinite(value))
-  );
-}
-
-/** The dropped-key filters' keys: a position, an answers record's anchor, a failed call. */
-const positionKey = (role: unknown, timestamp: unknown) => `${String(role)}@${String(timestamp)}`;
-const anchorKey = (after: string) => `anchor:${after}`;
-const callKey = (call: string) => `call:${call}`;
 const callIdOf = (call: string) => call;
 
 /**
@@ -1483,41 +1539,74 @@ function laterThan(state: AnswersState, found: number, fence: HistoryFence): boo
     if (message === undefined || message.failed) continue;
     if (message.role !== "toolResult") return true;
     if (rowAt(state.failedCalls, callIdOf, message.call) !== undefined) continue;
-    if (!mayHaveDropped(state.droppedRecords, callKey(message.call))) return true;
+    if (!mayHaveDropped(state.droppedCalls, message.call)) return true;
     uncertain = true;
   }
   if (uncertain) throw fence("read pi-envoy.answers (whether a call before the cut failed)");
   return false;
 }
 
+/** The target facts a read for `listed` gives with `anchored`, the records it answers: the fence
+ *  where one it gives may differ from a full read's. */
+function targetsRead(
+  state: AnswersState,
+  anchored: readonly AnswersSent[],
+  listed: readonly string[] | "every",
+  fence: HistoryFence
+): TargetFact[] {
+  const ids = factIds(anchored, listed);
+  if (ids === "every") {
+    if (state.targetsDropped) {
+      throw fence("read pi-envoy.answers (every target's outcome, after a target was dropped)");
+    }
+  } else {
+    for (const id of ids) {
+      const fact = state.targeted.find((row) => row.id === id);
+      if (
+        fact === undefined
+          ? state.targetsDropped && mayHaveDropped(state.seenTargets, id)
+          : fact.uncertain === true && !fact.ended
+      ) {
+        throw fence("read pi-envoy.answers (a target's outcome before the cut)");
+      }
+    }
+  }
+  return factsOf(state.targeted, ids);
+}
+
 /**
- * Keep bounded positions, records and Stop state. Records retain their complete snapshots, but
- * only the newest suffix fitting 32 records and 96 KiB of JSON is stored. A dropped anchor fences
- * through the same filter as a count eviction; no snapshot is reinterpreted as a legacy record.
- * Outstanding withdrawals fit in 256 ids and 16 KiB of JSON. Overflow stores only a fence flag:
- * no withdrawal read can mistake a truncated set for the full set. A full fold is never bounded,
- * so it restores every id, including later deliveries that clear a withdrawal.
- * Version 3 also keeps target identities and final outcomes, including unanchored records.
+ * A record keeps no position, answers record or failed call. Of the dropped positions it keeps
+ * each role's timestamp span (`DroppedPositions`): a request ends at the branch's last message or
+ * one not yet written, both after the cut, so only a request that ends at a pre-cut message, a
+ * reused or stamp-0 key among them, reads the history. Of the dropped records it keeps their
+ * anchors' time span and filter (`DroppedMessageKeys`), and of the failed calls a filter of their
+ * own. Outstanding withdrawals fit in 256 ids and 16 KiB of JSON; once they pass either, the
+ * record stores only a fence flag, so no withdrawal read can mistake a truncated set for the full
+ * set. Target facts keep the newest mentioned 256 ids and 16 KiB of ids, and once one was dropped
+ * a filter of every id met. A full fold is never bounded, so it answers every read.
  */
 export function answersReducer(
   fence: HistoryFence
 ): SessionReducer<AnswersState, AnswersOnBranch, AnswersQuery> {
   return {
     id: "pi-envoy.answers",
-    version: 3,
+    version: 5,
     scope: "path",
-    retains: `the newest 128 JSON-stable message positions, a fence for other position values, the newest suffix of at most 32 complete answers records and 98304 JSON bytes, failed calls those positions name, complete outstanding Stop ids and target identities/final outcomes each up to 256 ids and 16384 JSON bytes or an overflow fence, and two of ${DROPPED_KEYS_FORMAT}: older positions; older anchors and failed calls`,
+    retains: `no message position, answers record or failed call; of the dropped positions, ${DROPPED_POSITIONS_FORMAT}, or a fence for a position value JSON does not keep; of the dropped answers records' anchors, ${DROPPED_MESSAGE_KEYS_FORMAT}; ${DROPPED_KEYS_FORMAT} of the dropped failed calls; complete outstanding Stop ids, or a fence for good once they passed 256 ids or 16384 JSON bytes; target identities and final outcomes of the newest mentioned ids up to 256 ids and 16384 JSON bytes of ids, and once one was dropped ${DROPPED_KEYS_FORMAT} of every target id met`,
     init: () => ({
       messages: [],
       records: [],
       failedCalls: [],
-      droppedPositions: "",
-      droppedRecords: "",
+      droppedPositions: [],
       uncertainPositions: false,
+      droppedAnchors: NO_DROPPED_MESSAGE_KEYS,
+      droppedCalls: "",
       withdrawn: [],
       withdrawalsDropped: false,
+      withdrawalsOverflowed: false,
       targeted: [],
       targetsDropped: false,
+      seenTargets: "",
     }),
     step(state, entry: HostEntry) {
       const message = entryMessage(entry);
@@ -1539,12 +1628,16 @@ export function answersReducer(
       const record = customEntryData(entry, ANSWERS_SENT_ENTRY);
       if (isAnswersSent(record)) {
         state.records.push(record);
-        if (!state.targetsDropped) {
-          for (const fact of targetFacts([record])) {
-            const index = state.targeted.findIndex((item) => item.id === fact.id);
-            if (index === -1) state.targeted.push(fact);
-            else if (fact.ended) state.targeted[index] = fact;
-          }
+        for (const fact of targetFacts([record])) {
+          const index = state.targeted.findIndex((row) => row.id === fact.id);
+          const kept = index === -1 ? undefined : state.targeted.splice(index, 1)[0];
+          state.targeted.push(
+            kept !== undefined
+              ? { ...kept, ended: kept.ended || fact.ended }
+              : state.targetsDropped && mayHaveDropped(state.seenTargets, fact.id)
+                ? { ...fact, uncertain: true }
+                : fact
+          );
         }
       }
       const change = withdrawalChange(entry);
@@ -1557,79 +1650,66 @@ export function answersReducer(
       for (const id of change.withdrawn) {
         if (!state.withdrawn.includes(id)) state.withdrawn.push(id);
       }
-    },
-    bound(state) {
-      let uncertainPositions = state.uncertainPositions;
-      const messages = state.messages.slice(-POSITION_KEYS_KEPT).map((message) => {
-        if (stablePositionValue(message.role) && stablePositionValue(message.timestamp))
-          return message;
-        // Object identity and non-finite numbers do not survive JSON. Do not turn their match
-        // into an absent position after resume; a position query loads the original entries.
-        uncertainPositions = true;
-        return { ...message, role: undefined, timestamp: undefined };
-      });
-      // A failed call matters only to a result position a later read walks: a retained one, or
-      // one written after the cut, which may name a call that failed before it.
-      const named = new Set<string>();
-      for (const message of messages) {
-        if (message.role === "toolResult") named.add(message.call);
-      }
-      const failedCalls: string[] = [];
-      let firstRecord = state.records.length;
-      let recordBytes = 2; // JSON array brackets.
-      const oldest = Math.max(0, state.records.length - ANSWER_RECORDS_KEPT);
-      for (let index = state.records.length - 1; index >= oldest; index--) {
-        const record = state.records[index];
-        if (record === undefined) continue;
-        const bytes = Buffer.byteLength(JSON.stringify(record), "utf8");
-        const separator = firstRecord === state.records.length ? 0 : 1;
-        if (recordBytes + separator + bytes > ANSWER_RECORD_BYTES) break;
-        recordBytes += separator + bytes;
-        firstRecord = index;
-      }
-      const dropped = state.records.slice(0, firstRecord).map((record) => anchorKey(record.after));
-      for (const call of state.failedCalls) {
-        if (named.has(call)) failedCalls.push(call);
-        else dropped.push(callKey(call));
-      }
-      const withdrawalsDropped =
-        state.withdrawalsDropped ||
+      state.withdrawalsOverflowed ||=
         state.withdrawn.length > WITHDRAWN_IDS_KEPT ||
         Buffer.byteLength(JSON.stringify(state.withdrawn), "utf8") > WITHDRAWN_IDS_BYTES;
-      const targetsDropped =
-        state.targetsDropped ||
-        state.targeted.length > WITHDRAWN_IDS_KEPT ||
-        Buffer.byteLength(JSON.stringify(state.targeted), "utf8") > WITHDRAWN_IDS_BYTES;
+    },
+    bound(state) {
+      const positions = state.uncertainPositions
+        ? undefined
+        : withDroppedPositions(state.droppedPositions, state.messages);
+      const withdrawalsDropped = state.withdrawalsDropped || state.withdrawalsOverflowed;
+      // Ids' bytes alone, not each fact's JSON, so an outcome that ends later keeps the same
+      // facts whether the record is built on the previous one or from every entry.
+      let firstTarget = state.targeted.length;
+      let targetBytes = 0;
+      const oldest = Math.max(0, state.targeted.length - TARGETS_KEPT);
+      for (let index = state.targeted.length - 1; index >= oldest; index--) {
+        const bytes = Buffer.byteLength(JSON.stringify(state.targeted[index]?.id), "utf8");
+        if (targetBytes + bytes > TARGET_ID_BYTES) break;
+        targetBytes += bytes;
+        firstTarget = index;
+      }
+      const targetsDropped = state.targetsDropped || firstTarget > 0;
       return {
-        messages,
-        uncertainPositions,
-        records: state.records.slice(firstRecord),
-        failedCalls,
-        droppedPositions: withDropped(
-          state.droppedPositions,
-          state.messages
-            .slice(0, -POSITION_KEYS_KEPT)
-            .map((message) => positionKey(message.role, message.timestamp))
+        messages: [],
+        records: [],
+        failedCalls: [],
+        droppedPositions: positions ?? [],
+        uncertainPositions: positions === undefined,
+        droppedAnchors: withDroppedMessageKeys(
+          state.droppedAnchors,
+          state.records.map((record) => record.after)
         ),
-        droppedRecords: withDropped(state.droppedRecords, dropped),
+        droppedCalls: withDropped(state.droppedCalls, state.failedCalls),
         withdrawn: withdrawalsDropped ? [] : [...state.withdrawn],
         withdrawalsDropped,
-        targeted: targetsDropped ? [] : [...state.targeted],
+        withdrawalsOverflowed: state.withdrawalsOverflowed,
+        // An ended outcome is the merge of every mention whatever a dropped fact held.
+        targeted: state.targeted
+          .slice(firstTarget)
+          .map((row) => (row.uncertain === true && row.ended ? { id: row.id, ended: true } : row)),
         targetsDropped,
+        seenTargets: targetsDropped
+          ? withDropped(
+              state.seenTargets,
+              state.targeted.map((row) => row.id)
+            )
+          : "",
       };
     },
+    // A dropped target met again with no ended outcome may have lost the one the dropped fact
+    // held, which a fold from every entry merges in.
+    exact: (state) => !state.targeted.some((row) => row.uncertain === true && !row.ended),
     read(state, _now, query) {
       if (state.withdrawalsDropped) {
         throw fence(
           "read pi-envoy.answers (Stop withdrawals exceeded the stored id or byte bound)"
         );
       }
-      if (state.targetsDropped) {
-        throw fence("read pi-envoy.answers (target metadata exceeded the stored id or byte bound)");
-      }
       for (const message of query.messages) {
-        if (mayHaveDropped(state.droppedRecords, anchorKey(messageKey(message)))) {
-          throw fence("read pi-envoy.answers (an answer anchor before its retained records)");
+        if (mayHaveDroppedMessageKey(state.droppedAnchors, messageKey(message))) {
+          throw fence("read pi-envoy.answers (an answer anchor before the cut)");
         }
       }
       let position: BranchPosition = { at: "absent" };
@@ -1651,22 +1731,23 @@ export function answersReducer(
           position = laterThan(state, found, fence)
             ? { at: "before" }
             : { at: "last", tip: state.messages.at(-1)?.id ?? "" };
-        } else if (mayHaveDropped(state.droppedPositions, positionKey(last.role, last.timestamp))) {
-          throw fence("read pi-envoy.answers (a request position before its retained positions)");
+        } else if (mayHaveDroppedPosition(state.droppedPositions, last.role, last.timestamp)) {
+          throw fence("read pi-envoy.answers (a request position before the cut)");
         }
       }
+      const records = anchoredIn(query.messages, state.records);
+      const targeted =
+        query.listed === undefined ? [] : targetsRead(state, records, query.listed, fence);
       return {
         position,
-        records: anchoredIn(query.messages, state.records),
+        records,
         withdrawn: new Set(state.withdrawn),
-        ...(state.targeted.length === 0 ? {} : { targeted: state.targeted }),
+        ...(targeted.length === 0 ? {} : { targeted }),
       };
     },
     validate: (state): state is AnswersState =>
       typeof state === "object" &&
       state !== null &&
-      "uncertainPositions" in state &&
-      typeof state.uncertainPositions === "boolean" &&
       "messages" in state &&
       Array.isArray(state.messages) &&
       state.messages.every(
@@ -1686,13 +1767,19 @@ export function answersReducer(
       "failedCalls" in state &&
       isTexts(state.failedCalls) &&
       "droppedPositions" in state &&
-      isDroppedKeys(state.droppedPositions) &&
-      "droppedRecords" in state &&
-      isDroppedKeys(state.droppedRecords) &&
+      isDroppedPositions(state.droppedPositions) &&
+      "uncertainPositions" in state &&
+      typeof state.uncertainPositions === "boolean" &&
+      "droppedAnchors" in state &&
+      isDroppedMessageKeys(state.droppedAnchors) &&
+      "droppedCalls" in state &&
+      isDroppedKeys(state.droppedCalls) &&
       "withdrawn" in state &&
       isTexts(state.withdrawn) &&
       "withdrawalsDropped" in state &&
       typeof state.withdrawalsDropped === "boolean" &&
+      "withdrawalsOverflowed" in state &&
+      typeof state.withdrawalsOverflowed === "boolean" &&
       "targeted" in state &&
       Array.isArray(state.targeted) &&
       state.targeted.every(
@@ -1702,10 +1789,13 @@ export function answersReducer(
           "id" in item &&
           typeof item.id === "string" &&
           "ended" in item &&
-          typeof item.ended === "boolean"
+          typeof item.ended === "boolean" &&
+          (!("uncertain" in item) || item.uncertain === true)
       ) &&
       "targetsDropped" in state &&
-      typeof state.targetsDropped === "boolean",
+      typeof state.targetsDropped === "boolean" &&
+      "seenTargets" in state &&
+      isDroppedKeys(state.seenTargets),
   };
 }
 

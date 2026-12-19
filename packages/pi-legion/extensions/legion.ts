@@ -96,12 +96,7 @@ import { createModelFallback } from "../src/model-fallback";
 import { RepositorySkills } from "../src/repository-skills";
 import { SkillCollections, sessionSkills } from "../src/role-skills";
 import { sessionActivityPeriodMs } from "../src/session-activity-period";
-import {
-  LEGION_UNCARRIED,
-  legionSessionReducers,
-  PHASE_STALL,
-  WORKSPACE_NOTICES,
-} from "../src/session-reducers";
+import { LEGION_UNCARRIED, legionSessionReducers, PHASE_STALL } from "../src/session-reducers";
 import { applySessionTitle, legionSessionTitle } from "../src/session-title";
 import { controllerProcess, daemonLaunchedController } from "../src/slack-channels";
 import { createStallAborter } from "../src/stall-abort";
@@ -1031,7 +1026,7 @@ export default function legionExtension(pi: PiApi): void {
     if (notice === undefined) return undefined;
     const checking = readHistory(
       context.sessionManager,
-      () => readReducer(context.sessionManager, WORKSPACE_NOTICES, notice.id),
+      () => readReducer(context.sessionManager, reducers.notices, notice.id),
       "pi-legion workspace notice"
     );
     if (checking instanceof Promise ? await checking : checking) return undefined;

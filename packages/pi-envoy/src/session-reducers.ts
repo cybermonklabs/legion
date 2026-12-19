@@ -7,7 +7,7 @@ import { COMMAND_RECEIPT_ENTRY, commandReceiptsReducer } from "./dispatch-comman
 import {
   CONSUMER_STATE,
   CONSUMER_STATE_ENTRY,
-  HELD_NOTICES,
+  heldNoticesReducer,
   REPLAY_DELIVERED_ENTRY,
   REPLAY_NOTICE_ENTRY,
   REPLAY_STATE_ENTRY,
@@ -66,7 +66,7 @@ export function envoySessionReducers(fence: HistoryFence) {
     handled: handledAttemptsReducer(fence),
     commands: commandReceiptsReducer(fence),
     replay: replayLedgerReducer(fence),
-    notices: HELD_NOTICES,
+    notices: heldNoticesReducer(fence),
     consumer: CONSUMER_STATE,
     cards: cardTimesReducer(fence),
     answers: answersReducer(fence),

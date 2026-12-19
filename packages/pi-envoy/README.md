@@ -401,18 +401,20 @@ Version-10 objects may lack the reducer contract; a version-10/version-11 pair i
 This does not mark a later copy as reducer-backed: the host still admits full history before hooks of an extension that registered no reducer, and unrelated extensions still cannot take a reducer id.
 Each reads its own derived state and the loaded tail through `readReducer`, not a transcript rebuilt from picked entries.
 Path reducers exclude abandoned branches; file reducers retain their file-wide behavior.
-Handled attempts, command receipts, held notices, replay topics and sparse consumer follows have no new expiry.
-Handled-attempt keys, command receipts, card times and replay identities keep a 72-hour storage window; answer records keep the newest suffix fitting 32 complete records and 96 KiB of JSON, plus 128 message positions; card-wake status keeps the newest 256 card ids.
+Handled attempts, command receipts, replay topics and sparse consumer follows have no new expiry.
+Handled-attempt keys and command receipts keep a 72-hour storage window; the answers record keeps no message position, answers record or failed call, only each role's span of dropped timestamps, the dropped anchors' time span and filter, and a filter of failed calls.
+The replay ledger keeps its newest 128 records and written cards, within 16 KiB, and puts each older one younger than 72 hours in one of nine 9-hour slices, each a 2 KiB filter, dropped once everything it can hold is 72 hours old.
+Card times keep the newest 128 card events younger than 72 hours and put the events they drop in slices of the same kind; card-wake status keeps the newest 64 card ids within 8 KiB and every card id shown in such slices, so a card shown again never makes the next record rebuild from every entry.
+For both, 72 hours count back from the record's time, or from the newest message before its cut when that is earlier, so a record built after an idle gap forgets nothing the entries from its cut name; the stream keeps a message 72 hours, so it shows a card again only within them.
+Held notices keep the newest 16 handed ids and a 1 KiB filter of older ones.
 These are storage bounds, not reader limits: a query that might need dropped state throws the host's `SessionHistoryNotLoadedError`, loads full history and retries only that pure read before effects.
-For example, an older anchored answers message remains readable rather than being silently omitted.
-The answers byte bound includes structured snapshots and leaves room for the other reducers within the 256 KiB resume-record requirement.
-Retained snapshots stay complete; a request that anchors an evicted record loads full history rather than treating its snapshot as absent or legacy.
+For example, a request that holds the anchor of an answers message from before the cut loads full history rather than treating that message as absent.
+A request carries the messages from the cut on, so it reads full history only where it ends at, or holds, a message from before the cut.
 Stop state keeps at most 256 outstanding message ids and 16 KiB of JSON.
 The count cap allows two fully reserved 100-input Stop batches with headroom; the byte cap still applies to long opaque ids.
-If either bound is exceeded, the stored state keeps an overflow flag instead of an incomplete set, and every withdrawal query throws the canonical history fence until full history is loaded.
+Once either bound is exceeded, the stored state keeps an overflow flag for good instead of an incomplete set, and every withdrawal query throws the canonical history fence until full history is loaded.
 A later tagged user delivery clears its withdrawal in the full fold too.
-Reducer version 2 invalidates older answers states that did not retain Stop state or bound snapshot bytes.
-Failed-call ids that no retained result names are represented by a dropped-key filter, so a later result cannot make an old failed call count as a successful step.
+A failed call is kept in a dropped-key filter of its own, so a later result cannot make an old failed call count as a successful step.
 Card folds use keyed indexes without changing duplicate ordering or persisted JSON keys.
 The stream and picture readers use the live context without reading pre-cut message bodies.
 A read of the stream's branch alone reads no message body.
@@ -540,7 +542,10 @@ The reducer keeps the newest take rows fitting 256 rows and 16 KiB of JSON, with
 A query that might need an evicted take loads that session's full history before deciding; it never treats an evicted proof as no take.
 Outside mixed-version recovery below, it adds no network call.
 After a history load, the request reads its branch, Stop state and takes again before filtering and recording, without an await between those reads and the decision.
-The path-scoped answers reducer also keeps target identities and final-command proofs from unanchored historical lists, up to 256 identities and 16 KiB, or an overflow fence.
+The path-scoped answers reducer also keeps target identities and final-command proofs from unanchored historical lists: those of the newest 256 ids mentioned, within 16 KiB of ids, and, once one was dropped, a filter of every id met.
+A dropped id mentioned again with its command ended composes as it is; one mentioned again without that outcome makes the next record build from every entry, since the dropped proof may have held it.
+A request first reads every proof, before Dispatch's list is known, so a request whose host moves to another session while it waits still decides from complete proofs; it then reads the proofs of the ids its own lists name.
+A read of every proof, the first one or one for an older list with no words, loads the session's full history once any target was dropped.
 These facts survive partial resume without retaining rendered text or scanning the whole file on each request.
 The proof is a message the host wrote: a typed turn whose tag names the message, or a card whose details name it.
 A local shell-report card can be written while its final reply POST is pending, so its details identify new input but prove no take.

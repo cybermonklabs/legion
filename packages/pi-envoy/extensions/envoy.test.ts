@@ -97,6 +97,7 @@ import { matchInjectedUserTurn, noteInjectedUserTurn } from "@legion/pi-shared/i
 import { envoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type {
   ContextUsage,
+  HostEntry,
   HostSlashCommand,
   MessageRendererTheme,
   SessionReducer,
@@ -112,7 +113,7 @@ import {
   TestSessionHistoryNotLoadedError,
   testAgentRoster,
 } from "@legion/pi-shared/test/host-registry";
-import { fullAnswer } from "@legion/pi-shared/test/session-reducers";
+import { fullAnswer, storedState } from "@legion/pi-shared/test/session-reducers";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
@@ -435,6 +436,59 @@ function acceptResponse(
 }
 
 /**
+ * The session manager members of a host with session reducers on a session resumed from the
+ * compaction whose first kept entry is `cut`. Each reducer answers from the state the
+ * compaction's record stores, built from the entries before the cut while the host held their
+ * bodies (`bodies(true)` around that build), and from the entries from the cut on. A read past
+ * what that state keeps loads the session, and every read after the load folds every entry.
+ */
+function resumedHost(
+  resumeAt: { readonly cut: string; readonly bodies: (readable: boolean) => void },
+  entries: () => readonly HostEntry[],
+  branch: () => readonly HostEntry[]
+) {
+  const records = new Map<string, { readonly cut: string; readonly state: unknown }>();
+  let loaded = false;
+  return {
+    isHistoryLoaded: () => loaded,
+    loadHistory: async () => {
+      loaded = true;
+    },
+    readReducer<State, Answer, Query>(
+      reducer: SessionReducer<State, Answer, Query>,
+      query: Query
+    ): Answer {
+      const file = entries();
+      const path = branch();
+      if (loaded) return fullAnswer(reducer, file, path, Date.now(), query);
+      const onPath = new Set(path.map((entry) => entry.id));
+      let record = records.get(reducer.id);
+      if (record === undefined) {
+        resumeAt.bodies(true);
+        try {
+          record = storedState(
+            reducer as SessionReducer<State, unknown, never>,
+            file,
+            onPath,
+            resumeAt.cut,
+            Date.now()
+          );
+        } finally {
+          resumeAt.bodies(false);
+        }
+        records.set(reducer.id, record);
+      }
+      const state = JSON.parse(JSON.stringify(record.state)) as State;
+      const tail = reducer.scope === "path" ? path : file;
+      for (const entry of tail.slice(tail.findIndex((entry) => entry.id === resumeAt.cut))) {
+        reducer.step(state, entry, { onPath: onPath.has(entry.id) });
+      }
+      return reducer.read(state, Date.now(), query);
+    },
+  };
+}
+
+/**
  * Boots ses_delivery against a Dispatch whose accept answers `accept` for the nth accept
  * (Dispatch's own once-only rule by default), recording every accept and every other Dispatch
  * message call. `entries` are what the session's file already holds, as a restarted session reads
@@ -451,6 +505,11 @@ async function bootDirectSession(
     readonly replyRefusal?: (count: number) => Response | undefined;
     readonly entries?: readonly unknown[];
     readonly branch?: readonly unknown[];
+    /** Where the session resumes as a host with session reducers resumes it (`resumedHost`): the
+     *  compaction's first kept entry, and what makes the bodies before it readable while the
+     *  compaction's record is built. Without it the host has no session reducers and loads the
+     *  whole session, every body readable. */
+    readonly resumeAt?: { readonly cut: string; readonly bodies: (readable: boolean) => void };
     readonly appendEntry?: TestPi["appendEntry"];
     /** Answers a Dispatch request the fixture has no answer of its own for: the pictures a
      *  delivery reads, or the read of a message the event carried in part (`wholeCarriedBody`),
@@ -645,6 +704,12 @@ async function bootDirectSession(
         getEntries: () => [...prior, ...fixture.entries],
         ...(options.ensureOnDisk !== undefined && { ensureOnDisk: options.ensureOnDisk }),
         ...(options.hostSessionID !== undefined && { getSessionId: options.hostSessionID }),
+        ...(options.resumeAt !== undefined &&
+          resumedHost(
+            options.resumeAt,
+            () => [...prior, ...fixture.entries] as HostEntry[],
+            () => (options.branch ?? [...prior, ...fixture.entries]) as HostEntry[]
+          )),
       },
     },
     options.abort
@@ -23543,7 +23608,9 @@ describe("envoy OMP extension", () => {
     // 1,564.4 MiB, and it counted as shown the pictures a compaction had taken from the model.
     // Only the live context counts (`liveContext`), so a picture before the cut is sent again.
     // The rest of the restore reads custom entries, and the `details` of the Envoy cards the
-    // plugin wrote, on both sides of the cut, so no body before it is read.
+    // plugin wrote, on both sides of the cut, so no body before it is read. The host resumes the
+    // session as one with session reducers does (`resumedHost`): from the compaction's record,
+    // which it built while it still held the bodies before the cut, and the entries after it.
     test("a session started on a compacted transcript counts only its live context's pictures as shown, and restores its ledger and handled attempts from both sides of the cut without reading a body before it", async () => {
       const earlySlug = "live-context-early";
       const early = `dispatch://LEGION-1/artifact/${earlySlug}@v1`;
@@ -23564,8 +23631,10 @@ describe("envoy OMP extension", () => {
         data: { event_id: `dispatch-${key}`, dedupe_key: key, at: Date.now() },
       });
       const reads: string[] = [];
+      let building = false;
+      const beforeCut = () => !building;
       const file = [
-        withBody({ type: "message", id: "e0" }, "message", pictureTurn(early), reads),
+        withBody({ type: "message", id: "e0" }, "message", pictureTurn(early), reads, beforeCut),
         handled("e1", handledBefore),
         // A card the host wrote, whose `details` name its frame as `handCard` writes them.
         withBody(
@@ -23579,16 +23648,18 @@ describe("envoy OMP extension", () => {
           },
           "content",
           [{ type: "text", text: "envoy:\n  id: dispatch-live-context-card" }],
-          reads
+          reads,
+          beforeCut
         ),
         withBody(
           { type: "custom_message", id: "e3", customType: "legion-notice", display: true },
           "content",
           "Another extension's message.",
-          reads
+          reads,
+          beforeCut
         ),
         recorded("e4", "live-context-recorded-before"),
-        withBody({ type: "message", id: "e5" }, "message", assistantReply, reads),
+        withBody({ type: "message", id: "e5" }, "message", assistantReply, reads, beforeCut),
         // The compaction's first kept entry: the model still sees the picture it shows.
         {
           type: "message",
@@ -23623,6 +23694,12 @@ describe("envoy OMP extension", () => {
         accept: () => ({ accepted: true }),
         dispatch: pictureRoutes(earlySlug),
         entries: file,
+        resumeAt: {
+          cut: "e6",
+          bodies: (readable) => {
+            building = readable;
+          },
+        },
       });
 
       expect([...shownPictures("ses_delivery")].sort()).toEqual([kept, late].sort());

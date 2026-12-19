@@ -1,0 +1,30 @@
+kind: Changed
+body: |-
+    The replay ledger, card times, card reads and held notices that a compaction stores for a
+    resumed session no longer grow with the session's length. Each keeps a fixed number of its
+    newest rows, and a filter of the rest.
+    The replay ledger keeps its newest 128 records and written cards (16 KiB at most). It puts each
+    older one younger than 72 hours into one of nine time slices of 9 hours, each a 2 KiB filter,
+    and drops a slice once every entry it can hold is 72 hours old. A frame a slice may hold, or a
+    written card that a dropped record may name, waits for one load of the session's whole history,
+    and then the ledger answers from every entry. The delivery never treats such a frame as unseen
+    before that load. A new `state` read gives the newest replay state alone and never needs the
+    session's history.
+    Card times keep the rows of the newest 128 card events, each event's rows together. The newest
+    time of a dropped row now covers rows the cap drops too.
+    Card reads keep the newest 64 card ids (8 KiB at most). Card times keep the events they drop,
+    and card reads every card id shown, in the same kind of time slices, forgotten once 72 hours
+    old, because the stream keeps a message 72 hours and so shows a card again only within them.
+    The 72 hours count back from the record's time, or from the newest message before its cut when
+    that is earlier, so a record built after an idle gap still knows the cards the resumed session
+    can show again. Their filters hold 72 hours of traffic, not every key of the session, so a new
+    card stays as unlikely to read as held at the end of a long session as at its start. Held
+    notices keep the newest 16 handed notice ids and a 1 KiB filter of older ones; a notice held
+    again whose id the filter may hold is read from the whole history, never taken as handed.
+    A record built on the previous record that could differ from one built from every entry (an
+    event or notice met again after a bound dropped it) is refused, so the host builds that record
+    from every entry. A card shown again never needs that, since card reads' filter holds it either
+    way. Reducer versions: replay ledger 2, card times 3, card reads 2, held notices 2.
+time: 2026-12-19T12:00:00Z
+custom:
+    Issue: INFRA-7923

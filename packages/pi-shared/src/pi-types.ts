@@ -837,6 +837,11 @@ export interface SessionReducer<State, Answer, Query = void> {
   init(): State;
   step(state: State, entry: HostEntry, context: { readonly onPath: boolean }): void;
   bound?(state: State, builtAt: number): State;
+  /** False for a state folded on from a bounded state that may not be the state a fold from every
+   *  entry gives: a later entry needed a fact the bound dropped. The host then builds the record
+   *  from every entry instead of on the previous record. Without it, every state folded on from a
+   *  bounded one is taken as exact. */
+  exact?(state: State): boolean;
   read(state: State, now: number, query: Query): Answer;
   validate(state: unknown): state is State;
 }
@@ -845,10 +850,12 @@ export interface SessionReducer<State, Answer, Query = void> {
 export type AnySessionReducer = SessionReducer<unknown, unknown, never>;
 
 /** The error a reducer's `read` throws for a read past what its stored state retains: Oh My Pi's
- *  `SessionHistoryNotLoadedError`, whose `operation` names what the read needed. A reducer that
- *  can throw it takes it as an argument (`@legion/pi-shared/session-history` hands the host's),
- *  so the module that defines the reducer imports no host module. */
-export type HistoryFence = (operation: string) => Error;
+ *  `SessionHistoryNotLoadedError`, whose `operation` names what the read needed. `pastBound`
+ *  (true unless given) says the bound left that history out by design; false says the state or
+ *  the entries the caller holds do not match. A reducer that can throw it takes it as an argument
+ *  (`@legion/pi-shared/session-history` hands the host's), so the module that defines the reducer
+ *  imports no host module. */
+export type HistoryFence = (operation: string, pastBound?: boolean) => Error;
 
 /**
  * What a compaction's resume record copies of the entries of one name that lie before its cut

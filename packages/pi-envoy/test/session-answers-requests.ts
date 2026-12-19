@@ -112,13 +112,14 @@ export function requestOf(
 ): SessionAnswersRequest {
   return {
     read,
-    branch: (messages) =>
+    branch: (messages, _position, listed) =>
       onWholeBranch(
         [
           ...branch(),
           ...recordedFor(session, id).map((data, index) => answersSentEntry(data, `a${index}`)),
         ],
-        messages
+        messages,
+        listed
       ),
     session,
     id,

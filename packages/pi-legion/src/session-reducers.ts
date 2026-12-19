@@ -1,3 +1,9 @@
+import {
+  droppedKeysFormat,
+  isDroppedKeys,
+  mayHaveDropped,
+  withDropped,
+} from "@legion/pi-shared/dropped-keys";
 import { PHASE_REMINDER_MESSAGE } from "@legion/pi-shared/phase-reminder";
 import {
   PHASE_STALL_ENTRY,
@@ -56,43 +62,76 @@ export const PHASE_STALL: SessionReducer<
       (typeof state.record === "object" && phaseStallEntryFrom(state.record) !== undefined)),
 };
 
+/** The newest notice ids a record's state of `workspaceNoticesReducer` keeps, and the bits of its
+ *  filter of the older ones: 1 KiB. */
+const KEPT_NOTICES = 16;
+const NOTICE_BITS = 1 << 13;
+
+type WorkspaceNoticesState = { ids: string[]; dropped: string; uncertain: boolean };
+
 /** Notice ids answer arbitrary current-process queries without walking the branch. A notice on
- *  an abandoned branch does not count as present. */
-export const WORKSPACE_NOTICES: SessionReducer<{ ids: string[] }, boolean, string> = {
-  id: "pi-legion.workspace-notices",
-  version: 1,
-  scope: "path",
-  retains: "all recreated-workspace notice ids on the branch",
-  init: () => ({ ids: [] }),
-  step(state, entry) {
-    const details = entry.details;
-    if (
-      typeof details !== "object" ||
-      details === null ||
-      !("id" in details) ||
-      typeof details.id !== "string"
-    )
-      return;
-    if (
-      branchHoldsWorkspaceRecreatedNotice([entry], details.id) &&
-      !state.ids.includes(details.id)
-    ) {
-      state.ids.push(details.id);
-    }
-  },
-  read: (state, _now, id) => state.ids.includes(id),
-  validate: (state): state is { ids: string[] } =>
-    typeof state === "object" &&
-    state !== null &&
-    "ids" in state &&
-    Array.isArray(state.ids) &&
-    state.ids.every((id: unknown) => typeof id === "string"),
-};
+ *  an abandoned branch does not count as present. A record's state keeps the newest ids, in the
+ *  order first seen, and a filter of the older ones: a query of an id that filter may hold throws
+ *  the fence. A notice the filter may hold that comes again is one a state built from every entry
+ *  holds where it was first seen, so `exact` refuses the state. */
+export function workspaceNoticesReducer(
+  fence: HistoryFence
+): SessionReducer<WorkspaceNoticesState, boolean, string> {
+  return {
+    id: "pi-legion.workspace-notices",
+    version: 2,
+    scope: "path",
+    retains: `the newest ${KEPT_NOTICES} recreated-workspace notice ids on the branch, and ${droppedKeysFormat(NOTICE_BITS)} of the older ids`,
+    init: () => ({ ids: [], dropped: "", uncertain: false }),
+    step(state, entry) {
+      const details = entry.details;
+      if (
+        typeof details !== "object" ||
+        details === null ||
+        !("id" in details) ||
+        typeof details.id !== "string"
+      )
+        return;
+      if (
+        branchHoldsWorkspaceRecreatedNotice([entry], details.id) &&
+        !state.ids.includes(details.id)
+      ) {
+        if (mayHaveDropped(state.dropped, details.id)) state.uncertain = true;
+        state.ids.push(details.id);
+      }
+    },
+    bound: (state) => ({
+      ids: state.ids.slice(-KEPT_NOTICES),
+      dropped: withDropped(state.dropped, state.ids.slice(0, -KEPT_NOTICES), NOTICE_BITS),
+      uncertain: false,
+    }),
+    exact: (state) => !state.uncertain,
+    read(state, _now, id) {
+      if (state.ids.includes(id)) return true;
+      if (mayHaveDropped(state.dropped, id)) {
+        throw fence(
+          `read pi-legion.workspace-notices (whether notice ${id} is among the ids before the newest ${KEPT_NOTICES})`
+        );
+      }
+      return false;
+    },
+    validate: (state): state is WorkspaceNoticesState =>
+      typeof state === "object" &&
+      state !== null &&
+      "ids" in state &&
+      Array.isArray(state.ids) &&
+      state.ids.every((id: unknown) => typeof id === "string") &&
+      "dropped" in state &&
+      isDroppedKeys(state.dropped, NOTICE_BITS) &&
+      "uncertain" in state &&
+      typeof state.uncertain === "boolean",
+  };
+}
 
 export function legionSessionReducers(fence: HistoryFence) {
   return {
     stall: PHASE_STALL,
-    notices: WORKSPACE_NOTICES,
+    notices: workspaceNoticesReducer(fence),
     controllerRecords: controllerRecordsReducer(fence),
   };
 }
