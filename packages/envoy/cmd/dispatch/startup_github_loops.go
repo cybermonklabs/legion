@@ -59,7 +59,7 @@ func (startup *startupState) startGitHubLoops() {
 	sweeper, err := webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas, boot.RedeliveryHook, 0, gitHubCalls)
 	if err != nil {
 		slog.Error("dispatch: open webhook redelivery", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	redeliveryInterval := redeliver.Interval
 	if boot.RedeliveryInterval > 0 {
@@ -189,7 +189,7 @@ func (startup *startupState) startGitHubLoops() {
 	mergeGroupCancel, err := boot.mergeGroupCancelClient(ratelimit.New(database.Pool), gitHubCalls)
 	if err != nil {
 		slog.Error("dispatch: build the merge-group cancel App client", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	shownCancels := make([]string, len(boot.MergeGroupCancels))
 	for i, entry := range boot.MergeGroupCancels {

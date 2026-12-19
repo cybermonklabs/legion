@@ -23,6 +23,7 @@ go_library(
 go_test(
     name = "processes_test",
     srcs = [
+        "dashboard_build_test.go",
         "excerpt_registration_test.go",
         "heartbeat_rollback_cancellation_test.go",
         "keyword_registration_test.go",
@@ -43,6 +44,7 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/dashboard",
         "//packages/envoy/internal/dispatch/processes/processestest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",

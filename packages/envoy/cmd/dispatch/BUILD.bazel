@@ -53,12 +53,14 @@ MERGE_BOT_RUNTIME = [
 # its environment ask cmdtest for (cmdtest.BuildStamped): by each go_binary's name, the command name
 # the tests ask with and the commit they stamp, natsDownCommit (nats_unreachable_test.go,
 # native_receipts_test.go), groupCancelCommit (merge_group_cancel_harness_test.go), fleetBuildC1
-# and fleetBuildC2 (multiprocess_test.go), and factsReleaseC1 and factsReleaseC2
-# (legion_facts_build_multiprocess_test.go).
+# and fleetBuildC2 (multiprocess_test.go), factsReleaseC1 and factsReleaseC2
+# (legion_facts_build_multiprocess_test.go), and the non-commit stamp decisions-build-b
+# (step_boot_test.go).
 # keep
 _STAMPED = {
     "dispatch_test_c1": ("envoy-dispatch-c1", "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"),
     "dispatch_test_c2": ("envoy-dispatch-c2", "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"),
+    "dispatch_test_decisions_b": ("envoy-dispatch-decisions-b", "decisions-build-b"),
     "dispatch_test_facts_c1": ("envoy-dispatch-facts-c1", "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"),
     "dispatch_test_facts_c2": ("envoy-dispatch-facts-c2", "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2"),
     "dispatch_test_merge_group_cancel": ("envoy-dispatch-merge-group-cancel", "6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c"),
@@ -182,6 +184,7 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/prclose",
         "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/reviewer",
@@ -259,6 +262,15 @@ go_binary(
 
 # keep
 go_binary(
+    name = "dispatch_test_decisions_b",
+    embed = [":dispatch_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {"main.buildCommit": _STAMPED["dispatch_test_decisions_b"][1]},
+)
+
+# keep
+go_binary(
     name = "dispatch_test_facts_c1",
     embed = [":dispatch_lib"],
     race = "off",
@@ -309,6 +321,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":dispatch_test_c1",  # keep
         ":dispatch_test_c2",  # keep
+        ":dispatch_test_decisions_b",  # keep
         ":dispatch_test_facts_c1",  # keep
         ":dispatch_test_facts_c2",  # keep
         ":dispatch_test_merge_group_cancel",  # keep
@@ -381,6 +394,7 @@ go_test(
         "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/config",
+        "//packages/envoy/internal/dispatch/dashboard",
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
@@ -426,6 +440,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/prclose",
         "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/retry",
@@ -766,6 +781,21 @@ filegroup(
     ),
     visibility = [
         "//packages/envoy/internal/textcheck:__pkg__",
+    ],
+)
+
+# Files the component's setting inventory parses, excluding tests.
+# keep
+filegroup(
+    name = "files_settings_any_go_but_all_any_test_go",
+    srcs = glob(
+        ["settings_*.go"],
+        exclude = [
+            "**/*_test.go",
+        ],
+    ),
+    visibility = [
+        "//packages/envoy/infra/gcp:__pkg__",
     ],
 )
 

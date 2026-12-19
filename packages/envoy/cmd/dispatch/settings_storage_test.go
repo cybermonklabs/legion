@@ -8,6 +8,20 @@ import (
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
+	"DISPATCH_MIGRATE_STEP": func(t *testing.T) {
+		for _, row := range []struct {
+			env  map[string]string
+			want bool
+		}{
+			{nil, false},
+			{map[string]string{"DISPATCH_MIGRATE_STEP": "off"}, false},
+			{map[string]string{"DISPATCH_MIGRATE_STEP": "on"}, true},
+		} {
+			if got := resolveWith(t, row.env).MigrateStep; got != row.want {
+				t.Errorf("%v: MigrateStep = %t, want %t", row.env, got, row.want)
+			}
+		}
+	},
 	"DATABASE_URL": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DATABASE_URL": " postgres://from-the-table "}); boot.DatabaseURL != "postgres://from-the-table" {
 			t.Errorf("DatabaseURL = %q", boot.DatabaseURL)

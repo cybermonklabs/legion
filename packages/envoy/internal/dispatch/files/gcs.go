@@ -40,7 +40,7 @@ var healthProbeSHA = strings.Repeat("0", 64)
 // exist for the tests, which point it at a loopback bucket (filestest.ServeGCS); a deployment
 // passes none.
 func NewGCS(ctx context.Context, bucket string, opts ...option.ClientOption) (*GCS, error) {
-	if err := validGCSBucket(bucket); err != nil {
+	if err := CheckGCSBucket(bucket); err != nil {
 		return nil, err
 	}
 	service, err := storage.NewService(ctx, append([]option.ClientOption{option.WithScopes(storage.DevstorageReadWriteScope)}, opts...)...)

@@ -9,6 +9,7 @@ import (
 
 // databaseURLReaders are the subcommands that read DATABASE_URL.
 var databaseURLReaders = []string{
+	"migrate",
 	"backfill-block-ids",
 	"backfill-anchor-blocks",
 	"backfill-graph-store",
@@ -31,6 +32,7 @@ var databaseURLReaders = []string{
 
 // databaseURLNonReaders are the subcommands that do not read DATABASE_URL.
 var databaseURLNonReaders = []string{
+	"config",
 	"settings",
 	"routes",
 	"mounted-paths",
