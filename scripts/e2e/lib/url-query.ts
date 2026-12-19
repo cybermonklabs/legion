@@ -12,10 +12,12 @@ const trailingPunctuation = /[.,:;!?)\]}]+$/;
 /** Each URL in `text` that has a query, with its parameters in sorted order and the URL marked
  *  `<url …>`, so where it ends is part of what compares: the WHATWG URL parser checks the URL, and
  *  URLSearchParams parses its query, sorts the parameters by name (a stable sort, so a repeated
- *  name keeps its values' order) and writes them out. Everything else is kept byte for byte: the
- *  text around each URL, its scheme, host, path and fragment, a URL with no query, and a candidate
- *  the parser refuses. Two queries that name the same parameters with the same values in another
- *  order compare equal; a value that differs, even only by a trailing `.`, still differs. */
+ *  name keeps its values' order) and writes them out, each name and value decoded and encoded again,
+ *  so two spellings of one value (`:` and `%3A`, `%20` and `+`, `a` and `a=`) compare equal.
+ *  Everything else is kept byte for byte: the text around each URL, its scheme, host, path and
+ *  fragment, a URL with no query, and a candidate the parser refuses. Two queries that name the same
+ *  parameters with the same values in another order compare equal; a value that differs, even only
+ *  by a trailing `.`, still differs. */
 export function sortQueryParameters(text: string): string {
   return text.replace(candidatePattern, (match) => {
     const trailing = trailingPunctuation.exec(match)?.[0] ?? "";

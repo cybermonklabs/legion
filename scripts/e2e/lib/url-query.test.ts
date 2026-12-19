@@ -23,6 +23,10 @@ describe("sortQueryParameters", () => {
     differ("https://x.test/p?a=1&a=2", "https://x.test/p?a=2&a=1");
   });
 
+  test("two spellings of one value compare equal: each value is decoded and encoded again", () => {
+    same("https://x.test/p?t=10:30&q=a%20b", "https://x.test/p?q=a+b&t=10%3A30");
+  });
+
   test("text with no URL, and a URL with no query, are left byte for byte", () => {
     const plain = "no url here ?b=2&a=1, and https://x.test/a/../b#frag stays.";
     expect(sortQueryParameters(plain)).toBe(plain);

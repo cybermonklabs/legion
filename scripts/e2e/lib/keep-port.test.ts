@@ -17,6 +17,8 @@ function run(body: string) {
   // A work directory well past the limit on its own: 120 bytes or more of path.
   const work = join(scratch, `w-${"x".repeat(Math.max(0, 120 - scratch.length))}`);
   mkdirSync(join(work, "logs"), { recursive: true });
+  // The trap stops the keeper and the kept server however the body ends, so a failed case leaves no
+  // keeper holding its port; the timeout bounds a body that hangs.
   const ran = Bun.spawnSync(
     [
       "bash",
@@ -27,9 +29,10 @@ evidence=$work
 note() { :; }
 fail() { echo "fail: $*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/rig.sh"
+trap 'stop_pid "\${kept_pid:-}"; stop_pid "\${server_pid:-}"' EXIT
 ${body}`,
     ],
-    { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: scratch, TMPDIR: scratch } }
+    { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: scratch, TMPDIR: scratch }, timeout: 60_000 }
   );
   return { code: ran.exitCode, out: ran.stdout.toString(), err: ran.stderr.toString(), work };
 }

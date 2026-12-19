@@ -88,10 +88,11 @@ function normalizeString(
  *  form, and its object keys sorted, so two answers of one state are equal as JSON text. A string
  *  field holding a UUID anywhere (a result's id, a document's id, a reference that carries one)
  *  takes `<id:n>`; one holding a time (`created_at`, a basis's `learned_at.at`, a retraction's time)
- *  takes `<time>`; a URL with a query takes `<url …>` with its parameters sorted by name, its values
- *  as they are (a CI detail naming a failed GitHub request; lib/url-query.ts). Nothing else
- *  changes: an answer, a reason, a commit, a pull request's number, an array's order and a count all
- *  compare as they are. */
+ *  takes `<time>`; a URL with a query takes `<url …>` with its parameters sorted by name, each value
+ *  decoded and encoded again, so two spellings of one value (`:` and `%3A`, `%20` and `+`) compare
+ *  equal and a different value still differs (a CI detail naming a failed GitHub request;
+ *  lib/url-query.ts). Nothing else changes: an answer, a reason, a commit, a pull request's number,
+ *  an array's order and a count all compare as they are. */
 export function normalizeAnswer(answer: JsonValue): Normalized<JsonValue> {
   const ids = new Map<string, string>();
   const count = { times: 0 };

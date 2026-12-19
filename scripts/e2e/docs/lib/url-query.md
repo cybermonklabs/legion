@@ -12,6 +12,7 @@ sortQueryParameters("GET https://api.github.test/r/check-runs?filter=all&per_pag
 A URL in free text starts at `http://` or `https://` and runs to whitespace, a quote, `<`, `>` or a backquote.
 What a sentence puts right after a URL is the text's, not the URL's: a final `.`, `,`, `:`, `;`, `!`, `?` and a closing `)`, `]` or `}`.
 The WHATWG URL parser checks what remains, `URLSearchParams` parses its query, sorts the parameters by name, a stable sort that keeps a repeated name's values in their order, and writes them out, and the URL is marked `<url …>`, so where it ends is part of what compares.
+Writing them out decodes each name and value and encodes it again, so two spellings of one value compare equal: `:` and `%3A`, `%20` and `+`, `/` and `%2F`, `a` and `a=`.
 
 Everything else stays byte for byte:
 

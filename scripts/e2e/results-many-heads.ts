@@ -1676,8 +1676,9 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
     (value) => defaultAnswerProblems(value, manifest),
     (problem) => / bases, want \d+$/.test(problem)
   );
-  // normalizeAnswer moves only the order of a URL's query parameters: a value that differs still
-  // fails the comparison of a head read with its baseline.
+  // normalizeAnswer puts a URL's query in one normal form (its parameters sorted by name, each value
+  // decoded and encoded again): a value that differs still fails the comparison of a head read with
+  // its baseline.
   const failedUrl = "GET https://api.github.test/repos/o/r/commits/c0ffee/check-runs";
   plant(
     "a CI detail whose GitHub URL differs in a query value, not only in its order",
