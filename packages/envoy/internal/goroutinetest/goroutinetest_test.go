@@ -25,7 +25,10 @@ func TestLiveFollowsAGoroutineUntilItReturns(t *testing.T) {
 		t.Fatalf("goroutine %d is parked on a channel, and Live reports it returned", id)
 	}
 	header := fmt.Sprintf("goroutine %d [", id)
-	if trace, live := goroutinetest.Trace(id); !live || !strings.HasPrefix(trace, header) || !strings.Contains(trace, "goroutinetest_test.parkUntil(") {
+	// The frame's package is goroutinetest_test under go test and
+	// packages/envoy/internal/goroutinetest/goroutinetest_test_test under Bazel, whose go_test
+	// names no importpath, so the trace is matched on the frame's own name.
+	if trace, live := goroutinetest.Trace(id); !live || !strings.HasPrefix(trace, header) || !strings.Contains(trace, "_test.parkUntil(") {
 		t.Fatalf("goroutine %d is parked in parkUntil, and Trace answers %t with\n%s", id, live, trace)
 	}
 	close(release)
