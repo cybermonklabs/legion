@@ -24,7 +24,9 @@ import (
 // that sets the time on every update, or on every update that names one of the four columns, fails
 // the rows that change none of them; a trigger that leaves one of the four out fails the row that
 // changes it alone (the batch that moves kind alone, the batch that moves id alone, the batch that
-// sets done alone, the pause and the resume).
+// sets done alone, the pause and the resume); a trigger that sets now() fails the pause inside one
+// transaction; a column default of now() fails the insert inside one transaction; a batch function
+// whose early return reads paused alone fails the batch of the done fill.
 func TestMeaningVectorFillProgressAtMovesWithEveryChangeOfTheFill(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
