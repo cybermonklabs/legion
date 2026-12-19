@@ -283,10 +283,7 @@ group's leader still runs with the start time it had when it was handed over, an
 leader exits is taken off its list at once, so a process number the kernel has since given to
 another run's server or a daemon is never signalled. On a machine with no `/proc` to read a
 start time from, no group is handed over. A run that stopped everything leaves the reaper
-nothing to do, and it exits with its starter. Measured on main 6977266e41, a SIGKILL of `bunx`
-and the runner mid-row left the fake Envoy, GitHub and broker, the real broker and its dev
-issuer, the plain-HTTP proxy and the Postgres running 15 s later; with the reaper, no server of
-the run was left.
+nothing to do, and it exits with its starter.
 
 A run that holds a stubbed row also starts Playwright's own `webServer`
 (`e2e/stub/static-server.ts`), which Playwright stops at the end of a run and on a SIGINT. That

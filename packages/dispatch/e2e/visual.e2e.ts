@@ -59,17 +59,13 @@
  *    consecutive screenshots are identical before it compares, and a finite transition is
  *    fast-forwarded to completion by the default above.
  *  - The caret and the focus ring. No row clicks, types or focuses anything: it signs in,
- *    navigates and waits, and a census of the 22 rows this file shot, read in both schemes at
- *    the moment of the shot, found `document.activeElement` to be the body on all 44 readings.
- *    A page that focuses an element of its own on load draws the same ring in the baseline and in
- *    the comparison, and no page of that census held the focus in a text field, so none drew a
- *    caret at all. That is why the shot is taken with `caret: "initial"` rather than with
+ *    navigates and waits. A page that focuses an element of its own on load draws the same ring
+ *    in the baseline and in the comparison, and a page with no focus in a text field draws no
+ *    caret. That is why the shot is taken with `caret: "initial"` rather than with
  *    `toHaveScreenshot`'s default of `caret: "hide"`: the default is not a way of reading the
  *    page but a WRITE to it. It sets `caret-color: transparent !important` on every `input`,
  *    `textarea` and `[contenteditable]` of the page before each shot and takes it off again after
- *    (`hideCaret`, playwright-core/lib/coreBundle.js), and that write repaints what it lands on:
- *    in that census `inbox` moved 2 pixels at x 756, y 561-562 between two shots of one unchanged
- *    frame with no mutation of the page.
+ *    (`hideCaret`, playwright-core/lib/coreBundle.js), and that write repaints what it lands on.
  *  - Scrollbars. Headless Chromium is launched with `--hide-scrollbars`
  *    (`playwright-core/lib/coreBundle.js`), so no scrollbar is in any capture. The shot is
  *    `fullPage`, the whole scrollable page rather than whatever part of it the window is
@@ -230,7 +226,7 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
       const screenshotOptions = {
         // No caret is hidden, because none is drawn: `toHaveScreenshot`'s default writes a
         // style on every input and contenteditable of the page before each shot, and that write
-        // repaints what it lands on. The head of this file has the measurement.
+        // repaints what it lands on.
         caret: "initial" as const,
 
         // The one thing on these pages that is not the same twice and cannot be waited for:

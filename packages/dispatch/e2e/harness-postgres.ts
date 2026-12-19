@@ -282,14 +282,14 @@ async function stackOf(
  *
  *  The wait has no bound of its own, as the harness's wait for its listeners has none (`serving`
  *  in e2e/harness-start.ts says why): how long a server takes to come up is the machine's, and a
- *  bound of 120 s failed a start that was only slow, under a caller whose own deadline was far
- *  away. It ends on the answer; on the server's end, which `gone` reads after each try that
- *  failed, with the last try's error; on a psql that cannot be started at all, such as one that
- *  is not on PATH, which no later try can change; or on the caller's abort (`signal`), whose
- *  Interrupted names the server it waited for (`interruptedBefore`). A try that never returns, a
- *  server that takes the connection and never answers, is ended by that abort too, since the psql
- *  it runs takes the signal. It writes when the wait begins and ends (`announceWait`; `what`
- *  names the stack). */
+ *  fixed bound fails a start that is only slow, under a caller whose own deadline is far away. It
+ *  ends on the answer; on the server's end, which `gone` reads after each try that failed, with
+ *  the last try's error; on a psql that cannot be started at all, such as one that is not on
+ *  PATH, which no later try can change; or on the caller's abort (`signal`), whose Interrupted
+ *  names the server it waited for (`interruptedBefore`). A try that never returns, a server that
+ *  takes the connection and never answers, is ended by that abort too, since the psql it runs
+ *  takes the signal. It writes when the wait begins and ends (`announceWait`; `what` names the
+ *  stack). */
 async function ready(
   url: string,
   what: string,

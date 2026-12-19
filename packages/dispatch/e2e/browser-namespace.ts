@@ -2,11 +2,10 @@
  *
  *  Chromium fails every request that is waiting for a connection with `net::ERR_NETWORK_CHANGED`
  *  when the network namespace it runs in gains or loses an address. A host that starts and stops
- *  docker networks does that all day - a dev box shared by many runs did it 44 times in one minute
- *  - and a request waits for a connection whenever the page has six open to one origin already,
- *  as it does while it loads. A lazy chunk that fails that way makes the app reload the page
- *  (`DeploymentResilience.tsx`'s `vite:preloadError`), and the row reading it fails on a page it
- *  did not load: "Execution context was destroyed".
+ *  docker networks does that all day, and a request waits for a connection whenever the page has
+ *  six open to one origin already, as it does while it loads. A lazy chunk that fails that way
+ *  makes the app reload the page (`DeploymentResilience.tsx`'s `vite:preloadError`), and the row
+ *  reading it fails on a page it did not load: "Execution context was destroyed".
  *
  *  So a local run starts Chromium through `e2e/browser-namespace.sh` (`launchOptions
  *  .executablePath`, `chromiumLaunchOptions` below), which runs this file's `launch`:

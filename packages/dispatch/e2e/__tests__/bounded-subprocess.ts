@@ -293,11 +293,10 @@ const environmentEnd = 48;
 /** The states, field 3 of `/proc/<pid>/stat`, a process reads while its exec runs: `R`, running
  *  or ready to run, and `D`, waiting with no signal to wake it, as on the I/O of a page fault.
  *  An exec sleeps in no other state on its way, and a process stops (`T`, `t`) only on its way
- *  back to its program, once the exec has ended. On a machine of 288 CPUs, on 2026-11-21, a
- *  process that ran 6 000 execs in place, five times over, read its environment at one address
- *  in both stats around an empty environ 1 483 times in 2 275 355 readings, each inside an exec's
- *  walk of the environment (`listedOf`), and read `R` in both stats at every one of them. Only
- *  the second stat's state counts there (`listedOf`). */
+ *  back to its program, once the exec has ended. A process inside an exec's walk of the
+ *  environment (`listedOf`) can read its environment at one address in both stats around an
+ *  empty environ, and then reads `R` in both. Only the second stat's state counts there
+ *  (`listedOf`). */
 const execStates: ReadonlySet<string> = new Set(["R", "D"]);
 
 /** The fields of `stat`, the text of a `/proc/<pid>/stat`, from the third on, the state first.
@@ -374,15 +373,12 @@ async function procTextYielding(pid: number | string, file: ProcFile): Promise<s
  *  exec's walk once that place is read. The second stat's state is read after the first stat's
  *  place: an exec that was in its walk then and reads asleep now has ended the walk, and moved
  *  the end of an environment that holds a token past its start, so the two stats would not
- *  agree. A stat read once settles nothing: on a machine of 288 CPUs, on 2026-11-21, a process
- *  that ran 6 000 execs in place, each carrying the tokens' variable, read with an empty environ
- *  next to a stat whose environment's end stood past its start in 663 and 640 readings where the
- *  environ was read first, and in 636 and 644 where the stat was, out of about 350 000 to
- *  413 000 readings of each order a run; read stat, environ, stat, it read so in none of
- *  1 487 183 readings, 65 556 with an empty environ, over three such runs, and at one address in
- *  197 to 497 readings a run, each in its walk (`execStates`). A node's own kernel, Linux
- *  6.18.55, read an `env -i /bin/sleep 60` with both stats in state `S` and its environment at
- *  one address. */
+ *  agree. A stat read once settles nothing: a process running execs in place, each carrying the
+ *  tokens' variable, can read with an empty environ next to a stat whose environment's end stands
+ *  past its start, whichever of the two is read first; read stat, environ, stat, its empty
+ *  environ comes only between two stats that place its environment at one address, in its walk
+ *  (`execStates`). A loaded `env -i` program reads both stats in state `S` with its environment
+ *  at one address. */
 function listedOf(
   pid: number,
   stat: string | undefined,
@@ -713,11 +709,10 @@ function* killSteps({
  *  neither keeps the reads going. Nor does a loaded program whose environment is empty, as an
  *  `env -i` program's is, or cannot be read, as a gVisor sandbox's `gvisor_sentry`'s cannot,
  *  since `listedOf` lists neither as unknown: each such program of this process's cgroup that
- *  started since the child would otherwise hold the reads to the last of them, 85 s to 218 s for
- *  one `env -i` program that was not the child's at all, on a machine of 288 CPUs whose table
- *  took 0.55 s to 0.6 s to read, on 2026-11-21. Where `/proc` records no environment, as gVisor's
- *  writes 0 there, every process of this process's cgroup whose environ reads empty stays
- *  unknown, and the reads wait on each until `maxReads`, as they do on one caught in its exec.
+ *  started since the child would otherwise hold the reads to the last of them, though it is not
+ *  the child's at all. Where `/proc` records no environment, as gVisor's writes 0 there, every
+ *  process of this process's cgroup whose environ reads empty stays unknown, and the reads wait
+ *  on each until `maxReads`, as they do on one caught in its exec.
  *
  *  Nothing is stopped with SIGSTOP first. A child shares this process's group, and where that
  *  group is orphaned - no member's parent stands in another group of the same session, as under
