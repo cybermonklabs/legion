@@ -253,6 +253,8 @@ Existing editor colours stay mapped through edits until fresh tokens arrive.
 When colours arrive after a key moved the caret and before the editor read that move, the editor reads the move first, so the next character goes where the key put the caret.
 Read-only highlighting keeps search marks and retains unchanged coloured blocks during streaming.
 A read-only block keeps the keyboard focus it holds, its sideways scroll and the reader's selection when its colours arrive.
+Only the block's `code` element is replaced by a coloured copy.
+The `pre`, which scrolls and holds the block's Tab stop, stays the same element, so a key's scroll that is still animating when the colours arrive goes on.
 Read-only code tokens inside search hits inherit the search mark's foreground colour.
 Document search ranges follow DOM text changes, including later tokenization, without changing the shared document.
 
