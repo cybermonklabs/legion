@@ -131,7 +131,7 @@ func TakeSlots(adminURL string, processes, fewest int) (Slots, error) {
 // adminURL is empty, or the command line names -test.list (go test -list runs TestMain and no
 // test), it takes nothing and answers processes as Processes, and true. Where nothing listens at
 // the server, it also takes nothing and answers processes and true, after the error's one line on
-// stderr: a test that reaches it once it listens again holds no slot. Otherwise it answers
+// stderr. A test that reaches the server once it listens again holds no slot. Otherwise it answers
 // TakeSlots's take and true, or, where TakeSlots fails, writes the error to stderr as one line and
 // answers false, for the caller to exit 1 without running its tests: a server that answers the
 // take's connect and refuses it, a full one (SQLSTATE 53300) among them, ends the binary, since it
@@ -420,8 +420,8 @@ func (e *nothingListensError) Error() string {
 	for i, dial := range e.dials {
 		texts[i] = dial.Error()
 	}
-	return fmt.Sprintf("testdb: nothing listens at %s (%s), so this binary takes no test connection slot there; "+
-		"each test that asks it for a database fails at its own connect", e.host, strings.Join(texts, "; "))
+	return fmt.Sprintf("testdb: nothing listens at %s (%s), so this binary takes no test connection slot there",
+		e.host, strings.Join(texts, "; "))
 }
 
 // dialErrors answers the dial error of each connection attempt of a failed pgx.Connect, where each

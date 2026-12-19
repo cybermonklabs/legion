@@ -68,7 +68,7 @@ var (
 	// mainAnswer is the line a child prints once MainSlots answers.
 	mainAnswer = regexp.MustCompile(`(?m)^testdb-slots-child: may run its tests=(true|false)$`)
 	// nothingListensLine is the take's line where nothing listens at the server.
-	nothingListensLine = regexp.MustCompile(`(?m)^testdb: nothing listens at (\S+) \((.*)\), so this binary takes no test connection slot there; each test that asks it for a database fails at its own connect$`)
+	nothingListensLine = regexp.MustCompile(`(?m)^testdb: nothing listens at (\S+) \((.*)\), so this binary takes no test connection slot there$`)
 )
 
 // TestSlotsChild is the child process the slot rows run, and returns at once in any other run. It
