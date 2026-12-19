@@ -414,6 +414,25 @@ const ROWS: readonly (readonly [string, Row])[] = [
     },
   ],
   [
+    "after two ends of the process, a start dated between them, or exactly at the newest, ends at once",
+    {
+      steps: [
+        { processGone: 10 },
+        { processGone: 20 },
+        { at: 15, call: "A", child: "c1" },
+        { at: 20, call: "J", job: "j1" },
+        { at: 21, call: "K", job: "j2" },
+      ],
+      returned: [false, false, true, true, true],
+      calls: { A: "incomplete", J: "incomplete", K: "in_progress" },
+      states: {
+        c1: { startedAt: 15, state: "incomplete" },
+        j1: { startedAt: 20, state: "incomplete" },
+        j2: { startedAt: 21, state: "running" },
+      },
+    },
+  ],
+  [
     "work whose id the module no longer remembers holds its call in progress until the process ends",
     {
       limit: 1,
