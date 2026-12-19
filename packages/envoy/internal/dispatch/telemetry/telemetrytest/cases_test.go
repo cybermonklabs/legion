@@ -118,7 +118,7 @@ func TestAGithubRatePublishIsTheMessageTheIntakePlanDefines(t *testing.T) {
 			"process_started_at": "2026-12-18T09:58:00.123456789Z", "seq": 7, "read_at": "2026-12-18T10:06:30Z",
 			"previous_read_at": "2026-12-18T10:05:30Z", "leaving": false, "windows": [],
 			"callers": [{"caller": "api", "calls": [{"resource": "core", "status_class": "2xx", "count": 40}, {"resource": "core", "status_class": "304", "count": 2}, {"resource": "core", "status_class": "refused", "count": 5}]}, {"caller": "idle", "calls": []}],
-			"holds_set": [{"hold_id": "installation:171974194@1797588090000"}]}`)
+			"holds_set": [{"hold_id": "installation:171974194@1797588012000"}]}`)
 	}
 	const started = "1797587880123456789"
 	for _, row := range []struct {

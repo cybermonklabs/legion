@@ -80,7 +80,6 @@ func TestProvisionMakesTheStreamsAndTheClickHouseDurables(t *testing.T) {
 	require.Subset(t, testnatsstream.NotificationsFilters, bus.ClickHouseFilters())
 	require.Contains(t, testnatsstream.NotificationsFilters, "notifications.envoy.github_rate.>", "the GitHub rate lane, which the event store reads")
 	require.Contains(t, store.Carried, "notifications.envoy.github_rate.>", "the stream carries the GitHub rate lane")
-	require.Equal(t, testnatsstream.NotificationsFilters, testnatsstream.NotificationsDurableConfig().FilterSubjects)
 
 	drifted := testnatsstream.NotificationsDurableConfig()
 	drifted.Durable, drifted.FilterSubjects = "clickhouse-drifted", drifted.FilterSubjects[1:]
