@@ -7,11 +7,15 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // proberOptions are testOptions without anything only supervision reads: no provisioning token
@@ -205,50 +209,107 @@ func TestAProberAndABootingDaemonEachKeepTheirOwnProbeSandbox(t *testing.T) {
 // A Prober starts no refresher of the roles' gh files (newProber). With a live issue pod of the
 // project in the namespace, whose role Secrets a refresher reads at every tick, a Prober holds its
 // probe past many ticks and reads no Secret; the control, a runtime that does start one (start),
-// reads them within the same wait.
+// reads them within the same wait. The test runs in a synctest bubble, rig and all
+// (newBubbleProbeRig), so the refresher's ticker (refreshGitHubCredentialsEvery), the rig's
+// stand-ins and every wait run on the bubble's clock, and the 40 ticks pass in no real time.
 func TestAProberRunsNoRefresherPastARefreshTick(t *testing.T) {
 	t.Parallel()
-	// The rig's own runtime runs no refresher tick (testOptions), so the Secret reads this test
-	// counts are the Prober's or the control's alone.
-	g := newProbeRig(t, nil).succeeds(okLine(3))
-	g.autoStart.Store(true)
-	g.spawn(rootSpec(t))
-	g.autoStart.Store(false)
-	// The Prober and the control are configured to tick every 5 ms (Options.GitHubRefreshInterval).
-	tick := 5 * time.Millisecond
-	opts := g.opts
-	opts.GitHubRefreshInterval = tick
-	var prober *Prober
-	g.startWatched(func() (err error) { prober, err = newProber(g.ctx, g.clients, opts); return err })
-	if prober.r.gitHubRefresh != tick {
-		t.Fatalf("the Prober's refresh interval is %s, want the %s its Options set", prober.r.gitHubRefresh, tick)
-	}
-	proberName := probeName(testProject, testDigestHex, prober.r.probeRun)
-	g.clearActions()
-	g.with(func() { g.held = func(name string) bool { return name == proberName } })
-	done := make(chan error, 1)
-	go func() { _, err := prober.ProbeImage(g.ctx, probeOptions(t)); done <- err }()
-	g.eventually("the prober's probe to have its pod", func() bool { return g.pod(proberName) != nil })
-	time.Sleep(40 * tick)
+	synctest.Test(t, func(t *testing.T) {
+		// The rig's own runtime runs no refresher tick (testOptions), so the Secret reads this test
+		// counts are the Prober's or the control's alone.
+		g := newBubbleProbeRig(t)
+		g.succeeds(okLine(3))
+		g.autoStart.Store(true)
+		g.spawn(rootSpec(t))
+		g.autoStart.Store(false)
+		// The Prober and the control are configured to tick every 5 ms (Options.GitHubRefreshInterval).
+		tick := 5 * time.Millisecond
+		opts := g.opts
+		opts.GitHubRefreshInterval = tick
+		var prober *Prober
+		g.startWatchedInBubble(func() (err error) { prober, err = newProber(g.ctx, g.clients, opts); return err })
+		if prober.r.gitHubRefresh != tick {
+			t.Fatalf("the Prober's refresh interval is %s, want the %s its Options set", prober.r.gitHubRefresh, tick)
+		}
+		proberName := probeName(testProject, testDigestHex, prober.r.probeRun)
+		g.clearActions()
+		g.with(func() { g.held = func(name string) bool { return name == proberName } })
+		done := make(chan error, 1)
+		go func() { _, err := prober.ProbeImage(g.ctx, probeOptions(t)); done <- err }()
+		g.eventuallyInBubble("the prober's probe to have its pod", func() bool { return g.pod(proberName) != nil })
+		// 40 ticks of the bubble's clock, and then until every other goroutine of the bubble is
+		// durably blocked: a refresher would have ticked 40 times and finished each tick's reads.
+		synctest.Sleep(40 * tick)
 
-	if reads := secretReads(g.rig); reads != 0 {
-		t.Fatalf("the Prober read %d Secrets while its probe was held past 40 refresh ticks; it starts no refresher", reads)
+		if reads := secretReads(g.rig); reads != 0 {
+			t.Fatalf("the Prober read %d Secrets while its probe was held past 40 refresh ticks; it starts no refresher", reads)
+		}
+		g.with(func() { g.held = nil })
+		if err := <-done; err != nil {
+			t.Fatalf("ProbeImage = %v, want a pass", err)
+		}
+		control, err := configure(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Without this, a runtime that ignored the option would still pass the wait below on its
+		// one-minute tick, which the wait's minute of the bubble's clock (bubbleWait) reaches.
+		if control.gitHubRefresh != tick {
+			t.Fatalf("the control's refresh interval is %s, want the %s its Options set", control.gitHubRefresh, tick)
+		}
+		g.startWatchedInBubble(func() error { return control.start(g.ctx, g.clients) })
+		g.eventuallyInBubble("the control's refresher to read the issue pod's role Secrets", func() bool { return secretReads(g.rig) > 0 })
+	})
+}
+
+// bubbleProbeRig is a probeRig built inside a synctest.Test bubble (newBubbleProbeRig), where every
+// ticker and timer of the rig, of its runtime and of each runtime the test starts on it runs on the
+// bubble's clock. Its waits (eventuallyInBubble, startWatchedInBubble) take the place of the rig's
+// eventually and startWatched, which read the test binary's deadline (testwait.Eventually), and
+// the bubble's t panics at Deadline: they poll with testwait.WithinPolling for bubbleWait of the
+// bubble's clock.
+type bubbleProbeRig struct{ *probeRig }
+
+// bubbleWait is how much of the bubble's clock a wait of a bubbleProbeRig allows. That clock moves
+// only while every goroutine of the bubble is durably blocked, so no load on the machine spends it,
+// and a minute is 12,000 ticks of the rig's 5 ms stand-ins and thirty of its two-second boot timeout
+// (testRigBootTimeout).
+const bubbleWait = time.Minute
+
+// newBubbleProbeRig is newProbeRig(t, nil, withTestBootTimeout()) for a test that builds it inside a
+// synctest.Test bubble: it starts the runtime with startWatchedInBubble, since newRig's wait
+// (startWatched) reads t.Deadline, and a boot timeout of its own, since withWaitsToTheDeadline reads
+// it too.
+func newBubbleProbeRig(t *testing.T) bubbleProbeRig {
+	t.Helper()
+	g, opts := assembleRig(t, nil, withoutAutoStart(), withTestBootTimeout())
+	b := bubbleProbeRig{&probeRig{rig: g, finishedUID: map[types.UID]bool{}}}
+	b.startWatchedInBubble(func() error { return g.startRuntime(opts) })
+	go g.control()
+	b.standIn()
+	return b
+}
+
+// eventuallyInBubble fails the test unless ok holds within bubbleWait of the bubble's clock, asking
+// it at testwait's pace (testwait.WithinPolling).
+func (g bubbleProbeRig) eventuallyInBubble(what string, ok func() bool) {
+	g.t.Helper()
+	testwait.WithinPolling(g.t, bubbleWait, testwait.Poll, what, ok)
+}
+
+// startWatchedInBubble runs start, which starts a runtime's informers on the rig's fakes, failing the
+// test on its error, and waits (eventuallyInBubble) until those informers have opened a watch of
+// each of informerResources more than before it ran (countWatches).
+func (g bubbleProbeRig) startWatchedInBubble(start func() error) {
+	g.t.Helper()
+	before := g.openedWatches()
+	if err := start(); err != nil {
+		g.t.Fatal(err)
 	}
-	g.with(func() { g.held = nil })
-	if err := <-done; err != nil {
-		t.Fatalf("ProbeImage = %v, want a pass", err)
-	}
-	control, err := configure(opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Without this, a runtime that ignored the option would pass the wait below on its
-	// one-minute tick, since the wait gives up only near the binary's deadline.
-	if control.gitHubRefresh != tick {
-		t.Fatalf("the control's refresh interval is %s, want the %s its Options set", control.gitHubRefresh, tick)
-	}
-	g.startWatched(func() error { return control.start(g.ctx, g.clients) })
-	g.eventually("the control's refresher to read the issue pod's role Secrets", func() bool { return secretReads(g.rig) > 0 })
+	g.eventuallyInBubble("the runtime's informers to open their watches", func() bool {
+		now := g.openedWatches()
+		return !slices.ContainsFunc(informerResources, func(resource string) bool { return now[resource] <= before[resource] })
+	})
 }
 
 // sandboxWrites are the verbs of every write to the Sandbox named name, in order.

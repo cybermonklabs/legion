@@ -1074,14 +1074,27 @@ func (h *heldEvents) Stop() {
 	})
 }
 
-// newRig builds a runtime over its fakes. It clears testOptions' boot timeout, applies the caller's
-// options, and only where none set a finite BootTimeout gives the runtime's waits the test binary's
-// deadline (withWaitsToTheDeadline). Its context parent is testwait.Context (30 s before that
-// deadline) unless withTestBootTimeout or withMeasuredBootTimeout cleared deadlineWaits, in which
-// case it is context.Background with no earlier deadline, so a finite-timeout row can assert its own
-// bound even under a short -timeout. A finite BootTimeout set through withOptions keeps
-// testwait.Context.
+// newRig builds a runtime over its fakes (assembleRig), starts it (startRuntime), waits until its
+// informers have opened their watches (startWatched), and starts the controller stand-in unless
+// withoutController turned it off.
 func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *rig {
+	t.Helper()
+	g, opts := assembleRig(t, objects, options...)
+	g.startWatched(func() error { return g.startRuntime(opts) })
+	if !g.noController {
+		go g.control()
+	}
+	return g
+}
+
+// assembleRig is newRig's rig and options before its runtime starts. It clears testOptions' boot
+// timeout, applies the caller's options, and only where none set a finite BootTimeout gives the
+// runtime's waits the test binary's deadline (withWaitsToTheDeadline). Its context parent is
+// testwait.Context (30 s before that deadline) unless withTestBootTimeout or
+// withMeasuredBootTimeout cleared deadlineWaits, in which case it is context.Background with no
+// earlier deadline, so a finite-timeout row can assert its own bound even under a short -timeout. A
+// finite BootTimeout set through withOptions keeps testwait.Context.
+func assembleRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) (*rig, Options) {
 	t.Helper()
 	var dynamicObjects []*unstructured.Unstructured
 	var kubeObjects []k8sruntime.Object
@@ -1140,31 +1153,32 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	}
 	g.clients = runtimeClients{informers: kubeClients{dyn: g.dyn, kube: g.kube}, requests: kubeClients{dyn: dyn, kube: kube}}
 	g.countWatches(&g.dyn.Fake, &g.kube.Fake)
-	opened := g.openedWatches()
+	return g, opts
+}
+
+// startRuntime builds the rig's runtime from opts, with newProber where asProber set prober, and
+// starts its informers on the rig's clients.
+func (g *rig) startRuntime(opts Options) error {
 	if g.prober {
-		p, err := newProber(ctx, g.clients, opts)
+		p, err := newProber(g.ctx, g.clients, opts)
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
 		g.p, g.r = p, p.r
-	} else {
-		r, err := configure(opts)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if g.cacheDial != nil {
-			r.cacheDial = g.cacheDial
-		}
-		if err := r.start(ctx, g.clients); err != nil {
-			t.Fatal(err)
-		}
-		g.r = r
+		return nil
 	}
-	g.awaitWatches(opened)
-	if !g.noController {
-		go g.control()
+	r, err := configure(opts)
+	if err != nil {
+		return err
 	}
-	return g
+	if g.cacheDial != nil {
+		r.cacheDial = g.cacheDial
+	}
+	if err := r.start(g.ctx, g.clients); err != nil {
+		return err
+	}
+	g.r = r
+	return nil
 }
 
 // informerResources are the resources every runtime's informers watch (startInformers).
@@ -2263,26 +2277,20 @@ func modePatched(t *testing.T, body, mode string) bool {
 	return false
 }
 
-// withLaggingSandboxInformer delays every watch event the Sandbox informer receives, as a store
-// that has not caught up with an API write: the pod informer, undelayed, then runs ahead of it.
-func withLaggingSandboxInformer(delay time.Duration) rigOption {
-	return func(g *rig, _ *Options) {
-		g.dyn.PrependWatchReactor("sandboxes", func(a k8stesting.Action) (bool, watch.Interface, error) {
-			upstream, err := sandboxTrackerWatch(g, a)
-			if err != nil {
-				return true, nil, err
-			}
-			events := make(chan watch.Event)
-			go func() {
-				defer close(events)
-				for ev := range upstream.ResultChan() {
-					time.Sleep(delay)
-					events <- ev
-				}
-			}()
-			return true, watch.NewProxyWatcher(events), nil
-		})
-	}
+// withHeldSandboxInformer passes every watch event the Sandbox informer receives until hold is
+// closed, then holds the first event after that and every one behind it until release is closed
+// (withHeldSandboxEvents), as a store that has not caught up with the API's writes: the pod
+// informer, unheld, runs ahead of it meanwhile. A test whose store is held from its first event
+// passes hold closed.
+func withHeldSandboxInformer(hold, release <-chan struct{}) rigOption {
+	return withHeldSandboxEvents(release, func(watch.Event) bool {
+		select {
+		case <-hold:
+			return true
+		default:
+			return false
+		}
+	})
 }
 
 // breakableFeeds is what withBreakableFeeds keeps of the informers' feeds: the watches it served,
