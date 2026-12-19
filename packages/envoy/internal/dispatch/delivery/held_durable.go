@@ -238,6 +238,12 @@ type heldDurable struct {
 	// settled is hold's settlement, made with it (takeHold) and shared by every delivery made under
 	// it (intakeDelivery.markSettled).
 	settled *atomic.Bool
+	// tookUnanswered is whether this intake's last take of the hold got no answer
+	// (duty.ErrTakeUnanswered), so the database may run it and leave a row naming this intake's
+	// holder with no hold here to renew or free it. The stop lapses such a row (stop,
+	// duty.LapseHeldBy). An answered take, which either holds or finds the hold held live, clears
+	// it. It is atomic: the stop reads it on the run's goroutine, and nothing else writes it.
+	tookUnanswered atomic.Bool
 	// recorded is the token the hold's row records (intakeHoldToken): the deliver subject the last
 	// holder made the durable deliver to, which may be this intake's own, and the start a take-over
 	// that deleted the durable and did not create it again recorded.
@@ -469,6 +475,32 @@ func (d *heldDurable) run(ctx context.Context) {
 	}
 }
 
+// lapseUnansweredTake frees what a take whose answer never reached this intake may have left: a
+// row naming this intake's holder, live for intakeHoldTTL, which no hold here renews or frees
+// (duty.ErrTakeUnanswered). It lapses that row, so a standby takes the durable over at its next
+// try rather than one TTL later, and leaves a row of another holder, or none, alone
+// (duty.LapseHeldBy). It runs on a context of its own, bounded by intakeHoldRenew on the hold's
+// clock: it is one statement, and it must reach the database even where the stop's budget has run
+// out, as the release of a held hold does. A take still in flight holds its row until it commits,
+// and the statement waits for it there.
+func (d *heldDurable) lapseUnansweredTake() {
+	if !d.tookUnanswered.Swap(false) {
+		return
+	}
+	holdName := intakeHoldName(d.name)
+	ctx, cancel := d.holdClock.WithTimeout(context.WithoutCancel(context.Background()), intakeHoldRenew)
+	defer cancel()
+	lapsed, err := duty.LapseHeldBy(ctx, d.leases, holdName, d.holder)
+	switch {
+	case err != nil:
+		d.tuning.log.Error("dispatch delivery: lapse the hold a take with no answer may have taken",
+			"name", d.name, "hold", holdName, "error", err)
+	case lapsed:
+		d.tuning.log.Warn("dispatch delivery: a take with no answer had taken the intake's hold; lapsed it as the intake stopped",
+			"name", d.name, "hold", holdName)
+	}
+}
+
 // stopDeliveringWithin stops this intake's subscription, giving the handlers still running budget
 // to finish and be acknowledged before it gives them up (StopDelivering). The budget runs on the
 // hold's clock (holdClock), as the hold's loss deadline and the check that call it do, so a test
@@ -555,11 +587,15 @@ func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 		Clock: d.holdClock,
 	})
 	if err != nil {
+		if errors.Is(err, duty.ErrTakeUnanswered) {
+			d.tookUnanswered.Store(true)
+		}
 		if ctx.Err() == nil {
 			d.tuning.log.Error("dispatch delivery: take the intake's hold", "name", d.name, "hold", holdName, "error", err)
 		}
 		return 0
 	}
+	d.tookUnanswered.Store(false)
 	if hold == nil {
 		d.throttle.reportStandby(d.tuning.log, d.name, heldElsewhere)
 		return 0
@@ -677,6 +713,7 @@ func (d *heldDurable) recordLoss(ctx context.Context) {
 func (d *heldDurable) stop(ctx context.Context) {
 	d.StopDelivering(ctx)
 	if d.hold == nil {
+		d.lapseUnansweredTake()
 		return
 	}
 	hold, lapse := d.hold, d.recorded.start != 0

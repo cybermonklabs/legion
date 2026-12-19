@@ -33,6 +33,10 @@ type Holds interface {
 // taken over after it lapsed, or released.
 var ErrHoldLost = errors.New("the hold no longer names this holder")
 
+// ErrTakeUnanswered is a take (TryHold) whose answer never reached this process: the row may name
+// this holder from now, with no Hold here to renew or free it. LapseHeldBy frees such a row.
+var ErrTakeUnanswered = errors.New("the take got no answer, so it may still land")
+
 // HoldOptions are one hold's parameters.
 //
 // TTL is how long the hold lasts on the database's clock after each statement that takes or renews
@@ -137,6 +141,11 @@ type Hold struct {
 // the name when its row is absent, lapsed or already holder's, in one statement that sets the
 // expiry to the database's now() plus opts.TTL and records opts.Token. On success it starts the
 // renewal, which runs until Release or until the hold is lost. ctx bounds the take alone.
+//
+// A take whose answer never reached this process, because ctx ended under it or the connection
+// failed, may still land: the database runs the statement it has, and the row then names holder
+// for a TTL with no Hold here to renew or free it. Such a take answers an error wrapping
+// ErrTakeUnanswered, and its caller frees what it may have left with LapseHeldBy once it stops.
 func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts HoldOptions) (*Hold, error) {
 	if opts.Margin < 0 || opts.TTL <= opts.Margin || opts.Renew <= 0 || opts.Renew >= opts.TTL-opts.Margin {
 		return nil, fmt.Errorf("hold %q: options TTL %s, Renew %s, Margin %s: need 0 <= Margin < TTL and 0 < Renew < TTL - Margin",
@@ -144,11 +153,11 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 	}
 	opts.Clock = orReal(opts.Clock)
 	sent := opts.Clock.Now()
-	tag, err := db.Exec(ctx, takeHold, name, holder, opts.Token, opts.TTL.Seconds())
+	took, err := sendTake(ctx, db, name, holder, opts)
 	if err != nil {
-		return nil, fmt.Errorf("take hold %q: %w", name, err)
+		return nil, err
 	}
-	if tag.RowsAffected() == 0 {
+	if !took {
 		return nil, nil
 	}
 	renewing, stop := context.WithCancel(context.Background())
@@ -167,6 +176,54 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 	h.mu.Unlock()
 	go h.renew(renewing)
 	return h, nil
+}
+
+// takers is a pool that opens a transaction of its own: *pgxpool.Pool and the repository's
+// store.Pool are both takers, and a Holds that is not takes as it did before (sendTake).
+type takers interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
+
+// sendTake sends the take and reports whether this process holds the name.
+//
+// It sends it in a transaction of its own, which it commits only while ctx lasts: a take ctx ended
+// under is rolled back, so it leaves no row naming a holder that has given it up, and a take still
+// in flight holds the row's lock until it commits, which a LapseHeldBy of the same holder waits
+// for rather than passing. A commit whose answer never reached this process may still have landed,
+// and answers an error wrapping ErrTakeUnanswered: it is the one take that can leave such a row.
+//
+// A pool that opens no transaction (takers) sends the take as one statement, which the database
+// may run after ctx ended: that answers ErrTakeUnanswered too.
+func sendTake(ctx context.Context, db Holds, name string, holder uuid.UUID, opts HoldOptions) (took bool, err error) {
+	pool, transactional := db.(takers)
+	if !transactional {
+		tag, err := db.Exec(ctx, takeHold, name, holder, opts.Token, opts.TTL.Seconds())
+		if err != nil {
+			return false, fmt.Errorf("take hold %q: %w: %w", name, err, ErrTakeUnanswered)
+		}
+		return tag.RowsAffected() > 0, nil
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("take hold %q: %w", name, err)
+	}
+	// Rolls the take back where it is not committed below, so a take ctx ended under leaves no
+	// row. A transaction already committed ignores it (pgx.Tx.Rollback answers ErrTxClosed).
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	tag, err := tx.Exec(ctx, takeHold, name, holder, opts.Token, opts.TTL.Seconds())
+	if err != nil {
+		return false, fmt.Errorf("take hold %q: %w", name, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return false, fmt.Errorf("take hold %q: %w", name, context.Cause(ctx))
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("take hold %q: %w: %w", name, err, ErrTakeUnanswered)
+	}
+	return true, nil
 }
 
 // Lost is closed when the hold is no longer this process's to act on: its loss deadline passed, a
@@ -225,6 +282,21 @@ func (h *Hold) Release(ctx context.Context) error {
 // has taken is left alone and wakes nobody.
 func (h *Hold) Lapse(ctx context.Context) error {
 	return h.end(ctx, "lapse", lapseHold)
+}
+
+// LapseHeldBy lapses name's row while it names holder, as Hold.Lapse does, for a holder that has
+// no Hold: a take whose answer never reached it (ErrTakeUnanswered) and that the database may have
+// run all the same. It keeps the row and its token, sets its expiry to the database's now() and
+// notifies HoldReleasedChannel in the same transaction, so a standby takes the name at once. A row
+// of another holder, or none, is left alone and wakes nobody, so a take that never landed lapses
+// nothing. A take still in flight holds its row until it commits, and this statement waits for it
+// there, so it lapses what that take left rather than passing it. It reports whether a row lapsed.
+func LapseHeldBy(ctx context.Context, db Holds, name string, holder uuid.UUID) (lapsed bool, err error) {
+	tag, err := db.Exec(ctx, lapseHold, name, holder)
+	if err != nil {
+		return false, fmt.Errorf("lapse hold %q: %w", name, err)
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // Expiry reads how long name's hold has left, as expires_at - now() on the database's clock, so a

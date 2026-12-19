@@ -1,0 +1,194 @@
+package delivery
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// lateTake is one process's lease pool that holds the take of a hold (duty.TryHold's insert, the
+// one statement of a hold that inserts a row) until the test lets it go. duty sends the take in a
+// transaction of the pool's, so the pool opens one of its own (Begin, lateTx): lateTx holds the
+// commit, and holds the insert only to say the take has reached the database.
+//
+// Let go while the take's context lasts, the commit lands and its answer goes back to the caller.
+// Where that context ends first, the caller is answered with its end at once, and the commit is
+// sent afterwards on a context of its own, as a commit the intake gave up and the database ran
+// later. reached closes as the take arrives, and landed carries the commit's answer. Every other
+// statement reaches the pool as sent.
+type lateTake struct {
+	DurableLeases
+	once    sync.Once
+	reached chan struct{}
+	release chan struct{}
+	landed  chan error
+	// take is the context the take was sent under, set before reached closes.
+	take context.Context
+	// loseAnswer makes the take's commit answer lostAnswer in place of nil: the row is committed
+	// and the caller is told it is not. The row sets it before the intake starts.
+	loseAnswer bool
+	// letGo lets the take reach the database; a second call does nothing.
+	letGo func()
+}
+
+// newLateTake is a lateTake on leases. It lets the take go at the test's cleanup too, so a row that
+// fails before it calls letGo leaves no goroutine waiting.
+func newLateTake(t *testing.T, leases DurableLeases) *lateTake {
+	t.Helper()
+	l := &lateTake{DurableLeases: leases, reached: make(chan struct{}), release: make(chan struct{}), landed: make(chan error, 1)}
+	l.letGo = sync.OnceFunc(func() { close(l.release) })
+	t.Cleanup(l.letGo)
+	return l
+}
+
+// errNoBegin is a lease pool that opens no transaction, which this row's forcing needs.
+var errNoBegin = errors.New("the test's lease pool opens no transaction")
+
+// Begin opens a transaction of the pool's, in the wrapper that holds this row's take (lateTx).
+func (l *lateTake) Begin(ctx context.Context) (pgx.Tx, error) {
+	beginner, ok := l.DurableLeases.(interface {
+		Begin(ctx context.Context) (pgx.Tx, error)
+	})
+	if !ok {
+		return nil, errNoBegin
+	}
+	tx, err := beginner.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &lateTx{Tx: tx, take: l}, nil
+}
+
+// takeEnded reports whether the context the take was sent under has ended. Reading its Err makes a
+// context on a fake clock (clocktest) take its parent's end at once rather than on a goroutine of
+// its own, so once a run's end has ended the take's context, the take is answered with that end
+// before the test lets the take go (letGo).
+func (l *lateTake) takeEnded() bool { return l.take.Err() != nil }
+
+// Exec sends every statement but the take, which duty sends in a transaction (lateTx).
+func (l *lateTake) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	return l.DurableLeases.Exec(ctx, sql, arguments...)
+}
+
+// lostAnswer is what a commit answers where the row asked for an answer that never arrives: the
+// commit landed, and the caller is told it did not.
+var lostAnswer = errors.New("the commit's answer never reached this process")
+
+// lateTx is one transaction of a lateTake's pool: it holds the take's insert until the test lets
+// it go, and answers the commit as the row asked.
+type lateTx struct {
+	pgx.Tx
+	take *lateTake
+}
+
+// Exec sends the statement, and holds the take's insert in the transaction until the test lets it
+// go: the row is written and its lock held meanwhile, as a take whose answer this process waits
+// for holds it.
+func (t *lateTx) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	tag, err := t.Tx.Exec(ctx, sql, arguments...)
+	if !strings.HasPrefix(sql, "insert into duty_holds") {
+		return tag, err
+	}
+	t.take.once.Do(func() {
+		t.take.take = ctx
+		close(t.take.reached)
+	})
+	select {
+	case <-t.take.release:
+	case <-ctx.Done():
+	}
+	return tag, err
+}
+
+// Commit commits, and answers lostAnswer in place of nil where the row asked for a commit whose
+// answer never arrives (lateTake.loseAnswer): the row is committed and the caller is told it is
+// not, which is the one way a take leaves a row no hold here renews or frees.
+func (t *lateTx) Commit(ctx context.Context) error {
+	err := t.Tx.Commit(context.WithoutCancel(ctx))
+	t.take.landed <- err
+	if err == nil && t.take.loseAnswer {
+		return lostAnswer
+	}
+	return err
+}
+
+// startIntakeWithHeldTake runs one intake whose take of the durable's hold is held in the database
+// (lateTake), and returns it with its pool and the run's cancel, once the take has reached the
+// database. The caller lets the take go.
+func startIntakeWithHeldTake(t *testing.T, loseAnswer bool) (leases *lateTake, pool *store.Pool, endRun context.CancelFunc, ran <-chan struct{}) {
+	t.Helper()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	client := intakeTestClient(t)
+	leases = newLateTake(t, deliveryTestLeases(t, pool))
+	leases.loseAnswer = loseAnswer
+	durable := newHeldDurable(tuningFor(t), client, leases, deliveryConsumerConfig, intakeKeyWithoutWindow, func(*intakeDelivery, intakeMessage) {})
+	durable.holdClock = fakeIntakeClock()
+	run, cancel := context.WithCancel(ctx)
+	ending := make(chan struct{})
+	go func() {
+		defer close(ending)
+		durable.run(run)
+	}()
+	testwait.Receive(t, "the intake's take of the hold to reach the database", leases.reached)
+	return leases, pool, cancel, ending
+}
+
+// requireHoldFree fails t unless the durable's hold has no time left on the database's clock: a
+// standby takes the durable over at its next try rather than one intakeHoldTTL (15 s) later.
+func requireHoldFree(t *testing.T, pool *store.Pool, what string) {
+	t.Helper()
+	name := intakeHoldName(bus.DispatchDeliveryDurable)
+	if _, left, err := duty.HoldToken(context.Background(), pool, name); err != nil || left > 0 {
+		t.Fatalf("after the intake stopped, %s left the hold %s live for %s (error %v); want it free, so a standby takes the durable over at its next try", what, name, left, err)
+	}
+}
+
+// An intake whose run ends while its take of the durable's hold is still in the database leaves no
+// hold behind, in either of the two ways that take can end.
+//
+//   - The run's end reaches the intake before the take commits. The take is rolled back
+//     (duty.TryHold, which commits only while its context lasts), so the row it inserted is gone
+//     and nothing holds the name. Without that, the take committed after the intake had given it
+//     up and held the name for one intakeHoldTTL, with no hold in this process to renew or free
+//     it: a standby then took the durable over 15 s late.
+//   - The commit's answer never reaches the intake, which the database may still have run. The
+//     take answers duty.ErrTakeUnanswered, and the intake's stop lapses the row that commit may
+//     have left (duty.LapseHeldBy), so the name is free at once.
+func TestAnIntakeWhoseRunEndsWithItsTakeInFlightLeavesTheHoldFree(t *testing.T) {
+	t.Parallel()
+	t.Run("the run ends before the take commits", func(t *testing.T) {
+		t.Parallel()
+		leases, pool, endRun, ran := startIntakeWithHeldTake(t, false)
+		endRun()
+		if !leases.takeEnded() {
+			t.Fatal("control: the run's end did not end the take's context, so the take was never given up")
+		}
+		leases.letGo()
+		testwait.Receive(t, "the intake's run to return", ran)
+		requireHoldFree(t, pool, "its take")
+	})
+	t.Run("the commit's answer never reaches the intake", func(t *testing.T) {
+		t.Parallel()
+		leases, pool, endRun, ran := startIntakeWithHeldTake(t, true)
+		leases.letGo()
+		if err := testwait.Receive(t, "the take's commit to reach the database", leases.landed); err != nil {
+			t.Fatalf("control: the commit answered %v; want it to land, with only its answer lost", err)
+		}
+		// The intake read no answer, so it holds no hold and goes on standing by; its run ends as
+		// a process's does.
+		endRun()
+		testwait.Receive(t, "the intake's run to return", ran)
+		requireHoldFree(t, pool, "the commit whose answer it never read")
+	})
+}
