@@ -1238,10 +1238,14 @@ func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Reques
 	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBases(project, key)...)
 }
 
+// resultHeldRead is the select exists of a check result by its id, which its routes' handlers and
+// a capability check read through heldV2.
+const resultHeldRead = `select exists (select 1 from check_results where id = $1)`
+
 // requireResultV2 answers whether the check result id names exists, and where it does not writes
 // 404 RESULT_NOT_FOUND (requireHeldV2).
 func (s *server) requireResultV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "check result", `select exists (select 1 from check_results where id = $1)`,
+	return s.requireHeldV2(w, r, id, "check result", resultHeldRead,
 		errorf(apicode.ResultNotFound, "no check result has the id %s", id))
 }
 

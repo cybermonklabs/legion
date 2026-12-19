@@ -581,24 +581,38 @@ func (written *writtenAskV2) writeUnchanged(w http.ResponseWriter, r *http.Reque
 	written.write(w, r, status)
 }
 
+// askHeldRead is the select exists of an ask by its id, which its routes' handlers and a capability
+// check read through heldV2.
+const askHeldRead = `select exists (select 1 from asks where id = $1)`
+
 // requireAskV2 answers whether the ask id names exists, and where it does not writes 404
 // ASK_NOT_FOUND (askNotFoundV2, requireHeldV2).
 func (s *server) requireAskV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "ask", `select exists (select 1 from asks where id = $1)`, askNotFoundV2(id))
+	return s.requireHeldV2(w, r, id, "ask", askHeldRead, askNotFoundV2(id))
 }
 
-// requireIssueV2 answers whether the issue key names exists, and where it does not writes 404
-// ISSUE_NOT_FOUND (dispatch://INFRA-4071/spec R7).
+// requireIssueV2 answers whether the issue key names exists (issueHeld), and where it does not
+// writes 404 ISSUE_NOT_FOUND (dispatch://INFRA-4071/spec R7).
 func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {
-	var held bool
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read whether the issue exists: %w", err))
+	held, err := issueHeld(r.Context(), s.deps.Store.Pool, key)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return false
 	}
 	if !held {
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
 	}
 	return held
+}
+
+// issueHeld is whether the issue key names exists, read on q: what a route's handler asks through
+// requireIssueV2, and a capability check's read of the step's targets (readStepTargets).
+func issueHeld(ctx context.Context, q queryer, key string) (bool, error) {
+	var held bool
+	if err := q.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
+		return false, fmt.Errorf("read whether the issue exists: %w", err)
+	}
+	return held, nil
 }
 
 // askListOrder is the ORDER BY of a sort of GET /api/v2/asks. priority is the Inbox's order

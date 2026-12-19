@@ -308,19 +308,15 @@ type createHandoffV2Input struct {
 	StepSession *string      `json:"step_session"`
 }
 
-// requireHeldV2 answers whether the object a /api/v2 path names by the uuid id exists, and where
-// it does not writes missing, its 404 with the code of the object the path names
-// (dispatch://INFRA-4071/spec R7), whole, as writeHandlerError writes a refusal. exists is the select
-// exists that finds it, over $1, the id, and more after it; what names the object in the error of a
-// read that fails. An id that is no uuid names no object and is not read. The prefix layer has
-// already read an id written short into the whole one it names (resolveIDPrefixes).
+// requireHeldV2 answers whether the object a /api/v2 path names by the uuid id exists (heldV2), and
+// where it does not writes missing, its 404 with the code of the object the path names
+// (dispatch://INFRA-4071/spec R7), whole, as writeHandlerError writes a refusal. The prefix layer
+// has already read an id written short into the whole one it names (resolveIDPrefixes).
 func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error, more ...any) bool {
-	held := false
-	if _, err := uuid.Parse(id); err == nil {
-		if err := s.deps.Store.Pool.QueryRow(r.Context(), exists, append([]any{id}, more...)...).Scan(&held); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("read whether the %s exists: %w", what, err))
-			return false
-		}
+	held, err := heldV2(r.Context(), s.deps.Store.Pool, id, what, exists, more...)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
 	}
 	if !held {
 		s.writeHandlerError(w, r, missing)
@@ -328,17 +324,39 @@ func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what,
 	return held
 }
 
+// heldV2 is whether the object id names exists, read on q: exists is the select exists that finds
+// it, over $1, the id, and more after it; what names the object in the error of a read that fails.
+// An id that is no uuid names no object and is not read. A route's handler asks it through
+// requireHeldV2, and a capability check's read of the step's targets on its own transaction
+// (readStepTargets).
+func heldV2(ctx context.Context, q queryer, id, what, exists string, more ...any) (bool, error) {
+	held := false
+	if _, err := uuid.Parse(id); err == nil {
+		if err := q.QueryRow(ctx, exists, append([]any{id}, more...)...).Scan(&held); err != nil {
+			return false, fmt.Errorf("read whether the %s exists: %w", what, err)
+		}
+	}
+	return held, nil
+}
+
+// The select exists of a comment and of a message by its id, which their routes' handlers and a
+// capability check read through heldV2.
+const (
+	commentHeldRead = `select exists (select 1 from comments where id = $1)`
+	messageHeldRead = `select exists (select 1 from messages where id = $1)`
+)
+
 // requireCommentV2 answers whether the comment id names exists, and where it does not writes 404
 // COMMENT_NOT_FOUND (requireHeldV2).
 func (s *server) requireCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "comment", `select exists (select 1 from comments where id = $1)`,
+	return s.requireHeldV2(w, r, id, "comment", commentHeldRead,
 		errorf(apicode.CommentNotFound, "no comment has the id %s", id))
 }
 
 // requireMessageV2 answers whether the message id names exists, and where it does not writes 404
 // MESSAGE_NOT_FOUND (requireHeldV2).
 func (s *server) requireMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "message", `select exists (select 1 from messages where id = $1)`,
+	return s.requireHeldV2(w, r, id, "message", messageHeldRead,
 		errorf(apicode.MessageNotFound, "no message has the id %s", id))
 }
 

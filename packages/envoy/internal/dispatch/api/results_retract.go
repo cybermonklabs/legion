@@ -299,14 +299,18 @@ func refuseRetractionOfUncoveredCheck(ctx context.Context, q queryer, caller, ch
 // of the result is appended to. An empty project with no error means no result has that id
 // (scanProjectKey). withinProjectScope asks it of the retraction route beside the result's own
 // issue (secondProjectResolverFor).
-func projectOfRetractedCheck(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
+func projectOfRetractedCheck(ctx context.Context, q queryer, path pathValues) (string, bool, error) {
+	id, ok := postgresUUID(path.PathValue("id"))
+	if !ok {
+		return "", false, nil
+	}
 	return scanProjectKey(q.QueryRow(ctx, `
 		select i.project_key, p.visibility = 'private'
 		from check_results c
 		join issues i on i.key = c.check_issue_key
 		join projects p on p.key = i.project_key
 		where c.id = $1
-	`, r.PathValue("id")))
+	`, id))
 }
 
 // resultIsRetracted answers whether a retraction of this result stands already.

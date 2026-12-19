@@ -65,14 +65,21 @@ func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.Er
 // the canonical spelling gets the route's own answer. A value that is no uuid at all is left
 // alone, and answered as written, for the route to refuse.
 func canonicalizeUUIDPath(r *http.Request, name string) {
-	value := r.PathValue(name)
-	parsed, err := uuid.Parse(value)
-	if err != nil {
-		return
-	}
-	if canonical := parsed.String(); canonical != value {
+	if canonical, respelled := canonicalUUIDSpelling(r.PathValue(name)); respelled {
 		r.SetPathValue(name, canonical)
 	}
+}
+
+// canonicalUUIDSpelling is value in the canonical spelling and true, where value is a whole uuid
+// written in another spelling uuid.Parse reads (canonicalizeUUIDPath), and false for any other
+// value.
+func canonicalUUIDSpelling(value string) (string, bool) {
+	parsed, err := uuid.Parse(value)
+	if err != nil {
+		return value, false
+	}
+	canonical := parsed.String()
+	return canonical, canonical != value
 }
 
 // resolveIDPrefixes rewrites a route's {id}, and the {block_id} of a document block, from an id
@@ -117,17 +124,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 	entry := *route.IDs
 	return func(w http.ResponseWriter, r *http.Request) {
 		canonicalizeUUIDPath(r, "id")
-		var id, blockID string
-		if entry.Kind != "" {
-			if value := r.PathValue("id"); mentions.IsIDPrefix(value) {
-				id = value
-			}
-		}
-		if entry.Blocks {
-			if value := r.PathValue("block_id"); mentions.IsIDPrefix(value) {
-				blockID = value
-			}
-		}
+		id, blockID := shortIDs(entry, r)
 		// Nothing to look up: a value that is no id written short, and every value of a row that
 		// resolves nothing, whose Kind is empty and Blocks false. For either, the canonicalized
 		// id is the whole of this layer's work, with no query and no actor resolved.
@@ -152,53 +149,119 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 		// ?session= is in, the claim the message routes already read. A route the decoder reads
 		// names the session it decoded (requestSession, R4); every other route reads it off the
 		// raw query, as it always did.
-		who := actor.Recorded()
 		projects, err := s.requestViewer(r.Context())
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: projects}
-		if id != "" {
-			scope := refs.Scope{}
-			if entry.WithinIssue {
-				scope.IssueKey = r.PathValue("key")
-			}
-			if !s.resolvePathValue(w, r, "id", entry.Kind, scope, id, who, viewer, itemNotFound(entry, id)) {
-				return
-			}
+		missing, err := s.resolveShortIDs(r.Context(), s.deps.Store.Pool, entry, r, r.SetPathValue, id, blockID, actor.Recorded(), viewer)
+		switch {
+		case err != nil:
+			s.writeIDPrefixError(w, r, err)
+		case missing != nil:
+			s.writeHandlerError(w, r, missing)
+		default:
+			handler(w, r)
 		}
-		if blockID != "" {
-			// A block id is unique within its document alone, so it is matched among the
-			// blocks of the document the {id} names, read under the id the step above left
-			// there. An {id} that is no document's names no blocks to match among, and the
-			// route answers for that {id} rather than for its block; so does the {id} of a
-			// document of a project the caller does not read (documentsHiddenFrom), so that the
-			// lookup tells such a caller nothing of the document's blocks.
-			document, err := s.documentRefKey(r.Context(), r.PathValue("id"))
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			var hidden map[string]bool
-			// The hidden set is read and keyed by the document's canonical id, whichever spelling
-			// the path wrote it in (postgresUUID).
-			canonical, spelled := postgresUUID(r.PathValue("id"))
-			if document != "" && spelled {
-				if hidden, err = s.documentsHiddenFrom(r.Context(), documentProjectsByID, []string{canonical}); err != nil {
-					s.writeHandlerError(w, r, err)
-					return
-				}
-			}
-			if document != "" && spelled && !hidden[canonical] {
-				scope := refs.Scope{Document: document}
-				if !s.resolvePathValue(w, r, "block_id", "block", scope, blockID, who, viewer, prefixNotFound{code: entry.BlockNotFound}) {
-					return
-				}
-			}
-		}
-		handler(w, r)
 	}
+}
+
+// shortIDs are the values of path the prefix layer looks up for a route whose IDs column is
+// entry: its {id} where the route resolves a kind, and its {block_id} where it resolves blocks,
+// each only where it is an id written short (mentions.IsIDPrefix), and "" otherwise.
+func shortIDs(entry idRoute, path pathValues) (id, blockID string) {
+	if entry.Kind != "" {
+		if value := path.PathValue("id"); mentions.IsIDPrefix(value) {
+			id = value
+		}
+	}
+	if entry.Blocks {
+		if value := path.PathValue("block_id"); mentions.IsIDPrefix(value) {
+			blockID = value
+		}
+	}
+	return id, blockID
+}
+
+// resolveShortIDs is the prefix layer's decision for one path, read on q: it writes the whole id
+// each of id and blockID names over the path's value through set, and answers the 404 the route
+// answers a prefix nothing carries (prefixNotFound), or the error it cannot go on from: the 409 of
+// a prefix two items or more carry (*refs.ErrPrefixAmbiguous), or a read that failed. The write
+// (resolveIDPrefixes) and a capability check (resolveStepPrefixes) both decide by it.
+func (s *server) resolveShortIDs(
+	ctx context.Context,
+	q queryer,
+	entry idRoute,
+	path pathValues,
+	set func(name, value string),
+	id, blockID string,
+	who model.Actor,
+	viewer refs.Viewer,
+) (*apiError, error) {
+	if id != "" {
+		scope := refs.Scope{}
+		if entry.WithinIssue {
+			scope.IssueKey = path.PathValue("key")
+		}
+		if missing, err := s.resolvePathValue(ctx, q, set, "id", entry.Kind, scope, id, who, viewer, itemNotFound(entry, id)); missing != nil || err != nil {
+			return missing, err
+		}
+	}
+	if blockID == "" {
+		return nil, nil
+	}
+	// A block id is unique within its document alone, so it is matched among the blocks of the
+	// document the {id} names, read under the id the step above left there. An {id} that is no
+	// document's names no blocks to match among, and the route answers for that {id} rather than
+	// for its block; so does the {id} of a document of a project the caller does not read
+	// (documentsHidden), so that the lookup tells such a caller nothing of the document's blocks.
+	document, err := documentRefKey(ctx, q, path.PathValue("id"))
+	if err != nil {
+		return nil, err
+	}
+	// The hidden set is read and keyed by the document's canonical id, whichever spelling the path
+	// wrote it in (postgresUUID).
+	canonical, spelled := postgresUUID(path.PathValue("id"))
+	if document == "" || !spelled {
+		return nil, nil
+	}
+	hidden, err := documentsHidden(ctx, q, documentProjectsByID, []string{canonical}, func(context.Context) (model.Viewer, error) {
+		return viewer.Projects, nil
+	})
+	if err != nil || hidden[canonical] {
+		return nil, err
+	}
+	return s.resolvePathValue(ctx, q, set, "block_id", "block", refs.Scope{Document: document}, blockID, who, viewer, prefixNotFound{code: entry.BlockNotFound})
+}
+
+// resolveStepPrefixes is the prefix layer's rule for a planned step (resolveShortIDs, the
+// decision resolveIDPrefixes makes), read on the check's transaction q: it writes the whole id a
+// short id of step's path names over that value, and answers readable false for a prefix no item
+// the caller may see carries, where the call is answered its route's 404, and the 409 of a prefix
+// two items or more carry as its error. The call names no session in its query, so a direct
+// message's first line is listed as for a bearer that names none.
+func (s *server) resolveStepPrefixes(ctx context.Context, q queryer, caller ruleCaller, step *ruleStep) (readable bool, err error) {
+	route := step.route
+	if route.IDs == nil {
+		return true, nil
+	}
+	resolved := make(stepPath, len(wildcardNames(route.Pattern)))
+	for _, name := range wildcardNames(route.Pattern) {
+		resolved[name] = step.path.PathValue(name)
+	}
+	step.path = resolved
+	if canonical, respelled := canonicalUUIDSpelling(resolved["id"]); respelled {
+		resolved["id"] = canonical
+	}
+	id, blockID := shortIDs(*route.IDs, resolved)
+	if id == "" && blockID == "" {
+		return true, nil
+	}
+	viewer := refs.Viewer{Human: caller.human, Origins: s.deps.Origins, Projects: caller.viewer}
+	set := func(name, value string) { resolved[name] = value }
+	missing, err := s.resolveShortIDs(ctx, q, *route.IDs, resolved, set, id, blockID, caller.actor.Recorded(), viewer)
+	return missing == nil && err == nil, err
 }
 
 // prefixNotFound is what a route answers a prefix nothing carries: the 404 of code, in message
@@ -211,58 +274,58 @@ type prefixNotFound struct {
 	none    bool
 }
 
-// resolvePathValue rewrites the path value `name`, written as the prefix of an id of kind, to
-// the whole id it names within scope for who, and reports whether the request may go on: false
-// once it has written the answer itself. notFound is what this route answers for an id of that
-// kind it does not hold: its 404, or none, either for the route that answers no 404 for one
-// (NoNotFound) or for a value that can start no uuid (itemNotFound), the value then left as
-// written for the handler to answer for. It is the one caller of wholeID that has a route code,
-// so it is the one that writes a 404.
+// resolvePathValue writes the whole id the prefix of an id of kind names within scope for who
+// over the path value `name` through set, and answers the 404 the route answers where none
+// carries it (notFound), or the error wholeID cannot resolve it through. notFound is its 404, or
+// none, either for the route that answers no 404 for an id it does not hold (NoNotFound) or for a
+// value that can start no uuid (itemNotFound), the value then left as written for the handler to
+// answer for. It is the one caller of wholeID that has a route code, so it is the one that makes
+// a 404.
 func (s *server) resolvePathValue(
-	w http.ResponseWriter,
-	r *http.Request,
+	ctx context.Context,
+	q queryer,
+	set func(name, value string),
 	name, kind string,
 	scope refs.Scope,
 	prefix string,
 	who model.Actor,
 	viewer refs.Viewer,
 	notFound prefixNotFound,
-) bool {
-	whole, err := s.wholeID(r.Context(), kind, scope, prefix, who, viewer)
+) (*apiError, error) {
+	whole, err := s.wholeID(ctx, q, kind, scope, prefix, who, viewer)
 	if err != nil {
-		s.writeIDPrefixError(w, r, err)
-		return false
+		return nil, err
 	}
 	if whole == "" {
 		if notFound.none {
-			return true
+			return nil, nil
 		}
 		message := notFound.message
 		if message == "" {
 			message = fmt.Sprintf("no %s whose id starts with %q", kind, prefix)
 		}
-		writeError(w, r, notFound.code, message)
-		return false
+		return &apiError{code: notFound.code, message: message}, nil
 	}
-	r.SetPathValue(name, whole)
-	return true
+	set(name, whole)
+	return nil, nil
 }
 
-// wholeID is the whole id prefix names within scope, among the items who may see, and "" for a
-// prefix none of them carries, which each caller answers for itself: the prefix layer with the
-// 404 its route answers for a whole id of that kind (resolvePathValue), and the reference reads
-// by leaving the reference as written. An error is the answer the caller has to write rather than
-// one it can go on from, and writeIDPrefixError writes it: the 409 of a prefix two items or more
-// carry, or a database that could not be read.
+// wholeID is the whole id prefix names within scope, among the items who may see, read on q, and
+// "" for a prefix none of them carries, which each caller answers for itself: the prefix layer
+// with the 404 its route answers for a whole id of that kind (resolvePathValue), and the reference
+// reads by leaving the reference as written. An error is the answer the caller has to write rather
+// than one it can go on from, and writeIDPrefixError writes it: the 409 of a prefix two items or
+// more carry, or a database that could not be read.
 func (s *server) wholeID(
 	ctx context.Context,
+	q queryer,
 	kind string,
 	scope refs.Scope,
 	prefix string,
 	who model.Actor,
 	viewer refs.Viewer,
 ) (string, error) {
-	candidate, err := refs.ResolvePrefix(ctx, s.deps.Store.Pool, who, kind, scope, prefix, viewer)
+	candidate, err := refs.ResolvePrefix(ctx, q, who, kind, scope, prefix, viewer)
 	switch {
 	case err == nil:
 		return candidate.ID, nil
@@ -272,15 +335,10 @@ func (s *server) wholeID(
 	return "", err
 }
 
-// writeIDPrefixError writes what wholeID could not resolve a prefix through: the 409 of a prefix
-// two items or more carry, listing them with the trees r asked for (writeAmbiguousID), and
-// otherwise the 500 of a database that could not be read.
+// writeIDPrefixError writes what wholeID could not resolve a prefix through, as writeHandlerError
+// writes every error: the 409 of a prefix two items or more carry, listing them with the trees r
+// asked for (writeAmbiguousID), and otherwise the 500 of a database that could not be read.
 func (s *server) writeIDPrefixError(w http.ResponseWriter, r *http.Request, err error) {
-	var ambiguous *refs.ErrPrefixAmbiguous
-	if errors.As(err, &ambiguous) {
-		writeAmbiguousID(w, r, ambiguous)
-		return
-	}
 	s.writeHandlerError(w, r, err)
 }
 
@@ -310,19 +368,19 @@ func itemNotFound(entry idRoute, prefix string) prefixNotFound {
 	return prefixNotFound{code: entry.NotFound, message: entry.NotFoundMessage}
 }
 
-// documentRefKey is the ref_key of the document id names, the address refs.Scope holds a
-// document under; "" for an id that is no uuid or that no document has, which is an id the
-// route behind this is about to refuse anyway.
+// documentRefKey is the ref_key of the document id names, read on q, the address refs.Scope holds
+// a document under; "" for an id that is no uuid or that no document has, which is an id the route
+// behind this is about to refuse anyway.
 //
 // The id is the one this layer canonicalized a step earlier (canonicalizeUUIDPath), so it is
 // sent as it stands, and the parse here decides one thing only: whether the value is an id at
 // all, since a value that is none names no document.
-func (s *server) documentRefKey(ctx context.Context, id string) (string, error) {
+func documentRefKey(ctx context.Context, q queryer, id string) (string, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return "", nil
 	}
 	var refKey string
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, id).Scan(&refKey); err != nil {
+	if err := q.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, id).Scan(&refKey); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", nil
 		}

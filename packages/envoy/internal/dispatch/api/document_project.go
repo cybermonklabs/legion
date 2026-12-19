@@ -245,14 +245,6 @@ func (s *server) callerReads(ctx context.Context, caller model.Actor, project st
 	return viewerReads(viewer, project), nil
 }
 
-func (s *server) callerReadsIssue(ctx context.Context, caller model.Actor, key string) (bool, error) {
-	project, _, err := issueProject(asof.WithoutCut(ctx), s.deps.Store.Pool, key)
-	if err != nil || project == "" {
-		return err == nil, err
-	}
-	return s.callerReads(ctx, caller, project)
-}
-
 func documentAddressOf(ref text.Ref) (string, bool) {
 	switch {
 	case ref.Kind == "artifact":
@@ -292,18 +284,24 @@ func (s *server) hiddenDocumentRefs(ctx context.Context, references []text.Ref) 
 	return hidden, nil
 }
 
-// documentsHiddenFrom is the documents of keys, read by statement (documentProjectsByAddress or
-// documentProjectsByID), that belong to a project the caller does not read now (viewerReads), its
-// projects the ones ctx carries (requestViewer). A key no document holds and a document of no
-// project, a file of an agent's conversation, are not hidden. The documents are read in one
-// statement, as they stand now (asof.WithoutCut), since nothing moves a document between projects,
-// and the caller's projects are read only where one of them belongs to a project.
+// documentsHiddenFrom is documentsHidden on the pool, its projects the ones ctx carries
+// (requestViewer).
 func (s *server) documentsHiddenFrom(ctx context.Context, statement string, keys []string) (map[string]bool, error) {
+	return documentsHidden(ctx, s.deps.Store.Pool, statement, keys, s.requestViewer)
+}
+
+// documentsHidden is the documents of keys, read on q by statement (documentProjectsByAddress or
+// documentProjectsByID), that belong to a project the caller does not read now (viewerReads), its
+// projects the ones reads answers. A key no document holds and a document of no project, a file of
+// an agent's conversation, are not hidden. The documents are read in one statement, as they stand
+// now (asof.WithoutCut), since nothing moves a document between projects, and the caller's
+// projects are read only where one of them belongs to a project.
+func documentsHidden(ctx context.Context, q queryer, statement string, keys []string, reads func(context.Context) (model.Viewer, error)) (map[string]bool, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
 	ctx = asof.WithoutCut(ctx)
-	rows, err := s.deps.Store.Pool.Query(ctx, statement, keys)
+	rows, err := q.Query(ctx, statement, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read the projects of the documents a request names: %w", err)
 	}
@@ -311,13 +309,13 @@ func (s *server) documentsHiddenFrom(ctx context.Context, statement string, keys
 	if err != nil || len(projects) == 0 {
 		return nil, err
 	}
-	reads, err := s.requestViewer(ctx)
+	viewer, err := reads(ctx)
 	if err != nil {
 		return nil, err
 	}
 	hidden := map[string]bool{}
 	for _, document := range projects {
-		if !viewerReads(reads, document.Project) {
+		if !viewerReads(viewer, document.Project) {
 			hidden[document.Key] = true
 		}
 	}

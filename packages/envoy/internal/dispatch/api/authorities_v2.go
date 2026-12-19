@@ -26,7 +26,7 @@ package api
 // passes whatever session the credential proved. Where the path names a session only for one kind
 // of object, or the body names several, the body's type names them (sessionAddressing), and this
 // gate holds each to the session the caller's credential proved whatever OAuth scopes the row
-// declares (refusesSessionOtherThanProved). Rows declare such a body: PATCH
+// declares (otherSessionRefusal). Rows declare such a body: PATCH
 // /api/v2/me/marks/{kind}/{id}, whose {id} is a session when {kind} is `agent`, and PATCH
 // /api/v2/me/marks, whose `agent` items each name one. Both need the person scope, and a broker
 // token of one session that holds it marks, through that path or those items, that session's
@@ -45,6 +45,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // sessionAddressing is a decoded body, or one arm of a union, that names the sessions its write
@@ -52,11 +54,11 @@ import (
 // /api/v2/me/marks/{kind}/{id}, whose {id} is a session only for that kind, answers the path's
 // {id}, and the body of PATCH /api/v2/me/marks answers the session of each of its `agent` items.
 // gateV2Authorities holds each session it names to the session the caller's credential proved,
-// whatever OAuth scopes the row declares (refusesSessionOtherThanProved), so a credential that
-// proved one session writes into no other's rows by naming it in a body. The decoder decodes a
-// body as a value of its type, so the type implements it with a value receiver.
+// whatever OAuth scopes the row declares (otherSessionRefusal), so a credential that proved one
+// session writes into no other's rows by naming it in a body. The decoder decodes a body as a
+// value of its type, so the type implements it with a value receiver.
 type sessionAddressing interface {
-	sessionsAddressed(r *http.Request) []string
+	sessionsAddressed(path pathValues) []string
 }
 
 var sessionAddressingType = reflect.TypeFor[sessionAddressing]()
@@ -92,55 +94,73 @@ func addressesSessions(body requestBody) bool {
 // that does not resolve at all is answered through writeAuthenticationError, as at the route's own
 // gate. A route that declares no rule and whose body names no session is returned unwrapped and
 // pays nothing. The states an approve-only token may send are held outside this gate, just before
-// it runs and in the same place in the chain (gateApproveOnlyStates).
+// it runs and in the same place in the chain (gateApproveOnlyStates). The decision is
+// authorityRefusal's.
 func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	rules, sessions := route.Authorities, addressesSessions(route.Body)
 	if len(rules) == 0 && !sessions {
 		return handler
 	}
+	// The closure holds this copy rather than the parameter, which, held, would be moved to the
+	// heap on every call.
+	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
-		decoded, ok := decodedV2(r)
-		if !ok {
-			// register wraps this gate inside the decoder's layers alone, so a request that
-			// reaches it undecoded is the server's own fault, and it is refused rather than let
-			// past rules nothing could judge.
-			s.writeHandlerError(w, r, fmt.Errorf("%s %s: the authority gate holds no decoded request", route.Method, route.Pattern))
-			return
-		}
-		// The caller is resolved once a request, at the first rule that holds, and carried on the
-		// request as the route's scope gate carries it (gateRouteScopes), so a second rule, the
-		// layers behind this one and the handler read it rather than look a token up again.
-		resolved := false
-		for _, rule := range rules {
-			if !rule.holdsFor(decoded) {
-				continue
-			}
+		decoded, _ := decodedV2(r)
+		// The caller is resolved once a request, where a rule holds, and carried on the request as
+		// the route's scope gate carries it (gateRouteScopes), so the layers behind this one and
+		// the handler read it rather than look a token up again.
+		var credential *model.Credential
+		if decoded != nil && slices.ContainsFunc(rules, func(rule authorityRule) bool { return rule.holdsFor(decoded) }) {
 			actor, human, err := s.optionalActor(r)
 			if err != nil {
 				s.writeAuthenticationError(w, r, err)
 				return
 			}
-			if !resolved {
-				r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
-				resolved = true
-			}
-			for _, scope := range rule.Scopes {
-				if !actor.Credential.Holds(scope) {
-					refuseMissingScope(w, r, scope, fmt.Sprintf(
-						"this request's credential does not hold the %s scope, which %s requires", scope, rule))
-					return
-				}
-			}
+			r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
+			credential = actor.Credential
 		}
-		if addressing, ok := decoded.body.(sessionAddressing); ok {
-			for _, session := range addressing.sessionsAddressed(r) {
-				if s.refusesSessionOtherThanProved(w, r, route, session) {
-					return
-				}
-			}
+		var proved string
+		if sessions {
+			proved, _ = s.callerSession(r)
+		}
+		if err := authorityRefusal(credential, proved, &mounted, r, decoded); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
 		}
 		handler(w, r)
 	}
+}
+
+// authorityRefusal holds a decoded request to route's Authorities and its body's sessions: 403
+// OAUTH_SCOPE_REQUIRED naming the first scope credential lacks of the first rule decoded holds
+// that it does not meet, under the challenge refuseMissingScope gives it (missingScopeError), then
+// 403 SESSION_SCOPE for the first session the body names (sessionAddressing, which reads path)
+// other than provedSession (otherSessionRefusal), and nil where neither refuses. A request the
+// decoder did not read is the server's own fault: the gate is mounted inside the decoder's layers
+// alone, and a request no rule could be judged on is refused rather than let past them.
+func authorityRefusal(credential *model.Credential, provedSession string, route *apiRoute, path pathValues, decoded *v2Request) error {
+	if decoded == nil {
+		return fmt.Errorf("%s %s: the authority gate holds no decoded request", route.Method, route.Pattern)
+	}
+	for _, rule := range route.Authorities {
+		if !rule.holdsFor(decoded) {
+			continue
+		}
+		for _, scope := range rule.Scopes {
+			if !credential.Holds(scope) {
+				return missingScopeError(scope, fmt.Sprintf(
+					"this request's credential does not hold the %s scope, which %s requires", scope, rule))
+			}
+		}
+	}
+	if addressing, ok := decoded.body.(sessionAddressing); ok {
+		for _, session := range addressing.sessionsAddressed(path) {
+			if err := otherSessionRefusal(provedSession, route, session); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // holdsFor reports whether the rule's value is one decoded holds: a body member that has the

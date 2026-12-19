@@ -209,8 +209,9 @@ const issueUploadRoute = http.MethodPost + " /api/v1/issues/{key}/artifacts"
 // caller that resolves to nobody is left to the 401 written further in (the keyed layer's for a
 // keyed upload, the handler's for an unkeyed one), and a malformed Idempotency-Key to the keyed
 // layer's 400, which spools no body either and refuses the request's form before anything is
-// looked up. An issue of a project the caller does not read now (callerReads) is refused as one no
+// looked up. An issue of a project the caller does not read now (viewerReads) is refused as one no
 // row holds, closed or open, as the document check further in refuses it (withinSeenDocument).
+// The decision is closedOwnerRefusal's.
 //
 // The refusal stands in for the handler, so it answers only a request whose handler would run. A
 // repeat under a key the keyed layer answers itself (requestKeyAnswersItself) - its first upload's
@@ -221,7 +222,10 @@ const issueUploadRoute = http.MethodPost + " /api/v1/issues/{key}/artifacts"
 // to that layer before anything here is looked at, so the layer answers it from the key alone, and
 // a key that stops answering between the two looks is answered the run's refusal here as on every
 // other route.
-func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) refuseUploadToAClosedIssue(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	// The closure holds this copy rather than the parameter, which, held, would be moved to the
+	// heap on every call.
+	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, refused := r.Context().Value(goingRunRefusedKey{}).(goingRunRefused); refused {
 			handler(w, r)
@@ -239,13 +243,10 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 		}
 		// The caller is resolved once a request: the key layer and the handler read this.
 		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
-		reads, err := s.callerReadsIssue(r.Context(), actor, r.PathValue("key"))
-		refusal := err
-		switch {
-		case err == nil && !reads:
+		viewer := func(ctx context.Context) (model.Viewer, error) { return s.viewerOf(ctx, actor) }
+		readable, refusal := s.closedOwnerRefusal(r.Context(), s.deps.Store.Pool, viewer, &mounted, r)
+		if refusal == nil && !readable {
 			refusal = pgx.ErrNoRows
-		case err == nil:
-			refusal = s.refuseOwnerBeforeResolving(r.Context(), issueOwner(r.PathValue("key")), refusedWhenClosed)
 		}
 		if refusal == nil {
 			handler(w, r)
@@ -273,6 +274,41 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 		}
 		s.writeHandlerError(w, r, refusal)
 	}
+}
+
+// closedOwnerRefusal is the upload gate's decision (refuseUploadToAClosedIssue) for the issue
+// path's {key} names, read on q, for a route that states RefusesClosedOwner: readable is false for
+// an issue no row holds and for one of a project the caller does not read now (viewer), which are
+// answered alike, and err is the refusal the handler's locked check would make of a closed issue
+// (requireOpenOwnerStatus), or a failed read. It reads the issue's project before its state, as the
+// read of a caller who may not see it, and locks nothing: the handler's locked check still decides
+// an issue that closes meanwhile.
+func (s *server) closedOwnerRefusal(ctx context.Context, q queryer, viewer func(context.Context) (model.Viewer, error), route *apiRoute, path pathValues) (readable bool, err error) {
+	if !route.RefusesClosedOwner {
+		return true, nil
+	}
+	key := path.PathValue("key")
+	project, _, err := issueProject(asof.WithoutCut(ctx), q, key)
+	if err != nil {
+		return false, err
+	}
+	if project != "" {
+		reads, err := viewer(ctx)
+		if err != nil {
+			return false, err
+		}
+		if !viewerReads(reads, project) {
+			return false, nil
+		}
+	}
+	_, open, err := ownerStatus(ctx, issueOwner(key), pooledOwnerRead(q), refusesDeleted)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return true, refuseClosed(open, refusedWhenClosed)
 }
 
 // artifactUploadResponse is the body POST /api/v1/issues/{key}/artifacts,

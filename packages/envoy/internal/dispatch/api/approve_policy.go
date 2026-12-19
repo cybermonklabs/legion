@@ -40,6 +40,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // approveRoute is one entry of the approve list: an /api/v1 route the token may call, and what
@@ -216,56 +217,85 @@ func approveOnlyRefusalFor(routes []apiRoute) string {
 // the decoder reads, and applyApprovePolicy refuses a list that names a state of any other row. A
 // request of any other credential passes untouched, and so does a row the list names whole or not
 // at all, which is returned unwrapped. A state the row does not declare never reaches it: the
-// decoder refused that 400 STATE_INVALID.
+// decoder refused that 400 STATE_INVALID. The decision is approveOnlyStateRefusal's.
 func (s *server) gateApproveOnlyStates(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	if len(route.ApproveStates) == 0 {
 		return next
 	}
-	method, pattern, states := route.Method, route.Pattern, route.ApproveStates
+	// The closure holds this copy rather than the parameter, which, held, would be moved to the
+	// heap on every call.
+	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
-		decoded, ok := decodedV2(r)
-		if !ok {
-			// register wraps this gate inside the decoder's layers, so a request that
-			// reaches it undecoded is the server's own fault, and it is refused rather than let
-			// past a rule nothing could judge.
-			s.writeHandlerError(w, r, fmt.Errorf("%s %s: the approve-only state gate holds no decoded request", method, pattern))
+		decoded, _ := decodedV2(r)
+		if err := approveOnlyStateRefusal(resolvedCredential(r.Context()), &mounted, decoded); err != nil {
+			s.writeHandlerError(w, r, err)
 			return
-		}
-		if approveOnlyRequest(r) {
-			if state, outside := decoded.stateOutside(states); outside {
-				writeError(w, r, apicode.ApproveOnlyToken, fmt.Sprintf(
-					"this request's credential is an approve-only token, which may send %s %s the state %s alone, and this request sends state %q: nothing ran",
-					method, pattern, strings.Join(states, " or "), state))
-				return
-			}
 		}
 		next(w, r)
 	}
 }
 
+// approveOnlyStateRefusal is gateApproveOnlyStates' decision for credential on route, given the
+// request the decoder read, decoded: 403 APPROVE_ONLY_TOKEN for an approve-only credential that
+// sends a state outside route.ApproveStates, and nil for every other credential and every row that
+// states none. A request the decoder did not read is the server's own fault: the gate is mounted
+// inside the decoder's layers, and it is refused rather than let past a rule nothing could judge.
+func approveOnlyStateRefusal(credential *model.Credential, route *apiRoute, decoded *v2Request) error {
+	if len(route.ApproveStates) == 0 {
+		return nil
+	}
+	if decoded == nil {
+		return fmt.Errorf("%s %s: the approve-only state gate holds no decoded request", route.Method, route.Pattern)
+	}
+	if credential == nil || !credential.ApproveOnly {
+		return nil
+	}
+	if state, outside := decoded.stateOutside(route.ApproveStates); outside {
+		return errorf(apicode.ApproveOnlyToken,
+			"this request's credential is an approve-only token, which may send %s %s the state %s alone, and this request sends state %q: nothing ran",
+			route.Method, route.Pattern, strings.Join(route.ApproveStates, " or "), state)
+	}
+	return nil
+}
+
 // gateCredentialCreationStates holds a confirmed box sign-in to the states that do not
-// create or approve credentials. The decoder runs first, and the keyed layer runs after it.
+// create or approve credentials. The decoder runs first, and the keyed layer runs after it. The
+// decision is credentialCreationStateRefusal's.
 func (s *server) gateCredentialCreationStates(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	if len(route.CreatesCredentialStates) == 0 {
 		return next
 	}
-	method, pattern, states := route.Method, route.Pattern, route.CreatesCredentialStates
+	// The closure holds this copy rather than the parameter, which, held, would be moved to the
+	// heap on every call.
+	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
-		if signInApproveRequest(r) {
-			decoded, ok := decodedV2(r)
-			if !ok || !decoded.bodyRead {
-				s.writeHandlerError(w, r, fmt.Errorf("%s %s: the credential creation gate holds no decoded body", method, pattern))
-				return
-			}
-			if slices.ContainsFunc(states, func(state string) bool {
-				return authorityRule{Where: authorityWhere{In: partBody, Name: "state"}, Value: state}.holdsFor(decoded)
-			}) {
-				writeCredentialNeedsBrowser(w, r)
-				return
-			}
+		decoded, _ := decodedV2(r)
+		if err := credentialCreationStateRefusal(resolvedCredential(r.Context()), &mounted, decoded); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
 		}
 		next(w, r)
 	}
+}
+
+// credentialCreationStateRefusal is gateCredentialCreationStates' decision for credential on
+// route, given the request the decoder read, decoded: 403 BROWSER_SIGN_IN_REQUIRED for a confirmed
+// box sign-in's token (SignInApprove) whose body sends a state of route.CreatesCredentialStates,
+// and nil for every other credential and state. Such a token on a request whose body the decoder
+// did not read is the server's own fault.
+func credentialCreationStateRefusal(credential *model.Credential, route *apiRoute, decoded *v2Request) error {
+	if len(route.CreatesCredentialStates) == 0 || credential == nil || !credential.SignInApprove {
+		return nil
+	}
+	if decoded == nil || !decoded.bodyRead {
+		return fmt.Errorf("%s %s: the credential creation gate holds no decoded body", route.Method, route.Pattern)
+	}
+	if slices.ContainsFunc(route.CreatesCredentialStates, func(state string) bool {
+		return authorityRule{Where: authorityWhere{In: partBody, Name: "state"}, Value: state}.holdsFor(decoded)
+	}) {
+		return credentialNeedsBrowserError()
+	}
+	return nil
 }
 
 // stateOutside is the first value of the body's `state` that none of allowed names, and true, or
@@ -305,28 +335,26 @@ func (d *v2Request) stateOutside(allowed []string) (string, bool) {
 // refusals the engine already gave it, an answered ask's conflict on /api/v1 included. The ask's
 // kind is read alone, not the ask. An id no ask has, a kind that cannot be read, and a database
 // that cannot be reached refuse the request: it is refused for the ask it names or as an error of
-// the server, never let through to a key it cannot judge.
+// the server, never let through to a key it cannot judge. The decision is
+// approveOnlyAskAnswerRefusal's.
 func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	if !route.ApproveApprovalAsks {
 		return next
 	}
+	// The closure holds this copy rather than the parameter, which, held, would be moved to the
+	// heap on every call.
+	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, keyed, _ := requestKeyHeader(r); !keyed || !approveOnlyRequest(r) {
+		credential := resolvedCredential(r.Context())
+		if _, keyed, _ := requestKeyHeader(r); !keyed || credential == nil || !credential.ApproveOnly {
 			next(w, r)
 			return
 		}
-		id := r.PathValue("id")
-		if route.Version != apiV2 && !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
-			return
-		}
-		kind, err := s.askKind(r.Context(), id)
-		switch {
-		case errors.Is(err, pgx.ErrNoRows) && route.Version == apiV2:
-			// The route's own 404, as the handler answers it. On /api/v1 writeHandlerError answers
-			// pgx.ErrNoRows as the handler does.
-			err = askNotFoundV2(id)
-		case err == nil:
-			err = approveOnlyAnswerRefusal(true, kind)
+		// An approve-only credential is resolved by the broker-token check alone, which keeps its
+		// proofs in the store, so a server with no store has refused it before here.
+		pool, err := s.readyPool()
+		if err == nil {
+			err = s.approveOnlyAskAnswerRefusal(r.Context(), pool, credential, true, &mounted, r)
 		}
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -336,19 +364,44 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 	}
 }
 
-// askKind reads the kind of the ask id names, and pgx.ErrNoRows where no ask has that id: the kind
-// alone, so a check that needs no more loads neither the ask's answer nor its content. An id that
-// is no uuid names no ask and is not read.
-func (s *server) askKind(ctx context.Context, id string) (string, error) {
+// approveOnlyAskAnswerRefusal is gateApproveOnlyAskAnswer's decision for credential on route, of a
+// request that sends an Idempotency-Key or not (keyed), read on q: 403 APPROVE_ONLY_TOKEN for a
+// keyed answer of an approve-only credential to an ask its path names that is no approval request
+// (approveOnlyAnswerRefusal), the route's own refusal of an id no ask has, and nil for every other
+// request, an unkeyed one among them, whose answer the write holds to the same rule inside its
+// transaction. A capability check passes keyed false: the call it judges is the going catalogue's
+// request, which sends no Idempotency-Key (GoingCaller.Do).
+func (s *server) approveOnlyAskAnswerRefusal(ctx context.Context, q queryer, credential *model.Credential, keyed bool, route *apiRoute, path pathValues) error {
+	if !route.ApproveApprovalAsks || !keyed || credential == nil || !credential.ApproveOnly {
+		return nil
+	}
+	id := path.PathValue("id")
+	if route.Version != apiV2 {
+		if _, err := uuid.Parse(id); err != nil {
+			return &apiError{code: apicode.AskIDInput, message: idPathProblem("ask")}
+		}
+	}
+	kind, err := askKind(ctx, q, id)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows) && route.Version == apiV2:
+		// The route's own 404, as the handler answers it. On /api/v1 writeHandlerError answers
+		// pgx.ErrNoRows as the handler does.
+		return askNotFoundV2(id)
+	case err == nil:
+		return approveOnlyAnswerRefusal(true, kind)
+	}
+	return err
+}
+
+// askKind reads the kind of the ask id names on q, and pgx.ErrNoRows where no ask has that id: the
+// kind alone, so a check that needs no more loads neither the ask's answer nor its content. An id
+// that is no uuid names no ask and is not read.
+func askKind(ctx context.Context, q queryer, id string) (string, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return "", pgx.ErrNoRows
 	}
-	pool, err := s.readyPool()
-	if err != nil {
-		return "", err
-	}
 	var kind string
-	switch err := pool.QueryRow(ctx, `select kind from asks where id = $1`, id).Scan(&kind); {
+	switch err := q.QueryRow(ctx, `select kind from asks where id = $1`, id).Scan(&kind); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return "", err
 	case err != nil:
