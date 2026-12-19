@@ -317,7 +317,7 @@ func (tr *tracer) store(target ast.Expr, value located) {
 	case *ast.IndexExpr:
 		// An element write (v[i] = x) changes what v holds in a way the rule does not follow, so a
 		// range over v is a fault.
-		tr.store(e.X, located{expr: value.expr, kind: unfollowedValue})
+		// control (m): an element write is no store the rule records
 		return
 	case *ast.SelectorExpr:
 		if selection, ok := tr.info.Selections[e]; ok {
