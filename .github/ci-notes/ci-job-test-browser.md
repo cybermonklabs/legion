@@ -2,7 +2,7 @@
 
 The legs, as many as the selection needs and at most seven ([legs from the selection](ci-job-targets.md#legs-from-the-selection)), run the `browser` class in the pinned linux/amd64 browser container, using the [shared test-leg steps](ci-job-test-arm64.md).
 That image contains WebKit, Firefox, Chromium and their host packages; Playwright consumers that run on the host instead belong to `test-x86_64`.
-The selected shard, alone and reference targets are not extra reusable-workflow jobs.
+The selected shard, alone, layout and reference targets are not extra reusable-workflow jobs.
 Their tags record `e2e-lane` and `e2e-shard`, or `e2e-project`, so the selection can describe the rows each target owes.
 The design package's consumer page, `//packages/design:consumer_browser`, is one more such target: the lane `design-consumer` of its one shard, which runs on pull requests and in merge groups alike and writes the records ci-ok owes for `design-consumer-shard-1` (`packages/design/scripts/consumer-browser.sh`).
 The job needs `targets` alone: no browser target reads the listener image, so its legs start with the other test jobs' and wait for no image build ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
