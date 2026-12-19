@@ -19,7 +19,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -317,16 +316,16 @@ func defectsCheckoutCommit(t *testing.T) string {
 // refuse where it is the base release.
 func defectsDatabase(t *testing.T) string {
 	t.Helper()
-	raw := strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv))
-	if raw == "" {
+	raw, set, err := testdb.Server()
+	if !set {
 		t.Fatalf("%s names a build, which serves a database this test creates on the server %s names, and %s is unset",
-			defectsServerBinaryEnv, storetest.DatabaseURLEnv, storetest.DatabaseURLEnv)
+			defectsServerBinaryEnv, testdb.DatabaseURLEnv, testdb.DatabaseURLEnv)
 	}
-	server, err := url.Parse(raw)
 	if err != nil {
-		// url.Parse's own error quotes the URL, which carries a credential.
-		t.Fatalf("parse %s: %v", storetest.DatabaseURLEnv, errors.Unwrap(err))
+		t.Fatal(err)
 	}
+	// testdb.Server refused a URL that does not parse.
+	server, _ := url.Parse(raw)
 	admin := *server
 	admin.Path = "/postgres"
 	return testdb.DatabaseOn(t, admin.String(), "", "dispatch_defects")

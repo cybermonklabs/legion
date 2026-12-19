@@ -22,6 +22,7 @@ go_test(
         "refusal_codes_test.go",
         "server_origins_test.go",
         "test_executables_test.go",
+        "test_server_reads_test.go",
         "test_support_test.go",
         "without_jit_test.go",
     ],
@@ -45,6 +46,7 @@ go_test(
     embed = [":textcheck"],
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testparallel",

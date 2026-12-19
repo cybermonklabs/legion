@@ -2505,7 +2505,7 @@ go_test_part(
 
 # The priorities read's bounds, on the Postgres of their own that preloads pg_stat_statements
 # (bazel/postgres:server_pg_stat, whose URL its service gives as DISPATCH_PG_STAT_DATABASE_URL).
-# The target's env names that variable as its server's (storetest's DatabaseURLFromEnv).
+# The target's env names that variable as its server's (testdb's DatabaseURLFromEnv).
 # keep
 go_test_part(
     name = "api_pg_stat_test",
