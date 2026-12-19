@@ -1,0 +1,37 @@
+diff --git a/packages/dispatch/web/src/features/inbox/early-decision.tsx b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+index d7b1830033..73a850851e 100644
+--- a/packages/dispatch/web/src/features/inbox/early-decision.tsx
++++ b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+@@ -84,8 +84,30 @@ function earlyDecisionOf(
+   { ask, artifactId, blockId }: { ask: Ask; artifactId: string; blockId: string }
+ ): EarlyDecision {
+   if (readiness === undefined) {
+-    if (!failed || retiredOnFailure === undefined) return { kind: "waiting" };
+-    return { kind: retiredOnFailure ? "unreadable" : "ended" };
++    if (failed && retiredOnFailure !== undefined) {
++      return { kind: retiredOnFailure ? "unreadable" : "ended" };
++    }
++    if (!ownerRead) return { kind: "waiting" };
++    return {
++      facts: {
++        answerText: ask.answer?.text ?? "",
++        answeredAt: undefined,
++        answeredBy: "",
++        blockId,
++        copiedFrom: undefined,
++        malformedReason: undefined,
++        multiple: false,
++        options: ask.options ?? [],
++        question: ask.question,
++        selected: ask.answer?.selected ?? [],
++        state: ask.state,
++        urgency: "med",
++      },
++      kind: "ready",
++      readOnly: isClosed,
++      retired: false,
++      rowResolution: isClosed,
++    };
+   }
+   // A retired document's room is refused, and the projection gives the disposition apart from
+   // retirement. Any other refusal leaves the question to the column's path with no early form; a
