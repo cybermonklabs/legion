@@ -9,9 +9,10 @@ import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-const
 import { DOCUMENT_DELETED_CLOSE_CODE } from "@legion/contracts/dispatch-api-limits";
 import type { Artifact } from "../web/src/api/types";
 import { SAVE_BOUND_MS } from "../web/src/features/shell/save-before-reload";
-import { createIssue, createIssueArtifact, createProject, dashboardOrigin } from "./api";
+import { baseUrl, createIssue, createIssueArtifact, createProject, dashboardOrigin } from "./api";
 import { documentEditor, documentTransport, placeCaretAtEnd } from "./editor";
 import {
+  holdPersistence,
   holdTextReads,
   insertedText,
   keptEditsPanel,
@@ -28,7 +29,7 @@ import {
   deleteDocument,
   restoreAnnounced,
 } from "./safe-delete";
-import { tabReloads } from "./shell";
+import { pageAssetPath, tabReloads } from "./shell";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -476,19 +477,7 @@ test("safe delete: flush: refused save: input IndexedDB refuses meets a 4410 clo
     // `navigator.storage.estimate()` reports nor any IndexedDB write, in a Playwright context or a
     // persistent one, so IndexedDB is made to refuse the write here: the transaction of each row
     // the page adds aborts, as a store over its quota fails the commit.
-    await page.addInitScript(() => {
-      for (const write of ["add", "put"] as const) {
-        const original = IDBObjectStore.prototype[write];
-        IDBObjectStore.prototype[write] = function (this: IDBObjectStore, value, key) {
-          const request = original.call(this, value, key);
-          if (this.name === "edits" && window.__refuseEditWrites === true) {
-            this.transaction.abort();
-            window.__refusedWrites = (window.__refusedWrites ?? 0) + 1;
-          }
-          return request;
-        };
-      }
-    });
+    await refuseEditWritesWhileAsked(page);
     await openWritable(page, notes);
     await caretInANewParagraph(page);
     // The new paragraph is acknowledged before the store refuses, so the store holds no row of
@@ -739,6 +728,27 @@ test("safe delete: flush: chunk failure: a chunk that fails to download while th
   }
 });
 
+/** Has each IndexedDB write of a row `page` adds abort while `window.__refuseEditWrites` is set,
+ *  as a store over its quota fails the commit, and counts each in `window.__refusedWrites`.
+ *  Chromium 156 answers `Storage.overrideQuotaForOrigin` and then changes neither the quota
+ *  `navigator.storage.estimate()` reports nor any IndexedDB write, in a Playwright context or a
+ *  persistent one, so the refusal is made here. */
+async function refuseEditWritesWhileAsked(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    for (const write of ["add", "put"] as const) {
+      const original = IDBObjectStore.prototype[write];
+      IDBObjectStore.prototype[write] = function (this: IDBObjectStore, value, key) {
+        const request = original.call(this, value, key);
+        if (this.name === "edits" && window.__refuseEditWrites === true) {
+          this.transaction.abort();
+          window.__refusedWrites = (window.__refusedWrites ?? 0) + 1;
+        }
+        return request;
+      };
+    }
+  });
+}
+
 /** A page of another site, which the browser asks no server for: the row answers it itself. */
 const ANOTHER_SITE = "http://another-site.test/";
 
@@ -895,6 +905,146 @@ test("safe delete: flush: unload commit: the run records whether Chromium commit
     expect(committed || fallbackOn, "the write is in IndexedDB, or the fallback is on").toBe(true);
     expect(await keptWithin(page, document.id, COPIED), KEPT).toBe(true);
   } finally {
+    await alice.close();
+  }
+});
+
+/** The text a row types in the tab that goes, one paragraph each. */
+const KEPT_TEXT = ["kept one", "kept two", "kept three"];
+
+// SLOW(>=2s): the going tab keeps its input in `localStorage` alone, and the reload of it and a
+// second tab of the same document load together and both move that input into the store, which
+// Dispatch holds for 45 s so the moved rows stay to be counted.
+// Two tabs that load at once both list the input the going page kept. Each edit is the person's
+// one edit: the store holds it once, whichever tab moves it, and the document holds it once
+// (`@legion/proof-editor/unload-fallback`'s `moveUnloadFallback`).
+test("safe delete: flush: two tabs of one document that load together with kept input store each edit once", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const document = await flushDocument("Flush two tabs notes");
+  const alice = await asUser(browser, "alice");
+  // When the row's store hold ends; 0 until it holds one.
+  let heldUntil = 0;
+  try {
+    const going = await alice.newPage();
+    await refuseEditWritesWhileAsked(going);
+    await openWritable(going, document);
+    await placeCaretAtEnd(documentEditor(going));
+    await going.keyboard.press("Enter");
+    await expect
+      .poll(async () => (await storedRows(going, document.id)).length, {
+        message: "the new paragraph is acknowledged",
+      })
+      .toBe(0);
+    // Unsent, the store refuses each write, and the write the page starts in `pagehide` aborts:
+    // only the page's `localStorage` copy keeps the input as the page goes.
+    await setPageHooks(going, {
+      __dispatchAbortPagehideWrite: true,
+      __dispatchHoldSocketSends: true,
+      __refuseEditWrites: true,
+    });
+    for (const [index, text] of KEPT_TEXT.entries()) {
+      if (index > 0) await going.keyboard.press("Enter");
+      await going.keyboard.type(text);
+    }
+    await expect(documentEditor(going)).toContainText(KEPT_TEXT.at(-1) ?? "");
+    await expect
+      .poll(() => going.evaluate(() => window.__refusedWrites ?? 0), {
+        message: "the store refused the typed edits",
+      })
+      .toBeGreaterThan(0);
+
+    // The two loads start their code together: the entry chunk of each is held until both asked.
+    const entry = await pageAssetPath(
+      /<script\b[^>]*\btype="module"[^>]*\bsrc="([^"]+)"/u,
+      "module script",
+      baseUrl
+    );
+    const waiting: (() => Promise<void>)[] = [];
+    let released = false;
+    await alice.route(
+      (url) => url.pathname === entry,
+      async (route) => {
+        if (released) {
+          await route.continue();
+          return;
+        }
+        const go = Promise.withResolvers<void>();
+        waiting.push(async () => {
+          await route.continue();
+          go.resolve();
+        });
+        if (waiting.length >= 2) {
+          released = true;
+          await Promise.all(waiting.map((release) => release()));
+        }
+        await go.promise;
+      }
+    );
+    const second = await alice.newPage();
+    // Dispatch holds every store of the document's edits from here, so the rows the two tabs move
+    // and send are not acknowledged, and stay in the store to be counted, until it ends.
+    const holdMs = 45_000;
+    await holdPersistence(document.id, holdMs);
+    const heldAt = Date.now();
+    heldUntil = heldAt + holdMs;
+    await Promise.all([going.reload(), second.goto(document.path)]);
+    expect(waiting, "both loads asked for the entry chunk").toHaveLength(2);
+    // Both loads have moved the kept input once the origin's `localStorage` holds none of it.
+    await expect
+      .poll(
+        () =>
+          going.evaluate(
+            () =>
+              Object.keys(localStorage).filter((key) =>
+                key.startsWith("dispatch.pending-edits.unload.v1:")
+              ).length
+          ),
+        { message: "the kept input left localStorage", timeout: 30_000 }
+      )
+      .toBe(0);
+    const rows = await storedRows(going, document.id);
+    expect(Date.now() - heldAt, "the rows were counted while Dispatch held the store").toBeLessThan(
+      holdMs
+    );
+    const held = rows.map((row) => Buffer.from(Uint8Array.from(row.update)).toString("hex"));
+    expect(
+      held.filter((update, index) => held.indexOf(update) !== index),
+      "no edit is held twice in the store"
+    ).toEqual([]);
+    for (const text of KEPT_TEXT) {
+      expect(insertedText(rows).split(text).length - 1, `the store holds "${text}" once`).toBe(1);
+    }
+
+    // The hold ends: Dispatch stores what the tabs sent, and each tab shows the input once.
+    for (const tab of [going, second]) {
+      await expect(
+        documentEditor(tab),
+        "the tab draws its editor once Dispatch can answer"
+      ).toContainText(SHOWS, { timeout: holdMs + 60_000 });
+    }
+    await expect
+      .poll(async () => (await storedRows(going, document.id)).length, {
+        message: "the rows go once Dispatch stores them",
+        timeout: holdMs + 60_000,
+      })
+      .toBe(0);
+    for (const tab of [going, second]) {
+      const shown = (await documentEditor(tab).textContent()) ?? "";
+      for (const text of KEPT_TEXT) {
+        expect(shown.split(text).length - 1, `the editor shows "${text}" once`).toBe(1);
+      }
+    }
+    expect(
+      (await storedTree(document.id)).split(KEPT_TEXT[0] ?? "").length - 1,
+      "the stored document holds the input once"
+    ).toBe(1);
+  } finally {
+    // No request shortens a hold an append already waits out, so the row waits it out here and
+    // leaves the next row's reset no held append.
+    const left = heldUntil - Date.now();
+    if (left > 0) await sleep(left + 2_000);
     await alice.close();
   }
 });
