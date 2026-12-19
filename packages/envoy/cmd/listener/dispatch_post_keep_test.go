@@ -779,6 +779,11 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 	}
 }
 
+// forwardLine is the line a walk writes once it stored the forward notice of a copy of Dispatch's
+// delivery (tellDispatchForwarded). The walk writes it before its cursor passes the copy, so a
+// count made once the cursor passed it (hourRig.waitPassed) holds that walk's line.
+const forwardLine = "listener told Dispatch a kept role message reached the role's holder"
+
 // storedForward is one forward notice as the stream holds it: the stored message and its body.
 type storedForward struct {
 	stored bus.StoredMessage
@@ -823,9 +828,9 @@ func (r *hourRig) rewindKeptCursor(role string, seq uint64) {
 // message id, which Dispatch's outbox settles the delivery's attempts delivered by. A copy the
 // listener kept for a sender session, and a copy Dispatch's outbox kept, are forwarded and store no
 // forward notice. A second walk over the same copy, whether it forwards the copy again or ends it as
-// one the holder took already, passes the copy with the stream still holding the one notice, under
-// the copy's own message id. With tellDispatchForwarded taken away, the walk stores no notice of a
-// forward.
+// one the holder took already, tells Dispatch again under the same message id, and the stream holds
+// the one notice. With tellDispatchForwarded taken away, the walk stores no notice of a forward; with
+// the second walk's notice taken away, the listeners told Dispatch once.
 func TestADispatchDeliverysKeptCopyForwardedToAHolderSendsANoticeToDispatch(t *testing.T) {
 	t.Parallel()
 	holderEntry := session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}}
@@ -891,16 +896,22 @@ func TestADispatchDeliverysKeptCopyForwardedToAHolderSendsANoticeToDispatch(t *t
 		}
 	})
 
-	t.Run("c a second walk over the copy leaves the stream holding one notice", func(t *testing.T) {
+	t.Run("c a second walk over the copy tells Dispatch again and the stream holds one notice", func(t *testing.T) {
 		rig := newHourRig(t)
 		const (
 			role   = "forward-delivery-again"
 			holder = "ses_forward_delivery_again_holder"
 		)
+		told := func() []map[string]any {
+			return rig.lines(forwardLine, map[string]any{"role": role, "session_id": holder})
+		}
 		held := rig.keptForDispatch(rig.listeners[0], role, "btw")
 		rig.sweep()
 		rig.claim(rig.listeners[1], holder, role, holderEntry)
 		rig.waitPassed(role, held.sequence)
+		if lines := told(); len(lines) != 1 {
+			t.Fatalf("after the first walk over the copy the listeners told Dispatch %d times: %v, want once", len(lines), lines)
+		}
 		if notices := rig.forwardNotices(role); len(notices) != 1 {
 			t.Fatalf("after the first walk over the copy the stream holds forward notices %+v, want one", notices)
 		}
@@ -909,6 +920,9 @@ func TestADispatchDeliverysKeptCopyForwardedToAHolderSendsANoticeToDispatch(t *t
 		rig.sweep()
 		rig.waitPassed(role, held.sequence)
 
+		if lines := told(); len(lines) != 2 {
+			t.Fatalf("after two walks over the copy the listeners told Dispatch %d times: %v, want twice, once for each walk", len(lines), lines)
+		}
 		if notices := rig.forwardNotices(role); len(notices) != 1 || notices[0].notice.Session != holder || notices[0].notice.Sequence != held.sequence {
 			t.Fatalf("after two walks over the copy the stream holds forward notices %+v, want the one naming %s and %d", notices, holder, held.sequence)
 		}
