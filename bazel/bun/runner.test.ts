@@ -10,8 +10,9 @@ import path from "node:path";
 const runner = path.join(import.meta.dir, "runner.sh");
 
 /** A runfiles tree under a fresh directory: its _main holds a declared source, a source held as a
- * link, one held as a real file, and two outputs of an action (a file and a directory), each under
- * bazel-out as Bazel writes them; and the kinds list the target's rule would write. */
+ * link, one held as a real file, and three outputs of an action (a file and a directory at the top,
+ * and a file in a directory beside a source the copy keeps), each under bazel-out as Bazel writes
+ * them; and the kinds list the target's rule would write. */
 function tree() {
   const dir = mkdtempSync(path.join(process.env.TEST_TMPDIR ?? "/tmp", "runner-"));
   const main = path.join(dir, "runfiles", "_main");
@@ -26,6 +27,10 @@ function tree() {
   symlinkSync(path.join(out, "generated-binary"), path.join(main, "generated-binary"));
   writeFileSync(path.join(out, "generated-tree", "parser"), "parser");
   symlinkSync(path.join(out, "generated-tree"), path.join(main, "generated-tree"));
+  mkdirSync(path.join(main, "nested"));
+  writeFileSync(path.join(main, "nested", "kept-source"), "kept");
+  writeFileSync(path.join(out, "nested-binary"), "nested binary");
+  symlinkSync(path.join(out, "nested-binary"), path.join(main, "nested", "generated-binary"));
   const kinds = path.join(main, "kinds.txt");
   writeFileSync(
     kinds,
@@ -34,6 +39,7 @@ function tree() {
       "_main/generated-tree\tgenerated",
       "_main/kinds.txt\tgenerated",
       "_main/linked-source\tsource",
+      "_main/nested/generated-binary\tgenerated",
       "_main/real-source\tsource",
       "",
     ].join("\n")
@@ -54,6 +60,8 @@ function run(
     "test ! -e generated-binary",
     "test ! -e generated-tree",
     "test ! -e kinds.txt",
+    'test "$(cat nested/kept-source)" = kept',
+    "test ! -e nested/generated-binary",
     'test "$(cat "$TEST_SRCDIR/_main/generated-binary")" = binary',
     'test "$(cat "$TEST_SRCDIR/_main/generated-tree/parser")" = parser',
   ].join(" && ");
@@ -75,9 +83,10 @@ function run(
 const generated = {
   BUN_RUNNER_RUNFILE_ONLY_FIXTURE: "_main/generated-binary",
   BUN_RUNNER_RUNFILE_ONLY_TREE: "_main/generated-tree",
+  BUN_RUNNER_RUNFILE_ONLY_NESTED: "_main/nested/generated-binary",
 };
 
-test("a file and a directory the kinds list as generated stay out of the copy and are read from the runfiles", () => {
+test("files and a directory the kinds list as generated stay out of the copy, at its top and below a directory it keeps, and are read from the runfiles", () => {
   const result = run(generated);
   expect(result.stderr).toBe("");
   expect(result.code).toBe(0);

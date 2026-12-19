@@ -1,0 +1,5 @@
+kind: Changed
+body: 'The scheduled run''s `dispatch_twobuild_newest_release_test` now holds the newest release as a Bazel output the cache serves (`//packages/envoy/scripts:dispatch_newest_release`) instead of building it from git history inside the test: the CI leg resolves the release, or the one a release dispatch names, and passes its commit to `@dispatch_build_pins`. The test fails before any row runs unless the release it holds is a build of that commit. Every two-build row now runs beside the other rows or says in a `// Not parallel:` line why it cannot.'
+time: 2026-12-18T21:52:05.106037687Z
+custom:
+    Issue: pr10489

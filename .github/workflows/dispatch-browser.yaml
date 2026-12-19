@@ -46,6 +46,8 @@ jobs:
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          # The legs' data build links its Go repositories from the fill's repo contents cache.
+          repo-contents: 'true'
       # why: .github/ci-notes/dispatch-browser.md#one-install
       - &publish_install
         name: Publish the declared Bun checkout install
@@ -58,8 +60,6 @@ jobs:
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
         working-directory: packages/contracts
-      # The step builds runtime-inputs itself, as setup-bazel does only in a job with the remote
-      # cache: the nightly's jobs and a fork's have none, and their shards run all the same.
       - name: Declare the browser runtime inputs
         id: browser-inputs
         env:
