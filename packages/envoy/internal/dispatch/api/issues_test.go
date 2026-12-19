@@ -623,10 +623,13 @@ func TestEventDoesNotMoveIssueUpdatedAtBackward(t *testing.T) {
 // below that stamp: the web page's issue cache keeps the newest updated_at it saw and drops an
 // older answer, so a regressed value would hide the PATCH, and every read after it, until
 // something stamped past it. The PATCH waits on the project's rank lock, which a message takes
-// no part of, so the message's whole transaction begins and commits inside the wait.
+// no part of, so the message's whole transaction begins and commits inside the wait. The PATCH
+// runs on a connection of its own, so the wait watches its backend alone
+// (storetest.WaitForQueuedBehind): the message lands only once the PATCH waits on the rank lock,
+// whatever else queues there.
 func TestAPatchThatWaitedNeverMovesUpdatedAtBackward(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, deps := newTestServer(t, testServerOptions{})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
@@ -653,13 +656,16 @@ func TestAPatchThatWaitedNeverMovesUpdatedAtBackward(t *testing.T) {
 	if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock(hashtext('issue-rank:' || 'TEST'))`); err != nil {
 		t.Fatalf("hold the project's rank lock: %v", err)
 	}
+	patchHandler, patchPID := oneConnectionHandler(t, deps)
 	responses := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{
+		responses <- dispatchRequest(t, patchHandler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{
 			"title": "Moved and retitled", "rank": map[string]string{"before": neighbour},
 		}, "alice")
 	}()
-	waitForDatabaseLocks(t, gate, 1)
+	if response, early := storetest.WaitForQueuedBehind(t, gate, patchPID, responses); early {
+		t.Fatalf("the PATCH answered status=%d body=%s before it queued behind the project's rank lock", response.Code, response.Body.String())
+	}
 
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/messages", map[string]string{
 		"body": "Lands while the PATCH waits.",
@@ -1275,10 +1281,12 @@ func TestIssuePatchExternalLinksNamingAURLTwiceIsRefusedNamingTheIssue(t *testin
 // unique index's refusal (issue_external_links_url), answered 409 EXTERNAL_LINK_TAKEN naming the
 // URL, with none of the patch's links written. The other issue's insert is held uncommitted while
 // the patch reads the owners, so the read does not see it and the patch's insert waits on it; its
-// commit is the race.
+// commit is the race. The patch runs on a connection of its own, so the wait watches its backend
+// alone queue behind the other insert (storetest.WaitForQueuedBehind): its insert is the first of
+// its statements that the uncommitted row holds back.
 func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
+	handler, database, deps := newTestServer(t, testServerOptions{})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
@@ -1304,14 +1312,18 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 	if _, err := other.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, first.Key, raced); err != nil {
 		t.Fatalf("link %s to %s uncommitted: %v", raced, first.Key, err)
 	}
+	patchHandler, patchPID := oneConnectionHandler(t, deps)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- sessionRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+second.Key, map[string]any{
+		answered <- sessionRequest(t, patchHandler, http.MethodPatch, "/api/v1/issues/"+second.Key, map[string]any{
 			"external_links": []map[string]string{{"url": "https://github.com/owner/repo/pull/10"}, {"url": raced}},
 			"actor":          sessionActor(),
 		})
 	}()
-	waitForLockWait(t, database, "%insert into issue_external_links%", answered)
+	if response, early := storetest.WaitForQueuedBehind(t, other, patchPID, answered); early {
+		t.Fatalf("the patch answered %d before its insert queued behind the other issue's uncommitted link, so this test proves nothing: %s",
+			response.Code, response.Body.String())
+	}
 	if err := other.Commit(ctx); err != nil {
 		t.Fatalf("commit the other issue's link: %v", err)
 	}

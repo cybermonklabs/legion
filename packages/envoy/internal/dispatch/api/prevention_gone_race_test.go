@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -64,32 +65,20 @@ func TestAPreventedByAppendedWhileItsCheckIsMarkedGoneIsNotLeftStanding(t *testi
 		t.Fatalf("inside the pass the check %s reads %+v (held %t, %v), want it gone", rig.otherIssueCheckNode, node, held, err)
 	}
 
-	var pass uint32
-	if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pass); err != nil {
-		t.Fatalf("read the index pass's backend: %v", err)
-	}
+	// The append runs on a connection of its own (oneConnectionHandler), so the wait watches its
+	// backend alone queue behind the index pass (storetest.WaitForQueuedBehind), and no other
+	// session the pass blocks is taken for it.
+	appendHandler, appendPID := oneConnectionHandler(t, rig.deps)
+	appending := rig.reasoningRig
+	appending.handler = appendHandler
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- rig.post(nodePath(risk.Address, "pointers"), map[string]any{
+		answered <- appending.post(nodePath(risk.Address, "pointers"), map[string]any{
 			"kind": graphstore.TuplePreventedBy, "action": "append", "to": rig.otherIssueCheck,
 		}, "alice")
 	}()
-	var appended *httptest.ResponseRecorder
-	waitUntil(t, "the append to "+rig.otherIssueCheck+" waiting on the index pass, or answering", func() bool {
-		select {
-		case appended = <-answered:
-			return true
-		default:
-		}
-		var waiting bool
-		if err := rig.database.Pool.QueryRow(ctx, `
-			select exists (select 1 from pg_stat_activity where datname = current_database() and $1::integer = any(pg_blocking_pids(pid)))
-		`, int64(pass)).Scan(&waiting); err != nil {
-			t.Fatalf("read what waits on the index pass: %v", err)
-		}
-		return waiting
-	})
-	if appended != nil {
+	appended, early := storetest.WaitForQueuedBehind(t, tx, appendPID, answered)
+	if early {
 		t.Errorf("the append to %s answered %d %s while the index pass marking it gone was still open, want it held at the owner lock of the check's document",
 			rig.otherIssueCheck, appended.Code, appended.Body.String())
 	}
