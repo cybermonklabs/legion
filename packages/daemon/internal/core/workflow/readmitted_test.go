@@ -36,9 +36,10 @@ func carriedOwe(id core.EffectID, o Owed) Effect {
 	return Effect{ID: id, Kind: EffectCarryOwe, Owe: Owe{Claim: o.Claim, Role: o.Role, Task: o.Task, Place: o.Place, Entry: o.Entry}}
 }
 
-// readmittedSequences are the re-admission's core event: the state is the one the loader reads once
-// the re-admission wrote generation 4 (its plan carried, the open runs it carries moved to 4), with
-// the owes and the other open runs of generation 3 the re-admission left.
+// readmittedSequences are the opening of a generation: the state is the one the loader reads for
+// readmitted once a re-admission wrote generation 4 (its plan carried, the open runs it carries moved
+// to 4), with the owes and the other open runs of generation 3 it left. Where the opening withdraws
+// an owe, the fact's settle that follows it ends the run it left open.
 func readmittedSequences() []sequence {
 	line := []LineStep{
 		{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true},
@@ -47,11 +48,11 @@ func readmittedSequences() []sequence {
 	testerOwed := Owed{Effect: 5, Claim: cTester, Task: "a", Place: 2, Role: Tester, Entry: 1}
 	carriedRun := OpenRun{Generation: 4, Task: "a", Place: 2, Role: Tester, Claim: cTester, Entry: 1}
 	stands := State{Issue: issueKey, Tree: issueKey, Generation: 4, Owner: owner, MovedAt: 100,
-		Tasks:    []Task{{ID: "a", Line: line, At: 2, State: TaskRunning}},
-		Runs:     []Run{{Task: "a", Place: 2, Role: Tester, Claim: cTester, Entry: 1, Given: true}},
-		Owed:     []Owed{testerOwed},
-		OpenRuns: []OpenRun{carriedRun},
-		Entries:  []RoleEntry{{Role: Tester, Entry: 1}},
+		Tasks:      []Task{{ID: "a", Line: line, At: 2, State: TaskRunning}},
+		Runs:       []Run{{Task: "a", Place: 2, Role: Tester, Claim: cTester, Entry: 1, Given: true}},
+		Owed:       []Owed{testerOwed},
+		OpenRuns:   []OpenRun{carriedRun},
+		Entries:    []RoleEntry{{Role: Tester, Entry: 1}},
 		LastEffect: 5,
 	}
 	carried := with(stands, func(s *State) { s.LastEffect = 6 })
@@ -64,8 +65,12 @@ func readmittedSequences() []sequence {
 		s.Runs = nil
 		s.OpenRuns = []OpenRun{leftRun}
 	})
-	movedBackSettled := with(movedBack, func(s *State) {
-		s.Owed, s.OpenRuns = nil, nil
+	movedBackOpened := with(movedBack, func(s *State) {
+		s.Owed = nil
+		s.LastEffect = 6
+	})
+	movedBackSettled := with(movedBackOpened, func(s *State) {
+		s.OpenRuns = nil
 		s.LastEffect = 7
 	})
 
@@ -74,22 +79,22 @@ func readmittedSequences() []sequence {
 		s.Tasks[0].State = TaskPassed
 		s.OpenRuns = []OpenRun{leftRun}
 	})
-	passedSettled := with(passed, func(s *State) {
-		s.Owed, s.OpenRuns = nil, nil
-		s.LastEffect = 7
+	passedOpened := with(passed, func(s *State) {
+		s.Owed = nil
+		s.LastEffect = 6
 	})
 
 	// fresh: a re-admission that carries no plan reads today's line with no task of a plan, at no
-	// place; whatever the generation left owed or open ends.
+	// place, so it carries no owe the generation left.
 	fresh := State{Issue: issueKey, Tree: issueKey, Generation: 4, Owner: owner, MovedAt: 100,
 		Tasks:      []Task{{Line: line, State: TaskRunning}},
 		Owed:       []Owed{{Effect: 5, Claim: cTester, Task: "a", Place: 2, Role: Tester, Entry: 1}},
 		OpenRuns:   []OpenRun{leftRun},
 		LastEffect: 5,
 	}
-	freshSettled := with(fresh, func(s *State) {
-		s.Owed, s.OpenRuns = nil, nil
-		s.LastEffect = 7
+	freshOpened := with(fresh, func(s *State) {
+		s.Owed = nil
+		s.LastEffect = 6
 	})
 
 	// heldStart: the start of task b, which waited for its agent at generation 3, is still held on
@@ -108,31 +113,25 @@ func readmittedSequences() []sequence {
 			steps:   []step{{NewReadmitted(150), carried, []Effect{carriedOwe(6, testerOwed)}}},
 		},
 		{
-			name:    "an owe at a place the new generation does not carry is withdrawn and its run ends",
-			control: "readmitted carries an owe whose task stands at another place, or leaves the old run open",
+			name:    "an owe at a place the new generation does not carry is withdrawn, and the settle ends its run",
+			control: "readmitted carries an owe whose task stands at another place",
 			start:   movedBack,
-			steps: []step{{NewReadmitted(150), movedBackSettled, []Effect{
-				mootStep(6, "LEG-7/a/2/tester/1", 5, core.RunEnd),
-				stoppedEnd(7, leftRun),
-			}}},
+			steps: []step{
+				{NewReadmitted(150), movedBackOpened, []Effect{mootStep(6, "LEG-7/a/2/tester/1", 5, core.RunEnd)}},
+				{NewSettle(160), movedBackSettled, []Effect{stoppedEnd(7, leftRun)}},
+			},
 		},
 		{
-			name:    "an owe of a task the new generation does not run is withdrawn and its run ends",
+			name:    "an owe of a task the new generation does not run is withdrawn",
 			control: "readmitted carries an owe whose task passed",
 			start:   passed,
-			steps: []step{{NewReadmitted(150), passedSettled, []Effect{
-				mootStep(6, "LEG-7/a/2/tester/1", 5, core.RunEnd),
-				stoppedEnd(7, leftRun),
-			}}},
+			steps:   []step{{NewReadmitted(150), passedOpened, []Effect{mootStep(6, "LEG-7/a/2/tester/1", 5, core.RunEnd)}}},
 		},
 		{
-			name:    "a fresh generation carries nothing: every owe is withdrawn and every old run ends",
+			name:    "a fresh generation carries nothing: every owe it left is withdrawn",
 			control: "readmitted carries an owe into a generation that holds no plan",
 			start:   fresh,
-			steps: []step{{NewReadmitted(150), freshSettled, []Effect{
-				mootStep(6, "LEG-7/a/2/tester/1", 5, core.RunEnd),
-				stoppedEnd(7, leftRun),
-			}}},
+			steps:   []step{{NewReadmitted(150), freshOpened, []Effect{mootStep(6, "LEG-7/a/2/tester/1", 5, core.RunEnd)}}},
 		},
 		{
 			name:    "a start held on the old generation's wait is left to the next agent_available",

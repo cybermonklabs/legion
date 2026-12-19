@@ -252,8 +252,8 @@
 //     settleStart).
 //   - Readmitted (NewReadmitted): a re-admission, a next change, a child's re-entry or an adoption
 //     wrote the issue's new generation, its carried plan and the open runs it carries, and the
-//     runner asks the core to carry or withdraw each owe the generation left (the one event whose
-//     load reads the owes of every generation) and to end the runs it left open.
+//     runner asks the core to carry or withdraw each owe the generations the issue left made, which
+//     Owed holds for this event alone (every other event's Owed is of the issue's generation).
 //   - AgentAvailable (NewAgentAvailable): after a run ends or a task changes, the runner loads the
 //     current issue, running steps and ordered waiters and asks the core to reconcile and hand on
 //     the agents. AgentGeneration is the fact's generation; a stale generation does nothing.

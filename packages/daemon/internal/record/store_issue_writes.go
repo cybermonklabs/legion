@@ -16,7 +16,9 @@ import (
 // its phase and its hold for Dispatch's status and Dispatch's API (PhaseCopy), in one statement
 // (putIssueSQL): the one write of an issue, and of issues.phase, held_from, hold_reason and
 // observed_step_role, none of which a field of issue gives. Its one caller is the workflow's one
-// writer (workflow's putStanding).
+// writer (workflow's putStanding). It is so the one writer of an issue's generation, and it keeps
+// each write that puts the record at another generation than it held (GenerationsOpened), whose
+// opening the engine's settle of the fact hands the workflow core.
 func (s *Postgres) PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, standing PhaseCopy) error {
 	if standing.Phase == "" {
 		return fmt.Errorf("put issue %s: the standing it is put at names no phase", issue.Key)
@@ -138,9 +140,13 @@ func (s *Postgres) PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, stan
 		}
 	}
 	var due time.Time
-	after, err := scanObservedIssue(tx.QueryRow(ctx, string(putIssueSQL), args...), &due)
+	var held *int64
+	after, err := scanObservedIssue(tx.QueryRow(ctx, string(putIssueSQL), args...), &due, &held)
 	if err != nil {
 		return fmt.Errorf("put issue %s: %w", issue.Key, err)
+	}
+	if held != nil && uint64(*held) != issue.Generation {
+		noteGenerationOpened(ctx, issue.Key, issue.Generation)
 	}
 	if state == nil {
 		return nil

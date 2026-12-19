@@ -2457,9 +2457,20 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 			stored.SlotBinding = &moved
 		}
 		// The record of the carried run's start and its retro goes with it, so the orphan's close
-		// reads that run as started, and as having had its retro where it had one.
+		// reads that run as started, and as having had its retro where it had one; and so does each
+		// open run of a task the plan carries at the run's place, the run its step goes on in
+		// (record.Store.CarryOpenRuns). The workflow core then opens the generation at once
+		// (workflow.Engine.OpenGeneration): it carries the owe of each such task with its queued
+		// start, so this fact's promotion, whose repair finishes every start of another generation
+		// (finishFencedStarts), finds them of the new one.
 		if err := a.store.CarryRunRetro(ctx, tx, stored.Key, oldGeneration, stored.Generation, stored.Tree); err != nil {
 			return fmt.Errorf("carry the run record to re-admitted orphan %s: %w", stored.Key, err)
+		}
+		if err := a.store.CarryOpenRuns(ctx, tx, stored.Key, oldGeneration, stored.Generation); err != nil {
+			return fmt.Errorf("carry the open runs of re-admitted orphan %s: %w", stored.Key, err)
+		}
+		if err := a.engine.OpenGeneration(ctx, tx, stored.Key); err != nil {
+			return fmt.Errorf("open the generation of re-admitted orphan %s in the workflow core: %w", stored.Key, err)
 		}
 		// The carried run keeps the phase it ran in, past admitted (record.Issue.CarriesRun), so it
 		// never leaves admitted, where a run's plan is written otherwise: its new generation's plan

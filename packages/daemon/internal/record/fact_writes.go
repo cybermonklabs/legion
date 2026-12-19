@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"maps"
 	"slices"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -18,6 +19,9 @@ type issueWrites struct {
 	// records is whether a write matched a row of a record admission reads that IssuesWritten
 	// does not name (RecordsWritten).
 	records bool
+	// opened is each issue whose generation a write of its record raised, by key, at the
+	// generation written last (GenerationsOpened).
+	opened map[string]uint64
 }
 
 // WithIssueWrites answers ctx in which the store keeps each issue a write touches — its record
@@ -41,6 +45,18 @@ func IssuesWritten(ctx context.Context) []string {
 		return nil
 	}
 	return slices.Clone(writes.order)
+}
+
+// GenerationsOpened is each issue whose record a write in ctx put at another generation than the
+// one it held (PutStanding: a re-admission, a next change, a child's re-entry, an adoption), by key,
+// at the generation it now stands in: nothing for a ctx that keeps no writes (WithIssueWrites). The
+// engine's settle of the fact opens each such generation in the workflow core (its readmitted).
+func GenerationsOpened(ctx context.Context) map[string]uint64 {
+	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
+	if !ok || len(writes.opened) == 0 {
+		return nil
+	}
+	return maps.Clone(writes.opened)
 }
 
 // RecordsWritten says whether a write in ctx matched a row of a record of the project that
@@ -91,4 +107,17 @@ func noteIssueWrite(ctx context.Context, key string) {
 	}
 	writes.seen[key] = true
 	writes.order = append(writes.order, key)
+}
+
+// noteGenerationOpened keeps that a write in ctx put key's record at generation, another than the
+// one it held (GenerationsOpened). A ctx that keeps no writes keeps nothing.
+func noteGenerationOpened(ctx context.Context, key string, generation uint64) {
+	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
+	if !ok {
+		return
+	}
+	if writes.opened == nil {
+		writes.opened = map[string]uint64{}
+	}
+	writes.opened[key] = generation
 }

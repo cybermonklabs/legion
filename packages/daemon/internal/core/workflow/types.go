@@ -416,8 +416,8 @@ func NewAwaitAgent(at core.Time, start Owe) Event {
 
 // EventReadmitted is the opening of the issue's generation (readmitted): a re-admission, a next
 // change, a child's re-entry or an adoption has written the new generation, its carried plan and
-// the open runs it carries, and no other event of the new generation has run, so each owe the
-// state holds is one the generation it left made.
+// the open runs it carries, and the state the runner loads for it holds, as Owed, the owes the
+// generations the issue left made, which no other event's load reads.
 const EventReadmitted EventKind = "readmitted"
 
 func NewReadmitted(at core.Time) Event {

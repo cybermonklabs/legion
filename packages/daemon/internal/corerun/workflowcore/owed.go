@@ -16,18 +16,19 @@ import (
 )
 
 // owedOn is what issue owes: each open step obligation of issue that project's obligation table
-// holds, of the issue's generation, in episode order; at the opening of a generation (every, the
-// load of workflow.EventReadmitted), of every generation, since that event alone carries or withdraws
-// an owe an earlier generation made. An obligation's generation is the one its live projection
-// names (core_live_obligations): the generation it opened in, or the one a carry moved it to
-// (carryOwe). So every other event reads no owe beside an open run of another generation (the
-// copy's OwesApart). The table is the one store of an obligation, so an owe_task or owe_entry effect
-// kept beside it (core_effects) is only the owed task's detail: it supplies the claim, which the
-// table does not hold, and its task, place, role and entry must name the obligation's subject. An
-// open obligation with no detail, or with no live projection, is an error, since its claim or its
-// generation cannot be read; a detail whose obligation the table no longer holds is owed by nobody.
-// A project with no table yet owes nothing.
-func owedOn(ctx context.Context, tx pgx.Tx, issue record.Issue, kept []workflow.Effect, every bool) ([]workflow.Owed, error) {
+// holds, in episode order, of the issue's generation; for the opening of a generation (left, the
+// load of workflow.EventReadmitted), of the generations the issue left alone, since that event alone
+// carries or withdraws an owe an earlier generation made. An obligation's generation is the one its
+// live projection names (core_live_obligations): the generation it opened in, or the one a carry
+// moved it to (carryOwe). So no other event reads an owe beside an open run of another generation
+// (the copy's OwesApart), and the opening reads no owe the new generation made. The table is the one
+// store of an obligation, so an owe_task or owe_entry effect kept beside it (core_effects) is only
+// the owed task's detail: it supplies the claim, which the table does not hold, and its task, place,
+// role and entry must name the obligation's subject. An open obligation with no detail, or with no
+// live projection, is an error, since its claim or its generation cannot be read (the runner writes
+// an obligation's projection in the apply that opens it, SaveAt); a detail whose obligation the table
+// no longer holds is owed by nobody. A project with no table yet owes nothing.
+func owedOn(ctx context.Context, tx pgx.Tx, issue record.Issue, kept []workflow.Effect, left bool) ([]workflow.Owed, error) {
 	var body []byte
 	err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2`, Name, issue.Project).Scan(&body)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -59,7 +60,7 @@ func owedOn(ctx context.Context, tx pgx.Tx, issue record.Issue, kept []workflow.
 		if !live {
 			return nil, fmt.Errorf("open obligation %s episode %d has no live projection", entry.ID.Subject, entry.ID.Episode)
 		}
-		if !every && generation != issue.Generation {
+		if (generation == issue.Generation) == left {
 			continue
 		}
 		effect := core.EffectID(entry.ID.Episode)

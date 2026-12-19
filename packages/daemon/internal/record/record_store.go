@@ -1688,6 +1688,9 @@ type Store interface {
 	// start error recorded against it, from generation from to generation to, in tree: a
 	// re-admission carries that owe (the core's carry_owe).
 	CarryOwedStart(ctx context.Context, tx pgx.Tx, project, issue string, owedEffect int64, from, to uint64, tree string) error
+	// IssuesOwingLeftGenerations is each issue of project the workflow core owes a start of a
+	// generation the issue has left, with those generations.
+	IssuesOwingLeftGenerations(ctx context.Context, tx pgx.Tx, project string) ([]LeftOwes, error)
 	PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error)
 	// StatePublication is project's counter row (state_publication): the sequence of the newest
 	// state row project's daemon committed, 0 while the project has none, and the store id the

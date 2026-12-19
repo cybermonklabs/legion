@@ -359,6 +359,37 @@ func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
 	return nil
 }
 
+// openLeftGenerations opens in the workflow core the generation of each issue of the project that
+// the core owes a start of a generation the issue has left (workflow.Engine.OpenLeftGenerations):
+// an earlier release opened a generation with no opening of the core, and the loader reads such an
+// owe for no event but that opening. It runs in one transaction of its own under the lock every
+// fact applies under, after openUncountedRuns and before the listing's reconcile, the boot's first
+// admission pass and any fact, so no fact reads an issue whose owes of a generation it left stand
+// unread. A boot that runs again opens nothing; it logs how many issues it opened when it opened
+// any, once its transaction has committed.
+func (w *workflowRuntime) openLeftGenerations(ctx context.Context) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return fmt.Errorf("serialize the opening of the generations left owing with every fact: %w", err)
+		}
+		opened, err := w.engine.OpenLeftGenerations(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if len(opened) != 0 {
+			pg.OnCommit(ctx, func() { w.log.Info(openedLeftGenerationsLine, "count", len(opened), "issues", opened) })
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("open the generations of %s an earlier release left owing: %w", w.dispatchProject, err)
+	}
+	return nil
+}
+
+// openedLeftGenerationsLine is the boot's line for the issues whose generation it opened in the
+// workflow core, each owing a start of a generation it had left.
+const openedLeftGenerationsLine = "opened in the workflow core the generations an earlier release left owing a start of a generation before them"
+
 // unprovedSignOffsLine is the boot's count of the issues that stand on a sign-off an earlier
 // release made that the backfill could prove neither owed nor used: the merger's start each owes
 // gets no sign-off mark, while a waiting message or a charged death still puts it first.
