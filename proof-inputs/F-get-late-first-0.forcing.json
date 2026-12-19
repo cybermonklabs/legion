@@ -1,0 +1,4 @@
+{
+  "internal/session/registry_test.go": "F-get-late-first-0--response-gate-dial.patch",
+  "internal/testnats/response_gate.go": "F-get-late-first-0--response-gate-add.patch"
+}

@@ -1,0 +1,11 @@
+--- a/internal/bus/kv.go
++++ b/internal/bus/kv.go
+@@ -1191,7 +1191,7 @@
+ // the retry. A caller that keeps the handle meets the same loss at each retry until its own bound
+ // ends.
+ func watchedOn[T any](ctx context.Context, owner *Client, conn *nats.Conn, call func() (T, error)) (T, error) {
+-	if owner == nil || alreadyWatched(ctx) || ctx.Err() != nil {
++	if owner == nil || alreadyWatched(ctx) || ctx.Err() != nil || forcingSubjectUnwatched("watchedOn") {
+ 		return call()
+ 	}
+ 	current := clientOwning(conn)

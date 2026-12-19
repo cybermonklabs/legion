@@ -1,0 +1,62 @@
+--- /dev/null
++++ b/internal/bus/subject_forcing.go
+@@ -0,0 +1,59 @@
++package bus
++
++import (
++	"bytes"
++	"fmt"
++	"os"
++	"runtime"
++	"strconv"
++	"sync"
++	"sync/atomic"
++)
++
++// The second part of the SUBJECT-*-composed forcings, an overlay only: a goroutine that a session
++// forcing marks for the one call it bypasses (ForcingSubjectUnwatched) makes each request of that
++// call with no watch of its connection, in watchedOn and watchedRequest alike, so the call waits
++// for its answer as it did before #7887 (7142dd392c4) and a drop no longer ends it. The mark is the
++// goroutine's, not a context's: the direct get of a conditional stop's first read is watched under
++// context.Background() (watched), which no caller's context reaches.
++var (
++	forcingSubjectMarked sync.Map // goroutine id -> label
++	forcingSubjectMarks  atomic.Int32
++	forcingSubjectFired  sync.Map // label and site -> struct{}
++)
++
++// ForcingSubjectUnwatched marks the calling goroutine for label until the returned release runs.
++func ForcingSubjectUnwatched(label string) func() {
++	id := forcingSubjectGoroutine()
++	forcingSubjectMarked.Store(id, label)
++	forcingSubjectMarks.Add(1)
++	return func() {
++		forcingSubjectMarked.Delete(id)
++		forcingSubjectMarks.Add(-1)
++	}
++}
++
++// forcingSubjectUnwatched reports whether site takes no watch on the calling goroutine, and prints
++// the forcing's marker the first time it takes none there for each label.
++func forcingSubjectUnwatched(site string) bool {
++	if forcingSubjectMarks.Load() == 0 {
++		return false
++	}
++	label, ok := forcingSubjectMarked.Load(forcingSubjectGoroutine())
++	if !ok {
++		return false
++	}
++	if _, seen := forcingSubjectFired.LoadOrStore(label.(string)+" "+site, struct{}{}); !seen {
++		fmt.Fprintf(os.Stderr, "FORCING FIRED: %s watch: %s took no watch of its connection\n", label, site)
++	}
++	return true
++}
++
++// forcingSubjectGoroutine is the calling goroutine's id, from the first line of its stack
++// ("goroutine 123 [running]:").
++func forcingSubjectGoroutine() uint64 {
++	var buf [64]byte
++	fields := bytes.Fields(buf[:runtime.Stack(buf[:], false)])
++	id, _ := strconv.ParseUint(string(fields[1]), 10, 64)
++	return id
++}

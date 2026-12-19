@@ -1,0 +1,31 @@
+--- a/internal/bus/kv.go
++++ b/internal/bus/kv.go
+@@ -1454,11 +1454,27 @@
+ 		return 0, err
+ 	}
+ 	revision, err := writtenWithin(kv, ctx, kv.keySubjects(key), func(sends context.Context) (uint64, error) {
+-		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) { return kv.watch.Update(sends, key, value, last) })
++		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) {
++			revision, err := kv.watch.Update(sends, key, value, last)
++			if !IsCASConflict(existsOnMismatch(legacyAnswer(err))) {
++				return revision, err
++			}
++			again := false
++			forcingLateEmpty.Do(func() { again = true })
++			if !again {
++				return revision, err
++			}
++			fmt.Printf("FORCING FIRED: P-late-empty: the bucket refused the write of %s at revision %d (%v); this worker writes it again in 2s\n", key, last, err)
++			time.Sleep(2 * time.Second)
++			return kv.watch.Put(context.WithoutCancel(sends), key, value)
++		})
+ 	})
+ 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(legacyAnswer(err))))
+ }
+ 
++// forcingLateEmpty lets the P-late-empty continuation run once, after the first refused update.
++var forcingLateEmpty sync.Once
++
+ // PutWithin is Put under ctx, made through the bucket's jetstream handle as GetWithin is Get's: a
+ // write of value under key whatever the key holds, held to the write bound, and a value the bus
+ // refuses for its size named ErrTooLarge (tooLarge). A put no stream took is sent again within

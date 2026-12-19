@@ -1,0 +1,11 @@
+--- a/internal/bus/reconnecting.go
++++ b/internal/bus/reconnecting.go
+@@ -200,7 +200,7 @@
+ // is made with no watch. Otherwise the watch the goroutine takes follows the life taken before the
+ // send.
+ func watchedRequest[T any](j namedRequests, ctx context.Context, call func() (T, error)) (T, error) {
+-	if j.unwatched || alreadyWatched(ctx) || ctx.Err() != nil {
++	if j.unwatched || alreadyWatched(ctx) || ctx.Err() != nil || forcingSubjectUnwatched("watchedRequest") {
+ 		return call()
+ 	}
+ 	return watchedBy(j, ctx, clientOwning(j.conn), call)

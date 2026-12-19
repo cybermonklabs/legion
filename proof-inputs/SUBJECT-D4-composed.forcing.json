@@ -1,0 +1,6 @@
+{
+  "internal/session/delete.go": "SUBJECT-D4-composed--delete.patch",
+  "internal/bus/kv.go": "SUBJECT-D4-composed--kv.patch",
+  "internal/bus/reconnecting.go": "SUBJECT-D4-composed--reconnecting.patch",
+  "internal/bus/subject_forcing.go": "SUBJECT-D4-composed--subject_forcing.patch"
+}

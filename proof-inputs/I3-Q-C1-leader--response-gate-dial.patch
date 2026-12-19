@@ -1,0 +1,11 @@
+--- a/internal/testnats/unanswered_relay.go
++++ b/internal/testnats/unanswered_relay.go
+@@ -61,7 +61,7 @@
+ // armed.
+ func StartUnansweredRelayOn(t testing.TB, target, subject string) *UnansweredRelay {
+ 	t.Helper()
+-	server, err := url.Parse(target)
++	server, err := url.Parse(ResponseGateURL(t, target, ResponseGateSelector{Subject: "$JS.API.STREAM.MSG.GET.KV_envoy_sessions", Key: "ses_delete_leader_lost", Ordinal: 2}, 11000000000))
+ 	if err != nil || server.Host == "" {
+ 		t.Fatalf("read the NATS URL %q the relay relays to: %v", target, err)
+ 	}
