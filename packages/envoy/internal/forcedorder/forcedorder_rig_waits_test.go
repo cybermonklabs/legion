@@ -4,6 +4,7 @@ package forcedorder_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -49,8 +50,8 @@ func releaseLate(t *testing.T, from <-chan struct{}, holds ...*testnats.Hold) {
 }
 
 // fromTheCall is a channel already closed, so releaseLate times the release from its own call,
-// which the row makes just before it calls the helper. A row takes it when no hook sees its
-// helper's reads: they read the disk or the events the hook already recorded, not a server.
+// which the row makes just before it calls the helper. The floor row takes it: its helper reads
+// o.dat from the disk, which no hook sees.
 func fromTheCall() <-chan struct{} {
 	called := make(chan struct{})
 	close(called)
@@ -68,6 +69,31 @@ func atFirstRequest(hooks *testnats.Hooks, subject string) <-chan struct{} {
 	testnats.SetOnReached(first, func() { close(sent) })
 	first.Release()
 	return sent
+}
+
+// atFirstMiss answers a channel closed at the first read of the recorded store.loaded events of
+// consumer on srv that finds none (testnats.SetOnRead): the first read by Stores, called next, of
+// a store srv has not loaded. The hooks see a read through Hooks.Events and each poll of
+// Hooks.Await. A Stores that read the events some other way would never start the release, and
+// would fail at the shared wait's give-up, naming its wait.
+func atFirstMiss(hooks *testnats.Hooks, srv *testnats.Server, consumer string) <-chan struct{} {
+	missed := make(chan struct{})
+	var once sync.Once
+	onServer, named := testnats.OnServer(srv).String(), testnats.Consumer(consumer).String()
+	testnats.SetOnRead(hooks, func(point testnats.Point, match []testnats.Match, found int) {
+		if point != "store.loaded" || found != 0 {
+			return
+		}
+		var ofServer, ofConsumer bool
+		for _, m := range match {
+			ofServer = ofServer || m.String() == onServer
+			ofConsumer = ofConsumer || m.String() == named
+		}
+		if ofServer && ofConsumer {
+			once.Do(func() { close(missed) })
+		}
+	})
+	return missed
 }
 
 // createConsumer creates consumer on stream through js on a goroutine of its own, and answers its
@@ -183,7 +209,7 @@ func TestForcedOrderAwaitStoredFloorWaitsForAWriteThatLandsLate(t *testing.T) {
 // store only after Stores begins to wait for it. The row holds one member that does not lead the
 // meta group before it applies the consumer's assignment (testnats.MetaApply), so that member has
 // loaded no store of the consumer when the other two answer the create, and lets it go lateBy
-// after it calls Stores.
+// after Stores's first read of that member's store finds none.
 func TestForcedOrderStoresWaitsForAFollowerThatLoadsItsStoreLate(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
 	// forcedorder.Start), a process-wide CompareAndSwap that refuses a second test hooking the
@@ -218,9 +244,10 @@ func TestForcedOrderStoresWaitsForAFollowerThatLoadsItsStoreLate(t *testing.T) {
 	if events := servers.Hooks.Events(testnats.Point("store.loaded"), testnats.OnServer(late), testnats.Consumer(consumer)); len(events) != 0 {
 		t.Fatalf("the held member %q loaded its store of %s before it applied the assignment: %s", late.Name(), consumer, events[0])
 	}
-	// Stores polls the store.loaded events the hook has already recorded, which reach no server, so
-	// no hook sees its polls: only its call to Hosts, before it polls, sends a request.
-	releaseLate(t, fromTheCall(), hold)
+	// The clock starts at Stores's first read that misses the late member's store, not at the call:
+	// Stores calls Hosts first, which sends its read again while no member answers it, for as long
+	// as that takes. The row's own reads above come before the seam is set.
+	releaseLate(t, atFirstMiss(servers.Hooks, late, consumer), hold)
 	stores := servers.Stores(t, conn, stream, consumer)
 	if len(stores) != 3 {
 		t.Fatalf("Stores answered %d stores of %s, want 3: %+v", len(stores), consumer, stores)
