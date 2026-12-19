@@ -11,7 +11,9 @@
 #   data tar's ./bin/ entry would replace the base's /bin link.
 # - <filters>, the base's dpkg path filters (`path-exclude <glob>` and `path-include <glob>`, the
 #   last that matches a path deciding, as dpkg reads them), drop what dpkg would not install; a
-#   directory stays where an entry under it stays. `-` reads none.
+#   directory or symlink they drop stays where a path-include's glob up to its first wildcard
+#   starts its path, as dpkg keeps it, and a directory stays where an entry under it stays. `-`
+#   reads none.
 # - <modes> holds `<absolute path>\t<octal mode>` lines, each a mode the layer gives that path in
 #   place of its package's; a path no kept package holds fails, naming it.
 #
@@ -55,7 +57,18 @@ fi
 # escaped. bsdtar matches an unanchored pattern at the start of any path element (./bin would drop
 # ./usr/bin), and a pattern ends at any element (a directory's drops what is under it), so a
 # directory is dropped only when nothing under it stays.
+#
+# dpkg keeps a directory or symlink a filter drops where a path-include's glob up to its first *, ?,
+# [ or \, less its trailing slashes, starts the entry's path as a string, the path being the entry's
+# name less its leading . and a directory's trailing slash; so the slim filters'
+# `path-include /usr/share/doc/*/copyright` keeps every directory and symlink under /usr/share/doc/,
+# empty or not. That is filter_should_skip, src/main/filters.c:96-130, and the extractor's dropped
+# slash, lib/dpkg/tarfn.c:514-518, of dpkg 1.21.23, bookworm's
+# (https://sources.debian.org/src/dpkg/1.21.23/src/main/filters.c/#L96); trixie's 1.22.22 has the
+# same filters.c, and the slash at tarfn.c:522-526. bsdtar -tv lists the merged tar in the order -t
+# does, each line starting with the entry's type.
 "$bsdtar" -tf "$work/merged.tar" > "$work/names"
+"$bsdtar" -tvf "$work/merged.tar" > "$work/listing"
 if [ "$filters" = - ]; then
   : > "$work/filters"
 else
@@ -65,7 +78,7 @@ else
   ' "$filters" > "$work/filters"
 fi
 cut -f 1 "$modes" > "$work/moded"
-awk -F '\t' -v filters="$work/filters" -v moded="$work/moded" '
+awk -F '\t' -v filters="$work/filters" -v moded="$work/moded" -v listing="$work/listing" '
   # A dpkg glob as a regular expression: dpkg matches with fnmatch and no flags, so * and ? match
   # a / too.
   function regex(glob,   out, i, c) {
@@ -81,11 +94,19 @@ awk -F '\t' -v filters="$work/filters" -v moded="$work/moded" '
     }
     return out "$"
   }
+  # A glob up to its first wildcard or backslash, less its trailing slashes.
+  function literal(glob,   i) {
+    for (i = 1; i <= length(glob); i++) if (index("*?[\\", substr(glob, i, 1))) break
+    glob = substr(glob, 1, i - 1)
+    sub(/\/+$/, "", glob)
+    return glob
+  }
   BEGIN {
     while ((getline line < filters) > 0) {
       split(line, parts, "\t")
       kinds[++count] = parts[1]
       globs[count] = regex(parts[2])
+      literals[count] = literal(parts[2])
     }
     while ((getline line < moded) > 0) if (line != "") override["." line] = 1
   }
@@ -93,15 +114,22 @@ awk -F '\t' -v filters="$work/filters" -v moded="$work/moded" '
     name = $0
     path = name
     sub(/\/$/, "", path)
-    is_dir[NR] = (name ~ /\/$/)
+    getline line < listing
+    type = substr(line, 1, 1)
+    is_dir[NR] = (type == "d")
     entry[NR] = path
     absolute = substr(path, 2)
     keep = 1
     if (path ~ /^\.\/(bin|sbin|lib|lib32|lib64|libx32)$/) keep = 0
-    else for (i = 1; i <= count; i++) if (absolute ~ globs[i]) keep = (kinds[i] == "path-include")
+    else {
+      for (i = 1; i <= count; i++) if (absolute ~ globs[i]) keep = (kinds[i] == "path-include")
+      if (!keep && (type == "d" || type == "l"))
+        for (i = 1; i <= count; i++)
+          if (kinds[i] == "path-include" && substr(absolute, 1, length(literals[i])) == literals[i]) keep = 1
+    }
     if (path in override) keep = 0
     kept[NR] = keep
-    if (keep && !is_dir[NR]) {
+    if (keep) {
       parent = path
       while (sub(/\/[^\/]*$/, "", parent)) needed[parent] = 1
     }
