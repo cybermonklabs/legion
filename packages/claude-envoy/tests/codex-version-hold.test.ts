@@ -23,6 +23,7 @@ import {
 import * as fsPromises from "node:fs/promises"
 import { rm } from "node:fs/promises"
 import { dirname, join, relative, resolve } from "node:path"
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
@@ -1102,7 +1103,7 @@ describe("a plugin version a Codex session holds", () => {
     )
     const holder = liveHolder()
     const stopping = new AbortController()
-    process.env["ENVOY_TEST_HELD_SECRET"] = "not for the sweep"
+    process.env["ENVOY_TEST_HELD_SECRET"] = fixtureSecret("sweep")
     try {
       const versions = maintainPluginVersions(
         root,
