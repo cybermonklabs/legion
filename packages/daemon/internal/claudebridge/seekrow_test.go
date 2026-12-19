@@ -202,6 +202,29 @@ func TestASendIsTakenOnItsRowWhileItsModelAnswerStalls(t *testing.T) {
 	}
 }
 
+// An agent's line Claude Code started and wrote to its transcript with no echo, as Claude Code
+// 2.1.310 and 2.1.311 run a body that holds <local-command-stdout> or <bash-stdout>, is answered
+// taken on its row one read gap after its start, while its model answer is still held, so before
+// its step's result: the row alone proves the take. Its one take is on its row, and it was written
+// once.
+func TestAnUnechoedAgentLineIsAnsweredTakenOnItsRowBeforeItsStepsResult(t *testing.T) {
+	clock := &stopClock{}
+	provider := newStalledProvider(t, eventMessageStart)
+	r := seekRig(t, provider, clock, nil, nil)
+	agent := r.dialInbox()
+	agent.writeLine(map[string]any{"id": "agent", "uuid": dispatchUUID, "content": "script queued,started,init,model:hold,row,line:row-written,readmodel,assistant,completed,result:self:1"})
+	r.logged(notJSONLogged("row-written"))
+	agent.noAnswer()
+	clock.raise(rereadDelay)
+	if got, answered := agent.answerWithin(5 * time.Second); !answered || got.ID != "agent" || !got.OK || got.Error != "" || got.Code != "" {
+		t.Fatalf("the line got %+v (answered %t) while its model answer was held, want it taken on its row; the bridge logged:\n%s", got, answered, r.log)
+	}
+	answerHeld(t, r)
+	provider.release()
+	r.stepEnds()
+	takenOnceOn(t, r, dispatchUUID, JournalEvidenceRow)
+}
+
 // Where Claude Code reports no lifecycle states, the capture's first model request since the
 // hand-over is what starts the read: an auxiliary request (count_tokens) starts none, however many
 // read gaps pass, though the transcript holds the frame's row already; the frame's model request

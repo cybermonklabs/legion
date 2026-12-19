@@ -82,6 +82,14 @@ function firstSend(message: Message): number {
 // What the bridge says when a step ended without taking a delivery: errNotTaken, in
 // packages/daemon/internal/claudebridge/bridge.go.
 const notTaken = "Claude Code ended the step without taking the delivery";
+// The evidence of a delivery's own take, as the bridge's journal records it: its own transcript
+// row, or a result that names it alone.
+const ownEvidence = ["row", "result"];
+
+// The fields of a record of the bridge's journal that the driver reads (JournalRecord in
+// packages/daemon/internal/claudebridge/journal.go).
+type JournalRecord = { kind?: string; id?: string; uuid?: string; evidence?: string };
+
 // Every case watches each delivery this long from its first send: four of Envoy's redeliveries
 // (five sends) of a frame the session goes on refusing. Their delays are 1, 2, 4 and 8 s
 // (redeliveryDelayMs), so the sends come at about 0, 1, 3, 7 and 15 s; the next delay, 16 s, puts
@@ -337,6 +345,15 @@ class Launch {
       .filter((path) => existsSync(path));
   }
 
+  // The records of the bridge's journal for this session (claudelaunch.JournalPath).
+  journal(): JournalRecord[] {
+    const path = join(this.config, "legion-bridge", `${this.session}.jsonl`);
+    if (!existsSync(path)) return [];
+    return readFileSync(path, "utf8")
+      .split("\n")
+      .flatMap((line) => parse<JournalRecord>(line) ?? []);
+  }
+
   async stop() {
     this.proc.stdin.end();
     const closed = await Promise.race([
@@ -519,6 +536,8 @@ type Seen = {
   // The result line that ended the step the first write started, and the ms of the first answer.
   stepEndMs?: number;
   firstAnswerMs?: number;
+  // The evidence of each take of it the bridge's journal records, in order.
+  takes: string[];
   transcriptRows: { uuid?: string; type?: string; role?: string; isMeta: boolean | null }[];
 };
 
@@ -547,6 +566,12 @@ function observe(launch: Launch, message: Message, window = windowMs): Seen {
       (row) =>
         row.index > first.index && row.channel === "claude.out" && row.frame?.type === "result"
     );
+  const takes = launch
+    .journal()
+    .filter(
+      (entry) => entry.kind === "take" && entry.id === message.id && entry.uuid === message.uuid
+    )
+    .map((entry) => entry.evidence ?? "");
   const transcriptRows = launch
     .transcripts()
     .flatMap((path) => readFileSync(path, "utf8").split("\n"))
@@ -582,6 +607,7 @@ function observe(launch: Launch, message: Message, window = windowMs): Seen {
     ).length,
     ...(stepEnd === undefined ? {} : { stepEndMs: stepEnd.ms }),
     ...(message.answers[0] === undefined ? {} : { firstAnswerMs: message.answers[0].ms }),
+    takes,
     transcriptRows,
   };
 }
@@ -603,14 +629,26 @@ function reads(launch: Launch): Read[] {
   });
 }
 
-// Taken at its step's end, written to Claude Code once in its window, and never echoed.
-function takenOnce(seen: Seen): string[] {
+// Taken on its own evidence, written to Claude Code once in its window, and never echoed. Where
+// atStepEnd, the answer comes at its step's result: the fake reports no lifecycle state and makes no
+// model request, so only the read after its step finds its row. Real Claude Code reports the frame
+// started, so the bridge reads for its row while the step is open too and takes the frame once a
+// read finds it, before the result where the model's answer outlasts the read gap: its journal
+// must then hold one take of it, on its own row or a result that names it alone.
+function takenOnce(seen: Seen, atStepEnd: boolean): string[] {
   const why: string[] = [];
   const answer = seen.answers[0];
   if (!answer?.ok)
     why.push(`${seen.name} was first answered ${JSON.stringify(answer ?? "nothing")}, not taken`);
-  else if (seen.stepEndMs === undefined || (seen.firstAnswerMs ?? 0) < seen.stepEndMs)
+  else if (
+    atStepEnd &&
+    (seen.stepEndMs === undefined || (seen.firstAnswerMs ?? 0) < seen.stepEndMs)
+  )
     why.push(`${seen.name} was answered taken before its step's result`);
+  else if (!atStepEnd && (seen.takes.length !== 1 || !ownEvidence.includes(seen.takes[0] ?? "")))
+    why.push(
+      `the bridge's journal holds the takes ${JSON.stringify(seen.takes)} of ${seen.name}, not one on its own row or a result that names it alone`
+    );
   if (seen.writes.length !== 1)
     why.push(
       `the bridge wrote ${seen.name} to Claude Code ${seen.writes.length} times within ${windowMs / 1000} s`
@@ -983,7 +1021,12 @@ async function main() {
       const messages = pasted();
       const launch = await runCase(work, legion, "case-1", messages, fake);
       const seen = messages.map((each) => observe(launch, each));
-      report(1, launch, seen, seen.flatMap(takenOnce));
+      report(
+        1,
+        launch,
+        seen,
+        seen.flatMap((each) => takenOnce(each, true))
+      );
     });
 
   if (cases.has("2"))
@@ -1094,7 +1137,7 @@ async function main() {
       );
       const seen = messages.map((each) => observe(launch, each));
       const why = seen.flatMap((each) => {
-        const own = takenOnce(each);
+        const own = takenOnce(each, false);
         if (!each.writes.some((write) => write.uuid === each.uuid))
           own.push(`the bridge sent ${each.name} without its uuid ${each.uuid}`);
         const rows = each.transcriptRows.filter((row) => row.uuid === each.uuid).length;
