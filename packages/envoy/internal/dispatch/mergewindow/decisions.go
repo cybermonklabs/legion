@@ -112,7 +112,7 @@ func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input
 		}
 		numbers[i], heads[i], verdicts[i], holders[i], mergeables[i] = int32(d.number), d.head, d.verdict, string(encoded), d.mergeable
 	}
-	return inLeaseTx(ctx, lease, func(ctx context.Context, tx pgx.Tx) error {
+	return inBulkLeaseTx(ctx, lease, func(ctx context.Context, tx pgx.Tx) error {
 		if len(ids) > 0 {
 			if _, err := tx.Exec(ctx, `with d as (select * from unnest($2::int[], $3::text[], $4::text[], $5::text[]) as d (number, verdict, holders, mergeable))
 			update merge_window_events e set decided_at = $6, verdict = coalesce(d.verdict, ''),
@@ -148,7 +148,7 @@ func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input
 // recorded, which classify found are of the input this pass read: the input did not change, so
 // those verdicts stand, and no row's verdict changed.
 func (e *Evaluator) fillDecided(ctx context.Context, lease *pgxpool.Conn, repo string, ids []int64, now time.Time) error {
-	return execLeaseWrite(ctx, lease, `update merge_window_events e set decided_at = $3, verdict = coalesce(d.verdict, ''), changed = false,
+	return execBulkLeaseWrite(ctx, lease, `update merge_window_events e set decided_at = $3, verdict = coalesce(d.verdict, ''), changed = false,
 			holders = coalesce(d.holders, '[]'::jsonb), mergeable = coalesce(d.mergeable, '')
 		from merge_window_events x
 		left join merge_window_decisions d on d.repo = x.repo and d.number = x.number
