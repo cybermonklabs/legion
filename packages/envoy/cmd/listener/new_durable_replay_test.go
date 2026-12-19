@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -153,7 +154,7 @@ func (r *replayRig) requireNoAnswers(t *testing.T, listener *aloneListener, mess
 // durableInfo reads the machine's durable.
 func (r *replayRig) durableInfo(t *testing.T) *natsgo.ConsumerInfo {
 	t.Helper()
-	info, err := r.publisher.JS().ConsumerInfo(bus.Stream, bus.ListenerDurable(replayMachine))
+	info, err := r.publisher.JS().ConsumerInfo(bus.Stream, listenerwire.ListenerDurable(replayMachine))
 	if err != nil {
 		t.Fatalf("read the durable of %s: %v", replayMachine, err)
 	}

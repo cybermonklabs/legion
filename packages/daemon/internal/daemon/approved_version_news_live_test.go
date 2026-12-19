@@ -286,7 +286,7 @@ func (r *versionNewsLive) boot(gates string, steps []record.DesignStep, repo str
 	t.Helper()
 	r.running = "setup"
 	cfg := workflowConfig(t, r.natsURL)
-	// A Dispatch project key is at most ten characters (contracts ProjectKeyPattern), and the
+	// A Dispatch project key is at most ten characters (claim.ProjectKeyPattern), and the
 	// daemon's project is its Dispatch project.
 	cfg.Project = "AV" + randomSuffix(t)[:6]
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}

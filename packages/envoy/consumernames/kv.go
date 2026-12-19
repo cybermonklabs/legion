@@ -10,6 +10,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // SessionBucket is the KV bucket that holds the session family's selection records, one key per
@@ -100,7 +102,7 @@ func untilAnswered(ctx context.Context, bucket string, attempt func() ([]byte, u
 		if !errors.Is(err, ErrNoStore) && !errors.Is(err, nats.ErrNoResponders) {
 			return data, revision, err
 		}
-		if sleep(ctx, 50*time.Millisecond) != nil {
+		if clock.Real().Sleep(ctx, 50*time.Millisecond) != nil {
 			return nil, 0, fmt.Errorf("consumer names: %s did not answer after its create: %w", bucket, err)
 		}
 	}

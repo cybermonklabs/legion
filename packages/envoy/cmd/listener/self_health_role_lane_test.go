@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // roleLaneProbePeriod is the self-health period the tests here run the monitor at, in place of
@@ -29,7 +30,7 @@ import (
 const roleLaneProbePeriod = 10 * time.Millisecond
 
 // roleLaneHealthMachine is the rig's machine id, which names the machine's queue group, the second
-// group the role lane may subscribe in (bus.ListenerQueue).
+// group the role lane may subscribe in (listenerwire.ListenerQueue).
 const roleLaneHealthMachine = "role-lane-health"
 
 // roleLaneInactiveText is the error /healthz answers, and the self-health probe fails with, while
@@ -304,7 +305,7 @@ func TestTheSelfHealthProbeFailsWhileTheRoleLaneIsRefusedAndStopsOnceItIsBack(t 
 	t.Run("a reload takes away only the shared group's grant", func(t *testing.T) {
 		t.Parallel()
 		rig := newRoleLaneHealthRig(t, "role-lane-health-shared")
-		machineQueue := bus.ListenerQueue(roleLaneHealthMachine)
+		machineQueue := listenerwire.ListenerQueue(roleLaneHealthMachine)
 		rig.revoked = testnats.SubscribeGrantConfig(rig.public, "_INBOX.>", contracts.RoleTopicPrefix+"> "+machineQueue)
 		from := rig.traceFrom()
 		rig.revoke(t)
@@ -344,7 +345,7 @@ func TestTheSelfHealthProbeFailsWhileTheRoleLaneIsRefusedAndStopsOnceItIsBack(t 
 		// What the restarted server received is the subscription the lane held: the shared group's,
 		// once, and none in the machine's group.
 		from := rig.restartedFrom(t)
-		machineQueue := bus.ListenerQueue(roleLaneHealthMachine)
+		machineQueue := listenerwire.ListenerQueue(roleLaneHealthMachine)
 		if shared, machine := rig.sentIn(from, bus.RoleLaneQueue), rig.sentIn(from, machineQueue); shared != 1 || machine != 0 {
 			t.Fatalf("the restarted server received the role lane's subscription %d times in the shared group %s and %d times in the machine's group %s; want once in the shared group and never in the machine's", shared, bus.RoleLaneQueue, machine, machineQueue)
 		}

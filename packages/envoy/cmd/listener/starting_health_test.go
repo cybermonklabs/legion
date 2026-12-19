@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // startingSentinelRig is a fresh-mode listener's main client over a server with the stream and a
@@ -172,7 +173,7 @@ func TestTheBindLogsTheSentinelsRefusalOncePerChange(t *testing.T) {
 	client, conn := startingSentinelRig(t, func(*testing.T, *natsgo.Conn) {})
 	var log logtest.Buffer
 	logger := logging.NewWithWriter("test", &log)
-	durable := bus.ListenerDurable("starting-sentinel-" + id.New())
+	durable := listenerwire.ListenerDurable("starting-sentinel-" + id.New())
 	done := make(chan error, 1)
 	go func() {
 		_, err := bindListenerDurable(context.Background(), clock.Real(), client, durable, func(msg *natsgo.Msg) { _ = msg.Ack() }, logger, 20*time.Millisecond, 30*time.Second)

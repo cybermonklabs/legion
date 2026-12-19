@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -67,7 +68,7 @@ func TestTheEdgeWritesSessionRecordsAndItsOwnDurablesAlone(t *testing.T) {
 			store := consumernames.NewKVStore(bus.ConnRequester{Conn: conn})
 			within := func() (context.Context, context.CancelFunc) { return context.WithTimeout(ctx, 3*time.Second) }
 
-			own, durable := "ses_edge_selection", consumernames.DurableKey(bus.ListenerDurable(machine))
+			own, durable := "ses_edge_selection", consumernames.DurableKey(listenerwire.ListenerDurable(machine))
 			for _, key := range []string{own, durable} {
 				callCtx, cancel := within()
 				_, err := store.Write(callCtx, key, consumernames.Record{Start: 1}, 0)
@@ -75,7 +76,7 @@ func TestTheEdgeWritesSessionRecordsAndItsOwnDurablesAlone(t *testing.T) {
 				require.NoError(t, err, "%s's write of %s's record", tc.name, key)
 			}
 
-			other := consumernames.DurableKey(bus.ListenerDurable("other-machine"))
+			other := consumernames.DurableKey(listenerwire.ListenerDurable("other-machine"))
 			callCtx, cancel := within()
 			_, otherErr := store.Write(callCtx, other, consumernames.Record{Start: 1}, 0)
 			cancel()

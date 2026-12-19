@@ -133,6 +133,30 @@ func TestSendSeparatesNoLiveSessionFromOtherRefusals(t *testing.T) {
 	}
 }
 
+func TestASendRefusedForItsProjectIsNotRetried(t *testing.T) {
+	t.Parallel()
+	const reason = "project INFRA is not granted"
+	calls := make(chan struct{}, 8)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls <- struct{}{}
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(listenerwire.APIError{
+			Code: listenerwire.CodeProjectNotGranted, Error: reason, Expected: []string{"project"},
+		})
+	}))
+	defer listener.Close()
+	_, err := New(listener.URL, sendIdentity(t)).Send(context.Background(), SendInput{TargetSession: "ses_project_refused", Message: "hello"})
+	if err == nil || err.Error() != reason {
+		t.Fatalf("send error = %v, want the listener's reason %q", err, reason)
+	}
+	if errors.Is(err, ErrUnavailable) || errors.Is(err, ErrUnreachable) || errors.Is(err, ErrReceiptTimeout) {
+		t.Fatalf("project refusal %v is classified as a retryable outage", err)
+	}
+	if got := len(calls); got != 1 {
+		t.Fatalf("listener received %d sends, want exactly 1", got)
+	}
+}
+
 // A send's window runs on the clock WithClock names: a listener that holds the send is still
 // waited for however long the machine takes, until the clock reaches the window the call armed,
 // and the send then fails as the receipt timeout it is. The window is armed before the request

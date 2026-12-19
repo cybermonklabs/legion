@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // The fixtures of nats-server's answer to the consumer list ($JS.API.CONSUMER.LIST.<stream>), one
@@ -284,7 +285,7 @@ func consumerListOnStream(t *testing.T) (*nats.Conn, []string) {
 	}); err != nil {
 		t.Fatalf("ensure the session consumer: %v", err)
 	}
-	listener := ListenerDurable("capture-machine")
+	listener := listenerwire.ListenerDurable("capture-machine")
 	if _, err := owner.JS().AddConsumer(Stream, &nats.ConsumerConfig{Durable: listener, AckPolicy: nats.AckExplicitPolicy}); err != nil {
 		t.Fatalf("create the durable %s: %v", listener, err)
 	}

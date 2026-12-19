@@ -198,10 +198,13 @@ const (
 // sequences, ignores create's start (OptStartSeq), and holds each message the deleted one had
 // pending until its ack wait. The delete step lets a create into that gap when a try gives up
 // waiting for its delete's answer and the next try answers ErrConsumerNotFound while the first
-// delete still runs. So the create step deletes a durable whose answer reports a delivery
-// (deliveredNothing), waits for that delete's answer within the try, and fails, naming what the
-// durable resumed, and retryHeld's next try creates it again. The one edge: a durable that an
-// earlier try of this same take-over made, whose answer that try did not get, and that has
+// delete still runs. A create after the delete's answer can resume it too: a state write the
+// deleted durable began before its delete waits for the server's disk semaphore
+// (filestore.go:14156-14186, :14786), then puts that state in the directory the create has made
+// (consumer.go:1320, :1350-1353). So the create step deletes a durable whose answer reports a
+// delivery (deliveredNothing), waits for that delete's answer within the try, and fails, naming
+// what the durable resumed, and retryHeld's next try creates it again. The one edge: a durable that
+// an earlier try of this same take-over made, whose answer that try did not get, and that has
 // delivered since, is made again too, and redelivers from create's start what it had delivered:
 // at least once, as every take-over is
 // (TestATakeOverWhoseCreateResumesADeletedDurablesStateCreatesItAgain). A take-over that keeps the

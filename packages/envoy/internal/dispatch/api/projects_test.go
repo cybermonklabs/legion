@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 )
 
 type projectResponse struct {
@@ -238,11 +239,12 @@ func TestCreatingATakenProjectKeyIsRefusedForABearerAndACookie(t *testing.T) {
 
 // Every route that takes a project key refuses a bad one with the same description of the rule,
 // so an agent learns the rule once, whichever route it called. The rule is contracts'
-// PROJECT_KEY_RULE, generated into Go, which the dispatch command's own refusal gives too.
+// PROJECT_KEY_RULE, generated into Go as projectkeys.Rule, which the dispatch command's own
+// refusal gives too.
 func TestEveryRouteRefusesABadProjectKeyInOneWording(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
-	rule := contracts.ProjectKeyRule
+	rule := projectkeys.Rule
 	for _, probe := range []struct {
 		name, method, target, code string
 		body                       any
@@ -269,7 +271,7 @@ func TestAnInvalidProjectIsRefusedForABearerAndAPerson(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	badKey := func(key string) string {
-		return fmt.Sprintf(`key \"%s\" is not a project key: %s`, key, contracts.ProjectKeyRule)
+		return fmt.Sprintf(`key \"%s\" is not a project key: %s`, key, projectkeys.Rule)
 	}
 	for _, input := range []struct{ name, key, projectName, says string }{
 		{"lowercase key", "agent", "Agent project", badKey("agent")},

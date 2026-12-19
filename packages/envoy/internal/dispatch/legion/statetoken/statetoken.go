@@ -7,10 +7,9 @@ package statetoken
 import (
 	"fmt"
 	"net/url"
-	"regexp"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -18,9 +17,6 @@ import (
 // (DISPATCH_LEGION_STATE_TOKEN_DIR) to the one daemon URL a whole read presents it to: comma-separated
 // KEY=URL entries (Parse, Format).
 const URLsVariable = "DISPATCH_LEGION_STATE_TOKEN_URLS"
-
-// projectKey is a whole Dispatch project key (contracts.ProjectKeyPattern).
-var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 // StateURL is raw as a Legion setting's state_url is stored, trimmed and its trailing slash
 // dropped, or, with "", why raw cannot be one: the daemon base URL every call Dispatch makes to a
@@ -81,7 +77,7 @@ func Parse(value string) (map[string]string, error) {
 		if !found {
 			return nil, fmt.Errorf("%s entry %d of %d is not KEY=URL", URLsVariable, i+1, len(entries))
 		}
-		if !projectKey.MatchString(key) {
+		if !projectkeys.ValidKey(key) {
 			return nil, fmt.Errorf("%s entry %d of %d names %q, which is no Dispatch project key", URLsVariable, i+1, len(entries), key)
 		}
 		if _, named := urls[key]; named {

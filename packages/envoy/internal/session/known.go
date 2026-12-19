@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ctxlock"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/internal/store"
 )
 
@@ -602,12 +603,12 @@ func (s *KnownSessions) repairUntilStopped(wait time.Duration) {
 // found nothing left to repair. The retirement is made in the same hold as that reading, so no
 // second retry is armed between this goroutine's last attempt and its end, and no attempt of
 // another caller's lands between them either. The attempt ends repairAttemptTimeout after it
-// began, on the store's clock, or when the store stops (untilStopped), so a stalled bucket lookup,
-// create or watcher move releases repairMu without waiting for the store's lifetime to end.
+// began, on the store's clock, or when the store stops (serviceboot.FromStop), so a stalled bucket
+// lookup, create or watcher move releases repairMu without waiting for the store's lifetime to end.
 func (s *KnownSessions) retryRepair() (repairResult, error) {
 	s.repairMu.Lock()
 	defer s.repairMu.Unlock()
-	ctx, cancel := s.untilStopped()
+	ctx, cancel := serviceboot.FromStop(context.Background(), s.stopped)
 	defer cancel()
 	ctx, cancelAttempt := cmp.Or[envoyclock.Clock](s.clock, envoyclock.Real()).WithTimeout(ctx, repairAttemptTimeout)
 	defer cancelAttempt()
@@ -739,14 +740,14 @@ func (s *KnownSessions) retireRepair() {
 // retry: a disconnect during the first read completes nothing, and the read that completes then
 // is the one a move installs, the reconnect's own or, once that failed, the retry's. It waits
 // until a read of the watcher completes, whichever move installed it, or until the store stops
-// (untilStopped). The bucket opens once, so a store waits here once at most.
+// (serviceboot.FromStop). The bucket opens once, so a store waits here once at most.
 func (s *KnownSessions) awaitOpened() {
 	watcher := s.watch()
 	if watcher == nil {
 		// The store stopped while the attempt ran, so startWatch installed nothing.
 		return
 	}
-	ctx, cancel := s.untilStopped()
+	ctx, cancel := serviceboot.FromStop(context.Background(), s.stopped)
 	defer cancel()
 	if err := watcher.WaitComplete(ctx); err != nil {
 		// The store stopped, or the watch ended before it had read the bucket. Opened stays false,
@@ -759,21 +760,6 @@ func (s *KnownSessions) awaitOpened() {
 	}
 	s.logger().Info("the known-session bucket is open; this listener writes and reads the 30-day records from now on",
 		slog.String("bucket", bus.KnownSessionBucket))
-}
-
-// untilStopped is a context that ends when the store does, for a background wait that must not
-// outlive a shutdown, and its cancel, which the waiter calls once it is done. Its goroutine ends
-// with either.
-func (s *KnownSessions) untilStopped() (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		select {
-		case <-s.stopped:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-	return ctx, cancel
 }
 
 // watch is the store's watcher, or nil while its bucket is not open. A nil store has none either,
@@ -891,9 +877,9 @@ func (s *KnownSessions) cachedKeeping(sessionID string) (knownRow, map[string]js
 	return row, s.unknown[sessionID], true
 }
 
-// MatchEach calls visit with each record whose topics match topic (routing.Match's rules), once
-// per record and in no order, looked up in the store's subject index, while the store answers at
-// all (Opened). A record past the retention is left out, as Get leaves it out. visit runs under
+// MatchEach calls visit with each record whose topics match topic (listenerwire.Match's rules),
+// once per record and in no order, looked up in the store's subject index, while the store answers
+// at all (Opened). A record past the retention is left out, as Get leaves it out. visit runs under
 // the store's read lock, so it must not call back into the store or block. A publish's recipient
 // count reads the store this way, the only read of the matching records there is: it holds a set
 // of the session ids it has counted either way, so a list and a sort of the records would be work
@@ -1302,7 +1288,7 @@ func (s *KnownSessions) sweepUntilStopped() {
 	defer ticker.Stop()
 	markerTicker := envoyclock.NewTicker(clk, kvchunk.MarkerGrace, false)
 	defer markerTicker.Stop()
-	ctx, cancel := s.untilStopped()
+	ctx, cancel := serviceboot.FromStop(context.Background(), s.stopped)
 	defer cancel()
 	started := make(chan struct{})
 	go s.awaitStart(ctx, started)

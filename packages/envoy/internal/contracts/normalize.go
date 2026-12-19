@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"math"
 	"regexp"
 	"slices"
@@ -89,7 +89,7 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 		// event.
 		return []Envelope{copied, item}
 	}
-	if !githubCommentEvent(input.Event) {
+	if !GithubCommentEvent(input.Event) {
 		return []Envelope{item}
 	}
 	body := githubCommentBody(input.Event, input.Body)
@@ -147,8 +147,9 @@ func githubDefaultBranchWorkflowCopy(input GithubEnvelopeInput, item Envelope) (
 	filename := githubWorkflowFilename(body)
 	topic := GithubDefaultBranchWorkflowSubject(owner, repo, filename, stringValue(body["action"]), event)
 	if len(topic) > SubjectMaxBytes {
-		log.Printf("github default branch workflow copy dropped: its subject is past the subject limit repo=%s/%s run_id=%s workflow=%q event=%q subject_bytes=%d subject_max_bytes=%d",
-			owner, repo, nestedNumberString(body, "workflow_run", "id"), first(filename, 100), first(event, 100), len(topic), SubjectMaxBytes)
+		slog.Warn("github default branch workflow copy dropped: its subject is past the subject limit",
+			"repo", owner+"/"+repo, "run_id", nestedNumberString(body, "workflow_run", "id"), "workflow", first(filename, 100),
+			"event", first(event, 100), "subject_bytes", len(topic), "subject_max_bytes", SubjectMaxBytes)
 		return Envelope{}, false
 	}
 	item.Topic = topic
@@ -270,8 +271,8 @@ func GithubCIObservations(event string, body map[string]any, verdictAppID string
 		return nil
 	}
 	if VerdictAppsOwnSuite(obs, verdictAppID) {
-		log.Printf("ci: left out the verdict App's own check suite suite=%s app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
-			obs.SuiteID, obs.AppID, stringValue(body["action"]), owner, repo, obs.SHA, strings.Join(numbers, ","))
+		slog.Info("ci: left out the verdict App's own check suite",
+			"suite", obs.SuiteID, "app_id", obs.AppID, "action", stringValue(body["action"]), "repo", owner+"/"+repo, "sha", obs.SHA, "pr", strings.Join(numbers, ","))
 		return nil
 	}
 	if event == "check_suite" {
@@ -280,8 +281,8 @@ func GithubCIObservations(event string, body map[string]any, verdictAppID string
 			return nil
 		}
 		if !GithubSuiteCanHold(obs.AppID) {
-			log.Printf("ci: left out a check suite whose App cannot hold a head suite=%s app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
-				obs.SuiteID, obs.AppID, stringValue(body["action"]), owner, repo, obs.SHA, strings.Join(numbers, ","))
+			slog.Info("ci: left out a check suite whose App cannot hold a head",
+				"suite", obs.SuiteID, "app_id", obs.AppID, "action", stringValue(body["action"]), "repo", owner+"/"+repo, "sha", obs.SHA, "pr", strings.Join(numbers, ","))
 			return nil
 		}
 	}
@@ -361,7 +362,7 @@ func GithubCIObservation(event string, object map[string]any, owner, repo, numbe
 	if run {
 		obs.CheckRunID = githubPositiveUint64(object["id"])
 		if obs.CheckRunID == 0 {
-			log.Printf("github ci check run skipped: invalid id=%v", object["id"])
+			slog.Warn("github ci check run skipped: invalid id", "id", object["id"])
 			return CIObservation{}, false
 		}
 		obs.CheckName = stringValue(object["name"])
@@ -863,7 +864,10 @@ func githubNumber(event string, body map[string]any) string {
 	return ""
 }
 
-func githubCommentEvent(event string) bool {
+// GithubCommentEvent reports whether event is a comment or a review, whose body can mention the
+// trigger: GithubEnvelopes publishes mention copies of these events alone, and the webhook route
+// logs the sender of these alone.
+func GithubCommentEvent(event string) bool {
 	switch event {
 	case "issue_comment", "pull_request_review_comment", "pull_request_review":
 		return true

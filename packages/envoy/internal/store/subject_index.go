@@ -11,9 +11,9 @@ import (
 // id and, beside them, one tree of every machine's keys, so a subject is matched against a
 // machine's interests, or against every machine's, in time that follows the subject's tokens and
 // the patterns that share them rather than every cached interest or the number of machines. Its
-// wildcard rules are routing.Match's: a "*" token matches any one token, a ">" token matches one or
-// more remaining tokens (and ends the pattern, whatever follows it), and tokens split on every ".",
-// an empty token included. Registry holds it under its mu and keeps it in step with its cache.
+// wildcard rules are listenerwire.Match's: a "*" token matches any one token, a ">" token matches one
+// or more remaining tokens (and ends the pattern, whatever follows it), and tokens split on every
+// ".", an empty token included. Registry holds it under its mu and keeps it in step with its cache.
 //
 // Each topic is indexed under every form a reader takes it in (contracts.TopicForms), so an
 // interest stored in the old form of an issue's or an agent's name matches a publish in the new

@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "releaserecordtest",
+    srcs = ["releaserecordtest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/releaserecordtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "releaserecordtest_test",
+    srcs = ["releaserecordtest_test.go"],
+    embed = [":releaserecordtest"],
+)

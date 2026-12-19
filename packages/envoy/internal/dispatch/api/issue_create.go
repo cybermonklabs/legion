@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 )
 
 // parseIssuePriority decodes the tri-state `priority` field of an issue write. Absent →
@@ -171,7 +172,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// and writeBlockedBy below read it again, because neither a blocked_by target's project nor
 	// the parent's is part of this address.
 	callerProject := caller.callerProject
-	if callerProject != "" && projectKeyPattern.MatchString(input.Project) {
+	if callerProject != "" && projectkeys.ValidKey(input.Project) {
 		private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, input.Project)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -229,7 +230,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			input.Title = input.External
 		}
 	}
-	if !projectKeyPattern.MatchString(input.Project) {
+	if !projectkeys.ValidKey(input.Project) {
 		writeError(w, r, apicode.InvalidIssue, projectKeyProblem("project", input.Project))
 		return
 	}

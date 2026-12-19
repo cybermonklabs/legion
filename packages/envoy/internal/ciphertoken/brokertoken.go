@@ -31,6 +31,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/weborigin"
 )
@@ -71,7 +72,7 @@ var (
 	// built without its switch (Options); or its list of projects is one no exchange mints: a
 	// named list of two or more, a named list of none that names no person and no account, a list
 	// of one or more beside a service under any scope but the two a job's token carries (named
-	// and public), or a list that is not at most oauthwire.MaxProjects project keys, sorted, each
+	// and public), or a list that is not at most projectkeys.MaxKeys project keys, sorted, each
 	// once. A machine login's own access token is exactly that — the credential a dev box holds
 	// to ask the broker for other credentials, DPoP-bound and perfectly live, for which no
 	// exchange ever decided a session, a person or a project scope — and so is any other token
@@ -83,7 +84,7 @@ var (
 	// shapeOf and sessionCaller admit: a machine's under the scope person, naming no project; an
 	// account entry's under the scope named, naming its account and no project; a job's under
 	// the scope named, naming exactly one project; a job's under the scope public, naming 0 to
-	// oauthwire.MaxProjects private projects; and, to a verifier that serves one (below), a
+	// projectkeys.MaxKeys private projects; and, to a verifier that serves one (below), a
 	// read-only token, the read entry's or one narrowed from either of the first two. Each other
 	// shape of such a token is refused.
 	//
@@ -212,7 +213,7 @@ type Caller struct {
 	// entry naming no person), and exactly one for a job's token; the projects a
 	// ProjectScopePerson token's trade asked for, each one its person could see then, nil for
 	// none, and none for a token that names a service; a ProjectScopePublic token's private
-	// projects, its job entry's whole list of 0 to oauthwire.MaxProjects, beside which it reaches
+	// projects, its job entry's whole list of 0 to projectkeys.MaxKeys, beside which it reaches
 	// every public project, which no list names; and a results-only caller's one project whose
 	// results it writes. A read-only caller (ReadOnly) names what its base word names: a token
 	// narrowed to reading names the projects the same trade would have named without read, and a
@@ -575,7 +576,7 @@ func SessionCaller(answer Introspection) (Caller, error) {
 // only when servesResults is and an approve-only one only when servesApproveOnly is
 // (ErrNotASession); the Caller it names is callerOf the answer. A job's token, which names a
 // service and no person, is read in its two shapes: named with exactly one project, and public
-// with 0 to oauthwire.MaxProjects private projects.
+// with 0 to projectkeys.MaxKeys private projects.
 func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesApproveOnly bool) (Caller, error) {
 	if !answer.Active {
 		return Caller{}, ErrNotActive
@@ -609,7 +610,7 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 	// rules, since its projects mean what a named token's do (oauthwire.BaseProjectScope). A
 	// service's token under the scope person names no project, since the exchange refuses a
 	// machine's trade naming one; under named and public a service's token may name its entry's
-	// list. A list no exchange mints (oauthwire.ValidProjects: more than oauthwire.MaxProjects, a
+	// list. A list no exchange mints (projectkeys.Valid: more than projectkeys.MaxKeys, a
 	// key that is none, or keys not sorted and named once) is refused under every scope for the
 	// same reason. So is a cut that is not an RFC 3339 time (cutOf); shapeOf has already refused a
 	// cut on a token that is not narrowed to reading, and a run on any token but a results one.
@@ -629,7 +630,7 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 		(named && len(answer.Projects) > 1) ||
 		(named && answer.Person == "" && len(answer.Projects) == 0 && !oauthwire.AccountSubject.MatchString(answer.Service)) ||
 		(answer.Person == "" && len(answer.Projects) > 0 && !jobScope) ||
-		oauthwire.ValidProjects(answer.Projects) != nil || cutErr != nil {
+		projectkeys.Valid(answer.Projects) != nil || cutErr != nil {
 		return Caller{}, ErrNotASession
 	}
 	return callerOf(answer, shape, run, cut), nil

@@ -193,7 +193,9 @@ func TestLegionProjectRouteStoresTheAnsweringRecord(t *testing.T) {
 // live holder, are handed to that project's daemon on the retained subject, carrying the envelope
 // whole. Two hand-offs of one envelope - the copies two listeners' durables make, and a send
 // repeated under one idempotency key - collapse on their MsgId, so the stream stores one, and the
-// second is answered duplicate.
+// second is answered duplicate. A send Dispatch makes under a project reaches the same agent, its
+// hand-off naming that project's agent subject as its original topic, which the daemon's reader
+// takes in either form (packages/contracts/src/legion-handoff.ts).
 func TestHandOffToLegionHandsAStoppedAgentToItsDaemon(t *testing.T) {
 	t.Parallel()
 	rig := newHandoffRig(t, 0)
@@ -242,6 +244,24 @@ func TestHandOffToLegionHandsAStoppedAgentToItsDaemon(t *testing.T) {
 	}
 	if count, _ := handoffs(t, rig.client, handoffArchitect); count != 1 {
 		t.Fatalf("the stream holds %d hand-offs for the architect, want 1", count)
+	}
+
+	useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
+	request := httptest.NewRequest(http.MethodPost, "/v1/messages/send", strings.NewReader(fmt.Sprintf(
+		`{"target_session":%q,"project":"INFRA","source":"dispatch","message":"can you answer this?","idempotency_key":"project-1:steer"}`, handoffAgent)))
+	recorder := httptest.NewRecorder()
+	rig.mux.ServeHTTP(recorder, request.WithContext(withVerifiedPrincipal(request.Context(), rigDispatchPrincipal)))
+	var sent listenerwire.SendResponse
+	if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &sent) != nil || sent.Recipient != handoffAgent || sent.Duplicate {
+		t.Fatalf("a send under project INFRA to the stopped agent = %d %s, want 200 handed off to %s", recorder.Code, recorder.Body.String(), handoffAgent)
+	}
+	count, data = handoffs(t, rig.client, handoffAgent)
+	if count != 2 {
+		t.Fatalf("the stream holds %d hand-offs for %s, want 2", count, handoffAgent)
+	}
+	wire = decodeHandoff(t, data)
+	if project := contracts.AgentSubject("INFRA", handoffAgent); wire.OriginalTopic != project || wire.TargetSession != handoffAgent || wire.Project != "infra" {
+		t.Fatalf("the hand-off of the send under a project is %#v, want original topic %s and the agent's session", wire, project)
 	}
 }
 

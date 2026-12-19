@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // Operation names a step of the protocol, for the counters' callback (Config.Observe).
@@ -357,7 +359,7 @@ func (n *Names) selectRecord(ctx context.Context, logical string, create CreateF
 			})
 			switch {
 			case errors.Is(err, errSettleLater):
-				if err := sleep(ctx, n.cfg.Poll); err != nil {
+				if err := clock.Real().Sleep(ctx, n.cfg.Poll); err != nil {
 					return sel, fmt.Errorf("%w: %s's %s of %s: %w", ErrBusy, logical, op.Kind, op.Candidate, err)
 				}
 				continue
@@ -1011,15 +1013,4 @@ func (n *Names) Cleanup(ctx context.Context, logical string) (int, error) {
 		return deleted, err
 	}
 	return deleted, nil
-}
-
-func sleep(ctx context.Context, d time.Duration) error {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
 }

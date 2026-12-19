@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // The role lane's forwarder publishes each holder's forwards in the order the handler handed them
@@ -324,9 +325,9 @@ func requireOncePerMessage(t *testing.T, frames []roleLaneFrame, published []con
 // requireRoleLaneQueue fails unless listener, which runs as machine, subscribed its role lane once,
 // in queue group queue. The group decides which listeners NATS hands each role message to: one
 // listener of all those in the shared group (bus.RoleLaneQueue), and every listener in its own
-// machine's group (bus.ListenerQueue). So it is what a count of the role messages the listeners
-// take stands on (settledRoleForwards): a listener in another group would be handed messages that
-// count does not expect.
+// machine's group (listenerwire.ListenerQueue). So it is what a count of the role messages the
+// listeners take stands on (settledRoleForwards): a listener in another group would be handed
+// messages that count does not expect.
 func requireRoleLaneQueue(t *testing.T, listener *listenerProcess, machine, queue string) {
 	t.Helper()
 	subscribed := countRecords(listener, "role lane subscribed", func(map[string]any) bool { return true })
@@ -588,12 +589,12 @@ func TestRoleLaneRefusedSharedQueueFallsBackToMachineGroupsAndStoresOneCopy(t *t
 	seed, public := testnats.User(t)
 	allow := []string{"_INBOX.>", contracts.AgentTopicPrefix + ">"}
 	for _, machine := range machines {
-		allow = append(allow, contracts.RoleTopicPrefix+"> "+bus.ListenerQueue(machine))
+		allow = append(allow, contracts.RoleTopicPrefix+"> "+listenerwire.ListenerQueue(machine))
 	}
 	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, allow...), []string{"-js"}, false)
 	listeners := startRoleLaneListeners(t, uri, []string{"NATS_NKEY_SEED=" + seed}, machines...)
 	for i, listener := range listeners {
-		requireRoleLaneQueue(t, listener, machines[i], bus.ListenerQueue(machines[i]))
+		requireRoleLaneQueue(t, listener, machines[i], listenerwire.ListenerQueue(machines[i]))
 	}
 	role := "role-lane-grant-" + id.New()
 	holderID := claimRoleThrough(t, listeners[0], role)

@@ -11,6 +11,7 @@ go_library(
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/infra/topology",
+        "//packages/envoy/internal/serviceboot",
     ],
 )
 
@@ -31,7 +32,10 @@ go_binary(
 
 go_test(
     name = "envoy-infra_test",
-    srcs = ["main_test.go"],
+    srcs = [
+        "main_test.go",
+        "signals_test.go",
+    ],
     data = [
         ":envoy-infra",  # keep
         ":envoy-infra_test_stamped",  # keep

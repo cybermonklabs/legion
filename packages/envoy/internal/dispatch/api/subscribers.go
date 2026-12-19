@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -74,12 +73,12 @@ func documentSubscriberBase(project, slug string) string {
 const subscriberSubjectSuffix = ".marker"
 
 func topicMatchesSubject(topic, subject string) bool {
-	return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, subject) })
+	return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return listenerwire.Match(form, subject) })
 }
 
 // matchingTopics returns the subset of topics that would actually deliver an
 // event published under any base, using the listener's own wildcard semantics
-// (routing.Match): a bare subject alone (no ".>") never matches, since NATS
+// (listenerwire.Match): a bare subject alone (no ".>") never matches, since NATS
 // only delivers a typed event like "<base>.issue.created" to a subscriber of
 // "<base>.>" or a broader wildcard, never to a subscriber of "<base>" alone.
 // A topic is read in every form a reader takes it in (contracts.TopicForms):

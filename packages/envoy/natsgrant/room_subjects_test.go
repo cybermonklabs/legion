@@ -17,7 +17,8 @@ func TestOnlyDispatchsGrantReachesTheRoomSubjects(t *testing.T) {
 	require.Equal(t, "dispatch.rooms.", bus.RoomSubjectPrefix)
 	for name, grant := range grantTable(t) {
 		t.Run(name, func(t *testing.T) {
-			require.NoError(t, roomGrantProblem(name, grant, strings.HasPrefix(name, "Dispatch(")))
+			fn, _, _ := strings.Cut(name, "(")
+			require.NoError(t, roomGrantProblem(name, grant, fn == "Dispatch" || fn == "DispatchOfAnyMachine"))
 		})
 	}
 

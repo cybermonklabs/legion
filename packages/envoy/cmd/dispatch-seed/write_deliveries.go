@@ -325,6 +325,8 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 				destinations := make([]string, 0, 1+len(planned.sessions))
 				destinations = append(destinations, r.ownerTopic(planned.owner, planned.eventType))
 				for _, session := range planned.sessions {
+					// Old form: these rows copy what Dispatch's outbox records, whose readers parse that form;
+					// they move with that producer (dispatch://INFRA-7349).
 					destinations = append(destinations, contracts.LegacyAgentSubject(session))
 				}
 				issueKey, artifactID := r.ownerColumns(planned.owner)

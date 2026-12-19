@@ -2395,7 +2395,7 @@ func TestSubscribeHandlerWritesAnUnchangedInterestOnce(t *testing.T) {
 		}
 		sessionRevision = revision(sessionRows)
 	}
-	if want := []string{contracts.LegacyAgentSubject("ses_steady"), "notifications.team.steady"}; !reflect.DeepEqual(first.Topics, want) || first.MachineID != "test-machine" || first.Dir != "/work/steady" {
+	if want := []string{contracts.AgentSubject("*", "ses_steady"), contracts.LegacyAgentSubject("ses_steady"), "notifications.team.steady"}; !reflect.DeepEqual(first.Topics, want) || first.MachineID != "test-machine" || first.Dir != "/work/steady" {
 		t.Fatalf("stored interest = %+v, want topics %v on test-machine in /work/steady", first, want)
 	}
 }
@@ -4309,7 +4309,7 @@ func TestSubscribeHandlerKeepsAnUncapturedNotificationTopicAndWarns(t *testing.T
 			if err := json.NewDecoder(recorder.Body).Decode(&answer); err != nil {
 				t.Fatalf("decode the answer: %v", err)
 			}
-			want := slices.Sorted(slices.Values([]string{contracts.LegacyAgentSubject(sessionID), "notifications.team.kept", topic}))
+			want := slices.Sorted(slices.Values([]string{contracts.AgentSubject("*", sessionID), contracts.LegacyAgentSubject(sessionID), "notifications.team.kept", topic}))
 			if !slices.Equal(answer.Topics, want) {
 				t.Fatalf("answered topics = %v, want %v: the topic no stream subject captures is kept", answer.Topics, want)
 			}
@@ -4337,7 +4337,7 @@ func TestSubscribeHandlerKeepsAnUncapturedNotificationTopicAndWarns(t *testing.T
 	if err != nil {
 		t.Fatalf("read the stored interest: %v", err)
 	}
-	want := []string{contracts.LegacyAgentSubject("ses_captured"), contracts.RoleTopicPrefix + "reviewer", "notifications.team.kept"}
+	want := []string{contracts.AgentSubject("*", "ses_captured"), contracts.LegacyAgentSubject("ses_captured"), contracts.RoleTopicPrefix + "reviewer", "notifications.team.kept"}
 	if !slices.Equal(stored.Topics, want) {
 		t.Fatalf("stored topics = %v, want %v", stored.Topics, want)
 	}
@@ -4472,7 +4472,7 @@ func TestInterestSubscribeStoresOnlyTopicsThatCannotReachAnotherSessionsInbox(t 
 	own, other := contracts.LegacyAgentSubject(interestSession), contracts.LegacyAgentSubject("ses_other")
 	refused := []string{"notifications.agent.>", "notifications.agent.*", other, "notifications.>"}
 	answer := subscribeInterest(t, rig.mux, append([]string{own, interestIssueTopic}, refused...))
-	if want := []string{own, interestIssueTopic}; !slices.Equal(answer.Topics, want) {
+	if want := []string{contracts.AgentSubject("*", interestSession), own, interestIssueTopic}; !slices.Equal(answer.Topics, want) {
 		t.Fatalf("answered topics = %v, want %v", answer.Topics, want)
 	}
 	// One warning names each refused topic, in order; the last names the issue topic the caller
@@ -4493,7 +4493,7 @@ func TestInterestSubscribeStoresOnlyTopicsThatCannotReachAnotherSessionsInbox(t 
 	if err != nil {
 		t.Fatalf("read the stored interest: %v", err)
 	}
-	if want := []string{own, interestIssueTopic}; !slices.Equal(stored.Topics, want) {
+	if want := []string{contracts.AgentSubject("*", interestSession), own, interestIssueTopic}; !slices.Equal(stored.Topics, want) {
 		t.Fatalf("stored topics = %v, want %v", stored.Topics, want)
 	}
 }
@@ -4518,7 +4518,7 @@ func TestInterestSubscribeLeavesOutEveryPrivateStreamSubject(t *testing.T) {
 	answer := subscribeInterest(t, rig.mux, append([]string{githubTopic, teamTopic, own}, refused...))
 
 	// Stored topics are kept sorted.
-	want := []string{own, githubTopic, teamTopic}
+	want := []string{contracts.AgentSubject("*", interestSession), own, githubTopic, teamTopic}
 	if !slices.Equal(answer.Topics, want) {
 		t.Fatalf("answered topics = %v, want %v", answer.Topics, want)
 	}
@@ -4556,7 +4556,7 @@ func TestInterestSubscribeWarnsAboutAnUncapturedTopicAndAPrivateOneTogether(t *t
 
 	answer := subscribeInterest(t, rig.mux, []string{stale, other, team})
 
-	want := []string{own, stale, team}
+	want := []string{contracts.AgentSubject("*", interestSession), own, stale, team}
 	if !slices.Equal(answer.Topics, want) {
 		t.Fatalf("answered topics = %v, want %v", answer.Topics, want)
 	}
@@ -4598,7 +4598,7 @@ func TestInterestSubscribeStoresTheControllerLaneOfTheRoleTheSessionHolds(t *tes
 
 	answer := subscribeInterest(t, rig.mux, []string{lane, interestIssueTopic})
 
-	want := []string{own, interestIssueTopic, lane, contracts.RoleTopicPrefix + role}
+	want := []string{contracts.AgentSubject("*", interestSession), own, interestIssueTopic, lane, contracts.RoleTopicPrefix + role}
 	if !slices.Equal(answer.Topics, want) {
 		t.Fatalf("answered topics = %v, want %v", answer.Topics, want)
 	}
@@ -4643,7 +4643,7 @@ func TestInterestSubscribeLeavesAControllerEveryPrivateSubjectButItsOwnLane(t *t
 
 	answer := subscribeInterest(t, rig.mux, append([]string{lane}, refused...))
 
-	want := []string{own, lane, contracts.RoleTopicPrefix + role}
+	want := []string{contracts.AgentSubject("*", interestSession), own, lane, contracts.RoleTopicPrefix + role}
 	if !slices.Equal(answer.Topics, want) {
 		t.Fatalf("answered topics = %v, want %v", answer.Topics, want)
 	}
@@ -4692,7 +4692,7 @@ func TestInterestSubscribeCleansAStoredRowOfTopicsReachingPrivateStreamSubjects(
 
 	answer := subscribeInterest(t, rig.mux, []string{own, githubTopic})
 
-	want := []string{own, interestIssueTopic, githubTopic}
+	want := []string{contracts.AgentSubject("*", interestSession), own, interestIssueTopic, githubTopic}
 	if !slices.Equal(answer.Topics, want) {
 		t.Fatalf("answered topics = %v, want %v", answer.Topics, want)
 	}

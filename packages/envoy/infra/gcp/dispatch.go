@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/principal"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 	"github.com/sjawhar/envoy/internal/weborigin"
 )
 
@@ -975,14 +976,14 @@ func (t *DispatchLegionStateTokenArgs) Annotate(a infer.Annotator) {
 // dispatchLegionStateTokens is the project key of each entry of legionStateTokens, in its order,
 // and the value of DISPATCH_LEGION_STATE_TOKEN_URLS binding each key to its entry's stateUrl as
 // Dispatch stores a Legion setting's URL (statetoken.StateURL, statetoken.Format). A key that is no
-// Dispatch project key (dispatchProjectKey, the file's name Dispatch reads), a key named twice, a
+// Dispatch project key (projectkeys.ValidKey, the file's name Dispatch reads), a key named twice, a
 // stateUrl statetoken.StateURL refuses and an entry with no secret are refused, naming the input
 // and the entry, and never the URL's text, which could carry a password.
 func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []string, urls string, err error) {
 	keys = make([]string, 0, len(tokens))
 	bindings := make([]statetoken.Binding, 0, len(tokens))
 	for i, token := range tokens {
-		if !dispatchProjectKey.MatchString(token.Project) {
+		if !projectkeys.ValidKey(token.Project) {
 			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d].project %q is no Dispatch project key: an upper-case letter, then 1 to 9 upper-case letters or digits", i, token.Project)
 		}
 		if slices.Contains(keys, token.Project) {
@@ -1000,10 +1001,6 @@ func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []st
 	}
 	return keys, statetoken.Format(bindings), nil
 }
-
-// dispatchProjectKey is a whole Dispatch project key (contracts.ProjectKeyPattern), the one pattern
-// the server creates keys by.
-var dispatchProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 // dispatchSeededInput names the first plain string input that holds an nkey seed. No component
 // input takes an nkey seed here: each value reaches a cloud resource, a Kubernetes object, or the

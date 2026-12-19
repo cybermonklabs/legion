@@ -1,0 +1,89 @@
+{
+  "tag": "legion-envoy-v36.13.0",
+  "commit": "2a5eadb3a7f3ad2ebe366222dd3cd577d55c2e9b",
+  "command": "bash packages/envoy/scripts/capture-release-records.sh --tag legion-envoy-v36.13.0 --out <dir>",
+  "record": "kept-copy-expiry",
+  "head_sha256": "a7fa041d2961487db27be5f47618934a54fea911ff142eeff4d56f04b94418f8",
+  "cases": [
+    {
+      "name": "outbox-copy",
+      "reading": {
+        "fields": {
+          "Attempt": 1,
+          "DedupeKey": "dispatch-4242",
+          "DroppedAt": 1796845700000,
+          "EventID": "evt-head-outbox",
+          "ForwardUnconfirmed": null,
+          "KeepFor": null,
+          "KeptAt": 1796845400000,
+          "Role": "lead-reviewer",
+          "Sequence": 17,
+          "SourceEventID": "4242"
+        },
+        "derived": {
+          "copy_kind": 2
+        }
+      }
+    },
+    {
+      "name": "dispatch-delivery",
+      "reading": {
+        "fields": {
+          "Attempt": 3,
+          "DedupeKey": "publish.3f6a1c2e-8b7d-4e5f-9a0b-1c2d3e4f5a6b",
+          "DroppedAt": 1796845700000,
+          "EventID": "evt-head-delivery",
+          "ForwardUnconfirmed": true,
+          "KeepFor": null,
+          "KeptAt": 1796845400000,
+          "Role": "lead-reviewer",
+          "Sequence": 18,
+          "SourceEventID": "dispatch-post:comment:3f6a1c2e-8b7d-4e5f-9a0b-1c2d3e4f5a6b"
+        },
+        "derived": {
+          "copy_kind": 3
+        }
+      }
+    },
+    {
+      "name": "dispatch-kept",
+      "reading": {
+        "fields": {
+          "Attempt": 1,
+          "DedupeKey": "dispatch-send-head",
+          "DroppedAt": 1796845700000,
+          "EventID": "evt-head-kept",
+          "ForwardUnconfirmed": null,
+          "KeepFor": "2h0m0s",
+          "KeptAt": 1796845400000,
+          "Role": "lead-reviewer",
+          "Sequence": 19,
+          "SourceEventID": "src-head-kept"
+        },
+        "derived": {
+          "copy_kind": 4
+        }
+      }
+    },
+    {
+      "name": "unknown-field",
+      "reading": {
+        "fields": {
+          "Attempt": 1,
+          "DedupeKey": "dispatch-4242",
+          "DroppedAt": 1796845700000,
+          "EventID": "evt-head-outbox",
+          "ForwardUnconfirmed": null,
+          "KeepFor": null,
+          "KeptAt": 1796845400000,
+          "Role": "lead-reviewer",
+          "Sequence": 17,
+          "SourceEventID": "4242"
+        },
+        "derived": {
+          "copy_kind": 2
+        }
+      }
+    }
+  ]
+}

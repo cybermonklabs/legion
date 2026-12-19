@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/fixtureenv"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenfd"
 )
@@ -326,6 +327,40 @@ func TestWaitForOutputFailsAtItsCallersLineWhenTheProcessExitsFirst(t *testing.T
 	want := regexp.MustCompile(`(?m)^\s+cmdtest_test\.go:\d+: the exiting child exited before it logged "a line it never logs":`)
 	if !want.MatchString(text) {
 		t.Fatalf("the child's failure names no line of cmdtest_test.go, its caller's file; its output:\n%s", text)
+	}
+}
+
+// A write to FullPipe's write end parks until the pipe has room, which it has only once the test
+// reads from the read end: the write's goroutine is read waiting on the descriptor inside
+// os.(*File).Write, and returns once the test drains the pipe.
+func TestAWriteToAFullPipeWaitsUntilThePipeIsRead(t *testing.T) {
+	t.Parallel()
+	read, write := FullPipe(t)
+	ids, written := make(chan uint64, 1), make(chan error, 1)
+	go func() {
+		ids <- goroutinetest.ID()
+		_, err := write.Write([]byte("x"))
+		written <- err
+	}()
+	header := fmt.Sprintf("goroutine %d [", testwait.Receive(t, "the write's goroutine to start", ids))
+	testwait.Until(t, "the write to wait for room in the full pipe", func() (string, bool) {
+		select {
+		case err := <-written:
+			t.Fatalf("the write to the full pipe returned (error %v) before the test read from it", err)
+		default:
+		}
+		for _, trace := range goroutinetest.Traces() {
+			if strings.HasPrefix(trace, header) {
+				return trace, strings.HasPrefix(trace, header+"IO wait") && strings.Contains(trace, "os.(*File).Write(")
+			}
+		}
+		return "", false
+	})
+	if _, err := read.Read(make([]byte, 1<<20)); err != nil {
+		t.Fatalf("read the full pipe: %v", err)
+	}
+	if err := testwait.Receive(t, "the write to return once the pipe was read", written); err != nil {
+		t.Fatalf("the write after the read: %v", err)
 	}
 }
 

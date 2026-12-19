@@ -275,7 +275,7 @@ func TestAStoredPublishKeepsItsBoundWhileAConnectionEventWaitsForAStalledWrite(t
 
 	// Dispatch's queue for an unknown session sends this kind of envelope through the stored
 	// path. The connection read must not inherit the callback's unbounded wait for Stats.
-	item := contracts.AgentSendEnvelope("ses_stalled", "msg-1:send", contracts.Message{Text: "queue this"})
+	item := contracts.AgentSendEnvelope("ses_stalled", "", "msg-1:send", contracts.Message{Text: "queue this"})
 	published := make(chan error, 1)
 	go func() {
 		_, err := client.PublishReportingDuplicateWithin(context.Background(), item)

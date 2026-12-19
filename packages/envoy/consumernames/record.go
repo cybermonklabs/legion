@@ -655,7 +655,8 @@ const durableKeyPrefix = "durable."
 // DurableKey is the selection key, in a bucket the session records share, of the durable consumer
 // named durable: "durable." and the name with each byte outside [-_a-zA-Z0-9] written as '=' and
 // two uppercase hex digits, so the key is in the KV key alphabet ([-/_=.a-zA-Z0-9]) and two names
-// never share one. The listener's own durable is kept so, under its name bus.ListenerDurable.
+// never share one. The listener's own durable is kept so, under its name
+// listenerwire.ListenerDurable.
 func DurableKey(durable string) string {
 	var key strings.Builder
 	key.WriteString(durableKeyPrefix)
@@ -709,7 +710,7 @@ const freshAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstu
 // FreshSuffixLength is how many characters a fresh name's suffix holds: 22 of freshAlphabet, about
 // 131 bits, the length a NUID had, so no name grows. A fresh name is so 1 + FreshSuffixLength
 // bytes longer than its prefix (FreshName), which a caller that holds a name to NATS's 255-byte
-// limit for a consumer name counts (bus.CheckFreshListenerMachineID).
+// limit for a consumer name counts (internal/bus's CheckFreshListenerMachineID).
 const FreshSuffixLength = 22
 
 // freshSuffix is FreshSuffixLength characters of freshAlphabet, each drawn uniformly from

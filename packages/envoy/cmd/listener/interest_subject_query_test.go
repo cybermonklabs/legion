@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -135,7 +134,7 @@ func TestTheInterestsQueryForASubjectEqualsTheMatchOverAllInterests(t *testing.T
 			topics := make([]string, 0)
 			for _, topic := range item.Topics {
 				for _, form := range contracts.TopicForms(topic) {
-					if routing.Match(form, subject) {
+					if listenerwire.Match(form, subject) {
 						topics = append(topics, topic)
 						break
 					}

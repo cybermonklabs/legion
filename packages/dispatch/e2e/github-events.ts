@@ -312,7 +312,7 @@ function subjectMatches(filter: string, subject: string): boolean {
 /** The durable Dispatch's delivery intake binds over every GitHub notification,
  *  bus.DispatchDeliveryDurable in packages/envoy/internal/bus/stream.go: the one consumer whose
  *  acknowledgment says Dispatch handled a delivery. Each listener's own durable
- *  (`listener-<machine>`, bus.ListenerDurable) reads every subject of the stream as well, but it
+ *  (`listener-<machine>`, listenerwire.ListenerDurable) reads every subject of the stream as well, but it
  *  acknowledges at once a GitHub notification no session follows, whatever Dispatch did with it,
  *  so its acknowledgment says nothing about the intake. */
 const deliveryIntakeDurable = "delivery-events";

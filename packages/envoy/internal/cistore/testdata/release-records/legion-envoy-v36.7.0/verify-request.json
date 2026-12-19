@@ -1,0 +1,62 @@
+{
+  "tag": "legion-envoy-v36.7.0",
+  "commit": "6cece6d2631cdcae657df24b08c873a9acc6e08d",
+  "command": "bash packages/envoy/scripts/capture-release-records.sh --tag legion-envoy-v36.7.0 --out <dir>",
+  "record": "verify-request",
+  "cases": [
+    {
+      "name": "request",
+      "key": "verify.octo-org.octo-repo.pr43.89abcdef0123456789abcdef0123456789abcdef",
+      "bytes": "{\"kind\":\"verify\",\"owner\":\"octo-org\",\"repo\":\"octo-repo\",\"number\":\"43\",\"sha\":\"89abcdef0123456789abcdef0123456789abcdef\",\"generation\":4}",
+      "reading": {
+        "fields": {
+          "Generation": 4,
+          "Kind": "verify",
+          "Number": "43",
+          "Owner": "octo-org",
+          "Repo": "octo-repo",
+          "SHA": "89abcdef0123456789abcdef0123456789abcdef"
+        },
+        "derived": {
+          "episode": 4,
+          "taken": true
+        }
+      },
+      "paths": [
+        "Generation",
+        "Kind",
+        "Number",
+        "Owner",
+        "Repo",
+        "SHA"
+      ]
+    },
+    {
+      "name": "unknown-field",
+      "key": "verify.octo-org.octo-repo.pr43.89abcdef0123456789abcdef0123456789abcdef",
+      "bytes": "{\"generation\":4,\"kind\":\"verify\",\"later_release_field\":{\"held\":\"by a later release\"},\"number\":\"43\",\"owner\":\"octo-org\",\"repo\":\"octo-repo\",\"sha\":\"89abcdef0123456789abcdef0123456789abcdef\"}",
+      "reading": {
+        "fields": {
+          "Generation": 4,
+          "Kind": "verify",
+          "Number": "43",
+          "Owner": "octo-org",
+          "Repo": "octo-repo",
+          "SHA": "89abcdef0123456789abcdef0123456789abcdef"
+        },
+        "derived": {
+          "episode": 4,
+          "taken": true
+        }
+      },
+      "paths": [
+        "Generation",
+        "Kind",
+        "Number",
+        "Owner",
+        "Repo",
+        "SHA"
+      ]
+    }
+  ]
+}

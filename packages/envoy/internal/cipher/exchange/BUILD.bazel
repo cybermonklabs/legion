@@ -11,7 +11,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/projectkeys",
     ],
 )
 
@@ -35,5 +35,6 @@ go_test(
         "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/identity/kubernetes",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/projectkeys",
     ],
 )

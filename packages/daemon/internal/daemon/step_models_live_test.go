@@ -959,7 +959,7 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 		}
 	}
 	proof := newLiveProofOn(t, workflowNATS(t))
-	// A Dispatch project key is at most ten characters (contracts ProjectKeyPattern). The daemon's
+	// A Dispatch project key is at most ten characters (claim.ProjectKeyPattern). The daemon's
 	// project is its Dispatch project, so the run takes a short one of its own.
 	proof.cfg.Project = "SM" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -190,28 +191,33 @@ type mayBeOwnUnread struct{ error }
 func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnacknowledged} }
 
 // storedCopy reads, through reader, the copy a duplicate verdict on item's publish to subject
-// named at seq: the message the stream holds at seq on subject, item's own topic for a send or a
-// topic publish and the holder's agent subject for a role forward (roleSend.heldCopy). Its
-// message id is made of its dedupe key and the subject it was stored on (bus.ForwardMsgID, or the
-// id a role forward takes past a withdrawn frame, withdrawnForwardMsgID), and
-// the read is of that subject alone, so the message is that copy only when it is at seq itself and
-// carries item's dedupe key. Its envelope's own topic is not compared: a role forward stored on a
+// named at seq: the message the stream holds at seq, which is that copy only when its subject is
+// one of subject's forms (contracts.TopicForms) - item's own topic for a send or a topic publish
+// and the holder's agent subject for a role forward (roleSend.heldCopy) - and it carries item's
+// dedupe key. The stream knows a message by its dedupe key and the subject it was stored on
+// (bus.ForwardMsgID, or the id a role forward takes past a withdrawn frame,
+// withdrawnForwardMsgID), and an agent subject by its old form in every project form
+// (bus.envelopeMsgID), so a send's copy may stand under the other form of its subject: a send
+// under a project repeating the copy Dispatch queued in the old form, or the other way round. The
+// read is by sequence alone (bus.Client.NextStoredMessage on every subject, `>`), so it finds the
+// copy in either form. Its envelope's own topic is not compared: a role forward stored on a
 // holder's agent subject under that holder's own send key (contracts.RoleForwardDedupeKey) keeps
 // its role topic, and is the copy a direct send under the same key repeats. The second result is
 // the stored message, including its time and any keep headers. Every other answer is an error
 // wrapping errStoredCopyUnread:
 //
 //   - sequence 0, which names no copy, refused before any read as a defence: the read would hand
-//     back the subject's first message, another one. nats-server v2.10.29 acknowledged a
+//     back the stream's first message, another one. nats-server v2.10.29 acknowledged a
 //     duplicate at 0 for an id it had staged there (server/jetstream_cluster.go:7984-7996); the
 //     2.11 line answers a staged id with the in-process error 10158 instead (:8571-8579 in
 //     v2.11.12-RC.1), and v2.12.0 and later stage nothing, so no server the listener admits
 //     sends one;
 //   - a read that failed or did not answer within ctx;
-//   - a stream that holds nothing at seq on subject, as after an operator's delete, or at the
-//     edge of the 72-hour age, which equals the duplicate window, where the stream can still
-//     remember an id whose copy has aged out: the next message on subject, or none, is no copy
-//     of this message, whatever dedupe key it carries;
+//   - a stream that holds nothing at seq, as after an operator's delete, or at the edge of the
+//     72-hour age, which equals the duplicate window, where the stream can still remember an id
+//     whose copy has aged out: the next message, or none, is no copy of this message, whatever
+//     dedupe key it carries;
+//   - a message at seq on a subject that is none of subject's forms;
 //   - a message there that does not decode, or carries another dedupe key.
 func storedCopy(ctx context.Context, reader storedReader, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, bus.StoredMessage, error) {
 	stored, err := readStoredAt(ctx, reader, subject, seq)
@@ -220,11 +226,11 @@ func storedCopy(ctx context.Context, reader storedReader, subject string, item c
 	}
 	var held contracts.Envelope
 	if err := json.Unmarshal(stored.Data, &held); err != nil {
-		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyUnread, seq, subject, err)
+		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyUnread, seq, stored.Subject, err)
 	}
 	if held.DedupeKey != item.DedupeKey {
 		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: sequence %d of %s holds dedupe key %q, not %q",
-			errStoredCopyUnread, seq, subject, held.DedupeKey, item.DedupeKey)
+			errStoredCopyUnread, seq, stored.Subject, held.DedupeKey, item.DedupeKey)
 	}
 	return held, stored, nil
 }
@@ -233,12 +239,16 @@ func readStoredAt(ctx context.Context, reader storedReader, subject string, seq 
 	if seq == 0 {
 		return bus.StoredMessage{}, fmt.Errorf("the stream's duplicate verdict on %s named no sequence", subject)
 	}
-	stored, err := reader.NextStoredMessage(ctx, subject, seq)
+	stored, err := reader.NextStoredMessage(ctx, ">", seq)
 	if err != nil {
 		return bus.StoredMessage{}, fmt.Errorf("read sequence %d of %s: %w", seq, subject, err)
 	}
 	if stored.Sequence != seq {
-		return bus.StoredMessage{}, fmt.Errorf("the stream holds nothing at sequence %d of %s, and its next message there is at %d", seq, subject, stored.Sequence)
+		return bus.StoredMessage{}, fmt.Errorf("the stream holds nothing at sequence %d, and its next message is at %d", seq, stored.Sequence)
+	}
+	forms := contracts.TopicForms(subject)
+	if !slices.ContainsFunc(forms, func(form string) bool { return listenerwire.Match(form, stored.Subject) }) {
+		return bus.StoredMessage{}, fmt.Errorf("sequence %d holds a message on %s, which is no form of %s", seq, stored.Subject, subject)
 	}
 	return stored, nil
 }

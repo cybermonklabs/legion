@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // Naming is how a family names the consumers of a logical name: Prefix(logical) begins each of its
@@ -38,10 +40,6 @@ const (
 	DispatchJobDurable      = "delivery-jobs"
 	// daemonDurablePrefix begins every durable of a Legion daemon: legion-go-<project>-<kind>.
 	daemonDurablePrefix = "legion-go-"
-	// ListenerDurablePrefix begins the name of every listener's own durable,
-	// listener-<machine id> (bus.ListenerDurable): the only durables the session store keeps, under
-	// DurableKey.
-	ListenerDurablePrefix = "listener-"
 )
 
 // SessionNaming is the session family's naming, for a session's key (its id): its fresh names are
@@ -76,15 +74,15 @@ func DurableNaming() Naming {
 
 // checkListenerDurableKey refuses, as ErrInvalidKey naming it, a key DurableKey did not make
 // (CheckDurableKey) and one DurableKey made of a durable that is no listener's own
-// (ListenerDurablePrefix and a machine id): the session store keeps the listeners' durables alone,
-// so the key of a daemon's or Dispatch's durable there would name that family's durable as the
-// key's own fixed name, which the fence and the owner check then serve.
+// (listenerwire.ListenerDurablePrefix and a machine id): the session store keeps the listeners'
+// durables alone, so the key of a daemon's or Dispatch's durable there would name that family's
+// durable as the key's own fixed name, which the fence and the owner check then serve.
 func checkListenerDurableKey(key string) error {
 	if err := CheckDurableKey(key); err != nil {
 		return err
 	}
-	if durable, _ := durableOfKey(key); len(durable) <= len(ListenerDurablePrefix) || !strings.HasPrefix(durable, ListenerDurablePrefix) {
-		return fmt.Errorf("%w: %q is the key of the durable %q, no listener's (%s<machine id>)", ErrInvalidKey, key, durable, ListenerDurablePrefix)
+	if durable, _ := durableOfKey(key); len(durable) <= len(listenerwire.ListenerDurablePrefix) || !strings.HasPrefix(durable, listenerwire.ListenerDurablePrefix) {
+		return fmt.Errorf("%w: %q is the key of the durable %q, no listener's (%s<machine id>)", ErrInvalidKey, key, durable, listenerwire.ListenerDurablePrefix)
 	}
 	return nil
 }

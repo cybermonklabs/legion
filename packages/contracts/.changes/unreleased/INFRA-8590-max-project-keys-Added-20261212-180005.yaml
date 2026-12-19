@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `MAX_PROJECT_KEYS` (16) in `dispatch-tools-constants.ts`: the most project keys one broker token
+  names. `gen-go.ts` writes it, `PROJECT_KEY_PATTERN` and `PROJECT_KEY_RULE` into
+  `packages/envoy/internal/projectkeys/generated.go` (`MaxKeys`, `Pattern`, `Rule`), and no longer
+  writes `ProjectKeyPattern` and `ProjectKeyRule` into `packages/envoy/internal/contracts`.
+  `@legion/cipher-client` reads `AGENT_SECRETS_PROJECTS` against it.
+time: 2026-12-12T18:00:05Z
+custom:
+    Issue: INFRA-8590-max-project-keys

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // The tests here run on an in-process three-server cluster (testnats.StartCluster), one per test
@@ -168,7 +169,7 @@ func TestAStartRaisesAnR1StreamToThreeCopiesKeepingItsMessagesAndMovingItsConsum
 			t.Fatalf("publish %d: %v", i, err)
 		}
 	}
-	durables := []string{ListenerDurable("test-machine"), DispatchDeliveryDurable, DispatchJobDurable}
+	durables := []string{listenerwire.ListenerDurable("test-machine"), DispatchDeliveryDurable, DispatchJobDurable}
 	for _, durable := range durables {
 		if _, err := js.AddConsumer(Stream, &nats.ConsumerConfig{Durable: durable, AckPolicy: nats.AckExplicitPolicy}); err != nil {
 			t.Fatalf("create durable %s: %v", durable, err)

@@ -20,8 +20,8 @@ func TestAgentSendEnvelopeIsTheSessionsSendUnderItsKey(t *testing.T) {
 		Urgency:      "high",
 		ExpectsReply: ExpectsReplyRequired,
 	}
-	first := AgentSendEnvelope("ses_a", "msg-1:send", send)
-	again := AgentSendEnvelope("ses_a", "msg-1:send", send)
+	first := AgentSendEnvelope("ses_a", "", "msg-1:send", send)
+	again := AgentSendEnvelope("ses_a", "", "msg-1:send", send)
 
 	if first.Topic != "notifications.agent.ses_a" {
 		t.Errorf("topic = %q, want the session's agent subject notifications.agent.ses_a", first.Topic)
@@ -48,13 +48,42 @@ func TestAgentSendEnvelopeIsTheSessionsSendUnderItsKey(t *testing.T) {
 	}
 }
 
+// A send that names no project goes on the session's agent subject in the old form, the approved
+// legacy path, and one that names a project, a key or no project (NoProject), on that project's
+// agent subject of the session. The dedupe key is the session's and the idempotency key's in every
+// form, so a send and a queued copy of one delivery stay one message whichever form each took.
+// The legacy row and the project rows stand side by side as the two send cases of INFRA-7100's
+// corpus.
+func TestAgentSendEnvelopeTakesTheProjectItIsGiven(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, project, topic string }{
+		{"legacy send: no project", "", "notifications.agent.ses_a"},
+		{"project send: a project key", "INFRA", "notifications.agent.INFRA.ses_a"},
+		{"project send: no project", NoProject, "notifications.agent._.ses_a"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			item := AgentSendEnvelope("ses_a", row.project, "msg-1:send", Message{Source: "dispatch", Text: "hi"})
+			if item.Topic != row.topic {
+				t.Errorf("topic = %q, want %q", item.Topic, row.topic)
+			}
+			if item.DedupeKey != "agent.ses_a.msg-1:send" {
+				t.Errorf("dedupe key = %q, want agent.ses_a.msg-1:send whatever the project", item.DedupeKey)
+			}
+			if err := item.Validate(); err != nil {
+				t.Errorf("Validate() = %v, want the envelope accepted", err)
+			}
+		})
+	}
+}
+
 // A send that names no idempotency key is given one of its own, in the shape the stream and every
 // host count as a minted key, so a re-send of that envelope is dropped as a repeat and another
 // send is not.
 func TestAgentSendEnvelopeMintsAKeyForASendThatNamesNone(t *testing.T) {
 	t.Parallel()
-	first := AgentSendEnvelope("ses_a", "", Message{Text: "hi"})
-	second := AgentSendEnvelope("ses_a", "", Message{Text: "hi"})
+	first := AgentSendEnvelope("ses_a", "", "", Message{Text: "hi"})
+	second := AgentSendEnvelope("ses_a", "", "", Message{Text: "hi"})
 	if !strings.HasPrefix(first.DedupeKey, "agent.ses_a.") || !mintedDedupeKey.MatchString(first.DedupeKey) {
 		t.Errorf("dedupe key = %q, want agent.ses_a. and a minted key", first.DedupeKey)
 	}
@@ -71,7 +100,7 @@ func TestAgentSendEnvelopeMintsAKeyForASendThatNamesNone(t *testing.T) {
 // written it.
 func TestMessageEnvelopeLeavesOutWhatTheSenderDidNotName(t *testing.T) {
 	t.Parallel()
-	item := AgentSendEnvelope("ses_a", "k", Message{Text: "hi"})
+	item := AgentSendEnvelope("ses_a", "", "k", Message{Text: "hi"})
 	if item.Source != "agent" {
 		t.Errorf("source = %q, want agent", item.Source)
 	}

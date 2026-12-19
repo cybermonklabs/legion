@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  Envoy keeps one copy of each shared rule. `listenerwire` now holds `Match`, the reference
+  NATS subject matcher (from `internal/routing`, which is deleted), and the listener's NATS names
+  of a machine id: `ListenerDurable`, `ListenerQueue`, `ListenerSpelling`,
+  `CheckListenerMachineID`, `CheckMachineIDEscape`, `ListenerDurablePrefix` and
+  `MaxConsumerNameBytes` (from `internal/bus` and `consumernames`), with the same names and
+  bytes. `internal/projectkeys` holds the project-key pattern, its refusal sentence and the bound
+  of 16 keys, generated from `packages/contracts`, with `ValidKey`, `Valid` and `Parse`; every
+  caller uses it in place of `oauthwire.ValidProjects`, `ParseProjects`, `MaxProjects`,
+  `contracts.ProjectKeyPattern` and `ProjectKeyRule`, which are deleted, with the same refusals.
+  `internal/serviceboot` holds `FromStop` and `SignalContext`; the bus and the session store
+  stop through `FromStop`. The GitHub comment-event rule is `contracts.GithubCommentEvent` alone.
+  `internal/contracts`' four warnings about a dropped workflow copy, a skipped check run and a
+  left-out check suite are `slog` records with fields (WARN for a dropped copy or a skipped run,
+  INFO for a left-out suite), no longer lines of the standard logger.
+time: 2026-12-12T18:00:00Z
+custom:
+    Issue: INFRA-8590-shared-rules

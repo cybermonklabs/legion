@@ -237,16 +237,16 @@ func exactFrameTopic(data []byte) (string, bool, error) {
 // an agent subject (a role-marked send, contracts.AgentSendEnvelope, or a kept or taken copy, on
 // the previous holder's subject). The edge cannot tell which session held a role before, so it
 // checks the topic's form alone (roleMarkOnAgentSubject): an agent subject in the old form, or in
-// the new form under one of the token's projects. On a lane or such a subject the frame is judged
-// by its role, the lane's for a lane forward and the role mark's otherwise (roleOfProjects). A
-// role mark of a project the token does not list is withheld on any topic, a lane of the token's
-// project among them: off a lane that is the verdict readRoleFrame's role already gives such a
-// frame, and on a lane it costs nothing, since no producer puts a role mark on a lane forward. A
-// frame whose topic is neither - another project's event, a GitHub event, an agent subject of a
-// project the token does not list - or that names no topic is left to its topic, since a mark of
-// the token's project there would pass another project's event, which the plugin shows by its
-// topic. The verdict beside false is a drop, so a caller that ignores the bool withholds the frame
-// rather than delivering it (framePass is frameAction's zero value).
+// the new form under no project or one of the token's projects. On a lane or such a subject the
+// frame is judged by its role, the lane's for a lane forward and the role mark's otherwise
+// (roleOfProjects). A role mark of a project the token does not list is withheld on any topic, a
+// lane of the token's project among them: off a lane that is the verdict readRoleFrame's role
+// already gives such a frame, and on a lane it costs nothing, since no producer puts a role mark
+// on a lane forward. A frame whose topic is neither - another project's event, a GitHub event, an
+// agent subject of a project the token does not list - or that names no topic is left to its
+// topic, since a mark of the token's project there would pass another project's event, which the
+// plugin shows by its topic. The verdict beside false is a drop, so a caller that ignores the bool
+// withholds the frame rather than delivering it (framePass is frameAction's zero value).
 func roleFrameVerdict(frame roleFrame, projects []string) (frameVerdict, bool) {
 	topic, _ := fieldText("topic", frame.topic)
 	if mark, _ := fieldText("role", frame.mark); mark != "" {
@@ -266,8 +266,11 @@ func roleFrameVerdict(frame roleFrame, projects []string) (frameVerdict, bool) {
 // roleMarkOnAgentSubject reports whether a role mark counts on a frame whose topic is topic: the
 // topic is an agent subject in a form a message is stored on, the old form naming one session
 // alone (contracts.LegacyAgentSubject, which contracts.AgentSendEnvelope writes) or the new form
-// naming one session under one of projects (contracts.AgentSubject). The wildcard project, which no
-// publisher stores a message under, and another project's agent subject are none.
+// naming one session under no project (contracts.NoProject) or one of projects
+// (contracts.AgentSubject). The wildcard project, which no publisher stores a message under, and
+// another project's agent subject are none. The frame is on the session's own agent subject
+// (edgeFrameVerdict's ownFrameAgentSubject), so a topic naming another session is a kept or taken
+// copy's, the previous holder's.
 func roleMarkOnAgentSubject(projects []string, topic string) bool {
 	rest, ok := strings.CutPrefix(topic, contracts.AgentTopicPrefix)
 	if !ok {
@@ -277,7 +280,7 @@ func roleMarkOnAgentSubject(projects []string, topic string) bool {
 	if !scoped {
 		return natsgrant.SessionToken(project)
 	}
-	return slices.Contains(projects, project) && natsgrant.SessionToken(session)
+	return (project == contracts.NoProject || slices.Contains(projects, project)) && natsgrant.SessionToken(session)
 }
 
 // errAmbiguousFrameKey is exactFrameField's answer for a field that a frame names under more than
@@ -614,7 +617,7 @@ func ownFrameAgentSubject(sessionID string, projects []string, subject string) b
 // which the plugin does at every heartbeat. An entry is forgotten once its session's record has
 // left the session cache (prune): the map holds the sessions whose records the bucket holds and
 // those admitted within the last edgeAdmissionGrace, each one session id and its token's list, at
-// most oauthwire.MaxProjects keys.
+// most projectkeys.MaxKeys keys.
 type edgeAdmissions struct {
 	mu       sync.Mutex
 	admitted map[string]edgeAdmission

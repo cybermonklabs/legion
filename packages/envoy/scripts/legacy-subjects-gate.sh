@@ -114,7 +114,7 @@
 #     machine it was read as: the start-time gauge of a listener outside the cluster must name the
 #     machine the operator gave, and a pod's must name its container's ENVOY_MACHINE_ID when it names
 #     one, so a URL serving another listener is UNKNOWN, never that machine's count. Every listener
-#     with its durable on the bus (listener-<machine>, bus.ListenerDurable; in the fresh naming mode
+#     with its durable on the bus (listener-<machine>, listenerwire.ListenerDurable; in the fresh naming mode
 #     listener-<machine>~<random>, whose machine is read from its metadata envoy.logical, the
 #     durable's name, and never from the name past its ~), bound now or not, must be one of those:
 #     one that is not is UNKNOWN by name, so a listener nobody named, or one offline at the
@@ -319,13 +319,10 @@ readonly hub_statefulset broker
 readonly judge="$here/lib/legacy-subjects-gate-judge.jq"
 readonly job_script="$here/lib/legacy-subjects-gate-nats.sh"
 readonly census_script="$here/lib/legacy-subjects-gate-census.sh"
-# The legacy-cutover user's Jobs run as this ServiceAccount, mount its seed through this
-# SecretProviderClass as this file, and take this inbox prefix, the only one its grant subscribes.
-# The deployment declares all four for that user alone.
-readonly cutover_account=legacy-cutover
-readonly cutover_seed_class=legacy-cutover-nats-seed
-readonly cutover_seed_file=nats-seed
-readonly cutover_inbox=_INBOX_legacy_cutover
+# The cluster's listeners, the listener Deployment's identity and the one-off Jobs, which
+# listener-retirement-reader.sh reads by the same rules.
+# shellcheck source=lib/legacy-subjects-gate-discovery.sh
+source "$here/lib/legacy-subjects-gate-discovery.sh"
 # (a1)'s census of pinned builds, and (a3)'s of listener pins: the release gate beside this script,
 # in its --clients and its --listeners mode.
 readonly release_gate="$here/daemon-release-gate.sh"
@@ -334,20 +331,8 @@ readonly release_gate="$here/daemon-release-gate.sh"
 # TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject holds to the kinds config
 # declares and the grants the auth service answers.
 readonly callout_publishers="$here/lib/legacy-subjects-gate-callout-publishers.json"
-# The nats-box image the deployment pins for its own NATS Jobs (envoy-cluster/Pulumi.prod.yaml
-# moveImage), by digest, so the Job runs the nats CLI the reads were measured with.
-readonly nats_box="mirror.gcr.io/natsio/nats-box:0.19.0@sha256:00f10dd4156f28ece84bb3a52cf356ef220ebaa0494310caa90dec184d9e2b89"
-readonly job_namespace=envoy
-readonly listener_deployment=envoy-listener
-readonly job_deadline=300
 # The listener logs its counter every minute; the gate reads this much of each listener's log.
 readonly log_window=5m
-
-# listener_container selects the containers that run the listener: an image whose path ends
-# legion/envoy, running the image's own entrypoint or a command of envoy-listener. The pods and the
-# listener Deployment are read by the one rule.
-readonly listener_container='def listener_container: select(.image | test("(^|/)legion/envoy([@:]|$)"))
-  | select(.command // [] | length == 0 or (.[0] | split("/") | last) == "envoy-listener");'
 
 earlier=null
 if [ -n "$since" ]; then
@@ -362,75 +347,10 @@ fi
 
 work=$(mktemp -d)
 readonly work
-# Each Job the gate made, and what became of it: tried while its deletion runs, deleted once
-# envoy is read back holding neither it nor a pod of it, or kept when it is not shown deleted.
-jobs_made=()
-declare -A job_state=()
-
-kc() {
-  kubectl --context "$context" --request-timeout=60s "$@"
-}
 
 # first_line prints the first line of a file that is not blank, or nothing.
 first_line() {
   awk 'NF {print; exit}' "$1"
-}
-
-# delete_job NAME deletes the gate's Job NAME and its pod, once, and reads back that envoy holds
-# neither, and prints the line saying which.
-delete_job() {
-  local name=$1 left_job="" left_pods=""
-  [ "${job_state[$name]:-}" = made ] || return 0
-  job_state[$name]=tried
-  kc -n "$job_namespace" delete job "$name" --cascade=foreground --wait=true --timeout=120s >/dev/null 2>"$work/delete.err" || true
-  if left_job=$(kc -n "$job_namespace" get job "$name" --ignore-not-found -o name 2>"$work/get.err") &&
-    left_pods=$(kc -n "$job_namespace" get pods -l "job-name=$name" -o name 2>>"$work/get.err") &&
-    [ -z "$left_job$left_pods" ]; then
-    job_state[$name]=deleted
-    echo "JOB: deleted $job_namespace/$name, and $job_namespace holds no Job or pod of that name"
-  else
-    job_state[$name]=kept
-    echo "JOB: $job_namespace/$name was not shown deleted${left_job:+ (still listed: $left_job)}$(first_line "$work/delete.err" | sed 's/^/ (/; s/$/)/')"
-  fi
-}
-
-# run_job NAME SPEC LOG LINES creates the Job the file SPEC describes, named NAME, waits for it to
-# end, keeps its log in LOG and its lines, read as the Job scripts print them, in LINES, and
-# deletes it; it sets run_error to why the Job's reads are not whole, or "". A Job it could not
-# create is never reported deleted.
-run_job() {
-  local name=$1 spec=$2 log=$3 lines=$4 deadline outcome=""
-  run_error=""
-  : >"$lines"
-  if ! kc -n "$job_namespace" create -f "$spec" -o name >"$work/create.out" 2>"$work/create.err"; then
-    run_error="the Job could not be created: $(first_line "$work/create.err")"
-    return 0
-  fi
-  jobs_made+=("$name")
-  job_state[$name]=made
-  echo "JOB: created $job_namespace/$name at $(date -u +%Y-%m-%dT%H:%M:%SZ), owner $owner"
-  deadline=$((SECONDS + job_deadline + 60))
-  while :; do
-    if kc -n "$job_namespace" get job "$name" -o json >"$work/job-status.json" 2>"$work/job-status.err"; then
-      outcome=$(jq -r 'if (.status.succeeded // 0) >= 1 then "succeeded" elif (.status.failed // 0) >= 1 then "failed" else "" end' "$work/job-status.json")
-    fi
-    [ -z "$outcome" ] || break
-    if [ "$SECONDS" -ge "$deadline" ]; then
-      outcome="not finished after $((job_deadline + 60)) s"
-      break
-    fi
-    sleep 2
-  done
-  if ! kc -n "$job_namespace" logs "job/$name" >"$log" 2>"$work/logs.err"; then
-    run_error="the Job ($outcome) left no log that could be read: $(first_line "$work/logs.err")"
-  elif ! jq -R -c 'split("\t") | select(length == 5)
-      | {leg: .[0], arg: .[1], rc: (.[2] | tonumber? // -1), out: (.[3] | @base64d), err: (.[4] | @base64d)}' \
-    "$log" >"$lines" 2>"$work/parse.err"; then
-    run_error="the Job's log could not be read: $(first_line "$work/parse.err")"
-  elif [ "$outcome" != succeeded ]; then
-    run_error="the Job $outcome; its log ends: $(tail -n 1 "$log" | cut -c1-200)"
-  fi
-  delete_job "$name"
 }
 
 # cleanup deletes each Job when the gate stops before its own deletion ran (an error, a signal).
@@ -460,17 +380,7 @@ if ! kc -n "$job_namespace" get deployment "$listener_deployment" -o json >"$wor
   deployment_error="the listener Deployment $job_namespace/$listener_deployment could not be read: $(first_line "$work/deployment.err")"
   echo '{}' >"$work/identity.json"
 else
-  jq -c --arg token "$token_file" "$listener_container"'
-    .spec.template.spec as $s
-    | [$s.containers[] | listener_container] as $listeners
-    | ($listeners | first // {}) as $c
-    | ([$c.env[]? | select(.name == "NATS_URLS") | .value // empty] | first // null) as $urls
-    | (if $token != "" then $token else ([$c.env[]? | select(.name == "NATS_NKEY_SEED_FILE") | .value // empty] | first // null) end) as $file
-    | (if $file == null then null else ([$c.volumeMounts[]? | . as $m | select($file | startswith(($m.mountPath | rtrimstr("/")) + "/"))] | first) end) as $mount
-    | (if $mount == null then null else ([$s.volumes[]? | select(.name == $mount.name)] | first) end) as $volume
-    | {listeners: ($listeners | length), sa: ($s.serviceAccountName // null), urls: $urls,
-       credential: (if $token != "" then "token" else "seed" end), file: $file, mount: $mount, volume: $volume}' \
-    "$work/deployment.json" >"$work/identity.json"
+  listener_identity "$work/deployment.json" "$token_file" >"$work/identity.json"
 fi
 # The bus the reading is about: the listener Deployment's NATS_URLS, and each NATS_URLS --bus-alias
 # names as another address of the same NATS servers. A listener container on another bus (a
@@ -485,40 +395,7 @@ bus_urls=$(jq -r '.urls // ""' "$work/identity.json")
 # --- the listeners in the cluster -----------------------------------------------------------------
 pods_error=""
 if ! { kc get pods --all-namespaces -o json >"$work/pods.json" 2>"$work/pods.err" &&
-  jq -c --arg urls "$bus_urls" --argjson aliases "$bus_aliases" "$listener_container"'
-    def on_bus: .urls as $u | $urls == "" or $u == $urls or any($aliases[]; . == $u);
-    # The machine a container runs as: its ENVOY_MACHINE_ID written as a literal value, trimmed as
-    # the listener trims it (internal/config Load), or null when the gate cannot read it from the
-    # pod spec: set through valueFrom, holding a $(VAR) reference, which Kubernetes expands from
-    # the variables before it, empty once trimmed, or not set. machine_from says which of the
-    # first two, or envFrom when the container sets none of its own and takes envFrom.
-    def machine_entry: [.env[]? | select(.name == "ENVOY_MACHINE_ID")] | first;
-    def reference: test("\\$\\(");
-    def machine: machine_entry as $e
-      | if $e == null or $e.valueFrom != null or ($e.value | type) != "string" then null
-        else ($e.value | gsub("^\\s+|\\s+$"; "")) | if . == "" or reference then null else . end end;
-    def machine_from: machine_entry as $e | (($e.value | strings) // "") as $v
-      | if $e.valueFrom != null then "valueFrom"
-        elif ($v | reference) then "reference"
-        elif ($v | gsub("^\\s+|\\s+$"; "")) == "" and ((.envFrom // []) | length > 0) then "envFrom"
-        else null end;
-    # The names this gate reads that the container lists more than once, with every value in the
-    # order listed: the kubelet takes the last entry of a name, and this reading the first.
-    def duplicates: [.env[]? | select(.name == "ENVOY_MACHINE_ID" or .name == "NATS_URLS")]
-      | group_by(.name) | map(select(length > 1)
-        | {name: .[0].name, values: map(if .valueFrom != null then "(valueFrom)" else (.value // "") end)});
-    [.items[] | . as $p | ($p.status.containerStatuses // []) as $statuses
-      | $p.spec.containers[]
-      | listener_container
-      | . as $c
-      | (($statuses | map(select(.name == $c.name)) | first) // {}) as $s
-      | {ns: $p.metadata.namespace, pod: $p.metadata.name, uid: $p.metadata.uid, container: $c.name,
-         running: ($s.state.running != null), state: ((($s.state // {}) | keys | first) // "not started"),
-         restarts: ($s.restartCount // null),
-         machine: ($c | machine), machine_from: ($c | machine_from), duplicates: ($c | duplicates),
-         urls: ([$c.env[]? | select(.name == "NATS_URLS") | .value // empty] | first // null)}]
-    | {bus: map(select(on_bus)), other: map(select(on_bus | not))}' \
-    "$work/pods.json" >"$work/listener-sets.json" 2>"$work/pods.err"; }; then
+  listener_sets "$work/pods.json" "$bus_urls" "$bus_aliases" >"$work/listener-sets.json" 2>"$work/pods.err"; }; then
   pods_error="the cluster's pods could not be listed: $(first_line "$work/pods.err")"
   # A failed listing leaves no listener on either side, never a partial classification.
   echo '{"bus":[],"other":[]}' >"$work/listener-sets.json"
@@ -780,28 +657,8 @@ if [ -n "$census_name" ]; then
     census_error="the listener Deployment $job_namespace/$listener_deployment names no NATS_URLS for the census to dial${deployment_error:+: $deployment_error}"
   else
     name="legacy-subjects-census-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
-    jq -n --arg name "$name" --arg namespace "$job_namespace" --arg owner "$owner" \
-      --arg image "$nats_box" --rawfile script "$census_script" --argjson deadline "$job_deadline" \
-      --arg url "$census_urls" --arg census_name "$census_name" --arg account "$cutover_account" \
-      --arg class "$cutover_seed_class" --arg file "$cutover_seed_file" --arg inbox "$cutover_inbox" '
-      {"app.kubernetes.io/name": "legacy-subjects-gate", "created-by": "legacy-subjects-gate-census", owner: $owner} as $labels
-      | {apiVersion: "batch/v1", kind: "Job",
-         metadata: {name: $name, namespace: $namespace, labels: $labels},
-         spec: {backoffLimit: 0, activeDeadlineSeconds: $deadline, ttlSecondsAfterFinished: 600,
-           template: {metadata: {labels: $labels}, spec: {
-             serviceAccountName: $account, automountServiceAccountToken: false, restartPolicy: "Never",
-             securityContext: {runAsNonRoot: true, runAsUser: 65534, runAsGroup: 65534, fsGroup: 65534,
-               seccompProfile: {type: "RuntimeDefault"}},
-             containers: [{name: "census", image: $image, command: ["sh", "-c", $script],
-               env: [{name: "NATS_URL", value: $url}, {name: "CENSUS_NKEY", value: "/var/run/secrets/legacy-cutover/\($file)"},
-                     {name: "CENSUS_NAME", value: $census_name}, {name: "CENSUS_INBOX_PREFIX", value: $inbox},
-                     {name: "WORK_DIR", value: "/work"}],
-               volumeMounts: [{name: "legacy-cutover-seed", mountPath: "/var/run/secrets/legacy-cutover", readOnly: true},
-                 {name: "legacy-subjects-census-work", mountPath: "/work"}],
-               resources: {requests: {cpu: "250m", memory: "256Mi"}, limits: {cpu: "250m", memory: "256Mi"}},
-               securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}}}],
-             volumes: [{name: "legacy-cutover-seed", csi: {driver: "secrets-store-gke.csi.k8s.io", readOnly: true, volumeAttributes: {secretProviderClass: $class}}},
-               {name: "legacy-subjects-census-work", emptyDir: {medium: "Memory", sizeLimit: "16Mi"}}]}}}}' >"$work/census-job.json"
+    cutover_job_spec "$name" legacy-subjects-gate legacy-subjects-gate-census census "$census_script" \
+      "$census_urls" "$census_name" legacy-subjects-census-work >"$work/census-job.json"
     run_job "$name" "$work/census-job.json" "$work/census.log" "$work/census-lines.jsonl"
     census_error=$run_error
     [ -n "$census_error" ] || [ "$(tail -n 1 "$work/census-lines.jsonl" | jq -r .leg 2>/dev/null)" = end ] ||

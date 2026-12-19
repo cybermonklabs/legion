@@ -31,8 +31,11 @@ func Topics(role string) []string {
 	return append(topics, contracts.RoleTopicPrefix+role)
 }
 
-// Planned is Topics with holder's own agent subject, which a registration adds to the topics it is
-// sent before it plans them (cmd/listener's subscribeHandler): 1,610 topics.
+// Planned is Topics with holder's own agent subject in both forms, the new form under every
+// project and the old form, which a registration adds to the topics it is sent before it plans
+// them (cmd/listener's subscribeHandler): 1,611 topics.
 func Planned(role, holder string) []string {
-	return append(Topics(role), contracts.LegacyAgentSubject(holder))
+	own := contracts.LegacyAgentSubject(holder)
+	canonical, _ := contracts.CanonicalTopic(own)
+	return append(Topics(role), own, canonical)
 }

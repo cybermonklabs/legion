@@ -3,7 +3,7 @@ package contracts
 import (
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -125,8 +125,8 @@ func githubAuthorityPayload(event, repo string, body map[string]any) map[string]
 				size++
 			}
 			if size > maxEnvelopeTextRunes {
-				log.Printf("github %s %s lists %d repositories, more than one envelope field holds (%d characters): the payload names every repository installation_id=%s",
-					event, action, len(repositories), maxEnvelopeTextRunes, data["installation_id"])
+				slog.Warn("github authority event lists more repositories than one envelope field holds: the payload names every repository",
+					"event", event, "action", action, "repositories", len(repositories), "field_max_characters", maxEnvelopeTextRunes, "installation_id", data["installation_id"])
 				data["repositories_truncated"] = "true"
 				break
 			}

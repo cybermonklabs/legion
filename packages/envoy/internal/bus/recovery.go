@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/serviceboot"
 )
 
 // callbacks are what the client tells each of its connections to report its events to. nats.go
@@ -580,15 +581,8 @@ const (
 func (c *Client) recoverUntilHealthy() {
 	// The dial retries a lost server for up to ten attempts; the stop cancels it, so a recovery
 	// ends at Close or Drain instead of outliving the client.
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := serviceboot.FromStop(context.Background(), c.stopCh)
 	defer cancel()
-	go func() {
-		select {
-		case <-c.stopCh:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
 
 	backoff := recoveryFirstBackoff
 	for attempt := 1; ; attempt++ {

@@ -20,10 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 type streamInfoLookup interface {
@@ -1029,6 +1031,11 @@ func refuseTooLargeToPublish(ctx context.Context, w http.ResponseWriter, d *list
 // the envelope is built, so this route's line records the refused source, and after the role
 // mark's refusal and the edge's sender rule (edgeSenderRefusal), which answer first.
 //
+// A send carrying project is stored on the target's agent subject under that project
+// (contracts.AgentSubject) once its caller's NATS grant publishes that subject; one that names no
+// project is stored in the old form. A project that is neither a key nor no project, and one the
+// grant does not publish under, are refused before the envelope is built (refuseSendProject).
+//
 // A send carrying role, the role a Dispatch send for a route to a role is sent for, is taken only
 // from Dispatch's own verified principal (refuseRoleMark): any other caller carrying it is the
 // 403 naming the field, before anything is read. Taken, the mark rides the envelope, and the
@@ -1100,7 +1107,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, message, field)
 			return
 		}
-		item := contracts.AgentSendEnvelope(targetSession, body.IdempotencyKey, listenerMessage(body, bodyExpectsReply))
+		if refuseSendProject(w, r, d, record, request.Project, targetSession) {
+			return
+		}
+		item := contracts.AgentSendEnvelope(targetSession, request.Project, body.IdempotencyKey, listenerMessage(body, bodyExpectsReply))
 		item.Role = request.Role
 		record.item = &item
 		if err := item.Validate(); err != nil {
@@ -1341,6 +1351,47 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			Duplicate:      duplicate,
 		})
 	}
+}
+
+// dispatchSendGrant has no machine id because the route knows Dispatch's principal, not the
+// machine id of the listener beside envoy-dispatch.
+var dispatchSendGrant = natsgrant.DispatchOfAnyMachine()
+
+// refuseSendProject answers before anything is read, reported or stored. A send that names no
+// project keeps the old form: no project is inferred from its payload or its caller.
+func refuseSendProject(w http.ResponseWriter, r *http.Request, d *listenerDeps, record *requestRecord, project, target string) bool {
+	if project == "" {
+		return false
+	}
+	if !projectkeys.ValidKey(project) && project != contracts.NoProject {
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
+			fmt.Sprintf("project %q is neither a project key nor %s, which names no project", project, contracts.NoProject), "project")
+		return true
+	}
+	subject := contracts.AgentSubject(project, target)
+	if grant, held := callerGrant(r, d.dispatchPrincipal); !held || !grant.Publishes(subject) {
+		record.refuseWith(w, http.StatusForbidden, outcomeCapabilityRefused, listenerwire.APIError{
+			Code:     listenerwire.CodeProjectNotGranted,
+			Error:    fmt.Sprintf("project %s is not granted: the NATS grant of this request's credential does not publish %s", project, subject),
+			Expected: []string{"project"},
+		})
+		return true
+	}
+	return false
+}
+
+// callerGrant reports held false for a caller with no grant in the table, so a zero Permissions,
+// which NATS reads as open, never stands for the shared token, another principal, no credential
+// or a broker token whose session is not one subject token.
+func callerGrant(r *http.Request, dispatchPrincipal string) (natsgrant.Permissions, bool) {
+	if dispatchPrincipal != "" && verifiedPrincipal(r) == dispatchPrincipal {
+		return dispatchSendGrant, true
+	}
+	if caller, proved := brokerCaller(r); proved {
+		grant, err := natsgrant.Session(caller.Session)
+		return grant, err == nil
+	}
+	return natsgrant.Permissions{}, false
 }
 
 // daemonCleanStopSkew is how far past this listener's clock a Legion daemon's clean stop may date
@@ -4308,7 +4359,14 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// consumer's filter, and a notice published while the lane is out of it reaches the
 		// controller on no later path. The row's own read is the registry cache's on every
 		// heartbeat, and one that fails refuses the registration as the write it precedes would.
-		requested := append(slices.Clone(body.Topics), contracts.LegacyAgentSubject(body.SessionID))
+		//
+		// The session's own agent subject is planned in both forms: the new form under every
+		// project (contracts.CanonicalTopic), and the old form, which readers of an earlier release
+		// take, until the old form is refused. Each form's filter holds the other form too
+		// (contracts.TopicForms), so the consumer's filter is the one the old form alone gave.
+		own := contracts.LegacyAgentSubject(body.SessionID)
+		canonical, _ := contracts.CanonicalTopic(own)
+		requested := append(slices.Clone(body.Topics), own, canonical)
 		// Every requested topic is planned: the merge drops a private-subject topic from the plan
 		// (store.MergedTopics), each pass keeps out of its plan the topics the session's consumer
 		// filter leaves out as no topic it can follow (planWithoutLeftOut), which the answer names

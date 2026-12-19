@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // sessionConsumerRig is a listener's /v1 routes and durable handler over the in-process server,
@@ -1336,7 +1337,7 @@ func TestSessionConsumerMessageRaisesNoExceptionOnTheDurablePath(t *testing.T) {
 // listenerGrantBeforeSessionConsumers is the listener's grant as a hub carries it before session
 // consumers (infra/core ListenerPermissions without their entries) for machine test-machine.
 func listenerGrantBeforeSessionConsumers() []string {
-	durable := bus.ListenerDurable("test-machine")
+	durable := listenerwire.ListenerDurable("test-machine")
 	allow := []string{
 		bus.NotificationTopicPrefix + ">",
 		"$JS.API.STREAM.INFO." + bus.Stream,

@@ -6,7 +6,9 @@ go_library(
     srcs = [
         "envelope_generated.go",
         "expects_reply.go",
+        "listener_names.go",
         "listenerwire.go",
+        "match.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
     visibility = ["//visibility:public"],
@@ -22,7 +24,10 @@ go_test(
         "fixtures_test.go",
         "health_test.go",
         "legion_handoff_test.go",
+        "listener_names_test.go",
+        "match_test.go",
         "outage_test.go",
+        "release_records_test.go",
     ],
     # Its tests run the declared go with its module proxy (go list, and go list -deps -export,
     # which compiles the clients' export data) in the tree of the files declared here (source_tree,
@@ -30,7 +35,7 @@ go_test(
     # test's package, whose Go files go list reads with the files they embed, and the workspace and
     # module files (the go tool's //:go_work). A file it does not declare is not in the tree, so it
     # runs in the sandbox and Bazel can reuse its result.
-    data = [
+    data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
         "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",  # keep
         "//packages/envoy/loadtest:all_files",  # keep
@@ -43,6 +48,8 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/releaserecordtest",
         "//packages/envoy/internal/wirecheck",
         "//packages/envoy/testcheckout",
     ],

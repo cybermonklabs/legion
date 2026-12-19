@@ -46,6 +46,10 @@
       "!!packages/envoy/internal/bus/testdata/room-replies",
       "!!packages/envoy/internal/bus/testdata/consumer-list",
       "!!packages/envoy/infra/scripts/testdata",
+      "!!packages/envoy/scripts/testdata/legacy-subjects-chain/gate",
+      "!!packages/envoy/scripts/testdata/listener-retirement-reader/compare",
+      "!!packages/envoy/scripts/testdata/onecopy",
+      "!!packages/envoy/scripts/lib/listener-retirement-surfaces.json",
       "!!packages/envoy/cmd/cipher/testdata/broker-answers",
       "!!packages/envoy/cmd/merge-bot-check/testdata/required-set/today.json",
       "!!packages/envoy/cmd/listener/testdata/recipient-counts-at-main.json",
@@ -108,7 +112,11 @@
       "!packages/envoy/internal/dispatch/api/testdata/status-change/**",
       "!packages/envoy/infra/aws/testdata/oracle/**",
       "!packages/envoy/infra/aws/testdata/legacy/**",
-      "!packages/envoy/internal/explaintest/testdata/**"
+      "!packages/envoy/internal/explaintest/testdata/**",
+      "!packages/envoy/listenerwire/testdata/release-records/**",
+      "!packages/envoy/internal/bus/testdata/release-records/**",
+      "!packages/envoy/internal/cistore/testdata/release-records/**",
+      "!packages/envoy/topology/testdata/release-records/**"
     ]
   },
   "linter": {

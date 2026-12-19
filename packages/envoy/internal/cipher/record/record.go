@@ -21,10 +21,10 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 )
 
 // RequestTyp is the JWS "typ" header for a credential-request object. It is disjoint from
@@ -1016,7 +1016,7 @@ func MayJudge(body Body, obj RequestObject, judgeSeconds func(secret string) (ui
 }
 
 // issueKeyPattern is a Dispatch issue key: a project key — an uppercase letter and then uppercase
-// letters or digits, as contracts.ProjectKeyPattern spells it — a hyphen, and the issue's number.
+// letters or digits, as projectkeys.Pattern spells it — a hyphen, and the issue's number.
 // The word boundaries keep a key out of the middle of a longer word, so a reason that names no
 // key cannot be read as naming one.
 var issueKeyPattern = regexp.MustCompile(`\b[A-Z][A-Z0-9]+-[0-9]+\b`)
@@ -1039,10 +1039,10 @@ func IssueKeysInReason(reason string) []string {
 }
 
 // MaxReasonProjects is the most projects the issue keys of one new request's reason may name: as
-// many as one credential may name (oauthwire.MaxProjects). Each is one Dispatch read for every
+// many as one credential may name (projectkeys.MaxKeys). Each is one Dispatch read for every
 // reader that decides whose text the reason is (requests.Machine.HideUnseen), so the bound on the
 // reads is a bound on the reason.
-const MaxReasonProjects = oauthwire.MaxProjects
+const MaxReasonProjects = projectkeys.MaxKeys
 
 // ReasonProjects is the distinct projects the issue keys of reason name (IssueKeysInReason, each
 // key's project the part before its hyphen), in the order the reason first names them. A word of

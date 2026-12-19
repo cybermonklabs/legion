@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 )
 
 // personNodeTitleRunes is how much of a row's text the page shows: its first line, cut here so
@@ -416,7 +417,7 @@ func (s *server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
 	projects := []string{}
 	for _, value := range query.Project {
 		project := strings.TrimSpace(value)
-		if !projectKeyPattern.MatchString(project) {
+		if !projectkeys.ValidKey(project) {
 			writeError(w, r, apicode.InvalidProject, projectKeyProblem("project", project))
 			return
 		}

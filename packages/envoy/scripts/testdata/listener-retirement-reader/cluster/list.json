@@ -1,0 +1,372 @@
+{
+  "apiVersion": "v1",
+  "kind": "List",
+  "items": [
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "envoy-listener-gggggggggg-run01",
+        "namespace": "envoy",
+        "uid": "00000000-0000-0000-0000-000000000001",
+        "labels": {
+          "app": "envoy-listener",
+          "topology.kubernetes.io/zone": "us-west1-b",
+          "topology.kubernetes.io/region": "us-west1"
+        }
+      },
+      "spec": {
+        "containers": [
+          {
+            "name": "envoy-listener",
+            "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:fec22319acbdeef28812059eed1944477051ca3eff942136f413dd1c5c00a3cf",
+            "env": [
+              {
+                "name": "ENVOY_MACHINE_ID",
+                "value": "machine-a"
+              },
+              {
+                "name": "NATS_URLS",
+                "value": "nats://envoy-hub.envoy.svc.cluster.local:4222"
+              }
+            ]
+          }
+        ]
+      },
+      "status": {
+        "phase": "Running",
+        "containerStatuses": [
+          {
+            "name": "envoy-listener",
+            "ready": true,
+            "restartCount": 0,
+            "image": "sha256:aee414cb4aafbde868fd9a17736262d9be2a0b22f88fe6df550148912cde99e7",
+            "state": {
+              "running": {
+                "startedAt": "2026-12-12T17:33:21Z"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "envoy-nats-listener-hhhhhhhhhh-run01",
+        "namespace": "envoy",
+        "uid": "00000000-0000-0000-0000-000000000006",
+        "labels": {
+          "app.kubernetes.io/component": "listener",
+          "app.kubernetes.io/instance": "envoy-nats",
+          "app.kubernetes.io/name": "nats-listener",
+          "topology.kubernetes.io/zone": "us-west1-b",
+          "topology.kubernetes.io/region": "us-west1"
+        }
+      },
+      "spec": {
+        "containers": [
+          {
+            "name": "listener",
+            "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:fec22319acbdeef28812059eed1944477051ca3eff942136f413dd1c5c00a3cf",
+            "env": [
+              {
+                "name": "ENVOY_MACHINE_ID",
+                "value": "machine-b"
+              },
+              {
+                "name": "NATS_URLS",
+                "value": "nats://envoy-nats.envoy.svc.cluster.local:4222"
+              }
+            ]
+          }
+        ]
+      },
+      "status": {
+        "phase": "Running",
+        "containerStatuses": [
+          {
+            "name": "listener",
+            "ready": true,
+            "restartCount": 0,
+            "image": "sha256:aee414cb4aafbde868fd9a17736262d9be2a0b22f88fe6df550148912cde99e7",
+            "state": {
+              "running": {
+                "startedAt": "2026-12-12T17:33:32Z"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "envoy-listener",
+        "namespace": "envoy",
+        "generation": 48
+      },
+      "spec": {
+        "replicas": 1,
+        "selector": {
+          "matchLabels": {
+            "app": "envoy-listener"
+          }
+        },
+        "template": {
+          "metadata": {
+            "labels": {
+              "app": "envoy-listener"
+            }
+          },
+          "spec": {
+            "containers": [
+              {
+                "name": "envoy-listener",
+                "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:fec22319acbdeef28812059eed1944477051ca3eff942136f413dd1c5c00a3cf",
+                "env": [
+                  {
+                    "name": "ENVOY_MACHINE_ID",
+                    "value": "machine-a"
+                  },
+                  {
+                    "name": "NATS_URLS",
+                    "value": "nats://envoy-hub.envoy.svc.cluster.local:4222"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "status": {
+        "replicas": 1,
+        "readyReplicas": 1,
+        "updatedReplicas": 1,
+        "availableReplicas": 1,
+        "observedGeneration": 48
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "envoy-nats-listener",
+        "namespace": "envoy",
+        "generation": 25
+      },
+      "spec": {
+        "replicas": 1,
+        "selector": {
+          "matchLabels": {
+            "app.kubernetes.io/component": "listener",
+            "app.kubernetes.io/instance": "envoy-nats",
+            "app.kubernetes.io/name": "nats-listener"
+          }
+        },
+        "template": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/component": "listener",
+              "app.kubernetes.io/instance": "envoy-nats",
+              "app.kubernetes.io/name": "nats-listener"
+            }
+          },
+          "spec": {
+            "containers": [
+              {
+                "name": "listener",
+                "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:fec22319acbdeef28812059eed1944477051ca3eff942136f413dd1c5c00a3cf",
+                "env": [
+                  {
+                    "name": "ENVOY_MACHINE_ID",
+                    "value": "machine-b"
+                  },
+                  {
+                    "name": "NATS_URLS",
+                    "value": "nats://envoy-nats.envoy.svc.cluster.local:4222"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "status": {
+        "replicas": 1,
+        "readyReplicas": 1,
+        "updatedReplicas": 1,
+        "availableReplicas": 1,
+        "observedGeneration": 25
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "StatefulSet",
+      "metadata": {
+        "name": "envoy-nats",
+        "namespace": "envoy",
+        "generation": 8
+      },
+      "spec": {
+        "replicas": 3,
+        "selector": {
+          "matchLabels": {
+            "app.kubernetes.io/component": "nats",
+            "app.kubernetes.io/instance": "envoy-nats",
+            "app.kubernetes.io/name": "nats"
+          }
+        },
+        "template": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/component": "nats",
+              "app.kubernetes.io/instance": "envoy-nats",
+              "app.kubernetes.io/managed-by": "Helm",
+              "app.kubernetes.io/name": "nats",
+              "app.kubernetes.io/version": "2.15.1",
+              "helm.sh/chart": "nats-2.15.1"
+            }
+          },
+          "spec": {
+            "containers": [
+              {
+                "name": "nats",
+                "image": "mirror.gcr.io/library/nats:2.15.3-alpine@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a",
+                "env": []
+              },
+              {
+                "name": "reloader",
+                "image": "mirror.gcr.io/natsio/nats-server-config-reloader:0.24.0@sha256:d758a82a9c20337e46c2f7356a413faa52cf4d6b02497c3ad81f72f1ba106464",
+                "env": []
+              },
+              {
+                "name": "prom-exporter",
+                "image": "mirror.gcr.io/natsio/prometheus-nats-exporter:0.20.2@sha256:c623b608e148e31e1c1c878673a197f1828e58ce90de4f01d22f1baa84c8fee9",
+                "env": []
+              },
+              {
+                "name": "stall-watchdog",
+                "image": "mirror.gcr.io/library/nats:2.15.3-alpine@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a",
+                "command": [
+                  "/bin/sh",
+                  "-c",
+                  "#!/bin/sh\n# The stall watchdog of a hub pod (hubwatchdog.go; README.md, \"The hub's stall watchdog\").\n#\n# It runs in the container stall-watchdog of each pod of the StatefulSet envoy/envoy-nats, on the\n# image of the pod's nats container, under that image's busybox sh. The pod shares one process\n# namespace, so the watchdog sees the nats-server process. It reads nats-server's monitor port and\n# /proc, and it writes its log to stdout.\n#\n# It asks WATCHDOG_MONITOR/healthz?js-enabled-only=true one call at a time, at most once each\n# WATCHDOG_PERIOD_MS. When a call has no answer after WATCHDOG_TRIGGER_MS, it takes one dump while\n# that call still waits: the goroutine dump of WATCHDOG_MONITOR/stacksz, and two reads, one second\n# apart, of each thread's state, wchan and schedstat (/proc/<pid>/task/<tid>/stat, wchan and\n# schedstat). When the same call has no answer after WATCHDOG_STALL_MS, it writes one stall marker\n# line that names the dump.\n#\n# The settings come from the container's environment (hubwatchdog.go, hubWatchdogEnv):\n#   WATCHDOG_MONITOR     the base URL of nats-server's monitor port\n#   WATCHDOG_PROCESS     the process name of nats-server, as /proc/<pid>/comm gives it\n#   WATCHDOG_PERIOD_MS   the shortest time from the start of one health call to the next\n#   WATCHDOG_TRIGGER_MS  the call time after which the watchdog takes a dump\n#   WATCHDOG_STALL_MS    the call time after which it writes the stall marker\n#   WATCHDOG_SUMMARY_MS  the time between two summary lines\n#   WATCHDOG_TIMEOUT_S   wget's read timeout (-T) for each call to the monitor port\n#\n# The lines it writes, beside a dump's goroutines between its \"stacks\" line and its end line:\n#   watchdog start ...                                       once, with the settings\n#   watchdog self-test id=<n>                                the self-test marker, before its dump\n#   watchdog slow call_ms=<ms> dump=<n>                      a call passed the trigger\n#   watchdog stall call_ms=<ms> dump=<n>                     the stall marker\n#   watchdog call ended ms=<ms> status=<ok|failed> dump=<n>  a slow call's end\n#   watchdog dump begin id=<n> kind=<self-test|slow> call_ms=<ms> pid=<pid|none>\n#   watchdog threads read=<1|2> at_ms=<ms> took_ms=<ms> count=<n>\n#   watchdog thread read=<1|2> tid=<tid> state=<letter> wchan=<name> utime=<ticks> stime=<ticks>\n#     run_ns=<ns> wait_ns=<ns> timeslices=<n>                (one line)\n#   watchdog stacksz took_ms=<ms> status=<ok|failed> bytes=<n>\n#   watchdog stacks goroutines=<n> stacks=<n>\n#   watchdog dump end id=<n>\n#   watchdog summary calls=<n> longest_ms=<ms> slow=<n> failed=<n>\n#\n# The filter (stacks_filter) keeps a goroutine's header, cut to its number and its wait state, and\n# each stack frame: a function line with its arguments cut to (...) and the file line under it. It\n# also keeps the line ...<n> frames elided... that Go writes between the first 50 and the last 50\n# frames of a stack of more than 100 frames (runtime/traceback.go, traceback1), and the line\n# ...additional frames elided... that Go writes after an ancestor goroutine's stack of 50 frames,\n# under GODEBUG=tracebackancestors (runtime/traceback.go, printAncestorTraceback). It drops every\n# other line, a header's pprof label set among them. Goroutines with the same wait state and the\n# same frames, those elided lines included, are written once, under the header of the first of\n# them, with x<count> after the state when there are more than one.\n\n# shellcheck disable=SC2016 # an awk program, whose $0 is awk's own\nstacks_filter='\nfunction flush() {\n\tif (gid == \"\") return\n\tkey = gstate SUBSEP frames\n\tif (!(key in count)) {\n\t\tgroups++\n\t\torder[groups] = key\n\t\tfirst[key] = gid\n\t\tstate[key] = gstate\n\t\tstack[key] = frames\n\t\tcount[key] = 0\n\t}\n\tcount[key]++\n\ttotal++\n\tgid = \"\"\n}\nfunction name_of(s,   rest, off, p) {\n\trest = s\n\toff = 0\n\twhile ((p = index(rest, \"(\")) > 0) {\n\t\tif (substr(rest, p + 1, 1) != \"*\") return substr(s, 1, off + p - 1)\n\t\toff += p\n\t\trest = substr(rest, p + 1)\n\t}\n\treturn \"\"\n}\nfunction code_name(s,   i, n, opens, closes, t) {\n\tif (s in known) return known[s]\n\tknown[s] = 0\n\tif (s == \"\" || substr(s, 1, 1) !~ /[A-Za-z_]/) return 0\n\tn = length(s)\n\tfor (i = 1; i <= n; i++) if (index(allowed, substr(s, i, 1)) == 0) return 0\n\tt = s\n\topens = gsub(/\\(/, \"\", t)\n\tt = s\n\tcloses = gsub(/\\)/, \"\", t)\n\tif (opens != closes) return 0\n\tknown[s] = 1\n\treturn 1\n}\nBEGIN {\n\tallowed = \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./*()[]-~\"\n\tgid = \"\"\n\tpend = \"\"\n\ttotal = 0\n\tgroups = 0\n}\n/^goroutine [0-9]/ {\n\tflush()\n\trest = substr($0, 11)\n\tsp = index(rest, \" \")\n\tif (sp < 2) next\n\tid = substr(rest, 1, sp - 1)\n\tif (id !~ /^[0-9]+$/) next\n\trest = substr(rest, sp + 1)\n\tlb = index(rest, \"[\")\n\tif (lb == 0) next\n\trest = substr(rest, lb + 1)\n\trb = index(rest, \"]\")\n\tif (rb == 0) next\n\tst = substr(rest, 1, rb - 1)\n\tif (st !~ /^[A-Za-z0-9 ,.()_-]*$/) st = \"?\"\n\tgid = id\n\tgstate = st\n\tframes = \"\"\n\tpend = \"\"\n\tnext\n}\ngid == \"\" { next }\n/^\\t/ {\n\tif (pend != \"\" && $0 ~ /^\\t[^ \\t]+\\.(go|s):[0-9]+( \\+0x[0-9a-f]+)?$/) {\n\t\tline = $0\n\t\tsub(/ \\+0x[0-9a-f]+$/, \"\", line)\n\t\tframes = frames pend \"\\n\" line \"\\n\"\n\t}\n\tpend = \"\"\n\tnext\n}\n{\n\tpend = \"\"\n\tif ($0 ~ /^\\.\\.\\.([0-9]+|additional) frames elided\\.\\.\\.$/) {\n\t\tframes = frames $0 \"\\n\"\n\t\tnext\n\t}\n\tif (substr($0, 1, 11) == \"created by \") {\n\t\tname = substr($0, 12)\n\t\tp = index(name, \" in goroutine \")\n\t\tif (p > 0) name = substr(name, 1, p - 1)\n\t\tif (code_name(name)) pend = \"created by \" name\n\t\tnext\n\t}\n\tif (substr($0, length($0), 1) != \")\") next\n\tname = name_of($0)\n\tif (code_name(name)) pend = name \"(...)\"\n}\nEND {\n\tflush()\n\tprintf \"watchdog stacks goroutines=%d stacks=%d\\n\", total, groups\n\tfor (i = 1; i <= groups; i++) {\n\t\tk = order[i]\n\t\tif (count[k] > 1) printf \"goroutine %s [%s] x%d:\\n\", first[k], state[k], count[k]\n\t\telse printf \"goroutine %s [%s]:\\n\", first[k], state[k]\n\t\tprintf \"%s\", stack[k]\n\t}\n}\n'\n\n# clock sets now to the milliseconds since the node booted, read from /proc/uptime, which counts in\n# hundredths of a second.\nclock() {\n\tup=0.00\n\tread -r up _ </proc/uptime || :\n\ts=${up%.*}\n\tc=${up#*.}\n\tcase $c in 0?) c=${c#0} ;; esac\n\tcase $s in '' | *[!0-9]*) s=0 ;; esac\n\tcase $c in '' | *[!0-9]*) c=0 ;; esac\n\tnow=$((s * 1000 + c * 10))\n}\n\n# wait_until sleeps in steps of tick until the clock reaches $1 milliseconds, and leaves now there.\n# It reads the clock after each step, so a sleep that returns early does not end the wait early.\nwait_until() {\n\tclock\n\twhile [ \"$now\" -lt \"$1\" ]; do\n\t\tsleep \"$tick\"\n\t\tclock\n\tdone\n}\n\ndigits() {\n\tcase $1 in '' | *[!0-9]*) return 1 ;; esac\n\treturn 0\n}\n\nfind_pid() {\n\tpid=\n\tfor d in /proc/[0-9]*; do\n\t\t[ -r \"$d/comm\" ] || continue\n\t\tc=\n\t\tread -r c 2>/dev/null <\"$d/comm\" || :\n\t\tif [ \"$c\" = \"$WATCHDOG_PROCESS\" ]; then\n\t\t\tpid=${d#/proc/}\n\t\t\treturn 0\n\t\tfi\n\tdone\n\treturn 1\n}\n\n# read_threads writes read $1 of each thread of pid: its state, its wchan, its CPU ticks and its\n# schedstat, the thread's time on a CPU, its time waiting on a run queue and its count of time\n# slices, and the time the read took. trig is the dump's start.\nread_threads() {\n\trd=$1\n\tclock\n\tt0=$now\n\tcount=0\n\tlines=\n\tfor t in /proc/\"$pid\"/task/[0-9]*; do\n\t\t[ -d \"$t\" ] || continue\n\t\ttid=${t##*/}\n\t\tst=\n\t\tut=\n\t\tsy=\n\t\tw=\n\t\trun=\n\t\tqueued=\n\t\tslices=\n\t\tline=\n\t\tif read -r line 2>/dev/null <\"$t/stat\"; then\n\t\t\trest=${line##*) }\n\t\t\tset -f\n\t\t\t# shellcheck disable=SC2086 # the fields of stat after the name, one word each\n\t\t\tset -- $rest\n\t\t\tset +f\n\t\t\tst=$1\n\t\t\tut=${12}\n\t\t\tsy=${13}\n\t\tfi\n\t\tread -r w 2>/dev/null <\"$t/wchan\" || :\n\t\tread -r run queued slices 2>/dev/null <\"$t/schedstat\" || :\n\t\tcase $st in [A-Za-z]) ;; *) st='?' ;; esac\n\t\tcase $w in '' | *[!A-Za-z0-9_.]*) w='?' ;; esac\n\t\tdigits \"$ut\" || ut='?'\n\t\tdigits \"$sy\" || sy='?'\n\t\tdigits \"$run\" || run='?'\n\t\tdigits \"$queued\" || queued='?'\n\t\tdigits \"$slices\" || slices='?'\n\t\tlines=\"$lines\nwatchdog thread read=$rd tid=$tid state=$st wchan=$w utime=$ut stime=$sy run_ns=$run wait_ns=$queued timeslices=$slices\"\n\t\tcount=$((count + 1))\n\tdone\n\tclock\n\techo \"watchdog threads read=$rd at_ms=$((t0 - trig)) took_ms=$((now - t0)) count=$count\"\n\t[ -z \"$lines\" ] || printf '%s\\n' \"${lines#?}\"\n}\n\n# dump writes dump $1 of kind $2, taken $3 ms into a call: it starts the /stacksz call, reads the\n# threads at once and one second later, and then writes the filtered goroutines.\ndump() {\n\tdump_id=$1\n\tclock\n\ttrig=$now\n\tfind_pid || :\n\techo \"watchdog dump begin id=$1 kind=$2 call_ms=$3 pid=${pid:-none}\"\n\traw=\"$work/stacksz.$1\"\n\t(\n\t\tclock\n\t\ts0=$now\n\t\twget -q -T \"$WATCHDOG_TIMEOUT_S\" -O \"$raw\" \"$WATCHDOG_MONITOR/stacksz\" 2>/dev/null\n\t\trc=$?\n\t\tclock\n\t\techo \"$rc $((now - s0))\" >\"$raw.done\"\n\t) &\n\tsjob=$!\n\tif [ -n \"$pid\" ]; then\n\t\tread_threads 1\n\t\twait_until $((trig + 1000))\n\t\tread_threads 2\n\tfi\n\tuntil [ -e \"$raw.done\" ]; do sleep \"$tick\"; done\n\twait \"$sjob\"\n\trc=\n\ttook=\n\tread -r rc took <\"$raw.done\" || :\n\tstatus=failed\n\t[ \"$rc\" != 0 ] || status=ok\n\tbytes=0\n\tif [ -e \"$raw\" ]; then\n\t\t# shellcheck disable=SC2046 # wc's count, with the blanks some wc put before it\n\t\tset -- $(wc -c <\"$raw\")\n\t\tbytes=${1:-0}\n\t\tdigits \"$bytes\" || bytes=0\n\tfi\n\techo \"watchdog stacksz took_ms=${took:-?} status=$status bytes=$bytes\"\n\tif [ -e \"$raw\" ]; then\n\t\tawk \"$stacks_filter\" <\"$raw\"\n\telse\n\t\tawk \"$stacks_filter\" </dev/null\n\tfi\n\trm -f \"$raw\" \"$raw.done\"\n\techo \"watchdog dump end id=$dump_id\"\n}\n\n# summary writes the summary line once each WATCHDOG_SUMMARY_MS, counting a call still waiting as\n# its time so far.\nsummary() {\n\tclock\n\t[ \"$now\" -ge \"$next_summary\" ] || return 0\n\tl=$longest\n\t[ -z \"$1\" ] || [ \"$1\" -le \"$l\" ] || l=$1\n\techo \"watchdog summary calls=$calls longest_ms=$l slow=$slow failed=$failed\"\n\tcalls=0\n\tlongest=0\n\tslow=0\n\tfailed=0\n\tnext_summary=$((next_summary + WATCHDOG_SUMMARY_MS))\n\t[ \"$next_summary\" -gt \"$now\" ] || next_summary=$((now + WATCHDOG_SUMMARY_MS))\n}\n\nmain() {\n\tfor v in WATCHDOG_PERIOD_MS WATCHDOG_TRIGGER_MS WATCHDOG_STALL_MS WATCHDOG_SUMMARY_MS WATCHDOG_TIMEOUT_S; do\n\t\tval=\n\t\teval \"val=\\${$v-}\"\n\t\tif ! digits \"$val\"; then\n\t\t\techo \"watchdog refuses its settings: $v is not a whole number\"\n\t\t\treturn 1\n\t\tfi\n\tdone\n\tif [ -z \"$WATCHDOG_MONITOR\" ] || [ -z \"$WATCHDOG_PROCESS\" ]; then\n\t\techo \"watchdog refuses its settings: WATCHDOG_MONITOR or WATCHDOG_PROCESS is empty\"\n\t\treturn 1\n\tfi\n\twork=$(mktemp -d) || {\n\t\techo \"watchdog cannot make its work directory\"\n\t\treturn 1\n\t}\n\t# The poll's step: a tenth of a second, or one second where this sleep takes no fraction.\n\ttick=0.1\n\tsleep \"$tick\" 2>/dev/null || tick=1\n\techo \"watchdog start health=/healthz?js-enabled-only=true period_ms=$WATCHDOG_PERIOD_MS\" \\\n\t\t\"trigger_ms=$WATCHDOG_TRIGGER_MS stall_ms=$WATCHDOG_STALL_MS summary_ms=$WATCHDOG_SUMMARY_MS\" \\\n\t\t\"timeout_s=$WATCHDOG_TIMEOUT_S process=$WATCHDOG_PROCESS\"\n\tid=0\n\tn=0\n\tselftest=pending\n\tcalls=0\n\tlongest=0\n\tslow=0\n\tfailed=0\n\tclock\n\tnext_summary=$((now + WATCHDOG_SUMMARY_MS))\n\twhile :; do\n\t\tn=$((n + 1))\n\t\tresult=\"$work/call.$n\"\n\t\tclock\n\t\tstart=$now\n\t\t(\n\t\t\twget -q -T \"$WATCHDOG_TIMEOUT_S\" -O /dev/null \"$WATCHDOG_MONITOR/healthz?js-enabled-only=true\" 2>/dev/null\n\t\t\trc=$?\n\t\t\tclock\n\t\t\techo \"$rc $now\" >\"$result\"\n\t\t) &\n\t\tcjob=$!\n\t\tdumped=\n\t\tdjob=\n\t\tdfile=\n\t\tmarked=\n\t\twhile :; do\n\t\t\tclock\n\t\t\tel=$((now - start))\n\t\t\tif [ ! -e \"$result\" ]; then\n\t\t\t\tif [ -z \"$dumped\" ] && [ \"$el\" -ge \"$WATCHDOG_TRIGGER_MS\" ]; then\n\t\t\t\t\tid=$((id + 1))\n\t\t\t\t\tdumped=$id\n\t\t\t\t\tdfile=\"$work/dump.$id\"\n\t\t\t\t\techo \"watchdog slow call_ms=$el dump=$id\"\n\t\t\t\t\t(\n\t\t\t\t\t\tdump \"$id\" slow \"$el\" >\"$dfile.part\" 2>&1\n\t\t\t\t\t\tmv \"$dfile.part\" \"$dfile\"\n\t\t\t\t\t) &\n\t\t\t\t\tdjob=$!\n\t\t\t\tfi\n\t\t\t\tif [ -z \"$marked\" ] && [ \"$el\" -ge \"$WATCHDOG_STALL_MS\" ]; then\n\t\t\t\t\tmarked=1\n\t\t\t\t\techo \"watchdog stall call_ms=$el dump=$dumped\"\n\t\t\t\tfi\n\t\t\t\tsummary \"$el\"\n\t\t\telse\n\t\t\t\tsummary \"\"\n\t\t\tfi\n\t\t\tif [ -n \"$dfile\" ] && [ -e \"$dfile\" ]; then\n\t\t\t\twait \"$djob\"\n\t\t\t\tcat \"$dfile\"\n\t\t\t\trm -f \"$dfile\"\n\t\t\t\tdfile=\n\t\t\tfi\n\t\t\tif [ -e \"$result\" ] && [ -z \"$dfile\" ]; then\n\t\t\t\tbreak\n\t\t\tfi\n\t\t\tsleep \"$tick\"\n\t\tdone\n\t\twait \"$cjob\"\n\t\trc=\n\t\tend=\n\t\tread -r rc end <\"$result\" || :\n\t\trm -f \"$result\"\n\t\tdigits \"$end\" || end=$now\n\t\tms=$((end - start))\n\t\tcalls=$((calls + 1))\n\t\t[ \"$ms\" -le \"$longest\" ] || longest=$ms\n\t\tstatus=failed\n\t\tif [ \"$rc\" = 0 ]; then\n\t\t\tstatus=ok\n\t\telse\n\t\t\tfailed=$((failed + 1))\n\t\tfi\n\t\tif [ -n \"$dumped\" ]; then\n\t\t\tslow=$((slow + 1))\n\t\t\techo \"watchdog call ended ms=$ms status=$status dump=$dumped\"\n\t\telif [ \"$selftest\" = pending ] && [ \"$status\" = ok ]; then\n\t\t\tselftest=taken\n\t\t\tid=$((id + 1))\n\t\t\techo \"watchdog self-test id=$id\"\n\t\t\t(dump \"$id\" self-test 0)\n\t\tfi\n\t\tsummary \"\"\n\t\twait_until $((start + WATCHDOG_PERIOD_MS))\n\tdone\n}\n\nwhile :; do\n\t(main)\n\techo \"watchdog main loop ended with status $?; it starts again in 10 s\"\n\tsleep 10\ndone\n"
+                ],
+                "env": []
+              }
+            ]
+          }
+        }
+      },
+      "status": {
+        "replicas": 3,
+        "readyReplicas": 3,
+        "updatedReplicas": 3,
+        "availableReplicas": 3,
+        "currentRevision": "envoy-nats-5d6966dc7d",
+        "updateRevision": "envoy-nats-5d6966dc7d",
+        "observedGeneration": 8
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "dispatch-listener-ffffffffff-new00",
+        "namespace": "dispatch",
+        "uid": "00000000-0000-0000-0000-000000000004",
+        "labels": {
+          "app": "dispatch-listener",
+          "topology.kubernetes.io/zone": "us-west1-b",
+          "topology.kubernetes.io/region": "us-west1"
+        }
+      },
+      "spec": {
+        "containers": [
+          {
+            "name": "envoy-listener",
+            "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:ac00a0034882625f315cd1339aa8a5cda6fec901fd9fc1b11a3009dbd60402e4",
+            "env": [
+              {
+                "name": "ENVOY_MACHINE_ID",
+                "value": "machine-c"
+              },
+              {
+                "name": "NATS_URLS",
+                "value": "nats://envoy-hub.envoy.svc.cluster.local:4222"
+              }
+            ]
+          }
+        ]
+      },
+      "status": {
+        "phase": "Running",
+        "containerStatuses": [
+          {
+            "name": "envoy-listener",
+            "ready": true,
+            "restartCount": 0,
+            "image": "sha256:6db75d2a2eca621dc954f217ca4681e1e6c60c24352d01024cfbd540b02e5754",
+            "state": {
+              "running": {
+                "startedAt": "2026-12-12T01:57:48Z"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "dispatch-listener",
+        "namespace": "dispatch",
+        "generation": 23
+      },
+      "spec": {
+        "replicas": 1,
+        "selector": {
+          "matchLabels": {
+            "app": "dispatch-listener"
+          }
+        },
+        "template": {
+          "metadata": {
+            "labels": {
+              "app": "dispatch-listener"
+            }
+          },
+          "spec": {
+            "containers": [
+              {
+                "name": "envoy-listener",
+                "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:ac00a0034882625f315cd1339aa8a5cda6fec901fd9fc1b11a3009dbd60402e4",
+                "env": [
+                  {
+                    "name": "ENVOY_MACHINE_ID",
+                    "value": "machine-c"
+                  },
+                  {
+                    "name": "NATS_URLS",
+                    "value": "nats://envoy-hub.envoy.svc.cluster.local:4222"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "status": {
+        "replicas": 1,
+        "readyReplicas": 1,
+        "updatedReplicas": 1,
+        "availableReplicas": 1,
+        "observedGeneration": 23
+      }
+    }
+  ]
+}

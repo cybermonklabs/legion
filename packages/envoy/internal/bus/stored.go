@@ -452,8 +452,7 @@ func (c *Client) watchForSend(ctx context.Context) (connWatch, error) {
 }
 
 // RequestConfirmedOnConn is RequestConfirmedMsgOnConn of data sent to subject, with no header: the
-// operator's records copy (internal/bus/kvrecords) and the page reads of the key list of a
-// KeyValue no client owns (KeyValue.StoredKeys).
+// page reads of the key list of a KeyValue no client owns (KeyValue.StoredKeys).
 func RequestConfirmedOnConn(ctx context.Context, conn *nats.Conn, subject string, data []byte) (*nats.Msg, error) {
 	return RequestConfirmedMsgOnConn(ctx, conn, &nats.Msg{Subject: subject, Data: data})
 }

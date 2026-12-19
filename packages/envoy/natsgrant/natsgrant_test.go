@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -979,17 +980,17 @@ func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 
 // For the edge: Edge takes a dotted machine id, such as a
 // fully qualified host name, and spells it in its inbox prefix and its receipt family as the
-// listener spells it in its durable (bus.ListenerSpelling): each dot as %2E, so each name is one
-// subject token. An id that holds none of the characters the spelling escapes keeps its prefix
-// byte for byte, so a deployed edge's prefix does not move.
+// listener spells it in its durable (listenerwire.ListenerSpelling): each dot as %2E, so each name
+// is one subject token. An id that holds none of the characters the spelling escapes keeps its
+// prefix byte for byte, so a deployed edge's prefix does not move.
 func TestADottedEdgeMachineIDIsOneTokenInEachEdgeName(t *testing.T) {
 	const id, spelled = "host.example.internal", "host%2Eexample%2Einternal"
 	require.Equal(t, "_INBOX_envoy_edge_"+spelled, natsgrant.EdgeInboxPrefix(id))
 	require.Equal(t, "notifications.envoy.relayreply."+spelled, natsgrant.EdgeRelayReplyPrefix(id))
 	grant := edge(t, id, "PRIV")
 	require.Equal(t, []string{"_INBOX_envoy_edge_" + spelled + ".>", "notifications.envoy.deliver.*", "notifications.envoy.relayreply." + spelled + ".>"}, grant.Subscribe)
-	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+bus.ListenerDurable(id))
-	require.Equal(t, "listener-"+spelled, bus.ListenerDurable(id))
+	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+listenerwire.ListenerDurable(id))
+	require.Equal(t, "listener-"+spelled, listenerwire.ListenerDurable(id))
 	for _, plain := range []string{"m", "example-hub", "edge_a-1", "EDGE"} {
 		require.Equal(t, "_INBOX_envoy_edge_"+plain, natsgrant.EdgeInboxPrefix(plain), "EdgeInboxPrefix(%q)", plain)
 		require.Equal(t, "notifications.envoy.relayreply."+plain, natsgrant.EdgeRelayReplyPrefix(plain), "EdgeRelayReplyPrefix(%q)", plain)
@@ -1022,7 +1023,7 @@ func TestEachEdgeMachineHoldsItsOwnInboxesAndReceipts(t *testing.T) {
 // character '%' (a%2Eb would spell as a.b does). It also refuses what a BROKER_NATS_SERVICES entry
 // refuses (natsgrant.MachineIDToken): a wildcard and an empty id. It takes a dotted id, which the
 // spelling makes one token. It refuses a project list it cannot name: none, which would render the
-// whole consumer and key-value reach serving no project, or one oauthwire.ValidProjects refuses (a
+// whole consumer and key-value reach serving no project, or one projectkeys.Valid refuses (a
 // wildcard here; its own tests read every rule).
 func TestTheEdgeGrantRefusesAMachineOrProjectsItCannotName(t *testing.T) {
 	for _, machineID := range []string{"example hub", "*", ">", "", "a%2Eb"} {
@@ -1041,6 +1042,22 @@ func TestTheEdgeGrantRefusesAMachineOrProjectsItCannotName(t *testing.T) {
 		_, err := natsgrant.Edge("m", projects)
 		require.NoError(t, err, "Edge(m, %q)", projects)
 	}
+}
+
+// Edge serves at most the projects one broker token names, projectkeys.MaxKeys (16): a list of
+// sixteen keys is granted, and a seventeenth is refused naming the bound and building no subject,
+// so an edge listener serves no wider set of projects than its sessions' tokens can name.
+func TestTheEdgeGrantHoldsSixteenProjectsAndRefusesSeventeen(t *testing.T) {
+	t.Parallel()
+	keys := make([]string, 17)
+	for i := range keys {
+		keys[i] = fmt.Sprintf("P%02d", i)
+	}
+	_, err := natsgrant.Edge("m", keys[:16])
+	require.NoError(t, err, "Edge(m, sixteen keys)")
+	grant, err := natsgrant.Edge("m", keys)
+	require.ErrorContains(t, err, "a token names at most 16", "Edge(m, seventeen keys)")
+	require.Equal(t, natsgrant.Permissions{}, grant)
 }
 
 // The edge publishes each of its own lanes and nothing else of the notification topics: no event
@@ -1129,8 +1146,8 @@ func TestTheLastSeenRecordsAreGrantedInTheirOwnBucketAlone(t *testing.T) {
 			for _, subject := range []string{
 				"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.seen.ses_a",
 				"$KV.envoy_listener.seen.ses_a",
-				"$KV.envoy_last_seen.lease." + bus.ListenerDurable(id),
-				"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.lease." + bus.ListenerDurable(id),
+				"$KV.envoy_last_seen.lease." + listenerwire.ListenerDurable(id),
+				"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.lease." + listenerwire.ListenerDurable(id),
 				"$JS.API.STREAM.MSG.GET.KV_envoy_last_seen",
 				"$JS.API.CONSUMER.CREATE.KV_envoy_last_seen.watch",
 				"$JS.API.STREAM.PURGE.KV_envoy_last_seen",
@@ -1238,22 +1255,23 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 	frontier, err := natsgrant.ProofFrontier([]string{"EX"})
 	require.NoError(t, err)
 	grants := map[string]natsgrant.Permissions{
-		"SessionPattern()":    natsgrant.SessionPattern(),
-		"Session(ses_a)":      session,
-		"Daemon()":            natsgrant.Daemon(),
-		"Measure()":           natsgrant.Measure(),
-		"JSRead()":            natsgrant.JSRead(),
-		"ProofFrontier(EX)":   frontier,
-		"StepDown()":          natsgrant.StepDown(),
-		"OSSVFind()":          natsgrant.OSSVFind(),
-		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),
-		"Topology()":          natsgrant.Topology(),
-		"ClickHouse()":        natsgrant.ClickHouse(),
-		"ConsumerAge()":       natsgrant.ConsumerAge(),
-		"HoldProbe()":         natsgrant.HoldProbe(),
-		"Operator(released)":  natsgrant.Operator(natsgrant.OperatorPhaseReleased),
-		"Operator(prepare)":   natsgrant.Operator(natsgrant.OperatorPhasePrepare),
-		"Operator(held)":      natsgrant.Operator(natsgrant.OperatorPhaseHeld),
+		"SessionPattern()":       natsgrant.SessionPattern(),
+		"Session(ses_a)":         session,
+		"Daemon()":               natsgrant.Daemon(),
+		"Measure()":              natsgrant.Measure(),
+		"JSRead()":               natsgrant.JSRead(),
+		"ProofFrontier(EX)":      frontier,
+		"StepDown()":             natsgrant.StepDown(),
+		"OSSVFind()":             natsgrant.OSSVFind(),
+		"OSSVFindConsumers()":    natsgrant.OSSVFindConsumers(),
+		"Topology()":             natsgrant.Topology(),
+		"ClickHouse()":           natsgrant.ClickHouse(),
+		"ConsumerAge()":          natsgrant.ConsumerAge(),
+		"HoldProbe()":            natsgrant.HoldProbe(),
+		"Operator(released)":     natsgrant.Operator(natsgrant.OperatorPhaseReleased),
+		"Operator(prepare)":      natsgrant.Operator(natsgrant.OperatorPhasePrepare),
+		"Operator(held)":         natsgrant.Operator(natsgrant.OperatorPhaseHeld),
+		"DispatchOfAnyMachine()": natsgrant.DispatchOfAnyMachine(),
 	}
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
 		grants["Listener("+id+")"] = natsgrant.Listener(id)
@@ -1352,7 +1370,7 @@ func TestEachGrantThatCanSourceTheRevisionsStreamNamesTheCutThatRemovesIt(t *tes
 		cut  = "dispatch://INFRA-8495's cut in production; dispatch://INFRA-7052's task s-grant-cut in natsgrant"
 		kept = "no cut: after it the held operator alone makes and changes a stream, inside a writer hold, and R7 excepts it"
 	)
-	want := map[string]string{"Operator(held)": kept}
+	want := map[string]string{"Operator(held)": kept, "DispatchOfAnyMachine()": cut}
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
 		for _, grant := range []string{"Listener", "WebhookListener", "WebhookListenerHost", "ListenerHost", "Dispatch", "Host"} {
 			want[grant+"("+id+")"] = cut
@@ -1570,7 +1588,7 @@ func TestOnlyWritePathAndReadGrantsHoldStreamNames(t *testing.T) {
 	for name, grant := range grantTable(t) {
 		fn, _, _ := strings.Cut(name, "(")
 		want := fn == "Listener" || fn == "ListenerHost" || fn == "WebhookListener" ||
-			fn == "WebhookListenerHost" || fn == "Edge" || fn == "Dispatch" || fn == "Host" ||
+			fn == "WebhookListenerHost" || fn == "Edge" || fn == "Dispatch" || fn == "DispatchOfAnyMachine" || fn == "Host" ||
 			fn == "Measure" || fn == "JSRead" || name == "Operator(held)"
 		require.Equal(t, want, admits(grant.Publish, streamNames), "%s publish reach of %s", name, streamNames)
 	}

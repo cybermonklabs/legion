@@ -40,11 +40,6 @@ func (r *standInReader) NextStoredMessage(ctx context.Context, _ string, _ uint6
 	return bus.StoredMessage{}, ctx.Err()
 }
 
-// A repeat whose read of the stored copy does not answer within the request's budget is the
-// stored-copy 503: Retry-After 1, no envelope, the read's own reason after the prefix, recorded
-// stored_copy_unreadable, and the request's envelope untouched. The stream's duplicate verdict is
-// stood in for, and so is the read, which answers nothing until the request's budget ends. The
-// control is the same verdict with a read that answers the copy at once, which is the answer.
 func TestARepeatWhoseCopyReadDoesNotAnswerAnswers503(t *testing.T) {
 	t.Parallel()
 	const seq = 7
@@ -88,8 +83,20 @@ func TestARepeatWhoseCopyReadDoesNotAnswerAnswers503(t *testing.T) {
 		if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" {
 			t.Fatalf("a read that did not answer was answered %d with Retry-After %q, want 503 with 1; body %s", recorder.Code, recorder.Header().Get("Retry-After"), body)
 		}
-		if !strings.Contains(body, storedCopyUnreadablePrefix+": read sequence 7 of notifications.team.slow-read: context deadline exceeded") || strings.Contains(body, `"event_id"`) {
-			t.Fatalf("a read that did not answer was answered %s, want the stored-copy error naming the read's deadline once, and no envelope", body)
+		var answer map[string]json.RawMessage
+		if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+			t.Fatal(err)
+		}
+		var detail string
+		if err := json.Unmarshal(answer["error"], &detail); err != nil {
+			t.Fatal(err)
+		}
+		cause := context.DeadlineExceeded.Error()
+		if !strings.HasPrefix(detail, storedCopyUnreadablePrefix+": ") || strings.Count(detail, cause) != 1 || strings.Contains(detail, errStoredCopyUnread.Error()) {
+			t.Fatalf("the stored-copy answer lost its prefix or read cause, repeated the cause, or exposed the sentinel: %q", detail)
+		}
+		if _, hasEnvelope := answer["event_id"]; hasEnvelope {
+			t.Fatalf("a read that did not answer returned an envelope: %s", body)
 		}
 		lines := linesIn(logs.String(), "listener publish", nil)
 		if len(lines) != 1 || lines[0]["outcome"] != string(outcomeStoredCopyUnreadable) {

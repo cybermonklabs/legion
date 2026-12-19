@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/serviceboot"
 )
 
 // defaultKeepInterval is the keeper's period (keep): how long, at most, a stream or bucket a
@@ -141,7 +142,7 @@ func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, buckets []strin
 // so a pass the connection dropped under logs `bus: NATS is reconnecting`, not nats.go's own
 // refusal.
 func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
-	ctx, cancel := c.untilStopped()
+	ctx, cancel := serviceboot.FromStop(context.Background(), c.stopCh)
 	defer cancel()
 	defaultsAnUnsetCap, err := c.connectedDefaultsAnUnsetCap(ctx, c.Connection())
 	js := c.JS()

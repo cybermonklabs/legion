@@ -6,7 +6,11 @@
 
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { PROJECT_KEY_PATTERN, PROJECT_KEY_RULE } from "@legion/contracts/dispatch-tools";
+import {
+  MAX_PROJECT_KEYS,
+  PROJECT_KEY_PATTERN,
+  PROJECT_KEY_RULE,
+} from "@legion/contracts/dispatch-tools";
 import { isHttpUrl } from "@legion/contracts/log-text";
 import { DeviceLoginIdentity, deviceLoginSessionName } from "./device-login";
 import { DEVICE_LOGIN_FILE_VAR, deviceLoginFile } from "./device-login-file";
@@ -64,8 +68,6 @@ export const SESSION_VAR = "AGENT_SECRETS_SESSION";
  *  trade asks the broker to name in its token ({@link tradeProjects}; Go's `ProjectsVar`). The
  *  broker names only projects the person may see. */
 export const PROJECTS_VAR = "AGENT_SECRETS_PROJECTS";
-/** The most projects one token names (`oauthwire.MaxProjects`). */
-export const MAX_PROJECTS = 16;
 /** The workload identity pool provider an external credential is traded at, the full
  *  `//iam.googleapis.com/projects/…` resource name (Go's `PoolAudienceVar`). */
 export const POOL_AUDIENCE_VAR = "AGENT_SECRETS_POOL_AUDIENCE";
@@ -219,19 +221,19 @@ export function tradeSession(env: BrokerEnvironment, own = ""): string {
 /**
  * The projects a person's trade asks for: {@link PROJECTS_VAR}, project keys separated by white
  * space, answered sorted and each once, and empty when it is blank. A value that is no list — a
- * key that is not a project key, a key named twice, more than {@link MAX_PROJECTS} — throws
+ * key that is not a project key, a key named twice, more than {@link MAX_PROJECT_KEYS} — throws
  * naming the variable, so a session never trades for fewer projects than it was started with.
  * The Go client reads the same variable by the same grammar
  * (`packages/envoy/internal/cipherclient/environment.go`, `TradeProjects`, through
- * `oauthwire.ParseProjects`).
+ * `projectkeys.Parse`).
  */
 export function tradeProjects(env: BrokerEnvironment): string[] {
   const keys = value(env, PROJECTS_VAR)
     .split(/\s+/)
     .filter((key) => key !== "");
-  if (keys.length > MAX_PROJECTS) {
+  if (keys.length > MAX_PROJECT_KEYS) {
     throw new Error(
-      `${PROJECTS_VAR}: ${keys.length} projects are named, and a token names at most ${MAX_PROJECTS}`
+      `${PROJECTS_VAR}: ${keys.length} projects are named, and a token names at most ${MAX_PROJECT_KEYS}`
     );
   }
   for (const key of keys) {

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // The listener's starts of the stream here go through listenerStreamOptions over the settings
@@ -87,7 +88,7 @@ func TestRaisingTheStreamMovesTheListenersDurableToThreeCopies(t *testing.T) {
 	js := cluster.JetStream(t)
 	first := listenerSettings(t, cluster.URLs(), nil)
 	client := startListenerStream(t, first)
-	durable := bus.ListenerDurable(first.MachineID)
+	durable := listenerwire.ListenerDurable(first.MachineID)
 	// The bind is the listener's own (bindListenerDurable, main.go), at its deadline and at an
 	// interval of 10 ms this test passes, rather than the single attempt startListenerSubscription
 	// makes: a lookup of the durable is answered by whichever member of the cluster the client is

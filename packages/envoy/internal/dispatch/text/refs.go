@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/projectkeys"
 )
 
 // referenceEnd is every character that ends a reference: whitespace (the Unicode space separators
@@ -48,7 +50,6 @@ var issueKeyPattern = regexp.MustCompile(`^` + IssueKeyShape + `$`)
 // IsIssueKey reports whether key is a whole issue key as Dispatch writes one (IssueKeyShape).
 func IsIssueKey(key string) bool { return issueKeyPattern.MatchString(key) }
 
-var projectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
 var artifactSlugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
 // versionPattern is a document version as a reference writes one: a positive decimal, with no sign
@@ -433,7 +434,7 @@ func parseDispatch(value string) (Ref, bool) {
 	if ref, ok, addressed := parseStoreAddress(key, tail); addressed {
 		return ref, ok
 	}
-	if !projectKeyPattern.MatchString(key) || !found {
+	if !projectkeys.ValidKey(key) || !found {
 		return Ref{}, false
 	}
 	if id, ok := strings.CutPrefix(tail, "component/"); ok {
@@ -802,7 +803,7 @@ func parseServer(raw string, origins Origins) (Ref, bool) {
 		return agentArtifactPage(parts[1], parts[3], query)
 	}
 	if len(parts) != 4 || parts[0] != "projects" || parts[2] != "documents" ||
-		!projectKeyPattern.MatchString(parts[1]) {
+		!projectkeys.ValidKey(parts[1]) {
 		return Ref{}, false
 	}
 	slug, err := url.PathUnescape(parts[3])

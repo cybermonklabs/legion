@@ -838,8 +838,8 @@ func edgeShownTopics(repositories *edgeRepositories, projects []string, sessionI
 const listenerLanePrefix = bus.NotificationTopicPrefix + "envoy."
 
 // ownAgentSubject reports whether topic is sessionID's own agent subject in either form: the old
-// form, the new form under every project (contracts.CanonicalTopic writes it with a wildcard), or
-// the new form under one of projects.
+// form, or the new form under every project (contracts.CanonicalTopic writes it with a wildcard),
+// under no project (contracts.NoProject) or under one of projects.
 func ownAgentSubject(sessionID string, projects []string, topic string) bool {
 	if topic == contracts.LegacyAgentSubject(sessionID) {
 		return true
@@ -849,7 +849,7 @@ func ownAgentSubject(sessionID string, projects []string, topic string) bool {
 		return false
 	}
 	project, target, found := strings.Cut(rest, ".")
-	return found && target == sessionID && (project == "*" || slices.Contains(projects, project))
+	return found && target == sessionID && (project == "*" || project == contracts.NoProject || slices.Contains(projects, project))
 }
 
 // edgePublishRefusal is the edge's publish rule, or nil: a session at the edge publishes only a

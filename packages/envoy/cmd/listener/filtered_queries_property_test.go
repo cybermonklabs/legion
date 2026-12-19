@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -74,7 +73,7 @@ var (
 // In each case GET /v1/interests/?subject= answers, row for row in session id order, every row the
 // walk wrote that a scan finds following the subject, each narrowed to the topics the scan finds,
 // in their stored spelling and order: a topic follows when one of its forms (contracts.TopicForms)
-// matches the subject as given under routing.Match, which is the rule the route narrows by
+// matches the subject as given under listenerwire.Match, which is the rule the route narrows by
 // (store.MatchingTopics) restated, not called. Each row's last_seen is the session's last
 // registration stamp, which the walk records as it registers (filteredQueryWalk.register), and the
 // whole list (GET /v1/interests/) holds exactly the rows the walk wrote, each with that last_seen.
@@ -544,13 +543,13 @@ func (w *filteredQueryWalk) held() []listenerwire.InterestRow {
 
 // scan is what GET /v1/interests/?subject= answers for subject, by a scan of every row the walk
 // holds (held): the rows with a topic one of whose forms (contracts.TopicForms) matches subject
-// under routing.Match, each with only those topics, in their stored order.
+// under listenerwire.Match, each with only those topics, in their stored order.
 func (w *filteredQueryWalk) scan(subject string) []listenerwire.InterestRow {
 	want := []listenerwire.InterestRow{}
 	for _, row := range w.held() {
 		topics := []string{}
 		for _, topic := range row.Topics {
-			if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, subject) }) {
+			if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return listenerwire.Match(form, subject) }) {
 				topics = append(topics, topic)
 			}
 		}

@@ -648,18 +648,6 @@
     "Source": "INFRA-8447"
   },
   {
-    "Package": "internal/bus/kvrecords",
-    "Function": "request",
-    "Helper": "RequestConfirmedOnConn",
-    "Calls": 1,
-    "RecoversIn": "kvrecords.Write; ends the copy walk and writes nothing",
-    "Kind": "read",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/bus/kvrecords.TestARecordsCopyWhoseReplyTheDropLostEndsAtTheDrop",
-    "Source": "INFRA-8447"
-  },
-  {
     "Package": "internal/cistore",
     "Function": "Store.casRecord",
     "Helper": "KeyValue.Get",

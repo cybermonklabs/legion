@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -97,7 +98,7 @@ func newDurableForcedRig(t *testing.T, topo forcedorder.Topology) *durableForced
 	if servers.Cluster != nil {
 		servers.Cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, durableSelectionStream)
 	}
-	return &durableForcedRig{Servers: servers, client: client, conn: conn, durable: bus.ListenerDurable("forced-" + id.New())}
+	return &durableForcedRig{Servers: servers, client: client, conn: conn, durable: listenerwire.ListenerDurable("forced-" + id.New())}
 }
 
 func (r *durableForcedRig) js(t *testing.T) natsgo.JetStreamContext {

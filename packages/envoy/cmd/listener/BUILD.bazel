@@ -92,6 +92,7 @@ go_library(
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/projectkeys",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/roles",
@@ -342,6 +343,8 @@ go_test(
         "edge_live_test.go",
         "edge_mode_test.go",
         "edge_nats_test.go",
+        "edge_no_project_process_test.go",
+        "edge_no_project_test.go",
         "edge_proof_retry_test.go",
         "edge_record_binding_test.go",
         "edge_record_renewal_test.go",
@@ -367,6 +370,7 @@ go_test(
         "forced_order_test.go",
         "frame_fields_test.go",
         "full_stream_answer_test.go",
+        "handover_forms_test.go",
         "healthz_close_ping_test.go",
         "healthz_hook_stall_test.go",
         "healthz_jetstream_stall_test.go",
@@ -395,6 +399,7 @@ go_test(
         "known_session_test.go",
         "left_out_cache_test.go",
         "legacy_record_test.go",
+        "legacy_subjects_log_test.go",
         "legacy_subjects_route_test.go",
         "legion_agents_test.go",
         "legion_agents_unreadable_test.go",
@@ -467,6 +472,7 @@ go_test(
         "refilling_test.go",
         "register_stores_moved_test.go",
         "registration_budget_test.go",
+        "registration_forms_test.go",
         "registration_known_record_test.go",
         "registration_left_out_log_test.go",
         "registration_loss_test.go",
@@ -475,6 +481,7 @@ go_test(
         "relay_socket_caller_test.go",
         "relay_socket_fixture_test.go",
         "relay_socket_fragments_test.go",
+        "relay_socket_gauge_test.go",
         "relay_socket_live_test.go",
         "relay_socket_reconnect_test.go",
         "relay_socket_test.go",
@@ -486,6 +493,7 @@ go_test(
         "repeat_answer_test.go",
         "replicated_conflict_test.go",
         "restart_test.go",
+        "retirement_surfaces_test.go",
         "rig_helpers_test.go",
         "role_acts_read_the_record_test.go",
         "role_claim_copy_behind_test.go",
@@ -569,6 +577,7 @@ go_test(
         "self_health_role_lane_order_test.go",
         "self_health_role_lane_test.go",
         "send_maybe_stored_test.go",
+        "send_project_test.go",
         "send_request_bound_test.go",
         "send_role_no_source_test.go",
         "send_role_repeat_test.go",
@@ -637,6 +646,7 @@ go_test(
         "stopped_agent_thread_reply_test.go",
         "stored_copy_answer_test.go",
         "stored_copy_edges_test.go",
+        "stored_copy_forms_test.go",
         "stream_read_lost_test.go",
         "stream_replicas_test.go",
         "subject_not_deployed_routes_test.go",
@@ -680,10 +690,13 @@ go_test(
         "//packages/contracts:fixtures/dispatch-targeted-delivery.json",  # keep
         "//packages/contracts:fixtures/envoy-session-no-interests.json",  # keep
         "//packages/contracts:fixtures/legion-wake-envelopes.json",  # keep
+        "//packages/contracts:fixtures/subject-project.json",  # keep
         "//packages/envoy/infra/gcp:clusteredhub_listener.go",  # keep
         "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",  # keep
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
+        # TestTheRetirementManifestNamesEveryV1Route reads the retirement reader's surfaces.
+        "//packages/envoy/scripts:lib/listener-retirement-surfaces.json",  # keep
         # TestTheListenerStartEndsAtTheCredentialBound walks every Go file of packages/envoy for
         # the callers of bus.WithCredentialWait.
         "//packages/envoy:tree",  # keep
@@ -755,10 +768,10 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/projectkeys",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/roles",
-        "//packages/envoy/internal/routing",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/shapetest",
         "//packages/envoy/internal/store",

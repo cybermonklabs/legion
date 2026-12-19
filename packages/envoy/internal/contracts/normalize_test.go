@@ -2068,6 +2068,87 @@ func TestGithubEnvelopesDefaultBranchWorkflowCopyPastTheSubjectBoundIsLoggedAndD
 	}
 }
 
+// Each line normalization writes is one slog record: its message says what happened and each value
+// is an attribute of its own, so Dispatch's handler writes fields a query selects by name, and the
+// listener's text line keeps its words. A copy or a check run that cannot be published is a
+// warning; a suite left out by the rule for whose suites hold a head is information.
+func TestANormalizeWarningIsAStructuredRecord(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs
+	// meanwhile (logtest.SetDefault).
+	file := strings.Repeat("a", SubjectMaxBytes+1-len(GithubDefaultBranchWorkflowSubject("cybermonklabs", "legion", "", "completed", "schedule")))
+	suite := func(app float64) map[string]any {
+		return map[string]any{
+			"action":     "completed",
+			"repository": map[string]any{"full_name": "sjawhar/legion", "name": "legion", "owner": map[string]any{"login": "sjawhar"}},
+			"check_suite": map[string]any{
+				"id": float64(901), "status": "completed", "conclusion": "success", "head_sha": "deadbeef",
+				"app": map[string]any{"id": app}, "pull_requests": []any{map[string]any{"number": 42}},
+			},
+		}
+	}
+	suiteAttrs := map[string]string{"suite": "901", "app_id": "900", "action": "completed", "repo": "sjawhar/legion", "sha": "deadbeef", "pr": "42"}
+	for _, row := range []struct {
+		name    string
+		write   func(t *testing.T)
+		level   slog.Level
+		message string
+		attrs   map[string]string
+	}{
+		{
+			name: "a default-branch copy past the subject limit",
+			write: func(t *testing.T) {
+				body := githubFixture(t, "workflow-run-default-branch-schedule")
+				mapValue(body["workflow_run"])["path"] = ".github/workflows/" + file
+				workflowRunEnvelopes(body)
+			},
+			level:   slog.LevelWarn,
+			message: "github default branch workflow copy dropped: its subject is past the subject limit",
+			attrs: map[string]string{
+				"repo": "cybermonklabs/legion", "run_id": "46014564776", "workflow": first(file, 100), "event": "schedule",
+				"subject_bytes": fmt.Sprint(SubjectMaxBytes + 1), "subject_max_bytes": fmt.Sprint(SubjectMaxBytes),
+			},
+		},
+		{
+			name:    "the verdict App's own check suite",
+			write:   func(*testing.T) { GithubCIObservations("check_suite", suite(900), "900") },
+			level:   slog.LevelInfo,
+			message: "ci: left out the verdict App's own check suite",
+			attrs:   suiteAttrs,
+		},
+		{
+			name:    "a check suite whose App cannot hold a head",
+			write:   func(*testing.T) { GithubCIObservations("check_suite", suite(900), "") },
+			level:   slog.LevelInfo,
+			message: "ci: left out a check suite whose App cannot hold a head",
+			attrs:   suiteAttrs,
+		},
+		{
+			name: "a check run whose id is no id",
+			write: func(*testing.T) {
+				GithubCIObservation("check_run", map[string]any{"id": "not-an-id", "name": "build", "head_sha": "deadbeef"}, "sjawhar", "legion", "42")
+			},
+			level:   slog.LevelWarn,
+			message: "github ci check run skipped: invalid id",
+			attrs:   map[string]string{"id": "not-an-id"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			recorder := &logtest.Recorder{}
+			logtest.SetDefault(t, recorder)
+			row.write(t)
+			records := recorder.Records()
+			if len(records) != 1 {
+				t.Fatalf("logged %d records, want one: %v", len(records), records)
+			}
+			attrs := map[string]string{}
+			records[0].Attrs(func(a slog.Attr) bool { attrs[a.Key] = a.Value.String(); return true })
+			if records[0].Level != row.level || records[0].Message != row.message || !maps.Equal(attrs, row.attrs) {
+				t.Errorf("logged %s %q %v, want %s %q %v", records[0].Level, records[0].Message, attrs, row.level, row.message, row.attrs)
+			}
+		})
+	}
+}
+
 // topicLengths is each topic's length in bytes, for a failure that would otherwise print topics of
 // thousands of bytes.
 func topicLengths(topics []string) []int {

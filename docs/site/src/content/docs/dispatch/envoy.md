@@ -374,6 +374,15 @@ receives each event in either form, whichever form it subscribed with. A subscri
 claim that names the form without the project is kept as written and answered with a warning that
 names the new form; nothing is refused for it yet.
 
+A send (`POST /v1/messages/send`) may name `project`, a project key or `_` for no project: the
+listener then stores the message on `notifications.agent.<project>.<session_id>`, once the NATS
+grant of the request's credential publishes that subject (Dispatch's principal holds Dispatch's
+grant, a broker token its session's). A project the grant does not publish under is refused `403`
+`project_not_granted` naming `project`, a value that is neither a key nor `_` is `400`, and a
+caller with no grant is refused. A send that names no project is stored in the old form, and no
+project is ever read from its payload or its caller. Either way the message keeps the
+publication id of the old form, so a retry in the other form stores no second copy.
+
 A publish to a role through the API resolves the role's holder, waits for the stream to store the
 forward to it, and answers `200` naming the holder and its `holder_state`. If no live session
 holds the role and no daemon takes a handoff, the listener can keep an eligible message for one

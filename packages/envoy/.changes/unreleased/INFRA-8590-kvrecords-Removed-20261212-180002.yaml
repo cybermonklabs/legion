@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  `internal/bus/kvrecords`, the signed records-only copy of `KV_envoy_session_consumers`, and
+  `signedrecord.RecordsManifest`, which no program used. The released NATS operator still reads
+  every stored message of that bucket with its sequence, subject, time, headers and data.
+time: 2026-12-12T18:00:02Z
+custom:
+    Issue: INFRA-8590-kvrecords

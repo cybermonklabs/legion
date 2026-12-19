@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 )
 
 // projectListQuery counts every project's open asks in one grouped read, in place of a subquery
@@ -141,7 +142,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	input.Key = strings.TrimSpace(input.Key)
 	input.Name = strings.TrimSpace(input.Name)
-	if !projectKeyPattern.MatchString(input.Key) {
+	if !projectkeys.ValidKey(input.Key) {
 		writeError(w, r, apicode.InvalidProject, projectKeyProblem("key", input.Key))
 		return createdProject{}, false
 	}

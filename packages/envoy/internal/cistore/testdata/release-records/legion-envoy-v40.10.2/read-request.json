@@ -1,0 +1,56 @@
+{
+  "tag": "legion-envoy-v40.10.2",
+  "commit": "8f73174a44e836a0066431b307f4b23b5ca20031",
+  "command": "bash packages/envoy/scripts/capture-release-records.sh --tag legion-envoy-v40.10.2 --out <dir>",
+  "record": "read-request",
+  "cases": [
+    {
+      "name": "request",
+      "key": "read.octo-org.octo-repo.pr43.89abcdef0123456789abcdef0123456789abcdef",
+      "bytes": "{\"kind\":\"read\",\"owner\":\"octo-org\",\"repo\":\"octo-repo\",\"number\":\"43\",\"sha\":\"89abcdef0123456789abcdef0123456789abcdef\"}",
+      "reading": {
+        "fields": {
+          "Kind": "read",
+          "Number": "43",
+          "Owner": "octo-org",
+          "Repo": "octo-repo",
+          "SHA": "89abcdef0123456789abcdef0123456789abcdef"
+        },
+        "derived": {
+          "names_its_key": true
+        }
+      },
+      "paths": [
+        "Kind",
+        "Number",
+        "Owner",
+        "Repo",
+        "SHA"
+      ]
+    },
+    {
+      "name": "unknown-field",
+      "key": "read.octo-org.octo-repo.pr43.89abcdef0123456789abcdef0123456789abcdef",
+      "bytes": "{\"kind\":\"read\",\"later_release_field\":{\"held\":\"by a later release\"},\"number\":\"43\",\"owner\":\"octo-org\",\"repo\":\"octo-repo\",\"sha\":\"89abcdef0123456789abcdef0123456789abcdef\"}",
+      "reading": {
+        "fields": {
+          "Kind": "read",
+          "Number": "43",
+          "Owner": "octo-org",
+          "Repo": "octo-repo",
+          "SHA": "89abcdef0123456789abcdef0123456789abcdef"
+        },
+        "derived": {
+          "names_its_key": true
+        }
+      },
+      "paths": [
+        "Kind",
+        "Number",
+        "Owner",
+        "Repo",
+        "SHA"
+      ]
+    }
+  ]
+}

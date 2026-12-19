@@ -161,6 +161,7 @@ type listenerSendBody struct {
 	IdempotencyKey string          `json:"idempotency_key"`
 	Urgency        string          `json:"urgency"`
 	ExpectsReply   json.RawMessage `json:"expects_reply"`
+	Project        *string         `json:"project"`
 }
 
 // storedBy is the envelope the listener's send route stores for body (cmd/listener sendHandler),
@@ -171,7 +172,11 @@ func (body listenerSendBody) storedBy(t *testing.T, got contracts.Envelope) cont
 	if err != nil {
 		t.Fatalf("the send's expects_reply %s: %v", body.ExpectsReply, err)
 	}
-	want := contracts.AgentSendEnvelope(body.TargetSession, body.IdempotencyKey, contracts.Message{
+	project := ""
+	if body.Project != nil {
+		project = *body.Project
+	}
+	want := contracts.AgentSendEnvelope(body.TargetSession, project, body.IdempotencyKey, contracts.Message{
 		Source: body.Source, Text: body.Message, Payload: body.Payload, Urgency: body.Urgency, ExpectsReply: expectsReply,
 	})
 	want.EventID, want.SourceEventID, want.IssuedAt, want.TraceID = got.EventID, got.SourceEventID, got.IssuedAt, got.TraceID
@@ -440,6 +445,9 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 				len(published), len(asked))
 		}
 		assertQueuedEnvelope(t, published[0], "s1", message, 1, "btw")
+		if project := asked[len(asked)-1].Project; project != nil {
+			t.Fatalf("Dispatch's send named project %q; until dispatch://INFRA-7349 its sends and its queued copy name none", *project)
+		}
 		if want := asked[len(asked)-1].storedBy(t, published[0]); !reflect.DeepEqual(published[0], want) {
 			t.Fatalf("queued envelope = %#v, want the one the listener stores for Dispatch's own send %#v", published[0], want)
 		}

@@ -1,5 +1,8 @@
 package textcheck
 
+//ci:reads packages/envoy/cmd/dispatch/**/*.go !**/*_test.go !**/testdata/** TestNoReaderBypassesTheSettingsTable environmentReads walks the dispatch command
+//ci:reads packages/envoy/internal/dispatch/**/*.go !**/*_test.go !**/testdata/** TestNoReaderBypassesTheSettingsTable environmentReads walks Dispatch's packages
+
 import (
 	"fmt"
 	"go/ast"
@@ -154,21 +157,71 @@ func writeFile(t *testing.T, name, contents string) string {
 	return path
 }
 
-// Dispatch reads its environment in one place: processSettings, over the settings table. Any
-// other reference to the process environment under cmd/dispatch or internal/dispatch is a reader
-// the table, `envoy-dispatch settings` and the generated configuration reference do not list, but
-// a test-support package's (testSupport), which only test files import.
+// settingsRow is one program of TestNoReaderBypassesTheSettingsTable: the roots its source is under
+// and its one environment read, its settings table's. The test's Bazel data holds each row's roots.
+type settingsRow struct {
+	name           string
+	roots, allowed []string
+}
+
+// settingsRows are the programs that read their environment in one place, over a settings table.
+// Dispatch's is processSettings: `envoy-dispatch settings` and the generated configuration
+// reference list the table's rows.
+var settingsRows = []settingsRow{
+	{"dispatch", []string{"../../cmd/dispatch", "../dispatch"}, []string{"../../cmd/dispatch/settings.go os.LookupEnv"}},
+}
+
+// settingsFaults is what TestNoReaderBypassesTheSettingsTable finds of a program whose source is
+// under roots and whose one environment read is allowed: its environment reads when they are other
+// than allowed, and its non-test files that import a test-support package (testSupport).
+func settingsFaults(roots, allowed []string) ([]string, error) {
+	reads, supportImporters, err := environmentReads(roots...)
+	if err != nil {
+		return nil, err
+	}
+	var faults []string
+	if !slices.Equal(reads, allowed) {
+		faults = append(faults, fmt.Sprintf("environment reads outside the settings table: %q, want only %q. Add the variable as a row of the program's settings table and hand its reader the value", reads, allowed))
+	}
+	if len(supportImporters) > 0 {
+		faults = append(faults, fmt.Sprintf("non-test files import a test-support package (%s), which reads the environment outside the settings table: %q", strings.Join(slices.Sorted(maps.Keys(testSupport)), ", "), supportImporters))
+	}
+	return faults, nil
+}
+
+// Each program reads its environment at one entry point, before its settings table, and its
+// packages receive validated values, never an environment reader of their own. A test-support
+// package reads the environment for itself, so only test files import one.
 func TestNoReaderBypassesTheSettingsTable(t *testing.T) {
 	t.Parallel()
-	reads, supportImporters, err := environmentReads(filepath.Join("..", "..", "cmd", "dispatch"), filepath.Join("..", "dispatch"))
+	for _, row := range settingsRows {
+		t.Run(row.name, func(t *testing.T) {
+			faults, err := settingsFaults(row.roots, row.allowed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, fault := range faults {
+				t.Error(fault)
+			}
+		})
+	}
+}
+
+// A row that leaves out its program's read site finds that read: the dispatch row with nothing
+// allowed finds Dispatch's settings read, so a read no row allows fails the table.
+func TestARowWithoutItsReadSiteFindsTheRead(t *testing.T) {
+	t.Parallel()
+	index := slices.IndexFunc(settingsRows, func(row settingsRow) bool { return row.name == "dispatch" })
+	if index < 0 {
+		t.Fatalf("the settings table %v has no dispatch row", settingsRows)
+	}
+	dispatch := settingsRows[index]
+	faults, err := settingsFaults(dispatch.roots, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"../../cmd/dispatch/settings.go os.LookupEnv"}; !slices.Equal(reads, want) {
-		t.Errorf("environment reads outside the settings table: %q, want only %q (processSettings). Add the variable as a row of the settings table in cmd/dispatch/settings_<feature>.go and hand its reader the value", reads, want)
-	}
-	if len(supportImporters) > 0 {
-		t.Errorf("non-test files import a test-support package (%s), which reads the environment outside the settings table: %q", strings.Join(slices.Sorted(maps.Keys(testSupport)), ", "), supportImporters)
+	if len(faults) != 1 || !strings.Contains(faults[0], dispatch.allowed[0]) {
+		t.Errorf("the dispatch row with no read site found %q, want one fault naming %s", faults, dispatch.allowed[0])
 	}
 }
 

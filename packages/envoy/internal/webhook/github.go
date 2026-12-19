@@ -21,15 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/verify"
 )
 
-// githubEvent returns true for event types where sender logging and bot filtering apply.
-func githubEvent(event string) bool {
-	switch event {
-	case "issue_comment", "pull_request_review_comment", "pull_request_review":
-		return true
-	}
-	return false
-}
-
 // githubSenderField extracts a string field from the sender map.
 func githubSenderField(payload map[string]any, field string) string {
 	sender, ok := payload["sender"].(map[string]any)
@@ -168,7 +159,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// quoted (%q): the github sender line target_type, target_id and delivery, the github
 		// published line target_id, delivery and the key built from the delivery, and the github
 		// mention detected line delivery. A value holding a space or an `=` adds no field.
-		if githubEvent(event) {
+		if contracts.GithubCommentEvent(event) {
 			log.Printf("github sender login=%s type=%s target_type=%q target_id=%q delivery=%q event=%s",
 				githubSenderField(payload, "login"),
 				githubSenderField(payload, "type"),
@@ -278,7 +269,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// Only a comment or a review that mentions the trigger is published more than once for
 		// its mention (contracts.GithubEnvelopes); a workflow run of the default branch is
 		// published twice too, for its default-branch copy, and mentions nobody.
-		if len(items) > 1 && githubEvent(event) {
+		if len(items) > 1 && contracts.GithubCommentEvent(event) {
 			log.Printf("github mention detected delivery=%q trigger=%s", delivery, strings.TrimSpace(trigger))
 		}
 		w.WriteHeader(http.StatusOK)

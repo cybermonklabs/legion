@@ -113,6 +113,16 @@ harness_test(
     tags = ["x86_64"],
 )
 
+# Job test-x86_64: the argument test for capture-release-records.sh (a stand-in go records any call;
+# no archive or build).
+harness_test(
+    name = "capture_release_records_test",
+    src = "capture-release-records.test.sh",
+    data = [":files"],
+    deadline = 900,
+    tags = ["x86_64"],
+)
+
 # Job test-x86_64: the corpus copy's launch and stopped-container refusal, with stand-in storage and
 # Docker commands.
 harness_test(
@@ -224,6 +234,16 @@ harness_test(
     tags = ["x86_64"],
 )
 
+# Job test-x86_64: the chain test for legacy-subjects-chain.sh (fakes legacy-subjects-gate.sh,
+# dispatch and date; no cluster or Dispatch issue).
+harness_test(
+    name = "legacy_subjects_chain_test",
+    src = "legacy-subjects-chain.test.sh",
+    data = [":files"],
+    deadline = 900,
+    tags = ["x86_64"],
+)
+
 # Job test-x86_64: the verdict test for legacy-subjects-gate.sh (fakes kubectl, curl and nats; no
 # cluster or bus): harness.sh runs each group that --groups prints, over two shards. A case reads
 # the hub's authorization callout golden of infra/core.
@@ -250,11 +270,40 @@ harness_test(
     tags = ["x86_64"],
 )
 
+# Job test-x86_64: every row of the Retirement state table on listener-retirement-reader.sh (fakes
+# kubectl, gcloud, gh, curl, nats and dispatch; no cluster, bus or Dispatch): harness.sh runs each
+# group that --groups prints. The listener's TestTheRetirementManifestNamesEveryV1Route reads the
+# reader's route manifest.
+harness_test(
+    name = "listener_retirement_reader_test",
+    src = "listener-retirement-reader.test.sh",
+    data = [":files"],
+    deadline = 900,
+    parts = "--groups",
+    tags = ["x86_64"],
+)
+
+# keep
+exports_files(
+    ["lib/listener-retirement-surfaces.json"],
+    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
+)
+
 # Job test-x86_64: the verdict test for listener-deploy-probe.sh (two fake listener tasks on
 # 127.0.0.1 and 127.0.0.2).
 harness_test(
     name = "listener_deploy_probe_test",
     src = "listener-deploy-probe.test.sh",
+    data = [":files"],
+    deadline = 900,
+    tags = ["x86_64"],
+)
+
+# Job test-x86_64: the argument and comparison test for onecopy-scenario.sh (a stand-in go and git;
+# no build or server), on the base's and the head's captures under testdata/onecopy.
+harness_test(
+    name = "onecopy_scenario_test",
+    src = "onecopy-scenario.test.sh",
     data = [":files"],
     deadline = 900,
     tags = ["x86_64"],

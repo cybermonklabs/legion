@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 )
 
 var (
@@ -132,7 +133,7 @@ const (
 	// ProjectScopePublic is a job entry's token whose list opens with public (JobProjects): it
 	// names the job as its service and no person, it reaches every public project, which no
 	// list names, and Claims.Projects holds the private projects the entry lists, 0 to
-	// oauthwire.MaxProjects of them, whatever the trade named. It holds no OAuth scope.
+	// projectkeys.MaxKeys of them, whatever the trade named. It holds no OAuth scope.
 	ProjectScopePublic
 )
 
@@ -499,7 +500,7 @@ func (c *Claims) Grant(identity, service, person, project string, job JobProject
 // person, so no account entry's token that names a project is personless. A person or a project
 // that is blank without being empty is refused everywhere, and so is a project that is no project
 // key: every token the entry mints names it, the exchange stores and reads that list through
-// oauthwire.ParseProjects, which takes only project keys, so an entry naming anything else would
+// projectkeys.Parse, which takes only project keys, so an entry naming anything else would
 // boot and then fail every trade. Every entry, of either kind, is refused a fixed session name no
 // request could name back.
 func CheckGrant(where, person, project string, job JobProjects, session string, account bool) error {
@@ -511,10 +512,8 @@ func CheckGrant(where, person, project string, job JobProjects, session string, 
 		if !(account && project == "") && strings.TrimSpace(project) == "" {
 			return fmt.Errorf("exchange: %s: the project is required, since the minted token names one project; an entry names a person and its project, or a job list", where)
 		}
-		if project != "" {
-			if err := oauthwire.ValidProjects([]string{project}); err != nil {
-				return fmt.Errorf("exchange: %s: the entry's project %v", where, err)
-			}
+		if project != "" && !projectkeys.ValidKey(project) {
+			return fmt.Errorf("exchange: %s: the entry's project %q is not a project key: %s", where, project, projectkeys.Rule)
 		}
 		switch {
 		case account && person == "" && project != "":

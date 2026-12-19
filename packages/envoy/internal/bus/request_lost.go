@@ -27,8 +27,7 @@ import (
 // as unanswered, and a caller that retries sends it again on the connection once that connection
 // is back, rather than after a backoff: the failure says nothing about the request itself.
 // Client.requestConfirmed returns it, and so do its form for a connection no bus client owns
-// (RequestConfirmedOnConn: the operator's records copy, internal/bus/kvrecords, and the key list
-// of a KeyValue no client owns), Client.RequestCore (the send route's connection probe), a KV call
+// (RequestConfirmedOnConn: the key list of a KeyValue no client owns), Client.RequestCore (the send route's connection probe), a KV call
 // BoundedOn waits for, a call BoundedOnConnection waits for (roles.Buckets' reads), a JetStream
 // request RequestOnConnection or RequestOnConnectionWithoutWait makes, and every request the bus's
 // own places wait for beside the watch of a client's connection: each method of a legacy JetStream

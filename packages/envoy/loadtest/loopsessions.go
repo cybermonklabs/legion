@@ -760,7 +760,7 @@ func (lp *loopSessions) frames(s *loopSession) func(busMsg) {
 		}
 		if id, _, ok := envelopeEvent(m.data()); ok && s.relay.take(seq) {
 			lp.receipts.add(receipt{EventID: id, Recv: now, Published: stored, Session: s.id,
-				Agent: m.header(relayHeaderSubject) == agentSubject})
+				Agent: onAgentSubject(m.header(relayHeaderSubject), agentSubject)})
 		}
 		_ = m.respond(relayReplyDone)
 		s.relay.wrote(m.header(relayHeaderStreamID), seq)

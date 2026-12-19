@@ -144,7 +144,7 @@ func newHandoffRecordsLive(t *testing.T) *handoffRecordsLive {
 func startOnDispatch(t *testing.T, script, prefix, name string) *handoffRecordsLive {
 	t.Helper()
 	proof := newLiveProof(t, script)
-	// A Dispatch project key is at most ten characters (contracts ProjectKeyPattern), and the
+	// A Dispatch project key is at most ten characters (claim.ProjectKeyPattern), and the
 	// daemon's project is its Dispatch project, so the run's project is a short one of its own.
 	proof.cfg.Project = prefix + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}

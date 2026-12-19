@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -220,7 +221,7 @@ func startDualListener(t *testing.T, binary, uri, machineID string) dualListener
 	return dualListener{
 		listenerProcess: startListenerProcess(t, binary, uri, machineID, dualRetryWindow),
 		machineID:       machineID,
-		durable:         bus.ListenerDurable(machineID),
+		durable:         listenerwire.ListenerDurable(machineID),
 	}
 }
 

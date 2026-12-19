@@ -1,10 +1,13 @@
 package bus
 
 import (
+	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // subjectsCapture matches a literal topic against stream subjects by NATS's wildcard rules: `*` is
@@ -36,6 +39,32 @@ func TestSubjectsCaptureMatchesByNATSWildcardRules(t *testing.T) {
 	} {
 		if got := subjectsCapture(tc.subjects, tc.topic); got != tc.want {
 			t.Errorf("subjectsCapture(%q, %q) = %t, want %t", tc.subjects, tc.topic, got, tc.want)
+		}
+	}
+}
+
+// Over generated stream subjects and topics, subjectsCapture retains a publish exactly where the
+// reference matcher (listenerwire.Match) matches one of the subjects: with no subject, empty
+// tokens, and a `>` that is not last, which the deployed stream of a newer build may hold.
+func TestSubjectsCaptureAgreesWithTheReferenceMatcher(t *testing.T) {
+	t.Parallel()
+	rng := rand.New(rand.NewPCG(594, 11))
+	tokens := func(alphabet ...string) string {
+		drawn := make([]string, 1+rng.IntN(5))
+		for i := range drawn {
+			drawn[i] = alphabet[rng.IntN(len(alphabet))]
+		}
+		return strings.Join(drawn, ".")
+	}
+	for range 5000 {
+		subjects := make([]string, rng.IntN(4))
+		for i := range subjects {
+			subjects[i] = tokens("a", "b", "c", "", "*", ">")
+		}
+		topic := tokens("a", "b", "c", "")
+		want := slices.ContainsFunc(subjects, func(subject string) bool { return listenerwire.Match(subject, topic) })
+		if got := subjectsCapture(subjects, topic); got != want {
+			t.Fatalf("subjectsCapture(%q, %q) = %t, listenerwire.Match says %t", subjects, topic, got, want)
 		}
 	}
 }

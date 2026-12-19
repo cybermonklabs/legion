@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 )
 
 // The record of every answer the near-copy gate gives a create. Before it only a create forced
@@ -304,7 +305,7 @@ func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 		Project: strings.TrimSpace(query.Get("project")),
 		Checks:  []model.NearCopyCheck{},
 	}
-	if !projectKeyPattern.MatchString(page.Project) {
+	if !projectkeys.ValidKey(page.Project) {
 		writeError(w, r, apicode.InvalidProject, projectKeyProblem("project", page.Project))
 		return
 	}

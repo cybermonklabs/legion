@@ -378,7 +378,7 @@ func TestATopicNoStreamCapturesIsKeptInTheRowAndTheFilterAndDeliversNothing(t *t
 		if err != nil {
 			t.Fatalf("read %s's interest row: %v", sessionID, err)
 		}
-		if want := []string{own, topic}; !slices.Equal(stored.Topics, want) {
+		if want := []string{contracts.AgentSubject("*", sessionID), own, topic}; !slices.Equal(stored.Topics, want) {
 			t.Fatalf("registration %d stored %v, want %v: the topic no stream subject captures is kept", registration+1, stored.Topics, want)
 		}
 		// The filter carries every form of each subject (bus.SessionConsumerFilters), the kept topic

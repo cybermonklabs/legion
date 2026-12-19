@@ -4,6 +4,7 @@ package goroutinetest
 
 import (
 	"fmt"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -45,6 +46,19 @@ func parseID(token, trace string) uint64 {
 func Live(id uint64) bool {
 	header := fmt.Sprintf("goroutine %d ", id)
 	return slices.ContainsFunc(Traces(), func(trace string) bool { return strings.HasPrefix(trace, header) })
+}
+
+// StartedBy returns the trace of every goroutine still running that the function fn started from
+// the goroutine with the id creator: the trace's "created by" line names both.
+func StartedBy(fn any, creator uint64) []string {
+	createdBy := fmt.Sprintf("created by %s in goroutine %d\n", runtime.FuncForPC(reflect.ValueOf(fn).Pointer()).Name(), creator)
+	var started []string
+	for _, trace := range Traces() {
+		if strings.Contains(trace, createdBy) {
+			started = append(started, trace)
+		}
+	}
+	return started
 }
 
 // Running returns the id of every goroutine whose trace holds frame, a function's call as it opens a

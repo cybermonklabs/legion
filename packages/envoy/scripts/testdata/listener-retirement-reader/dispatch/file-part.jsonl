@@ -1,0 +1,2 @@
+{"evidence":"listener-retirement-input","version":1,"entries":1,"input":{"capture":"a test upload of listener-retirement-reader.sh evidence (INFRA-8590, t-retirement-reader)"}}
+{"instance":"envoy-listener-example","kind":"collector","at":1797000000,"metrics":"x 1\n","i":0}

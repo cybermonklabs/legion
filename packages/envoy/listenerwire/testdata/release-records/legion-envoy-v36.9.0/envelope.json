@@ -1,0 +1,414 @@
+{
+  "tag": "legion-envoy-v36.9.0",
+  "commit": "781f505eb33a2c1944b8bcfc0d840880b0e5bd73",
+  "command": "bash packages/envoy/scripts/capture-release-records.sh --tag legion-envoy-v36.9.0 --out <dir>",
+  "record": "envelope",
+  "cases": [
+    {
+      "name": "agent-old-form",
+      "bytes": "{\"event_id\":\"evt-release-agent\",\"source\":\"agent\",\"source_event_id\":\"src-release-agent\",\"source_session\":\"ses-release-sender\",\"topic\":\"notifications.agent.ses-release-recipient\",\"dedupe_key\":\"dedupe-release-agent\",\"issued_at\":1796845400000,\"expires_at\":1796845900000,\"kept_at\":1796845500000,\"mention_dedupe_keys\":{\"ses-release-mentioned\":\"dedupe-release-mention\"},\"role\":\"lead-reviewer\",\"payload_summary\":\"the release's agent message\",\"payload_ref\":\"ref-release\",\"payload\":\"{\\\"text\\\":\\\"from the release\\\"}\",\"trace_id\":\"trace-release\",\"sender\":{\"session_id\":\"ses-release-sender\",\"machine\":\"machine-release\",\"cwd\":\"/work/release\",\"title\":\"the release's sender\",\"roles\":[\"lead-reviewer\"]},\"in_reply_to\":\"evt-release-earlier\",\"supersedes\":\"evt-release-superseded\",\"urgency\":\"high\",\"expects_reply\":\"required\"}",
+      "reading": {
+        "fields": {
+          "DedupeKey": "dedupe-release-agent",
+          "EventID": "evt-release-agent",
+          "ExpectsReply": "required",
+          "ExpiresAt": 1796845900000,
+          "InReplyTo": "evt-release-earlier",
+          "IssuedAt": 1796845400000,
+          "KeptAt": 1796845500000,
+          "MentionDedupeKeys": {
+            "ses-release-mentioned": "dedupe-release-mention"
+          },
+          "Payload": "{\"text\":\"from the release\"}",
+          "PayloadRef": "ref-release",
+          "PayloadSummary": "the release's agent message",
+          "Role": "lead-reviewer",
+          "Sender": {
+            "session_id": "ses-release-sender",
+            "machine": "machine-release",
+            "cwd": "/work/release",
+            "title": "the release's sender",
+            "roles": [
+              "lead-reviewer"
+            ]
+          },
+          "Source": "agent",
+          "SourceEventID": "src-release-agent",
+          "SourceSession": "ses-release-sender",
+          "Supersedes": "evt-release-superseded",
+          "Topic": "notifications.agent.ses-release-recipient",
+          "TraceID": "trace-release",
+          "Urgency": "high"
+        },
+        "derived": {
+          "topic_forms": [
+            "notifications.agent.ses-release-recipient",
+            "notifications.agent.*.ses-release-recipient"
+          ]
+        }
+      },
+      "paths": [
+        "DedupeKey",
+        "EventID",
+        "ExpectsReply",
+        "ExpiresAt",
+        "InReplyTo",
+        "IssuedAt",
+        "KeptAt",
+        "MentionDedupeKeys",
+        "Payload",
+        "PayloadRef",
+        "PayloadSummary",
+        "Role",
+        "Sender",
+        "Sender/cwd",
+        "Sender/machine",
+        "Sender/roles",
+        "Sender/session_id",
+        "Sender/title",
+        "Source",
+        "SourceEventID",
+        "SourceSession",
+        "Supersedes",
+        "Topic",
+        "TraceID",
+        "Urgency"
+      ]
+    },
+    {
+      "name": "agent-project-form",
+      "bytes": "{\"event_id\":\"evt-release-agent\",\"source\":\"agent\",\"source_event_id\":\"src-release-agent\",\"source_session\":\"ses-release-sender\",\"topic\":\"notifications.agent.INFRA.ses-release-recipient\",\"dedupe_key\":\"dedupe-release-agent\",\"issued_at\":1796845400000,\"expires_at\":1796845900000,\"kept_at\":1796845500000,\"mention_dedupe_keys\":{\"ses-release-mentioned\":\"dedupe-release-mention\"},\"role\":\"lead-reviewer\",\"payload_summary\":\"the release's agent message\",\"payload_ref\":\"ref-release\",\"payload\":\"{\\\"text\\\":\\\"from the release\\\"}\",\"trace_id\":\"trace-release\",\"sender\":{\"session_id\":\"ses-release-sender\",\"machine\":\"machine-release\",\"cwd\":\"/work/release\",\"title\":\"the release's sender\",\"roles\":[\"lead-reviewer\"]},\"in_reply_to\":\"evt-release-earlier\",\"supersedes\":\"evt-release-superseded\",\"urgency\":\"high\",\"expects_reply\":\"required\"}",
+      "reading": {
+        "fields": {
+          "DedupeKey": "dedupe-release-agent",
+          "EventID": "evt-release-agent",
+          "ExpectsReply": "required",
+          "ExpiresAt": 1796845900000,
+          "InReplyTo": "evt-release-earlier",
+          "IssuedAt": 1796845400000,
+          "KeptAt": 1796845500000,
+          "MentionDedupeKeys": {
+            "ses-release-mentioned": "dedupe-release-mention"
+          },
+          "Payload": "{\"text\":\"from the release\"}",
+          "PayloadRef": "ref-release",
+          "PayloadSummary": "the release's agent message",
+          "Role": "lead-reviewer",
+          "Sender": {
+            "session_id": "ses-release-sender",
+            "machine": "machine-release",
+            "cwd": "/work/release",
+            "title": "the release's sender",
+            "roles": [
+              "lead-reviewer"
+            ]
+          },
+          "Source": "agent",
+          "SourceEventID": "src-release-agent",
+          "SourceSession": "ses-release-sender",
+          "Supersedes": "evt-release-superseded",
+          "Topic": "notifications.agent.INFRA.ses-release-recipient",
+          "TraceID": "trace-release",
+          "Urgency": "high"
+        },
+        "derived": {
+          "topic_forms": [
+            "notifications.agent.INFRA.ses-release-recipient",
+            "notifications.agent.ses-release-recipient"
+          ]
+        }
+      },
+      "paths": [
+        "DedupeKey",
+        "EventID",
+        "ExpectsReply",
+        "ExpiresAt",
+        "InReplyTo",
+        "IssuedAt",
+        "KeptAt",
+        "MentionDedupeKeys",
+        "Payload",
+        "PayloadRef",
+        "PayloadSummary",
+        "Role",
+        "Sender",
+        "Sender/cwd",
+        "Sender/machine",
+        "Sender/roles",
+        "Sender/session_id",
+        "Sender/title",
+        "Source",
+        "SourceEventID",
+        "SourceSession",
+        "Supersedes",
+        "Topic",
+        "TraceID",
+        "Urgency"
+      ]
+    },
+    {
+      "name": "agent-no-project-form",
+      "bytes": "{\"event_id\":\"evt-release-agent\",\"source\":\"agent\",\"source_event_id\":\"src-release-agent\",\"source_session\":\"ses-release-sender\",\"topic\":\"notifications.agent._.ses-release-recipient\",\"dedupe_key\":\"dedupe-release-agent\",\"issued_at\":1796845400000,\"expires_at\":1796845900000,\"kept_at\":1796845500000,\"mention_dedupe_keys\":{\"ses-release-mentioned\":\"dedupe-release-mention\"},\"role\":\"lead-reviewer\",\"payload_summary\":\"the release's agent message\",\"payload_ref\":\"ref-release\",\"payload\":\"{\\\"text\\\":\\\"from the release\\\"}\",\"trace_id\":\"trace-release\",\"sender\":{\"session_id\":\"ses-release-sender\",\"machine\":\"machine-release\",\"cwd\":\"/work/release\",\"title\":\"the release's sender\",\"roles\":[\"lead-reviewer\"]},\"in_reply_to\":\"evt-release-earlier\",\"supersedes\":\"evt-release-superseded\",\"urgency\":\"high\",\"expects_reply\":\"required\"}",
+      "reading": {
+        "fields": {
+          "DedupeKey": "dedupe-release-agent",
+          "EventID": "evt-release-agent",
+          "ExpectsReply": "required",
+          "ExpiresAt": 1796845900000,
+          "InReplyTo": "evt-release-earlier",
+          "IssuedAt": 1796845400000,
+          "KeptAt": 1796845500000,
+          "MentionDedupeKeys": {
+            "ses-release-mentioned": "dedupe-release-mention"
+          },
+          "Payload": "{\"text\":\"from the release\"}",
+          "PayloadRef": "ref-release",
+          "PayloadSummary": "the release's agent message",
+          "Role": "lead-reviewer",
+          "Sender": {
+            "session_id": "ses-release-sender",
+            "machine": "machine-release",
+            "cwd": "/work/release",
+            "title": "the release's sender",
+            "roles": [
+              "lead-reviewer"
+            ]
+          },
+          "Source": "agent",
+          "SourceEventID": "src-release-agent",
+          "SourceSession": "ses-release-sender",
+          "Supersedes": "evt-release-superseded",
+          "Topic": "notifications.agent._.ses-release-recipient",
+          "TraceID": "trace-release",
+          "Urgency": "high"
+        },
+        "derived": {
+          "topic_forms": [
+            "notifications.agent._.ses-release-recipient",
+            "notifications.agent.ses-release-recipient"
+          ]
+        }
+      },
+      "paths": [
+        "DedupeKey",
+        "EventID",
+        "ExpectsReply",
+        "ExpiresAt",
+        "InReplyTo",
+        "IssuedAt",
+        "KeptAt",
+        "MentionDedupeKeys",
+        "Payload",
+        "PayloadRef",
+        "PayloadSummary",
+        "Role",
+        "Sender",
+        "Sender/cwd",
+        "Sender/machine",
+        "Sender/roles",
+        "Sender/session_id",
+        "Sender/title",
+        "Source",
+        "SourceEventID",
+        "SourceSession",
+        "Supersedes",
+        "Topic",
+        "TraceID",
+        "Urgency"
+      ]
+    },
+    {
+      "name": "required-only",
+      "bytes": "{\"event_id\":\"evt-release-dispatch\",\"source\":\"dispatch\",\"source_event_id\":\"src-release-dispatch\",\"topic\":\"notifications.dispatch.issue.INFRA.INFRA-1.comment.created\",\"dedupe_key\":\"dedupe-release-dispatch\",\"issued_at\":1796845400000,\"payload_summary\":\"the release's issue event\",\"trace_id\":\"trace-release-dispatch\"}",
+      "reading": {
+        "fields": {
+          "DedupeKey": "dedupe-release-dispatch",
+          "EventID": "evt-release-dispatch",
+          "ExpectsReply": null,
+          "ExpiresAt": null,
+          "InReplyTo": null,
+          "IssuedAt": 1796845400000,
+          "KeptAt": null,
+          "MentionDedupeKeys": null,
+          "Payload": null,
+          "PayloadRef": null,
+          "PayloadSummary": "the release's issue event",
+          "Role": null,
+          "Sender": null,
+          "Source": "dispatch",
+          "SourceEventID": "src-release-dispatch",
+          "SourceSession": null,
+          "Supersedes": null,
+          "Topic": "notifications.dispatch.issue.INFRA.INFRA-1.comment.created",
+          "TraceID": "trace-release-dispatch",
+          "Urgency": null
+        },
+        "derived": {
+          "topic_forms": [
+            "notifications.dispatch.issue.INFRA.INFRA-1.comment.created",
+            "notifications.dispatch.issue.INFRA-1.comment.created"
+          ]
+        }
+      },
+      "paths": [
+        "DedupeKey",
+        "EventID",
+        "ExpectsReply",
+        "ExpiresAt",
+        "InReplyTo",
+        "IssuedAt",
+        "KeptAt",
+        "MentionDedupeKeys",
+        "Payload",
+        "PayloadRef",
+        "PayloadSummary",
+        "Role",
+        "Sender",
+        "Sender/cwd",
+        "Sender/machine",
+        "Sender/roles",
+        "Sender/session_id",
+        "Sender/title",
+        "Source",
+        "SourceEventID",
+        "SourceSession",
+        "Supersedes",
+        "Topic",
+        "TraceID",
+        "Urgency"
+      ]
+    },
+    {
+      "name": "expects-no-reply",
+      "bytes": "{\"event_id\":\"evt-release-dispatch\",\"source\":\"agent\",\"source_event_id\":\"src-release-dispatch\",\"topic\":\"notifications.agent.INFRA.ses-release-recipient\",\"dedupe_key\":\"dedupe-release-dispatch\",\"issued_at\":1796845400000,\"payload_summary\":\"the release's issue event\",\"trace_id\":\"trace-release-dispatch\",\"expects_reply\":false}",
+      "reading": {
+        "fields": {
+          "DedupeKey": "dedupe-release-dispatch",
+          "EventID": "evt-release-dispatch",
+          "ExpectsReply": false,
+          "ExpiresAt": null,
+          "InReplyTo": null,
+          "IssuedAt": 1796845400000,
+          "KeptAt": null,
+          "MentionDedupeKeys": null,
+          "Payload": null,
+          "PayloadRef": null,
+          "PayloadSummary": "the release's issue event",
+          "Role": null,
+          "Sender": null,
+          "Source": "agent",
+          "SourceEventID": "src-release-dispatch",
+          "SourceSession": null,
+          "Supersedes": null,
+          "Topic": "notifications.agent.INFRA.ses-release-recipient",
+          "TraceID": "trace-release-dispatch",
+          "Urgency": null
+        },
+        "derived": {
+          "topic_forms": [
+            "notifications.agent.INFRA.ses-release-recipient",
+            "notifications.agent.ses-release-recipient"
+          ]
+        }
+      },
+      "paths": [
+        "DedupeKey",
+        "EventID",
+        "ExpectsReply",
+        "ExpiresAt",
+        "InReplyTo",
+        "IssuedAt",
+        "KeptAt",
+        "MentionDedupeKeys",
+        "Payload",
+        "PayloadRef",
+        "PayloadSummary",
+        "Role",
+        "Sender",
+        "Sender/cwd",
+        "Sender/machine",
+        "Sender/roles",
+        "Sender/session_id",
+        "Sender/title",
+        "Source",
+        "SourceEventID",
+        "SourceSession",
+        "Supersedes",
+        "Topic",
+        "TraceID",
+        "Urgency"
+      ]
+    },
+    {
+      "name": "unknown-field",
+      "bytes": "{\"dedupe_key\":\"dedupe-release-agent\",\"event_id\":\"evt-release-agent\",\"expects_reply\":\"required\",\"expires_at\":1796845900000,\"in_reply_to\":\"evt-release-earlier\",\"issued_at\":1796845400000,\"kept_at\":1796845500000,\"later_release_field\":{\"held\":\"by a later release\"},\"mention_dedupe_keys\":{\"ses-release-mentioned\":\"dedupe-release-mention\"},\"payload\":\"{\\\"text\\\":\\\"from the release\\\"}\",\"payload_ref\":\"ref-release\",\"payload_summary\":\"the release's agent message\",\"role\":\"lead-reviewer\",\"sender\":{\"session_id\":\"ses-release-sender\",\"machine\":\"machine-release\",\"cwd\":\"/work/release\",\"title\":\"the release's sender\",\"roles\":[\"lead-reviewer\"]},\"source\":\"agent\",\"source_event_id\":\"src-release-agent\",\"source_session\":\"ses-release-sender\",\"supersedes\":\"evt-release-superseded\",\"topic\":\"notifications.agent.INFRA.ses-release-recipient\",\"trace_id\":\"trace-release\",\"urgency\":\"high\"}",
+      "reading": {
+        "fields": {
+          "DedupeKey": "dedupe-release-agent",
+          "EventID": "evt-release-agent",
+          "ExpectsReply": "required",
+          "ExpiresAt": 1796845900000,
+          "InReplyTo": "evt-release-earlier",
+          "IssuedAt": 1796845400000,
+          "KeptAt": 1796845500000,
+          "MentionDedupeKeys": {
+            "ses-release-mentioned": "dedupe-release-mention"
+          },
+          "Payload": "{\"text\":\"from the release\"}",
+          "PayloadRef": "ref-release",
+          "PayloadSummary": "the release's agent message",
+          "Role": "lead-reviewer",
+          "Sender": {
+            "session_id": "ses-release-sender",
+            "machine": "machine-release",
+            "cwd": "/work/release",
+            "title": "the release's sender",
+            "roles": [
+              "lead-reviewer"
+            ]
+          },
+          "Source": "agent",
+          "SourceEventID": "src-release-agent",
+          "SourceSession": "ses-release-sender",
+          "Supersedes": "evt-release-superseded",
+          "Topic": "notifications.agent.INFRA.ses-release-recipient",
+          "TraceID": "trace-release",
+          "Urgency": "high"
+        },
+        "derived": {
+          "topic_forms": [
+            "notifications.agent.INFRA.ses-release-recipient",
+            "notifications.agent.ses-release-recipient"
+          ]
+        }
+      },
+      "paths": [
+        "DedupeKey",
+        "EventID",
+        "ExpectsReply",
+        "ExpiresAt",
+        "InReplyTo",
+        "IssuedAt",
+        "KeptAt",
+        "MentionDedupeKeys",
+        "Payload",
+        "PayloadRef",
+        "PayloadSummary",
+        "Role",
+        "Sender",
+        "Sender/cwd",
+        "Sender/machine",
+        "Sender/roles",
+        "Sender/session_id",
+        "Sender/title",
+        "Source",
+        "SourceEventID",
+        "SourceSession",
+        "Supersedes",
+        "Topic",
+        "TraceID",
+        "Urgency"
+      ]
+    }
+  ]
+}

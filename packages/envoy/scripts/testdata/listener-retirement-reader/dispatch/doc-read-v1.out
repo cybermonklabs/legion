@@ -1,0 +1,12 @@
+# Listener retirement reader: capture test
+
+A test document the reader's fixtures capture Dispatch's answers from (INFRA-8590, t-retirement-reader).
+
+## Run ending 2026-12-12T17:00:00Z
+
+```json
+{"record":"listener-retirement-series","version":1,"series":"role","run":{"from":1797090000,"until":1797093600}}
+```
+
+
+Document token: sha256:af7943f435dc38b2412683cc11c933d57f009d54439ccc877239ceef9025eb48

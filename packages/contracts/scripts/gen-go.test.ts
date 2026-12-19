@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, normalize, relative, resolve } from "node:path";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
 
 const output = resolve(import.meta.dir, "../../envoy/internal/contracts/generated.go");
@@ -30,11 +30,14 @@ const historicalTreeShapesOutput = resolve(
   import.meta.dir,
   "../../envoy/internal/dispatch/api/issue_tree_history_fields_generated_test.go"
 );
+const projectKeysOutput = resolve(import.meta.dir, "../../envoy/internal/projectkeys/generated.go");
+const envoyDockerfile = resolve(import.meta.dir, "../../envoy/docker/Dockerfile");
 // Every file the generator writes, so a copy of the whole set is checked and only the hand-edit
 // below is stale.
 const generated = [
   output,
   envelopeOutput,
+  projectKeysOutput,
   ...dispatchToolsOutput,
   blockSchemaOutput,
   blockSchemaTypes,
@@ -53,7 +56,9 @@ const skip = skipWithout("gofmt");
 
 // The image's web stage copies contracts and the document schema, not Go outputs.
 // Its Bun dependencies are already installed, and its Bun-only base has no gofmt.
-test("gen-go creates missing outputs from the web stage's copied inputs", async () => {
+// webStageCopy lays those inputs out under a fresh root, with an environment whose PATH holds Bun
+// alone, as that stage does.
+function webStageCopy() {
   const root = mkdtempSync(join(tmpdir(), "gen-go-web-stage-"));
   const packageDir = join(root, "packages/contracts");
   const omitted: Record<string, true> = {
@@ -64,21 +69,26 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
     testdata: true,
     ".changes": true,
   };
+  mkdirSync(dirname(packageDir), { recursive: true });
+  cpSync(resolve(import.meta.dir, ".."), packageDir, {
+    recursive: true,
+    filter: (source) => omitted[basename(source)] !== true,
+  });
+  const blocks = "packages/envoy/internal/dispatch/pmdoc/schema/blocks.json";
+  mkdirSync(dirname(join(root, blocks)), { recursive: true });
+  cpSync(join(repoRoot, blocks), join(root, blocks));
+  symlinkSync(join(repoRoot, "node_modules"), join(root, "node_modules"), "dir");
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  symlinkSync(process.execPath, join(bin, "bun"));
+  const env = { ...process.env, PATH: bin, GEN_GO_CHECK_ROOT: "" };
+  return { root, packageDir, env };
+}
+
+test("gen-go creates missing outputs from the web stage's copied inputs", async () => {
+  const { root, packageDir, env } = webStageCopy();
   try {
-    mkdirSync(dirname(packageDir), { recursive: true });
-    cpSync(resolve(import.meta.dir, ".."), packageDir, {
-      recursive: true,
-      filter: (source) => omitted[basename(source)] !== true,
-    });
-    const blocks = "packages/envoy/internal/dispatch/pmdoc/schema/blocks.json";
-    mkdirSync(dirname(join(root, blocks)), { recursive: true });
-    cpSync(join(repoRoot, blocks), join(root, blocks));
-    symlinkSync(join(repoRoot, "node_modules"), join(root, "node_modules"), "dir");
-    const bin = join(root, "bin");
-    mkdirSync(bin);
-    symlinkSync(process.execPath, join(bin, "bun"));
     expect(existsSync(join(root, "packages/envoy/internal/dispatch/toolspec"))).toBe(false);
-    const env = { ...process.env, PATH: bin, GEN_GO_CHECK_ROOT: "" };
     const check = Bun.spawnSync(
       [process.execPath, "run", join(packageDir, "scripts/gen-go.ts"), "--check"],
       { cwd: packageDir, env, stdout: "pipe", stderr: "pipe" }
@@ -101,6 +111,50 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
       expect(await fresh.exists()).toBe(true);
       expect(fresh.size).toBeGreaterThan(0);
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 120_000);
+
+// The Envoy image's build stage compiles the Go its web stage regenerates, never the committed
+// copy in its context, so every file gen:go writes under packages/envoy that the image compiles
+// (each one but a test file) has a COPY --from=web line that lands it where the module reads it.
+// The files are the ones gen:go writes into a web stage's tree, so a new output joins the
+// inventory without an edit here.
+test("the Envoy image copies every generated input it compiles from the web stage", async () => {
+  const { root, packageDir, env } = webStageCopy();
+  try {
+    const envoy = join(root, "packages/envoy");
+    const everyFile = new Bun.Glob("**/*");
+    const inputs = new Set(everyFile.scanSync({ cwd: envoy, onlyFiles: true }));
+    const spawned = Bun.spawn([process.execPath, "run", "gen:go"], {
+      cwd: packageDir,
+      env,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const stderr = await new Response(spawned.stderr).text();
+    expect({ exitCode: await spawned.exited, stderr }).toMatchObject({ exitCode: 0 });
+    const compiled = [...everyFile.scanSync({ cwd: envoy, onlyFiles: true })].filter(
+      (path) => !inputs.has(path) && !path.endsWith("_test.go")
+    );
+    expect(compiled).not.toEqual([]);
+
+    const copies = [
+      ...(await Bun.file(envoyDockerfile).text()).matchAll(
+        /^COPY --from=web \/repo\/packages\/envoy\/(\S+) (\S+)$/gm
+      ),
+    ].map(([, source = "", destination = ""]) => ({ source: new Bun.Glob(source), destination }));
+    const uncopied = compiled.filter(
+      (path) =>
+        !copies.some(
+          ({ source, destination }) =>
+            source.match(path) &&
+            normalize(destination.endsWith("/") ? destination + basename(path) : destination) ===
+              path
+        )
+    );
+    expect(uncopied.sort()).toEqual([]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

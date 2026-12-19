@@ -282,7 +282,7 @@ func TestTheStoredCopyIsReadOnlyAtTheSequenceTheVerdictNamed(t *testing.T) {
 	// The subject, not the topic: a role forward under a holder's own send key.
 	const holder, key = "ses_stored_copy_holder", "3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6c"
 	subject := contracts.LegacyAgentSubject(holder)
-	send := contracts.AgentSendEnvelope(holder, key, contracts.Message{SourceSession: "ses_stored_copy", Text: "a repeat of the forward"})
+	send := contracts.AgentSendEnvelope(holder, "", key, contracts.Message{SourceSession: "ses_stored_copy", Text: "a repeat of the forward"})
 	forward := contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_stored_copy", Text: "a comment"}, contracts.RoleTopicPrefix+"stored-copy-role", send.DedupeKey)
 	forwardAck, err := client.PublishStoredAck(ctx, subject, forward, bus.ForwardMsgID(forward.DedupeKey, subject))
 	if err != nil {

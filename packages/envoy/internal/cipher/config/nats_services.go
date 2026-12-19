@@ -6,11 +6,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/projectkeys"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -154,12 +154,13 @@ const (
 // ossv-find-consumers, topology, consumer-age, operator or probe entry with one; an empty machine
 // id, one holding a
 // wildcard, a space or a control character (natsgrant.ServiceMachineID), and one the listener
-// refuses (bus.CheckListenerMachineID: one holding the escape character '%', or whose durable name
-// is too long), so the auth service takes every machine id a listener starts with, a dotted one
-// among them, whose names the grant escapes as the listener does (bus.ListenerSpelling), an edge
-// listener's inbox prefix among them; a measure entry with -, since its grant holds a KV read no
-// project scope can hold and it reads no project's messages; a jsread entry with -, since its
-// stream reads list every project's subjects and cannot be held to projects; a stepdown entry with
+// refuses (listenerwire.CheckListenerMachineID: one holding the escape character '%', or whose
+// durable name is too long), so the auth service takes every machine id a listener starts with, a
+// dotted one among them, whose names the grant escapes as the listener does
+// (listenerwire.ListenerSpelling), an edge listener's inbox prefix among them; a measure entry with
+// -, since its grant holds a KV read no project scope can hold and it reads no project's messages;
+// a jsread entry with -, since its stream reads list every project's subjects and cannot be held to
+// projects; a stepdown entry with
 // -, since its grant holds the leader step-down of the notification stream, which serves every
 // project, and cannot be held to projects; an ossv-find or ossv-find-consumers entry with -, since
 // its grant names a consumer of the notification stream, which serves every project, and cannot be
@@ -170,7 +171,7 @@ const (
 // proof-frontier entry with *, -, an empty scope, or a non-Kubernetes account; a second operator,
 // probe or proof-frontier entry, since a deployment has one identity of each; an edge listener's
 // entry with * or -; an edge-listener or proof-frontier entry whose projects are no list of at
-// most oauthwire.MaxProjects project keys named once each; an account ParseAccount refuses (a
+// most projectkeys.MaxKeys project keys named once each; an account ParseAccount refuses (a
 // namespace's default account, a Google default or service-agent account); the issuer names the
 // account's provider refuses (one BROKER_K8S_OIDC_ISSUER does not hold, one named twice, one on a
 // google: entry, and any while that list is one bare URL or unset); and an account given twice for
@@ -225,7 +226,7 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 		if !natsgrant.ServiceMachineID(machineID) {
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id that is empty or holds a wildcard, a space or a control character", NATSServicesVariable, text)
 		}
-		if err := bus.CheckListenerMachineID(machineID); err != nil {
+		if err := listenerwire.CheckListenerMachineID(machineID); err != nil {
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id that %w", NATSServicesVariable, text, err)
 		}
 		entry.MachineID = machineID
@@ -290,10 +291,10 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 // comma-separated project keys, sorted and unique, with the same bound as exchange project lists.
 func serviceProjects(text, scope string) ([]string, error) {
 	projects := strings.Split(scope, ",")
-	if len(projects) <= oauthwire.MaxProjects {
+	if len(projects) <= projectkeys.MaxKeys {
 		slices.Sort(projects)
 	}
-	if err := oauthwire.ValidProjects(projects); err != nil {
+	if err := projectkeys.Valid(projects); err != nil {
 		return nil, fmt.Errorf("%s entry %q lists projects that are no list of project keys: %w", NATSServicesVariable, text, err)
 	}
 	return projects, nil

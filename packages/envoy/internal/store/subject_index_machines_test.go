@@ -8,7 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/routing"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // spreadFollowers is how many sessions spreadInterests gives the broad topics, and spreadOthers how
@@ -94,12 +94,12 @@ func walkAllMachines(x *subjectIndex, subject string) (int, []string) {
 }
 
 // followingKeys is the sorted keys of rows, on whatever machine, whose topics, in one of their
-// forms (contracts.TopicForms, as the index stores them), match subject by routing.Match.
+// forms (contracts.TopicForms, as the index stores them), match subject by listenerwire.Match.
 func followingKeys(rows map[string]Interest, subject string) []string {
 	keys := []string{}
 	for key, item := range rows {
 		if slices.ContainsFunc(item.Topics, func(topic string) bool {
-			return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, subject) })
+			return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return listenerwire.Match(form, subject) })
 		}) {
 			keys = append(keys, key)
 		}

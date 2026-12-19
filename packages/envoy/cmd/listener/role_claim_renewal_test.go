@@ -432,19 +432,18 @@ func (w *consumerConfigs) read(t *testing.T) (configs, filters int) {
 const reduceAllocsChildEnv = "ENVOY_TEST_LARGEST_SHAPE_REDUCE_ALLOCS_CHILD"
 
 // consumerFilterAllocsPerTopic is how many allocations sessionConsumerFilter may make for each
-// topic of shapetest.Planned: half again the 23.95 a topic it makes now (38,559 for 1,610 topics,
-// three runs under the race detector, alone). That is the filter rules read for each topic, the
-// forms and provenance of each, and one reduction with provenance (bus.SessionConsumerReduction).
-// It refuses that work done twice over. The reduction INFRA-1555 replaced made about 30,000 a topic
-// over this shape.
+// topic of shapetest.Planned: half again the 23.95 a topic it makes now (38,579 for 1,611 topics,
+// alone). That is the filter rules read for each topic, the forms and provenance of each, and one
+// reduction with provenance (bus.SessionConsumerReduction). It refuses that work done twice over.
+// The reduction INFRA-1555 replaced made about 30,000 a topic over this shape.
 const consumerFilterAllocsPerTopic = 36
 
 // reduceAllocsPerTopic is how many allocations the consumer's own reduction of that filter
 // (bus.SessionConsumerFilters) may make for each topic of shapetest.Planned: half again the 2.01 a
 // topic it makes now, the forms of each subject and one split of each form into its tokens, a
-// ceiling of 4,830 against 3,229. It is set to refuse a split of the subjects of every pair
+// ceiling of 4,833 against 3,235. It is set to refuse a split of the subjects of every pair
 // weighed, which the reduction INFRA-1555 replaced made, about 30,300 a topic. A second split of
-// each form (1,612 allocations more, 4,841) is refused only by 11 allocations, so a saving of 12
+// each form (1,614 allocations more, 4,849) is refused only by 16 allocations, so a saving of 17
 // elsewhere would let it through: the ceiling is no guard against a change that small.
 const reduceAllocsPerTopic = 3
 
@@ -458,8 +457,8 @@ const reduceAllocsPerTopic = 3
 // plans. So the list the second call reduces is the one the registration computes, and not a list
 // built to stand for it. sessionConsumerFilter leaves the role lane out by the same code that
 // leaves it out of a registration, and puts the session's agent subject first, so the agent subject
-// is in the list twice: 1,610 subjects in 1,612 forms, the agent subject's two forms counted twice,
-// which are 1,609 topics in 1,610 forms held once each. They reduce to the 1,602 filters
+// is in the list twice beside its new form: 1,611 subjects in 1,614 forms, which are 1,610 topics
+// in 1,610 forms held once each. They reduce to the 1,602 filters
 // TestARegistrationOfTheLargestShapeInProductionStillRenewsItsClaim counts on the server. A
 // registration makes this computation more than once (planWithoutLeftOut does it on the plan as
 // well), each time at this cost.

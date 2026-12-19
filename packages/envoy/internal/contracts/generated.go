@@ -64,7 +64,7 @@ const RoleTopicPrefix = "notifications.role."
 const DispatchIssueTopicPrefix = "notifications.dispatch.issue."
 
 // NoProject is the project token of a message name that belongs to no project: an agent message
-// or a role lane outside every project. No project key (ProjectKeyPattern) can be it. Generated
+// or a role lane outside every project. No project key (projectkeys.Pattern) can be it. Generated
 // from NO_PROJECT in packages/contracts.
 const NoProject = "_"
 
@@ -188,16 +188,6 @@ const SearchQueryMax = 1000
 // SearchQueryHint follows a refusal over SearchQueryMax, saying what to send instead. Generated
 // from SEARCH_QUERY_HINT in packages/contracts so the server and the tool word it once.
 const SearchQueryHint = "search with a short phrase of a few words, not a passage"
-
-// ProjectKeyRule says the project-key pattern's rule in words; every refusal of a key that is not
-// a project key gives it. Generated from PROJECT_KEY_RULE in packages/contracts so the server and
-// the tool word it once.
-const ProjectKeyRule = "an uppercase letter, then 1 to 9 uppercase letters or digits, such as CORE"
-
-// ProjectKeyPattern is a whole project key, as the server creates them and the projects.key check
-// constraint holds. Generated from PROJECT_KEY_PATTERN in packages/contracts, which the dispatch
-// command checks a key against, so the two accept the same keys.
-const ProjectKeyPattern = "^[A-Z][A-Z0-9]{1,9}$"
 
 // SearchKindDepth is how many of its best matches each kind of content lists before
 // GET /api/v1/search merges the kinds; a kind's later matches count in the total and no offset

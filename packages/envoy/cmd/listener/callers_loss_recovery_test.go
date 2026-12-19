@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // heldListenerClient connects an owning listener bus client through a ReplyHold on an account of
@@ -607,7 +608,7 @@ func newFreshLossRig(t *testing.T) *freshLossRig {
 		t.Fatalf("connect the listener's client through the hold: %v", err)
 	}
 	t.Cleanup(client.Close)
-	return &freshLossRig{setup: setup, client: client, hold: hold, durable: bus.ListenerDurable("fresh-loss-" + id.New()), logs: &logtest.Buffer{}}
+	return &freshLossRig{setup: setup, client: client, hold: hold, durable: listenerwire.ListenerDurable("fresh-loss-" + id.New()), logs: &logtest.Buffer{}}
 }
 
 // record is the durable's selection record as the bucket holds it.

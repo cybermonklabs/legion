@@ -1,0 +1,13 @@
+JOB: created envoy/legacy-subjects-gate-09597b9f at 2026-12-12T17:06:34Z, owner legion
+JOB: deleted envoy/legacy-subjects-gate-09597b9f, and envoy holds no Job or pod of that name
+IDENTITY: the server did not say whom the NATS reads ran as (the request $SYS.REQ.USER.INFO: answered with nothing: 04:10:18 Unexpected NATS error from server nats://envoy-hub.envoy.svc.cluster.local:4222: nats: permissions violation: Permissions Violation for Publish to "$SYS.REQ.USER.INFO"); they ran with the listener's nkey seed, of the nkey user UDAW25FEZ57VZNGE6FKAMUACIAK3LZRQHNVGUGPJS6L4INOXAQTX4AFQ
+READ: listener pod envoy/envoy-listener-7f9c container envoy-listener: {kind="interest"} 4, {kind="role"} 1 since its start 2026-11-17T07:20:00Z
+READ: listener pod dispatch/dispatch-listener-55d1 container envoy-listener: {kind="interest"} 2 since its start 2026-11-17T07:20:00Z
+READ: listener envoy-hub at https://envoy-hub.example-tailnet.ts.net:9020: {kind="interest"} 7 since its start 2026-11-16T03:33:20Z
+PASS: no consumer of the stream's 7 filters a name only the old form matches (3 of them are Legion daemons')
+PASS: the stream holds 2 subject(s) under notifications.dispatch.issue.>, none in an old form
+PASS: the stream holds 2 subject(s) under notifications.agent.>, none in an old form
+PASS: the stream holds 0 subject(s) under notifications.envoy.exceptions.notifications.agent.>, none in an old form
+PASS: the stream holds 1 subject(s) under notifications.envoy.kept.>, none in an old form
+PASS: no interest record of the 2 read holds an old-form topic beyond its session's own agent subject
+FIRST READING: /legion/scratch/tmp/tmp.UvpFyhbTHD/case-11-8287/record.json holds a first reading of every surface, with 0 FOUND line(s) naming old-form names still in use; read again at or after 2026-12-12T17:09:34Z with --since /legion/scratch/tmp/tmp.UvpFyhbTHD/case-11-8287/record.json and the five facts' flags: that reading opens only if the stream then holds no old-form message (none after stream sequence 900), no listener's count moved, no interest record or consumer filter holds an old form, and the pins, the running clients, the publishers and the consumers are all past the old form

@@ -11,7 +11,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/routes"
@@ -283,10 +285,12 @@ func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 	})
 }
 
-func TestAnInterruptDuringTheWriteEndsAsAnErrorAfterWriting(t *testing.T) {
-	const name = "example/envoy/nats-nkey-seed-example-host-a"
-	binary := buildCLI(t, "envoy-infra")
-	putArrived, release := make(chan struct{}), make(chan struct{})
+// heldPut serves the AWS calls of `envoy-infra seed generate --name name` and leaves its
+// PutSecretValue unanswered: arrived closes when that request comes, and ended once the command has
+// given it up. The server closes when the test ends.
+func heldPut(t *testing.T, name string) (url string, arrived, ended <-chan struct{}) {
+	t.Helper()
+	putArrived, putEnded := make(chan struct{}), make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
@@ -297,21 +301,25 @@ func TestAnInterruptDuringTheWriteEndsAsAnErrorAfterWriting(t *testing.T) {
 			_, _ = w.Write([]byte(`{"Versions": []}`))
 		case "secretsmanager.PutSecretValue":
 			close(putArrived)
-			select {
-			case <-r.Context().Done():
-			case <-release:
-			}
+			<-r.Context().Done()
+			close(putEnded)
 		default:
 			t.Errorf("unexpected request %q", r.Header.Get("X-Amz-Target"))
 			w.WriteHeader(http.StatusBadRequest)
 		}
 	}))
-	defer server.Close()
-	defer close(release)
+	t.Cleanup(server.Close)
+	return server.URL, putArrived, putEnded
+}
+
+func TestAnInterruptDuringTheWriteEndsAsAnErrorAfterWriting(t *testing.T) {
+	const name = "example/envoy/nats-nkey-seed-example-host-a"
+	binary := buildCLI(t, "envoy-infra")
+	url, putArrived, _ := heldPut(t, name)
 
 	var stdout, stderr bytes.Buffer
 	cmd := exec.Command(binary, "seed", "generate", "--store", "aws-secrets-manager", "--name", name, "--region", "us-east-1")
-	cmd.Env = awsEnv(t, server.URL)
+	cmd.Env = awsEnv(t, url)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -333,6 +341,52 @@ func TestAnInterruptDuringTheWriteEndsAsAnErrorAfterWriting(t *testing.T) {
 	}
 	if want := "error after writing: put-secret-value " + name + " failed: canceled; whether a version was written is unknown, run check\n"; stderr.String() != want {
 		t.Errorf("stderr %q, want %q", stderr.String(), want)
+	}
+}
+
+// TestASecondInterruptDuringTheWriteEndsTheCommandAtOnce: once the first interrupt has cancelled
+// the write, a second ends the command at once, by the interrupt's own action, rather than wait for
+// it to report the cancelled write. The command's stderr is a pipe whose buffer is full
+// (cmdtest.FullPipe), so the command is held at that report, still running after the cancellation
+// the server saw, when the second interrupt comes.
+func TestASecondInterruptDuringTheWriteEndsTheCommandAtOnce(t *testing.T) {
+	t.Parallel()
+	const name = "example/envoy/nats-nkey-seed-example-host-a"
+	binary := buildCLI(t, "envoy-infra")
+	url, putArrived, putEnded := heldPut(t, name)
+	_, stderr := cmdtest.FullPipe(t)
+
+	var stdout bytes.Buffer
+	cmd := exec.Command(binary, "seed", "generate", "--store", "aws-secrets-manager", "--name", name, "--region", "us-east-1")
+	cmd.Env = awsEnv(t, url)
+	cmd.Stdout, cmd.Stderr = &stdout, stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waited := make(chan error, 1)
+	go func() { waited <- cmd.Wait() }()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		testwait.Returns(t, "the command to be reaped", func() { <-waited })
+	})
+	testwait.Receive(t, "the PutSecretValue request the seed generate makes", putArrived)
+	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the first interrupt to cancel the PutSecretValue request", putEnded)
+	interrupted := time.Now()
+	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	err := testwait.Receive(t, "the second interrupt to end the command", waited)
+	waited <- err // The cleanup also reaps a command already reaped.
+	took := time.Since(interrupted)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		t.Fatalf("after the second interrupt the command ended with %v; want it ended by SIGINT", err)
+	}
+	if status := exit.Sys().(syscall.WaitStatus); !status.Signaled() || status.Signal() != syscall.SIGINT || took > time.Second {
+		t.Fatalf("after the second interrupt the command ended with %v after %s; want it ended by SIGINT within 1s", err, took)
 	}
 }
 

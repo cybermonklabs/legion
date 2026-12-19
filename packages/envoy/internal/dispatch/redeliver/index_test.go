@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/routing"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // A sweep reads its index through the filters pendingFilters answers, so those filters are the
@@ -14,8 +14,8 @@ import (
 // refuses a consumer whose filter subjects overlap outright, and no more than maxPendingFilters,
 // which is what bounds one index read whatever a sweep's cursor says.
 //
-// Which keys a filter selects is routing.Match, the matcher the listener's own routing is built on
-// (internal/routing): dots separate a key's tokens, `*` stands for one of them and `>` for one or
+// Which keys a filter selects is listenerwire.Match, the reference matcher the listener's own
+// routing is held to: dots separate a key's tokens, `*` stands for one of them and `>` for one or
 // more, as the server reads the consumer behind a watch (internal/bus/kv.go). The window is judged
 // by matching keys with it rather than by deriving the days, hours and minutes a decomposition
 // should hold, which would only restate pendingFilters.
@@ -48,7 +48,7 @@ func TestPendingFiltersCoverTheWindowWithoutOverlapping(t *testing.T) {
 				key := pendingKey(pendingPrefix, at, "guid-a")
 				var matched []string
 				for i, filter := range filters {
-					if routing.Match(filter, key) {
+					if listenerwire.Match(filter, key) {
 						matched = append(matched, filter)
 						used[i] = true
 					}
@@ -75,7 +75,7 @@ func TestPendingFiltersCoverTheWindowWithoutOverlapping(t *testing.T) {
 				for _, at := range []time.Time{from.Add(-away), to.Add(away)} {
 					key := pendingKey(pendingPrefix, at, "guid-a")
 					for _, filter := range filters {
-						if routing.Match(filter, key) {
+						if listenerwire.Match(filter, key) {
 							t.Fatalf("the filter %s selects %s, %s from the window %s", filter, key, away, window)
 						}
 					}
@@ -86,7 +86,7 @@ func TestPendingFiltersCoverTheWindowWithoutOverlapping(t *testing.T) {
 			dotted := pendingKey(pendingPrefix, from, "guid.a.b")
 			matched := 0
 			for _, filter := range filters {
-				if routing.Match(filter, dotted) {
+				if listenerwire.Match(filter, dotted) {
 					matched++
 				}
 			}

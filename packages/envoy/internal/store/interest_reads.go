@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
-	"github.com/sjawhar/envoy/internal/routing"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // ErrMalformedInterest is an interest record the bucket holds and this build cannot decode. The bus
@@ -386,7 +386,7 @@ func MatchingTopics(topics []string, subject string) []string {
 	}
 	tokens := strings.Split(subject, ".")
 	for _, topic := range topics {
-		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.MatchTokens(form, tokens) }) {
+		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return listenerwire.MatchTokens(form, tokens) }) {
 			matched = append(matched, topic)
 		}
 	}

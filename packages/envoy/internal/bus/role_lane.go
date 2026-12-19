@@ -7,6 +7,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // The role lane's pending limits: what nats.go queues for the lane's subscription before it drops
@@ -52,14 +53,14 @@ var errRoleLaneRefused = errors.New("bus: NATS refused the role-lane subscriptio
 // listener of all of them. A server whose grant predates that group refuses the subscription,
 // before the flush's PONG, and nats.go records the refusal as the connection's last error: the lane
 // then logs it once, to the logger its client writes to (WithLogger), and subscribes in its
-// machine's group, ListenerQueue(machineID), on a new connection, as listeners did before. It
-// returns the client, once NATS has accepted the subscription, and the queue group it subscribed
-// in. The client's later sends of a refused subscription take the same order
+// machine's group, listenerwire.ListenerQueue(machineID), on a new connection, as listeners did
+// before. It returns the client, once NATS has accepted the subscription, and the queue group it
+// subscribed in. The client's later sends of a refused subscription take the same order
 // (Client.ResendRefusedCore, coreQueues): the shared group, then the machine's, so a reload that
 // takes only the shared group's grant away leaves the lane in the machine's group, as a start
 // would.
 func ConnectRoleLane(urls []string, machineID string, handler nats.MsgHandler, options ...ConnectOption) (*Client, string, error) {
-	queues := []string{RoleLaneQueue, ListenerQueue(machineID)}
+	queues := []string{RoleLaneQueue, listenerwire.ListenerQueue(machineID)}
 	// The options are read once here: openRoleLane reads them again for the client it builds, and
 	// the refusal below is logged before there is a client to read a logger from.
 	logger := parseConnectOptions(options).logger
@@ -71,7 +72,7 @@ func ConnectRoleLane(urls []string, machineID string, handler nats.MsgHandler, o
 	if !errors.Is(err, errRoleLaneRefused) {
 		return nil, "", err
 	}
-	queue := ListenerQueue(machineID)
+	queue := listenerwire.ListenerQueue(machineID)
 	logger.Warn("envoy role lane: the NATS user may not subscribe in the shared queue group; subscribing in the machine's",
 		slog.String("refused_queue", RoleLaneQueue),
 		slog.String("queue", queue),

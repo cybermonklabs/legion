@@ -1,0 +1,247 @@
+{
+  "tag": "legion-envoy-v37.0.0",
+  "commit": "49c6a355c8d3758573cd917e23fd7599fdb0198b",
+  "command": "bash packages/envoy/scripts/capture-release-records.sh --tag legion-envoy-v37.0.0 --out <dir>",
+  "record": "envelope",
+  "head_sha256": "92d105676dd2a231f7634139143f5fd3770b41b1a5e92210bd48071177721c61",
+  "cases": [
+    {
+      "name": "agent-old-form",
+      "reading": {
+        "fields": {
+          "DedupeKey": "dedupe-head-agent",
+          "EventID": "evt-head-agent",
+          "ExpectsReply": "required",
+          "ExpiresAt": 1796845900000,
+          "InReplyTo": "evt-head-earlier",
+          "IssuedAt": 1796845400000,
+          "KeptAt": 1796845500000,
+          "MentionDedupeKeys": {
+            "ses-head-mentioned": "dedupe-head-mention"
+          },
+          "Payload": "{\"text\":\"from the head\"}",
+          "PayloadRef": "ref-head",
+          "PayloadSummary": "the head's agent message",
+          "Role": "lead-reviewer",
+          "Sender": {
+            "session_id": "ses-head-sender",
+            "machine": "machine-head",
+            "cwd": "/work/head",
+            "title": "the head's sender",
+            "roles": [
+              "lead-reviewer"
+            ]
+          },
+          "Source": "agent",
+          "SourceEventID": "src-head-agent",
+          "SourceSession": "ses-head-sender",
+          "Supersedes": "evt-head-superseded",
+          "Topic": "notifications.agent.ses-head-recipient",
+          "TraceID": "trace-head",
+          "Urgency": "high"
+        },
+        "derived": {
+          "topic_forms": [
+            "notifications.agent.ses-head-recipient",
+            "notifications.agent.*.ses-head-recipient"
+          ]
+        }
+      }
+    },
+    {
+      "name": "agent-project-form",
+      "reading": {
+        "fields": {
+          "DedupeKey": "dedupe-head-agent",
+          "EventID": "evt-head-agent",
+          "ExpectsReply": "required",
+          "ExpiresAt": 1796845900000,
+          "InReplyTo": "evt-head-earlier",
+          "IssuedAt": 1796845400000,
+          "KeptAt": 1796845500000,
+          "MentionDedupeKeys": {
+            "ses-head-mentioned": "dedupe-head-mention"
+          },
+          "Payload": "{\"text\":\"from the head\"}",
+          "PayloadRef": "ref-head",
+          "PayloadSummary": "the head's agent message",
+          "Role": "lead-reviewer",
+          "Sender": {
+            "session_id": "ses-head-sender",
+            "machine": "machine-head",
+            "cwd": "/work/head",
+            "title": "the head's sender",
+            "roles": [
+              "lead-reviewer"
+            ]
+          },
+          "Source": "agent",
+          "SourceEventID": "src-head-agent",
+          "SourceSession": "ses-head-sender",
+          "Supersedes": "evt-head-superseded",
+          "Topic": "notifications.agent.INFRA.ses-head-recipient",
+          "TraceID": "trace-head",
+          "Urgency": "high"
+        },
+        "derived": {
+          "topic_forms": [
+            "notifications.agent.INFRA.ses-head-recipient",
+            "notifications.agent.ses-head-recipient"
+          ]
+        }
+      }
+    },
+    {
+      "name": "agent-no-project-form",
+      "reading": {
+        "fields": {
+          "DedupeKey": "dedupe-head-agent",
+          "EventID": "evt-head-agent",
+          "ExpectsReply": "required",
+          "ExpiresAt": 1796845900000,
+          "InReplyTo": "evt-head-earlier",
+          "IssuedAt": 1796845400000,
+          "KeptAt": 1796845500000,
+          "MentionDedupeKeys": {
+            "ses-head-mentioned": "dedupe-head-mention"
+          },
+          "Payload": "{\"text\":\"from the head\"}",
+          "PayloadRef": "ref-head",
+          "PayloadSummary": "the head's agent message",
+          "Role": "lead-reviewer",
+          "Sender": {
+            "session_id": "ses-head-sender",
+            "machine": "machine-head",
+            "cwd": "/work/head",
+            "title": "the head's sender",
+            "roles": [
+              "lead-reviewer"
+            ]
+          },
+          "Source": "agent",
+          "SourceEventID": "src-head-agent",
+          "SourceSession": "ses-head-sender",
+          "Supersedes": "evt-head-superseded",
+          "Topic": "notifications.agent._.ses-head-recipient",
+          "TraceID": "trace-head",
+          "Urgency": "high"
+        },
+        "derived": {
+          "topic_forms": [
+            "notifications.agent._.ses-head-recipient",
+            "notifications.agent.ses-head-recipient"
+          ]
+        }
+      }
+    },
+    {
+      "name": "required-only",
+      "reading": {
+        "fields": {
+          "DedupeKey": "dedupe-head-dispatch",
+          "EventID": "evt-head-dispatch",
+          "ExpectsReply": null,
+          "ExpiresAt": null,
+          "InReplyTo": null,
+          "IssuedAt": 1796845400000,
+          "KeptAt": null,
+          "MentionDedupeKeys": null,
+          "Payload": null,
+          "PayloadRef": null,
+          "PayloadSummary": "the head's issue event",
+          "Role": null,
+          "Sender": null,
+          "Source": "dispatch",
+          "SourceEventID": "src-head-dispatch",
+          "SourceSession": null,
+          "Supersedes": null,
+          "Topic": "notifications.dispatch.issue.INFRA.INFRA-1.comment.created",
+          "TraceID": "trace-head-dispatch",
+          "Urgency": null
+        },
+        "derived": {
+          "topic_forms": [
+            "notifications.dispatch.issue.INFRA.INFRA-1.comment.created",
+            "notifications.dispatch.issue.INFRA-1.comment.created"
+          ]
+        }
+      }
+    },
+    {
+      "name": "expects-no-reply",
+      "reading": {
+        "fields": {
+          "DedupeKey": "dedupe-head-dispatch",
+          "EventID": "evt-head-dispatch",
+          "ExpectsReply": false,
+          "ExpiresAt": null,
+          "InReplyTo": null,
+          "IssuedAt": 1796845400000,
+          "KeptAt": null,
+          "MentionDedupeKeys": null,
+          "Payload": null,
+          "PayloadRef": null,
+          "PayloadSummary": "the head's issue event",
+          "Role": null,
+          "Sender": null,
+          "Source": "agent",
+          "SourceEventID": "src-head-dispatch",
+          "SourceSession": null,
+          "Supersedes": null,
+          "Topic": "notifications.agent.INFRA.ses-head-recipient",
+          "TraceID": "trace-head-dispatch",
+          "Urgency": null
+        },
+        "derived": {
+          "topic_forms": [
+            "notifications.agent.INFRA.ses-head-recipient",
+            "notifications.agent.ses-head-recipient"
+          ]
+        }
+      }
+    },
+    {
+      "name": "unknown-field",
+      "reading": {
+        "fields": {
+          "DedupeKey": "dedupe-head-agent",
+          "EventID": "evt-head-agent",
+          "ExpectsReply": "required",
+          "ExpiresAt": 1796845900000,
+          "InReplyTo": "evt-head-earlier",
+          "IssuedAt": 1796845400000,
+          "KeptAt": 1796845500000,
+          "MentionDedupeKeys": {
+            "ses-head-mentioned": "dedupe-head-mention"
+          },
+          "Payload": "{\"text\":\"from the head\"}",
+          "PayloadRef": "ref-head",
+          "PayloadSummary": "the head's agent message",
+          "Role": "lead-reviewer",
+          "Sender": {
+            "session_id": "ses-head-sender",
+            "machine": "machine-head",
+            "cwd": "/work/head",
+            "title": "the head's sender",
+            "roles": [
+              "lead-reviewer"
+            ]
+          },
+          "Source": "agent",
+          "SourceEventID": "src-head-agent",
+          "SourceSession": "ses-head-sender",
+          "Supersedes": "evt-head-superseded",
+          "Topic": "notifications.agent.INFRA.ses-head-recipient",
+          "TraceID": "trace-head",
+          "Urgency": "high"
+        },
+        "derived": {
+          "topic_forms": [
+            "notifications.agent.INFRA.ses-head-recipient",
+            "notifications.agent.ses-head-recipient"
+          ]
+        }
+      }
+    }
+  ]
+}

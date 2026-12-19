@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  `scripts/legacy-subjects-chain.sh --issue <KEY> --final-release <time> -- <gate arguments>`
+  takes one reading of `scripts/legacy-subjects-gate.sh` and keeps the chain of readings on the
+  Dispatch issue: each reading's record and its complete output with its start and end times as
+  `legacy-subjects-reading-<n>.json` and `legacy-subjects-reading-<n>.txt`, and the document
+  `legacy-subjects-chain.md` with each reading's pair verdict and the clean interval. A pair is
+  clean only when the gate opened on `--since` the reading before; a missing reading, an
+  `UNKNOWN` pair or an old-form name restarts the interval, which starts only at a reading at or
+  after the final producer release. The last line says `SEVEN CLEAN DAYS` (exit 0) or `NOT YET`
+  (exit 4).
+time: 2026-12-12T18:00:04Z
+custom:
+    Issue: INFRA-8590-reading-chain

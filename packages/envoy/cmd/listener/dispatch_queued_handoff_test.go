@@ -63,7 +63,7 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 	// message's id and its mode, the frame is the attempt's, and a direct message invites a reply.
 	const messageID, mode = "0193f2c1-7a7d-7c4e-9c1a-5b1d2e3f4a5b", "steer"
 	frame := json.RawMessage(`{"delivery":{"message_id":"` + messageID + `","attempt":1,"mode":"` + mode + `"},"body":"Did the migration land?"}`)
-	item := contracts.AgentSendEnvelope(target, messageID+":"+mode, dispatchenvoy.SendInput{
+	item := contracts.AgentSendEnvelope(target, "", messageID+":"+mode, dispatchenvoy.SendInput{
 		TargetSession:  target,
 		Message:        "Did the migration land?",
 		Payload:        frame,

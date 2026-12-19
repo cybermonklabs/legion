@@ -1,8 +1,9 @@
 // The listener's own durable in the fresh consumer naming mode: a fourth family of the selection
-// record. Its logical name is the durable's, bus.ListenerDurable(machine id); each creation gets the
-// physical name <durable>~<random> (consumernames.FreshName); and its record is kept in the session
-// consumers' selection bucket under consumernames.DurableKey(durable), a key no session's is. In the
-// fixed mode, the default, the durable is named as before and nothing here runs.
+// record. Its logical name is the durable's, listenerwire.ListenerDurable(machine id); each
+// creation gets the physical name <durable>~<random> (consumernames.FreshName); and its record is
+// kept in the session consumers' selection bucket under consumernames.DurableKey(durable), a key no
+// session's is. In the fixed mode, the default, the durable is named as before and nothing here
+// runs.
 
 package main
 

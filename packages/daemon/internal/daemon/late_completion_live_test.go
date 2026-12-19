@@ -296,7 +296,7 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	} else {
 		proof = newLiveProof(t, "scripts/e2e/late-completion.sh")
 	}
-	// A Dispatch project key is at most ten characters (contracts ProjectKeyPattern), and the
+	// A Dispatch project key is at most ten characters (claim.ProjectKeyPattern), and the
 	// daemon's project is its Dispatch project, so the run's project is a short one of its own.
 	proof.cfg.Project = "LC" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}

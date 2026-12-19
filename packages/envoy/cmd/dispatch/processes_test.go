@@ -270,7 +270,7 @@ const earlierBuildStamp = "1149114911491149114911491149114911491149"
 // ───── the API a row drives ─────────────────────────────────────────────────
 
 // uniqueProjectKey is prefix with six random characters after it, within the project key's own
-// grammar (contracts.ProjectKeyPattern). Every topic a row publishes on carries its project key,
+// grammar (projectkeys.Pattern). Every topic a row publishes on carries its project key,
 // and it has to be this run's alone: a NATS server the harness keeps running outlives the run,
 // and the notification stream recognises a repeat by its dedupe key and topic for
 // DeliveryDuplicateWindow, three days. A fresh database always numbers its events from one, so a

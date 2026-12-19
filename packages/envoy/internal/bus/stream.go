@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -177,23 +178,24 @@ const LastSeenPrefix = "seen."
 // other machine's lease key. The machine's token in it is its durable's name in the bucket's
 // spelling (listenerStateToken).
 func ListenerLeaseKey(machineID string) string {
-	return "lease." + listenerStateToken(ListenerDurable(machineID))
+	return "lease." + listenerStateToken(listenerwire.ListenerDurable(machineID))
 }
 
 // ListenerLedgerPrefix begins each key for the delivery ledger in ListenerStateBucket of the
-// listeners that bind durable (ListenerDurable), durable spelled as one token of the bucket's keys
-// (listenerStateToken). By a key write, the listener's grant (natsgrant.ListenerState) allows a
-// write of its own machine's ledger keys and of no other machine's.
+// listeners that bind durable (listenerwire.ListenerDurable), durable spelled as one token of the
+// bucket's keys (listenerStateToken). By a key write, the listener's grant
+// (natsgrant.ListenerState) allows a write of its own machine's ledger keys and of no other
+// machine's.
 func ListenerLedgerPrefix(durable string) string {
 	return "delivery." + listenerStateToken(durable) + "."
 }
 
 // ListenerHandBackPrefix begins each clean-hand-back mark in ListenerStateBucket of the listeners
-// that bind durable (ListenerDurable): the key `handback.<durable>.<revision>` is for a mark that
-// vouches for the lease record released at that revision. No listener of this build writes or
-// reads one yet. In the listener of dispatch://INFRA-557 and dispatch://INFRA-6344, a pod that
-// stops gracefully will write that mark, and the pod that takes the record will read it before it
-// shortens its settle hold. By a key write, the listener's grant (natsgrant.ListenerState) allows
+// that bind durable (listenerwire.ListenerDurable): the key `handback.<durable>.<revision>` is for
+// a mark that vouches for the lease record released at that revision. No listener of this build
+// writes or reads one yet. In the listener of dispatch://INFRA-557 and dispatch://INFRA-6344, a pod
+// that stops gracefully will write that mark, and the pod that takes the record will read it before
+// it shortens its settle hold. By a key write, the listener's grant (natsgrant.ListenerState) allows
 // a write of its own machine's marks and of no other machine's, and the MaxAge that listener gives
 // the bucket removes a mark nobody reads. A mark is keyed by the revision it vouches for, not by
 // the machine alone, so a mark that names the revision a stopping pod released says nothing about
@@ -203,16 +205,17 @@ func ListenerHandBackPrefix(durable string) string {
 	return "handback." + listenerStateToken(durable) + "."
 }
 
-// listenerStateToken is durable, a listener's durable name (ListenerDurable), as one token of a
-// key of ListenerStateBucket. nats.go takes a key only in its alphabet, `-`, `/`, `_`, `=`, `.`, a
-// letter or a digit (nats.go@v1.55.0 kv.go validKeyRe), and a `.` there separates two tokens of the
-// key, so every byte outside that alphabet, and a `.`, is written as `/` and its two upper-case hex
-// digits: the `%` that starts each escape in a dotted machine id's durable
+// listenerStateToken is durable, a listener's durable name (listenerwire.ListenerDurable), as one
+// token of a key of ListenerStateBucket. nats.go takes a key only in its alphabet, `-`, `/`, `_`,
+// `=`, `.`, a letter or a digit (nats.go@v1.55.0 kv.go validKeyRe), and a `.` there separates two
+// tokens of the key, so every byte outside that alphabet, and a `.`, is written as `/` and its two
+// upper-case hex digits: the `%` that starts each escape in a dotted machine id's durable
 // (listener-host%2Eexample%2Einternal) is `/25`, so that machine's lease key is
 // `lease.listener-host/252Eexample/252Einternal`. Every other byte stays as it is, so a durable
 // that holds only `-`, `_`, `=`, letters and digits, such as listener-example-host, is its own
-// token. A durable never holds a `/`, which listenerName escapes, so no two durables give one
-// token, and each machine's grant (natsgrant.ListenerState) names its own keys alone.
+// token. A durable never holds a `/`, which listenerwire.ListenerDurable escapes, so no two
+// durables give one token, and each machine's grant (natsgrant.ListenerState) names its own keys
+// alone.
 func listenerStateToken(durable string) string {
 	keySafe := func(c byte) bool {
 		return c == '-' || c == '/' || c == '_' || c == '=' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
@@ -309,132 +312,38 @@ const DispatchLegionStateDurable = "legion-state-events"
 // it is absent (EnsureClickHouseDurable), and never updates it.
 const ClickHouseDurable = "clickhouse-notifications"
 
-// ListenerDurable is the durable consumer of the stream that the listener of machine machineID
-// binds: the family table's prefix (consumernames.ListenerDurablePrefix, listener-), the one the
-// session store's key rule takes a durable's key by, then machineID in the listener's spelling
-// (listenerName).
-func ListenerDurable(machineID string) string {
-	return listenerName(consumernames.ListenerDurablePrefix, machineID)
-}
-
-// ListenerQueue is the queue group the listener of machine machineID subscribes the role lanes in,
-// so NATS hands each role message to one of the machine's listeners while a rolling deploy runs two:
-// envoy-listener-<machineID> in the listener's spelling (listenerName).
-func ListenerQueue(machineID string) string {
-	return listenerName("envoy-listener-", machineID)
-}
-
-// ListenerSpelling is machineID in the listener's spelling (listenerName) with no prefix: the token
-// ListenerDurable and ListenerQueue carry after theirs. An edge listener's inbox prefix and its
-// receipt family carry it too (natsgrant.EdgeInboxPrefix, natsgrant.EdgeRelayReplyPrefix), so a
-// dotted id, such as a fully qualified host name, is one subject token there as well. An id that
-// holds none of the characters listenerName escapes stays as it is.
-func ListenerSpelling(machineID string) string {
-	return listenerName("", machineID)
-}
-
-// listenerNameRefused are the characters NATS refuses in a consumer name: nats-server refuses a
-// space, a tab, a carriage return, a line feed, a form feed, '.', '*', '>', '\' and '/'
-// (server/jetstream.go isValidAssetName), and nats.go refuses '.' and a space (jsm.go
-// checkConsumerName). A dot is also the separator of the subject tokens that carry the durable's
-// name ($JS.API.CONSUMER.CREATE.<stream>.<durable>, $JS.ACK.<stream>.<durable>.>).
-const listenerNameRefused = " \t\r\n\f.*>\\/"
-
-// machineIDEscape starts each escape in a listener name (listenerName).
-const machineIDEscape = '%'
-
-// maxConsumerNameBytes is the longest consumer name nats-server takes (server/jetstream_api.go
-// JSMaxNameLen).
-const maxConsumerNameBytes = 255
-
-// listenerName is prefix then machineID, with each ordinary space as a hyphen, as the listener has
-// always named its durable and queue group, and each other character NATS refuses in a consumer
-// name (listenerNameRefused) as machineIDEscape and that byte in two upper-case hex digits: a dot is
-// "%2E". Every other byte stays as it is, so the names of a machine id NATS takes do not change.
-// The escape makes a name NATS takes of an id with a dot, such as a fully qualified host name. An
-// id that holds machineIDEscape is refused (CheckListenerMachineID), so no two ids a listener
-// starts with give one name, except a space and a hyphen, which the listener has always spelled
-// alike.
-func listenerName(prefix, machineID string) string {
-	if !strings.ContainsAny(machineID, listenerNameRefused) {
-		return prefix + machineID
-	}
-	const hex = "0123456789ABCDEF"
-	var b strings.Builder
-	b.Grow(len(prefix) + 3*len(machineID))
-	b.WriteString(prefix)
-	for i := range len(machineID) {
-		switch c := machineID[i]; {
-		case c == ' ':
-			b.WriteByte('-')
-		case strings.IndexByte(listenerNameRefused, c) >= 0:
-			b.WriteByte(machineIDEscape)
-			b.WriteByte(hex[c>>4])
-			b.WriteByte(hex[c&0x0f])
-		default:
-			b.WriteByte(c)
-		}
-	}
-	return b.String()
-}
-
-// CheckListenerMachineID refuses a machine id whose listener names (ListenerDurable,
-// ListenerQueue) can be the names of another id, or that NATS refuses, for a listener in the fixed
-// naming mode (consumernames.ModeFixed: ENVOY_CONSUMER_NAMES unset or fixed). An id that holds
-// machineIDEscape can spell the escape of a dot in another id, and then the two ids share one
-// durable and one queue group. An id whose durable, listener-<id>, is over NATS's 255-byte limit
-// for a consumer name names no durable: a plain id fits up to 246 bytes, each escape counting
-// three. CheckFreshListenerMachineID is the fresh naming mode's rule. The error does not name the
-// setting: the caller adds the name of the setting it read the id from.
-func CheckListenerMachineID(machineID string) error {
-	if err := checkMachineIDEscape(machineID); err != nil {
-		return err
-	}
-	if n := len(ListenerDurable(machineID)); n > maxConsumerNameBytes {
-		return fmt.Errorf("makes the durable name listener-<id> %d bytes long, over NATS's %d-byte limit for a consumer name", n, maxConsumerNameBytes)
-	}
-	return nil
-}
-
-// CheckFreshListenerMachineID is CheckListenerMachineID for a listener in the fresh naming mode
-// (consumernames.ModeFresh), whose durable is a fresh name (consumernames.FreshName): listener-<id>,
-// '~' and consumernames.FreshSuffixLength characters. It refuses an id that holds machineIDEscape
-// as CheckListenerMachineID does, and an id whose fresh durable is over NATS's 255-byte limit for
-// a consumer name, naming the mode: a plain id fits up to 223 bytes, each escape counting three.
-// The error does not name the setting either.
+// CheckFreshListenerMachineID is listenerwire.CheckListenerMachineID for a listener in the fresh
+// naming mode (consumernames.ModeFresh), whose durable is a fresh name (consumernames.FreshName):
+// listener-<id>, '~' and consumernames.FreshSuffixLength characters. It refuses an id that holds
+// the escape character (listenerwire.CheckMachineIDEscape) as listenerwire.CheckListenerMachineID
+// does, and an id whose fresh durable is over NATS's 255-byte limit for a consumer name, naming the
+// mode: a plain id fits up to 223 bytes, each escape counting three. The error does not name the
+// setting either.
 func CheckFreshListenerMachineID(machineID string) error {
-	if err := checkMachineIDEscape(machineID); err != nil {
+	if err := listenerwire.CheckMachineIDEscape(machineID); err != nil {
 		return err
 	}
-	if n := len(ListenerDurable(machineID)) + len("~") + consumernames.FreshSuffixLength; n > maxConsumerNameBytes {
+	if n := len(listenerwire.ListenerDurable(machineID)) + len("~") + consumernames.FreshSuffixLength; n > listenerwire.MaxConsumerNameBytes {
 		return fmt.Errorf("makes the fresh durable name listener-<id>~<%d characters> %d bytes long in the fresh naming mode (%s=%s), over NATS's %d-byte limit for a consumer name",
-			consumernames.FreshSuffixLength, n, consumernames.ModeEnvVar, consumernames.ModeFresh, maxConsumerNameBytes)
+			consumernames.FreshSuffixLength, n, consumernames.ModeEnvVar, consumernames.ModeFresh, listenerwire.MaxConsumerNameBytes)
 	}
 	return nil
 }
 
 // CheckListenerMachineIDInMode is the rule for a listener's machine id in naming mode mode:
-// CheckFreshListenerMachineID's for consumernames.ModeFresh, CheckListenerMachineID's otherwise.
+// CheckFreshListenerMachineID's for consumernames.ModeFresh, listenerwire.CheckListenerMachineID's
+// otherwise.
 func CheckListenerMachineIDInMode(machineID string, mode consumernames.Mode) error {
 	if mode == consumernames.ModeFresh {
 		return CheckFreshListenerMachineID(machineID)
 	}
-	return CheckListenerMachineID(machineID)
-}
-
-// checkMachineIDEscape refuses a machine id that holds machineIDEscape, in either naming mode
-// (CheckListenerMachineID, CheckFreshListenerMachineID).
-func checkMachineIDEscape(machineID string) error {
-	if strings.ContainsRune(machineID, machineIDEscape) {
-		return fmt.Errorf("holds %q, which starts an escape in the listener's NATS names, so another machine id can give the same names", machineIDEscape)
-	}
-	return nil
+	return listenerwire.CheckListenerMachineID(machineID)
 }
 
 // RoleLaneQueue is the queue group every listener subscribes the role lanes in, whatever its
 // machine, so NATS hands each role message to one listener and the holder's stream copy is
 // forwarded once. A listener whose NATS user may not subscribe in it (a hub whose grant predates
-// it) subscribes in its machine's group, ListenerQueue, instead (ConnectRoleLane).
+// it) subscribes in its machine's group, listenerwire.ListenerQueue, instead (ConnectRoleLane).
 const RoleLaneQueue = "envoy-roles"
 
 // DeliverSubjectPrefix begins the relay subject a listener publishes a session's consumer
@@ -452,8 +361,8 @@ func DeliverSubject(sessionID string) string {
 }
 
 // RelayReplyPrefix begins the receipt family of the edge listeners: an edge machine's relay frame
-// receipts are this prefix and its machine id in the listener's spelling (ListenerSpelling), then a
-// nuid, the session id and a token
+// receipts are this prefix and its machine id in the listener's spelling
+// (listenerwire.ListenerSpelling), then a nuid, the session id and a token
 // (relayreply.<machine>.<nuid>.<session id>.<token>; natsgrant.EdgeRelayReplyPrefix).
 // Its grant subscribes only its own machine's and publishes every machine's, since the listener
 // serving a session's relay socket answers on the family of the machine holding the session's

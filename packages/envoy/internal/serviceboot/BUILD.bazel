@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "serviceboot",
+    srcs = ["serviceboot.go"],
+    importpath = "github.com/sjawhar/envoy/internal/serviceboot",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "serviceboot_test",
+    srcs = [
+        "deps_test.go",
+        "parallel_rule_test.go",
+        "serviceboot_linux_test.go",
+        "serviceboot_test.go",
+    ],
+    embed = [":serviceboot"],
+    # Its deps test runs the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
+        "//packages/envoy/testparallel",
+    ],
+)

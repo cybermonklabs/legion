@@ -80,6 +80,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -254,6 +255,26 @@ type relaySockets struct {
 	callers map[string]*relayCaller
 	count   int
 	stopped bool
+	// openGauge is envoy_listener_relay_sockets (newRelaySocketsGauge), which counted sets to
+	// count; nil sets nothing.
+	openGauge *metrics.Gauge
+}
+
+// newRelaySocketsGauge registers envoy_listener_relay_sockets, the relay sockets a replica holds
+// open, which every listener serves from its start at 0 and an edge listener's sockets set
+// (relaySockets.counted): the retirement reader reads a session's use of the edge from it beside
+// the relay route's requests, through the one-minute collector (legacySubjectsLogMetrics).
+func newRelaySocketsGauge(met *metrics.Registry) *metrics.Gauge {
+	return met.NewGauge(relaySocketsMetric, "Relay sockets this replica holds open, each from its admission to its release")
+}
+
+// counted sets openGauge to count under the lock admit and release change count under, so two
+// sockets that open and close at once leave the gauge at the count and never at one either read
+// before the other's change.
+func (s *relaySockets) counted() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.openGauge.Set(int64(s.count))
 }
 
 // newRelaySockets serves relay sockets on client's connection, admitting the callers brokers
@@ -354,7 +375,11 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, status, refusal)
 		return
 	}
-	defer s.release(socket)
+	s.counted()
+	defer func() {
+		s.release(socket)
+		s.counted()
+	}()
 	conn, err := s.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		// Upgrade has answered the request itself.

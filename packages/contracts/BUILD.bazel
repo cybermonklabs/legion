@@ -13,6 +13,7 @@ _GO_READS = [
     "//packages/envoy/internal/dispatch/refs:reads_contracts",
     "//packages/envoy/internal/dispatch/text:reads_contracts",
     "//packages/envoy/internal/dispatch/toolspec:reads_contracts",
+    "//packages/envoy/internal/projectkeys:reads_contracts",
     "//packages/envoy/listenerwire:reads_contracts",
 ]
 
@@ -39,6 +40,8 @@ bun_test(
     ) + _GO_READS + [
         # scripts/openapi-files.test.ts runs the root manifest's postinstall.
         "//:package.json",
+        # scripts/gen-go.test.ts holds the Envoy image's COPY --from=web lines to what gen:go writes.
+        "//packages/envoy:docker/Dockerfile",
         "//packages/test-fixtures:srcs",
         # src/dispatch-tools.test.ts checks that the skill dispatch_issue's spec names exists.
         "//skills:tree",
@@ -448,6 +451,7 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/notify:__pkg__",
+        "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
         "//packages/envoy/internal/store:__pkg__",
     ],

@@ -394,7 +394,7 @@ the operator's recovery inside a writer hold
 ([`consumernames/README.md`](../consumernames/README.md#recovery)).
 
 Each listener reads the `ENVOY_NOTIFICATIONS` stream through one durable consumer of its machine,
-`listener-<machine id>` (`bus.ListenerDurable`). A space in the machine id becomes `-`. Each other
+`listener-<machine id>` (`listenerwire.ListenerDurable`). A space in the machine id becomes `-`. Each other
 character that NATS refuses in a consumer name is escaped as `%` and its byte in two upper-case hex
 digits: `host.example.internal` names `listener-host%2Eexample%2Einternal`. Use the name that the
 listener's error gives.

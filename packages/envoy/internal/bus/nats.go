@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/serviceboot"
 )
 
 // ConnectOption configures a client: Connect and ConnectOwningStream take every one. Dial takes
@@ -1458,7 +1459,7 @@ func (c *Client) install(nc *nats.Conn, ensure, dialedUp bool) error {
 		c.mu.Lock()
 		c.installing = nc
 		c.mu.Unlock()
-		ctx, cancel := c.untilStopped()
+		ctx, cancel := serviceboot.FromStop(context.Background(), c.stopCh)
 		err := c.ensureStreamReported(ctx, ctx, nc, unwatchedJetStream(js), atStart)
 		cancel()
 		c.mu.Lock()
@@ -1606,20 +1607,6 @@ func lookOnce() context.Context {
 	return ctx
 }
 
-// untilStopped is a context that ends when the client stops (Close or Drain), for a wait that a
-// stop must not outlast; the caller cancels it when the wait is over.
-func (c *Client) untilStopped() (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		select {
-		case <-c.stopCh:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-	return ctx, cancel
-}
-
 // readDeployedSubjects reads the deployed stream's subjects on conn within timeout and within ctx,
 // numbered as it starts (readDeployedSubjectsAs).
 func (c *Client) readDeployedSubjects(ctx context.Context, conn *nats.Conn, timeout time.Duration) bool {
@@ -1726,7 +1713,7 @@ func (c *Client) followDeployedSubjects(every time.Duration) {
 // followRead is one read of followDeployedSubjects, within the client's request wait or
 // streamSubjectsRead, and until the client stops.
 func (c *Client) followRead(conn *nats.Conn) bool {
-	ctx, cancel := c.untilStopped()
+	ctx, cancel := serviceboot.FromStop(context.Background(), c.stopCh)
 	defer cancel()
 	return c.readDeployedSubjects(ctx, conn, cmp.Or(c.requestWait, streamSubjectsRead))
 }
@@ -4078,18 +4065,22 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, 
 // PublishAsync. A key naming its upstream event deduplicates every envelope of that event.
 // Any other key can name distinct events, so only this envelope's event id and topic deduplicate
 // its repeated sends. An envelope with no such id, and every delivery exception, gets none and is
-// sent once (sendStored): exceptions are distinct reports, not deduplicated copies.
+// sent once (sendStored): exceptions are distinct reports, not deduplicated copies. An agent
+// subject is named by its old form in every project form (publicationSubject), so a send stored
+// under a project and the copy Dispatch queues in the old form for the same delivery are one
+// message to the stream's duplicate window, in either order.
 func envelopeMsgID(item contracts.Envelope) string {
 	if strings.HasPrefix(item.Topic, ExceptionTopicPrefix) {
 		return ""
 	}
+	subject := publicationSubject(item.Topic)
 	if contracts.DedupeKeyNamesTheUpstreamEvent(item) {
-		return ForwardMsgID(item.DedupeKey, item.Topic)
+		return ForwardMsgID(item.DedupeKey, subject)
 	}
 	if strings.TrimSpace(item.EventID) == "" {
 		return ""
 	}
-	return ForwardMsgID(item.EventID, item.Topic)
+	return ForwardMsgID(item.EventID, subject)
 }
 
 // ErrUnacknowledged is wrapped by the error of a stored publish that failed and may still have put
@@ -4531,11 +4522,23 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 // ForwardMsgID is the Nats-Msg-Id of an envelope sent to subject under key: the key, a colon,
 // and the subject. key is the dedupe key when it names the upstream event, and the envelope's
 // own event id otherwise (envelopeMsgID). A publish and a window's PublishAsync use it so each
-// topic keeps its own copy. A forward passes it to StartRequestStoredWithin: a repeat on the same
-// subject is stored once within the stream's duplicate window, while another subject retains
-// another copy.
+// topic keeps its own copy; every project form of an agent subject takes its old form's id, so
+// those forms keep one copy between them. A forward passes it to StartRequestStoredWithin: a
+// repeat on the same subject is stored once within the stream's duplicate window, while another
+// subject retains another copy.
 func ForwardMsgID(key, subject string) string {
 	return key + ":" + subject
+}
+
+// publicationSubject leaves the wildcard project's form as it is: nothing is stored on it.
+func publicationSubject(topic string) string {
+	rest, agent := strings.CutPrefix(topic, contracts.AgentTopicPrefix)
+	if project, _, found := strings.Cut(rest, "."); agent && found && project != "*" {
+		if legacy, ok := contracts.LegacyTwin(topic); ok {
+			return legacy
+		}
+	}
+	return topic
 }
 
 // KeptMsgID is the Nats-Msg-Id of the kept copy of a role message whose dedupe key is dedupeKey:

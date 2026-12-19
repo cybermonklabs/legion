@@ -59,7 +59,7 @@ var (
 // topic (ListMatching, which GET /v1/interests/?subject= reads) answers the topic's 50 followers
 // and no other row, each once and as it is stored, in session id order. A follower follows the
 // topic in either of its forms or through a wildcard (listMatchingFollowing), and every other row
-// follows near misses (listMatchingNearMisses); a scan of every row with routing.Match over both
+// follows near misses (listMatchingNearMisses); a scan of every row with listenerwire.Match over both
 // forms of the topic and of each row's topics (contracts.TopicForms) names the same 50, so the
 // rows are what the test says they are. A topic nobody follows answers no row. The rows are
 // written to the bucket before the registry opens, so its first read of the bucket, which

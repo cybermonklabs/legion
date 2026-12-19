@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
@@ -258,7 +259,7 @@ func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T
 			kv, err := bus.EnsureKeyValue(t.Context(), held.Connection(), js, config)
 			require.NoError(t, err, "open the existing %s bucket", bus.ListenerStateBucket)
 
-			lease := "lease." + bus.ListenerDurable(liveMachineID)
+			lease := "lease." + listenerwire.ListenerDurable(liveMachineID)
 			readBack := func(revision uint64, what string) {
 				t.Helper()
 				entry, err := kv.Get(lease)
@@ -284,7 +285,7 @@ func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T
 			require.NoError(t, err, "read back the session's last-seen record")
 			require.Equal(t, recorded, entry.Revision(), "the last-seen record read back")
 
-			otherLease := "$KV." + bus.ListenerStateBucket + ".lease." + bus.ListenerDurable("example-host-b")
+			otherLease := "$KV." + bus.ListenerStateBucket + ".lease." + listenerwire.ListenerDurable("example-host-b")
 			require.NoError(t, conn.Publish(otherLease, []byte(`{"holder":"box-a","boot":"0123456789abcdef"}`)))
 			requireViolation(t, conn, errs, `Publish to "`+otherLease+`"`)
 			for _, v := range violationsOnceLogged(t, server, otherLease) {
@@ -751,7 +752,7 @@ func violationsOnceLogged(t *testing.T, server natsServer, subject string) [][]s
 // episode and refuses by name every registration it cannot give a consumer; a session served on a
 // port is registered all the same and pushed from the listener's own durable.
 func sessionConsumerCall(subject string) bool {
-	durable := bus.ListenerDurable(liveMachineID)
+	durable := listenerwire.ListenerDurable(liveMachineID)
 	for _, call := range []string{"CREATE", "INFO", "DELETE", "MSG.NEXT"} {
 		if rest, ok := strings.CutPrefix(subject, "$JS.API.CONSUMER."+call+"."+bus.Stream+"."); ok {
 			return rest != durable && !strings.HasPrefix(rest, durable+".")
@@ -859,7 +860,7 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 			t.Cleanup(lane.Close)
 			require.Equal(t, bus.RoleLaneQueue, queue)
 			listenerConn, listenerErrs := connect(t, uri, seed)
-			_, err = listenerConn.QueueSubscribe(contracts.RoleTopicPrefix+">", bus.ListenerQueue(liveMachineID), func(*natsgo.Msg) {})
+			_, err = listenerConn.QueueSubscribe(contracts.RoleTopicPrefix+">", listenerwire.ListenerQueue(liveMachineID), func(*natsgo.Msg) {})
 			require.NoError(t, err)
 			require.NoError(t, listenerConn.FlushWithContext(testnats.Context(t)))
 			select {

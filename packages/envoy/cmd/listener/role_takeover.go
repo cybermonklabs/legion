@@ -589,15 +589,15 @@ type takeoverPassResult struct {
 // deletes a consumer and creates it again within moments - the first message stored maxRoleKeepWindow
 // before the record's base time: the claim's time, or the last time a pass found the previous
 // holder holding the role again (HolderSeenAt) where that is later, since it read its messages
-// until then. It then reads the previous holder's agent subject from there, at most the
-// configuration's scan bound (keptScanBound) of messages, and copies each role message of the
-// record's role stored within its keep time before that base time or later. With no keep header
-// that window is roleKeepWindow (keepTakenRoleFrame, keptCopyWindow). Such a pass writes the
-// record when it changed it (a new sequence, a missed floor, the record finished), or once the
-// record's last write is takeoverRecordRefresh old (settle), so the stream's age limit never
-// removes a record a pass still needs, and the next pass
-// reads only what is new; the first pass that starts more than takeoverRecordLife after the
-// claim's time and reads to the end marks it finished.
+// until then. It then reads the previous holder's agent subject from there, in both its forms
+// (agentSubjectForms), at most the configuration's scan bound (keptScanBound) of messages, and
+// copies each role message of the record's role stored within its keep time before that base time
+// or later. With no keep header that window is roleKeepWindow (keepTakenRoleFrame, keptCopyWindow).
+// Such a pass writes the record when it changed it (a new sequence, a missed floor, the record
+// finished), or once the record's last write is takeoverRecordRefresh old (settle), so the stream's
+// age limit never removes a record a pass still needs, and the next pass reads only what is new;
+// the first pass that starts more than takeoverRecordLife after the claim's time and reads to the
+// end marks it finished.
 //
 // A handover record (bus.HandoverSubject, the claim of a session that named the one it replaces)
 // is passed the same way, with five differences.
@@ -701,19 +701,19 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		return written(record, true, nil)
 	}
-	agent := contracts.LegacyAgentSubject(record.Previous)
+	forms := agentSubjectForms(record.Previous)
 	bounded := lifeOver && !handover
 	var last uint64
 	if bounded {
-		var err error
-		last, err = cfg.client.LastStoredSequence(ctx, agent)
+		held, end, err := formsHoldingFrom(ctx, cfg.client, forms, record.Next)
 		if err != nil {
-			return result, fmt.Errorf("read the end of %s: %w", agent, err)
+			return result, fmt.Errorf("read the end of %s: %w", strings.Join(forms, " and "), err)
 		}
-		if last == 0 || last < record.Next {
+		if len(held) == 0 {
 			record.Finished = true
 			return settle(record, true, nil)
 		}
+		forms, last = held, end
 	}
 	holder, err := readRoleClaimHolder(ctx, cfg, record.Role)
 	if err != nil {
@@ -738,7 +738,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	base := time.UnixMilli(max(record.ClaimedAt, record.HolderSeenAt))
 	next := record.Next
 	if next == 0 {
-		start, missed, err := takeoverStart(ctx, cfg, record, agent, base.Add(-maxRoleKeepWindow), handover)
+		start, missed, err := takeoverStart(ctx, cfg, record, forms, base.Add(-maxRoleKeepWindow), handover)
 		if err != nil {
 			return result, err
 		}
@@ -777,13 +777,15 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		return nil
 	}
 	for i, scanBound := 0, cfg.keptScanBound(); i < scanBound && (!bounded || next <= last); i++ {
-		message, err := nextStoredThrough(ctx, cfg.client, agent, next, last)
+		message, err := firstStoredOn(forms, func(subject string) (bus.StoredMessage, error) {
+			return nextStoredThrough(ctx, cfg.client, subject, next, last)
+		})
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			reachedEnd = true
 			break
 		}
 		if err != nil {
-			return stop(fmt.Errorf("read %s after %d: %w", agent, next, err))
+			return stop(fmt.Errorf("read %s after %d: %w", strings.Join(forms, " and "), next, err))
 		}
 		frame, kind := takenFrame(message.Data, record.Role, record.Previous, handover)
 		if kind == takenRoleCopy && message.Time.Before(base.Add(-keptCopyWindow(message))) {
@@ -869,15 +871,63 @@ const (
 	passRefused
 )
 
-// takeoverStart is where a record's first pass reads the previous holder's subject from: the
-// sequence after the floor of its session consumer, or after the floor the listener recorded when
-// it deleted that consumer (bus.Client.SessionReadFloor). With neither, missed is set on a record
-// whose earlier pass did not miss yet, so the pass ends and the next one reads the consumer again;
-// and on one that did, the start is the first message stored at or after since on the subject (a
-// stored-message read by start time), or for a handover the first message the stream holds on the
-// subject at all, or 0 for a subject that holds none: the floor is unknown, and eligible
-// messages the previous holder already read may be copied too.
-func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, agent string, since time.Time, handover bool) (uint64, bool, error) {
+// agentSubjectForms holds the new form too because a send naming a project stores there
+// (contracts.AgentSendEnvelope).
+func agentSubjectForms(session string) []string {
+	return contracts.TopicForms(contracts.LegacyAgentSubject(session))
+}
+
+// formsHoldingFrom keeps each of forms whose last stored message is at or after next, with the
+// highest of their last sequences, so a bounded pass reads no form that holds nothing it can copy.
+func formsHoldingFrom(ctx context.Context, client *bus.Client, forms []string, next uint64) ([]string, uint64, error) {
+	held := forms[:0]
+	var last uint64
+	for _, subject := range forms {
+		seq, err := client.LastStoredSequence(ctx, subject)
+		if err != nil {
+			return nil, 0, err
+		}
+		if seq == 0 || seq < next {
+			continue
+		}
+		held = append(held, subject)
+		last = max(last, seq)
+	}
+	return held, last, nil
+}
+
+// firstStoredOn treats a subject that holds nothing (nats.ErrMsgNotFound) as left out, and
+// returns that error only when every subject holds nothing.
+func firstStoredOn(subjects []string, read func(subject string) (bus.StoredMessage, error)) (bus.StoredMessage, error) {
+	var first bus.StoredMessage
+	found := false
+	for _, subject := range subjects {
+		stored, err := read(subject)
+		if errors.Is(err, nats.ErrMsgNotFound) {
+			continue
+		}
+		if err != nil {
+			return bus.StoredMessage{}, err
+		}
+		if !found || stored.Sequence < first.Sequence {
+			first, found = stored, true
+		}
+	}
+	if !found {
+		return bus.StoredMessage{}, nats.ErrMsgNotFound
+	}
+	return first, nil
+}
+
+// takeoverStart is where a record's first pass reads the previous holder's subject, in each of its
+// forms, from: the sequence after the floor of its session consumer, or after the floor the
+// listener recorded when it deleted that consumer (bus.Client.SessionReadFloor). With neither,
+// missed is set on a record whose earlier pass did not miss yet, so the pass ends and the next one
+// reads the consumer again; and on one that did, the start is the first message stored at or
+// after since on any of forms (a stored-message read by start time), or for a handover the first
+// message the stream holds on any of them at all, or 0 where they hold none: the floor is unknown,
+// and eligible messages the previous holder already read may be copied too.
+func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, forms []string, since time.Time, handover bool) (uint64, bool, error) {
 	if refuse := cfg.takeoverFaults.faults().floorRead; refuse != nil {
 		if err := refuse(record.Previous); err != nil {
 			return 0, false, err
@@ -893,19 +943,20 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, recor
 	if !record.FloorMissed {
 		return 0, true, nil
 	}
-	var first bus.StoredMessage
 	from := since.UTC().Format(time.RFC3339)
+	read := func(subject string) (bus.StoredMessage, error) {
+		return cfg.client.FirstStoredMessageSince(ctx, subject, since)
+	}
 	if handover {
 		from = "its first message"
-		first, err = cfg.client.NextStoredMessage(ctx, agent, 1)
-	} else {
-		first, err = cfg.client.FirstStoredMessageSince(ctx, agent, since)
+		read = func(subject string) (bus.StoredMessage, error) { return cfg.client.NextStoredMessage(ctx, subject, 1) }
 	}
+	first, err := firstStoredOn(forms, read)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return 0, false, nil
 	}
 	if err != nil {
-		return 0, false, fmt.Errorf("read %s from %s: %w", agent, from, err)
+		return 0, false, fmt.Errorf("read %s from %s: %w", strings.Join(forms, " and "), from, err)
 	}
 	return first.Sequence, false, nil
 }

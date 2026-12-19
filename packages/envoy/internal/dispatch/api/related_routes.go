@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 )
 
 // relatedExcludeLimit is the most issues one no-write related read may leave out. A read that
@@ -107,7 +108,7 @@ func (s *server) postRelated(w http.ResponseWriter, r *http.Request) {
 // (relatedInput.viewer).
 func (s *server) answerRelated(w http.ResponseWriter, r *http.Request, request relatedRequest, question bool) {
 	project := r.PathValue("key")
-	if !projectKeyPattern.MatchString(project) {
+	if !projectkeys.ValidKey(project) {
 		writeError(w, r, apicode.InvalidProject, projectKeyProblem("key", project))
 		return
 	}
@@ -282,7 +283,7 @@ func (s *server) getRelatedChecks(w http.ResponseWriter, r *http.Request) {
 	var report model.RelatedChecksReport
 	var projects []string
 	if project := strings.TrimSpace(query.Get("project")); project != "" {
-		if !projectKeyPattern.MatchString(project) {
+		if !projectkeys.ValidKey(project) {
 			writeError(w, r, apicode.InvalidProject, projectKeyProblem("project", project))
 			return
 		}

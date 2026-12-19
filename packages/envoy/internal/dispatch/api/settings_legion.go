@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 )
 
 // getLegionSetting answers GET /api/v1/projects/{key}/legion/daemon and GET
@@ -141,7 +142,7 @@ func (s *server) deleteLegionSetting(w http.ResponseWriter, r *http.Request) {
 // and an unknown project loadProject's 404 PROJECT_NOT_FOUND.
 func (s *server) legionProject(w http.ResponseWriter, r *http.Request) (string, bool) {
 	project := strings.TrimSpace(r.PathValue("key"))
-	if !projectKeyPattern.MatchString(project) {
+	if !projectkeys.ValidKey(project) {
 		writeError(w, r, apicode.InvalidProject, projectKeyProblem("project", project))
 		return "", false
 	}

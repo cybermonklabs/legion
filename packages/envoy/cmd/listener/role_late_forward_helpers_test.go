@@ -263,10 +263,14 @@ type sendCost struct {
 // watchSendCost starts counting, as a session's connection, the stored-message reads of holder's
 // agent subject and the kept lane or kept prefix, which name the subject in their request
 // (bus.Client.NextStoredMessage), and the publishes on the default kept lane, until the row ends.
+// A duplicate's read of its stored copy names every subject (storedCopy reads by sequence, since
+// the copy may stand under either form of the holder's subject), and counts as a read of the
+// holder's subject.
 func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 	t.Helper()
 	cost := &sendCost{}
 	agent := strconv.Quote(contracts.LegacyAgentSubject(holder))
+	everySubject, _ := json.Marshal(">")
 	lane := bus.KeptRoleSubject(role)
 	quotedLane := strconv.Quote(lane)
 	quotedPrefix, _ := json.Marshal(bus.KeptTopicPrefix + ">")
@@ -274,7 +278,7 @@ func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 		switch {
 		case strings.Contains(string(msg.Data), quotedLane), strings.Contains(string(msg.Data), string(quotedPrefix)):
 			cost.laneReads.Add(1)
-		case strings.Contains(string(msg.Data), agent):
+		case strings.Contains(string(msg.Data), agent), strings.Contains(string(msg.Data), string(everySubject)):
 			cost.frameReads.Add(1)
 		}
 	})

@@ -155,21 +155,23 @@ fields() {
   IFS=$'\x1f' read -r leg arg rc out err <<<"${1//$'\t'/$'\x1f'}"
 }
 
-# metrics_log <file> <at>: the listener's log line for the metrics in <file>, the bytes jq writes.
+# metrics_log <file> <at> [final]: the listener's log line for the metrics in <file>, the bytes jq
+# writes; with final, the line a stopping listener's collector writes last, final (true).
 # The usual fixture is printable ASCII (bash's ranges are ASCII ranges, globasciiranges) and
 # newlines, whose JSON is the text with `\`, `"` and newline escaped; any other byte (a control
 # character, non-ASCII, invalid UTF-8) and any time outside this epoch range goes to jq.
 metrics_log() {
-  local text= at=$2
+  local text= at=$2 final=${3:+,\"final\":true}
   if [[ $at =~ ^[1-9][0-9]{8,9}$ ]] && read_fixture "$1" text &&
       [[ ${text//$'\n'/} != *[!\ -~]* ]]; then
     text=${text//\\/\\\\}
     text=${text//\"/\\\"}
     text=${text//$'\n'/\\n}
-    TZ=UTC0 printf '{"time":"%(%Y-%m-%dT%H:%M:%SZ)T","level":"INFO","msg":"listener legacy subjects","at":%s,"metrics":"%s"}\n' \
-      "$at" "$at" "$text"
+    TZ=UTC0 printf '{"time":"%(%Y-%m-%dT%H:%M:%SZ)T","level":"INFO","msg":"listener legacy subjects","at":%s,"metrics":"%s"%s}\n' \
+      "$at" "$at" "$text" "$final"
   else
-    jq -cn --rawfile m "$1" --argjson at "$at" '{time: ($at | todate), level: "INFO", msg: "listener legacy subjects", at: $at, metrics: $m}'
+    jq -cn --rawfile m "$1" --argjson at "$at" --arg final "${3:-}" \
+      '{time: ($at | todate), level: "INFO", msg: "listener legacy subjects", at: $at, metrics: $m} + (if $final == "" then {} else {final: true} end)'
   fi
 }
 args=()
@@ -224,7 +226,14 @@ case "$*" in
         printf -v at '%(%s)T' -1
       fi
       echo '{"time":"2026-11-21T00:00:00Z","level":"INFO","msg":"role claims cache warm-up"}'
-      metrics_log "$FAKE/metrics/$ns.$pod" "$at"
+      # A minute line before the newest, as a stopping listener's collector writes one and then its
+      # last line, final (true): $FAKE/metrics/<ns>.<pod>.minute, logged half a minute earlier.
+      if [ -f "$FAKE/metrics/$ns.$pod.minute" ]; then
+        metrics_log "$FAKE/metrics/$ns.$pod.minute" "$((at - 30))"
+        metrics_log "$FAKE/metrics/$ns.$pod" "$at" final
+      else
+        metrics_log "$FAKE/metrics/$ns.$pod" "$at"
+      fi
     else echo "Error from server (Forbidden): pods \"$pod\" is forbidden: User cannot get resource \"pods/log\"" >&2; exit 1
     fi ;;
   "-n envoy get deployment envoy-listener -o json") print_fixture "$FAKE/deployment.json" ;;
@@ -1114,6 +1123,26 @@ grep -qF -- "-n dispatch logs dispatch-listener-55d1 -c envoy-listener --since=5
 [ "$(jq -r .identity.credential.names "$FAKE/record.json")" = "$listener_nkey" ] || fail "the record names the credential $(jq -c .identity "$FAKE/record.json")"
 done_case
 
+# A registration stores a session's own agent subject in both forms: the new form under every
+# project (notifications.agent.*.<session>) beside the old form, its own. Neither is an old-form
+# topic beyond the session's own, so the interest census passes; another session's old-form agent
+# subject beside them is still found.
+new_case "an interest record holding its session's own agent subject in both forms passes the interest census"
+replace_row interest ses_a "$(line interest ses_a 0 "$(interest ses_a notifications.agent.ses_a 'notifications.agent.*.ses_a' 'notifications.dispatch.issue.ACME.ACME-12.>')" "")"
+replace_row interest ses_b "$(line interest ses_b 0 "$(interest ses_b notifications.agent.ses_b 'notifications.agent.*.ses_b' notifications.team.deploy-squad)" "")"
+reading
+expect_status 4
+expect_line "PASS: no interest record of the 2 read holds an old-form topic beyond its session's own agent subject"
+expect_no_line "FOUND: the interest record of session"
+done_case
+
+new_case "control: an interest record holding another session's old-form agent subject beside both own forms is found"
+replace_row interest ses_a "$(line interest ses_a 0 "$(interest ses_a notifications.agent.ses_a 'notifications.agent.*.ses_a' notifications.agent.ses_other)" "")"
+reading
+expect_status 4
+expect_line "FOUND: the interest record of session ses_a holds notifications.agent.ses_other, in an old form"
+done_case
+
 new_case "the Job connects as the listener, reads only, and is deleted and read back"
 reading
 expect_status 4
@@ -1217,6 +1246,30 @@ jq -e '[.spec.template.spec.containers[0].env[] | select(.name | startswith("CEN
 for job in "$FAKE/created-job.json" "$FAKE/created-census-job.json"; do
   expect_line "JOB: deleted envoy/$(jq -r .metadata.name "$job"), and envoy holds no Job or pod of that name"
 done
+done_case
+
+# The collector's line carries the retirement reader's route counter and relay-socket gauge beside
+# the gate's two metrics (cmd/listener legacySubjectsLogMetrics); the gate reads its own two alone.
+new_case "the gate reads a collector line that also carries the retirement families"
+retirement_families=$'# HELP envoy_listener_requests_total Requests /v1 admitted\n# TYPE envoy_listener_requests_total counter\nenvoy_listener_requests_total{credential="broker",path="/v1/messages/send"} 12\n# HELP envoy_listener_relay_sockets Relay sockets this replica holds open\n# TYPE envoy_listener_relay_sockets gauge\nenvoy_listener_relay_sockets 3'
+printf '%s\n' "$retirement_families" >>"$FAKE/metrics/envoy.envoy-listener-7f9c"
+first_reading_secs 200 reading
+reading --since "$FAKE/earlier.json"
+expect_status 0
+expect_last "GATE OPEN"
+expect_line "PASS: listener pod envoy/envoy-listener-7f9c container envoy-listener counted no old-form name between the readings"
+done_case
+
+# A listener that stops writes one last collector line after its minute line, of the same message
+# and attributes and final (true); the gate takes the newest line of the log, the last one, as it
+# takes any other: here the last line holds an old-form name the minute line before it did not.
+new_case "the gate reads a collector's final line"
+first_reading_secs 200 reading
+cp "$FAKE/metrics/envoy.envoy-listener-7f9c" "$FAKE/metrics/envoy.envoy-listener-7f9c.minute"
+metrics 5 1 "$listener_start" 0 gke >"$FAKE/metrics/envoy.envoy-listener-7f9c"
+reading --since "$FAKE/earlier.json"
+expect_status 1
+expect_line "GATE SHUT: listener pod envoy/envoy-listener-7f9c container envoy-listener"
 done_case
 
 # Both readings read the oversized /metrics page. Linux refuses one argument over 128 KiB, so the

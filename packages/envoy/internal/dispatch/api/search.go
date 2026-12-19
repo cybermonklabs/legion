@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -2501,7 +2502,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	project := strings.TrimSpace(query.Get("project"))
-	if project != "" && !projectKeyPattern.MatchString(project) {
+	if project != "" && !projectkeys.ValidKey(project) {
 		writeError(w, r, apicode.InvalidProject, projectKeyProblem("project", project))
 		return
 	}
@@ -2510,7 +2511,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	// answers every project's rows as a search carrying nothing does. It is a key or empty, as
 	// project is, and is refused under a code of its own.
 	numberProject := strings.TrimSpace(query.Get("number_project"))
-	if numberProject != "" && !projectKeyPattern.MatchString(numberProject) {
+	if numberProject != "" && !projectkeys.ValidKey(numberProject) {
 		writeError(w, r, apicode.InvalidNumberProject,
 			projectKeyProblem("number_project", numberProject))
 		return

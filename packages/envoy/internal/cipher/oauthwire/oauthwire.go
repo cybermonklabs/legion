@@ -5,10 +5,10 @@
 // token by, the header of a read trade's holder proof, the fields the broker adds to a token
 // answer, the run a result entry's token carries and the one reading of it every reader holds it
 // to (ParseCIRun), the session prefix a Legion daemon's own entry fixes, the longest an
-// introspection answer says it holds (MaxValidFor), and the one grammar of a token's list of
-// projects. It imports nothing of the broker — only the standard library and the project-key
-// rule internal/contracts generates — so the agent-secrets helper reads it without the broker's
-// storage.
+// introspection answer says it holds (MaxValidFor), and a token's list of projects in its wire
+// spelling (JoinProjects; projectkeys holds the rule of the list). It imports nothing of the
+// broker — only the standard library and what internal/contracts generates — so the
+// agent-secrets helper reads it without the broker's storage.
 package oauthwire
 
 import (
@@ -160,7 +160,7 @@ const (
 	// FormLauncherCredentialDeclined is the one value of FormLauncherCredential that declines.
 	FormLauncherCredentialDeclined = "false"
 	// FormProjects is the exchange request's third broker-defined form parameter: the projects
-	// the minted token names, as project keys separated by white space (ParseProjects). A trade
+	// the minted token names, as project keys separated by white space (projectkeys.Parse). A trade
 	// that acts as its person names any of the projects that person may see, and the broker asks
 	// Dispatch whether they may before it mints; a trade an operator's entry maps names that
 	// entry's one project or none, and a trade that names no person names none. Absent or blank
@@ -316,7 +316,7 @@ const (
 	// token's does.
 	ProjectScopeNamed = "named"
 	// ProjectScopePerson is a token that acts as its person: its Projects holds the 0 to
-	// MaxProjects projects the trade asked for, each one its person could see at the trade. A
+	// projectkeys.MaxKeys projects the trade asked for, each one its person could see at the trade. A
 	// machine's token that names a service and no person carries it too, and names no project.
 	ProjectScopePerson = "person"
 	// ProjectScopeNone is a token that may write no project and names none: the token a read
@@ -332,7 +332,7 @@ const (
 	ProjectScopeResults = "results"
 	// ProjectScopePublic is a token a job entry naming `public` mints: it names the entry's
 	// identity as its service and no person, it reaches every public project, which no list
-	// names, and its Projects holds the private projects the entry lists, 0 to MaxProjects of
+	// names, and its Projects holds the private projects the entry lists, 0 to projectkeys.MaxKeys of
 	// them, whatever the trade named. The word itself is no project key and is never in
 	// Projects. It holds no OAuth scope, and no trade narrows it to reading: the exchange refuses
 	// that trade. A resource server of a build that predates it refuses it, since it does not
@@ -664,59 +664,8 @@ func ResultPrincipal(repository, workflow string) string {
 // spellings change together.
 const TokenNotActiveCode = "BROKER_TOKEN_NOT_ACTIVE"
 
-// MaxProjects is the most projects one token names.
-const MaxProjects = 16
-
-// projectKey is a whole project key, the one rule Dispatch creates keys by.
-var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
-
-// ParseProjects reads a list of projects as the exchange's form parameter, the stored claim and
-// AGENT_SECRETS_PROJECTS all spell it: project keys separated by white space. It answers the keys
-// sorted, each once, and nil for a blank list. A key that is not a project key, a key named twice
-// and a list of more than MaxProjects are refused, naming the rule, so a list that is not one is
-// never read as some part of it.
-func ParseProjects(raw string) ([]string, error) {
-	fields := strings.Fields(raw)
-	if len(fields) == 0 {
-		return nil, nil
-	}
-	if len(fields) > MaxProjects {
-		return nil, fmt.Errorf("%d projects are named, and a token names at most %d", len(fields), MaxProjects)
-	}
-	for _, key := range fields {
-		if !projectKey.MatchString(key) {
-			return nil, fmt.Errorf("%q is not a project key: %s", key, contracts.ProjectKeyRule)
-		}
-	}
-	slices.Sort(fields)
-	for i := 1; i < len(fields); i++ {
-		if fields[i] == fields[i-1] {
-			return nil, fmt.Errorf("%s is named twice, and a list names each project once", fields[i])
-		}
-	}
-	return fields, nil
-}
-
-// ValidProjects holds a list to exactly what ParseProjects answers: at most MaxProjects project
-// keys, sorted, each once. It is how a reader of a list it did not parse itself — an
-// introspection answer — refuses one no exchange could have minted.
-func ValidProjects(projects []string) error {
-	if len(projects) > MaxProjects {
-		return fmt.Errorf("%d projects are named, and a token names at most %d", len(projects), MaxProjects)
-	}
-	for i, key := range projects {
-		if !projectKey.MatchString(key) {
-			return fmt.Errorf("%q is not a project key: %s", key, contracts.ProjectKeyRule)
-		}
-		if i > 0 && key <= projects[i-1] {
-			return fmt.Errorf("the projects %q and %q are not sorted and named once each", projects[i-1], key)
-		}
-	}
-	return nil
-}
-
 // JoinProjects is a list in its stored and wire spelling: the keys separated by one space, and
-// the empty string for none. ParseProjects reads it back to the same list.
+// the empty string for none. projectkeys.Parse reads it back to the same list.
 func JoinProjects(projects []string) string { return strings.Join(projects, " ") }
 
 // NotHeldUntilPassed is Introspection.NotHeldUntil for a person whose not-held answer the broker's
@@ -824,10 +773,10 @@ type Introspection struct {
 	// project, or none for an account entry that names a person and no project or for one that
 	// names neither a person nor a project (<account>== of BROKER_EXCHANGE_ACCOUNTS), whose token
 	// acts as the account, always one for a job's token, and the one project a restricted
-	// member's machine login asked for; for a ProjectScopePerson token, the 0 to MaxProjects
+	// member's machine login asked for; for a ProjectScopePerson token, the 0 to projectkeys.MaxKeys
 	// projects its trade asked for, each one its person could see then, and none for a token that
-	// names a service; for a ProjectScopePublic token, the 0 to MaxProjects private projects its
-	// job entry lists, the whole list whatever the trade named; for a ProjectScopeResults token,
+	// names a service; for a ProjectScopePublic token, the 0 to projectkeys.MaxKeys private projects
+	// its job entry lists, the whole list whatever the trade named; for a ProjectScopeResults token,
 	// the one project whose results it may write; for a ProjectScopeNone token, none. Sorted,
 	// each once; absent for none.
 	Projects []string `json:"projects,omitempty"`

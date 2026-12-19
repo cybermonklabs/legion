@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -466,7 +467,7 @@ func startAloneListener(t *testing.T, binary, uri, name, machineID string) *alon
 	return &aloneListener{
 		listenerProcess: startListenerProcess(t, binary, uri, machineID, "ENVOY_UNPLACEABLE_RETRY_WINDOW="+aloneProcessWindow.String()),
 		name:            name,
-		durable:         bus.ListenerDurable(machineID),
+		durable:         listenerwire.ListenerDurable(machineID),
 	}
 }
 

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 )
 
 // Server answers the helper socket. PeerOf is a field so tests can present a chosen pid.
@@ -719,17 +720,17 @@ func (s *Server) reclaimIdentity(sessionID string, rec Record, kept bool, projec
 
 // sessionProjects reads the projects a register or an enroll-session-key names as the broker's
 // enrollment route reads them: each element one project key, named once, in any order, held
-// sorted (oauthwire.ValidProjects), nil for none. An element is never split, so "PRIV CORE" is
+// sorted (projectkeys.Valid), nil for none. An element is never split, so "PRIV CORE" is
 // refused as no project key rather than read as two projects. A refusal, which the helper sends
 // back to its caller, says what every other reader of a projects setting says
 // (cipherclient.ProjectsRefusal), with the list's own form (cipherclient.ProjectsListed), naming
-// the rule and never the value, since ValidProjects quotes the key it refuses.
+// the rule and never the value, since projectkeys.Valid quotes the key it refuses.
 func sessionProjects(projects []string) ([]string, error) {
 	if len(projects) == 0 {
 		return nil, nil
 	}
 	sorted := slices.Sorted(slices.Values(projects))
-	if err := oauthwire.ValidProjects(sorted); err != nil {
+	if err := projectkeys.Valid(sorted); err != nil {
 		return nil, cipherclient.ProjectsRefusal("projects", cipherclient.ProjectsListed)
 	}
 	return sorted, nil

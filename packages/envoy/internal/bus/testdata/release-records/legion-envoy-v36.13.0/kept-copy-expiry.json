@@ -1,0 +1,144 @@
+{
+  "tag": "legion-envoy-v36.13.0",
+  "commit": "2a5eadb3a7f3ad2ebe366222dd3cd577d55c2e9b",
+  "command": "bash packages/envoy/scripts/capture-release-records.sh --tag legion-envoy-v36.13.0 --out <dir>",
+  "record": "kept-copy-expiry",
+  "cases": [
+    {
+      "name": "outbox-copy",
+      "key": "notifications.envoy.kept.expired.lead-reviewer",
+      "bytes": "{\"event_id\":\"evt-release-outbox\",\"source_event_id\":\"4343\",\"role\":\"lead-reviewer\",\"attempt\":1,\"dedupe_key\":\"dispatch-4343\",\"sequence\":27,\"kept_at\":1796845400000,\"dropped_at\":1796845700000}",
+      "reading": {
+        "fields": {
+          "Attempt": 1,
+          "DedupeKey": "dispatch-4343",
+          "DroppedAt": 1796845700000,
+          "EventID": "evt-release-outbox",
+          "ForwardUnconfirmed": null,
+          "KeepFor": null,
+          "KeptAt": 1796845400000,
+          "Role": "lead-reviewer",
+          "Sequence": 27,
+          "SourceEventID": "4343"
+        },
+        "derived": {
+          "copy_kind": 2
+        }
+      },
+      "paths": [
+        "Attempt",
+        "DedupeKey",
+        "DroppedAt",
+        "EventID",
+        "ForwardUnconfirmed",
+        "KeepFor",
+        "KeptAt",
+        "Role",
+        "Sequence",
+        "SourceEventID"
+      ]
+    },
+    {
+      "name": "dispatch-delivery",
+      "key": "notifications.envoy.kept.expired.lead-reviewer",
+      "bytes": "{\"event_id\":\"evt-release-delivery\",\"source_event_id\":\"dispatch-post:comment:9b8c7d6e-5f4a-4b3c-8d2e-1f0a9b8c7d6e\",\"role\":\"lead-reviewer\",\"attempt\":3,\"dedupe_key\":\"publish.9b8c7d6e-5f4a-4b3c-8d2e-1f0a9b8c7d6e\",\"sequence\":28,\"kept_at\":1796845400000,\"dropped_at\":1796845700000,\"forward_unconfirmed\":true}",
+      "reading": {
+        "fields": {
+          "Attempt": 3,
+          "DedupeKey": "publish.9b8c7d6e-5f4a-4b3c-8d2e-1f0a9b8c7d6e",
+          "DroppedAt": 1796845700000,
+          "EventID": "evt-release-delivery",
+          "ForwardUnconfirmed": true,
+          "KeepFor": null,
+          "KeptAt": 1796845400000,
+          "Role": "lead-reviewer",
+          "Sequence": 28,
+          "SourceEventID": "dispatch-post:comment:9b8c7d6e-5f4a-4b3c-8d2e-1f0a9b8c7d6e"
+        },
+        "derived": {
+          "copy_kind": 3
+        }
+      },
+      "paths": [
+        "Attempt",
+        "DedupeKey",
+        "DroppedAt",
+        "EventID",
+        "ForwardUnconfirmed",
+        "KeepFor",
+        "KeptAt",
+        "Role",
+        "Sequence",
+        "SourceEventID"
+      ]
+    },
+    {
+      "name": "dispatch-kept",
+      "key": "notifications.envoy.kept.expired.lead-reviewer",
+      "bytes": "{\"event_id\":\"evt-release-kept\",\"source_event_id\":\"src-release-kept\",\"role\":\"lead-reviewer\",\"attempt\":1,\"dedupe_key\":\"dispatch-send-release\",\"sequence\":29,\"kept_at\":1796845400000,\"dropped_at\":1796845700000,\"keep_for\":\"2h0m0s\"}",
+      "reading": {
+        "fields": {
+          "Attempt": 1,
+          "DedupeKey": "dispatch-send-release",
+          "DroppedAt": 1796845700000,
+          "EventID": "evt-release-kept",
+          "ForwardUnconfirmed": null,
+          "KeepFor": "2h0m0s",
+          "KeptAt": 1796845400000,
+          "Role": "lead-reviewer",
+          "Sequence": 29,
+          "SourceEventID": "src-release-kept"
+        },
+        "derived": {
+          "copy_kind": 4
+        }
+      },
+      "paths": [
+        "Attempt",
+        "DedupeKey",
+        "DroppedAt",
+        "EventID",
+        "ForwardUnconfirmed",
+        "KeepFor",
+        "KeptAt",
+        "Role",
+        "Sequence",
+        "SourceEventID"
+      ]
+    },
+    {
+      "name": "unknown-field",
+      "key": "notifications.envoy.kept.expired.lead-reviewer",
+      "bytes": "{\"attempt\":1,\"dedupe_key\":\"dispatch-4343\",\"dropped_at\":1796845700000,\"event_id\":\"evt-release-outbox\",\"kept_at\":1796845400000,\"later_release_field\":{\"held\":\"by a later release\"},\"role\":\"lead-reviewer\",\"sequence\":27,\"source_event_id\":\"4343\"}",
+      "reading": {
+        "fields": {
+          "Attempt": 1,
+          "DedupeKey": "dispatch-4343",
+          "DroppedAt": 1796845700000,
+          "EventID": "evt-release-outbox",
+          "ForwardUnconfirmed": null,
+          "KeepFor": null,
+          "KeptAt": 1796845400000,
+          "Role": "lead-reviewer",
+          "Sequence": 27,
+          "SourceEventID": "4343"
+        },
+        "derived": {
+          "copy_kind": 2
+        }
+      },
+      "paths": [
+        "Attempt",
+        "DedupeKey",
+        "DroppedAt",
+        "EventID",
+        "ForwardUnconfirmed",
+        "KeepFor",
+        "KeptAt",
+        "Role",
+        "Sequence",
+        "SourceEventID"
+      ]
+    }
+  ]
+}

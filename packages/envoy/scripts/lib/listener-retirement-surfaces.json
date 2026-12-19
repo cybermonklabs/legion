@@ -1,0 +1,41 @@
+{
+  "manifest": "listener-retirement-surfaces",
+  "lines": {
+    "collector": "listener legacy subjects",
+    "role_counts": "listener role retirement counts"
+  },
+  "role_counts_contract": "dispatch://INFRA-8588/artifact/plan-md@v20, ## Measurement contract",
+  "surfaces": [
+    {"surface": "role claims", "family": "role", "source": "collector", "series": "envoy_listener_requests_total", "label": {"path": "/v1/roles/set"}, "use": "rise"},
+    {"surface": "role claims", "family": "role", "source": "collector", "series": "envoy_listener_requests_total", "label": {"path": "/v1/roles/set-if-holder"}, "use": "rise"},
+    {"surface": "renewals", "family": "role", "source": "collector", "series": "envoy_listener_requests_total", "label": {"path": "/v1/interests/subscribe"}, "use": "rise", "note": "a registration renews each role claim it names, and nothing else renews one (cmd/listener/api.go, roleGrantGuarded)"},
+    {"surface": "releases", "family": "role", "source": "none", "series": null, "label": {}, "use": "none", "note": "no route releases a role: the role reaper (session.Gone) and an edge registration take a claim away (cmd/listener/role_holder.go)"},
+    {"surface": "holder reads", "family": "role", "source": "collector", "series": "envoy_listener_requests_total", "label": {"path": "/v1/roles/"}, "use": "rise", "note": "GET /v1/roles/<role>"},
+    {"surface": "role names in their old form", "family": "role", "source": "collector", "series": "envoy_listener_legacy_subjects_total", "label": {"kind": "role"}, "use": "rise"},
+    {"surface": "decoded role-lane and holder reads", "family": "role", "source": "collector", "series": "envoy_listener_legacy_subjects_total", "label": {"kind": "role_read"}, "use": "rise"},
+    {"surface": "role-lane arrivals", "family": "role", "source": "role_counts", "series": "envoy_role_lane_arrivals", "label": {}, "use": "rise", "required_labels": [{"family": "other"}, {"family": "role"}], "note": "counted before any decode, malformed bytes included"},
+    {"surface": "role publishes", "family": "role", "source": "role_counts", "series": "envoy_role_publish_attempts", "label": {}, "use": "rise", "required_labels": [{"family": "role"}, {"family": "takeover"}], "note": "family role and family takeover, hand-over records included"},
+    {"surface": "role exception publishes", "family": "role", "source": "role_counts", "series": "envoy_role_exception_publish_attempts", "label": {}, "use": "rise"},
+    {"surface": "take-over reads", "family": "role", "source": "role_counts", "series": "envoy_role_takeover_reads", "label": {}, "use": "rise"},
+    {"surface": "take-over records", "family": "role", "source": "scan", "series": "notifications.envoy.takeover.>", "label": {}, "use": "present", "note": "each retained record whose server time falls in the scan's covered interval"},
+    {"surface": "registration and heartbeat", "family": "session", "source": "collector", "series": "envoy_listener_requests_total", "label": {"path": "/v1/interests/subscribe"}, "use": "rise"},
+    {"surface": "interest names in their old form", "family": "session", "source": "collector", "series": "envoy_listener_legacy_subjects_total", "label": {"kind": "interest"}, "use": "rise"},
+    {"surface": "registry", "family": "session", "source": "collector", "series": "envoy_listener_requests_total", "label": {"path": "/v1/registry/"}, "use": "rise"},
+    {"surface": "session", "family": "session", "source": "collector", "series": "envoy_listener_requests_total", "label": {"path": "/v1/sessions"}, "use": "rise"},
+    {"surface": "session", "family": "session", "source": "collector", "series": "envoy_listener_requests_total", "label": {"path": "/v1/sessions/"}, "use": "rise", "note": "DELETE /v1/sessions/<id>"},
+    {"surface": "session successors", "family": "session", "source": "collector", "series": "envoy_listener_requests_total", "label": {"path": "/v1/sessions/{session}/successors"}, "use": "rise"},
+    {"surface": "interest", "family": "session", "source": "collector", "series": "envoy_listener_requests_total", "label": {"path": "/v1/interests/unsubscribe"}, "use": "rise"},
+    {"surface": "interest", "family": "session", "source": "collector", "series": "envoy_listener_requests_total", "label": {"path": "/v1/interests/"}, "use": "rise", "note": "GET and DELETE /v1/interests/<session id>"},
+    {"surface": "send", "family": "session", "source": "collector", "series": "envoy_listener_requests_total", "label": {"path": "/v1/messages/send"}, "use": "rise"},
+    {"surface": "publish", "family": "session", "source": "collector", "series": "envoy_listener_requests_total", "label": {"path": "/v1/messages/publish"}, "use": "rise", "note": "a publish on a role subject is a role publish too, which envoy_role_publish_attempts counts"},
+    {"surface": "edge relay", "family": "session", "source": "collector", "series": "envoy_listener_requests_total", "label": {"path": "/v1/sessions/{session}/relay"}, "use": "rise"},
+    {"surface": "edge relay", "family": "session", "source": "collector", "series": "envoy_listener_relay_sockets", "label": {}, "use": "above_zero"},
+    {"surface": "unrouted /v1", "family": "session", "source": "collector", "series": "envoy_listener_requests_total", "label": {"path": "/v1"}, "use": "rise", "note": "a caller of a path the listener does not serve still calls the listener"},
+    {"surface": "unrouted /v1", "family": "session", "source": "collector", "series": "envoy_listener_requests_total", "label": {"path": "/v1/"}, "use": "rise", "note": "a caller of a path the listener does not serve still calls the listener"},
+    {"surface": "session consumers", "family": "session", "source": "consumers", "series": "$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS", "label": {"name": "s-<session id>, session~<random>"}, "use": "present"},
+    {"surface": "legion", "family": "legion", "source": "collector", "series": "envoy_listener_requests_total", "label": {"path": "/v1/legion/agents"}, "use": "report", "note": "reported for INFRA-8597, whose own reads decide it"},
+    {"surface": "legion", "family": "legion", "source": "collector", "series": "envoy_listener_requests_total", "label": {"path": "/v1/legion/agents/sessions/"}, "use": "report", "note": "reported for INFRA-8597, whose own reads decide it"},
+    {"surface": "legion", "family": "legion", "source": "collector", "series": "envoy_listener_requests_total", "label": {"path": "/v1/legion/agents/roles/"}, "use": "report", "note": "reported for INFRA-8597, whose own reads decide it"},
+    {"surface": "legion", "family": "legion", "source": "collector", "series": "envoy_listener_requests_total", "label": {"path": "/v1/legion/projects/"}, "use": "report", "note": "reported for INFRA-8597, whose own reads decide it"}
+  ]
+}

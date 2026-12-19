@@ -95,6 +95,7 @@ linters:
             - github.com/sjawhar/envoy/internal/legionclaim$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/ratelimit$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/logging$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
+            - github.com/sjawhar/envoy/internal/projectkeys$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             # The test kits are allowed because Dispatch's test helper packages have non-_test.go
             # sources that import them. Examples are agentstream/agentstreamtest, benchtime,
             # docs/docstest, mergewindow/mergewindowtest, store/storetest and its lockstep
@@ -1583,6 +1584,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
             - github.com/sjawhar/envoy/internal/contracts$
             - github.com/sjawhar/envoy/internal/clock$
+            - github.com/sjawhar/envoy/internal/projectkeys$
             - github.com/sjawhar/envoy/internal/weborigin$
         dispatch-module-order-live:
           list-mode: lax
@@ -2880,6 +2882,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/oidc/oidctest$
             - pkg: github.com/sjawhar/envoy/internal/ordertest$
             - pkg: github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest$
+            - pkg: github.com/sjawhar/envoy/internal/releaserecordtest$
             - pkg: github.com/sjawhar/envoy/internal/shapetest$
             - pkg: github.com/sjawhar/envoy/internal/sockettest$
             - pkg: github.com/sjawhar/envoy/internal/stacktest$
@@ -2987,17 +2990,13 @@ linters:
       - path: ^internal/dispatch/delivery/ci_merged_heads\.go$ # bus and cistore: dispatch://INFRA-3663
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus|cistore)'
-      # dispatch://INFRA-7347 sends role intents through Envoy's role send and moves the
-      # subscriber route onto the filtered queries.
+      # dispatch://INFRA-7347 sends role intents through Envoy's role send.
       - path: ^cmd/dispatch/boot_config\.go$ # roles: dispatch://INFRA-7347
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(roles)'
       - path: ^cmd/dispatch/startup_outbox\.go$ # roles: dispatch://INFRA-7347
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(roles)'
-      - path: ^internal/dispatch/api/subscribers\.go$ # routing: dispatch://INFRA-7347
-        linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(routing)'
       - path: ^internal/dispatch/outbox/role\.go$ # roles, session and bus: dispatch://INFRA-7347
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus|roles|session)'

@@ -46,9 +46,8 @@ var requestHelpers = []helper{
 	{pkg: busPackage, name: "RequestOnConnection", label: "RequestOnConnection"},
 	{pkg: busPackage, name: "RequestOnConnectionWithoutWait", label: "RequestOnConnectionWithoutWait"},
 	// The helpers I1's routed sites go through: the form for a connection no bus client owns,
-	// which the records copy (internal/bus/kvrecords) and the key list of a KeyValue no client
-	// owns ask through, and the room request, whose wait the routing ends at a replacement or a
-	// close of its running client's connection.
+	// which the key list of a KeyValue no client owns asks through, and the room request, whose
+	// wait the routing ends at a replacement or a close of its running client's connection.
 	{pkg: busPackage, name: "RequestConfirmedOnConn", label: "RequestConfirmedOnConn"},
 	{pkg: busPackage, name: "RequestConfirmedMsgOnConn", label: "RequestConfirmedMsgOnConn"},
 	{pkg: busPackage, recv: "Rooms", name: "Request", label: "Rooms.Request"},

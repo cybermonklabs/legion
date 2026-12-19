@@ -124,9 +124,15 @@ COPY packages/envoy ./
 # names only infra, so the notices step would treat the Envoy module as third-party code. This
 # workspace of the two, in infra alone, leaves the four Envoy binaries on packages/envoy's go.mod.
 RUN cd infra && go work init . ..
-# The Go contracts files are generated from packages/contracts/schemas; never
-# trust the copy checked into the tree over a fresh regeneration.
+# Every file gen:go writes that the module compiles comes from the web stage's regeneration, never
+# the copy checked into the tree; packages/contracts/scripts/gen-go.test.ts holds these lines to
+# what gen:go writes.
 COPY --from=web /repo/packages/envoy/internal/contracts/generated.go ./internal/contracts/generated.go
+COPY --from=web /repo/packages/envoy/internal/contracts/dispatch_frame_generated.go ./internal/contracts/dispatch_frame_generated.go
+COPY --from=web /repo/packages/envoy/internal/dispatch/toolspec/*_generated.go ./internal/dispatch/toolspec/
+COPY --from=web /repo/packages/envoy/internal/dispatch/pmdoc/schema_generated.go ./internal/dispatch/pmdoc/schema_generated.go
+COPY --from=web /repo/packages/envoy/internal/dispatch/text/dashboard-pages.json ./internal/dispatch/text/dashboard-pages.json
+COPY --from=web /repo/packages/envoy/internal/projectkeys/generated.go ./internal/projectkeys/generated.go
 COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listenerwire/envelope_generated.go
 
 # /out/THIRD_PARTY_NOTICES, the image's /usr/share/doc/legion/THIRD_PARTY_NOTICES: the licenses of

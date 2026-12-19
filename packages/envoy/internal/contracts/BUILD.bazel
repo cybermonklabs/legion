@@ -21,6 +21,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/projectkeys",
         "//packages/envoy/listenerwire",
     ],
 )
@@ -68,17 +69,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/testparallel",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "generated.go",
-    ],
-    visibility = [
-        "//packages/daemon/internal/claim:__pkg__",
     ],
 )
 

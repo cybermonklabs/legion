@@ -20,6 +20,7 @@ go_library(
     srcs = [
         "cmdtest.go",
         "constvalue.go",
+        "fullpipe_unix.go",
         "sweep_other.go",
         "sweep_unix.go",
     ],
@@ -85,6 +86,7 @@ go_test(
     embed = [":cmdtest"],
     deps = [
         "//packages/envoy/internal/fixtureenv",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenfd",
         "//packages/envoy/testparallel",

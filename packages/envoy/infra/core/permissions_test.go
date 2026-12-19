@@ -12,8 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/legiontasks"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -621,10 +621,10 @@ var taskBucketCalls = []string{
 }
 
 // subjectAdmits reports whether pattern, a grant's entry with any queue group after a space cut
-// off, admits subject as NATS matches them (routing.Match): token by token, `*` taking any one
+// off, admits subject as NATS matches them (listenerwire.Match): token by token, `*` taking any one
 // token and a last `>` the one or more that are left.
 func subjectAdmits(pattern, subject string) bool {
-	return routing.Match(strings.Fields(pattern)[0], subject)
+	return listenerwire.Match(strings.Fields(pattern)[0], subject)
 }
 
 // requireNoTaskBucketGrant requires that no entry of p names the task bucket or its stream and

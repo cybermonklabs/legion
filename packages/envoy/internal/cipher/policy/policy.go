@@ -37,7 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 )
 
 // The tags a namespace secret carries, and their fixed values.
@@ -343,11 +343,7 @@ func ParseJudge(raw string) (uint32, error) {
 }
 
 // ErrProjectMalformed is a dispatch-project tag that is not one Dispatch project key.
-var ErrProjectMalformed = errors.New("dispatch-project names one Dispatch project key: " + contracts.ProjectKeyRule)
-
-// projectKey is a whole Dispatch project key (contracts.ProjectKeyPattern), the one pattern the
-// server creates keys by and the dispatch command checks them against.
-var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
+var ErrProjectMalformed = errors.New("dispatch-project names one Dispatch project key: " + projectkeys.Rule)
 
 // ParseProject reads a dispatch-project tag (TagProject): one Dispatch project key, matched as
 // written. A key in another case, one with white space around it, an empty tag and the word
@@ -355,7 +351,7 @@ var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 // is upper case, and a tag that names no project is one the secret does not carry, which
 // `agent-secrets secret retag --project none` removes rather than writes.
 func ParseProject(raw string) (string, error) {
-	if !projectKey.MatchString(raw) {
+	if !projectkeys.ValidKey(raw) {
 		return "", ErrProjectMalformed
 	}
 	return raw, nil

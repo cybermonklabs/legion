@@ -23,14 +23,13 @@ go_test(
         "agentname_test.go",
         "branch_test.go",
         "claim_test.go",
+        "project_key_test.go",
         "sessionwork_test.go",
         "slot_resolution_test.go",
-        "token_test.go",
         "tree_test.go",
     ],
     data = [
         "//packages/contracts:fixtures/project-tokens.json",  # keep
-        "//packages/envoy/internal/contracts:generated.go",  # keep
     ],
     deadline = 900,  # keep
     embed = [":claim"],

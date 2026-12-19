@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/shapetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestReduceFilterSubjects(t *testing.T) {
@@ -130,12 +131,12 @@ func TestReduceFilterSubjects(t *testing.T) {
 // so its filters are SessionConsumerFilters', which the case checks.
 //
 // The list is shapetest.Planned, the topics a registration of the largest shape plans, in the
-// forms SessionConsumerFilters gives them: 1,610 topics, the role lane and the agent subject
-// among them, in 1,612 forms, which reduce to 1,604 filters. A registration reduces another list
-// (cmd/listener's sessionFilter): it leaves the role lane out, and puts the session's agent subject
-// first, so the agent subject is in its list twice. That list is 1,610 subjects in 1,612 forms, the
-// agent subject's two forms counted twice; held once each, 1,609 topics in 1,610 forms, which
-// reduce to the 1,602 filters that cmd/listener's
+// forms SessionConsumerFilters gives them: 1,611 topics, the role lane and the agent subject in
+// both its forms among them, in 1,614 forms, 1,612 held once each, which reduce to 1,604 filters.
+// A registration reduces another list (cmd/listener's sessionFilter): it leaves the role lane out,
+// and puts the session's agent subject first, so the agent subject is in its list twice beside its
+// new form. That list is 1,611 subjects in 1,614 forms; held once each, 1,610 topics in 1,610
+// forms, which reduce to the 1,602 filters that cmd/listener's
 // TestARegistrationOfTheLargestShapeInProductionStillRenewsItsClaim counts on the server. The two
 // forms more here are the role lane's. They sort last and overlap nothing, so they add pairs that
 // are each weighed once and change neither the bound's meaning nor a drop.
@@ -3059,7 +3060,7 @@ func loadConsumerListShapes(t *testing.T) consumerListShapes {
 		switch {
 		case strings.HasPrefix(name, sessionConsumerPrefix):
 			shapes.sessionRecord = record
-		case strings.HasPrefix(name, consumernames.ListenerDurablePrefix):
+		case strings.HasPrefix(name, listenerwire.ListenerDurablePrefix):
 			shapes.listenerRecord = record
 		}
 	}
@@ -3117,7 +3118,7 @@ func (s consumerListShapes) session(t *testing.T, i int) listPosition {
 // listener- before s-.
 func (s consumerListShapes) listener(t *testing.T, i int) listPosition {
 	t.Helper()
-	name := ListenerDurable(fmt.Sprintf("machine-%03d", i))
+	name := listenerwire.ListenerDurable(fmt.Sprintf("machine-%03d", i))
 	return listPosition{name: name, record: renamedRecord(t, s.listenerRecord, name, false), recordName: name}
 }
 

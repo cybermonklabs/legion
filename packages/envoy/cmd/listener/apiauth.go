@@ -62,7 +62,7 @@ const (
 // credential="none_broker_token" on every listener but the clustered session listeners, which the
 // removal begins to verify broker tokens on.
 func newListenerRequests(met *metrics.Registry) *metrics.Counter {
-	return met.NewCounter("envoy_listener_requests_total",
+	return met.NewCounter(listenerRequestsMetric,
 		"Requests /v1 admitted, by the credential that admitted each (shared_token, none, none_broker_token, oidc, google, broker) and the route it reached")
 }
 

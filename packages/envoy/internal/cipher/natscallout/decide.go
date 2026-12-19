@@ -206,7 +206,7 @@ func credentialKind(req Request) string {
 // grant denies GitHub's lane, and only the webhook listener's publishes it. An edge listener's
 // grant denies both lanes, as a listener's does. An edge listener's machine id and projects were
 // read by config.ParseNATSServices, by the rules natsgrant.Edge holds them to
-// (natsgrant.MachineIDToken, bus.CheckListenerMachineID, oauthwire.ValidProjects), so Edge
+// (natsgrant.MachineIDToken, listenerwire.CheckListenerMachineID, projectkeys.Valid), so Edge
 // refuses none of them; a list it did refuse answers its zero Permissions, no grant, which the
 // guard refuses as every empty grant is (guard, natsgrant.OpenDirection). The JetStream reader's
 // is natsgrant.JSRead, which reads every stream's and consumer's names and infos and no message,

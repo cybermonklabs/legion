@@ -54,7 +54,7 @@ const (
 	clusteredHubListenerOtherHost = "envoy.example.invalid"
 
 	// clusteredHubListenerLiveMachineID is the machine id every listener here runs as, and so the
-	// one durable consumer they contend for (bus.ListenerDurable).
+	// one durable consumer they contend for (listenerwire.ListenerDurable).
 	clusteredHubListenerLiveMachineID = "clustered-hub-live"
 
 	// clusteredHubListenerHealthWindow is how long a listener gets to reach "healthy" on a bus
@@ -444,10 +444,10 @@ func TestClusteredNatsHubListenerRefusesAnInClusterCallWithoutAToken(t *testing.
 }
 
 // A rolling update of the listener pod runs two listeners of one machine id, and they share one
-// durable consumer (bus.ListenerDurable): the second is ready, answering /healthz 200 "starting",
-// for as long as the first holds it, and binds it once the first stops. That is why the pod's
-// readiness probe reads the status alone — a probe that passed on the 200 would take the new pod
-// for healthy and let the deployment stop the one still serving — and why the hand-over has to
+// durable consumer (listenerwire.ListenerDurable): the second is ready, answering /healthz 200
+// "starting", for as long as the first holds it, and binds it once the first stops. That is why the
+// pod's readiness probe reads the status alone — a probe that passed on the 200 would take the new
+// pod for healthy and let the deployment stop the one still serving — and why the hand-over has to
 // land inside durableBindDeadline, the 135 s at which the second listener would give up its start
 // instead (cmd/listener/durable.go).
 func TestClusteredNatsHubListenerHandsOverItsDurable(t *testing.T) {

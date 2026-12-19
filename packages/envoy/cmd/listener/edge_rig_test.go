@@ -21,13 +21,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -46,7 +46,7 @@ func edgeTestProjects(t *testing.T) []string {
 	if !set {
 		return []string{"PRIV"}
 	}
-	projects, err := oauthwire.ParseProjects(strings.ReplaceAll(raw, ",", " "))
+	projects, err := projectkeys.Parse(strings.ReplaceAll(raw, ",", " "))
 	if err != nil {
 		t.Fatalf("ENVOY_EDGE_PROJECTS=%q: %v", raw, err)
 	}
@@ -212,14 +212,41 @@ func newEdgeRigServing(t *testing.T, projects []string, configureRelay ...func(*
 // (newRelayRigUnownedWith).
 func newEdgeRigServingWith(t *testing.T, projects []string, options []bus.ConnectOption, configureRelay ...func(*sessionRelays)) *edgeRig {
 	t.Helper()
-	rig := newRelayRigUnownedWith(t, relayPauseFirst, relayPauseMax, options...)
+	return newEdgeRigOn(t, projects, func(*edgeGrant) *relayRig {
+		return newRelayRigUnownedWith(t, relayPauseFirst, relayPauseMax, options...)
+	}, configureRelay...)
+}
+
+// newEdgeRigRelayingToSockets is newEdgeRigServing whose relay starts with the edge's grant, as
+// main starts an edge listener's (newRelayRigUnownedAs): it takes its receipts under its machine's
+// receipt family, so a relay socket on the rig's server forwards its frames (relayReceiptOf). The
+// other rows' relay takes them on a reply inbox, whose frames a socket passes over.
+func newEdgeRigRelayingToSockets(t *testing.T, projects []string) *edgeRig {
+	t.Helper()
+	return newEdgeRigOn(t, projects, func(grant *edgeGrant) *relayRig {
+		return newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, grant)
+	})
+}
+
+// newEdgeRigOn is the edge rig of a listener serving projects over the relay rig start makes,
+// which start is handed the edge's grant, nil for a listener in no edge mode.
+func newEdgeRigOn(t *testing.T, projects []string, start func(*edgeGrant) *relayRig, configureRelay ...func(*sessionRelays)) *edgeRig {
+	t.Helper()
+	met := metrics.New()
+	var grant *edgeGrant
+	if len(projects) > 0 {
+		var err error
+		if grant, err = newEdgeGrant("test-machine", projects, met); err != nil {
+			t.Fatalf("the edge's grant for %v: %v", projects, err)
+		}
+	}
+	rig := start(grant)
 	for _, configure := range configureRelay {
 		configure(rig.relays)
 	}
 	// The publish route forwards a role message to its holder through the delivery config main
 	// wires and records each confirmation, so the rows that publish to a held role need both.
 	withPublishRoute(t, rig.deps)
-	met := metrics.New()
 	stand := newRepositoryStandIn(t, []string{"PRIV"}, edgeRepositoryFixture())
 	clock := &edgeClock{}
 	logger := rig.harness.config.logger
@@ -237,10 +264,6 @@ func newEdgeRigServingWith(t *testing.T, projects []string, options []bus.Connec
 		// holder, so a publish to a role no session holds is the 404, and its relays take over no
 		// frame (takeOverFrame). The rig's role lane, rig.harness.config, stays the shared
 		// listener's, which is where the role lane runs.
-		grant, err := newEdgeGrant("test-machine", projects, met)
-		if err != nil {
-			t.Fatalf("the edge's grant for %v: %v", projects, err)
-		}
 		rig.deps.delivery.edge = grant
 		rig.relays.cfg.edge = grant
 		rig.deps.repositories = reader

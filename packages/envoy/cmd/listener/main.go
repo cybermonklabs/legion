@@ -1686,6 +1686,7 @@ func main() {
 	// serving another listener would otherwise answer for it.
 	startSample := []metrics.GaugeSample{{Labels: [][2]string{{"machine", cfg.MachineID}}, Value: processStart.Unix()}}
 	met.NewGaugeSetFunc(startTimeMetric, "When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment", func() []metrics.GaugeSample { return startSample })
+	relaySocketsOpen := newRelaySocketsGauge(met)
 	fanoutUnresponsiveSkips := met.NewCounter("envoy_fanout_unresponsive_skipped_total", "Topic deliveries to a session past the live window that were not made: a push not sent, or an ad-hoc topic send's receipt not waited for; the message is stored for the session either way")
 	// The wake reports of no project this listener knows, each series declared at 0 from the
 	// start (newWakesWithoutProjectCounter), counted by the routes and the delivery paths alike.
@@ -1824,7 +1825,7 @@ func main() {
 	if err := brokerTokenAuth.open(starting, client.Conn, cfg.NATSReplicas, withSpentProofRequestWait(storeRequestWait()), withProofsGivenBack(len(trustedProxies) > 0)); err != nil {
 		log.Fatalf("open the spent-proof bucket: %v", err)
 	}
-	consumer := bus.ListenerDurable(cfg.MachineID)
+	consumer := listenerwire.ListenerDurable(cfg.MachineID)
 	// The durable is checked here, before the cache warm-ups below (up to 30 s each), so a refused
 	// one ends the start within the NATS connect. No retry can bind it, and while this listener
 	// starts, /healthz answers 200 "starting", so a rolling deploy waiting on it would take the task
@@ -2340,6 +2341,7 @@ func main() {
 			os.Exit(1)
 		}
 		sockets = newRelaySockets(socketsClient, brokerTokenAuth, logger)
+		sockets.openGauge = relaySocketsOpen
 	}
 	// An edge listener reads the repositories its projects' issues resolve to from the broker's
 	// GET /v1/project-repositories, with its own broker account, and its relay holds every GitHub
@@ -2610,11 +2612,12 @@ func main() {
 		startListenerReadyReports(summaryCtx, client, logger, listenerReadyInterval)
 	}
 
-	// Phase 6b4: Log the old-form counter and the start-time gauge, now and every
-	// legacySubjectsLogInterval, for legacy-subjects-gate.sh's reader of a listener in a cluster,
-	// who may read this pod's log and not its /metrics (startLegacySubjectsLog). It shares
-	// summaryCtx, which the shutdown cancels.
-	startLegacySubjectsLog(summaryCtx, logger, met, legacySubjectsLogInterval)
+	// Phase 6b4: Log the collector's metrics (legacySubjectsLogMetrics), now and every
+	// legacySubjectsLogInterval, for legacy-subjects-gate.sh's and listener-retirement-reader.sh's
+	// reader of a listener in a cluster, who may read this pod's log and not its /metrics
+	// (startLegacySubjectsLog). The stop ends it after the HTTP server, so its last line holds
+	// every request the server admitted.
+	stopCollector := startLegacySubjectsLog(logger, met, legacySubjectsLogInterval)
 
 	// Phase 6c: Keep transient JetStream timeouts observable without restarting
 	// the listener. Terminal watcher/consumer failures are rebuilt immediately;
@@ -2683,6 +2686,7 @@ func main() {
 		},
 		monitorDone: monitorDone,
 		kvLoopsDone: kvLoopsDone,
+		collector:   stopCollector,
 	})
 }
 
@@ -2769,12 +2773,14 @@ func sweepPhaseSeed(sweep string) string {
 
 // listenerLoops are the background loops main starts once the durable binds: stop ends them,
 // monitorDone is closed once the self-health monitor has returned, and each of kvLoopsDone once
-// one of the loops that list a KV bucket (the reapers and the interest marker collector) has. A
-// start that ends before the bind has started none, and passes the zero value.
+// one of the loops that list a KV bucket (the reapers and the interest marker collector) has.
+// collector ends the one-minute collector (startLegacySubjectsLog) and returns once its last line
+// is written. A start that ends before the bind has started none, and passes the zero value.
 type listenerLoops struct {
 	stop        func()
 	monitorDone <-chan struct{}
 	kvLoopsDone []<-chan struct{}
+	collector   func()
 }
 
 // listenerParts are the parts of a started listener that shut down: server is the /v1 HTTP server,
@@ -2882,6 +2888,11 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	parts.relays.stop(shutdownCtx)
 	if err := parts.server.Shutdown(shutdownCtx); err != nil {
 		logger.Warn("http shutdown error", slog.String("error", err.Error()))
+	}
+	// The collector's last line comes once the server admits no request and the relay sockets
+	// are closed, so it counts every request this process admitted.
+	if loops.collector != nil {
+		loops.collector()
 	}
 	// A deregistration answers before its session consumer is deleted and leaves that delete
 	// running behind it (sessionDelivery.deleteAfterAnswer), so the stop waits for those still

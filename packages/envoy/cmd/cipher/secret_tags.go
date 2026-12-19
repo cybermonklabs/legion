@@ -12,7 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 )
 
 // ownerMe is the --owner value that names the person the sign-in names (secretSession.ownerTag).
@@ -243,9 +243,9 @@ func checkProject(project string, orNone bool) error {
 		return nil
 	}
 	if orNone {
-		return usageErr{fmt.Errorf("--project is one Dispatch project key (%s) or %s %s, or the broker refuses the secret as %s", contracts.ProjectKeyRule, tagNone, valueNotPrinted, policy.ReasonProjectMalformed)}
+		return usageErr{fmt.Errorf("--project is one Dispatch project key (%s) or %s %s, or the broker refuses the secret as %s", projectkeys.Rule, tagNone, valueNotPrinted, policy.ReasonProjectMalformed)}
 	}
-	return usageErr{fmt.Errorf("--project is one Dispatch project key (%s) %s, or the broker refuses the secret as %s; leave --project off for a secret of no project", contracts.ProjectKeyRule, valueNotPrinted, policy.ReasonProjectMalformed)}
+	return usageErr{fmt.Errorf("--project is one Dispatch project key (%s) %s, or the broker refuses the secret as %s; leave --project off for a secret of no project", projectkeys.Rule, valueNotPrinted, policy.ReasonProjectMalformed)}
 }
 
 // checkProjectChannels is --project-channels' rule: slack, the one value the broker reads

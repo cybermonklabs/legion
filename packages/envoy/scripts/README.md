@@ -1915,6 +1915,260 @@ CI runs it as `//packages/envoy/scripts:legacy_subjects_gate_test` in a `test-x8
 `.github/workflows/ci.yaml`, where harness.sh runs each group that `--groups` prints, over two
 shards.
 
+## legacy-subjects-chain.sh
+
+Takes one reading of `legacy-subjects-gate.sh` and keeps the chain of readings on a Dispatch issue: each reading's start and end times, its complete output and its pair's verdict, and the clean interval they make.
+The decision to refuse the old form reads it there: seven clean days of readings after the final release of a producer that wrote the old form.
+Run it once per reading, from a plain shell, with the gate's own arguments after `--`:
+
+```bash
+packages/envoy/scripts/legacy-subjects-chain.sh --issue <KEY> --final-release <YYYY-MM-DDTHH:MM:SSZ> -- \
+  --context <kube-context> [--listener <machine>=<url>]... [--bus-alias <nats-urls>]... \
+  --deployment <owner/repo> --new-form-commit <commit> --hub-statefulset <name> --publisher <identity>=<pin key>...
+```
+
+The chain lives on the issue alone, and each run reads it back from there.
+Reading `<n>` is two files on the issue: `legacy-subjects-reading-<n>.json`, the gate's record, and `legacy-subjects-reading-<n>.txt`, a header (the reading, its start and end times, the gate's exit status, the record it was given with `--since`, the record it wrote and the arguments) and then the gate's output as the gate printed it.
+The document `legacy-subjects-chain.md` lists every reading with its times, the gate's verdict, its pair's verdict, its place in the interval and links to its two files, then names the final release, the clean interval and whether it holds seven days.
+The newest reading is the highest number any file on the issue or the document's table names, so a reading whose files are all gone is still counted.
+
+Each run writes the new record to a directory of its own (`mktemp -d`) and runs the gate once, `legacy-subjects-gate.sh --record <new> [--since <previous record>] <gate arguments>`.
+It gives `--since` the newest reading's record when that reading is complete, a first reading or an open one with its record on the issue; otherwise the reading is a first reading.
+It then uploads the record and the output file, reads the issue's list of files back, judges the chain (`lib/legacy-subjects-chain-rules.jq`) and writes the document again, naming the version it replaces.
+
+A pair's verdict is the gate's alone, read from its last line and its exit status: clean only where it printed `GATE OPEN` on `--since` the reading before.
+The gate's judge keeps its own bound on how far apart two readings may be, a listener durable's `inactive_threshold`, and answers `UNKNOWN` past it.
+A reading counted missing (its output file, or the record that file names, is not on the issue), an `UNKNOWN` pair, an old-form name (`GATE SHUT`) and a gate that answered no verdict, a usage error among them, each restart the clean interval.
+A reading after a removed one is a gap, and the interval may start again there.
+The interval starts only at a reading at or after `--final-release`, so a release inside a run of clean pairs starts it at the first reading at or after the release.
+
+It prints the gate's output as the gate prints it, a line naming the files it wrote and the interval, and the chain's verdict alone on the last line: `SEVEN CLEAN DAYS` (exit 0) when the interval holds seven days, and `NOT YET` (exit 4) otherwise.
+`NOT RECORDED` (exit 3) says that the chain could not be read whole, and then the gate did not run, or that the reading was not written whole; the next run counts a reading whose files are not all on the issue as missing.
+A usage error exits 2 and reads nothing.
+Under Claude Code or Codex the `dispatch` command cuts an output past 25,000 characters, and a file read back cut is `NOT RECORDED`, so run the tool from a plain shell.
+It needs `bash`, `jq`, the `dispatch` command signed in with write access to the issue, and what the gate needs.
+
+`legacy-subjects-chain.test.sh` runs every row of the chain's state table behind a fake `legacy-subjects-gate.sh`, a fake `dispatch` and a fake `date`.
+The fake gate answers with the gate's own output, exit status and record, captured from `legacy-subjects-gate.test.sh`'s fake stack, and refuses a `--since` that is not the record it wrote last; the fake `dispatch` keeps each issue's files in a directory and answers as the `dispatch` command answered against Dispatch, which the test's first case holds it to.
+`testdata/legacy-subjects-chain/README.md` names the command that captured each fixture.
+CI runs it as `//packages/envoy/scripts:legacy_subjects_chain_test` in the `envoy-go-checks` job of `.github/workflows/ci.yaml`.
+
+## listener-retirement-reader.sh
+
+Says whether any role or any session still uses the Envoy listener: the evidence the listener's
+deletion waits on (R8 of dispatch://INFRA-8590/spec). It is a different tool from
+`legacy-subjects-gate.sh`, which says whether the old form of a name is still used; this one says
+whether the listener is. It keeps two series apart, role and session, and appends each run's record
+of each to a document on its issue: in production `listener-retirement-series.md` on INFRA-8593
+(role) and on INFRA-8597 (session); a test run writes `test-role-series.md` and
+`test-session-series.md` on INFRA-8590.
+
+```bash
+packages/envoy/scripts/listener-retirement-reader.sh --context <kube-context> --deployment <owner/repo> \
+  --measurement-release <commit> [--caller-release <commit>]... \
+  --role-issue INFRA-8593 --role-document listener-retirement-series.md \
+  --session-issue INFRA-8597 --session-document listener-retirement-series.md \
+  --hub-statefulset <name> [--hub-server <name>]... \
+  --logging-project <project> --logging-cluster <cluster> \
+  --vm-listener <instance>=<url>... [--bus-alias <nats-urls>]... [--since <RFC 3339>]
+```
+
+Run it at least once a day: each run judges the time from the end of its series' previous record
+(read back from the document) to now, less three minutes for a log line to arrive, and the role
+series needs a take-over scan at least every 24 hours. A daily run covers a VM listener only with
+`--logging-project`, which reads its lines in Cloud Logging: without them its `/metrics` reads are
+all the reader sees of it, so only a run every minute covers it, and the time between sparser
+reads is `UNKNOWN`. A series reads `CLEAN` once seven days have passed in which every serving
+listener process was seen at every minute, none was used, every source was read and every process
+ran a build at or after `--measurement-release` (the release that logs INFRA-8588's physical
+counts) and each `--caller-release`; until then `NOT YET`, with how long it has been clean. Any use
+(`USE`) or anything unseen (`UNKNOWN`) restarts the series' interval at its end, and each series
+restarts on its own.
+
+What it reads, the inventory first and the metrics after:
+
+- **The inventory of serving listeners**, built before any metric is read and never from the
+  processes that report one: the cluster's listener pods and the Deployments and StatefulSets that
+  run them, found by the rules `legacy-subjects-gate.sh` uses (`lib/legacy-subjects-gate-discovery.sh`:
+  the image and entrypoint, on the bus of `envoy/envoy-listener` or a `--bus-alias`); the
+  listeners the deployment repository declares, each stack's pin read as `daemon-release-gate.sh`
+  reads it (`lib/daemon-release-gate-read-stacks.sh`, `stack_pin`) and the VM hub its program
+  declares (`lib/daemon-release-gate-read-vm-hub.sh`), with no image read and no docker; and the
+  census of every hub server's connections (`lib/legacy-subjects-gate-census.sh`, in a Job as the
+  `legacy-cutover` user), each of whose listener connections (`envoy-listener <instance> <build>`)
+  must name an inventoried process. A controller that runs fewer listeners than it wants, a
+  declared listener no controller runs, an undeclared listener image, a declared VM hub with no
+  `--vm-listener` read, a listener connection no inventory names, a serving process no connection
+  names, and a census that failed or moved between its pages make both series `UNKNOWN`.
+- **Each process's build**, from its connection's name (`legion@<commit>`), held to each release
+  with GitHub's compare as the gate holds a build to `--new-form-commit`. A process behind one
+  counts for nothing, and the clean interval starts after it is gone (`RELEASE`); one whose build
+  is not known gives no clean start while it serves.
+- **Each process's lines**, from Cloud Logging, the cluster's containers' and each VM listener's
+  (a `gce_instance` line whose `instance` is the `--vm-listener`'s), or, without
+  `--logging-project`, the running pods' logs with kubectl, which sees no process that came or went
+  since the last run, so such a window is `UNKNOWN`: the collector's `listener legacy subjects`
+  line, which carries the route counter `envoy_listener_requests_total`, the relay-socket gauge
+  `envoy_listener_relay_sockets`, the old-form counter and the start-time gauge
+  (`cmd/listener/legacy_subjects_log.go`), and INFRA-8588's `listener role retirement counts` line
+  (its physical role-lane, publish, exception and take-over counts, counted before any decode, by
+  the names of its plan v20). Each VM listener is also read at its `/metrics`: the read confirms
+  it serves and is one observation of the minute it was read in.
+- **As the `legacy-cutover` user**, in a Job of its own (`lib/listener-retirement-scan.sh`): the
+  stream's consumers, whose `s-<session>` and `session~<random>` ones are session use, and every
+  retained take-over and hand-over record, each by the server's time it was stored at; the scan's
+  own time is the server's (`ts` of the stream's info), never the reader's clock.
+
+Each process is judged from its start to its end. Its first line must come within a minute and a
+half of its start (the collector writes one at once), its lines come once a minute after, and a
+line more than a minute and a half after the one before leaves the minutes between `UNKNOWN`.
+**The last line rule:** when the listener stops, after its HTTP server has stopped and its relay
+sockets have closed, the collector writes one more line of the same message and attributes and
+one more attribute, `final: true`, which no minute line carries; INFRA-8588's role counts line does
+the same at its shutdown (its plan v20). The reader takes a process's end as covered only by such a
+line, never by when a line came: a process that ended without one (killed, its log unread, or a
+build that writes none) leaves the time after its last line `UNKNOWN`, never clean, each line on
+its own (a role counts line without it leaves the role series `UNKNOWN` though the collector's
+said `final`); so does a running process that stopped logging. A counter reset is a new process,
+judged from its own start. Use is any rise of a surface `lib/listener-retirement-surfaces.json`
+names for the series (every `/v1` route by the path label the route counter gives it, which
+`cmd/listener`'s `TestTheRetirementManifestNamesEveryV1Route` holds to the routes the listener
+mounts; the relay gauge above zero; INFRA-8588's four counts; a take-over record; a session
+consumer). No route releases a role, and the manifest says so. `/v1/legion/` requests are reported
+for INFRA-8597 (`REPORT`) and judge nothing. A line of INFRA-8588's that a process does not log
+makes the role series `UNKNOWN`, which it stays until that measurement is deployed.
+The physical role series must carry their registered zero samples, including every required family label, and the relay gauge must carry its sample.
+A TYPE header without those samples makes the affected series `UNKNOWN`.
+A count on the first observation is included even when its timestamp equals the process start.
+
+It prints `SKIP`, `SOURCE` (each source and the interval it covered), `REPORT`, `USE`, `RELEASE`
+and `UNKNOWN` lines, the Jobs' creation and deletion, `RECORD` per document written, and each
+series' verdict last, `ROLE: <verdict>` and `SESSION: <verdict>`; it exits 1 for any `USE`, 3 for
+any `UNKNOWN`, 0 when both read `CLEAN`, 4 otherwise, and 2 for a usage error, which reads nothing.
+Each record is small, since a series' document holds every run of it and Dispatch keeps at most
+1 MiB of a document: the window, the verdict and the clean start, each source and the interval it
+covered, the series' findings (its `USE`, `UNKNOWN`, `RELEASE` and `REPORT` lines, verbatim in a
+`text` block), the files that hold the run whole (below) with their sha256, and, in its JSON block,
+the state the next run reads back (each process's last observation, its samples above zero alone).
+The run's complete output and route manifest are in those files alone. On the test's fleet (three
+cluster listeners and a VM listener, a clean day) a record is 4000 bytes for the role series and
+3357 for the session series, and the test holds each under 6 KB, so the 1 MiB cap holds at least
+170 daily runs of a series (about 260 at 4 KB). Each finding line, and each label of the route
+counter a listener has counted (which the state keeps until the process ends), makes a record
+longer. A record that cannot be written makes its series `UNKNOWN`, naming the document.
+
+**The run, whole.** After it judges, each run uploads everything it read and printed: its complete
+output, every connection the census read, and its complete input (every source's answers, the
+census's and the scan's every read with its exit status, standard output and standard error, the
+inventory, the route manifest, the VM reads and every log line), as JSON Lines in ASCII (the first
+line the output, the census and the input without its log lines, then one log line to a line) in
+files `listener-retirement-run-<until>-<k>-of-<n>.jsonl` of at most 24 MiB, cut between lines, on
+each series' issue. Each file is new: the upload never names `--force`, so Dispatch refuses a name a
+file already holds, and no run writes over another's. Each record names its files with their
+sha256 (the token `dispatch doc-read` prints for a file is its sha256) and the sha256 of the whole.
+A series whose issue could not take every file gets no record of the run, which its next run
+judges again, and is `UNKNOWN`. Put a run back together by reading each file (`dispatch doc-read
+--issue <KEY> --artifact <slug>`, whose text follows a three-line header), joining them in order,
+and reading the first line with the lines after it as its `input.logs.entries`.
+
+It needs what the gate needs, `gh` with read access to the deployment repository, python3 with
+PyYAML, `dispatch` with write access to the two documents and the right to upload files on their
+issues and, for Cloud Logging, `gcloud` as an account that may read the cluster's container logs
+and the VM listeners' `gce_instance` logs.
+
+`listener-retirement-reader.test.sh` runs every row of the plan's Retirement state table behind
+fake `kubectl`, `gcloud`, `gh`, `curl`, `nats` and `dispatch` and a fake clock, on the captures
+under `testdata/listener-retirement-reader/` (its README names each capture) and a fleet that
+`lib/listener-retirement-fleet.jq` writes lines for; the Jobs' scripts run under `sh` behind the
+fake `nats`. Its groups are `rows`, `records`, `inventory` (one row for each rule that builds or
+reconciles the expected inventory), and `controls` and `inventory-controls` (a copy of the reader
+with one rule removed, which must fail the row that exists to catch it at that rule's own assertion,
+while its judgement still runs), run as the gate's are:
+`failed=0; for g in $(bash scripts/listener-retirement-reader.test.sh --groups); do bash scripts/listener-retirement-reader.test.sh "$g" || failed=1; done; [ "$failed" = 0 ]`.
+CI runs it as `//packages/envoy/scripts:listener_retirement_reader_test` in the `envoy-go-checks`
+job.
+
+## onecopy-scenario.sh
+
+Says whether the two writers of a direct message store one copy of it whatever release each runs
+and whichever writes first, and records the exchange they leave on the stream (R4 and R7 of
+dispatch://INFRA-8590/spec, its checks `shared-rules-v-onecopy` and `shared-rules-v-kept`). The
+writers are the listener's send route, `POST /v1/messages/send` as Dispatch calls it (source
+`dispatch`, on Dispatch's principal), and Dispatch's own queued copy of a send that found no live
+session (`queueForUnknownSession` in `internal/dispatch/api`, publishing through a bus client as its
+`AgentPublisher`).
+
+```bash
+packages/envoy/scripts/onecopy-scenario.sh --production-dispatch <commit> [--capture]
+packages/envoy/scripts/onecopy-scenario.sh --capture --tree <commit>
+packages/envoy/scripts/onecopy-scenario.sh --compare <before capture> <after capture>
+```
+
+Each writer runs in a test binary of its own, from a scratch copy of `packages/envoy` that the
+script extracts with `git archive <commit>` (as `build-dispatch-build.sh` does) and into which it
+copies its test file from `testdata/onecopy` (`cmd/listener/onecopy_scenario_test.go` and
+`internal/dispatch/api/onecopy_scenario_test.go`, laid out as the module is; Go and Gazelle skip
+`testdata`). So nothing it runs is in the listener's own test closure, and the tracked tree is never
+written. The Dispatch test calls none of contracts' builders, so it compiles against each build's
+own `AgentSendEnvelope`. Every binary talks to one `nats-server` the script starts
+(`internal/testnats/cmd/natsd`, built from the checkout). Its first binary makes the stream with
+its tree's configuration, the listener's own connection, and registers each row's session through
+that tree's registration route, which makes the session's consumer. Each attempt reads, on a
+connection of its own, every publish on either form of the session's agent subject as the stream
+received it, so the publication id it prints is the `Nats-Msg-Id` on the wire, a duplicate's
+included. The last binary reads the stream whole and changes nothing.
+
+`--production-dispatch <commit>` runs the One copy table of INFRA-8590's plan at the checkout's
+`HEAD`, against the Dispatch build of `<commit>`: the `org.opencontainers.image.revision` of the
+production pin `agent-infra-dispatch:envoyImage` of the deployment repository's
+`dispatch/Pulumi.prod.yaml`, read as `daemon-release-gate.sh` reads a pin's label. A full sha the
+checkout lacks is fetched from `origin`. Each row puts its two attempts to one session
+(`ses_onecopy_<row>`) under one key (`onecopy-<row>`):
+
+| Row | First attempt | Second attempt | Holds when |
+| --- | --- | --- | --- |
+| 1 | the head's listener send naming project `INFRA` | the head's queued copy | one stored copy; every publish under `ForwardMsgID(dedupe key, LegacyAgentSubject(session))`; the first answer a stored send, the second the duplicate verdict |
+| 2 | the head's queued copy | the head's listener send naming `INFRA` | the same |
+| 3 | the production build's queued copy | the head's listener send naming `INFRA` | the same |
+| 4 | the head's listener send naming `INFRA` | the production build's queued copy | the same |
+| 5a (the control) | the control's listener send naming `INFRA` | the production build's queued copy | two stored copies, the listener's under its converted subject: the check the rows make fails, as it must |
+| 5b (the control) | the production build's queued copy | the control's listener send naming `INFRA` | the same two copies |
+
+The control is the head's listener rebuilt with its publication id taken from the subject it stores
+on (a `go test -overlay` of `internal/bus/nats.go`, whose `publicationID` line it replaces once, and
+refuses to run where that line is not there once). Every row and the stream's identity, which no row
+may change, print a line; the verdict is the last: `ONE COPY` (exit 0) when every row holds, and
+`NOT ONE COPY` (exit 1) otherwise, a control that did not store two copies among them.
+
+`--capture --tree <commit>` runs the two legacy rows at `<commit>` alone, `L1` (its listener send
+naming no project, then its queued copy) and `L2` (the other order), and needs them to hold as a
+row of the table does.
+It also records scoped registration grants and refusals, then pulls and acknowledges a retained message through the route-created consumer.
+`--capture` prints one `CAPTURE` JSON line containing the requests, scope inputs, original response bytes, every publication's bytes and headers, stored messages, and consumer positions before and after acknowledgement.
+Run it at the base and at the head, then give the two JSON documents to `--compare`.
+It prints `EQUAL` (exit 0), or a diff and `DIFFERENT` (exit 1).
+Only `event_id`, `source_event_id`, `trace_id`, `issued_at`, `last_seen`, `envelope_id`, `updated_at` and `stream_id` vary.
+Normalization preserves empty values and distinguishes nonempty strings from numbers.
+Wire and stored data are compared both as decoded JSON and as bytes after replacing those field values.
+Other whitespace, refusal codes, scoped grants, subjects, headers and positions remain significant.
+Each capture must name one stream consistently throughout its own run.
+Separate captures create separate streams; their equality does not prove an in-place stream or consumer upgrade.
+
+A usage error exits 2 and reads and builds nothing. A run builds two or three test binaries of the
+largest packages: run it in a builds Job, not in a shared pod:
+
+```bash
+legion-remote-test.sh --ref <head> --mem 12Gi --sh 'bash packages/envoy/scripts/onecopy-scenario.sh --production-dispatch <commit>'
+legion-remote-test.sh --ref <head> --mem 12Gi --sh 'bash packages/envoy/scripts/onecopy-scenario.sh --capture --tree <base>'
+legion-remote-test.sh --ref <head> --mem 12Gi --sh 'bash packages/envoy/scripts/onecopy-scenario.sh --capture --tree <head>'
+```
+
+`onecopy-scenario.test.sh` checks the argument rules behind stand-in `go` and `git` commands.
+It compares the committed captures, or two explicit capture paths.
+Mutations of fields, bytes, headers, positions, refusal codes, scope inputs, granted filters and acknowledgements must compare `DIFFERENT`.
+`testdata/onecopy/README.md` describes the captured exchanges, controls and provenance.
+CI runs the harness as `//packages/envoy/scripts:onecopy_scenario_test` in the `envoy-go-checks` job.
+
 ## Measuring search on a copy of the corpus
 
 Three scripts measure a change to Dispatch search against the real corpus rather than a seeded
@@ -2278,6 +2532,31 @@ After every run, remove the release's two exact directories created above:
 ```sh
 rm -rf -- "$released" "$captures"
 ```
+
+## capture-release-records.sh
+
+Captures one deployed release's bytes of each retained shared record, and that release's reading of the head's bytes, as the fixtures of the head tests that hold each record's compatibility rule in both directions (`release_records_test.go` in `listenerwire`, `internal/bus`, `internal/cistore` and `topology`, over one body, `internal/releaserecordtest`).
+A `legion-envoy-v*` tag captures the envelope, the kept-copy expiry notice, the stream configuration metadata and the CI records; an `envoy-infra-v*` tag captures the topology.
+The script extracts the tag with `git archive`, copies `scripts/testdata/release-records/<family>` and the head's `internal/releaserecordtest` over it, and builds and runs the capture program with the release's own module (`GOWORK=off`).
+It writes `<package>/testdata/release-records/<tag>/<record>.json` and `<record>.head-read.json` under `--out`; copy that tree into `packages/envoy`.
+Run it once for each release a production pin names: the `legion-envoy` tag at the `org.opencontainers.image.revision` of each `envoyImage` and `listenerImage` pin, and the `envoy-infra` release a deployment program pins that carries `packages/envoy/topology`, else the newest `envoy-infra` tag.
+
+The fixtures hold these releases:
+
+| Family | Tags | Why |
+| --- | --- | --- |
+| `legion-envoy` | `v40.10.2`, `v40.7.0` | The releases the production pins name: `v40.10.2` in Dispatch's stacks (`envoyImage`, `listenerImage`), `v40.7.0` in the envoy-cluster and Cipher stacks. |
+| `legion-envoy` | `v36.7.0`, `v36.9.0`, `v36.13.0`, `v37.0.0`, `v38.2.0` | Earlier production releases, kept so the head stays readable by each. |
+| `envoy-infra` | `v15.2.0` | The release Dispatch's deployment program pins, the one pinned release that carries `packages/envoy/topology` (the envoy-cluster program's 10.181.0 and the envoy program's 10.19.0 do not), so the newest-tag rule does not apply. |
+| `envoy-infra` | `v11.14.0`, `v11.16.0` | Earlier topology releases, kept. They were captured before any pinned release carried `packages/envoy/topology`, when the newest-tag rule named `v13.4.0`, which was not captured. |
+
+When a head test says its head bytes changed, run it with `-update`, then this script for each tag in a builds Job, since it builds each release:
+
+```sh
+legion-remote-test.sh --ref <pushed head> --sh 'git fetch --no-tags https://github.com/cybermonklabs/legion.git refs/tags/<tag>:refs/tags/<tag> && bash packages/envoy/scripts/capture-release-records.sh --tag <tag> --out "$RUNNER_TEMP/records" && echo RECORDS-BEGIN && tar -C "$RUNNER_TEMP" -czf - records | base64 -w0 && echo && echo RECORDS-END'
+```
+
+Then decode the line between the two markers (`base64 -d | tar -xz`) and copy `records/` into `packages/envoy`.
 
 ## Measuring the related-item check on a project's duplicates
 

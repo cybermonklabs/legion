@@ -26,6 +26,7 @@ go_library(
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/projectkeys",
         "//packages/envoy/internal/ratelimit",
         "@com_authelia_provider_oauth2//:oauth2",
         "@com_authelia_provider_oauth2//compose",

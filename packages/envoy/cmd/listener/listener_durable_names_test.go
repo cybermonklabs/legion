@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // durableRig is a lone server with the stream, a listener client in the given naming mode with
@@ -42,7 +43,7 @@ func newDurableRig(t *testing.T, mode consumernames.Mode, options ...bus.Connect
 	if _, err := consumernames.CreateSessionBucket(context.Background(), conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
-	return &durableRig{uri: uri, client: client, conn: conn, durable: bus.ListenerDurable("durable-names-" + id.New())}
+	return &durableRig{uri: uri, client: client, conn: conn, durable: listenerwire.ListenerDurable("durable-names-" + id.New())}
 }
 
 // bind binds the rig's durable as the listener's start and rebuild do, with a handler that acks

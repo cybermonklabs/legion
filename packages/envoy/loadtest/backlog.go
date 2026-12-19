@@ -19,11 +19,12 @@ import (
 )
 
 // The backlog publisher (`loadgen backlog`): it publishes envelopes to the simulated sessions'
-// agent subjects (contracts.LegacyAgentSubject), as Dispatch's outbox publishes a message meant
-// for one session, so that a listener which is down builds up a backlog the sessions must get once
-// it is back (restart-step.sh). Every publish goes to the notification stream over JetStream under a
-// Nats-Msg-Id of its own, and every acknowledgement is waited for, so the summary counts the
-// publishes that failed as well as those the stream stored.
+// agent subjects under no project (contracts.AgentSubject with contracts.NoProject), a message
+// meant for one session as a producer of the new form publishes it, so that a listener which is
+// down builds up a backlog the sessions must get once it is back (restart-step.sh). Every publish
+// goes to the notification stream over JetStream under a Nats-Msg-Id of its own, and every
+// acknowledgement is waited for, so the summary counts the publishes that failed as well as those
+// the stream stored.
 
 // backlogIDBase is the first event id of a backlog run, far above any marker the event generator
 // mints, so a backlog envelope is never taken for a step's write.
@@ -83,7 +84,8 @@ func planBacklog(sessions, per int, over time.Duration, idBase int64) []backlogP
 }
 
 // backlogEnvelope is the envelope of one planned publish: an agent-sourced message on the
-// session's own subject, with the event id in its payload, where relay.go and the plugins read it.
+// session's own subject under no project (backlogSubject), with the event id in its payload, where
+// relay.go and the plugins read it.
 func backlogEnvelope(p backlogPlan) contracts.Envelope {
 	id := fmt.Sprintf("lgb-%d", p.ID)
 	return contracts.Envelope{
@@ -91,13 +93,17 @@ func backlogEnvelope(p backlogPlan) contracts.Envelope {
 		Source:         "agent",
 		SourceEventID:  id,
 		SourceSession:  "loadgen-backlog",
-		Topic:          contracts.LegacyAgentSubject(p.Session),
+		Topic:          backlogSubject(p),
 		DedupeKey:      "agent." + p.Session + "." + id,
 		IssuedAt:       contracts.NowMillis(),
 		PayloadSummary: "loadtest backlog " + id,
 		Payload:        fmt.Sprintf(`{"id":%d,"type":%q}`, p.ID, backlogType),
 		TraceID:        id,
 	}
+}
+
+func backlogSubject(p backlogPlan) string {
+	return contracts.AgentSubject(contracts.NoProject, p.Session)
 }
 
 // backlogMsgID is the Nats-Msg-Id of a planned publish: the stream drops a repeat of it, so a
@@ -213,7 +219,7 @@ func publishBacklog(url string, plans []backlogPlan, wait time.Duration) (backlo
 		if err != nil {
 			return sum, err
 		}
-		future, err := js.PublishMsgAsync(&nats.Msg{Subject: contracts.LegacyAgentSubject(p.Session), Data: data}, nats.MsgId(backlogMsgID(p)))
+		future, err := js.PublishMsgAsync(&nats.Msg{Subject: backlogSubject(p), Data: data}, nats.MsgId(backlogMsgID(p)))
 		if err != nil {
 			sum.PublishErrors++
 			if sum.FirstError == "" {

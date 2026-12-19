@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // The two sets check-session-consumer-list.sh lays the stream's consumers out by: the live set,
@@ -197,7 +198,7 @@ func runSnapshot(args []string) error {
 		return err
 	}
 	defer client.Close()
-	snapshot := consumerSnapshot{Taken: time.Now().UTC().Format(time.RFC3339Nano), ListenerDurable: bus.ListenerDurable(*machine)}
+	snapshot := consumerSnapshot{Taken: time.Now().UTC().Format(time.RFC3339Nano), ListenerDurable: listenerwire.ListenerDurable(*machine)}
 	if snapshot.StreamID, err = client.StreamID(ctx); err != nil {
 		return fmt.Errorf("read the stream's identity: %w", err)
 	}
@@ -384,7 +385,7 @@ func runListRules(args []string) error {
 	if err != nil {
 		return err
 	}
-	if durable := bus.ListenerDurable(*machine); snapshot.ListenerDurable != durable {
+	if durable := listenerwire.ListenerDurable(*machine); snapshot.ListenerDurable != durable {
 		return fmt.Errorf("the snapshot names the durable %q, not %q of machine %q", snapshot.ListenerDurable, durable, *machine)
 	}
 	page := natsserver.JSApiListLimit

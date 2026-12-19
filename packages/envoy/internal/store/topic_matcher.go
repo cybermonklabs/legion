@@ -5,8 +5,8 @@ package store
 // known-session records (internal/session), which are keyed by session id and have no machine: a
 // publish must count up to ~100,000 of them per request, which a linear scan over the records
 // cannot answer, while the index follows the published topic's tokens and the patterns that share
-// them. Its wildcard rules are routing.Match's, as subjectIndex's are. Every key is indexed under
-// the empty machine id, so a match walks that one tree, and the index keeps no tree of every
+// them. Its wildcard rules are listenerwire.Match's, as subjectIndex's are. Every key is indexed
+// under the empty machine id, so a match walks that one tree, and the index keeps no tree of every
 // machine's keys (newPerMachineSubjectIndex), which would hold each key a second time.
 //
 // A TopicMatcher is not safe for concurrent use: its one caller, session.KnownSessions, keeps it

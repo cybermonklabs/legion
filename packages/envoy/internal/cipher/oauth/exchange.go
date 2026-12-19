@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -1019,7 +1020,7 @@ func (p *Provider) reserveSessions(ctx context.Context) error {
 // that type alone. What Dispatch says about the projects it decided is projectAccess's question,
 // asked after it.
 //
-// In order: the projects the request names, which must be a list (oauthwire.ParseProjects) before
+// In order: the projects the request names, which must be a list (projectkeys.Parse) before
 // anything else is read, and the cut, which only a trade asking for oauthwire.ScopeRead may name
 // (readCut); the subject token's audience, which the library never checks and which a token
 // minted for another service would fail; the policy's decision, which names the session, the
@@ -1053,7 +1054,7 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 		return "", oauth2.ErrServerError.WithDebugf("the exchange ran on a %T session", request.GetSession())
 	}
 	form := request.GetRequestForm()
-	projects, err := oauthwire.ParseProjects(form.Get(oauthwire.FormProjects))
+	projects, err := projectkeys.Parse(form.Get(oauthwire.FormProjects))
 	if err != nil {
 		return "", oauth2.ErrInvalidRequest.WithHintf("The '%s' parameter was refused: %s.", oauthwire.FormProjects, err).WithWrap(err).WithDebugError(err)
 	}
@@ -1527,7 +1528,7 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType string, s
 	if !ok {
 		return oauth2.ErrServerError.WithDebugf("the decided projects are a %T, not their string", session.Extra[ClaimProjects])
 	}
-	projects, err := oauthwire.ParseProjects(stored)
+	projects, err := projectkeys.Parse(stored)
 	if err != nil {
 		return oauth2.ErrServerError.WithWrap(err).WithDebugf("the decided projects %q do not parse: %v", stored, err)
 	}

@@ -1259,7 +1259,7 @@ export const SEARCH_KIND_DEPTH = 100;
 export const SEARCH_TOTAL_CAP = 1000;
 
 /** PROJECT_KEY_PATTERN's rule in words. Every refusal of a key that is not a project key gives
- *  it, the tool's and the server's alike: generated into Go as `contracts.ProjectKeyRule`. */
+ *  it, the tool's and the server's alike: generated into Go as `projectkeys.Rule`. */
 export const PROJECT_KEY_RULE =
   "an uppercase letter, then 1 to 9 uppercase letters or digits, such as CORE";
 

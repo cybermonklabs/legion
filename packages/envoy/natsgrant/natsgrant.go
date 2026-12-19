@@ -19,8 +19,9 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/projectkeys"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -67,7 +68,7 @@ const resumeLane = bus.SessionResumeSubjectPrefix + ">"
 //     NATS, a role lane's forward among them (/v1/messages/publish refuses by name a
 //     notifications. topic no stream subject captures);
 //   - the stream's info, create and update, its stored-message get, its durable's
-//     (bus.ListenerDurable) info and create, the durable's acknowledgements, JetStream's account
+//     (listenerwire.ListenerDurable) info and create, the durable's acknowledgements, JetStream's account
 //     info, and JetStream's stream names ($JS.API.STREAM.NAMES). The stored-message get reads one
 //     stored message at a time and can create, change or delete nothing; SessionPattern does not
 //     hold it, so no session reads the stream's stored messages itself and each takes its own from
@@ -106,13 +107,13 @@ const resumeLane = bus.SessionResumeSubjectPrefix + ">"
 // the deny does not stop. Each call builds the deny afresh, so a grant that takes a lane off
 // (publishing) changes no other call's.
 //
-// Subscribe: reply inboxes, then the role lanes in the machine's queue group (bus.ListenerQueue),
-// which a listener of an earlier release subscribes in, and in the queue group every listener
-// shares (bus.RoleLaneQueue). Every user built on this grant runs a listener that subscribes a
-// role lane, Dispatch's user included (the envoy-listener beside envoy-dispatch), so each holds
-// both groups.
+// Subscribe: reply inboxes, then the role lanes in the machine's queue group
+// (listenerwire.ListenerQueue), which a listener of an earlier release subscribes in, and in the
+// queue group every listener shares (bus.RoleLaneQueue). Every user built on this grant runs a
+// listener that subscribes a role lane, Dispatch's user included (the envoy-listener beside
+// envoy-dispatch), so each holds both groups.
 func listenerGrant(machineID string) Permissions {
-	durable := bus.ListenerDurable(machineID)
+	durable := listenerwire.ListenerDurable(machineID)
 	publish := []string{
 		bus.NotificationTopicPrefix + ">",
 		jsAPI + "STREAM.INFO." + bus.Stream,
@@ -139,7 +140,7 @@ func listenerGrant(machineID string) Permissions {
 		Publish: publish,
 		Subscribe: []string{
 			inboxes,
-			contracts.RoleTopicPrefix + "> " + bus.ListenerQueue(machineID),
+			contracts.RoleTopicPrefix + "> " + listenerwire.ListenerQueue(machineID),
 			contracts.RoleTopicPrefix + "> " + bus.RoleLaneQueue,
 		},
 		PublishDeny: []string{dispatchLane, githubLane, ciLane},
@@ -218,47 +219,47 @@ const edgeInboxPrefix = "_INBOX_envoy_edge_"
 
 // EdgeInboxPrefix is the inbox prefix of every connection the edge listener of machine machineID
 // makes (cmd/listener in edge mode, nats.CustomInboxPrefix): _INBOX_envoy_edge_<machine id>, the
-// machine id in the listener's spelling (bus.ListenerSpelling), as its durable spells it. So its
-// request replies and its push consumers' deliveries arrive under a prefix of its own, which Edge
-// subscribes in place of every reply inbox, and one edge machine is delivered no other machine's
-// replies. The spelling writes each dot as %2E, so a dotted id, such as a fully qualified host
-// name, is one subject token, and an id with no dot, '/' or '\' stays as it is. Edge refuses an id
-// that holds '%' or a space, whose spelling another id can share, so no machine's prefix covers or
-// equals another's.
+// machine id in the listener's spelling (listenerwire.ListenerSpelling), as its durable spells it.
+// So its request replies and its push consumers' deliveries arrive under a prefix of its own, which
+// Edge subscribes in place of every reply inbox, and one edge machine is delivered no other
+// machine's replies. The spelling writes each dot as %2E, so a dotted id, such as a fully qualified
+// host name, is one subject token, and an id with no dot, '/' or '\' stays as it is. Edge refuses
+// an id that holds '%' or a space, whose spelling another id can share, so no machine's prefix
+// covers or equals another's.
 func EdgeInboxPrefix(machineID string) string {
-	return edgeInboxPrefix + bus.ListenerSpelling(machineID)
+	return edgeInboxPrefix + listenerwire.ListenerSpelling(machineID)
 }
 
 // EdgeRelayReplyPrefix is the receipt family of the edge listener of machine machineID:
-// bus.RelayReplyPrefix followed by the machine id in the listener's spelling (bus.ListenerSpelling),
-// under which its session relay names a relay frame's receipt subject (that family, then a nuid,
-// the session id and a token). Edge subscribes only its own machine's family, so no edge machine
-// subscribes another machine's receipts, and since it can change no stream's subjects, no stream
-// it reads captures them. It publishes every edge machine's (bus.RelayReplyPrefix): the listener
-// serving a session's relay socket may be another edge machine than the one holding the session's
-// consumer, and it publishes the receipt on the owner's family. So one edge machine can forge a
-// receipt for another machine's frame, which adds nothing past the reach Edge already leaves it:
-// it can update or delete any consumer of the stream. The spelling makes a dotted id one subject
-// token, and Edge refuses the ids EdgeInboxPrefix names, so no machine's family covers or equals
-// another's.
+// bus.RelayReplyPrefix followed by the machine id in the listener's spelling
+// (listenerwire.ListenerSpelling), under which its session relay names a relay frame's receipt
+// subject (that family, then a nuid, the session id and a token). Edge subscribes only its own
+// machine's family, so no edge machine subscribes another machine's receipts, and since it can
+// change no stream's subjects, no stream it reads captures them. It publishes every edge machine's
+// (bus.RelayReplyPrefix): the listener serving a session's relay socket may be another edge machine
+// than the one holding the session's consumer, and it publishes the receipt on the owner's family.
+// So one edge machine can forge a receipt for another machine's frame, which adds nothing past the
+// reach Edge already leaves it: it can update or delete any consumer of the stream. The spelling
+// makes a dotted id one subject token, and Edge refuses the ids EdgeInboxPrefix names, so no
+// machine's family covers or equals another's.
 func EdgeRelayReplyPrefix(machineID string) string {
-	return bus.RelayReplyPrefix + bus.ListenerSpelling(machineID)
+	return bus.RelayReplyPrefix + listenerwire.ListenerSpelling(machineID)
 }
 
 // Edge is the grant of an edge listener's own NATS user as machine machineID, serving projects:
 // the listener that serves an outside person's sessions, which no session and no other listener
 // shares. It is Listener's set with these changes and no other. machineID must be an id
-// MachineIDToken and bus.CheckListenerMachineID take, as a BROKER_NATS_SERVICES entry's machine id
-// is read: a dotted id among them, which the grant's names spell as one token
-// (bus.ListenerSpelling). projects must be a non-empty list oauthwire.ValidProjects takes, as
-// ENVOY_EDGE_PROJECTS and an edge-listener entry of BROKER_NATS_SERVICES are read: project keys,
-// sorted, each once. Anything else is refused naming why before any subject is built. A key that
-// is no one subject token would widen the subjects it names to other projects'. A machine id
-// holding '%' could spell another machine's inbox prefix or receipt family (a%2Eb spells as a.b
-// does), and so could a space, which the spelling writes as a hyphen, although a shared listener's
-// ENVOY_MACHINE_ID may hold one. A wildcard or a control character is refused as a
-// BROKER_NATS_SERVICES entry refuses it. An empty list would render a grant of the whole consumer
-// and key-value reach serving no project.
+// MachineIDToken and listenerwire.CheckListenerMachineID take, as a BROKER_NATS_SERVICES entry's
+// machine id is read: a dotted id among them, which the grant's names spell as one token
+// (listenerwire.ListenerSpelling). projects must be a non-empty list projectkeys.Valid takes, as
+// ENVOY_EDGE_PROJECTS and an edge-listener entry of BROKER_NATS_SERVICES are read: at most
+// projectkeys.MaxKeys project keys, sorted, each once. Anything else is refused naming why before
+// any subject is built. A key that is no one subject token would widen the subjects it names to
+// other projects'. A machine id holding '%' could spell another machine's inbox prefix or receipt
+// family (a%2Eb spells as a.b does), and so could a space, which the spelling writes as a hyphen,
+// although a shared listener's ENVOY_MACHINE_ID may hold one. A wildcard or a control character is
+// refused as a BROKER_NATS_SERVICES entry refuses it. An empty list would render a grant of the
+// whole consumer and key-value reach serving no project.
 //
 // Publish, in place of every notification topic, this list and no other notification topic:
 //   - the agent subjects (contracts.AgentTopicPrefix): a send;
@@ -408,13 +409,13 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	if !MachineIDToken(machineID) {
 		return Permissions{}, fmt.Errorf("natsgrant: the edge's machine id %q is empty or holds a wildcard, a space or a control character", machineID)
 	}
-	if err := bus.CheckListenerMachineID(machineID); err != nil {
+	if err := listenerwire.CheckListenerMachineID(machineID); err != nil {
 		return Permissions{}, fmt.Errorf("natsgrant: the edge's machine id %q %w", machineID, err)
 	}
 	if len(projects) == 0 {
 		return Permissions{}, errors.New("natsgrant: the edge serves no project")
 	}
-	if err := oauthwire.ValidProjects(projects); err != nil {
+	if err := projectkeys.Valid(projects); err != nil {
 		return Permissions{}, fmt.Errorf("natsgrant: the edge's projects %q are no list of project keys: %w", projects, err)
 	}
 	removed := []string{
@@ -460,15 +461,15 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 // edgeSelectionWrites are the edge listener's writes to the session consumers' selection bucket,
 // in place of Listener's write of every key (KVRecordStore): a session's record, whose key is one
 // token (a session id, consumernames.CheckKey), and the record of its own durable
-// (consumernames.DurableKey of bus.ListenerDurable). The sentinel's key (consumernames.SentinelKey)
-// and another listener's durable key are each two tokens, so neither is among them: a holder of an
-// edge credential cannot mark the bucket converted, which stops every fixed-mode listener at its
-// next connect until an operator rewrites the sentinel, nor rewrite another listener's durable
-// record.
+// (consumernames.DurableKey of listenerwire.ListenerDurable). The sentinel's key
+// (consumernames.SentinelKey) and another listener's durable key are each two tokens, so neither is
+// among them: a holder of an edge credential cannot mark the bucket converted, which stops every
+// fixed-mode listener at its next connect until an operator rewrites the sentinel, nor rewrite
+// another listener's durable record.
 func edgeSelectionWrites(machineID string) []string {
 	return []string{
 		kvSubjects + consumernames.SessionBucket + ".*",
-		kvSubjects + consumernames.SessionBucket + "." + consumernames.DurableKey(bus.ListenerDurable(machineID)),
+		kvSubjects + consumernames.SessionBucket + "." + consumernames.DurableKey(listenerwire.ListenerDurable(machineID)),
 	}
 }
 
@@ -512,15 +513,15 @@ func KVRecordStore(bucket string) []string {
 // nine subjects that the calls of a listener that opens bus.ListenerStateBucket send, each no
 // wider than its call. No listener of this build opens the bucket yet; these are the calls the
 // listener that opens it will make. Below, <u> is the
-// machine's durable (bus.ListenerDurable) as the bucket's keys spell it (bus.ListenerLeaseKey):
-// each byte other than '-', '/', '_', '=', a letter or a digit, each '.' and the '%' of each of
-// the durable's escapes among them, is written as '/' and two upper-case hex digits, so <u> holds
-// no '.' and is one subject token: a dotted id's durable listener-host%2Eexample is
-// listener-host/252Eexample there. Each call is named by its function: paths are packages/envoy's,
-// and nats.go's at v1.55.0 where the text says nats.go. Such a listener opens the bucket with
-// bus.EnsureKeyValue, and reads and writes its keys with nats.go's KeyValue calls through the
-// handle that open returns. The sessions' last-seen records have a bucket of their own, whose
-// calls LastSeen holds.
+// machine's durable (listenerwire.ListenerDurable) as the bucket's keys spell it
+// (bus.ListenerLeaseKey): each byte other than '-', '/', '_', '=', a letter or a digit, each '.'
+// and the '%' of each of the durable's escapes among them, is written as '/' and two upper-case hex
+// digits, so <u> holds no '.' and is one subject token: a dotted id's durable
+// listener-host%2Eexample is listener-host/252Eexample there. Each call is named by its function:
+// paths are packages/envoy's, and nats.go's at v1.55.0 where the text says nats.go. Such a listener
+// opens the bucket with bus.EnsureKeyValue, and reads and writes its keys with nats.go's KeyValue
+// calls through the handle that open returns. The sessions' last-seen records have a bucket of
+// their own, whose calls LastSeen holds.
 //
 //   - $JS.API.STREAM.INFO.KV_envoy_listener: the open's lookups and its read of a found bucket
 //     (internal/bus/kv_ensure.go, ensureKeyValue: its lookUpBucket, which awaitBucketApplied
@@ -582,7 +583,7 @@ func KVRecordStore(bucket string) []string {
 // therefore trusts all listener users of the fleet, as that shared _INBOX.> subscription already
 // trusts them with every reply.
 func ListenerState(machineID string) []string {
-	durable := bus.ListenerDurable(machineID)
+	durable := listenerwire.ListenerDurable(machineID)
 	return keyedBucketCalls(bus.ListenerStateBucket,
 		bus.ListenerLeaseKey(machineID),
 		bus.ListenerHandBackPrefix(durable)+"*",
@@ -713,6 +714,23 @@ func Dispatch(machineID string) Permissions {
 	}
 }
 
+// DispatchOfAnyMachine is Dispatch's grant less every entry that names its machine (the
+// listener's durable, state keys and queue group, none a notification subject), for
+// cmd/listener's send route, which knows Dispatch's principal and not that machine id. It keeps
+// the entries two machines' builds share, so a change to Dispatch changes it too.
+func DispatchOfAnyMachine() Permissions {
+	one, other := Dispatch("dispatch-one"), Dispatch("dispatch-other")
+	both := func(entries, others []string) []string {
+		return slices.DeleteFunc(entries, func(entry string) bool { return !slices.Contains(others, entry) })
+	}
+	return Permissions{
+		Publish:       both(one.Publish, other.Publish),
+		Subscribe:     both(one.Subscribe, other.Subscribe),
+		PublishDeny:   both(one.PublishDeny, other.PublishDeny),
+		SubscribeDeny: both(one.SubscribeDeny, other.SubscribeDeny),
+	}
+}
+
 // session is the grant of the session sessionID names, which SessionPattern fills with * and
 // Session with one session's id. Publish: replies (the receipt of each relay frame, the answer to
 // the listener's connection probe and to Dispatch's agent stream replay), on the subjects replies
@@ -783,11 +801,11 @@ func SessionToken(id string) bool {
 
 // MachineIDToken is SessionToken's rule with the dot allowed: whether id can name the machine a
 // grant is built for. A machine id may hold dots, since every name a grant builds from it spells
-// each dot out (bus.ListenerSpelling: bus.ListenerDurable, bus.ListenerQueue, EdgeInboxPrefix and
-// EdgeRelayReplyPrefix), so each name stays one token. A wildcard, a space or a control character
-// is still refused, as SessionToken refuses them. The auth service reads a BROKER_NATS_SERVICES
-// entry's machine id by it, within ServiceMachineID (internal/cipher/config), and Edge holds its
-// own machine id to it.
+// each dot out (listenerwire.ListenerSpelling: listenerwire.ListenerDurable,
+// listenerwire.ListenerQueue, EdgeInboxPrefix and EdgeRelayReplyPrefix), so each name stays one
+// token. A wildcard, a space or a control character is still refused, as SessionToken refuses them.
+// The auth service reads a BROKER_NATS_SERVICES entry's machine id by it, within ServiceMachineID
+// (internal/cipher/config), and Edge holds its own machine id to it.
 func MachineIDToken(id string) bool {
 	return id != "" && !strings.ContainsFunc(id, func(r rune) bool {
 		return r == '*' || r == '>' || unicode.IsSpace(r) || unicode.IsControl(r)
@@ -797,12 +815,12 @@ func MachineIDToken(id string) bool {
 // ServiceMachineID is the part of the rule for a BROKER_NATS_SERVICES entry's machine id that the
 // entry's own form makes, the machine id an entry <kind>/<machine id>/<scope>=<account> names:
 // an id MachineIDToken takes, holding neither '/' nor '=', at which the entry's form is split, and
-// not "-", which an entry writes for no machine id. bus.CheckListenerMachineID is the other part:
-// it refuses an id holding '%' or whose durable is over NATS's limit for a consumer name, which
-// this takes. The auth service reads each entry's machine id by both (internal/cipher/config).
-// envoy-infra holds by this one the machine id of a clustered hub's listener that connects by a
-// service token, which the auth service admits by its entry listener/<machine id>, and by the
-// other part through its own core.CheckMachineID.
+// not "-", which an entry writes for no machine id. listenerwire.CheckListenerMachineID is the
+// other part: it refuses an id holding '%' or whose durable is over NATS's limit for a consumer
+// name, which this takes. The auth service reads each entry's machine id by both
+// (internal/cipher/config). envoy-infra holds by this one the machine id of a clustered hub's
+// listener that connects by a service token, which the auth service admits by its entry
+// listener/<machine id>, and by the other part through its own core.CheckMachineID.
 func ServiceMachineID(id string) bool {
 	return MachineIDToken(id) && !strings.ContainsAny(id, "/=") && id != "-"
 }
@@ -979,7 +997,7 @@ func ProofFrontier(projects []string) (Permissions, error) {
 	if len(projects) == 0 {
 		return Permissions{}, errors.New("natsgrant: proof-frontier requires at least one project key")
 	}
-	if err := oauthwire.ValidProjects(projects); err != nil {
+	if err := projectkeys.Valid(projects); err != nil {
 		return Permissions{}, fmt.Errorf("natsgrant: the proof-frontier projects %q are no list of project keys: %w", projects, err)
 	}
 
@@ -1270,9 +1288,9 @@ func declaredConsumerCalls(store topology.Store) []string {
 // (MeasureInbox) are under it. The listener, Dispatch and the Legion daemon still use nats.go's
 // _INBOX. (Listener, ListenerHost, Host, Dispatch and Daemon subscribe _INBOX.>), and the edge
 // listener its own machine's prefix, _INBOX_envoy_edge_<machine id> (EdgeInboxPrefix), the
-// machine id in the listener's spelling (bus.ListenerSpelling): a dotted id is one token, each dot
-// as %2E. Until each moves under the root, such a render exports those prefixes as well: _INBOX.>
-// once, and EdgeInboxPrefix's prefix and .> once per edge machine, so
+// machine id in the listener's spelling (listenerwire.ListenerSpelling): a dotted id is one token,
+// each dot as %2E. Until each moves under the root, such a render exports those prefixes as well:
+// _INBOX.> once, and EdgeInboxPrefix's prefix and .> once per edge machine, so
 // _INBOX_envoy_edge_host%2Eexample.> for the machine host.example. That prefix shares the root's
 // characters but not its token, so the root's export does not reach it, and a wildcard matches
 // whole tokens, so no one export reaches every edge machine's prefix. The measurement job's prefix
@@ -1343,13 +1361,13 @@ func otherDeclaredStreams() []string {
 // infos of the notification stream, the session consumers' records and each copied bucket;
 // consumer-names status's reads, the records read message by message with STREAM.MSG.GET and the
 // notification stream's consumer names and infos; and the info of ENVOY_MEASURE. It names no
-// subject that writes. Its one backup is that walk of the session consumers' records
-// (internal/bus/kvrecords): a records-only copy, each message's sequence, subject, headers, time
-// and data, which a restore writes again, so it cannot reproduce the stream's last_seq. A snapshot
-// (STREAM.SNAPSHOT) and a stream create are held's: nats-server checks a snapshot's deliver subject
-// for its syntax alone (jetstream_api.go, jsStreamSnapshotRequest) and sends every chunk to it from
-// the stream's own sender, and a create carries a republish or a source of the caller's choosing,
-// so either writes any subject, a protected bucket's key among them.
+// subject that writes. Its one backup is that walk of the session consumers' records, each
+// message's sequence, subject, headers, time and data, which a restore writes again, so it cannot
+// reproduce the stream's last_seq. A snapshot (STREAM.SNAPSHOT) and a stream create are held's:
+// nats-server checks a snapshot's deliver subject for its syntax alone (jetstream_api.go,
+// jsStreamSnapshotRequest) and sends every chunk to it from the stream's own sender, and a create
+// carries a republish or a source of the caller's choosing, so either writes any subject, a
+// protected bucket's key among them.
 //
 // Naming no write subject does not keep the grant from writing. The boundary is one bus, a grant
 // per connection, and every client in $G: any grant that holds a JetStream API request can have the

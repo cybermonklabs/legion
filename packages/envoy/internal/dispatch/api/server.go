@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -59,16 +58,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/projectkeys"
 	"github.com/sjawhar/envoy/poolguard"
 )
-
-var projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 // projectKeyProblem is every route's refusal of a value that is not a project key: the field it
 // came in and the rule, worded once in contracts (PROJECT_KEY_RULE) so the dispatch command and
 // the server say the same thing.
 func projectKeyProblem(field, value string) string {
-	return fmt.Sprintf("%s %q is not a project key: %s", field, value, contracts.ProjectKeyRule)
+	return fmt.Sprintf("%s %q is not a project key: %s", field, value, projectkeys.Rule)
 }
 
 // ServiceTokenVerifier verifies a Kubernetes pod's projected service-account token against the

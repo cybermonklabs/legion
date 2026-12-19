@@ -330,7 +330,7 @@ func TestASendAnsweredNotFoundAndDispatchsQueuedCopyStoreOneWake(t *testing.T) {
 			awaitNoWakeInFlight(t, rig.deps.wakes)
 			requireOneWake(t, "the 404's wake")
 
-			queued := contracts.AgentSendEnvelope(target, idempotencyKey, contracts.Message{Source: "dispatch", Text: text})
+			queued := contracts.AgentSendEnvelope(target, "", idempotencyKey, contracts.Message{Source: "dispatch", Text: text})
 			ack, err := rig.harness.client.PublishAckWithin(testwait.Context(t), queued)
 			if err != nil || ack.Duplicate {
 				t.Fatalf("queue Dispatch's copy %s on %s: %+v, %v; want it stored as a new message", queued.EventID, queued.Topic, ack, err)

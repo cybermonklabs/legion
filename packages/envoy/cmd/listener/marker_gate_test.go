@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // A fixed-mode listener's main client, on which its durable is created and bound, makes no create
@@ -63,7 +64,7 @@ func TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker(t *testing.T) 
 			if err := client.ReadMarker(ctx); err != nil {
 				t.Fatalf("the start's read of a store the cutover has not converted = %v", err)
 			}
-			durable := bus.ListenerDurable("marker-gate-" + id.New())
+			durable := listenerwire.ListenerDurable("marker-gate-" + id.New())
 			handler := func(msg *natsgo.Msg) { _ = msg.Ack() }
 			sub, err := startListenerSubscription(t.Context(), client, durable, handler)
 			if err != nil {

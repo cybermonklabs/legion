@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/answerswindow"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -35,7 +36,7 @@ import (
 
 func TestMain(m *testing.M) {
 	api.PanicOnMisnamedAbsentForTest()
-	os.Exit(storetest.MainEager(m))
+	os.Exit(cmdtest.Run(func() int { return storetest.MainEager(m) }))
 }
 
 // seedAtOnce seeds each of databases at scale at once, a goroutine each, and answers each run.

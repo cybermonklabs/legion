@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -638,11 +639,13 @@ func TestAnEdgeHoldsThePlanItMakesAgainAfterAConflict(t *testing.T) {
 // row holds a subject of no project, an INFRA issue topic and the GitHub topics of an INFRA and a
 // PRIV repository beside its PRIV topic, is listed to a PRIV reader without the first three, by
 // GET /v1/sessions and by GET /v1/registry/<id>, and the session's own GET /v1/interests/<id> at
-// the edge shows its own record the same way.
+// the edge shows its own record the same way. The row holds the session's own agent subject in
+// both forms, as a registration stores it, and both are shown; another session's agent subject
+// under every project, which an earlier build's row can still hold, is shown to no reader.
 func TestAnEdgeReadShowsOnlyTheTopicsOfTheTokensProjects(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
-	const elsewhere, reader = "ses_edge_shown", "ses_edge_shown_reader"
+	const elsewhere, reader, other = "ses_edge_shown", "ses_edge_shown_reader", "ses_edge_shown_other"
 	const (
 		slack      = "notifications.slack.>"
 		infra      = "notifications.dispatch.issue.INFRA.INFRA-7.>"
@@ -650,12 +653,40 @@ func TestAnEdgeReadShowsOnlyTheTopicsOfTheTokensProjects(t *testing.T) {
 		privRepo   = "notifications.github.acme.pub.>"
 		privIssues = "notifications.dispatch.issue.PRIV.>"
 	)
-	rig.placeElsewhereFollowing(t, elsewhere, []string{"PRIV"}, slack, infra, infraRepo, privRepo, privIssues)
+	ownCanonical, _ := contracts.CanonicalTopic(contracts.LegacyAgentSubject(elsewhere))
+	otherCanonical, _ := contracts.CanonicalTopic(contracts.LegacyAgentSubject(other))
+	rig.placeElsewhereFollowing(t, elsewhere, []string{"PRIV"}, slack, infra, infraRepo, privRepo, privIssues, ownCanonical)
+	// The registry's write drops another session's subject, so the row is written as an earlier
+	// build left it.
+	interests, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatalf("open the interest bucket: %v", err)
+	}
+	entry, err := interests.Get(elsewhere)
+	if err != nil {
+		t.Fatalf("read %s's row: %v", elsewhere, err)
+	}
+	var row store.Interest
+	if err := json.Unmarshal(entry.Value(), &row); err != nil {
+		t.Fatalf("decode %s's row: %v", elsewhere, err)
+	}
+	row.Topics = append(row.Topics, otherCanonical)
+	value, err := json.Marshal(row)
+	if err != nil {
+		t.Fatalf("encode %s's row: %v", elsewhere, err)
+	}
+	if _, err := interests.Put(elsewhere, value); err != nil {
+		t.Fatalf("store %s's row holding %s: %v", elsewhere, otherCanonical, err)
+	}
+	testwait.Eventually(t, "the registry's copy to hold "+elsewhere+"'s row with "+otherCanonical, func() bool {
+		cached, ok := rig.deps.registry.Cached(elsewhere)
+		return ok && slices.Contains(cached.Topics, otherCanonical)
+	})
 	rig.tick(t)
 	token := rig.namedToken(reader, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, reader), http.StatusOK, "the reader's registration")
-	shown := requireTopicsHidden(t, rig, token, elsewhere, slack, infra, infraRepo)
-	for _, kept := range []string{privRepo, privIssues, contracts.LegacyAgentSubject(elsewhere)} {
+	shown := requireTopicsHidden(t, rig, token, elsewhere, slack, infra, infraRepo, otherCanonical)
+	for _, kept := range []string{privRepo, privIssues, contracts.LegacyAgentSubject(elsewhere), ownCanonical} {
 		if !slices.Contains(shown, kept) {
 			t.Errorf("GET /v1/registry/%s shows %v, want it to show %s", elsewhere, shown, kept)
 		}
@@ -666,13 +697,15 @@ func TestAnEdgeReadShowsOnlyTheTopicsOfTheTokensProjects(t *testing.T) {
 	if err := json.Unmarshal(own.Body.Bytes(), &record); err != nil {
 		t.Fatalf("decode %s: %v", own.Body.String(), err)
 	}
-	for _, hidden := range []string{slack, infra, infraRepo} {
+	for _, hidden := range []string{slack, infra, infraRepo, otherCanonical} {
 		if slices.Contains(record.Topics, hidden) {
 			t.Errorf("the session's own GET /v1/interests/%s shows %s: %v", elsewhere, hidden, record.Topics)
 		}
 	}
-	if !slices.Contains(record.Topics, privIssues) {
-		t.Errorf("the session's own GET /v1/interests/%s shows %v, want %s", elsewhere, record.Topics, privIssues)
+	for _, kept := range []string{privIssues, contracts.LegacyAgentSubject(elsewhere), ownCanonical} {
+		if !slices.Contains(record.Topics, kept) {
+			t.Errorf("the session's own GET /v1/interests/%s shows %v, want %s", elsewhere, record.Topics, kept)
+		}
 	}
 }
 

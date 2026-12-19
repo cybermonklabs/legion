@@ -1,0 +1,85 @@
+{
+  "tag": "legion-envoy-v40.7.0",
+  "commit": "ee08e5c52e596d40a9703a04cd1b218031c3c04f",
+  "command": "bash packages/envoy/scripts/capture-release-records.sh --tag legion-envoy-v40.7.0 --out <dir>",
+  "record": "marked-record",
+  "head_sha256": "efb0d08013e0dbc503932476ffbf06d4fee94f4a1b22cf4383d57c9422372e6d",
+  "cases": [
+    {
+      "name": "marked",
+      "reading": {
+        "fields": {
+          "Kind": null,
+          "LastEventAt": 1796845400000,
+          "Number": "42",
+          "Owner": "octo-org",
+          "Repo": "octo-repo",
+          "SHA": "0123456789abcdef0123456789abcdef01234567",
+          "Webhook": true,
+          "WebhookAt": 1796845450000
+        },
+        "derived": {
+          "mark_time": 1796845450000,
+          "names_its_key": true
+        }
+      }
+    },
+    {
+      "name": "marked-before-webhook-at",
+      "reading": {
+        "fields": {
+          "Kind": null,
+          "LastEventAt": 1796845400000,
+          "Number": "42",
+          "Owner": "octo-org",
+          "Repo": "octo-repo",
+          "SHA": "0123456789abcdef0123456789abcdef01234567",
+          "Webhook": true,
+          "WebhookAt": null
+        },
+        "derived": {
+          "mark_time": 1796845400000,
+          "names_its_key": true
+        }
+      }
+    },
+    {
+      "name": "retired-head",
+      "reading": {
+        "fields": {
+          "Kind": "head",
+          "LastEventAt": null,
+          "Number": "42",
+          "Owner": "octo-org",
+          "Repo": "octo-repo",
+          "SHA": "0123456789abcdef0123456789abcdef01234567",
+          "Webhook": null,
+          "WebhookAt": null
+        },
+        "derived": {
+          "mark_time": 0,
+          "names_its_key": false
+        }
+      }
+    },
+    {
+      "name": "unknown-field",
+      "reading": {
+        "fields": {
+          "Kind": null,
+          "LastEventAt": 1796845400000,
+          "Number": "42",
+          "Owner": "octo-org",
+          "Repo": "octo-repo",
+          "SHA": "0123456789abcdef0123456789abcdef01234567",
+          "Webhook": true,
+          "WebhookAt": 1796845450000
+        },
+        "derived": {
+          "mark_time": 1796845450000,
+          "names_its_key": true
+        }
+      }
+    }
+  ]
+}
