@@ -60,9 +60,10 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 // ordinary read's other failed reads (of the pull requests of a commit and of branches) stay
 // read_failed. The read at head writes one line with the number of watches of the record's keys
 // and gets of a key it sent (ciRecordReadsCounted), where a check CI proves selected a head. The
-// ordinary read, which names no commit, decides each head it reads from the record in the same way
-// and lists no check run either, and where it holds the pull request as a subject of a check, its
-// answer there decides the check (gateResultsOf); a record gap reads record_undecided there too.
+// ordinary read, which names no commit, reads the record only at the asked pull request's head, in
+// the same way and listing no check run, and where it holds that pull request as a subject of a
+// check, its answer there decides the check (gateResultsOf); a record gap reads record_undecided
+// there too. The gate takes no other head's subject, so no other head's record is read.
 // CIHeads is the number of heads the read at head selected for the checks CI proves, each of which
 // a listing read lists once. A read that fails after the read at head answers them alone with its
 // error, since the read at head had selected them by then.
@@ -83,7 +84,7 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 		return mergebot.IssueResults{}, err
 	}
 	counted, reads := ciRecordReadsCounted(ctx)
-	body, _, ciHeads, err := g.s.readIssueChecks(counted, issueKey, head, true, nil)
+	body, _, ciHeads, err := g.s.readIssueChecks(counted, issueKey, head, &ciGate{judged: ciHeadKeyOf(repo, head)}, nil)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
@@ -107,7 +108,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 	var live []displaymodel.CheckBlock
 	at := gateHead{commit: head, repo: repo, number: number}
 	if slices.ContainsFunc(atHead, func(check displaymodel.CheckBlock) bool { return len(check.Branches) > 0 }) {
-		read, reader, _, err := g.s.readIssueChecks(ctx, issueKey, "", true, nil)
+		read, reader, _, err := g.s.readIssueChecks(ctx, issueKey, "", &ciGate{judged: ciHeadKeyOf(repo, head)}, nil)
 		if err == nil {
 			err = g.faults["ordinary read"]
 		}

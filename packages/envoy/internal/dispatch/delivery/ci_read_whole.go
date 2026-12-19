@@ -9,10 +9,8 @@ import (
 // current head that Dispatch's CI reconcile is asked to read from GitHub whole, its check runs and
 // its workflow runs included, and null where none is asked. The check states settler asks where
 // the CI record of an open pull request's current head lacks the facts of a GitHub Actions suite
-// its checks need or its runs are not whole, a writer's results read where GitHub lists a GitHub
-// Actions run whose suite has no run in the record, and the CI record watch where a put lands at
-// or after the expiry the head's row held, so the record was made again and holds only the runs
-// written since (recordWatchWrite); none of them asks GitHub anything. The
+// its checks need or its runs are not whole, and a writer's results read where GitHub lists a GitHub
+// Actions run whose suite has no run in the record; neither of them asks GitHub anything. The
 // reconcile takes the request up once the pull request's newest stored event is UnreadGrace old
 // (cireconcile's unreadHeadsQuery), reads the head whole even where webhooks carry its record, and
 // clears it; a settle that finds the record holding what every issue's checks need clears it

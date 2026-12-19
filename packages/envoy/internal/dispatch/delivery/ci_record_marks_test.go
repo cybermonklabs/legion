@@ -585,44 +585,46 @@ func TestTheRecordWatchMarksAWriteThatAddsASuitesFactsOrARun(t *testing.T) {
 	r.row("the settled record, whose facts the watch read again at its attach", false, func() { r.settle(watchedPull, watchH1, claimed) })
 }
 
-// wholeRead is the whole-read request of acme/tools' pull request number (ci_read_whole_sha), ""
-// where none is asked.
-func (r *recordWatchRig) wholeRead(number int) string {
-	r.t.Helper()
-	var sha string
-	if err := r.pool.QueryRow(r.ctx, `select coalesce(ci_read_whole_sha, '') from pull_request_heads where repo = $1 and number = $2`, marksRepo, number).Scan(&sha); err != nil {
-		r.t.Fatalf("read the whole-read request of acme/tools#%d: %v", number, err)
-	}
-	return sha
-}
-
-// A record the listener writes after the bucket dropped the one before starts whole and holds
-// only the runs written since, so the record watch asks the CI reconcile to read the head whole
-// (ci_read_whole_sha) at a put that lands at or after the expiry the head's row held, and at no
-// other put: #70's row held an expiry that had passed, #77's one half an hour on, which the put
-// still moves later, and #79's, the barrier's, none before its first put.
-func TestARecordMadeAgainAfterItsHeadsExpiryAsksForAWholeRead(t *testing.T) {
+// A put the record watch applies at or after the expiry a head's row holds may have made the
+// record again after the bucket dropped the one before, so the watch leaves that passed expiry as
+// it was, for the CI reconcile to find and read the head whole; a put before the expiry moves it
+// later, and a head's first put sets it: #70's row held an expiry a minute past, #77's one half an
+// hour on, which the put's expiry, an hour on, replaces, and #79's, the barrier's, none before its
+// first put. The control is a watch that moves the expiry at every put, under which #70's moves an
+// hour on.
+func TestTheRecordWatchLeavesAnExpiryThatPassedBeforeThePut(t *testing.T) {
 	t.Parallel()
 	r := newRecordWatchRig(t, testnats.URL(t))
 	r.openBucket()
+	held := map[int]time.Time{}
 	for number, from := range map[int]string{watchedPull: "-1 minute", betweenPull: "30 minutes"} {
-		if _, err := r.pool.Exec(r.ctx, `update pull_request_heads set ci_record_expires_at = now() + $3::interval where repo = $1 and number = $2`,
-			marksRepo, number, from); err != nil {
+		var at time.Time
+		if err := r.pool.QueryRow(r.ctx, `update pull_request_heads set ci_record_expires_at = now() + $3::interval where repo = $1 and number = $2 returning ci_record_expires_at`,
+			marksRepo, number, from).Scan(&at); err != nil {
 			t.Fatalf("set the expiry of acme/tools#%d: %v", number, err)
 		}
+		held[number] = at
+	}
+	if at, kept := r.expiresAt(sentinelPull); kept {
+		t.Fatalf("#79 keeps the expiry %s before its first put, want none", at)
 	}
 	r.startKeyedIntake()
 	r.awaitAttaches(1)
 	r.record(watchedPull, watchH1, "job-a", 901, "completed", "success")
 	r.record(betweenPull, watchH1, "job-a", 771, "completed", "success")
 	r.barrier()
-	for number, want := range map[int]string{watchedPull: watchH1, betweenPull: "", sentinelPull: ""} {
-		if got := r.wholeRead(number); got != want {
-			t.Errorf("acme/tools#%d's whole-read request is %q, want %q", number, got, want)
-		}
+	if at, kept := r.expiresAt(watchedPull); !kept || !at.Equal(held[watchedPull]) {
+		t.Errorf("#70's expiry is %s (kept %t), want the passed one it held, %s: a put after it leaves it", at, kept, held[watchedPull])
 	}
-	if at, kept := r.expiresAt(betweenPull); !kept || at.Before(time.Now().Add(45*time.Minute)) {
-		t.Errorf("#77's expiry is %s (kept %t), want the put's, an hour on", at, kept)
+	for _, number := range []int{betweenPull, sentinelPull} {
+		put, err := r.bucket().Get(testnats.Context(t), watchKey(number, watchH1))
+		if err != nil {
+			t.Fatalf("read the record of acme/tools#%d: %v", number, err)
+		}
+		want := put.Created().Add(time.Hour).Truncate(time.Microsecond)
+		if at, kept := r.expiresAt(number); !kept || !at.Equal(want) {
+			t.Errorf("#%d's expiry is %s (kept %t), want its latest put plus the bucket's hour, %s", number, at, kept, want)
+		}
 	}
 }
 

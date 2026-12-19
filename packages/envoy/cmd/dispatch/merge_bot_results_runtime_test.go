@@ -194,7 +194,7 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 
 	head := func(number int) string { return h.pulls[number-1].Head }
 	issueHeads := []string{head(gateOtherApp), head(gateCIApp), head(gateGap), head(gateOverflow), head(gateLaterAttempt)}
-	listed := h.listingsAt(append(slices.Clone(issueHeads), head(gateBranchGap), head(gateBranchOverflow)))
+	listed, branchListed := h.listingsAt(issueHeads), h.listingsAt([]string{head(gateBranchGap), head(gateBranchOverflow)})
 	// A gate read creates its consumer before it writes its line, so the consumers counted between
 	// two reads of the log are at least those of the lines of the first and at most those of the
 	// lines of the second, which comes after a later step of the bot has ended every read it made.
@@ -334,13 +334,15 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 	t.Logf("a minute after the first group, the last group %+v", judgedOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
 	t.Logf("#%d's window checks %+v (%v); undecided lines %d, unlogged %v, #%d's earlier attempts not recorded logged %t; "+
 		"ACME-1's gate count lines %d, miscounted %v, heads with none %v; consumers of ACME-1's heads on the bucket against their reads and watches %+v; "+
-		"listings of ACME-1's and ACME-2's heads %d; %d lines of the bot's reads, the most heads one step's reads selected %d",
+		"listings of ACME-1's heads %d, of ACME-2's %d; %d lines of the bot's reads, the most heads one step's reads selected %d",
 		gateOtherApp, window.CheckRuns, windowErr, len(undecided), unlogged, gateLaterAttempt, attemptsLogged,
-		len(counts), miscounted, uncounted, watches, listed, len(steps), most)
+		len(counts), miscounted, uncounted, watches, listed, branchListed, len(steps), most)
 
 	const check = "c-gate-surface"
 	h.assert("window-lists-other-app-pass", check, nil, windowPassed, fmt.Sprintf("%+v (%v)", window, windowErr))
-	h.assert("no-check-run-listing", check, []string{"results-lists-github"}, listed == 0, fmt.Sprintf("%d listings of ACME-1's and ACME-2's heads", listed))
+	h.assert("no-check-run-listing", check, []string{"results-lists-github"}, listed == 0, fmt.Sprintf("%d listings of ACME-1's heads", listed))
+	h.assert("no-ordinary-read-listing", check, []string{"results-ordinary-lists-github"}, branchListed == 0,
+		fmt.Sprintf("%d listings of ACME-2's heads, which the gate reads by its ordinary read", branchListed))
 	h.assert("other-app-not-passing", check, []string{"results-any-app"}, notPassing(gateOtherApp), judgedOf(gateOtherApp))
 	h.assert("ci-app-passes", check, nil, free(gateCIApp), judgedOf(gateCIApp))
 	h.assert("old-name-passes-through-map", check, []string{"results-no-map"}, free(gateOldName), judgedOf(gateOldName))

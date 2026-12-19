@@ -218,10 +218,12 @@ the record's reader sends: one watch of the keys of each of the issue's pull req
 and one get of each key the watches find.
 
 Where a check of the issue names branches, the bot also makes the ordinary read, which names no
-commit and decides each head it reads from the listener's record the same way, listing no check
-run. Where that read holds the asked pull request as a subject of a check CI proves, its answer
-decides that check; a record that cannot decide reads `record_undecided` there too. The routes,
-`?at=` included, read check runs from GitHub and answer such a record `read_failed`.
+commit and reads the listener's record the same way at the asked pull request's head alone,
+listing no check run: the bot takes no other head's subject, so it reads no other head's record
+and logs no gap of one. Where that read holds the asked pull request as a subject of a check CI
+proves, its answer decides that check; a record that cannot decide reads `record_undecided` there
+too. The routes, `?at=` included, read check runs from GitHub and answer such a record
+`read_failed`.
 
 Each step that read results for the window's judgements logs
 `dispatch: merge bot: read the issues' results` with `reads`, `failed`, `ci_reads`, `ci_heads` and

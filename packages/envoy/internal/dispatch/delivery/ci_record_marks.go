@@ -192,22 +192,20 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 
 // recordWatchWrite is the one statement of a put of a record: it keeps when the record of the
 // head expires on the pull request's open row under every case spelling of its repository
-// (ci_record_expires_at, moved later only, as the CI reconcile and the settler move it, and
-// written only where it moves), and, where $5 says the write owes a mark, marks the issues that
-// hold the open pull request (check_states_owe_pull_request). A put at or after the expiry the row
-// held is of a record made again after the bucket dropped the one before: it starts whole
-// (cistore.State.RunsWhole) and holds only the runs written since, so the write also asks the CI
-// reconcile to read the head whole on the row that wins its spellings (ci_read_whole_sha, as
-// RequestCIWholeReads asks), or the record would read whole without the runs that went with the
-// one before. $1 is the repository as the record names it, $2 the pull request's number, $3 the
-// head, $4 the expiry, $5 the mark and $6 the put's time.
+// (ci_record_expires_at), and, where $5 says the write owes a mark, marks the issues that hold the
+// open pull request (check_states_owe_pull_request). A head's first put sets the expiry, and a put
+// before it moves it later (greatest), written only where it moves. A put at or after it leaves it
+// as it is, for the CI reconcile to find passed and read the head whole (cireconcile's
+// checkExpired): the put may have made the record again after the bucket dropped it, whole
+// (cistore.State.RunsWhole) and holding only the runs written since. $1 is the repository as the
+// record names it, $2 the pull request's number, $3 the head, $4 the expiry, $5 the mark and $6
+// the put's time.
 const recordWatchWrite = `
 	with expiry as (
-		update pull_request_heads h set ci_record_expires_at = greatest(h.ci_record_expires_at, $4::timestamptz),
-			ci_read_whole_sha = case when h.ci_record_expires_at <= $6::timestamptz and ` + headWinsItsSpellings + `
-				then h.head_sha else h.ci_read_whole_sha end
-		where lower(h.repo) = any(check_states_repo_spellings($1)) and h.number = $2 and h.head_sha = $3 and h.state = 'open'
-		  and h.ci_record_expires_at is distinct from greatest(h.ci_record_expires_at, $4::timestamptz)
+		update pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz)
+		where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $3 and state = 'open'
+		  and (ci_record_expires_at is null or ci_record_expires_at > $6::timestamptz)
+		  and ci_record_expires_at is distinct from greatest(ci_record_expires_at, $4::timestamptz)
 	)
 	select check_states_owe_pull_request($1, $2) where $5::boolean`
 
@@ -217,9 +215,9 @@ const recordWatchWrite = `
 // names, with the record's expiry, its put plus the bucket's age limit (infinity where the bucket
 // keeps records for ever), the mark it owes: recordOwesMark of the state written, or a put that
 // adds a suite, an attempt or a start to what the watch saw of the record, or changes its other
-// runs (recordFacts.see), and the put's time, which tells a record made again after it expired. A
-// put that does not decode, or names no pull request number, is no record of a head and is
-// skipped.
+// runs (recordFacts.see), and the put's time, against which the statement leaves an expiry that
+// had passed by the put as it is. A put that does not decode, or names no pull request number, is
+// no record of a head and is skipped.
 func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, maxAge time.Duration, seen recordFacts) error {
 	st, kept, err := cistore.DecodeState(kvwatch.JetStreamEntry(entry))
 	if err != nil {

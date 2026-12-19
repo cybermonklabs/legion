@@ -116,9 +116,13 @@ var runtimeControls = map[string]runtimeControl{
 	// The gate's read at a head reads each record twice.
 	"results-record-twice": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "recorded, recordErr = readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)",
 		"_, _ = readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)\n\t\t\trecorded, recordErr = readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)"}}},
-	// Both gate reads list every head's check runs at GitHub, as a route's read does.
-	"results-lists-github": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "atHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, names)",
-		"atHeads, err = s.readCIAtHeads(ctx, reader, issueKey, heads, names)"}}},
+	// The gate's read at a head lists every head's check runs at GitHub, as a route's read does.
+	"results-lists-github": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "atHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, names, gate.judged)",
+		"if reader.at != noCommitNamed {\n\t\t\tatHeads, err = s.readCIAtHeads(ctx, reader, issueKey, heads, names)\n\t\t} else {\n\t\t\tatHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, names, gate.judged)\n\t\t}"}}},
+	// The gate's ordinary read lists every head's check runs at GitHub, as it did before it read
+	// the record.
+	"results-ordinary-lists-github": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "atHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, names, gate.judged)",
+		"if reader.at == noCommitNamed {\n\t\t\tatHeads, err = s.readCIAtHeads(ctx, reader, issueKey, heads, names)\n\t\t} else {\n\t\t\tatHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, names, gate.judged)\n\t\t}"}}},
 	// The gate logs nothing of a check the record cannot decide.
 	"results-no-undecided-line": {"results", "", "server", []runtimeMutation{{runtimeResultsCI,
 		"func (s *server) logRecordCannotDecide(issueKey string, head delivery.NewestHead, pulls []int, answers map[string]cichecks.Answer, gap string) {",

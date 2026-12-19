@@ -117,7 +117,7 @@ func (r gateRig) logged() (gateRig, *logtest.Buffer) {
 // and its pass_stands there.
 func (r gateRig) gateCheckAt(t *testing.T, head, blockID string) displaymodel.CheckBlock {
 	t.Helper()
-	body, _, _, err := r.gate.s.readIssueChecks(t.Context(), r.issue, head, true, nil)
+	body, _, _, err := r.gate.s.readIssueChecks(t.Context(), r.issue, head, &ciGate{judged: ciHeadKeyOf(r.repo, head)}, nil)
 	if err != nil {
 		t.Fatalf("the gate's read of %s at %s: %v", r.issue, head, err)
 	}
@@ -362,6 +362,36 @@ func TestTheGatesOrdinaryReadReadsARecordGapAsUndecided(t *testing.T) {
 	failed, _, _ := r.counted(errors.New("the bus did not answer"))
 	if got, err := failed.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70); err != nil || got.Read || !slices.Equal(got.Failing, []string{"c1"}) {
 		t.Fatalf("with the bucket's reads failing the gate answers %+v (%v); want not read, c1 failing", got, err)
+	}
+}
+
+// TestTheGatesOrdinaryReadReadsTheRecordAtTheAskedHeadAlone: c1 names two parts' branches, so #70
+// and #72, open on them, are both its subjects, and only #70's record holds c1's run. Asked at #70's
+// head, the gate takes #70's subject alone (gateResultsOf), so it reads no record of #72, neither in
+// the read at the head, whose commit #72's is not, nor in the ordinary read, and logs no gap of it.
+func TestTheGatesOrdinaryReadReadsTheRecordAtTheAskedHeadAlone(t *testing.T) {
+	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
+	useTheNextReleasesManifest(t)
+	const first, second = "legion/GATE-1-p1", "legion/GATE-1-p2"
+	r := newGateRig(t, ":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\" branches=\""+first+" "+second+"\"}\n"+
+		"Each part's server builds at its head.\n:::\n")
+	r.head(t, 70, first, headCommit, nil)
+	r.head(t, 72, second, ciEachHeadH3, nil)
+	r.github.set(r.repo, headCommit, completedRun(70, "go-checks", "success"))
+	r.github.deliver(t, r.repo, 70, headCommit)
+	r, records, logs := r.counted(nil)
+	got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70)
+	if err != nil || !got.Read || len(got.Failing) != 0 {
+		t.Fatalf("at #70's head the gate answers %+v (%v); want read, c1 passing", got, err)
+	}
+	if read := records.reads[r.repo+"#70@"+headCommit]; read == 0 {
+		t.Errorf("the gate read #70's record %d times; want it read: %v", read, records.reads)
+	}
+	if read := records.reads[r.repo+"#72@"+ciEachHeadH3]; read != 0 {
+		t.Errorf("the gate read #72's record %d times; want none, as the gate takes no subject of #72: %v", read, records.reads)
+	}
+	if held := logs.Lines("dispatch: merge gate: the listener's CI record cannot decide a check"); held != "" {
+		t.Errorf("the gate logged a gap of a record it takes no subject from: %s", held)
 	}
 }
 

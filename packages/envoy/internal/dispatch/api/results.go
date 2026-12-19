@@ -776,7 +776,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	body, _, _, err := s.readIssueChecks(r.Context(), issueKey, at, false, trees)
+	body, _, _, err := s.readIssueChecks(r.Context(), issueKey, at, nil, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -792,16 +792,16 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 // each compared with what its `when` names, or with the one commit at names, as both versions of
 // the read answer them, and the reader that compared them, which GET /api/v2/issues/{key}/checks
 // asks which kind of nothing a check that compared with nothing met (comparisonReader.repositoryOf).
-// An issue with no Verification document answers no check and a nil reader. gate says the merge bot
-// gate reads: a read at a commit then answers each check CI proves from the listener's record there
-// and lists no check run, and in either read a check the record cannot decide reads
-// record_undecided (deriveCIResults); every other read lists the runs. The count
-// it answers is the number of heads the read selected for its checks CI proves, 0 where it has
-// none. trees is the request's own reader of the checks' trees, nil for a caller that asked for
-// none (checkBlocksIn); the caller resolves it. At a cut it reads the checks of the Verification
-// document's version then (checkBlocksAtTheCut), reads nothing from GitHub, derives nothing and
-// compares nothing, and answers a nil reader (results_as_of.go).
-func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate bool, trees *displayTreeReader) (issueCheckResults, *comparisonReader, int, error) {
+// An issue with no Verification document answers no check and a nil reader. gate is the merge bot
+// gate's read: each check CI proves is then answered from the listener's record with no check run
+// listed, the ordinary read's at the head of the pull request the gate judges alone, and a check
+// the record cannot decide reads record_undecided (deriveCIResults); every other read lists the
+// runs. The count it answers is the number of heads the read selected for its checks CI proves, 0
+// where it has none. trees is the request's own reader of the checks' trees, nil for a caller that
+// asked for none (checkBlocksIn); the caller resolves it. At a cut it reads the checks of the
+// Verification document's version then (checkBlocksAtTheCut), reads nothing from GitHub, derives
+// nothing and compares nothing, and answers a nil reader (results_as_of.go).
+func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader) (issueCheckResults, *comparisonReader, int, error) {
 	artifact, held, err := s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
 	if err != nil {
 		return issueCheckResults{}, nil, 0, err

@@ -1027,8 +1027,12 @@ func (p checkStatesPlacement) checksAt(repo string, checks []displaymodel.CheckB
 
 // recordCIExpiry stores, before the settle's transaction opens, when the records of each current
 // head's pull request leave the CI bucket, on the pull request's row under every spelling of its
-// repository: pull_request_heads.ci_record_expires_at, moved later only (greatest), which the CI
-// reconcile pass reads to read a current head again once its record expires. It then sets
+// repository: pull_request_heads.ci_record_expires_at, which the CI reconcile pass reads to read a
+// current head again once its record expires. It sets a row's first expiry and moves one that has
+// not passed later (greatest), and leaves one that has passed as it is, for the reconcile pass to
+// read the head whole (cireconcile's checkExpired): the record may be one a webhook made again
+// after the bucket dropped the one before, holding only the runs written since, and a settle reads
+// when the newest key expires but not when it was put, so it cannot tell. It then sets
 // computed.expiresAt to the earliest expiry of a record that no write will mark once it goes: a
 // record of a former head, which no reconcile pass reads again; one of a pull request whose
 // record is under more than one key, of which one can go while another stays; one of a pull
@@ -1042,7 +1046,8 @@ func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *check
 			if !pr.isFormer && !pr.latest.IsZero() {
 				rows, err := c.pool.Query(ctx, `
 					update pull_request_heads
-					set ci_record_expires_at = greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3)
+					set ci_record_expires_at = case when ci_record_expires_at <= now() then ci_record_expires_at
+						else greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3) end
 					where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open'
 					returning coalesce(ci_gave_up_sha = head_sha, false)`, subject.repo, number, pr.latest, subject.head)
 				if err != nil {

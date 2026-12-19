@@ -1959,7 +1959,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		// claimed and marked, however long the machine takes over them: in a bucket of seconds the
 		// first of them can expire before the loops reach their marks. #70's record
 		// expires where the row says, once the 500 deadlines have moved (ciRecordRig.expire), and
-		// its deadline is moved to the past, as an hour's wait would leave it.
+		// its deadline, set a second past the last of the 500's first deadlines, is waited out.
 		// No summary loop: the test holds each claim the listener would make.
 		rig := newCISettlementRigWith(t, checkStatesWithCI, checkStatesRigOptions{noSummaryLoop: true})
 		standIn, client := newReconcileStandIn(t)
@@ -1986,19 +1986,24 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			claims[n] = claimed
 		}
 		// #70's deadline passes, and the first deadlines of the 500, written once the claims are out,
-		// fall a second before it: a pass that read them unmoved would take them up first, and reach
-		// no further head. The watch has applied #70's last write first, so no later write of the
-		// watch's moves its deadline back.
+		// fall before it: a pass that read them unmoved would take them up first, and reach no
+		// further head. The record watch moves a deadline only for a put before it
+		// (delivery.recordWatchWrite), so each of the 500 is set refreshMargin on right before its
+		// settlement is marked, and #70's a second past the last of them. The watch has applied
+		// #70's last write first, so no later write of the watch's moves its deadline.
+		const refreshMargin = 5 * time.Second
 		testwait.Until(t, "the record watch to write the 500 first deadlines", func() (int, bool) {
 			written := rig.countRows(t, `select count(*) from pull_request_heads where repo = 'example-org/refreshed' and ci_record_expires_at is not null`)
 			return written, written == count
 		})
 		rig.awaitRecordProcessed(t, 70, settledH6)
-		rig.exec(t, `update pull_request_heads set ci_record_expires_at = now() - interval '1 minute' where repo = $1 and number = 70`, ciJobRepository)
-		rig.exec(t, `update pull_request_heads set ci_record_expires_at = (select ci_record_expires_at - interval '1 second'
-			from pull_request_heads where repo = $1 and number = 70) where repo = 'example-org/refreshed'`, ciJobRepository)
+		var last time.Time
 		for n := first; n < first+count; n++ {
 			sha := fmt.Sprintf("%040x", n)
+			if err := rig.database.Pool.QueryRow(t.Context(), `update pull_request_heads set ci_record_expires_at = now() + make_interval(secs => $2)
+				where repo = 'example-org/refreshed' and number = $1 returning ci_record_expires_at`, n, refreshMargin.Seconds()).Scan(&last); err != nil {
+				t.Fatalf("set the first deadline of #%d: %v", n, err)
+			}
 			before := rig.ci.revision("example-org", "refreshed", n, sha)
 			marked, err := rig.ci.store.MarkSettled(cistore.Key("example-org", "refreshed", strconv.Itoa(n), sha), claims[n])
 			if err != nil || !marked {
@@ -2007,7 +2012,11 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			if after := rig.ci.revision("example-org", "refreshed", n, sha); after <= before {
 				t.Fatalf("the settlement of #%d left its key at revision %d, want past %d", n, after, before)
 			}
+			if put := rig.ci.expiresAt("example-org", "refreshed", n, sha).Add(-rig.ci.ttl); !put.Before(last) {
+				t.Fatalf("the settlement of #%d was put at %s, not before the deadline %s set %s before it", n, put, last, refreshMargin)
+			}
 		}
+		rig.exec(t, `update pull_request_heads set ci_record_expires_at = $2 where repo = $1 and number = 70`, ciJobRepository, last.Add(time.Second))
 		testwait.Until(t, "the record watch to move the 500 deadlines past #70's", func() (int, bool) {
 			moved := rig.countRows(t, `select count(*) from pull_request_heads h where h.repo = 'example-org/refreshed'
 				and h.ci_record_expires_at > (select ci_record_expires_at from pull_request_heads where repo = $1 and number = 70)`, ciJobRepository)
@@ -2045,6 +2054,9 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		rig.runWatchOnly(t, rig.ci.uri)
 		rig.settleAttach(t)
 		rig.record(70, settledH6, checkStatesJob, 961, "completed", "success")
+		// The webhook writes the run and then its suite's facts, and the watch marks each put, so the
+		// settle below waits for the second put's statement and takes both marks.
+		rig.awaitRecordProcessed(t, 70, settledH6)
 		rig.awaitDueMark(t, rig.issue)
 		wantCISuccess(t, "the success after the start", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", settledH6), settledH6)
 		wantFutureMark(t, rig.checkStatesRig, rig.ci.expiresAt(ciSettlementOwner, ciSettlementName, 70, settledH6).Add(time.Second))
@@ -2130,14 +2142,18 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 				t.Parallel()
 				rig, standIn, client := refusedThenExpired(t, order.inFlight)
 				refused, stamped := standIn.runsRead(settledH6), standIn.runsRead(settledH7)
-				rig.expireRecord(t, ciJobRepository, 71, settledH7)
 				standIn.concluded(settledH7, 971, "success")
 				if marked {
+					rig.expireRecord(t, ciJobRepository, 71, settledH7)
 					// A live record a webhook marked keeps the pass beside a listener that marks.
 					rig.ci.webhook(ciSettlementOwner, ciSettlementName, 72, settledH8, checkStatesJob, 981, "in_progress", "", "")
 				} else {
-					// Keep a carried, stamped and unexpired head. An old webhook mark makes the
+					// Keep a carried, stamped and unexpired head: the bucket drops the record that
+					// holds the marking listener's mark before the row's deadline passes, and an old
+					// webhook makes it again with puts before that deadline, which the record watch
+					// moves on (a put at or after a passed deadline leaves it). The old mark makes the
 					// successful ReadMarks select it only through openHeadsQuery, not expiry recovery.
+					rig.ci.expire(ciSettlementOwner, ciSettlementName, 71, settledH7)
 					rig.oldWebhook(t, 71, settledH7, 971, "in_progress", "")
 					rig.awaitRecordProcessed(t, 71, settledH7)
 					rig.wantFallbackOnly(t, 71, settledH7)
@@ -2313,6 +2329,55 @@ func TestAWriteWhileTheCIRecordWatchsConnectionIsReplacedSettles(t *testing.T) {
 	if takes != 1 {
 		t.Fatalf("the watch took its shared hold %d times, want one across both connections", takes)
 	}
+}
+
+// TestARecordMadeAgainAfterItsDeadlineIsReadWholeAtTheNextPass: with no CI record watch running,
+// as in a process whose watch is detached, #70 of ACME-1 is open at H6 and stamped read, the record
+// of k3's job's success that the settler published yes has expired with the deadline the row
+// holds, and a webhook of job B makes the record again, whole and holding job B's run alone with
+// its suite's facts. The settle reads k3 no, its CI case absent, and leaves the passed deadline as
+// it is; the next reconcile pass, though that record carries the head, reads the head whole from
+// GitHub, which lists both jobs' runs, and writes k3's job's run; and the settle after it
+// publishes k3 yes. It fails where the settle moves a passed deadline on, where the pass moves on
+// the deadline of a record still there with no read, and where the pass stamps a carried head
+// whose deadline had passed with no read.
+func TestARecordMadeAgainAfterItsDeadlineIsReadWholeAtTheNextPass(t *testing.T) {
+	t.Parallel()
+	rig := newCISettlementRigWith(t, checkStatesWithCI, checkStatesRigOptions{noSummaryLoop: true})
+	standIn, client := newReconcileStandIn(t)
+	writeHead(t, rig.database, ciJobRepository, 70, settledH6, "open", rig.issue)
+	rig.ageHead(t, 70)
+	rig.record(70, settledH6, checkStatesJob, 961, "completed", "success")
+	wantCISuccess(t, "the record before it expired", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", settledH6), settledH6)
+	rig.exec(t, `update pull_request_heads set ci_read_sha = head_sha, ci_record_expires_at = now() - interval '1 minute' where repo = $1 and number = 70`, ciJobRepository)
+	rig.ci.expire(ciSettlementOwner, ciSettlementName, 70, settledH6)
+	rig.record(70, settledH6, checkStatesJobB, 962, "completed", "success")
+	if again := rig.ci.state(ciSettlementOwner, ciSettlementName, 70, settledH6); !again.RunsWhole || len(again.Checks) != 1 || len(again.Runs) != 0 {
+		t.Fatalf("the record made again is %+v, want it whole and holding job B's run alone", again)
+	}
+	standIn.set(settledH6, checkRunAnswer(settledH6, checkStatesJob, 961, "completed", "success"),
+		checkRunAnswer(settledH6, checkStatesJobB, 962, "completed", "success"))
+
+	rig.owe(t, rig.issue)
+	wantEvents(t, "k3 at H6 in the record made again", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", settledH6),
+		stateWant{"k3", settledH6, "no", "no_result"})
+	if row, _ := publishedRow(t, rig.database, rig.issue, ciJobRepository, settledH6, "k3"); row.ciCase != ciCaseAbsent {
+		t.Fatalf("k3 at H6 has ci_case %q in the record made again, want %s", row.ciCase, ciCaseAbsent)
+	}
+	if !rig.deadlinePassed(t, 70) {
+		t.Fatal("the settle moved #70's passed deadline on, so no pass finds the record made again")
+	}
+
+	rig.reconcilePass(t, client)
+	if reads := standIn.runsRead(settledH6); reads != 1 {
+		t.Fatalf("the pass read H6's check runs %d times, want once: a record that carries its head past the row's deadline is read whole", reads)
+	}
+	if run := rig.ci.state(ciSettlementOwner, ciSettlementName, 70, settledH6).Checks[contracts.CheckNameKey(checkStatesJob)]; run.CheckRunID != 961 {
+		t.Fatalf("the record after the pass holds k3's job's run %+v, want run 961", run)
+	}
+
+	rig.owe(t, rig.issue)
+	wantCISuccess(t, "the settle after the pass", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", settledH6), settledH6)
 }
 
 // expiredAndRecovered is case 4a: #70 of ACME-1 is open at H6, whose record a webhook marked and
@@ -2546,8 +2611,8 @@ func (r *ciSettlementRig) stampedAt(t *testing.T, number int) string {
 // the record from the bucket (ciRecordRig.expire) and moves the deadline to the past, as the hour's
 // wait would leave both. Every writer of the deadline -- the record watch, the settler, a reconcile
 // pass -- moves it later only, to a put's time and the hour, so the deadline must hold the last put
-// before it moves: a put still to be applied would move it back to the future. It returns once the
-// record is gone and the deadline has passed (awaitExpiredOf).
+// before it moves: a put still to be applied, made before the moved deadline, would move it back to
+// the future. It returns once the record is gone and the deadline has passed (awaitExpiredOf).
 func (r *ciSettlementRig) expireRecord(t *testing.T, repo string, number int, sha string) {
 	t.Helper()
 	owner, name, _ := strings.Cut(repo, "/")
