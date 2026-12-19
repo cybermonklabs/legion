@@ -91,7 +91,7 @@ type startupState struct {
 	outboxPublisher   *outbox.Outbox
 	outboxStopped     chan struct{}
 	postSystemMessage atomic.Pointer[func(context.Context, model.Actor, model.SystemMessage) (string, error)]
-	writerReaches     atomic.Pointer[func(context.Context, model.Actor, *string, *string, model.Route) (bool, error)]
+	writerJudge       atomic.Pointer[func(context.Context, model.Actor, *string, *string) func(model.Route) (bool, error)]
 
 	listenerHub *pglisten.Hub
 	wakes       startupWakes

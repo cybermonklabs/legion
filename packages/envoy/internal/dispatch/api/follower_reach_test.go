@@ -163,16 +163,16 @@ func (f followerReachFixture) latestEvent(t *testing.T, eventType, writer string
 }
 
 // destinations is what the outbox selects for the event eventID on the server's own wiring
-// (Background.WriterReaches), as "session:<id>" and "role:<token>", and what it logged meanwhile.
+// (Background.WriterJudge), as "session:<id>" and "role:<token>", and what it logged meanwhile.
 // A role destination's holder is read from no claim store here, so the selection's error is
 // a role's and is not read.
 func (f followerReachFixture) destinations(t *testing.T, eventID int64) ([]string, string) {
 	t.Helper()
 	var logged bytes.Buffer
 	selected, _ := outbox.SelectWriteDestinations(t.Context(), outbox.Deps{
-		Store:         f.database,
-		WriterReaches: f.server.background().WriterReaches,
-		Logger:        slog.New(slog.NewTextHandler(&logged, nil)),
+		Store:       f.database,
+		WriterJudge: f.server.background().WriterJudge,
+		Logger:      slog.New(slog.NewTextHandler(&logged, nil)),
 	}, []int64{eventID})
 	if len(selected) != 1 {
 		t.Fatalf("the outbox selected %d events for event %d, want it alone", len(selected), eventID)

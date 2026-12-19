@@ -71,25 +71,24 @@ func (startup *startupState) startOutbox() {
 
 // roleHolderDeps uses the supplied store and, with NATS, the listeners' holder windows.
 // The publisher and write-recipient resolver use separate database pools. Both judge an event's
-// copies through a stored route by the API server's own rule (outbox.Deps.WriterReaches,
-// api.Background.WriterReaches), which they read from here: the write-recipient resolver is built
-// with the app context, before the API server that runs on it is registered (routes.New, in
-// prepareServer), and a judgment before registration fails, which backs the event off as any
-// failed read does. The outbox starts after registration (runDispatch), so none of its judgments
-// meets that failure.
+// copies by the API server's own rule (outbox.Deps.WriterJudge, api.Background.WriterJudge),
+// which they read from here: the write-recipient resolver is built with the app context, before
+// the API server that runs on it is registered (routes.New, in prepareServer), and a judgment
+// before registration fails, which backs the event off as any failed read does. The outbox starts
+// after registration (runDispatch), so none of its judgments meets that failure.
 func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
 	deps := outbox.Deps{Store: database}
 	if startup.natsClient != nil {
 		holders := roles.NewBuckets(startup.natsClient, startup.boot.RoleHolderWindows)
 		deps.RoleClaims, deps.Sessions = holders, holders
 	}
-	writerReaches := &startup.writerReaches
-	deps.WriterReaches = func(ctx context.Context, writer model.Actor, issueKey, artifactID *string, route model.Route) (bool, error) {
-		reaches := writerReaches.Load()
-		if reaches == nil {
-			return false, errors.New("the API server is not registered yet")
+	writerJudge := &startup.writerJudge
+	deps.WriterJudge = func(ctx context.Context, writer model.Actor, issueKey, artifactID *string) func(model.Route) (bool, error) {
+		judge := writerJudge.Load()
+		if judge == nil {
+			return func(model.Route) (bool, error) { return false, errors.New("the API server is not registered yet") }
 		}
-		return (*reaches)(ctx, writer, issueKey, artifactID, route)
+		return (*judge)(ctx, writer, issueKey, artifactID)
 	}
 	return deps
 }

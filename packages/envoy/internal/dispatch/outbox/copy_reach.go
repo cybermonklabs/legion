@@ -10,7 +10,7 @@ import (
 
 // copyReach judges, for one event, whether the event's writer may reach each session and role the
 // event would send a copy to, by the rule a message to that session or role is held to
-// (Deps.WriterReaches). It is asked at the one door of the event's destinations
+// (Deps.WriterJudge). It is asked at the one door of the event's destinations
 // (destinations.addDestination), so every route is judged alike: the issue's route, its claimant,
 // an ask's follower, a thread's writer or follower, a document's credited author, an answer's
 // party, a replied-to message's author, the session a follow event names, and any route added
@@ -29,14 +29,17 @@ type copyReach struct {
 	event  model.Event
 	sends  bool
 	judged map[model.Route]bool
+	// judge is the event's judge (Deps.WriterJudge), asked for on the first route judged, so an
+	// event with no copy to a session or a role reads nothing.
+	judge func(model.Route) (bool, error)
 }
 
-// newCopyReach is the copyReach of event, nil where deps judges nothing (Deps.WriterReaches).
+// newCopyReach is the copyReach of event, nil where deps judges nothing (Deps.WriterJudge).
 // sends is whether the selection is the one the event is sent by; a write's answer of its
 // recipients (SelectWriteDestinations) sends nothing, and its line says the copy is left out of
 // that answer rather than not sent.
 func newCopyReach(ctx context.Context, deps Deps, event model.Event, sends bool) *copyReach {
-	if deps.WriterReaches == nil {
+	if deps.WriterJudge == nil {
 		return nil
 	}
 	// The judgment reads the API server's pool, never the outbox's, so it runs on a mark of its
@@ -55,7 +58,10 @@ func (c *copyReach) reaches(route model.Route, way string) (bool, error) {
 	if reached, judged := c.judged[route]; judged {
 		return reached, nil
 	}
-	reached, err := c.deps.WriterReaches(c.ctx, c.event.Actor, c.event.IssueKey, c.event.ArtifactID, route)
+	if c.judge == nil {
+		c.judge = c.deps.WriterJudge(c.ctx, c.event.Actor, c.event.IssueKey, c.event.ArtifactID)
+	}
+	reached, err := c.judge(route)
 	if err != nil {
 		return false, fmt.Errorf("judge whether the writer of event %d may reach %s:%s: %w", c.event.ID, route.Kind, route.ID, err)
 	}

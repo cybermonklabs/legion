@@ -115,13 +115,16 @@ type Deps struct {
 	// issue message (api.Background.PostSystemMessage). A nil one posts nothing, and the windows
 	// wait.
 	PostIssueMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
-	// WriterReaches reports whether writer may reach route by a post on the issue issueKey or the
-	// document artifactID, by the rule a message to the route is held to, and is asked of every
-	// copy an event's writer would send through a route someone stored: the owner's route, an
-	// ask's follower row and a thread's follow (copyReach). cmd/dispatch passes the API server's
-	// own (api.Background.WriterReaches). A nil one judges nothing, and every such copy goes as the
-	// route or the row names it, as this package's tests run it.
-	WriterReaches func(ctx context.Context, writer model.Actor, issueKey, artifactID *string, route model.Route) (bool, error)
+	// WriterJudge is the judgment of writer's reach for the copies of one event, a post of theirs
+	// on the issue issueKey or the document artifactID, by the rule a message to a session or a
+	// role is held to: it answers, route by route, whether the writer may reach that session or
+	// role. The outbox asks it once per event, and the judge it answers of every copy bound for a
+	// session's own subject or a role's topic that enters the event's list (copyReach,
+	// destinations.addDestination), whichever route named it, so what the judgment reads of the
+	// listener it reads once for the event. cmd/dispatch passes the API server's own
+	// (api.Background.WriterJudge). A nil one judges nothing, and every copy goes as its route
+	// names it, as most of this package's tests run it.
+	WriterJudge func(ctx context.Context, writer model.Actor, issueKey, artifactID *string) func(model.Route) (bool, error)
 	// PublishFailures counts a destination of a publish attempt that did not reach it, by
 	// reason (countPublishFailure), and RoleForwardsHeld a role forward its holder's resolution
 	// held pending, by that holder's state (countRoleForwardHeld). cmd/dispatch registers both
@@ -1210,38 +1213,48 @@ func (d *destinations) addDestination(dest destination) {
 // reaches reports whether dest goes, judged by the event's writer where it is a copy bound for a
 // session's own subject or for a role's (copyReach): a copy whose writer may not reach that
 // session or role is left out, with the line copyReach writes naming the route that named it
-// (dest.label). Every other subject - the owner's topics - goes unjudged. A judgment that fails is
-// kept (reachErr) and every later copy to a session or a role waits with it, so the event backs
-// off with the copies it still owes (eventDestinations).
+// (dest.label). Every other subject - the owner's topics - goes unjudged. Each copy is judged on
+// its own: a judgment that fails leaves that copy out and is kept (reachErr), so the event backs
+// off with that copy still owed (eventDestinations), while the copies whose judgment answered go
+// as it answered - so a listener outage holds back only the copies whose judgment needed it.
 func (d *destinations) reaches(dest destination) bool {
 	if d.reach == nil {
 		return true
 	}
-	route, judged := dest.reachRoute()
-	if !judged {
-		return true
-	}
-	if d.reachErr != nil {
+	route, judged, refused := dest.reachRoute()
+	switch {
+	case refused:
 		return false
+	case !judged:
+		return true
 	}
 	reached, err := d.reach.reaches(route, dest.label)
 	if err != nil {
-		d.reachErr = err
+		if d.reachErr == nil {
+			d.reachErr = err
+		}
 		return false
 	}
 	return reached
 }
 
 // reachRoute is the route a copy to dest reaches - a role for a role's topic, a session for a
-// session's own subject - and whether dest is either.
-func (dest destination) reachRoute() (model.Route, bool) {
+// session's own subject (contracts.LegacyAgentSubject) - and whether dest is either. A subject of
+// the agent prefix whose rest is no one session id - it holds a '.', as a project's agent subject
+// does (contracts.AgentSubject) - is refused: no route of the outbox names one, so it is no copy
+// the judgment can read, and a copy it cannot read does not go.
+func (dest destination) reachRoute() (route model.Route, judged, refused bool) {
 	if dest.role != "" {
-		return model.Route{Kind: "role", ID: dest.role}, true
+		return model.Route{Kind: "role", ID: dest.role}, true, false
 	}
-	if sessionID, ok := strings.CutPrefix(dest.subject, contracts.AgentTopicPrefix); ok && sessionID != "" {
-		return model.Route{Kind: "session", ID: sessionID}, true
+	sessionID, ok := strings.CutPrefix(dest.subject, contracts.AgentTopicPrefix)
+	switch {
+	case !ok:
+		return model.Route{}, false, false
+	case sessionID == "" || strings.Contains(sessionID, "."):
+		return model.Route{}, false, true
 	}
-	return model.Route{}, false
+	return model.Route{Kind: "session", ID: sessionID}, true, false
 }
 
 // addSession adds sessionID's own subject, named by label and id, unless the comment's mention

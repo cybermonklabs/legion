@@ -19,8 +19,11 @@ body: |-
   names the event, the route and the route that named it. So a restricted member's comment, answer
   or reply no longer reaches a private project's agent through a route or follower someone else set,
   a follower added before this change, or the agent's own follow, claim, comment, message or
-  document, as a direct message from that member does not. A failed read in that judgment holds the
-  event back, and the event is tried again.
+  document, as a direct message from that member does not. The judgment reads the listener's list
+  of sessions once per event, for all its copies. While the listener does not answer, a copy to a
+  session that may be a Legion agent waits and the event is tried again with that copy still owed;
+  its other copies go, and so does a copy to a session whose id no Legion agent can have, such as a
+  person's own session.
 
   The follower lists, `GET /api/v1/asks/{id}/followers`, `followers` in an ask's read and its
   thread, and `GET /api/v1/comments/{id}/followers` and its `/api/v2` twin, leave out a session that

@@ -565,9 +565,15 @@ reach the agent set, a follower that a person added before follows were checked,
 follow, the asker's among them, a private agent's claim of a public issue, and a private agent's
 own comment, message or document there carry no text of a writer who may not reach the agent: a
 private agent that claims, asks or writes on a public issue does not get the comment, answer or
-reply of such a writer, as it does not get that writer's direct message. A read that fails in the
-judgment holds the event back,
-as a failed read does, and the event is tried again.
+reply of such a writer, as it does not get that writer's direct message. For one event, the
+outbox reads the listener's list of its sessions once, as Dispatch keeps it, for all the event's
+copies, and judges each session by the roles that list records it holding; a session the list does
+not hold is no live agent, and its copy goes. While the listener does not answer, a copy to a
+session that may be a Legion agent waits, and the event is tried again with that copy still owed;
+the event's other copies go. A copy to a session whose id no Legion agent can have (letters,
+digits, `-` and `_` alone make an agent's id), such as a person's own session, goes even then. A
+database read that fails in the judgment holds the event back, as a failed read does, and the
+event is tried again.
 
 The reads of the listener's sessions answer each caller with no session that holds a Legion role
 of a project the caller does not see: `GET /api/v1/agents`, `GET /api/v2/agents`,

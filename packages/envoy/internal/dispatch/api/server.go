@@ -890,7 +890,7 @@ func (s *server) background() Background {
 		EventHorizon:              s.horizon,
 		RunCheckStates:            s.runCheckStates,
 		PostSystemMessage:         s.postSystemMessage,
-		WriterReaches:             s.writerReaches,
+		WriterJudge:               s.writerJudge,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.openAPI.load,
 		WarmCommentLists: func() {
@@ -934,12 +934,12 @@ type Background struct {
 	// says a role-routed event was recorded undelivered with it (internal/dispatch/outbox,
 	// postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
-	// WriterReaches reports whether writer may reach route by a post on the issue issueKey or the
-	// document artifactID, by the rule a message to the route is held to (writerReaches): a session
-	// route to the writer itself is reached, and a listener read that fails is the error. Dispatch's
-	// outbox asks it of each copy it would send through an issue's route, an ask's follower or a
-	// thread's follow (internal/dispatch/outbox, Deps.WriterReaches).
-	WriterReaches func(ctx context.Context, writer model.Actor, issueKey, artifactID *string, route model.Route) (bool, error)
+	// WriterJudge is writer's reach for the copies of one post on the issue issueKey or the
+	// document artifactID, judged route by route by the rule a message to the route is held to
+	// (writerJudge), reading the writer's projects and the listener's list of sessions once for
+	// all of them. Dispatch's outbox asks it once per event and judges every copy the event would
+	// send to a session or a role with it (internal/dispatch/outbox, Deps.WriterJudge).
+	WriterJudge func(ctx context.Context, writer model.Actor, issueKey, artifactID *string) func(model.Route) (bool, error)
 	// RunGitHubSnippetEvictions removes the GitHub snippet route's hot copies of each repository
 	// whose durable invalidation generation moved, on each signal of wake, until ctx ends
 	// (runGitHubSnippetEvictions). cmd/dispatch gives it the shared listener's wake on

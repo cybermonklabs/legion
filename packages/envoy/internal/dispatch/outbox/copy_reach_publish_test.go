@@ -40,30 +40,75 @@ const (
 	restrictedWriter   = "carol@example.com"
 )
 
-// privateAgentListener is a stand-in Envoy listener whose registry holds priv-held-session, live
-// and holding the reviewer of PRIV-1, and no other session: the read a session route's judgment
-// makes of the session's roles (SessionIncludingStopped).
-func privateAgentListener(t *testing.T) string {
-	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+privateHeldSession {
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"no live session","state":"gone"}`))
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"session_id": privateHeldSession, "title": "reviewer of PRIV-1", "machine_id": "m1", "host": "m1",
-			"capabilities": []string{"aside", "btw", "steer"}, "topics": []string{}, "roles": []string{privateReviewer},
-			"last_seen": time.Now().UnixMilli(), "state": "live",
-		})
-	}))
-	testcleanup.Add(t, server.Close)
-	return server.URL
+// agentListener is a stand-in Envoy listener whose sessions are each live and hold the roles it was
+// given: it answers the list of them (GET /v1/sessions), which the route roster reads, and the
+// record of one (GET /v1/registry/<id>), and counts each. While down is set it answers both 503,
+// as a listener that cannot answer does.
+type agentListener struct {
+	url          string
+	down         atomic.Bool
+	listReads    atomic.Int64
+	sessionReads atomic.Int64
 }
 
-// reachJudgment is the judgment cmd/dispatch hands the outbox (api.Background.WriterReaches), of a
+// newAgentListener is an agentListener holding a live session of each id roles names, holding the
+// roles it names.
+func newAgentListener(t *testing.T, roles map[string][]string) *agentListener {
+	t.Helper()
+	listener := &agentListener{}
+	row := func(id string) map[string]any {
+		return map[string]any{
+			"session_id": id, "title": "agent " + id, "machine_id": "m1", "host": "m1",
+			"capabilities": []string{"aside", "btw", "steer"}, "topics": []string{}, "roles": append([]string{}, roles[id]...),
+			"last_seen": time.Now().UnixMilli(), "state": "live",
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
+			listener.listReads.Add(1)
+			if listener.down.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			rows := []map[string]any{}
+			for id := range roles {
+				rows = append(rows, row(id))
+			}
+			_ = json.NewEncoder(w).Encode(rows)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
+			listener.sessionReads.Add(1)
+			if listener.down.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			id := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
+			if _, held := roles[id]; !held {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"error":"no live session ` + id + `","state":"gone"}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(row(id))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"not found"}`))
+		}
+	}))
+	testcleanup.Add(t, server.Close)
+	listener.url = server.URL
+	return listener
+}
+
+// privateAgentListener is an agentListener holding priv-held-session, live and holding the
+// reviewer of PRIV-1, and no other session.
+func privateAgentListener(t *testing.T) string {
+	t.Helper()
+	return newAgentListener(t, map[string][]string{privateHeldSession: {privateReviewer}}).url
+}
+
+// reachJudgment is the judge cmd/dispatch hands the outbox (api.Background.WriterJudge), of a
 // Dispatch API server of its own on database and broker whose listener is listenerURL.
-func reachJudgment(t *testing.T, database *store.Store, broker *events.Broker, listenerURL string) func(context.Context, model.Actor, *string, *string, model.Route) (bool, error) {
+func reachJudgment(t *testing.T, database *store.Store, broker *events.Broker, listenerURL string) func(context.Context, model.Actor, *string, *string) func(model.Route) (bool, error) {
 	t.Helper()
 	documents := docs.New(docs.Deps{Store: database, Events: broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
 	t.Cleanup(func() {
@@ -90,7 +135,7 @@ func reachJudgment(t *testing.T, database *store.Store, broker *events.Broker, l
 	}
 	background := api.Register(http.NewServeMux(), t.Context(), apiDeps)
 	t.Cleanup(background.Wait)
-	return background.WriterReaches
+	return background.WriterJudge
 }
 
 // seedPrivateProject makes PRIV, a private project bob owns, beside the issue's project TT, and
@@ -149,7 +194,7 @@ const privateReviewerTopic = "notifications.role." + privateReviewer
 
 // The outbox sends an event's copy through the issue's route and an ask's follower only where the
 // event's writer may reach that route, judged when it publishes by the API server's own rule
-// (Deps.WriterReaches, which cmd/dispatch passes as api.Background.WriterReaches). T-1 is routed
+// (Deps.WriterJudge, which cmd/dispatch passes as api.Background.WriterJudge). T-1 is routed
 // to the reviewer of PRIV-1, a role of a private project bob owns, and priv-held-session, the live
 // session that holds that role, follows an ask of T-1. Carol, a restricted member listed on T-1's
 // project alone, and bob each reply in the ask's thread, and each takes priv-held-session off the
@@ -188,7 +233,7 @@ func TestThePublishedCopiesOfAWritersEventGoToNoRouteTheWriterMayNotReach(t *tes
 	carolsUnfollow, bobsUnfollow := unfollow(restrictedWriter), unfollow("bob")
 	publisher := &recordingPublisher{}
 	stop := runDeps(t, withHeldRoles(Deps{
-		Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener, WriterReaches: judgment,
+		Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener, WriterJudge: judgment,
 	}))
 	defer stop()
 	waitFor(t, "the four events' publication", func() bool {
@@ -255,7 +300,7 @@ func TestACommentReachesNoThreadWriterOrDocumentAuthorItsWriterMayNotReach(t *te
 	carols, bobs := writes(restrictedWriter), writes("bob")
 	publisher := &recordingPublisher{}
 	stop := runDeps(t, withHeldRoles(Deps{
-		Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener, WriterReaches: judgment,
+		Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener, WriterJudge: judgment,
 	}))
 	defer stop()
 	waitFor(t, "the six events' publication", func() bool {
@@ -324,7 +369,7 @@ func TestTheClaimantTheRepliedToAuthorAndADocumentsCreditsAreJudgedByTheWriter(t
 	bobs := writes("bob", "00000000-0000-4000-8000-0000000000b1", "00000000-0000-4000-8000-0000000000b2")
 	publisher := &recordingPublisher{}
 	stop := runDeps(t, withHeldRoles(Deps{
-		Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener, WriterReaches: judgment,
+		Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener, WriterJudge: judgment,
 	}))
 	defer stop()
 	waitFor(t, "the six events' publication", func() bool {
@@ -378,9 +423,11 @@ func TestEverySessionAndRoleCopyPassesTheOneJudgment(t *testing.T) {
 		[]model.Actor{{Kind: "session", ID: "author-session"}})
 	message := seedMessage(t, database, "T-1", model.Actor{Kind: "session", ID: "messenger-session"}, "Status?", nil)
 	var asked sync.Map
-	judgment := func(_ context.Context, _ model.Actor, _, _ *string, route model.Route) (bool, error) {
-		asked.Store(route.Kind+":"+route.ID, true)
-		return false, nil
+	judgment := func(context.Context, model.Actor, *string, *string) func(model.Route) (bool, error) {
+		return func(route model.Route) (bool, error) {
+			asked.Store(route.Kind+":"+route.ID, true)
+			return false, nil
+		}
 	}
 	by := model.Actor{Kind: "user", ID: "bob"}
 	var ids []int64
@@ -400,7 +447,7 @@ func TestEverySessionAndRoleCopyPassesTheOneJudgment(t *testing.T) {
 	}
 	publisher := &recordingPublisher{}
 	stop := runDeps(t, withHeldRoles(Deps{
-		Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener, WriterReaches: judgment,
+		Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener, WriterJudge: judgment,
 	}))
 	defer stop()
 	waitFor(t, "every event's publication", func() bool {
@@ -468,6 +515,120 @@ func TestOnlyAddDestinationAppendsADestination(t *testing.T) {
 	}
 }
 
+// The two sessions of the outage case: an agent's, agent-shaped, and a person's own session, whose
+// id holds an '@', which no Legion agent's id does (legionAgentSessionID).
+const (
+	agentSession  = "agent-session"
+	personSession = "carol@desk"
+)
+
+// While the listener does not answer, a copy to a session that may be an agent waits and the
+// event backs off with it still owed, but a copy to a session that can be no Legion agent - a
+// person's own session, whose id the agent registry can hold no entry of - goes, so an outage
+// holds back no copy to a session that is not an agent. agent-session, the live holder of PRIV-1's
+// reviewer, and person.session wrote in a thread of T-1. Carol, a restricted member listed on T-1's
+// project alone, replies there. In the outage, the listener answers 503 until her reply has backed
+// off: it went to person.session and not to agent-session, and is unpublished; once the listener
+// answers, the reply is published, still with no copy to agent-session, which carol may not reach.
+// The control, with the listener answering throughout: the reply is published at its first
+// attempt, to person.session and not to agent-session, as before.
+func TestAListenerOutageHoldsBackOnlyTheCopiesToSessionsThatMayBeAgents(t *testing.T) {
+	t.Parallel()
+	for _, outage := range []bool{true, false} {
+		t.Run(map[bool]string{true: "a listener outage", false: "the listener answering"}[outage], func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			broker := events.NewBroker()
+			seedIssue(t, database, "T-1", nil)
+			seedPrivateProject(t, database, broker)
+			listener := newAgentListener(t, map[string][]string{agentSession: {privateReviewer}})
+			listener.down.Store(outage)
+			root := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: personSession}, "Root.", nil)
+			seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: agentSession}, "The agent's reply.", &root)
+			carol := model.Actor{Kind: "user", ID: restrictedWriter}
+			reply := seedComment(t, database, "T-1", carol, "Carol's reply.", &root)
+			comment := appendEvent(t, database, broker, model.Event{
+				IssueKey: new("T-1"), Type: "comment.created", Notify: true, Actor: carol,
+				Payload: map[string]any{"id": reply, "reply_to": root, "body": "Carol's reply."},
+			}).ID
+			judgment := reachJudgment(t, database, broker, listener.url)
+			publisher := &recordingPublisher{}
+			stop := runDeps(t, withHeldRoles(Deps{
+				Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener, WriterJudge: judgment,
+			}))
+			defer stop()
+			if outage {
+				waitFor(t, "the reply's first attempt", func() bool {
+					var attempts int
+					var published bool
+					if err := database.Pool.QueryRow(context.Background(),
+						`select attempt_count, published_at is not null from events where id = $1`, comment).Scan(&attempts, &published); err != nil {
+						t.Fatalf("read the reply's attempts: %v", err)
+					}
+					return attempts > 0 || published
+				})
+				topics := topicsOfEvent(publisher, comment)
+				if published := publishedAt(t, database, comment); published != nil || !toSession(topics, personSession) || toSession(topics, agentSession) {
+					t.Fatalf("in the outage the reply was published at %v to %v, want it backed off, sent to %s and not to %s", published, topics, personSession, agentSession)
+				}
+				listener.down.Store(false)
+			}
+			waitFor(t, "the reply's publication", func() bool { return publishedAt(t, database, comment) != nil })
+			if topics := topicsOfEvent(publisher, comment); !toSession(topics, personSession) || toSession(topics, agentSession) {
+				t.Fatalf("the reply went to %v, want %s and not %s", topics, personSession, agentSession)
+			}
+		})
+	}
+}
+
+// The judgment of an event's copies reads the listener once, however many sessions they go to:
+// bob's reply in a thread four sessions wrote in, each live in the listener's list, reaches all
+// four, and the listener was read once for them - its list of sessions (GET /v1/sessions), which the
+// route roster keeps - with no read of any one session's record (GET /v1/registry/<id>).
+func TestAnEventsSessionCopiesCostOneListenerRead(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	seedPrivateProject(t, database, broker)
+	writers := []string{"writer-a", "writer-b", "writer-c", "writer-d"}
+	roles := map[string][]string{}
+	for _, writer := range writers {
+		roles[writer] = nil
+	}
+	listener := newAgentListener(t, roles)
+	root := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: writers[0]}, "Root.", nil)
+	for _, writer := range writers[1:] {
+		seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: writer}, writer+"'s reply.", &root)
+	}
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	reply := seedComment(t, database, "T-1", bob, "Bob's reply.", &root)
+	comment := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("T-1"), Type: "comment.created", Notify: true, Actor: bob,
+		Payload: map[string]any{"id": reply, "reply_to": root, "body": "Bob's reply."},
+	}).ID
+	judgment := reachJudgment(t, database, broker, listener.url)
+	listReads, sessionReads := listener.listReads.Load(), listener.sessionReads.Load()
+	publisher := &recordingPublisher{}
+	stop := runDeps(t, withHeldRoles(Deps{
+		Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener, WriterJudge: judgment,
+	}))
+	defer stop()
+	waitFor(t, "the reply's publication", func() bool { return publishedAt(t, database, comment) != nil })
+	topics := topicsOfEvent(publisher, comment)
+	for _, writer := range writers {
+		if !toSession(topics, writer) {
+			t.Errorf("bob's reply went to %v, want %s's subject among them", topics, writer)
+		}
+	}
+	if reads := listener.sessionReads.Load() - sessionReads; reads != 0 {
+		t.Errorf("the judgment read %d sessions' records one by one, want none", reads)
+	}
+	if reads := listener.listReads.Load() - listReads; reads > 1 {
+		t.Errorf("the judgment read the listener's list %d times for one event, want at most once", reads)
+	}
+}
+
 // A judgment of a writer's reach that fails holds the event back with its copy through the route
 // still owed, as a failed read does, and the copy goes once a later attempt's judgment answers: it
 // is never read as "not reached", which would drop the copy for good. T-1 is routed to the
@@ -482,11 +643,13 @@ func TestAJudgmentThatFailsHoldsTheEventWithItsCopyStillOwed(t *testing.T) {
 	route := "role:" + privateReviewer
 	seedIssue(t, database, "T-1", &route)
 	var answers atomic.Bool
-	judgment := func(context.Context, model.Actor, *string, *string, model.Route) (bool, error) {
-		if !answers.Load() {
-			return false, errors.New("the listener did not answer")
+	judgment := func(context.Context, model.Actor, *string, *string) func(model.Route) (bool, error) {
+		return func(model.Route) (bool, error) {
+			if !answers.Load() {
+				return false, errors.New("the listener did not answer")
+			}
+			return true, nil
 		}
-		return true, nil
 	}
 	comment := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "comment.created", Notify: true, Actor: model.Actor{Kind: "user", ID: "bob"},
@@ -494,7 +657,7 @@ func TestAJudgmentThatFailsHoldsTheEventWithItsCopyStillOwed(t *testing.T) {
 	}).ID
 	publisher := &recordingPublisher{}
 	stop := runDeps(t, withHeldRoles(Deps{
-		Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener, WriterReaches: judgment,
+		Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener, WriterJudge: judgment,
 	}))
 	defer stop()
 	waitFor(t, "the comment's first attempt", func() bool {
