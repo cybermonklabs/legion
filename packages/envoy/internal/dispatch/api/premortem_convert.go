@@ -667,11 +667,6 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 	return checks, owed, nil
 }
 
-// errPremortemPlanChanged abandons an open whose unlocked discovery is no longer
-// the set the owner locks protect. Only this error requests a fresh transaction;
-// an unplanned batch is a programming error, not a retry signal.
-var errPremortemPlanChanged = errors.New("the pre-mortem conversion plan changed before its owner locks were taken")
-
 type premortemConversionPlan struct {
 	source      premortemSource
 	document    premortem
@@ -774,32 +769,34 @@ func (p *premortemConversionPlan) revalidatePreventions(ctx context.Context, tx 
 	if !slices.EqualFunc(p.retractions, current, func(a, b graphstore.Tuple) bool {
 		return a.FromKind == b.FromKind && a.FromID == b.FromID && a.ToKind == b.ToKind && a.ToID == b.ToID
 	}) {
-		return errPremortemPlanChanged
+		return graphstore.ErrStatePlanChanged
 	}
 	return nil
 }
 
-// premortemConversionAttempts counts the initial transaction and any replanned attempts.
-const premortemConversionAttempts = 3
-
-// RunPremortemConversion is the shared entry for the route and the command. It
-// owns one READ COMMITTED transaction per attempt, up to three attempts in all,
-// retrying only changed discovery in a fresh transaction, never by widening an
-// already-open plan. A dry run executes every write in a top-level store-owned
-// rollback-only transaction, rolls it back and returns no event. A successful
-// non-dry attempt commits before returning its events for publication.
+// RunPremortemConversion is the shared entry for the route and the command. It owns one READ
+// COMMITTED transaction per attempt, up to statePlanAttempts attempts in all (replanned), retrying
+// only changed discovery in a fresh transaction, never by widening an already-open plan, and
+// answers errStateContended, 409 STATE_CONTENDED with Retry-After: 1, when every attempt met a
+// changed plan. A dry run executes every write in a top-level store-owned rollback-only
+// transaction, rolls it back and returns no event. A successful non-dry attempt commits before
+// returning its events for publication.
 func RunPremortemConversion(ctx context.Context, pool *store.Pool, proving, recorded model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
 	if dryRun {
 		ctx = store.WithRollbackOnly(ctx)
 	}
-	// Only changed discovery retries, within this total number of attempts.
-	for range premortemConversionAttempts {
-		report, events, err := runPremortemAttempt(ctx, pool, proving, recorded, key, slug, entries, dryRun)
-		if !errors.Is(err, errPremortemPlanChanged) {
-			return report, events, err
-		}
+	type conversion struct {
+		report PremortemReport
+		events []model.Event
 	}
-	return PremortemReport{}, nil, errPremortemPlanChanged
+	done, err := replanned(func() (conversion, error) {
+		report, events, err := runPremortemAttempt(ctx, pool, proving, recorded, key, slug, entries, dryRun)
+		return conversion{report: report, events: events}, err
+	})
+	if err != nil {
+		return PremortemReport{}, nil, err
+	}
+	return done.report, done.events, nil
 }
 
 func runPremortemAttempt(ctx context.Context, pool *store.Pool, proving, recorded model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
@@ -887,7 +884,7 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 	}
 	if source.id != plan.source.id || source.version != plan.source.version ||
 		source.retired != plan.source.retired || source.markdown != plan.source.markdown {
-		return PremortemReport{}, nil, errPremortemPlanChanged
+		return PremortemReport{}, nil, graphstore.ErrStatePlanChanged
 	}
 	if err := plan.revalidatePreventions(ctx, tx, recorded); err != nil {
 		return PremortemReport{}, nil, err

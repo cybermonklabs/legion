@@ -699,6 +699,48 @@ func (p *premortemPlanTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn
 	return ctx
 }
 
+// premortemEveryAttemptTrace runs change before the first owner lock of every attempt of a
+// conversion, each attempt being a transaction of its own begun under the conversion's context,
+// so each attempt's locked reread meets a changed plan. change runs on the conversion's own
+// goroutine, before the attempt holds any lock, as premortemPlanTrace.beforeLock does.
+type premortemEveryAttemptTrace struct {
+	mu       sync.Mutex
+	armed    bool
+	attempts int
+	change   func()
+}
+
+func (p *premortemEveryAttemptTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(premortemProofContext{}) == nil {
+		return ctx
+	}
+	p.mu.Lock()
+	var change func()
+	switch {
+	case strings.HasPrefix(strings.ToLower(strings.TrimSpace(data.SQL)), "begin"):
+		p.armed = true
+	case p.armed && strings.Contains(data.SQL, "public.owner_lock("):
+		p.armed = false
+		p.attempts++
+		change = p.change
+	}
+	p.mu.Unlock()
+	if change != nil {
+		change()
+	}
+	return ctx
+}
+
+func (p *premortemEveryAttemptTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
+}
+
+// attempted is how many attempts reached their first owner lock.
+func (p *premortemEveryAttemptTrace) attempted() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.attempts
+}
+
 func premortemProofStore(t *testing.T, rig premortemRig, trace *premortemPlanTrace) (*store.Store, uint32) {
 	t.Helper()
 	database := storetest.TracedStore(t, storetest.SingleConnection(t, rig.database), trace)
@@ -1058,6 +1100,43 @@ func TestAConversionPlansItsWholeTransactionBeforeItsFirstLock(t *testing.T) {
 			t.Fatalf("aborted and replanned conversion left %d identities: %v", committed, err)
 		}
 		requirePremortemIdentity(t, rig, report, "system:premortem-convert", snapshot.opens[1])
+	})
+	// A plan that changes in every attempt answers 409 STATE_CONTENDED with Retry-After: 1 and
+	// writes nothing, as the state route and the document removal do (replanned).
+	t.Run("retracted-risks-change-in-every-attempt", func(t *testing.T) {
+		rig := newPremortemRig(t)
+		held := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "premortem-with-a-check.md",
+			rig.capture.Document.Markdown+"\n:::check{#pm9}\nThe conversion retires this check.\n:::\n")
+		rig.slug, rig.refKey, rig.documentID = held.Artifact.Slug, held.Artifact.RefKey, held.Artifact.ID
+		check := refs.BlockRef("dispatch://"+rig.issue+"/artifact/"+rig.slug, "pm9")
+		lens := rig.invoke(rig.spec, graphstore.LensKindPreMortem, "alice", map[string]any{"verdict": "An existing risk."})
+		trace := &premortemEveryAttemptTrace{change: func() {
+			response := rig.post("/risks", map[string]any{
+				"lens": lens.Address, "heading": "Added after the unlocked read", "early_warning": "The plan changes.",
+				"prevention": "Read the risks again under the owner lock.", "prevented_by": check,
+			}, "alice")
+			if response.Code != http.StatusCreated {
+				t.Errorf("add the concurrent risk: status=%d body=%s", response.Code, response.Body.String())
+			}
+		}}
+		deps := rig.deps
+		deps.Store = storetest.TracedStore(t, rig.database, trace)
+		handler, _ := oneConnectionHandler(t, deps)
+		request := newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+rig.issue+"/artifacts/"+rig.slug+"/premortem-convert",
+			map[string]any{"prevented_by": rig.premortemMap()}, "alice")
+		request = request.WithContext(context.WithValue(request.Context(), premortemProofContext{}, true))
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		requireStateContended(t, response)
+		if attempts := trace.attempted(); attempts != statePlanAttempts {
+			t.Fatalf("the conversion made %d attempts; want %d", attempts, statePlanAttempts)
+		}
+		if retirements := rig.retirements(rig.documentID); len(retirements) != 0 {
+			t.Fatalf("the refused conversion left the document.retired events %v; want none", retirements)
+		}
+		if moved := rig.current(graphstore.KindArtifact, rig.refKey, graphstore.TupleMovedTo); len(moved) != 0 {
+			t.Fatalf("the refused conversion moved the document's address to %v; want nowhere", moved)
+		}
 	})
 	for _, surface := range []string{"route", "command"} {
 		t.Run(surface, func(t *testing.T) {

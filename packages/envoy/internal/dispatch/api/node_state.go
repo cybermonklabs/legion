@@ -293,10 +293,26 @@ type nodeStateRule struct {
 // statePlanAttempts counts the initial transaction and any replanned attempts.
 const statePlanAttempts = 3
 
-// The subtree changed in every attempt; no partial cascade may commit.
+// What the write planned changed in every attempt; no partial write may commit.
 var errStateContended error = &apiError{
 	code: apicode.StateContended, retryAfter: 1,
-	message: "the node's part_of subtree kept changing across the server's attempts. Nothing was written. Read the subtree again. Retry under a new Idempotency-Key.",
+	message: "the nodes the write planned kept changing across the server's attempts. Nothing was written. Read them again. Retry under a new Idempotency-Key.",
+}
+
+// replanned runs attempt, each call in a transaction of its own that commits or rolls back before
+// it returns, until a call answers anything but a changed plan (graphstore.ErrStatePlanChanged), up
+// to statePlanAttempts calls in all. When every call met a changed plan it answers
+// errStateContended: 409 STATE_CONTENDED with Retry-After: 1 and nothing written. The state route,
+// the document removal and the pre-mortem conversion replan through it.
+func replanned[T any](attempt func() (T, error)) (T, error) {
+	for range statePlanAttempts {
+		result, err := attempt()
+		if !errors.Is(err, graphstore.ErrStatePlanChanged) {
+			return result, err
+		}
+	}
+	var none T
+	return none, errStateContended
 }
 
 // writeNodeStateAs is the one body of POST /api/v1/issues/{key}/nodes/{id}/state and of its
@@ -338,19 +354,14 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		return
 	}
 	ctx, key, id := r.Context(), r.PathValue("key"), r.PathValue("id")
-	for range statePlanAttempts {
-		result, err := s.writeNodeStateAttempt(ctx, proving, writer, key, id, asked, rule)
-		if errors.Is(err, graphstore.ErrStatePlanChanged) {
-			continue
-		}
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		WriteJSON(w, http.StatusOK, result)
+	result, err := replanned(func() (nodeStateWritten, error) {
+		return s.writeNodeStateAttempt(ctx, proving, writer, key, id, asked, rule)
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeHandlerError(w, r, errStateContended)
+	WriteJSON(w, http.StatusOK, result)
 }
 
 // writeNodeStateAttempt owns one transaction and returns only after it commits or

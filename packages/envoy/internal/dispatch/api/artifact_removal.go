@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -221,28 +220,28 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	for range statePlanAttempts {
+	type removal struct {
+		artifact string
+		event    model.Event
+	}
+	done, err := replanned(func() (removal, error) {
 		removed, event, err := s.removeArtifactAttempt(r.Context(), r.PathValue("id"), actor)
-		if errors.Is(err, graphstore.ErrStatePlanChanged) {
-			continue
-		}
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if removed != "" {
-			s.publish(r.Context(), event)
-			// The eviction outlives the request: a caller that hung up still leaves no room open on
-			// a row that has gone. A room this server could not close is logged, not answered: the
-			// document is removed, which is what the caller asked for and what every later read sees.
-			if err := s.deps.Docs.Evict(context.WithoutCancel(r.Context()), removed); err != nil {
-				slog.Error("dispatch: close the editor room of a removed document", "artifact", removed, "error", err)
-			}
-		}
-		w.WriteHeader(http.StatusNoContent)
+		return removal{artifact: removed, event: event}, err
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeHandlerError(w, r, errStateContended)
+	if done.artifact != "" {
+		s.publish(r.Context(), done.event)
+		// The eviction outlives the request: a caller that hung up still leaves no room open on
+		// a row that has gone. A room this server could not close is logged, not answered: the
+		// document is removed, which is what the caller asked for and what every later read sees.
+		if err := s.deps.Docs.Evict(context.WithoutCancel(r.Context()), done.artifact); err != nil {
+			slog.Error("dispatch: close the editor room of a removed document", "artifact", done.artifact, "error", err)
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // removeArtifactAttempt owns one removal transaction. It answers the removed document's id and its
