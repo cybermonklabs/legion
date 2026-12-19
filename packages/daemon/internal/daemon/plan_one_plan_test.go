@@ -359,8 +359,8 @@ func (r *ownerStepsRig) standsAsItWas(after, task, before string) {
 
 // The one plan of an issue, through the whole daemon over a real Dispatch of this tree. Four
 // issues are walked. D, E and F run on a project whose default steps start with the planner, and
-// G on one whose default steps name no planner. (Issue C, which ran stored joined default steps,
-// went with #9565's join tests while joins are refused; p-joins restores it.)
+// G on one whose default steps name no planner. (The walk has no issue C, which ran joined default
+// steps: plans refuse joins.)
 //
 // Issue D runs an owner's plan whose task a names the planner as a step. The planner writes two
 // task blocks under a. While the implementer works, the owner gives a version that changes only

@@ -11,9 +11,8 @@ import (
 )
 
 // The guard of a next change is the engine's startChangeIfDue (next_change.go), and no rule of it is
-// the workflow core's (INFRA-3570 row 6, Main's decision of 2026-12-16: ChangeGuard leaves the Lean
-// copy). Three conditions hold the change, each read here on its own, through each path that still
-// asks the guard while a reason waits:
+// the workflow core's (ChangeGuard is not in the Lean copy). Three conditions hold the change, each
+// read here on its own, through each path that still asks the guard while a reason waits:
 //
 //   - an open run of the issue, of any generation (next_change.go:701-709);
 //   - an issue out of the workflow (record.InWorkflow, next_change.go:677);
@@ -119,8 +118,8 @@ func parkWaitRoot(t *testing.T, rig *waitRig) {
 }
 
 // A run still open an hour after the merge holds the next change: changeDue's hour, which starts
-// the change when the merger's completion never comes, no longer starts it while a run of the
-// issue is open (the parent's ruling of 2026-12-16 on INFRA-3570 row 6: no exception for any run).
+// the change when the merger's completion never comes, does not start it while a run of the issue
+// is open (no exception for any run).
 // The merge itself ends the merger's run, its completion still owed (MergerCompletionOwed), so
 // the run that stays open is the retro beside the merge: LEGION-208 runs to merging and merges,
 // and its merger never completes and its retro never reports. The read of a failed check an hour

@@ -36,9 +36,9 @@ func stepPlace(n int) record.TaskPlace { return record.TaskPlace{Kind: record.Pl
 // where the daemon started the role and the role's run has reported nothing (the workflow core's leftItsPhase): on the
 // default plan, today's line, which an issue that ran with no plan rows takes at the upgrade
 // (seedAt), the tester's findings after the daemon moved the issue on without it.
-// The route judged its entry on a read before the fact's lock; the workflow judges it again on the
-// run of the role's entry its own transaction reads (entryRunOn), with the route's one rule
-// (intake.EntryFence). Here, on today's line, the tester's turn took the task of entry `first`; a
+// The route read its entry before the fact's lock, and the fact carries it; the workflow core
+// judges it on the runs the fact's transaction reads, by rule 8 of its report. Here, on today's
+// line, the tester's turn took the task of entry `first`; a
 // move back the tester did not make sent the work back, the implementer's completion handed
 // testing to the tester again on entry `second`, and a second such move sent the work back before
 // that run reported. The tester's completion of entry `first` is refused
@@ -100,10 +100,10 @@ func TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused(t *testing.T) {
 	}
 }
 
-// The completion route judges the entry a completion is of on its own read, before the fact's
-// lock (api's answerCompletion); the workflow judges it again on the run of the role's entry its
-// own transaction reads (entryRunOn), with the route's one rule (intake.EntryFence), so a
-// completion of an entry raised in between moves nothing. Here, on the plan `implementer tester
+// The completion route reads the entry a completion is of before the fact's lock (api's
+// answerCompletion), and the fact carries it; the workflow core judges it on the runs the fact's
+// transaction reads, by rule 8 of its report, so a completion of an entry raised in between moves
+// nothing. Here, on the plan `implementer tester
 // reviewer`, the route read the tester's entry `first` and passed the completion; then, while that
 // turn still ran, the tester's step was entered again on entry `second`, in one of two ways.
 // Forward: a move back the tester did not make sent the work back to implementing, and the

@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/leanlink"
 )
 
-// The planted faults of R7's alert point (version of 2026-12-19), each refuted by alert_once and
+// The planted faults of R7's alert point, each refuted by alert_once and
 // each with a control the copy meets.
 const (
 	tellController = "Daemon.Faults.TellControllerAtAlert."

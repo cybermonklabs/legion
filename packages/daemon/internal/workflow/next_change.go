@@ -76,7 +76,7 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 // open beside the change until its bound. That end serves one case alone: a run_retros row open
 // with no open run of its step. A retro this release opens starts its step's run as it opens
 // (openRetroOn), the settle ends no retro's run while that retro is open, and the change starts
-// only once no run of the issue is open (startChangeIfDue, INFRA-3570 R22), so such a retro has
+// only once no run of the issue is open (startChangeIfDue), so such a retro has
 // ended before the start.
 //
 // It raises the issue's own generation and never its tree's, so a root's next change keeps each
@@ -714,7 +714,7 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 // In verifying, where the merger's completion is what holds the change, the checks are read again
 // when the hour after the merge falls due, so the change starts then with no other event.
 //
-// The change starts exactly when no run of the issue is open, and only then (INFRA-3570 R22): every
+// The change starts exactly when no run of the issue is open, and only then: every
 // run the record holds open, of any generation (record.Store.OpenRuns), the run of an earlier
 // generation whose task the plan in force no longer holds among them, as the workflow core reads
 // them. No task holds the change: a task that waits on its inputs, or on a declared wait, has no
@@ -723,12 +723,11 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 // other event. An issue that does not stand in verifying starts no change: no change is due before
 // the merge of the reviewed work (changeDue, D7), and in a plan of several tasks a task whose step
 // waits for the join of its needs has no open run, so a change started outside verifying would
-// replace the plan in force in the middle of its work (Main's ruling of 2026-12-16, INFRA-3570: the
-// start in any phase served only the core's record_defect, which is gone). An issue out of the
+// replace the plan in force in the middle of its work (the start in any phase served only the
+// core's record_defect, which is gone). An issue out of the
 // workflow starts no change either (InWorkflow: a status a person or the controller parks or
 // closes with, or the phase done), even while it still stands in verifying. The guard is the
-// engine's alone: the workflow core holds no rule of it (INFRA-3570, Main's decision of
-// 2026-12-16).
+// engine's alone: the workflow core holds no rule of it.
 //
 // In a tree that lingers the reason is recorded and no change starts: it waits until the tree runs
 // again (D10). An issue whose change is already open is refused by StartNextChange's one guard,

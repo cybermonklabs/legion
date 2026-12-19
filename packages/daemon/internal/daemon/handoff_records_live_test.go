@@ -1336,7 +1336,7 @@ func (d *handoffDispatch) issue(key string) handoffDispatchIssue {
 }
 
 // handoffRecord is a handoff as Dispatch's routes answer it. StepSession is the step's session a
-// record the issue's daemon wrote as itself names (#9774's step_session), "" on a session's own.
+// record the issue's daemon wrote as itself names (Dispatch's step_session), "" on a session's own.
 type handoffRecord struct {
 	ID          string `json:"id"`
 	IssueKey    string `json:"issue_key"`

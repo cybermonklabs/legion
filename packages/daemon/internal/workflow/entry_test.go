@@ -38,8 +38,8 @@ var seededRaisedAt = time.Date(2026, 9, 20, 0, 0, 0, 0, time.UTC)
 // (record.RunEntry, record.Run.StartedAt), and carries the number on the start's payload, all in
 // the transition's own transaction. The issue's run cannot do this work: one run holds every phase
 // entry, so the testing phase the tester is given after a failed round and an implementing pass
-// has to be told from the testing phase before it by something the run does not carry
-// (intake.EntryFence).
+// has to be told from the testing phase before it by something the run does not carry (the
+// entry, which rule 8 of the workflow core's report reads at a completion).
 //
 // Entering one phase twice is the case that proves the number is raised rather than set: the
 // implementer is started in implementing, completes, and is started there again, which leaves its
@@ -264,10 +264,9 @@ func TestThePromotionsStartRaisesTheEntryAndWritesItsTask(t *testing.T) {
 }
 
 // The entry a start raises carries the move that raised it: whether that start was a move back
-// to an earlier phase. One rule reads it, the entry fence (intake.EntryFence), which the
-// completion route judges and the workflow's handoff again (record.RunEntry.MovedBack), and
-// nothing else of the record can answer it: Pass rises on every move back and a phase is never
-// re-entered without one, so no count tells it.
+// to an earlier phase. One rule reads it, rule 8 of the workflow core's report, at a completion
+// (record.RunEntry.MovedBack), and nothing else of the record can answer it: Pass rises on every
+// move back and a phase is never re-entered without one, so no count tells it.
 //
 // Both readings are written, never only the true one: a role whose standing entry a move back
 // raised is handed a forward move's entry next, and a value carried over would make the fence

@@ -215,8 +215,8 @@ type runnerControl struct {
 	caught error
 }
 
-// TestRunnerKeepsObligations shows each clause of R8's runner contract (dispatch://INFRA-6532/spec,
-// R8 and R10) on the production composed runner (workflowcore.Runner over a new store and engine)
+// TestRunnerKeepsObligations shows each clause of R8's runner contract (the runner spec's R8 and
+// R10) on the production composed runner (workflowcore.Runner over a new store and engine)
 // at the largest delays the default allowances permit: each point event r after its point, a
 // result n after its send, and a start's result at the end of its stage, s/2 after its send. The
 // obligation is the one the planner's report opens, the implementer's owed task.
@@ -322,7 +322,7 @@ func TestRunnerKeepsObligations(t *testing.T) {
 // refusedCommitKeeps is the refused commit: the work point's event, r after the work point, whose
 // commit the store refuses once the whole apply ran. The refused commit changes nothing of the
 // obligation, and the lane's retry of the point's row, due on the outbox's own backoff after the
-// failed run (fault.Backoff, decision D8 of INFRA-3570's plan for the runner's due times), applies
+// failed run (fault.Backoff), applies
 // the event once, at its own runner time: the core's step, then the owner told. f.lose runs once
 // the store refused the commit.
 func refusedCommitKeeps(r *rig, report workflow.Report, f *runnerFault) error {
@@ -740,8 +740,8 @@ func (p obligationPoint) key() string { return fmt.Sprintf("point:LEGION:%d", p.
 
 // soleSweep is the latest runner time inside the runner's allowance after points[i] at which it alone
 // of points is due: r after it, or 1 ms before the next point where that comes sooner. The alert
-// point is r before the outage point (INFRA-6532 R7, version of 2026-12-19: the deadline minus 2r
-// and minus r), so r after the alert point the outage point is due as well.
+// point is r before the outage point (R7: the deadline minus 2r and minus r), so r after the alert
+// point the outage point is due as well.
 func soleSweep(points []obligationPoint, i int) core.Time {
 	at := points[i].Due + limits.Runner
 	if i+1 < len(points) && points[i+1].Due <= at {

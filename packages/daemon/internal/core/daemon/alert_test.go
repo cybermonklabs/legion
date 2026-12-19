@@ -11,8 +11,8 @@ import (
 // stepFn is a step of the table: StepTable, or a planted fault of it.
 type stepFn func(daemon.Limits, daemon.Table, daemon.TableEvent) (daemon.Table, []daemon.TableEffect)
 
-// alertBreaks is how a run of step from start breaks R7's alert point (INFRA-6532 R7, version of
-// 2026-12-19), as the Lean copy's alert_once states it: a step tells the controller; an alert names a
+// alertBreaks is how a run of step from start breaks R7's alert point, as the Lean copy's
+// alert_once states it: a step tells the controller; an alert names a
 // recipient, or answers anything but the alert point event of an open entry not yet alerted, at or
 // after that point; or an entry open at its alert point event is alerted other than once in the run.
 func alertBreaks(step stepFn, l daemon.Limits, start daemon.Table, evs []daemon.TableEvent) []string {

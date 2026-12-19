@@ -68,7 +68,7 @@ func TestWorkPastReviewAtTheReleaseKeepsItsOldRule(t *testing.T) {
 	// Entering acceptance does not launch the architect. Queue its resumed task as the old
 	// engine does when it resumes a phase worker, so this issue too has a start at the release.
 	// The start is made in a fact and settled as a fact's application settles it: the engine hands
-	// a promoted start to the workflow core, which makes it at the fact's settle (INFRA-3570 S2).
+	// a promoted start to the workflow core, which makes it at the fact's settle.
 	acceptingIssue := issue(t, pool, accepting)
 	if err := store.Transact(old.engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
 		s, err := old.engine.PromotedScope(ctx, tx, acceptingIssue, claim.RoleArchitect)

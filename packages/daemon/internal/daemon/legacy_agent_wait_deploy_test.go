@@ -77,10 +77,10 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 // (LEGION-208/y/1/tester/agent-wait) that the project's table holds open at generation 1. x's tester
 // passes, which frees k, and y's step starts once.
 //
-// The fault it catches is a deploy after which the core holds no wait of y's (at 3b148a7a: no
-// migration converts such a wait, so y's mark stays 0 and the loader gives it as a waiter of episode
-// 0, which the settle's adoption hands the core only at a later fact; its control: the deploy with
-// the conversion taken out, under which the loader skips the row and y waits for ever).
+// The fault it catches is a deploy after which the core holds no wait of y's (no migration converts
+// such a wait, so y's mark stays 0 and the loader gives it as a waiter of episode 0, which a settle
+// that adopts waits hands the core only at a later fact; its control: the deploy with the conversion
+// taken out, under which the loader skips the row and y waits for ever).
 func TestALegacyWaitForAnAgentIsHeldOverTheDeployAndStartsOnceItsAgentIsFree(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

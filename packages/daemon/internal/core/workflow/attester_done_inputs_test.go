@@ -6,14 +6,12 @@ import (
 	"testing"
 )
 
-// The owner's rule (INFRA-3570, dispatch://INFRA-3570/comment/c5c37192-a3bf-4594-aa61-2d77375fa3c1
-// and dispatch://INFRA-3570/comment/55f56ed3-548c-4b43-b08d-b4ed7da355a1): a failed attestation is
-// revoked on the implementation task it attested, and that task goes back to its implementer by
-// the ordinary path. A tester's or reviewer's failure returns each input it names whose steps
-// passed, done or not, to its last implementation step, and the attester waits for attestation.
-// An input whose work is already on main (its own pull request merged) stays, since no return of
-// it can carry a fix; a failure that names only such inputs is main's, and is refused
-// FAILED_INPUTS_ON_MAIN.
+// A failed attestation is revoked on the implementation task it attested, and that task goes back
+// to its implementer by the ordinary path. A tester's or reviewer's failure returns each input it
+// names whose steps passed, done or not, to its last implementation step, and the attester waits
+// for attestation. An input whose work is already on main (its own pull request merged) stays,
+// since no return of it can carry a fix; a failure that names only such inputs is main's, and is
+// refused FAILED_INPUTS_ON_MAIN.
 
 // doneInput is task id, done at head after its one implementation step.
 func doneInput(id, claim, head string) Task {
@@ -243,17 +241,16 @@ func TestAFailureOfInputsPartlyOnMainRevokesTheRest(t *testing.T) {
 	}
 }
 
-// Main's ruling of 2026-12-16 11:25Z (INFRA-3570): a failure of a task that implements nothing, at
-// a step that attests inputs, where no failed input of the run's entry and join attempt is on
-// record, claims nothing either, and falls to returnPlace as a failure of done inputs does: the
-// step the report names, else the failing step itself, which runs again. The fixtures are CHECK's
-// kernel-checked witnesses Witnesses/NoFailedInputs (INFRA-6532): the evidence of each named input
-// comes from attempt 2 of the attester's join, later than the failing run's, so putAttestation
-// keeps it and the failure records no failed input.
+// A failure of a task that implements nothing, at a step that attests inputs, where no failed input
+// of the run's entry and join attempt is on record, claims nothing either, and falls to returnPlace
+// as a failure of done inputs does: the step the report names, else the failing step itself, which
+// runs again. The fixtures are CHECK's kernel-checked witnesses Witnesses/NoFailedInputs: the
+// evidence of each named input comes from attempt 2 of the attester's join, later than the failing
+// run's, so putAttestation keeps it and the failure records no failed input.
 //
-// Before the rule (Faults/EmptyFailedStays) returnAttested claimed such a failure and returned
-// nothing: the failed run ended returning nowhere, no start was owed, and no later Settle,
-// SettleStart or Restart moved the task again. Both tests below are red there.
+// The planted fault Faults/EmptyFailedStays claims such a failure in returnAttested and returns
+// nothing: the failed run ends returning nowhere, no start is owed, and no later Settle,
+// SettleStart or Restart moves the task again. Both tests below are red there.
 
 // laterPass is the pass of input by attester at position, from attempt 2 of the attester's join,
 // read at readHead.

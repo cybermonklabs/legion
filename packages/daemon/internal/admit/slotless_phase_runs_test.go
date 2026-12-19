@@ -36,7 +36,7 @@ func slotlessRoot(t *testing.T, pool *pgxpool.Pool, key string, stands phase.Pha
 // runStart finishes the oldest supervise start row of issue, as that row's lifecycle lane does
 // once it has delivered the task, and tells the workflow core the start reached its claim where the
 // row carries the core's owed effect, as the lane's delivery does (the daemon's owedDelivered): every
-// start of a step is the core's to owe (INFRA-3570 S2), and an owe nothing reports delivered stays
+// start of a step is the core's to owe, and an owe nothing reports delivered stays
 // owed, so the core answers a later start of the task at that place "already owed". A lane runs one
 // row of an issue at a time, oldest first (record.Store's outboxInOrder), so a reading of what the
 // next start may do runs the start before it first. The delivery takes the fact lock, as a fact's

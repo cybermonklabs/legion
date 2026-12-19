@@ -4282,7 +4282,7 @@ func (r *outbox) awaitFirstMessageTurn(row record.OutboxRow, issue string, token
 // the core still owes it until the outbox reports it (the core's queue: an owe leaves by delivery,
 // a report or a withdrawal), and a later start of the same task at that place, role and claim (a
 // re-admission's start of a mid-phase member, admit's startMidPhaseMembers) would be answered
-// "already owed" and lost (INFRA-3570 S2). The core has one event by which the outbox closes an owe,
+// "already owed" and lost. The core has one event by which the outbox closes an owe,
 // delivered, so it is the one sent; a row that reached its claim reports delivery only where the
 // claim has the task (supervise's own report), and none of these rows did. A row that carries no
 // owed effect tells the core nothing.
@@ -4768,11 +4768,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// what says the task is still the work to do once the delivery has outlived its id. The
 		// row's entry travels with it too, the number the start's own transaction raised on the
 		// role's phases row (record.PhaseRow.Entry): it is what the completion this task's turn
-		// reports is held to (intake.EntryFence), and what says a later row carrying the same
-		// entry queues no second task of it (supervise.Claim.GivenEntryOf). The row's role travels
-		// with the entry (supervise.RequestDeliver.Role), since entries are numbered per role and
-		// the claim weighs the entry against what it was given of that role alone: a keyed agent
-		// works the steps of two roles in one claim. A start that hands
+		// reports is held to (rule 8 of the workflow core's report, core/workflow/doc.go), and
+		// what says a later row carrying the same entry queues no second task of it
+		// (supervise.Claim.GivenEntryOf). The row's role travels with the entry
+		// (supervise.RequestDeliver.Role), since entries are numbered per role and the claim
+		// weighs the entry against what it was given of that role alone: a keyed agent works the
+		// steps of two roles in one claim. A start that hands
 		// the role the work of the entry its row already names travels with the mark that
 		// says so (record.SuperviseRequest.ResendEntry), and the claim takes its task though
 		// it was given that entry. A check start's look and check instance travel the same way:

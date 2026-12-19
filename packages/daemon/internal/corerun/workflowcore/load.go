@@ -164,8 +164,8 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 
 // settleSubject is the task whose pull request a Settle loads as the state's (State.PullRequest): a
 // task that waits at its merge's gate (workflow.WaitsAtMergeGate), so that the move into its merge
-// takes a merge already made and owes no merger start (LEGION's decision of 2026-12-17 05:01Z,
-// INFRA-3570; the copy's MergedGate.GatePullLoaded); else a task held for its children.
+// takes a merge already made and owes no merger start (the copy's MergedGate.GatePullLoaded); else a
+// task held for its children.
 func settleSubject(tasks []workflow.Task) (string, bool) {
 	if i := slices.IndexFunc(tasks, workflow.WaitsAtMergeGate); i >= 0 {
 		return tasks[i].ID, true
@@ -392,9 +392,8 @@ func evidenceOf(stored []record.Attestation) []workflow.Attestation {
 // record.StoredPlan.ReadInputs over the generation's evidence), the read compared exactly those
 // inputs, so ReadCompared holds them in key order and ReadComparedKnown is true; otherwise, as for a
 // read that compared other inputs or a record with no such key, they are none and false. The record
-// keeps only the digest (cybermonklabs/legion#9982, record/attestations.go:152-188 at 22fa0ba1), so
-// the loader compares it here, and the core compares ReadCompared with the inputs the task needs at
-// each point of the step.
+// keeps only the digest, so the loader compares it here, and the core compares ReadCompared with the
+// inputs the task needs at each point of the step.
 func readCompared(stored *record.StoredPlan, evidence []record.Attestation, tasks []workflow.Task) {
 	for i := range tasks {
 		row, ok := stored.TaskOf(tasks[i].ID)
@@ -539,9 +538,8 @@ func signOffRows(issue record.Issue, lines []line, signOffs []record.SignOff) []
 // start raised among them), but where a run of the same task, place and role is already read and
 // either has entry 0: that one is the later run. So an entry-0 run is read at its task's place
 // alone, or as the report's own run, and never beside another run of its task, place and role
-// (LEGION's loader contract of 2026-12-17 11:08Z, ruled at 12:11Z: the later run of a task, place and
-// role is current, by the runs' start, and the loader gives it alone). All are at a place of their
-// task's line, in the order of task, place, role and entry.
+// (the later run of a task, place and role is current, by the runs' start, and the loader gives it
+// alone). All are at a place of their task's line, in the order of task, place, role and entry.
 func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, tasks []workflow.Task, token string) ([]workflow.Run, error) {
 	entries, err := c.store.EntryRuns(ctx, tx, []string{issue.Key})
 	if err != nil {

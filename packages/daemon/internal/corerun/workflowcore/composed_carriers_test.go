@@ -53,7 +53,7 @@ func alertsAndMessages(r *rig) (alerts, controllers []record.ControllerNotice, m
 	return alerts, controllers, payloads[record.MessagePost](r, record.OutboxKindDispatchMessage)
 }
 
-// The alert point (R7, version of 2026-12-19: the deadline minus 2r) writes the obligation still
+// The alert point (R7: the deadline minus 2r) writes the obligation still
 // open there on its issue as a Dispatch message and gives the alert route one alert of it, in the
 // same transaction; the controller is told nothing. Dropping either write, or telling the
 // controller instead, fails here.

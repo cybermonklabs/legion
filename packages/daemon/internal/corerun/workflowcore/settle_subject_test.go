@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// LEGION's decision of 2026-12-17 05:01Z (INFRA-3570): a Settle loads the own pull request of a task
+// A Settle loads the own pull request of a task
 // that stands at its merge's gate, so the move into its merge takes a merge already made and owes no
 // merger start. The Lean copy states it as the loader's contract on a Settle's state
 // (Cores/Workflow/MergedGate.lean GatePullLoaded; Faults/MergedGateUnloaded.lean breaks it).

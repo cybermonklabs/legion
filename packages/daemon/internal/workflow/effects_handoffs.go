@@ -436,8 +436,9 @@ func leftByAnother(runs []record.Run, issue, task string, row record.PhaseRow, t
 // architect's start waits for no admission slot, so neither writes through start or started, both
 // of which are a phase worker's. The rule it is held to is enter's own, which is why it is one
 // call and not a second implementation: it is made in the transaction that writes that start. The
-// entry is raised by no move back (record.RunEntry.MovedBack is a worker's): that mark's one reader
-// is the entry fence (intake.EntryFence), and the architect completes nothing there.
+// entry is raised by no move back (record.RunEntry.MovedBack is a worker's): the workflow core reads
+// that mark when it takes a completion (rule 8 of its report), and the architect completes nothing
+// there.
 func (e *Engine) EnterArchitect(ctx context.Context, tx pgx.Tx, root record.Issue, task string, awaiting *record.Awaiting) (int64, error) {
 	scope := noPlanScope(root)
 	entry, _, err := e.enter(ctx, tx, &scope, claim.RoleArchitect, task, "", false, awaiting, taskPull{})

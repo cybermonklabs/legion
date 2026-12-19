@@ -91,7 +91,7 @@ func TestGateRegistrationWithDesignGateOffStartsPlanningAndSeedsApprovalRead(t *
 	// to its document, which moves the issue's step-to-document pairs, so it queues the publication
 	// of that set as well (record.PublishChangedGates). The planner's start is written last: the
 	// engine hands it to the workflow core, which decides it at the fact's settle, after the move's
-	// own rows (INFRA-3570 S2).
+	// own rows.
 	assertOutboxKinds(t, pool, []string{"design_gates_publish", "gate_seed", "notice", "issue_branch", "plan_record", "notice", "supervise"})
 }
 
@@ -126,7 +126,7 @@ func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) 
 	// (Engine.gateOpened). The one notice is the child-status that every child the line starts
 	// tells the architect above it (ChildStartedNotice): the child's move out of admitted tells
 	// nobody (noticeFor). The planner's start comes after that notice: the engine hands it to the
-	// workflow core, which decides it at the fact's settle (INFRA-3570 S2).
+	// workflow core, which decides it at the fact's settle.
 	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
 	var branchIssue string
 	var generation int

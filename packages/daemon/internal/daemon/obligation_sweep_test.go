@@ -227,7 +227,7 @@ func TestADueWorkPointTellsTheOwnerInARunningDaemon(t *testing.T) {
 
 // A work point that comes due while the daemon is stopped is delivered within the runner's
 // allowance (runnerAllowance) of the restarted daemon's start, measured from the outbox's first
-// sweep (decision D7 of INFRA-3570's plan for the runner's due times): that sweep wakes the lane of
+// sweep: that sweep wakes the lane of
 // every row the outbox holds, the point's among them, and the lane runs the row now due. The moment
 // of the first sweep is the first lane the restarted outbox runs (overrides.outboxLaneCount, which
 // the lanes' permits call as each lane starts), and the entry sweep's tick waits a day

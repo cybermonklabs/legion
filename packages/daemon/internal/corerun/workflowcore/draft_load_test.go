@@ -16,8 +16,8 @@ func (draftFlow) WorkingCopyArg(record.Issue, string) string { return "" }
 func (draftFlow) HeadChecks(record.PullRequest) string { return "" }
 
 // The loader gives the core each pull request with its draft flag (record.PullRequest.Draft), so
-// the core leaves a linked draft out of the review round as the engine's mergesInRound does (LEGION
-// 2026-12-17 23:05Z). Control: a pull request that is no draft is given as none.
+// the core leaves a linked draft out of the review round as the engine's mergesInRound does.
+// Control: a pull request that is no draft is given as none.
 func TestTheLoaderGivesThePullRequestsDraftFlag(t *testing.T) {
 	t.Parallel()
 	c := workflowcore.New(nil, draftFlow{})

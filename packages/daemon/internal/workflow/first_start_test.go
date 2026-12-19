@@ -16,8 +16,7 @@ import (
 // start is a start: C stands at its first step, waiting for the join of its needs, with no pass
 // counted, not moved back, and its start does not carry a rejoin's reason ("read the corrected
 // joined inputs"). Main's engine starts it this way: startReady takes each waiting task whose needs
-// are done (workflow/tasks.go:95-104 at 689380f4), and the settle's rejoin takes only a passed
-// attester or one running with no wait (workflow/attestation.go:672-673 at 689380f4). Here
+// are done, and the settle's rejoin takes only a passed attester or one running with no wait. Here
 // startReady is the same and runs after the apply (corerun/workflowcore's runReady, through
 // Engine.StartReady).
 //

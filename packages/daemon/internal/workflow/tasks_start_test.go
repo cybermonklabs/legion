@@ -686,9 +686,9 @@ func TestATodoOnARootHeldForAStoppedTaskOfSeveralWritesItsStatusOverTheTodo(t *t
 // The gate's opening writes its rows in one order for every plan: the branch row, the status of
 // the phase the first task's step puts the issue in, the plan node, the notice of the gate's
 // opening, and the start of that step, which the engine hands to the workflow core and the core
-// decides at the fact's settle, after the move's own rows (INFRA-3570 S2). A root whose Dispatch
-// status is todo opens its gate on a plan of one
-// task, and on a plan of two whose second task needs the first, so one task starts in each.
+// decides at the fact's settle, after the move's own rows. A root whose Dispatch status is todo
+// opens its gate on a plan of one task, and on a plan of two whose second task needs the first, so
+// one task starts in each.
 //
 // The fault it catches is a plan of several that writes its node before the first task's status
 // (its control: the node written before the ready tasks start, which puts plan_record before

@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The tests of the guard of a next change (INFRA-3570 row 6, R22): the next change a defect starts
+// The tests of the guard of a next change (R22): the next change a defect starts
 // starts exactly when no run of its issue is open, of any generation, and only then
 // (startChangeIfDue). A task that waits on its inputs, or whose start waits, holds no change, since
 // it has no open run. When a run of an issue in verifying ends, the start of its next change is

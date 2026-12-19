@@ -17,8 +17,8 @@ import (
 // waits for attestation while X runs. Then X passes at head-x and is done, and the issue settles.
 // A task whose own pull request merged stands as merged at its gate, and the gate opens once every
 // other task is done: after the settle D is past its gate, and no read of head-d is queued, since no
-// read can send merged work back (main's #9982: mergeAttested asks the read only where the task's
-// own pull request has not merged, workflow/attestation.go:863-871 at 689380f4).
+// read can send merged work back (mergeAttested asks the read only where the task's own pull
+// request has not merged).
 //
 // The fault it catches is the workflow core's gate asking the read of a merged task's head
 // (core/workflow/attest.go's mergeAttested): the read's carrier runs the apply's queued starts

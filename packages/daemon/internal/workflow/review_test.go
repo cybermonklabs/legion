@@ -1991,7 +1991,7 @@ func TestATruncatedReviewWithNoRecordIsSetAsideAndLogsTruncation(t *testing.T) {
 
 // A review the reviewer submits through the daemon decides a round only when the head the daemon
 // posted it at (record.SubmittedReview.Head) is the pull request's current head (refusesRound):
-// GitHub rewrites a review's commit_id to that current head (dispatch://INFRA-1557), so the
+// GitHub rewrites a review's commit_id to that current head, so the
 // record is the one thing that says which code the review read, and a force push back to a head
 // the review never saw cannot forge it. An approval recorded at the head decides; one recorded at
 // another head decides nothing and leaves the issue in reviewing with the refusal recorded for the
@@ -2043,7 +2043,7 @@ func TestAReviewAppReviewDecidesOnlyTheHeadItWasSubmittedAt(t *testing.T) {
 // The head the round records for a review is the head the review read, not the one GitHub lists
 // the review under (reviewHead): the daemon records the head it posted a review-App review at,
 // where GitHub's commit_id for it is the pull request's head as GitHub holds it, which GitHub
-// moves onto each later head (dispatch://INFRA-1557). Here the reviewer approves the head the
+// moves onto each later head. Here the reviewer approves the head the
 // record holds while the implementer's push to the next head is on its way, so the approval
 // arrives with its record naming the head it read and a commit_id naming the head after it.
 // Recorded from the commit_id, the approval would stand the moment that next head arrived and

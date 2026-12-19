@@ -194,8 +194,8 @@ func reviewRound(s State, t Task, row Row, at core.Time) round {
 }
 
 // mergesInRound says whether pr merges in the review round of its task, the engine's rule
-// (workflow's mergesInRound, LEGION 2026-12-17 23:05Z): a linked draft does not, so it neither
-// blocks nor decides the round; the task's own pull request does, draft or not.
+// (workflow's mergesInRound): a linked draft does not, so it neither blocks nor decides the round;
+// the task's own pull request does, draft or not.
 func mergesInRound(pr PullRequest, own bool) bool {
 	return !pr.Draft || own
 }
@@ -433,19 +433,18 @@ func (st *stepping) approveAttestation(t Task, row Row) bool {
 	return true
 }
 
-// rejectedAttestation says whether a request for changes returns the work (LEGION's decisions of
-// 2026-12-17 22:48Z and 22:52Z, INFRA-3570). A task whose own pull request merged to main returns
-// nothing: no step changes it except to close it, and its own pull request alone decides that its
-// work is on main, so no rejection returns it, a linked pull request's included. A task that
-// implements its own work, or a step that attests nothing, returns as any other. Else the failure
-// must name the inputs it failed — evidence of this entry and join attempt, read at the head the
-// decision was given at and of the input's passed head — or, where the step attests one input alone
-// and the decision read a head that input's work is at, that input is recorded failed; where every
-// input it fails is on main by its own pull request the failure is main's (onMainFailure), and no
-// fail is written. A completion that names no input of a step that attests several is refused before
-// the round (rule 14c), so no completion reaches the engine's ask to name them, which only the
-// review event sends. It writes only evidence; what a rejection that returns nothing tells the
-// reviewer is rejectionTell's.
+// rejectedAttestation says whether a request for changes returns the work. A task whose own pull
+// request merged to main returns nothing: no step changes it except to close it, and its own pull
+// request alone decides that its work is on main, so no rejection returns it, a linked pull request's
+// included. A task that implements its own work, or a step that attests nothing, returns as any
+// other. Else the failure must name the inputs it failed — evidence of this entry and join attempt,
+// read at the head the decision was given at and of the input's passed head — or, where the step
+// attests one input alone and the decision read a head that input's work is at, that input is
+// recorded failed; where every input it fails is on main by its own pull request the failure is
+// main's (onMainFailure), and no fail is written. A completion that names no input of a step that
+// attests several is refused before the round (rule 14c), so no completion reaches the engine's ask
+// to name them, which only the review event sends. It writes only evidence; what a rejection that
+// returns nothing tells the reviewer is rejectionTell's.
 func (st *stepping) rejectedAttestation(t Task, row Row) bool {
 	if onMain(t) {
 		return false
@@ -487,11 +486,10 @@ func (st *stepping) rejectedAttestation(t Task, row Row) bool {
 
 // rejectionTell is what a rejection of t's round that returns nothing tells t's reviewer, other the
 // round's linked pull request (round.other, 0 for t's own): the kind of its told record, the tasks
-// the failure is main's for, and whether it tells at all. LEGION's decisions of 2026-12-17 22:48Z
-// ((i)(b), (iii), (iv)) and 22:52Z: t's own pull request merged to main, or every task the rejection
-// fails is on main by its own pull request, tells that the failure is main's; a linked pull request's
-// rejection where t's own row holds no decision tells that it names no task; anything else tells
-// nothing.
+// the failure is main's for, and whether it tells at all: t's own pull request merged to main, or
+// every task the rejection fails is on main by its own pull request, tells that the failure is
+// main's; a linked pull request's rejection where t's own row holds no decision tells that it names
+// no task; anything else tells nothing.
 func rejectionTell(s State, t Task, row Row, other int) (string, []string, bool) {
 	if onMain(t) {
 		return ToldFailureOnMain, []string{t.ID}, true

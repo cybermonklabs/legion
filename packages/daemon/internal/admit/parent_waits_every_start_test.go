@@ -1757,14 +1757,14 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	// waits (HANDOFF_NOT_CURRENT_PHASE, the engine's: the tester's entry was raised before the
 	// parent's move into awaiting_children, record.Issue.ChildrenWaitedAt). The return takes the
 	// held testing back as testing, where the engine reads the stopped tester's completion as one of
-	// the current phase. What refuses it after the return is the entry fence (intake.EntryFence,
-	// intake.BehindEntryClause), which the completion route judges first and the workflow's handoff
-	// again under the fact's lock: the return's start is on an entry of its own, raised as a move
-	// back out of awaiting_children (record.RunEntry.MovedBack), so the tester's claim, which
-	// still serves the stopped entry (supervise's RetireStoppedTask leaves its ServedEntry), reports
-	// a completion behind an entry a move back raised, which the fence refuses HANDOFF_STALE_ENTRY
-	// whatever head it names (internal/api's TestParentWaitsHoldsEveryPhaseStart drives it through
-	// the route). Here the return's entry is read as the mark the fence reads.
+	// the current phase. What refuses it after the return is rule 8 of the workflow core's report
+	// (its behindClause), which the completion's fact applies under the fact's lock: the return's
+	// start is on an entry of its own, raised as a move back out of awaiting_children
+	// (record.RunEntry.MovedBack), so the tester's claim, which still serves the stopped entry
+	// (supervise's RetireStoppedTask leaves its ServedEntry), reports a completion behind an entry a
+	// move back raised, which rule 8 refuses HANDOFF_STALE_ENTRY whatever head it names
+	// (internal/api's TestParentWaitsHoldsEveryPhaseStart drives it through the route). Here the
+	// return's entry is read as the mark rule 8 reads.
 	t.Run("a late completion of the stopped phase is refused during the wait, and the return raises the entry the route's fence refuses it behind", func(t *testing.T) {
 		pool, admission, token := pwStopTester(t)
 		stopped := entryRun(t, pool, spParent, claim.RoleTester)

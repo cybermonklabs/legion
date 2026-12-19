@@ -46,9 +46,8 @@ func settle(s State, at core.Time) (State, []Effect) {
 // standsOnMain, or as merged at the merge's gate, mergeAttested; a merge into another issue's branch
 // is no merge of its work), t passed, or merges and waits for attestation at the merge's gate, which
 // has not merged it, and t is in one of the pass's cases: its own head's read stands and lacks an
-// input (readLacksInput, LEGION's decisions of 2026-12-16 22:36Z and 22:53Z); or it implements and
-// cannot be read, no run of it at its place standing in the current generation (unreadable, LEGION's
-// decisions of 2026-12-17 06:33Z for a passed task and 08:05Z at the merge's gate). INFRA-3570.
+// input (readLacksInput); or it implements and cannot be read, no run of it at its place standing in
+// the current generation (unreadable).
 func returnsLacking(s State, t Task) bool {
 	return s.Attests && !s.Lingers && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && merges(t)) &&
@@ -58,9 +57,7 @@ func returnsLacking(s State, t Task) bool {
 // rejoinsUnread says whether the settle's last pass rejoins task t of s (rejoinAttester: a new join,
 // its own step runs again): the plan attests, the tree does not linger, t's work is not on main (it
 // stands as on main and holds no task), t passed, or merges and waits for attestation at the merge's
-// gate, implements nothing, and cannot be read (unreadable; LEGION's decision of 2026-12-17 08:05Z;
-// main's returnLacking, workflow/attestation.go:774 and :800-804 at cybermonklabs/legion#9982's
-// 22fa0ba1, which joins again such a task at its gate too). INFRA-3570.
+// gate, implements nothing, and cannot be read (unreadable).
 func rejoinsUnread(s State, t Task) bool {
 	return s.Attests && !s.Lingers && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && merges(t)) &&
@@ -68,11 +65,10 @@ func rejoinsUnread(s State, t Task) bool {
 }
 
 // lackingWhy is what the return of t of s carries to its implementer, as the task u the stepping holds
-// of its id, and as main's returnLacking words its start (workflow/attestation.go:787-808 at
-// cybermonklabs/legion#9982's 22fa0ba1). Where its head's read lacks inputs (readLacksInput), its
-// joined head and each input that head does not contain (lackingInputs), which the start names for its
-// implementer to merge; else no read can serve it (unreadable): its passed head, marked as having no
-// run in this generation (Unread).
+// of its id. Where its head's read lacks inputs (readLacksInput), its joined head and each input that
+// head does not contain (lackingInputs), which the start names for its implementer to merge; else no
+// read can serve it (unreadable): its passed head, marked as having no run in this generation
+// (Unread).
 func lackingWhy(s State, t, u Task) FailedInput {
 	if readLacksInput(s, t) {
 		return FailedInput{Task: t.ID, Place: t.At, Input: t.ID, Head: u.JoinedHead, Lacking: lackingInputs(s, t)}
@@ -134,9 +130,8 @@ func settleStart(s State, at core.Time, starting StartPlace) (State, []Effect) {
 // Obligations (C5): it withdraws, as run end (core.RunEnd), the step obligation of each task Owed
 // still holds for a run it ends, before that run's end_step, since the run the task was owed for is
 // over, but for the run starting again at its own entry (starting.Entry not 0, of starting's Task,
-// Place, Role and Entry: the engine's startAgainAt, the rule LEGION accepted at
-// 2026-12-17T02:45Z): the new run carries that entry, so the task owed for it stays owed; it opens
-// and closes none.
+// Place, Role and Entry: the engine's startAgainAt): the new run carries that entry, so the task owed
+// for it stays owed; it opens and closes none.
 func (st *stepping) endOverRuns(starting *StartPlace) {
 	// Effects already written before this pass: an end_step among them is a move's, so a run it
 	// names is one a move already ended. The end_steps this pass writes come after, and are not read

@@ -2039,7 +2039,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 // controller is refused 403 ROLE_HOLDER_FORBIDDEN, because only P's daemon or a person clears it;
 // its join and end of P's outage are refused 403 PROJECT_SCOPE, because P's /api/v2 outage route
 // takes a token of P alone; and its step handoff, which names a step's session, is refused 403
-// HANDOFF_FORBIDDEN, because only the daemon of the issue's own project writes one (#9774). The
+// HANDOFF_FORBIDDEN, because only the daemon of the issue's own project writes one. The
 // table names each request that names no issue, which this control cannot tell apart: the
 // conversation file's upload to the caller's own session among them. Its upload to the role of P's
 // session, another session's conversation, is refused 403 SESSION_SCOPE, which the control shows

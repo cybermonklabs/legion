@@ -328,8 +328,7 @@ const phaseStartRow = `kind = 'supervise'
 // boot's resume and the silence repair), and the outbox tells the core a start was delivered only
 // by the effect its row carries (the daemon's owedTaskDelivered), so a row that dropped it left the
 // core owing a start whose delivery nothing would report, which the core reads as that step's live
-// start (INFRA-3570 S2). A row of another entry keeps none, and a row with an effect of its own
-// keeps its own.
+// start. A row of another entry keeps none, and a row with an effect of its own keeps its own.
 //
 // A partial unique index on the pending start would be the other way to keep one row, and is not
 // available: Enqueue allows one `on conflict` target per statement and already spends it on

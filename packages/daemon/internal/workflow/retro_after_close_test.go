@@ -1234,14 +1234,13 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.runTo(t, "LEGION-208", phase.Merging)
 			r.apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", HeadSHA: headOne, MergedAt: retroOpened})
 			issueStandsIn(t, r.pool, "LEGION-208", phase.Verifying)
-			// No run of the root may be open when the change starts (row 6's open-run guard,
-			// INFRA-3570). The merge ended the merger's run, its completion still owed, but the retro
-			// beside the merge, which never reports, keeps its run open until its bound; the read of
-			// the failed check after that starts the change. Until the guard this row started the
-			// change at the read an hour after the merge (changeDue) with the retro's run open: a run
-			// still open now holds the next change, and that hour no longer starts it
-			// (TestARunStillOpenAnHourAfterTheMergeHoldsTheNextChange). What the row tests stands: the
-			// run's retro never reported, and the close of the next change owes it.
+			// No run of the root may be open when the change starts (the open-run guard). The merge
+			// ended the merger's run, its completion still owed, but the retro beside the merge, which
+			// never reports, keeps its run open until its bound; the read of the failed check after
+			// that starts the change. A run still open holds the next change, and changeDue's hour
+			// after the merge does not start it (TestARunStillOpenAnHourAfterTheMergeHoldsTheNextChange).
+			// What the row tests stands: the run's retro never reported, and the close of the next
+			// change owes it.
 			bound := RetroAfterCloseBound + time.Minute
 			r.at(bound)
 			r.apply("retro-bound:LEGION-208:1", intake.RetroBoundEnded{Issue: "LEGION-208", Generation: 1})

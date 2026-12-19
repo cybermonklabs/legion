@@ -104,8 +104,7 @@ func TestNoCountGatesTheWork(t *testing.T) {
 		}
 		// The start reaches its worker before the next move, which this proof makes by hand
 		// (standsIn), past the report that would close the start's obligation: the workflow core
-		// is told the delivery, so it owes no start whose run the hand-made move left
-		// (INFRA-3570 S2).
+		// is told the delivery, so it owes no start whose run the hand-made move left.
 		deliveredToCore(t, pool, engine, "LEGION-208")
 	}
 

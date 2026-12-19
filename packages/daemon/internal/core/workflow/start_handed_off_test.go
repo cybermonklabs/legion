@@ -5,9 +5,9 @@ import (
 	"testing"
 )
 
-// The core's answer to a start the engine hands it (INFRA-3570 S2, one decider of "the agent is
-// busy"): the Go twins of the copy's StartHandedOff cases. A busy hand-off waits, and the same busy
-// hand-off twice opens one wait: awaitAgentSequences holds both. These are the answers S2 adds.
+// The core's answer to a start the engine hands it (one decider of "the agent is busy"): the Go
+// twins of the copy's StartHandedOff cases. A busy hand-off waits, and the same busy hand-off twice
+// opens one wait: awaitAgentSequences holds both.
 func TestAStartHandedToTheCoreIsDecidedThere(t *testing.T) {
 	t.Parallel()
 	// freeAtReview is task a at its reviewing step with no wait, the task m that worked the agent

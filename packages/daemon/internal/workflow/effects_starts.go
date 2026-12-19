@@ -78,7 +78,7 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 // its wait without adding an own-pull-request line to its text.
 //
 // It is the one place a phase worker's step starts, and an agent does one step at a time. The workflow
-// core alone decides whether the step's agent is busy (INFRA-3570 S2): every start the core did not
+// core alone decides whether the step's agent is busy: every start the core did not
 // owe is handed to it (handOff, given at the fact's settle through CoreEvents.Start), and nothing of
 // it starts here. The core owes the start at once where its agent is free (an owe_task its carrier,
 // StartWaitedStep, makes), holds it on its one wait for the agent where it is busy (the task stands
@@ -412,8 +412,8 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 	if role == claim.RoleArchitect {
 		// The member's own architect at accepting is no step's worker the core starts: the core
 		// hands no architect's start back, and the promotion brings that architect back with the
-		// member's claims (CHECK's S2 promotion note). A promotion of it is made as it was before
-		// INFRA-3570 S2: its resume task on the entry it raises (enter, started).
+		// member's claims (CHECK's S2 promotion note). The engine makes a promotion of it: its
+		// resume task on the entry it raises (enter, started).
 		entry, sent, err := e.enter(ctx, tx, &s, role, task, "", false, nil, pull)
 		if err != nil {
 			return false, err

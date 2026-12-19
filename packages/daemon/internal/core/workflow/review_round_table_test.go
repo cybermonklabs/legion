@@ -107,7 +107,7 @@ func TestRoundTable(t *testing.T) {
 	}
 }
 
-// The copy's Faults/SilentRound.lean controls (infra-6532/row7-row8-fix 0c7a203b, its theorem controls): settleRound
+// The copy's Faults/SilentRound.lean controls (its theorem controls): settleRound
 // itself, on its openCase, undecidedCase and owedCase steppings, with the reviewer's run c/1 entry 1 as worked.
 func TestRoundCopyControls(t *testing.T) {
 	t.Parallel()

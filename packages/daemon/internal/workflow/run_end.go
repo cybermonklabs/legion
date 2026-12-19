@@ -572,10 +572,10 @@ func (e *Engine) planOfRun(ctx context.Context, tx pgx.Tx, plans map[runGenerati
 // endOverRuns), with the end the fact named for it (nameEnd: a move of the table's, a stop's) and
 // stopped where it named none (endOpenRun): the core decides that the run is over, and the engine
 // writes its end as it writes every end of a run. In any phase of issue, the settle judges the
-// start of its next change again once the core has settled it (changeAfterRunEnds, INFRA-3570 R22),
-// except for the run a stop ends through the core (endStoppedRun, stoppedRun): the stop's end was
-// the engine's own write before INFRA-3570 S2 and judged nothing, and a next change started at the
-// owner's stop would put the issue on a generation the owner's next version of it is not for.
+// start of its next change again once the core has settled it (changeAfterRunEnds), except for
+// the run a stop ends through the core (endStoppedRun, stoppedRun): a stop's end judges no next
+// change, since a next change started at the owner's stop would put the issue on a generation the
+// owner's next version of it is not for.
 func (e *Engine) EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.Run) error {
 	runs, err := factRunsOf(ctx)
 	if err != nil {
@@ -606,8 +606,8 @@ type stoppedRunKey struct{}
 
 // changeAfterRunEnds judges again whether key's next change starts (startChangeIfDue) where the
 // workflow core's settle of key, just over, ended a run of it (EndRun), in any phase: the next
-// change of a reason that waits starts only once no run of the issue is open, of any generation
-// (INFRA-3570 R22), so the end of its last open run is the event that starts it. It asks
+// change of a reason that waits starts only once no run of the issue is open, of any generation,
+// so the end of its last open run is the event that starts it. It asks
 // startChangeIfDue alone and not the whole judge of the close (judgeClose): the end of a run
 // changes no term of the close, and a second write of the stored wait in the fact would drop what
 // a version says once, the end of a change (record.StoredWait.Ended) among it. startChangeIfDue
@@ -631,7 +631,7 @@ func (e *Engine) changeAfterRunEnds(ctx context.Context, tx pgx.Tx, runs *factRu
 // (its endOverRuns), and the engine writes its end with the end the stop named (EndRun). An end the
 // engine wrote behind the core would leave that obligation owed, and the core would read it as the
 // live start of the task's start again at that place, which it then makes no second time (its
-// awaitAgent, INFRA-3570 S2). The route the agents slice deletes takes this with it.
+// awaitAgent). The route the agents slice deletes takes this with it.
 func (e *Engine) endStoppedRun(ctx context.Context, tx pgx.Tx, s TaskScope, step standing) error {
 	place := step.place.TaskPlace()
 	ctx = context.WithValue(ctx, stoppedRunKey{}, stoppedRun{issue: s.issue.Key, place: place.StepPlace(s.taskID.String())})

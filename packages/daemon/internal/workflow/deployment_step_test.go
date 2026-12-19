@@ -105,10 +105,9 @@ func lastEndOfStep(t *testing.T, pool *pgxpool.Pool, key string, step int) recor
 // whose task carries the role's report under its own name, not the tester's; the failed step's
 // record says failed, returned to 1. The role's pass, of the task's last step, moves the task to
 // its merge, starts the merger, gives the implementer the retro beside the merge as a task of no
-// phase, and tells the architect in a phase-finished notice that names the role. Until Main's
-// decision of 2026-12-16 (INFRA-3570) this test also wanted a failed step of the type review to
-// count a review round in the record; the workflow core counts none now, and this path does not
-// reach the engine's own cap, so the round count is not asserted.
+// phase, and tells the architect in a phase-finished notice that names the role. The workflow core
+// counts no review round, and this path does not reach the engine's own cap, so no round count is
+// asserted.
 func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

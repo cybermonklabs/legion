@@ -1316,7 +1316,7 @@ func (e *Engine) seeReview(ctx context.Context, tx pgx.Tx, pr *record.PullReques
 // was posted by the daemon at the head the daemon's record holds (record.SubmittedReview.Head),
 // which is why it decides the round at all (refusesRound); GitHub's commit_id for that same review
 // is the pull request's head as GitHub holds it, and GitHub moves it onto each later head
-// (dispatch://INFRA-1557). Recorded from commit_id, an approval of the head it was posted at would
+// as well. Recorded from commit_id, an approval of the head it was posted at would
 // stand for the head after it the moment that head arrived, approving code the reviewer never
 // read. A person's review is recorded on the commit_id its webhook was delivered with, the head it
 // decides on and the one GitHub had not yet moved.

@@ -10,11 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// What a failed CI settlement at the head of a task that implements nothing does today, observed
-// and not changed (INFRA-3570, Main's decision of 2026-12-16 for Part B: build no new wake; the
-// engine's settlement wake, wakeOnSettlement and settlementWakeRoles in wake.go, already wakes the
-// worker of each running step of the task whose branch the pull request is on, with the failing
-// checks). The rig is booted as the daemon boots it (newWakeRigOn: the engine over the project's
+// What a failed CI settlement at the head of a task that implements nothing does: the engine's
+// settlement wake, wakeOnSettlement and settlementWakeRoles in wake.go, wakes the worker of each
+// running step of the task whose branch the pull request is on, with the failing checks, and no
+// other wake is built. The rig is booted as the daemon boots it (newWakeRigOn: the engine over the
+// project's
 // pod records, the issue's pull request sjawhar/legion#42 open at head1) and the settlement is a
 // real fact applied through the engine.
 //

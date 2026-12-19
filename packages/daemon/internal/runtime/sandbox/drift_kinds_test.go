@@ -514,8 +514,8 @@ func numberOfEntry(t *testing.T, slug string) int {
 // an older daemon made runs a plugin that sends no handoff report and names a record its worker
 // wrote, whose every phase completion this daemon refuses, and only the floor carries such a pod to
 // a new one. A pod with no record, a pod recorded at the first floor, at the state-read-credential
-// entry, at the stable-delivery-id entry that held the floor before (main's #9914, whose shim the
-// floor still replaces), and a pod recorded one below the entry, as the daemon before it records its
+// entry, at the stable-delivery-id entry that held the floor before (whose shim the floor still
+// replaces), and a pod recorded one below the entry, as the daemon before it records its
 // pods, give the floor kind; a pod recorded at the entry gives none. The entry's id sorts above
 // stable-delivery-id's, so a build with no stamp, as every go test is, numbers it above too.
 func TestTheShippedFloorIsTheOneCallCompletion(t *testing.T) {

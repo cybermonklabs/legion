@@ -222,11 +222,11 @@ func startsOfTaskStep(t *testing.T, pool *pgxpool.Pool, key string, role claim.R
 	return of
 }
 
-// The workflow core alone decides which step an agent does (INFRA-3570 S2), so a start the engine
-// makes between the core's hand-on of an agent and the start the core owes cannot take that agent
-// first (dispatch://INFRA-6532, the owner's case): tasks x and y each have one step of the
-// implementer keyed k, and y's step waits for k, which x's step holds, on the core's one wait for
-// k. x's step passes, and the core's agent_available owes y's start; before that start is made, the
+// The workflow core alone decides which step an agent does, so a start the engine makes between the
+// core's hand-on of an agent and the start the core owes cannot take that agent first: tasks x and y
+// each have one step of the implementer keyed k, and y's step waits for k, which x's step holds, on
+// the core's one wait for k. x's step passes, and the core's agent_available owes y's start; before
+// that start is made, the
 // engine starts the step of task w, keyed k too and waiting for v's tester until then. That start
 // is handed to the core (CoreEvents.Start) at the fact's settle, and y's owed start, which is not
 // judged again, is made: one launch of k, y's, and y holds one obligation, its step's. The core

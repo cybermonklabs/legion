@@ -44,7 +44,7 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 // refuseLostStart refuses the start of s's step at the place its task stands, whose role or model
 // the deployment no longer defines, for why (Walk.lostWork over the engine's deployment, the lookup
 // the engine's own lost-role stop reads, so the check and the start cannot disagree on which roles
-// and models exist). The daemon still runs (design row 3, INFRA-3570: one dropped role must not
+// and models exist). The daemon still runs (design row 3: one dropped role must not
 // stop a whole project): no start is queued and nothing is stopped or held, so the step's
 // obligation stays open and the owner can give the step another role (row 2). The refusal, naming
 // the role or the model and the deployment's setting, is recorded against the step's owed start

@@ -306,8 +306,8 @@ func TestTheStepThatWaitedLongestForItsAgentIsNext(t *testing.T) {
 
 // A hand-over that carries its run copies each task's hold with the rest of where it stands, since
 // the run goes on there, but no step's wait for its agent: that wait is the workflow core's, of the
-// generation that opened it, and the new generation's start is handed to the core again
-// (INFRA-3570 S2). The copy that starts the plan from its start holds no task and has no step wait.
+// generation that opened it, and the new generation's start is handed to the core again. The copy
+// that starts the plan from its start holds no task and has no step wait.
 //
 // The faults it catches are a carried hold lost, and a carried wait for an agent with the start it
 // kept, which the core holds no obligation of, so its step would wait for good (its control: the
@@ -417,7 +417,7 @@ func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 // An issue's running steps come in byte order of their task ids (pods.RunningColumn), the order
 // of the workflow core's copy, whose occupants of the running agents (the loader's
 // RunningAgents, from RunningSteps) are in strictly ascending task order by its compare on String
-// (INFRA-3570 S2, the copy's RunningSnapshot). Tasks ab and a-c both run their first step: a-c
+// (the copy's RunningSnapshot). Tasks ab and a-c both run their first step: a-c
 // comes first, as '-' is below 'b'; the database's own collation, en_US, sorts ab first, since it
 // reads past the hyphen.
 //

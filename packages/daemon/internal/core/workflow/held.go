@@ -10,9 +10,8 @@ import "github.com/sjawhar/legion/daemon/internal/core"
 // comes to stand open at another head is told to the owner. A completion is held only while its
 // pull request can still change: one that closes without merging (a reopen is a new pull request),
 // or merges, into any branch, at another head, ends the hold as the refusal the completion would have
-// had then (endHold, LEGION 2026-12-18 16:29Z and 17:48Z); where the task's work is on main, it ends
-// by applying the task's step as work on main instead (applyOnMain, 20:12Z). While the tree
-// lingers, nothing ends a hold.
+// had then (endHold); where the task's work is on main, it ends by applying the task's step as work
+// on main instead (applyOnMain). While the tree lingers, nothing ends a hold.
 func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	if !p.Own {
 		return s, nil
@@ -25,8 +24,7 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	}
 	t := s.Tasks[ti]
 	// A passed task whose own pull request merged to main stands as on main: its own pull request's
-	// event moves nothing (LEGION 2026-12-17 22:52Z, INFRA-3570: no step changes such a task except to
-	// close it).
+	// event moves nothing, since no step changes such a task except to close it.
 	if onMain(t) && stepsPassed(t) {
 		return st.s, nil
 	}
@@ -70,13 +68,12 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	return st.s, st.effects
 }
 
-// endHold is LEGION's rulings of 2026-12-18 16:29Z and 17:48Z (INFRA-3570): a held completion's pull
-// request that can change no more and does not hold its commit (closed without merging, or merged at
-// another head) ends the hold of the task at ti, not on main, as the refusal that completion would
-// have had then (reason, the words of that refusal). The task, its wait cleared and its pass count
-// raised, enters its place again moved back, carrying no report, since the refusal is of the one it
-// held, so the implementer's start is owed again with reason, and the held run worked ends failed,
-// returned to that place.
+// endHold ends the hold of the task at ti, not on main, whose held completion's pull request can
+// change no more and does not hold its commit (closed without merging, or merged at another head),
+// as the refusal that completion would have had then (reason, the words of that refusal). The task,
+// its wait cleared and its pass count raised, enters its place again moved back, carrying no report,
+// since the refusal is of the one it held, so the implementer's start is owed again with reason, and
+// the held run worked ends failed, returned to that place.
 func (st *stepping) endHold(ti int, reason string, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	t.Wait = ""
@@ -105,13 +102,12 @@ func mainHead(t Task, pr PullRequest) string {
 	return t.PassedHead
 }
 
-// applyOnMain is LEGION's ruling of 2026-12-18 20:12Z (INFRA-3570): the hold of a task whose work is
-// on main ends by applying the task's step as work on main (R7: no more work is asked of a merged
-// task, LEGION 15:49Z). The task at ti moves on as a report's move does, and its passed head is the
-// head on main. The loader computes PassedHeadOnMain at the passed head, so where that head moves the
-// fact falls, as passAttested drops it, until the next load reads it again (the copy's applyOnMain,
-// Step.lean). The held commit, on no merged head, stays in the implementer's row and the run's end
-// (worked.Commit), where the close's loader reads it as an unmerged head.
+// applyOnMain ends the hold of a task whose work is on main by applying the task's step as work on
+// main (R7: no more work is asked of a merged task). The task at ti moves on as a report's move does,
+// and its passed head is the head on main. The loader computes PassedHeadOnMain at the passed head, so
+// where that head moves the fact falls, as passAttested drops it, until the next load reads it again
+// (the copy's applyOnMain, Step.lean). The held commit, on no merged head, stays in the implementer's
+// row and the run's end (worked.Commit), where the close's loader reads it as an unmerged head.
 func (st *stepping) applyOnMain(at core.Time, ti int, carried Handoff, ended Notice, worked StepRecord, head string) {
 	st.s.MovedAt = at
 	st.moveOn(ti, carried, ended, worked)
@@ -133,9 +129,9 @@ func letsImplementationMove(pr PullRequest) bool {
 }
 
 // appliesImplementation says whether a completion at the head pr stands at applies: pr lets an
-// implementation move, or it is merged, into any branch (LEGION's ruling of 2026-12-18 15:40Z: a
-// pull request that can change no more holds no completion; one at its merged head applies, one at
-// another head is refused, implementsOnSettledPullRequest).
+// implementation move, or it is merged, into any branch (a pull request that can change no more holds
+// no completion; one at its merged head applies, one at another head is refused,
+// implementsOnSettledPullRequest).
 func appliesImplementation(pr PullRequest) bool {
 	return letsImplementationMove(pr) || pr.State == PullRequestMerged
 }
