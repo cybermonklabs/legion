@@ -572,6 +572,7 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 		started := make(chan struct{})
 		thirdOpen := make(chan struct{})
 		released := make(chan struct{})
+		release := sync.OnceFunc(func() { close(released) })
 		var opens atomic.Int32
 		var openedOn atomic.Pointer[natsgo.Conn]
 		logs := &lockedBuffer{}
@@ -603,20 +604,41 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 		}, 10*time.Millisecond, 40*time.Millisecond)
 		close(started)
 		defer registry.close(context.Background())
+		defer release()
 		l.deps.legionAgents = registry
 
 		testwait.Receive(t, "the retry to start its open after the failed move", thirdOpen)
-		if n := strings.Count(logs.String(), "legion agent registry did not move to the new NATS connection"); n != 1 {
-			t.Fatalf("the log holds %d failed moves, want 1:\n%s", n, logs.String())
+		moves, failed := 0, 0
+		for line := range strings.SplitSeq(logs.String(), "\n") {
+			var record map[string]any
+			if json.Unmarshal([]byte(line), &record) != nil {
+				continue
+			}
+			if msg, _ := record["msg"].(string); strings.HasPrefix(msg, "legion agent registry did not move to the new NATS connection") {
+				moves++
+				if record["level"] == "ERROR" {
+					failed++
+				}
+			}
+		}
+		if moves != 1 || failed != 1 {
+			t.Fatalf("the log holds %d records of a failed move, %d of them ERROR, want one ERROR record:\n%s", moves, failed, logs.String())
 		}
 		if registry.store() != nil {
 			t.Fatalf("the registry serves a store after its move to the new connection failed")
 		}
 		body := l.want(t, http.StatusServiceUnavailable, http.MethodGet, "/v1/legion/agents?issue=INFRA-448", "")
-		if !strings.Contains(body, "it opened the legion_agents bucket, then could not move it to the new NATS connection: ") || strings.Contains(body, "could not open the") {
-			t.Fatalf("the 503 = %s, want it to name the failed move", body)
+		var answer struct {
+			Error string `json:"error"`
 		}
-		close(released)
+		if err := json.Unmarshal([]byte(body), &answer); err != nil {
+			t.Fatalf("the 503's body %s does not decode: %v", body, err)
+		}
+		_, cause, named := strings.Cut(answer.Error, "it opened the legion_agents bucket, then could not move it to the new NATS connection: ")
+		if !named || !strings.HasPrefix(cause, "open legion agent ") || !strings.HasSuffix(cause, natsgo.ErrConnectionClosed.Error()) || strings.Contains(answer.Error, "could not open the") {
+			t.Fatalf("the 503 = %s, want it to name the failed move and its cause, ending %q", body, natsgo.ErrConnectionClosed.Error())
+		}
+		release()
 
 		if err := registry.reconnect(context.Background(), latest); err != nil {
 			t.Fatalf("the reconnect hook without a store = %v, want nil", err)
