@@ -17,12 +17,14 @@
 #                          that takes none;
 #   base.txt               the change base targets computed, one commit id, which the script
 #                          exports as LEGION_BASE_SHA to every Bazel command, for the change_base
-#                          repositories (bazel/change_base.bzl), and writes with the tested commit
-#                          to the change-range file $RUNNER_TEMP/change-range.env, which it names
-#                          in LEGION_CHANGE_RANGE_FILE: the tests that read history inherit that
-#                          path, the same in every run, and read the file when they run
-#                          (bazel/sh/checkout.sh, tools/moves/registry), so neither commit enters
-#                          an action key; or, from a run outside GitHub Actions,
+#                          repositories (bazel/change_base.bzl), with REGISTRY_MODE,
+#                          REGISTRY_HEAD_SHA and REGISTRY_BASE_SHA for the registry check's history
+#                          repository; no test inherits any of them. It writes the base and the
+#                          tested commit to the change-range file $RUNNER_TEMP/change-range.env,
+#                          which it names in LEGION_CHANGE_RANGE_FILE: the tests that read history
+#                          inherit that path, the same in every run, and read the file when they
+#                          run (bazel/sh/checkout.sh, tools/moves/registry), so neither commit
+#                          enters an action key; or, from a run outside GitHub Actions,
 #                          edited-migrations-base.sh's no-base fact CI_COMPARISON_KIND=none, which
 #                          it exports in place of LEGION_BASE_SHA. With a base it exports no
 #                          CI_COMPARISON_KIND, and in Actions it refuses the fact, since a run of
@@ -377,7 +379,8 @@ validate_selection() {
     unset CI_COMPARISON_KIND
     export LEGION_BASE_SHA=$base
   fi
-  export REGISTRY_MODE=head
+  unset REGISTRY_BASE_SHA
+  export REGISTRY_MODE=head REGISTRY_HEAD_SHA="$GITHUB_SHA"
   # A merge group checks each commit of its merged range, and so does a dispatch of main and the
   # merge bot's staging push on the group route, which merges members as a group does.
   if [ "$GITHUB_EVENT_NAME" = merge_group ] ||
@@ -386,8 +389,12 @@ validate_selection() {
        [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* ]]; }; then
     export REGISTRY_MODE=merged-range
   fi
+  if [ -n "${LEGION_BASE_SHA:-}" ]; then
+    export REGISTRY_BASE_SHA="$LEGION_BASE_SHA"
+  fi
   # The change range changes on every run, so it reaches the tests as a file at a path that is the
-  # same in every run, never as their environment, which is in their action keys.
+  # same in every run, never as their environment, which is in their action keys. The variables
+  # above stay in Bazel's client environment, which a repository rule reads and no test inherits.
   local range=$RUNNER_TEMP/change-range.env
   {
     printf 'REGISTRY_HEAD_SHA=%s\n' "$GITHUB_SHA"
@@ -395,7 +402,6 @@ validate_selection() {
       printf 'LEGION_BASE_SHA=%s\nREGISTRY_BASE_SHA=%s\n' "$LEGION_BASE_SHA" "$LEGION_BASE_SHA"
     fi
   } > "$range"
-  unset REGISTRY_BASE_SHA REGISTRY_HEAD_SHA
   export LEGION_CHANGE_RANGE_FILE=$range
   export LEGION_BROWSER_IDENTITY_FILE="$RUNNER_TEMP/run-identity.env"
 }

@@ -337,9 +337,7 @@ def ci_run_targets():
     )
 
     # Job test-arm64: run_values.py, the run-value audit of graph-checks.sh, over rule graphs the
-    # harness writes: a planted direct sh_test that inherits GITHUB_SHA, an env that sets
-    # LEGION_BASE_SHA and a cacheable reader of the change-range file each fail by name, and an
-    # empty graph is UNKNOWN.
+    # harness writes.
     harness_test(
         name = "run_values_test",
         src = "run_values.test.sh",

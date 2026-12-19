@@ -689,9 +689,9 @@ new_case "registry range follows the event and the selected base, and reaches th
 select_leg test-arm64 1 '["//tools/moves/registry:registry_test"]'
 leg service test-arm64 1
 leg ordinary test-arm64 1
-# The range is in Bazel's client environment neither as REGISTRY_HEAD_SHA nor as REGISTRY_BASE_SHA,
-# which a test would inherit into its action key: it is the file LEGION_CHANGE_RANGE_FILE names.
-range="REGISTRY_HEAD_SHA=unset REGISTRY_BASE_SHA=unset range REGISTRY_HEAD_SHA=$head_sha LEGION_BASE_SHA=$base_sha REGISTRY_BASE_SHA=$base_sha"
+# The range is in Bazel's client environment, for a repository rule, and in the file
+# LEGION_CHANGE_RANGE_FILE names, which a test reads when it runs.
+range="REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha range REGISTRY_HEAD_SHA=$head_sha LEGION_BASE_SHA=$base_sha REGISTRY_BASE_SHA=$base_sha"
 check "pull requests check the named head against the selected base" \
   "$(has "$calls" "registry REGISTRY_MODE=head $range")"
 event=merge_group
@@ -743,7 +743,7 @@ export REGISTRY_BASE_SHA=stale
 leg ordinary test-arm64 1
 unset REGISTRY_BASE_SHA
 check "a no-base run does not inherit a stale registry base, and its range names the head alone" \
-  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=unset REGISTRY_BASE_SHA=unset range REGISTRY_HEAD_SHA=$head_sha")"
+  "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=unset range REGISTRY_HEAD_SHA=$head_sha")"
 
 new_case "with a base, Bazel's client environment holds no CI_COMPARISON_KIND, though the caller's had one"
 select_leg test-arm64 1 '["//:pass_test"]'
