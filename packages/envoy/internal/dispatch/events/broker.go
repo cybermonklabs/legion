@@ -475,6 +475,13 @@ func eventOwnerLock(e model.Event) (store.Owner, bool) {
 // statement queued before the insert draws an event id: the writer invariant Append documents.
 // Inside a savepoint pg_current_xact_id assigns and returns the top-level transaction's id, which
 // is the one snapshots list. An ownerless event has no lock and no row and takes only the id.
+//
+// An unlinked artifact's branch takes, before its row, its session's key lock shared when it is a
+// conversation file (dispatch_share_session_key): a placement or tie of the session takes that
+// lock exclusive and then updates the file, so a writer that took the file's row first and the
+// session's lock second, in the key trigger of a row it writes under the file later in the
+// transaction, could deadlock with it. The read takes no lock: a conversation file's session_id
+// never changes and it never gains a project_key.
 func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 	owner, ok := eventOwnerLock(*e)
 	if !ok {
@@ -499,6 +506,10 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 		row = `select key, pg_current_xact_id() from projects where key = $1 for no key update`
 	}
 	store.QueueLockOwner(batch, owner)
+	if owner.Kind == store.OwnerArtifact {
+		batch.Queue("lock the session key of artifact for event",
+			`select public.dispatch_share_session_key(project_key, session_id) from artifacts where id = $1 and issue_key is null`, owner.Key)
+	}
 	batch.Queue("", row, owner.Key).QueryRow(func(row pgx.Row) error {
 		if err := row.Scan(&e.Project, nil); err != nil {
 			return fmt.Errorf("lock %s for event: %w", what, err)
