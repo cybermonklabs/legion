@@ -551,15 +551,20 @@ func runSurvivingKeptClaimsSibling(t *testing.T) {
 	}
 }
 
-// keptSettlementState is every kept decision with its claim, every outbox row but its lease, and
-// every processed-event mark, one line each: what an ended notice's finish may change.
+// keptSettlementState is every kept decision and readmitted approval with its claim and its hold,
+// every outbox row but its lease, every processed-event mark, and every step run with the marks of
+// its owner-steps, one line each: what an ended notice's finish may change.
 func keptSettlementState(t *testing.T, pool *store.Pool) string {
 	t.Helper()
 	var state string
 	if err := pool.QueryRow(t.Context(), `select concat_ws(E'\n',
-		(select string_agg(concat_ws(' ', issue, ref, coalesce(claimed_by, 0)), E'\n' order by issue, ref) from parked_decisions),
+		(select string_agg(concat_ws(' ', issue, ref, coalesce(claimed_by, 0), held_by_claim, held_by_delivery), E'\n' order by issue, ref) from parked_decisions),
 		(select string_agg(concat_ws(' ', id, kind, attempts, next_at, retry_after_at, last_error, payload), E'\n' order by id) from outbox),
-		(select string_agg(concat_ws(' ', source, event_id), E'\n' order by source, event_id) from processed_events))`).Scan(&state); err != nil {
+		(select string_agg(concat_ws(' ', source, event_id), E'\n' order by source, event_id) from processed_events),
+		(select string_agg(concat_ws(' ', 'approval', issue, step, nullif(artifact, ''), approved_version, latest_version, coalesce(claimed_by, 0),
+			held_by_claim, held_by_delivery), E'\n' order by issue) from readmitted_approvals),
+		(select string_agg(concat_ws(' ', 'run', issue, generation, task, kind, place, starts, run, owner_told_launch, nullif(owner_told_session, ''),
+			owner_notice_ended_at), E'\n' order by issue, generation, task, kind, place, starts) from step_starts))`).Scan(&state); err != nil {
 		t.Fatal(err)
 	}
 	return state
@@ -905,23 +910,23 @@ func runStaleLeaseNoticeSettlements(t *testing.T) {
 
 // The 504 receipt_timeout answer of a listener older than this release re-holds the notice from
 // the run that sent it (noticeAnswered, reholdNotice): the copy and the claims it takes over, the
-// logical end and hand-over of a superseded or spent catch-up, and a stopped tree's parked
-// decision all commit only under the lease that ran the row. Here another run takes the row's
-// lease while the re-hold waits on a barrier; the re-hold that resumes under the old lease
-// changes no decision, claim, mark or row.
+// logical end and hand-over of a superseded or spent catch-up, a stopped tree's parked decision and
+// the end of a stopped tree's catch-up all commit only under the lease that ran the row. Here
+// another run takes the row's lease while the re-hold waits on a barrier; the re-hold that resumes
+// under the old lease changes no decision, claim, mark or row.
 func runStaleLeaseReceiptTimeoutRehold(t *testing.T) {
 	receiptTimeout := fmt.Errorf("publish notice: listener returned 504 Gateway Timeout: %w",
 		notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses-architect"})
 	// keptCatchUpRun queues the catch-up a ready writes for LEGION-1, which claims the one kept
-	// decision, and answers the pool, a runner publishing through publisher, the catch-up's row and
-	// a barrier that holds that decision.
-	keptCatchUpRun := func(t *testing.T, publisher *hookPublisher) (*store.Pool, *outbox, int64, func(context.Context, pgx.Tx) error) {
+	// decision, with LEGION-1's architect claim in architect, and answers the pool, a runner
+	// publishing through publisher, the catch-up's row and a barrier that holds that decision.
+	keptCatchUpRun := func(t *testing.T, publisher *hookPublisher, architect supervise.ClaimState) (*store.Pool, *outbox, int64, func(context.Context, pgx.Tx) error) {
 		t.Helper()
 		pool := isolatedOutboxPool(t)
 		records := record.NewStore()
 		noticeTree(t, pool, records, false)
 		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-		architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
+		architectClaim(t, sup, "LEGION-1", architect)
 		ask := "dispatch://LEGION-1/ask/ask-receipt"
 		now := time.Now()
 		keepDecision(t, pool, records, "LEGION-1", ask, time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC))
@@ -941,14 +946,14 @@ func runStaleLeaseReceiptTimeoutRehold(t *testing.T) {
 	t.Run("copy", func(t *testing.T) {
 		t.Parallel()
 		publisher := &hookPublisher{answer: receiptTimeout}
-		pool, runner, rowID, hold := keptCatchUpRun(t, publisher)
+		pool, runner, rowID, hold := keptCatchUpRun(t, publisher, supervise.StateWorking)
 		atBarrier, after, lease := runUnderReplacedLease(t, pool, runner, rowID, hold)
 		checkUnchangedUnderReplacedLease(t, rowID, atBarrier, after, lease)
 	})
 	t.Run("superseded", func(t *testing.T) {
 		t.Parallel()
 		publisher := &hookPublisher{answer: receiptTimeout}
-		pool, runner, rowID, hold := keptCatchUpRun(t, publisher)
+		pool, runner, rowID, hold := keptCatchUpRun(t, publisher, supervise.StateWorking)
 		records := runner.records
 		// The root is re-admitted while the catch-up publishes, so the re-hold finds it superseded.
 		publisher.hook = func() error {
@@ -968,7 +973,7 @@ func runStaleLeaseReceiptTimeoutRehold(t *testing.T) {
 	t.Run("spent", func(t *testing.T) {
 		t.Parallel()
 		publisher := &hookPublisher{answer: receiptTimeout}
-		pool, runner, rowID, hold := keptCatchUpRun(t, publisher)
+		pool, runner, rowID, hold := keptCatchUpRun(t, publisher, supervise.StateWorking)
 		// The catch-up is the last copy the re-hold queues, so its claims are handed over instead.
 		if _, err := pool.Exec(t.Context(), `update outbox set payload = jsonb_set(payload, '{resends}', to_jsonb($1::int))
 			where id = $2`, len(noticeReholdDelays), rowID); err != nil {
@@ -1008,6 +1013,23 @@ func runStaleLeaseReceiptTimeoutRehold(t *testing.T) {
 			_, err := records.MarkProcessed(ctx, tx, parkedDecisionSource, record.OutboxKey(rowID))
 			return err
 		})
+		checkUnchangedUnderReplacedLease(t, rowID, atBarrier, after, lease)
+		publisher.ranHook(t)
+	})
+	t.Run("stopped_tree_kept_catch_up", func(t *testing.T) {
+		t.Parallel()
+		publisher := &hookPublisher{answer: receiptTimeout}
+		pool, runner, rowID, hold := keptCatchUpRun(t, publisher, supervise.StateFailed)
+		records := runner.records
+		// The tree starts to linger while the catch-up publishes, so the re-hold finds its architect
+		// stopped with it and ends the notice there, under the row's lease.
+		publisher.hook = func() error {
+			return rewriteIssue(context.Background(), pool, records, "LEGION-1", func(issue *record.Issue) {
+				until := time.Now().Add(time.Hour)
+				issue.Status, issue.LingerUntil = "done", &until
+			})
+		}
+		atBarrier, after, lease := runUnderReplacedLease(t, pool, runner, rowID, hold)
 		checkUnchangedUnderReplacedLease(t, rowID, atBarrier, after, lease)
 		publisher.ranHook(t)
 	})
