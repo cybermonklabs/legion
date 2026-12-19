@@ -4333,7 +4333,9 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
   // once where that delete reaches his page in one frame with her copy; and the late delete: "a
   // character or inline node of the typist that the replacing writer never had comes back where
   // another writer deletes it while the replacement is made and that delete reaches the page
-  // after the copy, since the late delete removes the original, not the carried one."
+  // after the copy, since the late delete removes the original, not the carried one." For a
+  // token Alice never had, the oracle excuses only a break, under either: it has no excuse for the
+  // character form, so a trace of it would block.
   // The letters that read once, Z included and but for those (b) lets back, keep Alice's order.
   // Each hard break stands between the letters of the word around a break of Bob's view, each of
   // which stands but for one he inserted that (e) pairs, that (f) refuses, that the fourth case
@@ -4396,6 +4398,7 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
     | "only deletes she saw"
     | "the room unread"
     | "no late delete"
+    | "the character form"
     | "the refused place"
     | "the copy's break"
     | "the neighbours";
@@ -4689,10 +4692,15 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
       // v34's second case, widened: a token of Bob's comes back once where its delete reaches his
       // page in one frame with her copy and was made by Alice, or by another writer in a way she
       // saw or of a token she never had. Read by item: a write that replaced no element deleted it
-      // before her copy; his page held it right before the frame that replaced his element, and
-      // that frame itself deletes it; and she wrote the delete, or applied it before her copy, or
-      // her state vector then did not cover it, where another writer's delete had reached the room
-      // before that frame. Its words before held only characters she deleted.
+      // before that writer's page had the replacement; his page held it right before the frame
+      // that replaced his element, and that frame itself deletes it; and she wrote the delete, or
+      // applied it before her copy, or her state vector then did not cover it, where another
+      // writer's delete had reached the room before that frame. A token she never had counts only
+      // as a break: the oracle has no excuse for the character form, so a trace of it would block.
+      // The oracle counts letters by seed source, so for a letter her copy holds an equal one for,
+      // the case would also pass the copy's letter surviving that delete, a lost delete of R7; and
+      // a letter it holds none for, read once, fails the order her copy gives. Its words before
+      // held only characters she deleted.
       const bobClient = room.bob.doc.clientID;
       const heldBefore = new Set(live.map(({ id }) => id));
       const had = aliceCopy.state.get(bobClient) ?? 0;
@@ -4708,30 +4716,29 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
           if (without === "only deletes she saw") return [];
           const unknown = without === "a token she had" || clock >= had;
           const reached = without === "the room unread" || replacement.after.roomDeleted.has(id);
-          return unknown && reached ? [[id, "she never had it"]] : [];
+          const counted = without === "the character form" || bobsBreaks.has(id);
+          return unknown && reached && counted ? [[id, "she never had it"]] : [];
         })
       );
       judged.excused = [...excused.keys()];
       // The late delete: "a character or inline node of the typist that the replacing writer never
       // had comes back where another writer deletes it while the replacement is made and that
       // delete reaches the page after the copy, since the late delete removes the original, not
-      // the carried one." Read by item: a token of Bob's that his page held right before the frame
-      // that replaced his element and that her state vector then did not cover; another writer
-      // deleted it before her page had the replacement; and the room had not deleted it before
-      // that frame, so her delete reaches him after it, where the second case, which needs that,
-      // does not name it. A character counts only where her copy has no equal letter: the oracle
-      // counts letters by seed source, so where the copy holds one, the case would also pass the
-      // copy's letter surviving the other writer's delete, a lost delete of R7; it fails closed.
+      // the carried one." Read by item: a break of Bob's, as for a token she never had in the
+      // second case, that his page held right before the frame that replaced his element and that
+      // Alice's state vector then did not cover; Carol deleted it before her own page had the
+      // replacement; and the room had not deleted it before that frame, so Carol's delete reaches
+      // him after it, where the second case, which needs that, does not name it. The oracle has
+      // no excuse for the character form, so a trace of it would block.
       const late = new Set(
         without === "no late delete"
           ? []
           : [...others.deleters].flatMap(([id, by]) => {
-              const clock = Number(id.split(":")[1]);
+              const [client, clock] = id.split(":").map(Number);
               const unknown = without === "a token she had" || clock >= had;
-              const token = live.find((each) => each.id === id);
-              const counted =
-                bobsBreaks.has(id) || (token?.letter !== undefined && !copy.includes(token.letter));
+              const counted = without === "the character form" || bobsBreaks.has(id);
               return by === "Carol" &&
+                client === bobClient &&
                 counted &&
                 heldBefore.has(id) &&
                 unknown &&
@@ -4888,9 +4895,10 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
           (hi >= word.length || z < alices.indexOf(`o${hi}`))
         );
       };
-      // A letter whose item in Bob's view a write of Carol's deleted: her page, of this release,
-      // logs that delete and deletes her copy's equal letter, so it reads nowhere but where the
-      // second case or the late delete lets it back.
+      // A letter whose item in Bob's view a write of Carol's deleted: R7 holds her delete in the
+      // replacement, so it reads nowhere but where the second case names a delete Alice saw. Her
+      // page, of this release, keeps that delete by deleting her copy's equal letter through its
+      // log where the place is certain; a trace where it is not would block here.
       const carolTook = new Map(
         [...others.deleters].flatMap(([id, by]) => {
           const source = bobSources.get(id);
@@ -5326,17 +5334,30 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
     expect(asNeverHad.judge(twice)).toEqual([]);
   });
 
-  test("the late delete names no letter of Bob's that Alice's copy holds an equal letter for, as the oracle counts letters by seed source: in bcd, Bob puts a break after b, which writes c and d again and reaches Carol while Alice is offline; Carol deletes his c, and Alice, from the seed's view, Tabs; through the room relay her copy reaches Bob first and Carol's delete after it; his page pairs his c with her copy's, which Carol's page then deletes, every page reads b and d, and nothing names it; a read that brings c back blocks", async () => {
-    const trace: BreakTrace = {
+  test("a letter of Bob's that Alice never had gets no excuse, as the oracle counts letters by seed source: in bcd, Bob puts a break after b, which writes c and d again and reaches Carol while Alice is offline; Carol deletes his c, and Alice, from the seed's view, Tabs; where Carol's delete reaches Bob after her copy, through the room relay, or with it, on his reconnect, his page pairs his c with her copy's, which Carol's page then deletes, every page reads b and d, and nothing names his c, so a read that brings c back, as a carry whose Carol page dropped her delete would, blocks; with the character form excused, as a control, the late delete or the second case names his c and that read passes", async () => {
+    const late: BreakTrace = {
       ...staleTab("bcd", 0, [{ at: 1, kind: "break" }]),
       relay: "room",
       shown: { before: [deletes("carol", 2)], edits: 1, stale: true },
     };
-    const { excused, failures, judge, late, scenario, server } = await judgeBreaks(trace);
-    expect(failures, scenario).toEqual([]);
-    expect(server).toBe("bd");
-    expect([...excused, ...late]).toEqual([]);
-    expect(judge("bcd")).toEqual(["bcd: c reads 1, not 0 to 0"]);
+    const reconnect: BreakTrace = {
+      ...staleTab("bcd", 0, [{ at: 1, kind: "break" }]),
+      via: "a reconnect",
+      shown: { before: [deletes("carol", 2), sends("carol")], edits: 1, stale: true },
+    };
+    for (const [trace, branch] of [
+      [late, "late"],
+      [reconnect, "excused"],
+    ] as const) {
+      const judged = await judgeBreaks(trace);
+      expect(judged.failures, judged.scenario).toEqual([]);
+      expect(judged.server).toBe("bd");
+      expect([...judged.excused, ...judged.late]).toEqual([]);
+      expect(judged.judge("bcd")).toEqual(["bcd: c reads 1, not 0 to 0"]);
+      const control = await judgeBreaks(trace, "the character form");
+      expect(control[branch], control.scenario).toEqual(["3:3"]);
+      expect(control.judge("bcd")).toEqual([]);
+    }
   });
 
   test("the second case names no delete of a token Alice had and did not see deleted: in bcd Bob puts a break at the start, which every page has, then, offline, one at the end; Carol deletes his first, which Alice does not see before her Tab, and Bob's reconnect brings both in one frame; her copy holds his first, so it stands once as the carry decides, the server reads a break, bcd and a break, and nothing is excused: a read with his first twice, or without it, blocks; read as a token she never had, as a control, the case names it and the read with it twice passes", async () => {
