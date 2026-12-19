@@ -356,3 +356,43 @@ func (l *Layout) keptTotals(runs []BlockRun) (DocumentTotals, bool) {
 	}
 	return kept, true
 }
+
+// keptTotalsFromBytes is keptTotals for a splice, which may replace a block no edit measured: a
+// room's splice of a browser's commit holds the replaced block's bytes, markdown being l's
+// rendering, and not its node. Where no block of the document holds a stored reading - every
+// block's bytes, read at its place as the whole parse reads them (readRenderingBlock, with the
+// document's footnote labels standing in), read back as the block was written - that reading is
+// the block, so its record is measured from it exactly. Otherwise it is false, as keptTotals is.
+func (l *Layout) keptTotalsFromBytes(runs []BlockRun, markdown string) (DocumentTotals, bool) {
+	exact := l.measuredBlocks && l.partial.totals.Stored == 0 && len(markdown) == int(l.ends[len(l.ends)-1])+len("\n")
+	keys := l.footnoteKeys()
+	kept := l.partial.totals.clone()
+	old := 0
+	for _, run := range runs {
+		switch run.Edit {
+		case BlockChanged, BlockDeleted:
+			for index := old; index < old+run.Blocks; index++ {
+				block, measured := l.measuredAt(index)
+				if !measured {
+					if !exact {
+						return DocumentTotals{}, false
+					}
+					own := markdown[l.start(index):l.ends[index]]
+					read, measure := readRenderingBlock(own, index == 0, blockStandIns(own, keys))
+					if measure.read != nil || len(read) != 1 {
+						return DocumentTotals{}, false
+					}
+					block = measureOneBlock(index, asWritten(read[0]), own, keys)
+					if block.stored.nonEmpty() {
+						return DocumentTotals{}, false
+					}
+				}
+				kept.add(block, l.writtenAt(index), -1)
+			}
+			old += run.Blocks
+		case BlockKept:
+			old += run.Blocks
+		}
+	}
+	return kept, true
+}

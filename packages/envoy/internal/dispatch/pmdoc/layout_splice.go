@@ -403,15 +403,17 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	if oldRecords != nil {
 		records = &blockRecords{blocks: make([]blockRecord, 0, blocks)}
 	}
-	// A splice of an edit's copy holding totals (WithDocumentTotals) answers a copy holding the new
-	// document's: the totals less the records of the blocks the change replaces or deletes, which
-	// the edit measured when it read them (keptTotals), plus the record of each block the splice
-	// renders (splicer.measure). The version the edit writes stores them, so no kept block is ever
-	// measured for them. Where a replaced block was not measured, the new copy holds no totals,
-	// and the version written of it stores none: the splice itself is not declined for it.
+	// A splice of a layout holding totals (WithDocumentTotals) answers one holding the new
+	// document's: the totals less the records of the blocks the change replaces or deletes, plus
+	// the record of each block the splice renders (splicer.measure). An edit measured each block
+	// it replaces when it read it; a room's splice of a browser's commit, which holds no node of a
+	// block it replaces, measures that block from its bytes (keptTotalsFromBytes). The version
+	// written of the new document stores the totals, so no kept block is ever measured for them.
+	// Where a replaced block's record cannot be taken exactly, the new layout holds no totals and
+	// the version written of it stores none: the splice itself is not declined for it.
 	var partial *partialRecords
 	if oldRecords == nil && l.HoldsDocumentTotals() {
-		if kept, measured := l.keptTotals(runs); measured {
+		if kept, measured := l.keptTotalsFromBytes(runs, markdown); measured {
 			partial = &partialRecords{totals: kept, blocks: map[int]measuredBlock{}}
 		}
 	}

@@ -222,9 +222,11 @@ func editCostRefusalClass(err error) string {
 
 // editCostGuardedRow is one case of the list of splice declines: the document the row edits, as
 // markdown or as the tree a row seeds whose table's spans the document must hold unpadded, and the
-// operations sent to it. splices says the row's document holds text the renderer writes as it
-// stands that reads back at its place, which the narrowed verbatim-text rule splices beside, and
-// cause names the whole-render cause the recorder must report, "" when any cause will do.
+// operations sent to it. splices says the splice takes the row's edit - the row's document holds
+// text the renderer writes as it stands that reads back at its place, which the narrowed
+// verbatim-text rule splices beside, or the row's change is none of R1's declines though it stands
+// beside one - and cause names the whole-render cause the recorder must report, "" when any cause
+// will do.
 type editCostGuardedRow struct {
 	name     string
 	markdown string
@@ -491,6 +493,32 @@ func editCostGuardedRows() []editCostGuardedRow {
 			tree: &pmdoc.Node{Type: "doc", Children: blocks},
 			ops:  replaceBravo,
 		})
+	}
+	// Rows whose change is none of R1's declines (dispatch://INFRA-7430/spec, r-edit-cost: "The
+	// splice declines in these cases alone"), though each stands beside one: the splice takes them,
+	// and TestAGuardedEditRendersWholeAndSaysSo holds the answer to the whole render's.
+	//   - a footnote label added: the edit adds a call to a label the document already defines,
+	//     so the labels the document defines are the ones it defined;
+	//   - a blank empty code block: the empty code block stands at the top level, where it is
+	//     written with its fences as any code block is; R1's case is the one written with a line
+	//     between its fences, in a typed block in a list item (render.go's wroteBlankEmptyCode);
+	//   - an insert of a paragraph before front matter and a delete of the first paragraph that
+	//     leaves front-matter text first: the edit inserts or deletes after the front-matter
+	//     block, which stays the document's first;
+	//   - front matter opening an HTML block it does not close, and a first front-matter node
+	//     holding a list item: the parser reads each whole as closed front matter;
+	//   - a table spending the whole span budget: no span is past the budget.
+	splicing := map[string]bool{
+		"a footnote label added":                                              true,
+		"a blank empty code block":                                            true,
+		"an insert of a paragraph before front matter":                        true,
+		"a delete of the first paragraph that leaves front-matter text first": true,
+		"front matter opening an HTML block it does not close":                true,
+		"a first front-matter node holding a list item":                       true,
+		"a table spending the whole span budget":                              true,
+	}
+	for index := range rows {
+		rows[index].splices = rows[index].splices || splicing[rows[index].name]
 	}
 	return rows
 }
