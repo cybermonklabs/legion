@@ -30,6 +30,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 
+	"github.com/sjawhar/envoy/hopheader"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 )
 
@@ -167,7 +168,7 @@ func (s *Server) signAWS(ctx context.Context, r *http.Request, host string, plac
 	// a request built from what will be sent: the command's own headers, without the ones this
 	// connection owns and without the two the signer writes itself.
 	header := r.Header.Clone()
-	removeConnectionHeaders(header)
+	hopheader.Remove(header)
 	for _, name := range signerHeaders {
 		header.Del(name)
 	}

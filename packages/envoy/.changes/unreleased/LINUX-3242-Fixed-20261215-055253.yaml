@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  Dispatch no longer stores a keyed write's answer with the headers of the connection it went out
+  on, and no longer replays them. The connection age limit answers a request on a connection 60 s
+  old or older with `Connection: close`, and the key kept that header with the answer, so each
+  repeat under the key closed the connection it was answered on, however young. The key now keeps
+  the answer without `Connection`, each header `Connection` names, `Keep-Alive`,
+  `Proxy-Connection`, `Proxy-Authenticate`, `Proxy-Authorization`, `TE`, `Trailer`,
+  `Transfer-Encoding` and `Upgrade` (RFC 9110 section 7.6.1), and a replay leaves them out of a
+  row stored before this fix too. The first answer itself still carries them, and every other
+  stored header is replayed as before. The set is the new public package `hopheader`, which the
+  broker's proxy now reads in place of its own copy of the same set, so what it forwards and
+  caches does not change.
+time: 2026-12-15T05:52:53Z
+custom:
+  Issue: LINUX-3242
