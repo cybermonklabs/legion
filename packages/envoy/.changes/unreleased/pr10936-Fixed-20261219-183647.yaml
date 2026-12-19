@@ -1,0 +1,5 @@
+kind: Fixed
+body: The listener's `github delivery identity` line for a `workflow_job` delivery now has the job's id as `object_id` and its status and conclusion as `change_key` (`change_key="completed:success"`, `change_key="queued:"`), as a check run's line has. Both were empty, so a reader that pairs two Apps' copies of one delivery by those fields could not pair a `workflow_job` delivery.
+time: 2026-12-19T18:36:47.222082626Z
+custom:
+    Issue: pr10936
