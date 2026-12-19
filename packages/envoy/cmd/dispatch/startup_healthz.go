@@ -293,13 +293,8 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 // DISPATCH_TEST_HOLD_DECISIONS_STEP holds the tick for as long as it is set - and it is read from
 // the step, so the probe adds no statement to the database. It never decides `ok`.
 //
-// `request_role` is the role every request's statements run as (store.OpenRequestPool) and its
-// facts as the request pool read them on one of its connections when it opened: `name`,
-// `superuser`, `bypassrls` and `tables_owned`, the relations of schema public it owns. The pool
-// refuses the boot unless the role is dispatch_app, no superuser, without BYPASSRLS and owning no
-// relation, so a process that serves reports those; the member is how an operator reads that from
-// outside. It is null where no request pool is open, adds no statement to the database and never
-// decides `ok`.
+// `request_role` is what the request pool read of its role when it opened (store.RequestRoleFacts),
+// null where none is open; it adds no statement to the database and never decides `ok`.
 func healthzHandler(database *store.Store, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
