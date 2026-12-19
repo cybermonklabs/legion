@@ -10,18 +10,23 @@ In the text moved here, "this workflow" and "this file" refer to
 
 ## What the push paths list, and why
 
-Every file packages/envoy/docker/Dockerfile builds from: the Go module and the Dockerfile
+Every file packages/envoy/docker/Dockerfile builds from: the Go module, the Dockerfile and its own
+ignore file, Dockerfile.dockerignore, which BuildKit reads in place of the root .dockerignore
 (packages/envoy/**), the web stage's frozen install (the root manifest, lockfile, patches and every
 root workspace's package.json), the Bun pin that stage holds its own Bun to, the sources it builds
 the SPA from, what its `bun run build:web` reads through `bun run contracts` before Vite runs (the
 register under contracts/, scripts/contracts.ts with its modules under scripts/contracts/, and
 packages/contracts; the emitter uses the root go.work and go.work.sum with the daemon, Envoy,
-Envoy infra and tools module/sum pins), the root bunfig preload configuration, the
-context's .dockerignore, and this workflow. A commit touching
-only one of them would otherwise publish no image, so no pin could name it.
+Envoy infra and tools module/sum pins), the root bunfig preload configuration, and this workflow.
+A commit touching only one of them would otherwise publish no image, so no pin could name it.
 .github/scripts/check-image-trigger-paths.sh fails the build when this list misses a file the image
-build reads. The envoy-infra plugin's sources are no input of the image or this release's
-binaries; only its module/sum files participate in workspace selection.
+build reads. Of the envoy-infra module (packages/envoy/infra), which release-envoy-infra.yaml
+releases, the image builds /usr/local/bin/envoy-infra from go.mod, go.sum and non-test Go sources.
+The image's build stage makes a workspace of the Envoy and envoy-infra modules alone for that
+build, and reads no go.work of the repository.
+The root .dockerignore stays on the list
+for the merge window's image (packages/envoy/docker/merge-window.Dockerfile), which this workflow
+also builds from the root context and which has no ignore file of its own.
 
 ## Why only the newest waiting push builds, and why a dispatch is never replaced
 
@@ -84,7 +89,11 @@ The root workspace, all four modules' pins and root bunfig also affect generatio
 The arguments exclude the infra module's source directories and root documentation separately,
 not the whole module: Git applies exclusions after positive paths, so a directory-wide exclusion
 would discard even an explicitly listed infra/go.mod or infra/go.sum.
-The independent infra release still owns its Pulumi sources.
+The independent infra release still owns its Pulumi sources, and no archive this workflow releases
+compiles them in.
+The image does, as /usr/local/bin/envoy-infra: a push that changes only the module's files the
+image builds from publishes the image under its commit and moves `latest`, as every push matching
+the push paths does, and cuts no legion-envoy-v release.
 
 ## What the targets job reads and derives, and why it is a build job
 

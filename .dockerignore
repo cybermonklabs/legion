@@ -12,8 +12,10 @@ packages/contracts/schemas/dispatch-openapi-v2.json
 packages/contracts/src/dispatch-api.generated.ts
 packages/contracts/src/dispatch-api-v2.generated.ts
 *.log
-.env
-.env.*
+# An operator's untracked environment files (.env, .env.local and the like, which .gitignore
+# ignores anywhere), at the root and under every directory a COPY takes whole.
+**/.env
+**/.env.*
 .vscode
 .idea
 **/docker-data
@@ -55,7 +57,9 @@ packages/envoy/internal/integration/
 packages/envoy/internal/smoke/
 packages/envoy/deploy/
 # Keep only this module's selection inputs: generation stages use the root workspace's module
-# selection convention without copying the Pulumi sources into their contexts.
+# selection convention without copying the Pulumi sources into their contexts. The Envoy image,
+# which builds envoy-infra from the module, reads packages/envoy/docker/Dockerfile.dockerignore in
+# place of this file; change the two together.
 packages/envoy/infra/*
 !packages/envoy/infra/go.mod
 !packages/envoy/infra/go.sum
