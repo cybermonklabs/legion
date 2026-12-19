@@ -56,10 +56,13 @@ const searchTermStatsLease = "search-term-stats"
 // following the acting credential at $seen; every arm holds its rows' projects to that viewer
 // (searchReadable). It names search's own columns so the two bodies it shares with search read
 // one q whichever opener wrote it.
-// The check's two queries (relatedKeywordQuery, relatedMeaningQuery) open with it.
+// The check's two queries (relatedKeywordQuery, relatedMeaningQuery) open with it. It names the
+// project at $2 with its type: their keyword arms read rows the check's match already held to that
+// project (relatedKeywordMatchesQuery) and name $2 nowhere, and Postgres refuses a statement one of
+// whose parameters no part names (SQLSTATE 42P18).
 func relatedQOpener(seen int) string {
 	return fmt.Sprintf(`
-with q as (select $1::tsquery as tsq, $4::text as term, '{}'::text[] as own_keys,
+with q as (select $1::tsquery as tsq, $2::text as check_project, $4::text as term, '{}'::text[] as own_keys,
                   ''::text as status_filter, ''::text as author_filter, null::timestamptz as updated_since,
                   $%d::jsonb as viewer),
 `, seen+1)
