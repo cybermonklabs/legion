@@ -14,7 +14,7 @@ import {
 } from "../features/refs/referenced-by-pages";
 import { api } from "./client";
 import { eventRefreshTargets, unknownEventTargets } from "./event-refresh";
-import { owesRefresh, type RefreshTarget, refreshQueries } from "./query-refresh";
+import { type RefreshTarget, refreshQueries } from "./query-refresh";
 import type { DispatchEvent } from "./types";
 
 // An issue's Referenced by list is read a page at a time on both issue pages
@@ -445,31 +445,68 @@ for (const { cut, name } of PAST) {
   }
 }
 
-// The list on the new page reads its count with each read of its first page: an event that
-// chooses its pages reads them again in order, from the first, and so the count once. A rule that
-// also chose the count would send no second count read while the first page's is out, joining it,
-// but it would mark the count and owe it a read of its own: the count read is held out while the
-// case looks at both.
-test("an event that chooses an issue's details pages reads its count once, through the read of its first page", async () => {
+/** The row of `ROWS` whose name starts with `name`. */
+function rowNamed(name: string): Row {
+  const row = ROWS.find((each) => each.name.startsWith(name));
+  if (row === undefined) throw new Error(`no row is named ${name}`);
+  return row;
+}
+
+// The list on the new page reads its count with each read of its first page, so a refresh chooses
+// the count only where it chooses no page of the same list: an event that chooses the pages
+// chooses no count, and an edge that can stand past the pages held, or a list of no page held,
+// chooses the count alone.
+test("an event that chooses an issue's details pages chooses no count, and an edge past the pages held or a list of no held page chooses the count alone", () => {
+  const pages = reachedBy(rowNamed("a child added to the issue").targets);
+  const past = reachedBy(rowNamed("a document of the issue removed").targets, {
+    held: 0,
+    issue: "CORE-8",
+    more: true,
+  });
+  const unheld = reachedBy(rowNamed("a citation past the server's cap of issues").targets);
+  expect({
+    pastCount: past.count,
+    pastPages: past.details.includes("CORE-8"),
+    pagesCount: pages.count,
+    pagesPages: pages.details,
+    unheldCount: unheld.unheldCount,
+  }).toEqual({
+    pastCount: ["CORE-8"],
+    pastPages: false,
+    pagesCount: [],
+    pagesPages: ["CORE-0"],
+    unheldCount: true,
+  });
+});
+
+/**
+ * CORE-0's list as the new page holds it while open: its first page and its count, each read by an
+ * observer, both active and fresh. Each read answers as it is sent, but for a count read the case
+ * holds (`holdCount`), and `reads` names each in the order it was sent.
+ */
+function openDetailsList() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const reference = referenceOf("CORE-0");
   const reads: string[] = [];
+  let held:
+    | { promise: Promise<{ count: number }>; resolve: (answer: { count: number }) => void }
+    | undefined;
   const page = spyOn(api, "getReferencedByPage").mockImplementation(async (query) => {
     reads.push(`page ${query.offset}`);
     // The page holds only the fields the rules read, as every held value of this file does.
     return pageOf("CORE-0", edgesInto("CORE-0")) as unknown as ReferencedByPage;
   });
-  const answer = Promise.withResolvers<{ count: number }>();
   const count = spyOn(api, "getReferencedByCount").mockImplementation(() => {
     reads.push("count");
-    return answer.promise;
+    const hold = held;
+    held = undefined;
+    return hold?.promise ?? Promise.resolve({ count: 1 });
   });
   client.setQueryData(READS.details("CORE-0"), {
     pageParams: [0],
     pages: [pageOf("CORE-0", edgesInto("CORE-0"))],
   });
   client.setQueryData(READS.count("CORE-0"), { count: 1 });
-  // The list holds its pages and its count while it is open: both are active, and fresh.
   const pages = new InfiniteQueryObserver(client, {
     ...referencedByPagesQuery(reference, "details"),
     staleTime: Number.POSITIVE_INFINITY,
@@ -479,30 +516,56 @@ test("an event that chooses an issue's details pages reads its count once, throu
     staleTime: Number.POSITIVE_INFINITY,
   });
   const unsubscribe = [pages.subscribe(() => undefined), counted.subscribe(() => undefined)];
-  try {
-    const child = ROWS.find((row) => row.name.startsWith("a child added to the issue"));
-    if (child === undefined) throw new Error("no row adds a child");
-    refreshQueries(client, child.targets);
-    await until(
-      "the refresh has read the first page, and the count read is out",
-      () => reads.includes("page 0") && client.isFetching() === 1
-    );
-    const countRead = client.getQueryCache().find({ exact: true, queryKey: READS.count("CORE-0") });
-    if (countRead === undefined) throw new Error("the cache holds no count");
-    expect({
-      marked: countRead.state.isInvalidated,
-      owed: owesRefresh(client, countRead),
-      reads: count.mock.calls.length,
-    }).toEqual({ marked: false, owed: false, reads: 1 });
+  return {
+    client,
+    close: () => {
+      for (const stop of unsubscribe) stop();
+      client.clear();
+      page.mockRestore();
+      count.mockRestore();
+    },
+    holdCount: () => {
+      const hold = Promise.withResolvers<{ count: number }>();
+      held = hold;
+      return hold;
+    },
+    reads,
+  };
+}
 
-    answer.resolve({ count: 1 });
-    await until("the refresh's reads have ended", () => client.isFetching() === 0);
-    expect([...reads].sort()).toEqual(["count", "page 0"]);
-    expect(count).toHaveBeenCalledTimes(1);
+test("an event that chooses an issue's details pages sends the first page's read before the count read that read starts, and no other count read", async () => {
+  const list = openDetailsList();
+  try {
+    refreshQueries(list.client, rowNamed("a child added to the issue").targets);
+    await until(
+      "the refresh's reads have ended",
+      () => list.reads.length === 2 && list.client.isFetching() === 0
+    );
+    expect(list.reads).toEqual(["page 0", "count"]);
   } finally {
-    for (const stop of unsubscribe) stop();
-    client.clear();
-    page.mockRestore();
-    count.mockRestore();
+    list.close();
+  }
+});
+
+test("a count read out before the first page's read of an event that chooses the pages is joined, and exactly one more count read follows it", async () => {
+  const list = openDetailsList();
+  try {
+    const early = list.holdCount();
+    void list.client.refetchQueries({ exact: true, queryKey: READS.count("CORE-0") });
+    refreshQueries(list.client, rowNamed("a child added to the issue").targets);
+    await until(
+      "the first page has answered while the count read is out",
+      () => list.reads.includes("page 0") && list.client.isFetching() === 1
+    );
+    expect(list.reads).toEqual(["count", "page 0"]);
+
+    early.resolve({ count: 1 });
+    await until(
+      "one more count read has answered",
+      () => list.reads.length === 3 && list.client.isFetching() === 0
+    );
+    expect(list.reads).toEqual(["count", "page 0", "count"]);
+  } finally {
+    list.close();
   }
 });

@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, type Mock, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type InfiniteData, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef } from "react";
@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { precedes } from "../../__tests__/document-order";
 import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
+import { markCorrectedPost } from "../../api/corrected-post";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { refreshQueries, trackQueryFetches } from "../../api/query-refresh";
 import type { DispatchEvent, GraphEdge } from "../../api/types";
@@ -16,6 +17,7 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { useListPages } from "../issue-page/details-leaves";
 import { SHOW_MORE, showMoreName } from "../issue-page/show-more-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { POST_MARK_WORDS } from "./post-marks";
 import { ReferencedBy } from "./ReferencedBy";
 import { drawnKinds } from "./referenced-by-kinds";
 import type { ReferencedByCount as Count, ReferencedByPage as Page } from "./referenced-by-pages";
@@ -252,6 +254,38 @@ const CITATION = {
   type: "message.created",
 } as unknown as DispatchEvent;
 
+/** CORE-2's edit of its first comment, which cites CORE-1: the edit's event marks that comment
+ *  edited wherever the cache holds it, the list's first page among them (`markCorrectedPost`). */
+const EDIT_OF_FIRST_COMMENT = {
+  actor: { id: "planner", kind: "session" },
+  created_at: CREATED_AT,
+  id: 13,
+  issue_key: "CORE-2",
+  notify: true,
+  payload: {
+    anchor: null,
+    ask_id: null,
+    edited_at: "2026-11-30T11:00:00Z",
+    id: comment(1).node.id,
+  },
+  project: "CORE",
+  seq: 5,
+  type: "comment.edited",
+} as unknown as DispatchEvent;
+
+/** A refresh that chooses the list's count alone, as an event whose changed edge stands past the
+ *  pages held does (`event-refresh.ts`), through the refresh scheduler. */
+const COUNT_ALONE = [{ exact: true, queryKey: COUNT_KEY }];
+
+/** Reads the count alone at once, and does not wait for the read. */
+const readCountAlone = (client: QueryClient) =>
+  act(async () => void client.refetchQueries({ exact: true, queryKey: COUNT_KEY }));
+
+/** Reads the new page's pages again at once, as an event that chooses them does, and does not
+ *  wait for the read. */
+const readPagesAgain = (client: QueryClient) =>
+  act(async () => void client.refetchQueries({ exact: true, queryKey: pagesKey(DETAILS) }));
+
 // Opened, the list reads its first page alone - the page's kinds those `drawsEdge` draws - and on
 // the new page the list's count with it, in one read, which the list's own count read and the
 // first page's read join; today's header sends no count read.
@@ -317,7 +351,7 @@ test("the new page's Details: the count answered names the rows left in Show mor
   const reads = stubReads();
   const { client } = openList(DETAILS, reads);
 
-  await waitFor(() => expect(client.getQueryData<Count>(COUNT_KEY)).toEqual({ count: 45 }));
+  await waitFor(() => expect(client.getQueryData<Count>(COUNT_KEY)?.count).toBe(45));
   await waitFor(() => expect(rows()).toHaveLength(20));
   expect(controlOf(DETAILS).textContent).toBe(showMoreName(25));
   expect(reads.count).toHaveBeenCalledTimes(1);
@@ -326,9 +360,14 @@ test("the new page's Details: the count answered names the rows left in Show mor
 test("the new page's Details: a count that answers before the first page names the rows left as the rows are drawn", async () => {
   const reads = stubReads();
   const first = reads.hold(0);
+  const count = reads.holdCount();
   const { client } = openList(DETAILS, reads);
 
-  await waitFor(() => expect(client.getQueryData<Count>(COUNT_KEY)).toEqual({ count: 45 }));
+  await waitFor(() => expect(reads.count).toHaveBeenCalledTimes(1));
+  expect(reads.offsets()).toEqual([0]);
+  expect(control(DETAILS)).toBeNull();
+  await act(async () => count.resolve({ count: 45 }));
+  await waitFor(() => expect(client.getQueryData<Count>(COUNT_KEY)?.count).toBe(45));
   expect(rows()).toHaveLength(0);
   expect(control(DETAILS)).toBeNull();
   await act(async () => first.resolve(referencedByPageAt(ISSUE, LIST, 0)));
@@ -371,20 +410,6 @@ test("the new page's Details: a held count with no pages held, opened, reads the
   expect(reads.count).toHaveBeenCalledTimes(1);
 });
 
-test("the new page's Details: a held count with no pages held, opened, names no number until the count read sent with the first page answers", async () => {
-  const reads = stubReads();
-  const client = newClient();
-  client.setQueryData(COUNT_KEY, { count: 30 });
-  const count = reads.holdCount();
-  openList(DETAILS, reads, client);
-
-  await waitFor(() => expect(rows()).toHaveLength(20));
-  await waitFor(() => expect(reads.count).toHaveBeenCalledTimes(1));
-  expect(controlOf(DETAILS).textContent).toBe("Show more");
-  await act(async () => count.resolve({ count: 45 }));
-  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(25)));
-});
-
 // The count's number comes to Show more alone: its arrival draws nothing above the rows or among
 // them, so no row moves, and each row stays the element it was.
 test("the new page's Details: the count's arrival draws nothing between the list's top and its first row, nor among its rows, and moves no row", async () => {
@@ -413,6 +438,235 @@ test("the new page's Details: the count's arrival draws nothing between the list
   for (const [index, element] of after.entries()) expect(element).toBe(before[index] as Element);
   expect(rows()).toHaveLength(20);
   for (const [index, row] of rows().entries()) expect(row).toBe(drawn[index] as HTMLElement);
+});
+
+// A count is named beside the first page held only where its read was sent after that page's
+// read, and the held count where no first page is held. Each row below is one path to a count
+// read, and reads Show more's words at each of its steps.
+test("the new page's Details: a refresh of its count alone keeps the number it named while that read is out, then names its answer, and reads no page", async () => {
+  const reads = stubReads();
+  const { client } = openList(DETAILS, reads);
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(25)));
+  const count = reads.holdCount();
+
+  act(() => refreshQueries(client, COUNT_ALONE));
+  await waitFor(() => expect(reads.count).toHaveBeenCalledTimes(2));
+  expect(controlOf(DETAILS).textContent).toBe(showMoreName(25));
+  await act(async () => count.resolve({ count: 46 }));
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(26)));
+  expect(reads.offsets()).toEqual([0]);
+});
+
+// A count read sent before the first page's read, which that read joined, answers for rows
+// composed before the page: the list names no number until the one more count read the page then
+// sends answers.
+test("the new page's Details: a count read out before a first page's read is not named beside that page, and one more count read is sent after it", async () => {
+  const reads = stubReads();
+  const { client } = openList(DETAILS, reads);
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(25)));
+
+  const early = reads.holdCount();
+  await readCountAlone(client);
+  await waitFor(() => expect(reads.count).toHaveBeenCalledTimes(2));
+  expect(controlOf(DETAILS).textContent).toBe(showMoreName(25));
+
+  // A link is added, and the pages are read again while that count read is out.
+  reads.rows = [notesBlock("b0"), ...LIST];
+  const later = reads.holdCount();
+  await readPagesAgain(client);
+  await waitFor(() => expect(rowWords()[0]).toBe("Block b0"));
+  expect(reads.count).toHaveBeenCalledTimes(2);
+  expect(controlOf(DETAILS).textContent).toBe("Show more");
+
+  // 45 rows: the list before the link.
+  await act(async () => early.resolve({ count: 45 }));
+  await waitFor(() => expect(client.getQueryData<Count>(COUNT_KEY)?.count).toBe(45));
+  expect(controlOf(DETAILS).textContent).toBe("Show more");
+  await waitFor(() => expect(reads.count).toHaveBeenCalledTimes(3));
+  expect(controlOf(DETAILS).textContent).toBe("Show more");
+
+  await act(async () => later.resolve({ count: 46 }));
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(26)));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(reads.count).toHaveBeenCalledTimes(3);
+});
+
+test("the new page's Details: a refresh of the pages whose count answers before its first page names that count beside the rows held, and keeps it as the new rows are drawn", async () => {
+  const reads = stubReads();
+  const { client } = openList(DETAILS, reads);
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(25)));
+
+  reads.rows = [notesBlock("b0"), ...LIST];
+  const first = reads.hold(0);
+  await readPagesAgain(client);
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(26)));
+  expect(rowWords()[0]).toBe("Comment 1");
+  expect(reads.count).toHaveBeenCalledTimes(2);
+
+  await act(async () => first.resolve(referencedByPageAt(ISSUE, reads.rows, 0)));
+  await waitFor(() => expect(rowWords()[0]).toBe("Block b0"));
+  expect(controlOf(DETAILS).textContent).toBe(showMoreName(26));
+  expect(reads.count).toHaveBeenCalledTimes(2);
+});
+
+test("the new page's Details: a count read that fails with the first page names no number and is not sent again, and the count read of a later first page names its answer", async () => {
+  const reads = stubReads();
+  reads.count.mockRejectedValueOnce(new Error("the count is down"));
+  const { client } = openList(DETAILS, reads);
+
+  await waitFor(() => expect(client.getQueryState(COUNT_KEY)?.status).toBe("error"));
+  await waitFor(() => expect(rows()).toHaveLength(20));
+  expect(controlOf(DETAILS).textContent).toBe("Show more");
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(reads.count).toHaveBeenCalledTimes(1);
+
+  await readPagesAgain(client);
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(25)));
+  expect(reads.count).toHaveBeenCalledTimes(2);
+});
+
+test("the new page's Details: a refresh of the pages whose count read fails names no number beside the new first page until a later count read answers", async () => {
+  const reads = stubReads();
+  const { client } = openList(DETAILS, reads);
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(25)));
+
+  reads.rows = [notesBlock("b0"), ...LIST];
+  const failing = reads.holdCount();
+  await readPagesAgain(client);
+  await waitFor(() => expect(rowWords()[0]).toBe("Block b0"));
+  expect(controlOf(DETAILS).textContent).toBe("Show more");
+  await act(async () => failing.reject(new Error("the count is down")));
+  await waitFor(() => expect(client.getQueryState(COUNT_KEY)?.status).toBe("error"));
+  expect(controlOf(DETAILS).textContent).toBe("Show more");
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(reads.count).toHaveBeenCalledTimes(2);
+
+  await readCountAlone(client);
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(26)));
+});
+
+test("the new page's Details: a count read sent after a first page's read that answers the number already held is named", async () => {
+  const reads = stubReads();
+  const { client } = openList(DETAILS, reads);
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(25)));
+
+  const same = reads.holdCount();
+  await readPagesAgain(client);
+  await waitFor(() => expect(client.getQueryState(pagesKey(DETAILS))?.fetchStatus).toBe("idle"));
+  expect(reads.count).toHaveBeenCalledTimes(2);
+  expect(controlOf(DETAILS).textContent).toBe("Show more");
+  await act(async () => same.resolve({ count: 45 }));
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(25)));
+});
+
+// The refresh scheduler reads a query that a refresh asks for while it is fetching once more after
+// that fetch settles (`api/query-refresh.ts`), so the second refresh is answered by a read sent
+// after it.
+test("the new page's Details: two refreshes of its count alone during one count read end on the answer of a read sent after the second", async () => {
+  const reads = stubReads();
+  const { client } = openList(DETAILS, reads);
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(25)));
+
+  const first = reads.holdCount();
+  act(() => refreshQueries(client, COUNT_ALONE));
+  await waitFor(() => expect(reads.count).toHaveBeenCalledTimes(2));
+  act(() => refreshQueries(client, COUNT_ALONE));
+  expect(reads.count).toHaveBeenCalledTimes(2);
+  expect(controlOf(DETAILS).textContent).toBe(showMoreName(25));
+
+  const second = reads.holdCount();
+  await act(async () => first.resolve({ count: 46 }));
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(26)));
+  await waitFor(() => expect(reads.count).toHaveBeenCalledTimes(3));
+  expect(controlOf(DETAILS).textContent).toBe(showMoreName(26));
+  await act(async () => second.resolve({ count: 47 }));
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(27)));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(reads.count).toHaveBeenCalledTimes(3);
+  expect(reads.offsets()).toEqual([0]);
+});
+
+test("today's header: no read of its list, a press or a refresh sends a count read, and its control reads Show more", async () => {
+  const user = userEvent.setup();
+  const reads = stubReads();
+  const { client } = openList(HEADER, reads);
+  await waitFor(() => expect(rows()).toHaveLength(20));
+  expect(controlOf(HEADER).textContent).toBe("Show more");
+
+  await user.click(controlOf(HEADER));
+  await waitFor(() => expect(rows()).toHaveLength(40));
+  expect(controlOf(HEADER).textContent).toBe("Show more");
+  act(() => refreshQueries(client, eventRefreshTargets(CITATION, "alice")));
+  await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 0, 20]));
+  act(() => refreshQueries(client));
+  await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 0, 20, 0, 20]));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(controlOf(HEADER).textContent).toBe("Show more");
+  expect(reads.count).not.toHaveBeenCalled();
+});
+
+test("the new page's Details: closed while its pages are held and opened again, it draws them with the number it named and reads nothing", async () => {
+  const reads = stubReads();
+  const list = openList(DETAILS, reads);
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(25)));
+  await waitFor(() => expect(list.client.isFetching()).toBe(0));
+
+  list.close();
+  list.open();
+  expect(rows()).toHaveLength(20);
+  expect(controlOf(DETAILS).textContent).toBe(showMoreName(25));
+  expect(reads.offsets()).toEqual([0]);
+  expect(reads.count).toHaveBeenCalledTimes(1);
+});
+
+// A gap in the event feed refreshes every read the page holds (`refreshQueries` with no targets),
+// the count among them with no rule of its own.
+test("the new page's Details: a refresh of every read the page holds names no count read sent before the first page it reads", async () => {
+  const reads = stubReads();
+  const { client } = openList(DETAILS, reads);
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(25)));
+
+  const early = reads.holdCount();
+  await readCountAlone(client);
+  await waitFor(() => expect(reads.count).toHaveBeenCalledTimes(2));
+  reads.rows = [notesBlock("b0"), ...LIST];
+  const first = reads.hold(0);
+  act(() => refreshQueries(client));
+  await waitFor(() => expect(reads.offsets()).toEqual([0, 0]));
+  expect(controlOf(DETAILS).textContent).toBe(showMoreName(25));
+
+  await act(async () => first.resolve(referencedByPageAt(ISSUE, reads.rows, 0)));
+  await waitFor(() => expect(rowWords()[0]).toBe("Block b0"));
+  expect(controlOf(DETAILS).textContent).toBe("Show more");
+
+  // 45 rows: the list before the link.
+  const later = reads.holdCount();
+  await act(async () => early.resolve({ count: 45 }));
+  await waitFor(() => expect(client.getQueryData<Count>(COUNT_KEY)?.count).toBe(45));
+  expect(controlOf(DETAILS).textContent).toBe("Show more");
+  await waitFor(() => expect(reads.count).toHaveBeenCalledTimes(3));
+  await act(async () => later.resolve({ count: 46 }));
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(26)));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(controlOf(DETAILS).textContent).toBe(showMoreName(26));
+});
+
+test("the new page's Details: a corrected post that rewrites the first page keeps the page's send and the number named", async () => {
+  const reads = stubReads();
+  const { client } = openList(DETAILS, reads);
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(25)));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  const firstPage = () => client.getQueryData<InfiniteData<Page>>(pagesKey(DETAILS))?.pages[0];
+  const before = firstPage();
+  expect(typeof before?.sent, "the first page notes no send").toBe("number");
+
+  act(() => markCorrectedPost(client, EDIT_OF_FIRST_COMMENT));
+  await waitFor(() => expect(rows()[0]?.textContent).toContain(POST_MARK_WORDS.edited));
+  expect(firstPage(), "the edit rewrote no first page").not.toBe(before);
+  expect(firstPage()?.sent).toBe(before?.sent);
+  expect(controlOf(DETAILS).textContent).toBe(showMoreName(25));
+  expect(reads.offsets()).toEqual([0]);
+  expect(reads.count).toHaveBeenCalledTimes(1);
 });
 
 // The cache holds two pages, as after a press and a close: the list opens on its first 20 rows,
@@ -697,8 +951,9 @@ for (const form of FORMS) {
     const reads = stubReads(comments(1, 15));
     const { client } = openList(form, reads);
     await waitFor(() => expect(rows()).toHaveLength(15));
-    if (form.page)
-      await waitFor(() => expect(client.getQueryData<Count>(COUNT_KEY)).toEqual({ count: 15 }));
+    if (form.page) {
+      await waitFor(() => expect(client.getQueryData<Count>(COUNT_KEY)?.count).toBe(15));
+    }
     expect(control(form)).toBeNull();
     expect(reads.offsets()).toEqual([0]);
   });

@@ -449,9 +449,9 @@ function WholeList({ page = false, pages, reference, ...drawing }: ReferencedByP
 
 /** The new page's Details' list of an issue: its pages, and the list's count, which its first
  *  page reads, and which Show more names and the control of Details reads (`IssueMargin.tsx`),
- *  each only once the count has answered after the read of the first page held was sent
- *  (`useListedCount`). The count is read here too where the cache holds none, so a list left open
- *  reads again the count a refresh chose without its pages. */
+ *  each only from a count read sent after the read of the first page held (`useListedCount`).
+ *  The count is read here too where the cache holds none, so a list left open reads again the
+ *  count a refresh chose without its pages. */
 function CountedPages(props: ReferencedByProps): ReactNode {
   const freshness = useNewIssuePageFreshness();
   useQuery({ ...referencedByCountQuery(props.reference, "details"), ...freshness });

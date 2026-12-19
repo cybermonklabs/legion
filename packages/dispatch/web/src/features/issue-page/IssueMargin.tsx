@@ -374,8 +374,8 @@ export function IssueMarginPanel({
   // been read, and then it is the rows the list shows, since the issue's count also holds its own
   // asks, comments and messages, which the list leaves out (its `details` surface). This observer
   // holds the count in the cache once a closed list's pages leave it, so the control keeps its
-  // number; it names the count as the list does (`useListedCount`), never beside a first page
-  // read after it.
+  // number; it names the count as the list does (`useListedCount`), never one whose read was sent
+  // before the first page's read.
   useQuery({ ...referencedByCountQuery(issueReference, "details"), enabled: false });
   const referencesListed = useListedCount(issueReference);
   const waitingRead = referenceTargetsQuery(

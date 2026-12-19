@@ -65,6 +65,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { ReferenceNamesProvider } from "../refs/reference-names";
+import type { ReferencedByPage } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
@@ -119,7 +120,7 @@ import { AppProviders, renderAtBrowserEntry } from "./slots/stage-fixtures";
 import { firstUsableIn, usableControl } from "./usable-control";
 import { blockedByRefusal } from "./useIssueBlockedBy";
 import { type IssueHeaderWrites, useIssueHeaderWrites } from "./useIssueHeaderWrites";
-import { appClient, focusPastStaleness, restoreWindowFocus } from "./window-focus-fixture";
+import { appClient, focusPastStaleness, refocus, restoreWindowFocus } from "./window-focus-fixture";
 
 const issue: IssueDetails = { ...marginIssue, last_seq: 250, status: "todo" };
 
@@ -3054,42 +3055,352 @@ test("Referenced by's control is in the page's ink, opens the list and reads the
   }
 });
 
-// The list's count stays in the cache while its pages leave it, as a closed list's pages do past
-// their time, and the control names it while the list is closed. Opened again, the list reads its
-// first page and the count with it: beside the rows that page draws, the control names no number
-// until that count read answers, as Show more names none, and then the number it answered.
-test("Referenced by's control names a held count beside a first page read after it only once the count read sent with that page answers", async () => {
+/** A read a case holds: it answers or fails as the case says. */
+interface HeldRead<T> {
+  readonly promise: Promise<T>;
+  readonly reject: (reason: unknown) => void;
+  readonly resolve: (value: T) => void;
+}
+
+/** The `n`th comment of CORE-2 that cites CORE-1, a source of its own in Referenced by's list. */
+function citingComment(n: number): GraphEdge {
+  const id = `44444444-4444-4444-8444-${String(n).padStart(12, "0")}`;
+  return {
+    created_at: "2026-10-26T00:00:00Z",
+    direction: "in",
+    excerpt: { text: `Comment ${n} cites the issue.` },
+    kind: "mentions",
+    node: graphNode({
+      id,
+      issue_key: "CORE-2",
+      kind: "comment",
+      project: "CORE",
+      ref: `dispatch://CORE-2/comment/${id}`,
+    }),
+    source_seq: n,
+  };
+}
+
+/** CORE-1's Referenced by list of 45 of CORE-2's comments: three pages, the last of 5. */
+const CITING_COMMENTS = Array.from({ length: 45 }, (_, index) => citingComment(index + 1));
+
+/**
+ * Details of CORE-1, whose Referenced by list's pages and count answer from `list.rows` as each read
+ * is sent, but for a read the case holds (`holdPage`, `holdCount`), which waits for it; `held` is a
+ * count the cache holds before Details is drawn. `margin` reads the words of Referenced by's
+ * control, `showMore` those of the Show more under the list's rows (null where it draws none),
+ * and `firstRow` the comment of the list's first row. `toggle` presses the control, and
+ * `readCountAlone` and `readPagesAgain` read the list's count or its pages again at once, as a
+ * refresh does. `readsOut` counts the list's own reads out, apart from Details' other reads, not
+ * all of which settle under this fixture.
+ */
+function countedReferencedBy(held?: number) {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
-  const lists = answerReferencedBy(async () => WAITER_REFERENCES);
-  const count = Promise.withResolvers<{ count: number }>();
-  lists.count.mockImplementation(() => count.promise);
+  const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
+  const countKey = ["referenced-by-count", reference, "details"];
+  const pagesKey = ["referenced-by", reference, "details"];
+  const list: { rows: readonly GraphEdge[] } = { rows: CITING_COMMENTS };
+  const pageAt = (offset: number) => referencedByPageAt(NOTHING_REFERENCES.node, list.rows, offset);
+  const heldPages = new Map<number, HeldRead<ReferencedByPage>>();
+  let heldCount: HeldRead<{ count: number }> | undefined;
+  const page = spyOn(api, "getReferencedByPage").mockImplementation((query) => {
+    const offset = query.offset ?? 0;
+    const hold = heldPages.get(offset);
+    heldPages.delete(offset);
+    return hold?.promise ?? Promise.resolve(pageAt(offset));
+  });
+  const count = spyOn(api, "getReferencedByCount").mockImplementation(() => {
+    const hold = heldCount;
+    heldCount = undefined;
+    return hold?.promise ?? Promise.resolve({ count: list.rows.length });
+  });
   const queryClient = detailsQueryClient();
-  queryClient.setQueryData(
-    ["referenced-by-count", buildDispatchReference({ key: "CORE-1", kind: "issue" }), "details"],
-    { count: 30 }
-  );
+  if (held !== undefined) queryClient.setQueryData(countKey, { count: held });
   const { unmount } = renderDetails(undefined, OPEN_DRAWER, queryClient);
+  const controlName = new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u");
+  const control = () => screen.getByRole("button", { name: controlName });
+  const region = () => screen.queryByRole("region", { name: "Referenced by" });
+  const drawn = () => [...(region()?.querySelectorAll(":scope > ul > li > ul > li") ?? [])];
+  return {
+    count,
+    countKey,
+    drawn,
+    firstRow: () => drawn()[0]?.textContent?.match(/(Comment|Block) \S+/u)?.[0],
+    holdCount: () => {
+      heldCount = Promise.withResolvers<{ count: number }>();
+      return heldCount;
+    },
+    holdPage: (offset: number) => {
+      const hold = Promise.withResolvers<ReferencedByPage>();
+      heldPages.set(offset, hold);
+      return hold;
+    },
+    list,
+    margin: () => control().textContent,
+    page,
+    pageAt,
+    queryClient,
+    readCountAlone: () =>
+      act(() => refreshQueries(queryClient, [{ exact: true, queryKey: countKey }])),
+    readPagesAgain: () =>
+      act(async () => void queryClient.refetchQueries({ exact: true, queryKey: pagesKey })),
+    readsOut: () =>
+      queryClient.isFetching({ exact: true, queryKey: pagesKey }) +
+      queryClient.isFetching({ exact: true, queryKey: countKey }),
+    restore: () => {
+      unmount();
+      getReferences.mockRestore();
+      page.mockRestore();
+      count.mockRestore();
+      restore();
+    },
+    showMore: () => {
+      const shown = region();
+      return shown === null
+        ? null
+        : (within(shown).queryByRole("button", { name: SHOW_MORE })?.textContent ?? null);
+    },
+    toggle: async () => {
+      await user.click(await screen.findByRole("button", { name: controlName }));
+    },
+  };
+}
 
+/** A block of CORE-3's notes that cites CORE-1, linked to it after the list was read. */
+const LATE_CITATION: GraphEdge = {
+  ...citingComment(0),
+  excerpt: { block_id: "b0", text: "Block b0 of the notes cites the issue." },
+  node: graphNode({
+    block_id: "b0",
+    document: "dispatch://CORE-3/artifact/notes-md",
+    id: "CORE-3/notes-md#b0",
+    issue_key: "CORE-3",
+    kind: "block",
+    project: "CORE",
+    ref: "dispatch://CORE-3/artifact/notes-md#b-b0",
+  }),
+};
+
+// Referenced by's control and the list's Show more read one rule: a count is named beside the
+// first page held only where its read was sent after that page's read, and the held count where
+// no first page is held. Each row below is one path to a count read, and reads both controls'
+// words at each of its steps.
+test("Referenced by's control names the count that answers before the list's first page, and Show more names the rows left once the page is drawn", async () => {
+  const details = countedReferencedBy();
   try {
-    const toggle = await screen.findByRole("button", { name: referencedByControlName(30) });
-    await user.click(toggle);
-    const list = await screen.findByRole("region", { name: "Referenced by" });
-    await within(list).findAllByRole("link");
-    await waitFor(() => expect(lists.count).toHaveBeenCalledTimes(1));
-    expect(toggle).toHaveAccessibleName(referencedByControlName(undefined));
+    const first = details.holdPage(0);
+    const count = details.holdCount();
+    await details.toggle();
+    await waitFor(() => expect(details.count).toHaveBeenCalledTimes(1));
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+    expect(details.showMore()).toBeNull();
 
-    await act(async () => count.resolve({ count: 1 }));
-    expect(await screen.findByRole("button", { name: referencedByControlName(1) })).toBe(toggle);
-    expect(lists.page).toHaveBeenCalledTimes(1);
-    expect(lists.count).toHaveBeenCalledTimes(1);
+    await act(async () => count.resolve({ count: 45 }));
+    await waitFor(() => expect(details.margin()).toBe(referencedByControlName(45)));
+    expect(details.showMore()).toBeNull();
+    await act(async () => first.resolve(details.pageAt(0)));
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+    expect(details.margin()).toBe(referencedByControlName(45));
   } finally {
-    unmount();
-    getReferences.mockRestore();
-    lists.restore();
-    restore();
+    details.restore();
+  }
+});
+
+test("Referenced by's control and Show more name no number while the count read sent with the first page is out, then both name its answer", async () => {
+  const details = countedReferencedBy();
+  try {
+    const count = details.holdCount();
+    await details.toggle();
+    await waitFor(() => expect(details.drawn()).toHaveLength(20));
+    expect(details.showMore()).toBe(CONTROL_LABELS.show_more);
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+
+    await act(async () => count.resolve({ count: 45 }));
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+    expect(details.margin()).toBe(referencedByControlName(45));
+  } finally {
+    details.restore();
+  }
+});
+
+test("Referenced by's control and Show more keep their number while a refresh of the count alone is out, then name its answer, and no page is read", async () => {
+  const details = countedReferencedBy();
+  try {
+    await details.toggle();
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+    expect(details.margin()).toBe(referencedByControlName(45));
+
+    const count = details.holdCount();
+    await details.readCountAlone();
+    await waitFor(() => expect(details.count).toHaveBeenCalledTimes(2));
+    expect(details.showMore()).toBe(showMoreName(25));
+    expect(details.margin()).toBe(referencedByControlName(45));
+    await act(async () => count.resolve({ count: 46 }));
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(26)));
+    expect(details.margin()).toBe(referencedByControlName(46));
+    expect(details.page).toHaveBeenCalledTimes(1);
+  } finally {
+    details.restore();
+  }
+});
+
+test("Referenced by's control and Show more name no count read sent before the first page's read, and name the one more count read sent after it", async () => {
+  const details = countedReferencedBy();
+  try {
+    await details.toggle();
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+
+    const early = details.holdCount();
+    await details.readCountAlone();
+    await waitFor(() => expect(details.count).toHaveBeenCalledTimes(2));
+    details.list.rows = [LATE_CITATION, ...CITING_COMMENTS];
+    const later = details.holdCount();
+    await details.readPagesAgain();
+    await waitFor(() => expect(details.firstRow()).toBe("Block b0"));
+    expect(details.count).toHaveBeenCalledTimes(2);
+    expect(details.showMore()).toBe(CONTROL_LABELS.show_more);
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+
+    // 45 rows: the list before the link.
+    await act(async () => early.resolve({ count: 45 }));
+    await waitFor(() =>
+      expect(details.queryClient.getQueryData<{ count: number }>(details.countKey)?.count).toBe(45)
+    );
+    expect(details.showMore()).toBe(CONTROL_LABELS.show_more);
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+    await waitFor(() => expect(details.count).toHaveBeenCalledTimes(3));
+
+    await act(async () => later.resolve({ count: 46 }));
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(26)));
+    expect(details.margin()).toBe(referencedByControlName(46));
+    await waitFor(() => expect(details.readsOut()).toBe(0));
+    expect(details.count).toHaveBeenCalledTimes(3);
+  } finally {
+    details.restore();
+  }
+});
+
+test("Referenced by's control and Show more name a count that answers before the refreshed first page beside the rows held, and keep it as the new rows are drawn", async () => {
+  const details = countedReferencedBy();
+  try {
+    await details.toggle();
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+
+    details.list.rows = [LATE_CITATION, ...CITING_COMMENTS];
+    const first = details.holdPage(0);
+    await details.readPagesAgain();
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(26)));
+    expect(details.margin()).toBe(referencedByControlName(46));
+    expect(details.firstRow()).toBe("Comment 1");
+
+    await act(async () => first.resolve(details.pageAt(0)));
+    await waitFor(() => expect(details.firstRow()).toBe("Block b0"));
+    expect(details.showMore()).toBe(showMoreName(26));
+    expect(details.margin()).toBe(referencedByControlName(46));
+    expect(details.count).toHaveBeenCalledTimes(2);
+  } finally {
+    details.restore();
+  }
+});
+
+test("Referenced by's control and Show more name no number after the first page's count read fails, and name the count of a later first page's read", async () => {
+  const details = countedReferencedBy();
+  try {
+    details.count.mockRejectedValueOnce(readFailure());
+    await details.toggle();
+    await waitFor(() =>
+      expect(details.queryClient.getQueryState(details.countKey)?.status).toBe("error")
+    );
+    await waitFor(() => expect(details.drawn()).toHaveLength(20));
+    expect(details.showMore()).toBe(CONTROL_LABELS.show_more);
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+    await waitFor(() => expect(details.readsOut()).toBe(0));
+    expect(details.count).toHaveBeenCalledTimes(1);
+
+    await details.readPagesAgain();
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+    expect(details.margin()).toBe(referencedByControlName(45));
+  } finally {
+    details.restore();
+  }
+});
+
+test("Referenced by's control and Show more name no number beside a refreshed first page whose count read fails, until a window focus reads the count again", async () => {
+  const details = countedReferencedBy();
+  try {
+    await details.toggle();
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+
+    details.list.rows = [LATE_CITATION, ...CITING_COMMENTS];
+    const failing = details.holdCount();
+    await details.readPagesAgain();
+    await waitFor(() => expect(details.firstRow()).toBe("Block b0"));
+    expect(details.showMore()).toBe(CONTROL_LABELS.show_more);
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+    await act(async () => failing.reject(readFailure()));
+    await waitFor(() =>
+      expect(details.queryClient.getQueryState(details.countKey)?.status).toBe("error")
+    );
+    expect(details.showMore()).toBe(CONTROL_LABELS.show_more);
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+    expect(details.count).toHaveBeenCalledTimes(2);
+
+    await act(() => refocus(details.queryClient));
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(26)));
+    expect(details.margin()).toBe(referencedByControlName(46));
+    expect(details.count).toHaveBeenCalledTimes(3);
+  } finally {
+    restoreWindowFocus();
+    details.restore();
+  }
+});
+
+// The list's count stays in the cache while its pages leave it, as a closed list's pages do past
+// their time, and the control names it while the list is closed. Opened again, the list reads its
+// first page and the count with it: beside the rows that page draws, neither control names a
+// number until that count read answers.
+test("Referenced by's control names a held count beside a first page read after it only once the count read sent with that page answers", async () => {
+  const details = countedReferencedBy(30);
+  try {
+    await waitFor(() => expect(details.margin()).toBe(referencedByControlName(30)));
+    const count = details.holdCount();
+    await details.toggle();
+    await waitFor(() => expect(details.drawn()).toHaveLength(20));
+    await waitFor(() => expect(details.count).toHaveBeenCalledTimes(1));
+    expect(details.showMore()).toBe(CONTROL_LABELS.show_more);
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+
+    await act(async () => count.resolve({ count: 45 }));
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+    expect(details.margin()).toBe(referencedByControlName(45));
+    expect(details.page).toHaveBeenCalledTimes(1);
+    expect(details.count).toHaveBeenCalledTimes(1);
+  } finally {
+    details.restore();
+  }
+});
+
+test("Referenced by's control keeps the number it named while the list is closed with its pages held, and opened again the list draws them with it and reads nothing", async () => {
+  const details = countedReferencedBy();
+  try {
+    await details.toggle();
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+    await waitFor(() => expect(details.readsOut()).toBe(0));
+
+    await details.toggle();
+    expect(screen.queryByRole("region", { name: "Referenced by" })).toBeNull();
+    expect(details.margin()).toBe(referencedByControlName(45));
+    await details.toggle();
+    expect(details.drawn()).toHaveLength(20);
+    expect(details.showMore()).toBe(showMoreName(25));
+    expect(details.margin()).toBe(referencedByControlName(45));
+    expect(details.page).toHaveBeenCalledTimes(1);
+    expect(details.count).toHaveBeenCalledTimes(1);
+  } finally {
+    details.restore();
   }
 });
 
