@@ -452,6 +452,13 @@ open. -/
 def carriedRuns (s' : State) (rs : List OpenRun) : List OpenRun :=
   (rs.filter fun r => Carries s' r.task r.place).map fun r => { r with generation := s'.generation }
 
+/-- G3, a named gap: where a task stands idle at its merge and the issue's own pull request merged into another
+issue's branch, the GitHub write keeps that merge (see `EngineWrite.gitHub`). -/
+def KeepsBranchMerge (s s' : State) : Prop :=
+  (∃ t ∈ s.tasks, Idle t ∧ phaseAt t = Merging) → s.pullRequest.state = PullRequestMerged →
+    s.pullRequest.mergedIntoIssueBase = true →
+    s'.pullRequest.state = PullRequestMerged ∧ s'.pullRequest.mergedIntoIssueBase = true
+
 /-- G23, G24. The owes a re-admission leaves (the same ruling): an owe stays open with the run it carries, where the
 new generation carries its task at its place; the owe of a run that ends is withdrawn. -/
 def carriedOwes (s' : State) (os : List Owed) : List Owed :=
@@ -592,12 +599,16 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   /-- G3. GitHub's state (`GitHubWrite`): `putPullRequest` (`workflow/pullrequest.go:60-83`), the review decisions
   and refusals (`workflow/review.go:1128-1229`), the stuck round's told marks (`:1867-1877`) and deferrals
   (`deferred_review.go:80-105`). Where the own pull request newly merges to main, the merged handler takes the merge of
-  the task at its merge in the same fact (`pullrequest.go:986-1131`), so that task is left owed (`mergeTakes`). No premise
-  ties a task idle at its merge to an owed start or an open run: Go leaves one standing there with neither where its own
-  pull request merged into another issue's branch (`engine_phase_start.go:151-170`, `steps.go:563-575, 683-749`;
-  `doc.go:670-673`), and a new pull request can then take the own-pull-request place
-  (`record/store_pull_request_readers.go:131-184`, `pullrequest.go:1044-1053, 473-479`). -/
-  | gitHub (s s' : State) : GitHubWrite s s' → EngineWrite s s' (mergeTakes s s'.pullRequest) []
+  the task at its merge in the same fact (`pullrequest.go:986-1131`), so that task is left owed (`mergeTakes`). Go leaves
+  a task idle at its merge with no owe and no run where its own pull request merged into another issue's branch
+  (`engine_phase_start.go:151-170`, `steps.go:563-575, 683-749`; `doc.go:670-673`), and a new pull request can then
+  take the own-pull-request place (`record/store_pull_request_readers.go:131-184`, `pullrequest.go:1044-1053, 473-479`),
+  with no merger started. **Named gap** (`KeepsBranchMerge`): this write keeps such a merge where a task stands idle at
+  its merge. LEGION 2026-12-18 23:31Z rules that the merger starts on the new pull request after the cutover
+  (`infra-6532/merger-no-pull-refused`); the gap goes when that lands. Witness:
+  `Writes.ReviewRoutes.gitHub_route_breaks`. -/
+  | gitHub (s s' : State) : KeepsBranchMerge s s' → GitHubWrite s s' →
+      EngineWrite s s' (mergeTakes s s'.pullRequest) []
   /-- The record's running steps, read again at each load (`SnapshotOf`; `corerun/workflowcore/load.go:101-109`,
   `record/store.go:632-638`, `pods/pods.go:385-387`). -/
   | snapshot (s : State) (ra : List AgentOccupant) : SnapshotOf s ra →
