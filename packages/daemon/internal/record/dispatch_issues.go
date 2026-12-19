@@ -182,7 +182,7 @@ func (s *Postgres) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []strin
 		return nil, nil
 	}
 	rows, err := tx.Query(ctx, `select i.key, i.project, i.status, i.blockers, i.dispatch_seq, coalesce(c.claimed_by, ''), coalesce(c.claim_seq, 0), coalesce(i.parent, ''), i.labels, i.rank,
-			m.read_at, m.known, m.pull_requests, m.history_known, m.reopened_at, m.seq,
+			m.read_at, m.known, m.pull_requests, m.history_known, m.reopened_at, m.seq, m.status,
 			(select jsonb_object_agg(a.blocker, a.generation) from blocker_acceptances a where a.dependent = i.key),
 			(select coalesce(jsonb_agg(jsonb_build_object('repo', coalesce(p.repo, named.repo), 'number', named.number, 'state', p.state, 'base', p.base,
 					'defaultBranch', case when lower(coalesce(p.repo, named.repo)) in (lower(r.repo), lower(r.github_repo)) then r.default_branch
@@ -197,7 +197,7 @@ func (s *Postgres) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []strin
 					) source) named on true
 				left join pull_requests p on lower(p.repo) = lower(named.repo) and p.number = named.number
 				where r.key = i.key group by r.key),
-			t.history_known, t.reopened_at, t.attributed
+			t.history_known, t.reopened_at, t.attributed, t.status_seq, t.status
 		from dispatch_issues i left join dispatch_claims c on c.key = i.key left join blocker_merges m on m.issue = i.key
 			left join blocker_tracks t on t.issue = i.key
 		where i.key = any(array(
@@ -213,20 +213,31 @@ func (s *Postgres) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []strin
 		var row DispatchIssueRow
 		var readAt, reopened, trackReopened *time.Time
 		var known, historyKnown, trackHistory *bool
-		var seq *int64
+		var seq, trackSeq *int64
+		var mergeStatus, trackStatus *string
 		var pulls, accepted, recorded, attributed []byte
 		if err := rows.Scan(&row.Key, &row.Project, &row.Status, &row.Blockers, &row.Seq, &row.ClaimedBy, &row.ClaimSeq, &row.Parent, &row.Labels, &row.Rank,
-			&readAt, &known, &pulls, &historyKnown, &reopened, &seq, &accepted, &recorded, &trackHistory, &trackReopened, &attributed); err != nil {
+			&readAt, &known, &pulls, &historyKnown, &reopened, &seq, &mergeStatus, &accepted, &recorded, &trackHistory, &trackReopened, &attributed, &trackSeq, &trackStatus); err != nil {
 			return nil, fmt.Errorf("read the Dispatch mirror of %v: %w", keys, err)
 		}
-		stored, err := scanBlockerMerge(row.Key, readAt, known, pulls, historyKnown, reopened, seq, trackReopened)
+		stored, err := scanBlockerMerge(row.Key, readAt, known, pulls, historyKnown, reopened, seq, mergeStatus, trackReopened)
 		if err != nil {
 			return nil, err
+		}
+		if stored != nil && (trackHistory == nil || !*trackHistory) &&
+			(row.Seq > stored.Seq || trackSeq != nil && *trackSeq > stored.Seq) {
+			stored.HistoryKnown = false
 		}
 		row.Merge = stored
 		if recorded != nil {
 			if row.Merge, err = recordedMerge(row.Key, recorded, attributed, trackHistory != nil && *trackHistory, trackReopened, stored); err != nil {
 				return nil, err
+			}
+			if trackSeq != nil {
+				row.Merge.Seq = *trackSeq
+			}
+			if trackStatus != nil {
+				row.Merge.Status = *trackStatus
 			}
 		}
 		if accepted != nil {

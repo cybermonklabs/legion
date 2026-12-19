@@ -54,7 +54,7 @@ func (w *workflowRuntime) readMerges(ctx context.Context, stored []record.Blocke
 			}
 		}
 		if held.Recorded {
-			if track, ok := w.readTrack(ctx, held.Issue, issue); ok {
+			if track, ok := w.readTrack(ctx, held, issue); ok {
 				tracks = append(tracks, track)
 			}
 			if outside, ok := w.readOutsideTheRecord(ctx, held); ok {
@@ -80,7 +80,12 @@ func (w *workflowRuntime) readOutsideTheRecord(ctx context.Context, held record.
 		if !pull.Read && pull.State != "" {
 			continue
 		}
-		merge.PullRequests = append(merge.PullRequests, w.readBlockerPullRequest(ctx, held, record.BlockerPullRequest{Repo: pull.Repo, Number: pull.Number}))
+		if pull.State == record.PullRequestMerged && pull.Base != "" && pull.DefaultBranch != "" && !pull.MergedAt.IsZero() {
+			pull.Read = false
+			merge.PullRequests = append(merge.PullRequests, pull)
+		} else {
+			merge.PullRequests = append(merge.PullRequests, w.readBlockerPullRequest(ctx, held, record.BlockerPullRequest{Repo: pull.Repo, Number: pull.Number}))
+		}
 	}
 	return merge, len(merge.PullRequests) > 0
 }
@@ -92,7 +97,8 @@ func (w *workflowRuntime) readOutsideTheRecord(ctx context.Context, held record.
 // answer lists is taken, so one still open beside a merged one holds the wait. The state Dispatch
 // names rides with each: it is all the daemon knows of one its record holds no row of until the
 // turn reads that pull request from GitHub (readOutsideTheRecord).
-func (w *workflowRuntime) readTrack(ctx context.Context, key string, issue dispatch.Issue) (record.BlockerTrack, bool) {
+func (w *workflowRuntime) readTrack(ctx context.Context, held record.BlockerMerge, issue dispatch.Issue) (record.BlockerTrack, bool) {
+	key := held.Issue
 	if issue.LastSeq == 0 {
 		return record.BlockerTrack{}, false
 	}
@@ -103,10 +109,8 @@ func (w *workflowRuntime) readTrack(ctx context.Context, key string, issue dispa
 			track.Attributed = append(track.Attributed, record.BlockerPullRequest{Repo: pull.Repo, Number: pull.Number, State: record.PullRequestState(pull.State)})
 		}
 	}
-	events, err := w.dispatch.EventsAfter(ctx, key, 0)
-	if err == nil {
-		track.ReopenedAt, err = intake.BlockerReopenedAt(events, issue.LastSeq, issue.Status)
-	}
+	var err error
+	track.ReopenedAt, err = w.readBlockerHistory(ctx, held, issue)
 	if err != nil {
 		w.log.Warn("the controller tick could not read when a blocker it records was last reopened; it holds its waits until the next read", "issue", key, "error", err)
 		track.ReopenedAt = time.Time{}
@@ -128,7 +132,7 @@ func (w *workflowRuntime) readTrack(ctx context.Context, key string, issue dispa
 // serves none, or the zero Issue of a read that failed — holds the wait until the issue is done, so
 // the read asks GitHub nothing more.
 func (w *workflowRuntime) readMerge(ctx context.Context, held record.BlockerMerge, issue dispatch.Issue) record.BlockerMerge {
-	merge := record.BlockerMerge{Issue: held.Issue, ReadAt: w.clockNow(), Seq: issue.LastSeq}
+	merge := record.BlockerMerge{Issue: held.Issue, ReadAt: w.clockNow(), Seq: issue.LastSeq, Status: issue.Status}
 	if merge.Known = issue.PullRequestsKnown && issue.LinksKnown; !merge.Known {
 		return merge
 	}
@@ -161,16 +165,33 @@ func (w *workflowRuntime) readMerge(ctx context.Context, held record.BlockerMerg
 	if !defaultMerged {
 		return merge
 	}
-	events, err := w.dispatch.EventsAfter(ctx, held.Issue, 0)
-	if err == nil {
-		merge.ReopenedAt, err = intake.BlockerReopenedAt(events, issue.LastSeq, issue.Status)
-	}
+	var err error
+	merge.ReopenedAt, err = w.readBlockerHistory(ctx, held, issue)
 	if err != nil {
 		w.log.Warn("the controller tick could not read when a merged blocker was last reopened; it holds its waits until the next read", "issue", held.Issue, "error", err)
 		return merge
 	}
 	merge.HistoryKnown = true
 	return merge
+}
+
+// readBlockerHistory resumes after the last complete observation. Without one, it needs the whole
+// log because a missing reopen would make an older merge appear current.
+func (w *workflowRuntime) readBlockerHistory(ctx context.Context, held record.BlockerMerge, issue dispatch.Issue) (time.Time, error) {
+	if held.HistoryKnown && issue.LastSeq > 0 && held.Seq == issue.LastSeq {
+		return held.ReopenedAt, nil
+	}
+	var after int64
+	var status string
+	var reopened time.Time
+	if held.HistoryKnown && held.Status != "" && held.Seq > 0 && held.Seq < issue.LastSeq {
+		after, status, reopened = held.Seq, held.Status, held.ReopenedAt
+	}
+	events, err := w.dispatch.EventsAfter(ctx, held.Issue, after)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return intake.BlockerReopenedSince(events, issue.LastSeq, issue.Status, status, reopened)
 }
 
 // heldPullRequest is held's read of candidate, the same pull request by repository without case

@@ -190,9 +190,8 @@ func (w *workflowRuntime) closedInMirror(ctx context.Context, listed []dispatch.
 // children (dispatch.IssueSummary.Parent). Above the bound the listing takes them with every other
 // summary. At or below it, where some parent stands, the turn lists the project once and takes the
 // summary of each key of this project it waits on and of each issue whose parent is one of
-// parents (blockers.Taken). The listing already holds every key of this project, with the fields a
-// single read gives (blockers.Observed), so the turn reads none of them singly as well: that would
-// repeat up to blockers.ReadFanout requests on nearly every turn of a project at work. A child
+// parents (blockers.Taken). The listing supplies their mirror fields; a blocker can still need an
+// individual read for its merge facts, which the listing does not carry (readMerges). A child
 // filed and not released reaches the daemon so within one wake interval, and so does its close,
 // its move to icebox and its move to another parent, since every child the mirror already holds
 // under a started parent is among keys (waitedOn). That branch takes the keys and the children

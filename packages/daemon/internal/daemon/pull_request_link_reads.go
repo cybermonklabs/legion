@@ -101,10 +101,16 @@ func (w *workflowRuntime) readLink(ctx context.Context, issue, repo string, numb
 		w.hearGitHubSpelling(ctx, spelled)
 	}
 	fact, eventID := intake.LinkRead(w.dispatchProject, issue, repo, pull)
-	if base, err := ghrepo.Parse("the repository a linked pull request merges into", pull.BaseRepository()); err == nil && w.defaultBranches != nil {
-		if named, err := w.defaultBranches.Named(bounded, base); err == nil {
-			fact.DefaultBranch = named.DefaultBranch
+	if w.defaultBranches != nil {
+		base, err := ghrepo.Parse("the repository a linked pull request merges into", pull.BaseRepository())
+		if err != nil {
+			return linkRead{}, err
 		}
+		named, err := w.defaultBranches.Named(bounded, base)
+		if err != nil {
+			return linkRead{}, fmt.Errorf("read the default branch of %s for linked pull request %s#%d: %w", base.String(), repo, number, err)
+		}
+		fact.DefaultBranch = named.DefaultBranch
 	}
 	return linkRead{fact: fact, eventID: eventID}, nil
 }

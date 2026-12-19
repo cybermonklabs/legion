@@ -3864,6 +3864,8 @@ type Store interface {
 	PutBlockerTrack(ctx context.Context, tx pgx.Tx, track BlockerTrack) error
 	TrackBlockerStatus(ctx context.Context, tx pgx.Tx, issue string, seq int64, status string, at time.Time) error
 	TrackBlockerAttribution(ctx context.Context, tx pgx.Tx, issue string, seq int64, repo string, number int, reached bool) error
+	// PruneBlockerFacts removes obsolete observations and prior-generation acceptances.
+	PruneBlockerFacts(ctx context.Context, tx pgx.Tx, project string) error
 	// DispatchChildren is every mirrored issue, of any Dispatch project, whose parent is one of
 	// parents, grouped by parent and in key order within each group; a parent with no children has
 	// no entry, and no parents reads nothing. A later step reads it to decide whether a parent's

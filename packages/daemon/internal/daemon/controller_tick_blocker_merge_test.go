@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -176,10 +177,108 @@ func TestTheTurnReadsARecordedBlockersTrackFromDispatchsAnswerAndItsEventLog(t *
 			if err != nil {
 				t.Fatalf("read %s from the board: %v", blocker, err)
 			}
-			track, read := w.readTrack(context.Background(), blocker, issue)
+			track, read := w.readTrack(context.Background(), record.BlockerMerge{Issue: blocker}, issue)
 			if !read || !reflect.DeepEqual(track, tc.want) {
 				t.Fatalf("the turn read the track %+v (read %t), want %+v", track, read, tc.want)
 			}
 		})
+	}
+}
+
+func TestMergedOutsidePullRequestIsNotReadAgain(t *testing.T) {
+	pull := record.BlockerPullRequest{Repo: "other/repo", Number: 7, State: record.PullRequestMerged, Base: "trunk", DefaultBranch: "trunk", MergedAt: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC), Read: true}
+	w := &workflowRuntime{clockNow: time.Now, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	got, ok := w.readOutsideTheRecord(context.Background(), record.BlockerMerge{Issue: "OTHER-9", PullRequests: []record.BlockerPullRequest{pull}})
+	if !ok || len(got.PullRequests) != 1 || got.PullRequests[0].State != record.PullRequestMerged {
+		t.Fatalf("read = %+v, %t; want the completed merge without another GitHub read", got, ok)
+	}
+}
+
+func TestUnchangedBlockerSequenceReusesReopenHistory(t *testing.T) {
+	client := &tickDispatch{}
+	w := &workflowRuntime{dispatch: client, clockNow: time.Now, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	pull := record.BlockerPullRequest{Repo: "other/repo", Number: 7, State: record.PullRequestMerged, Base: "trunk", DefaultBranch: "trunk", MergedAt: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}
+	held := record.BlockerMerge{Issue: "OTHER-9", Seq: 5, HistoryKnown: true, ReopenedAt: pull.MergedAt.Add(-time.Hour), PullRequests: []record.BlockerPullRequest{pull}}
+	issue := dispatch.Issue{Key: held.Issue, LastSeq: 5, Status: "verifying", LinksKnown: true, PullRequestsKnown: true, PullRequests: []dispatch.IssuePullRequest{{Repo: pull.Repo, Number: pull.Number, State: "merged"}}}
+	got := w.readMerge(context.Background(), held, issue)
+	if !got.HistoryKnown || !got.ReopenedAt.Equal(held.ReopenedAt) {
+		t.Fatalf("history = %+v; want the known history at unchanged sequence", got)
+	}
+	issue.LastSeq++
+	if newer := w.readMerge(context.Background(), held, issue); newer.HistoryKnown {
+		t.Fatalf("history at newer sequence = %+v; want unknown without an event log", newer)
+	}
+}
+
+func TestRecordedBlockerReusesHistoryAtUnchangedSequence(t *testing.T) {
+	client := &tickDispatch{}
+	w := &workflowRuntime{dispatch: client, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	reopened := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	held := record.BlockerMerge{Issue: "OTHER-9", Recorded: true, Seq: 5, HistoryKnown: true, ReopenedAt: reopened}
+	issue := dispatch.Issue{Key: held.Issue, LastSeq: 5, Status: "verifying", PullRequestsKnown: true}
+	track, ok := w.readTrack(context.Background(), held, issue)
+	if !ok || !track.HistoryKnown || !track.ReopenedAt.Equal(reopened) {
+		t.Fatalf("track = %+v, %t; want the history already read at sequence 5", track, ok)
+	}
+	issue.LastSeq++
+	if newer, _ := w.readTrack(context.Background(), held, issue); newer.HistoryKnown {
+		t.Fatalf("newer track = %+v; want unknown without a newer event log", newer)
+	}
+}
+
+func TestLinkedPullRequestDefaultBranchFailureRetries(t *testing.T) {
+	branchReads := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/other/repo/pulls/7":
+			_, _ = fmt.Fprint(w, blockerMergedPull(7, "trunk"))
+		case "/repos/other/repo":
+			branchReads++
+			if branchReads == 1 {
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = fmt.Fprint(w, `{"full_name":"other/repo","default_branch":"trunk"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	w := &workflowRuntime{tokens: roleTokens{}, githubAPI: server.URL, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	w.defaultBranches = newDefaultBranches(roleTokens{}, nil, server.URL, defaultBranchTTL, time.Now)
+	served := func(context.Context, ghrepo.Repository) (string, error) { return "", nil }
+	if _, err := w.readLink(context.Background(), "LEGION-1", "other/repo", 7, served); err == nil {
+		t.Fatal("failed default-branch read must leave the outbox read retryable")
+	}
+	got, err := w.readLink(context.Background(), "LEGION-1", "other/repo", 7, served)
+	if err != nil || got.fact.DefaultBranch != "trunk" {
+		t.Fatalf("retry = %+v, %v; want default branch trunk", got.fact, err)
+	}
+}
+
+type blockerHistoryDispatch struct {
+	*tickDispatch
+	after []int64
+}
+
+func (d *blockerHistoryDispatch) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
+	d.after = append(d.after, after)
+	return d.tickDispatch.EventsAfter(ctx, key, after)
+}
+
+func TestBlockerHistoryReadsOnlyEventsAfterKnownSequence(t *testing.T) {
+	client := &blockerHistoryDispatch{tickDispatch: &tickDispatch{logs: map[string][]json.RawMessage{
+		"OTHER-9": {
+			json.RawMessage(`{"seq":3,"type":"issue.updated","created_at":"2026-12-13T12:00:00Z","payload":{"status":"in_progress"}}`),
+			json.RawMessage(`{"seq":4,"type":"comment.created","payload":{}}`),
+		},
+	}}}
+	w := &workflowRuntime{dispatch: client, clockNow: time.Now, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	pull := record.BlockerPullRequest{Repo: "other/repo", Number: 7, State: record.PullRequestMerged, Base: "trunk", DefaultBranch: "trunk", MergedAt: time.Date(2026, 12, 13, 13, 0, 0, 0, time.UTC)}
+	held := record.BlockerMerge{Issue: "OTHER-9", Seq: 2, Status: "done", HistoryKnown: true, PullRequests: []record.BlockerPullRequest{pull}}
+	issue := dispatch.Issue{Key: held.Issue, LastSeq: 4, Status: "in_progress", LinksKnown: true, PullRequestsKnown: true, PullRequests: []dispatch.IssuePullRequest{{Repo: pull.Repo, Number: pull.Number, State: "merged"}}}
+	got := w.readMerge(context.Background(), held, issue)
+	if !got.HistoryKnown || len(client.after) != 1 || client.after[0] != 2 {
+		t.Fatalf("history = %+v, event reads after %v; want a read after 2", got, client.after)
 	}
 }

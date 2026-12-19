@@ -2,6 +2,7 @@ package blockers
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -591,10 +592,8 @@ func mergeReadsOf(t *testing.T, tx pgx.Tx, records record.Store, now time.Time) 
 	return keys
 }
 
-// A blocker the daemon does not record can merge and reach done between two turns, so no merge of
-// it was ever stored. While a started issue lists it and holds no acceptance of it, the turn reads
-// its merge, and the mirror accepts that merge for the started issue as it writes the read: a later
-// reopen of the blocker from done takes no slot. Once accepted, the blocker is read no more.
+// The blocker can merge and close between turns, before the daemon reads its merge. Admission
+// accepts a later merge read for a started issue, so a subsequent reopen does not take its slot.
 func TestADoneBlockerOfAStartedIssueIsReadForItsMerge(t *testing.T) {
 	pool := migratedPool(t)
 	ctx := context.Background()
@@ -859,6 +858,73 @@ func TestAnEventsReopenVoidsTheStoredMergeOfAnUnrecordedBlocker(t *testing.T) {
 	}
 }
 
+func TestUnrecordedBlockerReopenedWithoutDoneEventHolds(t *testing.T) {
+	pool := migratedPool(t)
+	ctx := context.Background()
+	records := record.NewStore()
+	mirror := NewMirror(records, testProject)
+	const waiting, blocker = "LEGION-1", "LEGION-9"
+	inTx(t, pool, func(tx pgx.Tx) {
+		seedMergeWaiter(t, tx, records, waiting, blocker, "done")
+		read := *readMerge(mergedPull(1))
+		read.Issue, read.Seq = blocker, 2
+		if err := records.PutBlockerMerge(ctx, tx, read); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mirror.Apply(ctx, tx, intake.DispatchIssue{Key: blocker, Seq: 3, Status: "in_progress", At: mergedAt.Add(time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		if got := unfinishedOf(t, tx, records, waiting); !slices.Equal(got, []string{blocker}) {
+			t.Fatalf("reopened blocker waits = %v, want %s until its history is read", got, blocker)
+		}
+	})
+}
+
+func TestDoneRecordedBlockerWithoutTrackIsReadForStartedDependent(t *testing.T) {
+	for _, merged := range []bool{true, false} {
+		t.Run(fmt.Sprintf("merged=%t", merged), func(t *testing.T) {
+			pool := migratedPool(t)
+			ctx := context.Background()
+			records := record.NewStore()
+			now := time.Date(2026, 12, 13, 14, 0, 0, 0, time.UTC)
+			const started, blocker = "LEGION-2", "LEGION-9"
+			inTx(t, pool, func(tx pgx.Tx) {
+				seedMergeWaiter(t, tx, records, started, blocker, "done")
+				if err := records.PutSlot(ctx, tx, record.Slot{Issue: started, Index: 0, AdmittedAt: now}); err != nil {
+					t.Fatal(err)
+				}
+				if err := recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: blocker, Tree: blocker, Project: testProject, Title: blocker, Status: "done", Phase: phase.Done, Generation: 1, Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", HandedOver: true}); err != nil {
+					t.Fatal(err)
+				}
+				state := record.PullRequestClosed
+				pr := record.PullRequest{Issue: blocker, Repo: "acme/widgets", Number: 7, Branch: "legion/" + blocker, Base: "main", HeadSHA: "head", State: state}
+				if merged {
+					pr.State, pr.MergedAt = record.PullRequestMerged, mergedAt
+				}
+				if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+					t.Fatal(err)
+				}
+				if got := mergeReadsOf(t, tx, records, now); !slices.Equal(got, []string{blocker}) {
+					t.Fatalf("track reads = %v, want %s", got, blocker)
+				}
+				knowTrack(t, tx, records, blocker, 1, "done")
+				acceptAsAdmissionDoes(t, tx, records, now)
+				if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: blocker, Project: testProject, Seq: 2, Status: record.Carry("in_progress")}); err != nil {
+					t.Fatal(err)
+				}
+				rows, err := Load(ctx, tx, records, testProject, []string{started})
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := waitsOf(rows, record.Issue{Key: started, Tree: started, Phase: phase.Implementing, Generation: 1}, record.LineFacts{})
+				if merged && len(got) != 0 || !merged && !slices.Equal(got, []string{blocker}) {
+					t.Fatalf("reopened blocker waits = %v, merged=%t", got, merged)
+				}
+			})
+		})
+	}
+}
+
 // Dispatch attributes every pull request that names an issue to it, and the read of a recorded
 // blocker takes them all: one of them still open holds the wait though the pull request on the
 // blocker's own branch merged, and the daemon holds no row of it.
@@ -947,6 +1013,53 @@ func TestTheTurnsReadProvesTheMergeOfAnAttributedPullRequestOutsideTheRecord(t *
 		}
 		if got := unfinishedOf(t, tx, records, waiting); len(got) != 0 {
 			t.Fatalf("with the turn's read of its merge into the default branch the blocker holds %s on %v, want nothing", waiting, got)
+		}
+	})
+}
+
+func TestTickPrunesUnreferencedBlockerFactsAndOldAcceptances(t *testing.T) {
+	pool := migratedPool(t)
+	ctx := context.Background()
+	records := record.NewStore()
+	mirror := NewMirror(records, testProject)
+	inTx(t, pool, func(tx pgx.Tx) {
+		seedMergeWaiter(t, tx, records, "LEGION-1", "OTHER-9", "verifying")
+		knowTrack(t, tx, records, "OTHER-9", 1, "verifying")
+		knowTrack(t, tx, records, "OTHER-10", 1, "verifying")
+		if _, err := tx.Exec(ctx, `insert into blocker_acceptances (dependent, blocker, generation) values
+			('LEGION-1', 'OTHER-9', 1), ('LEGION-1', 'OTHER-10', 0), ('LEGION-1', 'OTHER-11', 1)`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mirror.Apply(ctx, tx, intake.ControllerTick{}); err != nil {
+			t.Fatal(err)
+		}
+		var tracked, old, current int
+		if err := tx.QueryRow(ctx, `select
+			(select count(*) from blocker_tracks where issue = 'OTHER-10'),
+			(select count(*) from blocker_acceptances where dependent = 'LEGION-1' and generation = 0),
+			(select count(*) from blocker_acceptances where dependent = 'LEGION-1' and generation = 1)`).Scan(&tracked, &old, &current); err != nil {
+			t.Fatal(err)
+		}
+		if tracked != 0 || old != 0 || current != 2 {
+			t.Fatalf("unreferenced tracks=%d, old acceptances=%d, current acceptances=%d", tracked, old, current)
+		}
+	})
+}
+
+func TestUnreferencedIssueEventsDoNotCreateBlockerTracks(t *testing.T) {
+	pool := migratedPool(t)
+	ctx := context.Background()
+	mirror := NewMirror(record.NewStore(), testProject)
+	inTx(t, pool, func(tx pgx.Tx) {
+		if _, err := mirror.Apply(ctx, tx, intake.DispatchIssue{Key: "LEGION-20", Seq: 1, Status: "in_progress", At: mergedAt}); err != nil {
+			t.Fatal(err)
+		}
+		var count int
+		if err := tx.QueryRow(ctx, `select count(*) from blocker_tracks where issue = 'LEGION-20'`).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("unreferenced issue has %d blocker tracks, want none", count)
 		}
 	})
 }

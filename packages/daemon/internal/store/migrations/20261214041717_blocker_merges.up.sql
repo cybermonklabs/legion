@@ -47,8 +47,10 @@
 -- drop table if exists blocker_tracks;
 -- drop table if exists blocker_acceptances;
 -- drop table if exists repository_default_branches;
+-- drop index if exists dispatch_issues_blockers_gin;
 -- delete from schema_version where version = 20261214041717;
 -- commit;
+create index dispatch_issues_blockers_gin on dispatch_issues using gin (blockers);
 create table blocker_merges (
   issue text primary key,
   read_at timestamptz not null,
@@ -56,7 +58,8 @@ create table blocker_merges (
   pull_requests jsonb not null check (jsonb_typeof(pull_requests) = 'array'),
   history_known boolean not null,
   reopened_at timestamptz,
-  seq bigint not null default 0
+  seq bigint not null default 0,
+  status text not null default ''
 );
 create table blocker_tracks (
   issue text primary key,

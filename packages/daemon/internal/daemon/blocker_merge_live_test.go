@@ -290,3 +290,80 @@ func (r *blockerMergeLive) pullRequestOf(key string) record.PullRequest {
 	}
 	return *pr
 }
+
+// This exercises the tick's GitHub read rather than a recorded blocker's webhook path.
+func TestAnUnrecordedBlockersMergeStartsItsRootLive(t *testing.T) {
+	proof := newLiveProof(t, "scripts/e2e/blocker-merge.sh")
+	proof.cfg.AdmissionCap = 4
+	proof.cfg.ControllerWakeInterval = 5 * time.Second
+	number, err := strconv.ParseInt(randomSuffix(t)[:6], 16, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &blockerMergeLive{liveProof: proof, labelledSteps: labelledSteps{test: t},
+		merged: proof.cfg.Project + "-1", waiting: proof.cfg.Project + "-3", mergedPR: int(number) + 1}
+	path := fmt.Sprintf("/pulls/%d", r.mergedPR)
+	pull := func(merged bool) map[string]any {
+		answer := map[string]any{"number": r.mergedPR, "state": "open", "merged": false,
+			"base": map[string]any{"ref": "main", "sha": liveBaseSHA, "repo": map[string]any{"full_name": liveRepo}},
+			"head": map[string]any{"ref": "outside-work", "sha": blockerMergedHead, "repo": map[string]any{"full_name": liveRepo}}}
+		if merged {
+			answer["state"], answer["merged"], answer["merged_at"] = "closed", true, time.Now().UTC().Format(time.RFC3339)
+		}
+		return answer
+	}
+	r.board.place(r.merged, "in_review", "", false)
+	r.board.attributePullRequest(r.merged, liveRepo, r.mergedPR, "open")
+	r.board.retainIssueUpdate(r.merged, 1, "in_review", "", false)
+	r.board.trackStatusWrites(r.merged, 1)
+	r.board.listing()
+	github := &liveGitHub{t: t, key: proof.cfg.Project + "-9", number: int(number) + 9, base: "main", sha: blockerStackedHead,
+		also: map[string]any{path: pull(false)}}
+	github.url = githubtest.Server(t, githubtest.Spec{Handle: github.ServeHTTP})
+	rt := fake.NewRuntime()
+	rt.InPod = true
+	o := fakeRuntime(rt, &built{})
+	o.workflowTokens = &workflowTokenRecorder{}
+	o.githubAPI = github.url
+	r.d = startDaemonLogging(t, r.cfg, o, r.log())
+	steps := []string{
+		"step1-a-root-waits-on-an-issue-legion-does-not-run",
+		"step2-that-issues-merge-into-main-starts-the-root",
+	}
+	runs := []func(){
+		func() {
+			r.handOver(r.waiting, r.merged)
+			r.note("handed %s to Legion blocked by %s, an issue Legion does not run", r.waiting, r.merged)
+			r.holds("root-held", "the root listed blocked by "+r.merged, func() bool {
+				return slices.Equal(blockedBy(r.d.state(), r.waiting), []string{r.merged})
+			})
+			time.Sleep(2*r.cfg.ControllerWakeInterval + liveSettle)
+			state := r.d.state()
+			if got := blockedBy(state, r.waiting); !slices.Equal(got, []string{r.merged}) || holdsSlot(state, r.waiting) {
+				r.fail("root-held", "%s is blocked by %v with slot %t while #%d is open, want blocked by %s with no slot",
+					r.waiting, got, holdsSlot(state, r.waiting), r.mergedPR, r.merged)
+			}
+		},
+		func() {
+			github.mu.Lock()
+			github.also[path] = pull(true)
+			github.mu.Unlock()
+			r.board.mu.Lock()
+			r.board.pullRequests[r.merged][0]["state"] = "merged"
+			r.board.mu.Unlock()
+			r.holds("starts-at-the-merge", r.waiting+" taking a slot", func() bool {
+				state := r.d.state()
+				return len(blockedBy(state, r.waiting)) == 0 && holdsSlot(state, r.waiting)
+			})
+			if status := r.board.statusOf(r.merged); status == "done" {
+				r.fail("blocker-not-done", "Dispatch shows %s done, want in_review", r.merged)
+			}
+			r.note("%s left admission.blocked and holds a slot while Dispatch shows %s %s", r.waiting, r.merged, r.board.statusOf(r.merged))
+		},
+	}
+	for i, name := range steps {
+		if !r.run(name, runs[i]) {
+			return
+		}
+	}
+}

@@ -2,15 +2,14 @@
 # blocker-merge.sh runs a live proof that a blocked_by wait ends at the blocker's merge (INFRA-6366
 # R14), and its negative controls:
 #
-#   bash scripts/e2e/blocker-merge.sh [--control blocker-done-only|blocker-any-branch]
+#   bash scripts/e2e/blocker-merge.sh [--control blocker-done-only|blocker-any-branch|blocker-unrecorded-done-only]
 #
 # Two roots are handed to Legion, each blocked by an issue the daemon runs and records with its
 # open pull request. GitHub's event of one blocker's pull request merged into the other's branch
 # leaves its dependent held. GitHub's event of the other's pull request merged into the default
 # branch starts its dependent, while that blocker stands in verifying and Dispatch shows it not
-# done. The driver is TestARootStartsWhenItsBlockersPullRequestMergesLive
-# (packages/daemon/internal/daemon/blocker_merge_live_test.go), on the whole-daemon harness
-# (lib/live-daemon-proof.sh); it runs no model.
+# done. A second scenario reads a merge from GitHub for a blocker Legion does not run.
+# Both run the whole daemon against external-service stand-ins, not a kind driver.
 #
 # Each control's driver is built from a scratch copy of this checkout with one change to the rule
 # of a finished blocker (scripts/e2e/scratch-world/mutate.mjs, through lib/controller-rig.sh's
@@ -18,6 +17,7 @@
 # line:
 #   blocker-done-only   FAIL step3-a-merge-into-the-default-branch-starts-the-root-it-held at starts-at-the-merge
 #   blocker-any-branch  FAIL step2-a-merge-into-another-issues-branch-ends-no-wait at held-by-a-merge-into-another-branch
+#   blocker-unrecorded-done-only  FAIL step2-that-issues-merge-into-main-starts-the-root at starts-at-the-merge
 #
 # Inputs: LEGION_TEST_PG_DSN, as lib/live-daemon-proof.sh reads it. BLOCKER_MERGE_EVIDENCE_DIR,
 # optional, is the evidence directory, a fresh temporary directory where it is unset. Run on Linux
@@ -47,16 +47,34 @@ done
 test=TestARootStartsWhenItsBlockersPullRequestMergesLive
 evidence_dir=${BLOCKER_MERGE_EVIDENCE_DIR:-}
 if [ "$arm" = check ]; then
-  # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
-  . "$root/scripts/e2e/lib/live-daemon-proof.sh"
-  live_daemon_proof 'blocker merge' blocker-merge "$test" "$evidence_dir"
+  recorded_evidence= unrecorded_evidence=
+  if [ -n "$evidence_dir" ]; then
+    recorded_evidence=$evidence_dir/recorded
+    unrecorded_evidence=$evidence_dir/unrecorded
+  fi
+  (
+    # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
+    . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+    live_daemon_proof 'blocker merge recorded' blocker-merge-recorded "$test" "$recorded_evidence"
+  )
+  (
+    # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
+    . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+    live_daemon_proof 'blocker merge unrecorded' blocker-merge-unrecorded TestAnUnrecordedBlockersMergeStartsItsRootLive "$unrecorded_evidence"
+  )
   exit
 fi
+mutation=$arm
 case $arm in
   blocker-done-only) want="FAIL step3-a-merge-into-the-default-branch-starts-the-root-it-held at starts-at-the-merge" ;;
   blocker-any-branch) want="FAIL step2-a-merge-into-another-issues-branch-ends-no-wait at held-by-a-merge-into-another-branch" ;;
+  blocker-unrecorded-done-only)
+    mutation=blocker-done-only
+    test=TestAnUnrecordedBlockersMergeStartsItsRootLive
+    want="FAIL step2-that-issues-merge-into-main-starts-the-root at starts-at-the-merge"
+    ;;
   *)
-    echo "FAIL setup: --control takes blocker-done-only or blocker-any-branch, not '$arm'" >&2
+    echo "FAIL setup: --control takes blocker-done-only, blocker-any-branch or blocker-unrecorded-done-only, not '$arm'" >&2
     exit 2
     ;;
 esac
@@ -78,7 +96,7 @@ for tool in bun jq; do
 done
 # shellcheck source-path=SCRIPTDIR source=lib/controller-rig.sh
 . "$root/scripts/e2e/lib/controller-rig.sh"
-controller_rig_control_driver "$arm" "$kit/copy" "$kit/driver" "$evidence_dir" "$log" || die "the $arm control's driver was not built"
+controller_rig_control_driver "$mutation" "$kit/copy" "$kit/driver" "$evidence_dir" "$log" || die "the $arm control's driver was not built"
 
 status=0
 (

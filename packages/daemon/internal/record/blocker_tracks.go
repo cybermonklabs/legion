@@ -77,7 +77,9 @@ func (s *Postgres) TrackBlockerStatus(ctx context.Context, tx pgx.Tx, issue stri
 			where issue = $1 and status = 'done' and $3 <> 'done' and status_seq < $2 and history_known`, issue, seq, status)
 	} else {
 		tag, err = tx.Exec(ctx, `insert into blocker_tracks as held (issue, status, status_seq, history_known)
-			values ($1, $3, $2, false)
+			select $1, $3, $2, false
+			where exists (select 1 from dispatch_issues where blockers @> array[$1]::text[])
+				or exists (select 1 from blocker_tracks where issue = $1)
 			on conflict (issue) do update set
 				reopened_at = case when held.status = 'done' and $3 <> 'done' then $4 else held.reopened_at end,
 				history_known = held.history_known or (held.status = 'done' and $3 <> 'done'),
@@ -97,7 +99,9 @@ func (s *Postgres) TrackBlockerStatus(ctx context.Context, tx pgx.Tx, issue stri
 // unknown but holds its sequence, so a read older than the move cannot make it known.
 func (s *Postgres) TrackBlockerAttribution(ctx context.Context, tx pgx.Tx, issue string, seq int64, repo string, number int, reached bool) error {
 	tag, err := tx.Exec(ctx, `insert into blocker_tracks as held (issue, status, status_seq, history_known, attribution_seq)
-		values ($1, '', 0, false, $2::bigint)
+		select $1, '', 0, false, $2::bigint
+		where exists (select 1 from dispatch_issues where blockers @> array[$1]::text[])
+			or exists (select 1 from blocker_tracks where issue = $1)
 		on conflict (issue) do update set attribution_seq = $2::bigint,
 			attributed = case when held.attributed is null or $4::int <= 0 then null
 				else (select coalesce(jsonb_agg(pull), '[]'::jsonb) from (
@@ -109,5 +113,31 @@ func (s *Postgres) TrackBlockerAttribution(ctx context.Context, tx pgx.Tx, issue
 		return fmt.Errorf("track the pull request attribution of %s at %d: %w", issue, seq, err)
 	}
 	noteRowsWritten(ctx, tag)
+	return nil
+}
+
+// PruneBlockerFacts keeps current-generation acceptances even if a link was removed: it can be
+// added back during the same run. Unreferenced observations must be discarded together, so a
+// later dependency cannot combine an old merge with a forgotten reopen.
+func (s *Postgres) PruneBlockerFacts(ctx context.Context, tx pgx.Tx, project string) error {
+	var changed bool
+	err := tx.QueryRow(ctx, `with referenced as materialized (
+			select distinct unnest(blockers) as key from dispatch_issues
+		), old_tracks as (
+			delete from blocker_tracks t where not exists (select 1 from referenced r where r.key = t.issue) returning 1
+		), old_merges as (
+			delete from blocker_merges m where not exists (select 1 from referenced r where r.key = m.issue) returning 1
+		), old_acceptances as (
+			delete from blocker_acceptances a using issues i
+			where a.dependent = i.key and i.project = $1 and a.generation < i.generation returning 1
+		)
+		select exists (select 1 from old_tracks) or exists (select 1 from old_merges)
+			or exists (select 1 from old_acceptances)`, project).Scan(&changed)
+	if err != nil {
+		return fmt.Errorf("prune obsolete blocker facts: %w", err)
+	}
+	if changed {
+		noteRecordWrite(ctx)
+	}
 	return nil
 }

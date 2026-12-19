@@ -50,7 +50,8 @@ type BlockerMerge struct {
 	// Seq is the Dispatch sequence of the read of the issue the merge read took its pull requests
 	// from, 0 where Dispatch answered none: a read at or past the mirror's sequence of the issue
 	// covers the issue as the mirror shows it (blockers.WaitedOn).
-	Seq int64
+	Seq    int64
+	Status string
 	// Recorded says the merge was judged from the record of an issue the daemon holds and from
 	// its track (DispatchIssuesOf, BlockerTrack) rather than from a stored read, and Done that the
 	// mirror showed the issue done when the tick chose to read it, for a started issue that lists
@@ -89,18 +90,18 @@ func (s *Postgres) PutBlockerMerge(ctx context.Context, tx pgx.Tx, merge Blocker
 	// even where the newer read repeated the stored one; only a read that changes what the
 	// judgement reads marks a record write.
 	var changed bool
-	err = tx.QueryRow(ctx, `with held as (select known, pull_requests, history_known, reopened_at, seq from blocker_merges where issue = $1),
+	err = tx.QueryRow(ctx, `with held as (select known, pull_requests, history_known, reopened_at, seq, status from blocker_merges where issue = $1),
 		written as (
-			insert into blocker_merges as kept (issue, read_at, known, pull_requests, history_known, reopened_at, seq)
-			values ($1, $2, $3, $4, $5, $6, $7)
+			insert into blocker_merges as kept (issue, read_at, known, pull_requests, history_known, reopened_at, seq, status)
+			values ($1, $2, $3, $4, $5, $6, $7, $8)
 			on conflict (issue) do update set read_at = excluded.read_at, known = excluded.known,
 				pull_requests = excluded.pull_requests, history_known = excluded.history_known, reopened_at = excluded.reopened_at,
-				seq = excluded.seq
+				seq = excluded.seq, status = excluded.status
 			where kept.read_at < excluded.read_at
 			returning 1)
 		select exists (select 1 from written) and not exists (select 1 from held
-			where (known, pull_requests, history_known, reopened_at, seq) is not distinct from ($3, $4::jsonb, $5, $6::timestamptz, $7::bigint))`,
-		merge.Issue, merge.ReadAt, merge.Known, encoded, merge.HistoryKnown, reopened, merge.Seq).Scan(&changed)
+			where (known, pull_requests, history_known, reopened_at, seq, status) is not distinct from ($3, $4::jsonb, $5, $6::timestamptz, $7::bigint, $8::text))`,
+		merge.Issue, merge.ReadAt, merge.Known, encoded, merge.HistoryKnown, reopened, merge.Seq, merge.Status).Scan(&changed)
 	if err != nil {
 		return fmt.Errorf("put the merge read of %s: %w", merge.Issue, err)
 	}
@@ -144,12 +145,12 @@ func (s *Postgres) PutRepositoryDefaultBranch(ctx context.Context, tx pgx.Tx, re
 // timed (BlockerTrack.ReopenedAt): a reopen the daemon applied after the read stands above the
 // read's own, since the read says nothing of what happened after it.
 func scanBlockerMerge(key string, readAt *time.Time, known *bool, pulls []byte, historyKnown *bool, reopened *time.Time, seq *int64,
-	trackReopened *time.Time,
+	status *string, trackReopened *time.Time,
 ) (*BlockerMerge, error) {
 	if readAt == nil {
 		return nil, nil
 	}
-	merge := &BlockerMerge{Issue: key, ReadAt: readAt.UTC(), Known: *known, HistoryKnown: *historyKnown, Seq: *seq}
+	merge := &BlockerMerge{Issue: key, ReadAt: readAt.UTC(), Known: *known, HistoryKnown: *historyKnown, Seq: *seq, Status: *status}
 	if reopened != nil {
 		merge.ReopenedAt = reopened.UTC()
 	}

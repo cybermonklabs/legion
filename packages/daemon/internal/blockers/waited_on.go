@@ -14,10 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// ReadFanout is how many blocker keys one controller tick reads one at a time: up to this many are
-// read singly, and above it the whole project is listed once instead (ReadPlan). The listing is a
-// single unpaged request and Dispatch caps an issue at 20 blockers, so the fan-out a waiting set
-// can ask for is bounded on both sides of the choice.
+// ReadFanout bounds individual status reads before ReadPlan selects a project listing. Merge
+// facts absent from the listing can still require individual reads.
 const ReadFanout = 25
 
 // WaitedOn is the distinct keys of everything project's daemon holds something back for, read in
@@ -153,17 +151,21 @@ func linksJudged(issues []record.Issue, line []record.LineEntry) []string {
 	return keys
 }
 
-// doneUnread says whether issue, which the daemon has started, lists blocker done with nothing that
-// says whether its work merged: a blocker the daemon does not record, which Dispatch shows done,
-// whose merge no start of issue's generation accepted, and whose merge read the store holds no read
-// of at or past the mirror's sequence of it. Such a blocker can have merged and closed between two
-// turns, so the turn reads its merge once, which the mirror accepts for the started issue where it
-// shows the work merged (acceptStarted); a later reopen of the blocker then takes no slot, while
-// one whose work never merged still does.
+// doneUnread includes a done blocker when a started dependent lacks an acceptance and the
+// available observation cannot establish whether its work merged. Admission records acceptance
+// only for a merge it can prove.
 func doneUnread(rows map[string]Row, issue record.Issue, blocker string) bool {
 	row, mirrored := rows[blocker]
-	if !mirrored || row.Status != doneStatus || row.Merge != nil && (row.Merge.Recorded || row.Merge.Seq >= row.Seq) {
+	if !mirrored || row.Status != doneStatus {
 		return false
+	}
+	if row.Merge != nil {
+		if row.Merge.Recorded && row.Merge.Known && row.Merge.HistoryKnown && !row.Merge.ReadsAgain() {
+			return false
+		}
+		if !row.Merge.Recorded && row.Merge.Seq >= row.Seq {
+			return false
+		}
 	}
 	generation, accepted := rows[issue.Key].Accepted[blocker]
 	return !accepted || generation != issue.Generation
@@ -202,10 +204,8 @@ func waitedOnJudgement(ctx context.Context, tx pgx.Tx, store record.Store, proje
 // project's listing does not hold. At or below it, where no parent stands, every key is read one
 // at a time and nothing is listed. At or below it, where some parent stands, the keys of another
 // project are read one at a time, and the project is listed once and the summaries taken from it
-// are the ones Taken names (listProject and not all): the listing is the one read of Dispatch that
-// names an issue's children (dispatch.IssueSummary.Parent), and it already holds every key of this
-// project with the fields a single read gives (Observed), so no key of this project is read singly
-// as well. The daemon's tick reads by it.
+// are the ones Taken names (listProject and not all). A separate merge read may still read an
+// issue singly because the listing does not include its pull requests.
 func ReadPlan(project string, keys, parents []string) (listProject, all bool, single []string) {
 	switch {
 	case len(keys) > ReadFanout:

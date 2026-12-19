@@ -126,6 +126,9 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 				return intake.Result{}, err
 			}
 		}
+		if err := m.store.PruneBlockerFacts(ctx, tx, m.project); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	return intake.Result{}, nil
 }
