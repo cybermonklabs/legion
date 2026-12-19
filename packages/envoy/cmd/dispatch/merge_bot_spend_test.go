@@ -81,6 +81,11 @@ func newSpendRig(t *testing.T) *spendRig {
 			fmt.Fprint(w, `[]`)
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/pulls/1":
 			fmt.Fprint(w, `{"number":1,"state":"open"}`)
+		case r.Method == http.MethodGet && strings.Count(r.URL.Path, "/") == 3 && strings.HasPrefix(r.URL.Path, "/repos/"):
+			name := strings.TrimPrefix(r.URL.Path, "/repos/")
+			owner, repo, _ := strings.Cut(name, "/")
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "name": repo, "full_name": name, "default_branch": "main",
+				"private": true, "owner": map[string]any{"login": owner}})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			fmt.Fprint(w, `{"message":"Not Found"}`)
