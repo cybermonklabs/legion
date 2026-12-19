@@ -20,9 +20,10 @@ import (
 const ciStreamInfoSubject = "$JS.API.STREAM.INFO." + ciLaneStreamName
 
 // failingCalls answers the first `failures` requests on subject, or every one when failures is
-// below 0, with answer, and passes every other request, and every later one on subject, to the
-// hub; with applied, it passes each failed request to the hub first, as a request whose answer was
-// lost. calls counts every request on subject.
+// below 0, with answer, or with no answer at all when answer is nil: such a request waits for its
+// context to end. It passes every other request, and every later one on subject, to the hub; with
+// applied, it passes each failed request to the hub first, as a request whose answer was lost.
+// calls counts every request on subject.
 type failingCalls struct {
 	reconcile.Requester
 	subject  string
@@ -39,6 +40,10 @@ func (f *failingCalls) RequestWithContext(ctx context.Context, subject string, d
 				if _, err := f.Requester.RequestWithContext(ctx, subject, data); err != nil {
 					return nil, err
 				}
+			}
+			if f.answer == nil {
+				<-ctx.Done()
+				return nil, ctx.Err()
 			}
 			return f.answer()
 		}

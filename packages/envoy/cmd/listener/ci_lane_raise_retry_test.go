@@ -29,7 +29,9 @@ const ciStreamUpdateSubject = "$JS.API.STREAM.UPDATE." + ciLaneStreamName
 // error and logs the same WARN, so a hub's hiccup during a raise never takes the webhooks down. And
 // an update the hub applied whose answer was lost leaves the next attempt nothing to raise: the
 // start sends no second update, logs that the stream holds its row's limit, and logs no line that
-// it uses the held limit it read before the raise.
+// it uses the held limit it read before the raise. An update the hub applied and never answered is
+// read again once its attempt's bound passes, well within the hang guard: the start logs that the
+// stream holds its row's limit, and no WARN that the limit stays.
 func TestTheCILaneStartTriesARaiseAgainOnlyWhileTheHubCannotAnswer(t *testing.T) {
 	t.Parallel()
 	unavailable := errorAnswer(503, reconcile.ErrCodeTemporarilyUnavailable, "JetStream system temporarily unavailable")
@@ -54,6 +56,7 @@ func TestTheCILaneStartTriesARaiseAgainOnlyWhileTheHubCannotAnswer(t *testing.T)
 		{"a refused update", -1, denied, false, 2 * time.Minute, heldMaxBytes, 1, 1, stays, raised},
 		{"temporarily unavailable past the hang guard", -1, unavailable, false, 3 * time.Second, heldMaxBytes, 2, 1 << 30, stays, raised},
 		{"an update the hub applied whose answer was lost", 1, unavailable, true, 2 * time.Minute, ciLaneMaxBytes, 1, 1, atRow, staleHeld},
+		{"an update the hub applied and never answered", 1, nil, true, 2 * time.Minute, ciLaneMaxBytes, 1, 1, atRow, stays},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

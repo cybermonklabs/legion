@@ -20,6 +20,13 @@ const webhookCILaneMetric = "envoy_webhook_ci_lane_total"
 // at once, and a stream's election takes seconds.
 const ciLaneStartPause = time.Second
 
+// ciLaneRaiseAttempt bounds each attempt of raiseCIByteLimit within the start's hang guard, so an
+// update the hub never answers is followed by a fresh read, which finds the limit raised where the
+// hub applied it. nats-server can answer an update from the stream's leader after an election whose
+// first vote was lost, up to 9 seconds past internal/topology's 5-second read bound
+// (requestTimeout), and sends no answer at all when its proposal fails.
+const ciLaneRaiseAttempt = 15 * time.Second
+
 // ensureCIEventsStream makes, through conn, the CI events stream and each consumer its topology
 // row declares, where the hub lacks them, exactly as the row declares them, and uses those the hub
 // holds as they are but for a held stream's byte limit below its row's, which it raises: until the
@@ -96,11 +103,12 @@ func untilAnswered(ctx context.Context, try func() error, retrying func(attempt 
 // differences, CreateOnly's, name the stream's max_bytes (internal/topology.RaiseByteLimit: one
 // update that sets max_bytes alone, and never a lower limit), and returns differences without that
 // one when it raised it, or when the hub already holds the row's limit by the raise's own read, as
-// after an earlier attempt's update the hub applied though its answer was lost. A raise the hub
-// refuses, as a grant without the stream's update or a file store that cannot reserve the bytes
-// refuses it, is logged at WARN with the refusal and both values, and the start goes on: the lane
-// works at the held limit, and a raise never takes the webhooks down. A failure that is no refusal
-// is tried again until ctx, the start's hang guard, ends, and is then logged the same way.
+// after an earlier attempt's update the hub applied though its answer was lost or never came
+// (ciLaneRaiseAttempt). A raise the hub refuses, as a grant without the stream's update or a file
+// store that cannot reserve the bytes refuses it, is logged at WARN with the refusal and both
+// values, and the start goes on: the lane works at the held limit, and a raise never takes the
+// webhooks down. A failure that is no refusal is tried again until ctx, the start's hang guard,
+// ends, and is then logged the same way.
 func raiseCIByteLimit(ctx context.Context, conn reconcile.Requester, row topology.Store, differences []reconcile.Difference, logger *logging.Logger) []reconcile.Difference {
 	at := slices.IndexFunc(differences, func(difference reconcile.Difference) bool {
 		return difference.Consumer == "" && difference.Field == "max_bytes"
@@ -114,8 +122,10 @@ func raiseCIByteLimit(ctx context.Context, conn reconcile.Requester, row topolog
 	var change reconcile.Change
 	var raise reconcile.ByteLimitRaise
 	_, err := untilAnswered(ctx, func() error {
+		bounded, cancel := context.WithTimeout(ctx, ciLaneRaiseAttempt)
+		defer cancel()
 		var err error
-		change, raise, err = reconcile.RaiseByteLimit(ctx, conn, row)
+		change, raise, err = reconcile.RaiseByteLimit(bounded, conn, row)
 		return err
 	}, func(attempt int, err error) {
 		if ctx.Err() == nil {
