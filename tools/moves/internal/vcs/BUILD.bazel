@@ -18,6 +18,7 @@ go_library(
 
 go_test(
     name = "vcs_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 79.8 s
     srcs = [
         "conflict_trees_test.go",
         "detect_test.go",
@@ -28,6 +29,7 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":vcs"],
+    tools = ["jj"],  # keep
     deps = [
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/refuse",

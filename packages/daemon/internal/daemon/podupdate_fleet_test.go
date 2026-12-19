@@ -142,9 +142,9 @@ type fleetWiring func(sup *supervisor)
 // named for the role's App, as newIssueRig's is.
 //
 // It leaves out the third, the background read (claimBackgroundWork), for a rig whose agents send
-// no activity report (adoption_builders_test.go's adoptionRig): there a claim whose turn has just
-// ended reads as owed its report, which holds the next phase task for the grace a turn's end gets
-// (turnEndReportGrace), and nothing in that rig decides the task again after the grace.
+// no activity report (adoption_builders_test.go's adoptionRig): there a claim whose own turn has
+// just ended reads as owed its report, which holds its next phase task for the grace a turn's end
+// gets (turnEndReportGrace), and nothing in that rig decides the task again after the grace.
 func adoptingWithNoBackgroundRead(sup *supervisor) {
 	sup.deps.Identity = func(_ context.Context, role claim.Role, _ string) (runtime.GitIdentity, error) {
 		return runtime.GitIdentity{Name: "legion-" + string(role) + "[bot]", Email: string(role) + "@example.invalid"}, nil
@@ -880,9 +880,9 @@ func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 
 // An update round's asks adopt nothing, so none of them waits on another role's turn or moves the
 // working copy under one. Every role of an issue works one jj workspace, and a task that adopts it
-// snapshots that workspace and then runs `jj metaedit --update-author` or `jj new` on its `@`
-// under whoever is working there, so the daemon adopts only for a task that names a phase and
-// holds such a task while another claim of the issue is in a turn (supervise's adopts
+// runs `jj --ignore-working-copy metaedit --update-author` or `jj --ignore-working-copy new` on
+// its `@` under whoever is working there, so the daemon adopts only for a task that names a phase
+// and holds such a task while another claim of the issue is in a turn (supervise's adopts
 // and sendPending). A round's ask is no task at all: the sweep publishes it to each role's own
 // Envoy topic (askRound, record.UpdateAsk), so it queues nothing on a claim, prompts no process
 // and adopts nothing, whoever is in a turn. So with the implementer in the turn of its own phase
