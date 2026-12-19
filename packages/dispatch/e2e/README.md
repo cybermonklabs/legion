@@ -73,6 +73,7 @@ stack's logs under the run's own directory.
 
 The corpus-backed Answer save cases leave the reused page at `about:blank` between runs, so the next run's fixture writes cannot make the previous document read the Inbox.
 They navigate only after the previous run's complete request window and per-run checks, before passing its turn, and keep the page object, context and cache.
+Before they navigate, they abort each further API request the page starts and wait until nothing it sent is in flight, since the server logs a request whose page went before its answer as failed (499); each later turn fails where the server logged a failed request after the reset.
 Playwright reports no socket-close event after a document is replaced, so these cases wait for the server's completed `/ws/live` access lines instead.
 
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
