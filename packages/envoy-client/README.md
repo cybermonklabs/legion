@@ -841,7 +841,7 @@ While the checkout has `.opencode/envoy.json` and no `.envoy/envoy.json`, the ra
 The start notice uses that raw warning.
 The `dispatch` command, the three Dispatch census scripts, and the operator-dispatch helper prefix every physical warning line with `dispatch: warning: `.
 They treat CRLF as one boundary and also recognize LF, lone CR, U+2028 (LINE SEPARATOR), and U+2029 (PARAGRAPH SEPARATOR).
-Formatting leaves the raw `warnings` unchanged and preserves every separator, path character, and any shell quoting.
+Formatting leaves the raw `warnings` unchanged and preserves every separator and path character.
 The stdout/stderr routing is unchanged.
 Ordinary command notices precede text on stdout.
 Pure-JSON command notices, remote-checking dry-run notices, proxy notices, and census/operator-dispatch notices go to stderr.
