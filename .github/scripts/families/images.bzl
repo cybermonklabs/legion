@@ -131,11 +131,15 @@ def images_targets():
     )
 
     # Job test-arm64: the image trigger path check. Its fixtures link the two files the check reads
-    # its context trees from, bazel/tree-aggregates.sh and bazel/go/defs.bzl.
+    # its context trees from, bazel/tree-aggregates.sh and bazel/go/defs.bzl. Its cases are parts,
+    # check-image-trigger-paths-cases-<part>.sh, one a shard (the harness stops when its list of
+    # parts and these files differ): as one process it took half of Bazel's 300 s on a free runner,
+    # and ran out of it on one about three times slower.
+    image_trigger_cases = native.glob(["check-image-trigger-paths-cases-*.sh"])
     tool_harness_test(
         name = "check_image_trigger_paths_test",
         src = "check-image-trigger-paths.test.sh",
-        data = [
+        data = image_trigger_cases + [
             "check-image-trigger-paths.sh",
             "test-lib.sh",
             "workflow_paths.py",
@@ -143,6 +147,8 @@ def images_targets():
             "//bazel:tree-aggregates.sh",
             "//bazel/go:defs.bzl",
         ],
+        parts = "--parts",
+        shard_count = len(image_trigger_cases),
         tools = _PYYAML,
     )
 
