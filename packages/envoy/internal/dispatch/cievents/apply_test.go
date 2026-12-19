@@ -483,3 +483,27 @@ func TestARowRetriedPast24AttemptsIsParkedPoisonWithItsLastError(t *testing.T) {
 		t.Errorf("the handler was called %d times, want %d", len(calls.all()), MaxReplayAttempts+1)
 	}
 }
+
+func TestDuplicateIdentityIsSourceEventIDNotDedupeKey(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	calls := &handlerCalls{}
+	registry := NewRegistry(recordingHandler("ci_fake_identity", calls, nil))
+	makeRaw := func(seq uint64, id, key string) Raw {
+		item := contracts.Envelope{
+			EventID: fmt.Sprintf("event-%d", seq), Source: "github", SourceEventID: id,
+			Topic: CICopySubject("octo-org", "octo-repo", fakeKind, "completed"),
+			DedupeKey: key, Payload: `{}`,
+		}
+		return envelopeRaw(t, item, applyEpoch, seq)
+	}
+	first := applyCommitted(t, pool, registry, makeRaw(1, "delivery-1", "github-ci.delivery-1"))
+	duplicate := applyCommitted(t, pool, registry, makeRaw(2, "delivery-1", "another-key"))
+	distinct := applyCommitted(t, pool, registry, makeRaw(3, "delivery-2", "github-ci.delivery-1"))
+	if first[0].Refused != "" || duplicate[0].Refused != RefusedDuplicate || distinct[0].Refused != "" {
+		t.Fatalf("results: first=%+v duplicate=%+v distinct=%+v", first[0], duplicate[0], distinct[0])
+	}
+	if got := len(calls.all()); got != 2 {
+		t.Fatalf("handler called %d times, want 2 distinct source event IDs", got)
+	}
+}

@@ -5,11 +5,8 @@ import (
 	"time"
 )
 
-// ciOpenMessages are the messages the CI intake has fetched and not settled, each with its publish
-// time: in flight (fetched, in a batch not yet committed or handed back), handed back (a batch that
-// failed, a RetryLater, a holder's NakWithDelay) and not fetched again, or held. A handed-back or held
-// message the stream no longer holds left it without being worked (lostCIRanges); one in flight is
-// being worked. Its zero value is ready to use.
+// ciOpenMessages tracks fetched messages until they are acknowledged, handed back, or released
+// by held work. The watch uses the set to determine whether the intake is quiet.
 type ciOpenMessages struct {
 	mu         sync.Mutex
 	inFlight   map[uint64]time.Time
@@ -85,22 +82,6 @@ func (o *ciOpenMessages) snapshot() map[uint64]time.Time {
 	return waiting
 }
 
-// forgetBelow drops every handed-back or held message below first, the stream's first sequence: the
-// stream no longer holds them, and a watch has accounted for them.
-func (o *ciOpenMessages) forgetBelow(first uint64) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	for seq := range o.handedBack {
-		if seq < first {
-			delete(o.handedBack, seq)
-		}
-	}
-	for seq := range o.holding {
-		if seq < first {
-			delete(o.holding, seq)
-		}
-	}
-}
 
 // clear drops every message, at a release of the hold: another holder works them.
 func (o *ciOpenMessages) clear() {

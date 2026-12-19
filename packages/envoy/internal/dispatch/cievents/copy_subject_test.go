@@ -53,5 +53,8 @@ func TestAReplayStandsForItsDeliveryOnTheDeliverysCopySubject(t *testing.T) {
 			t.Errorf("the replay of a %s = kind %q, id %q, replayed %t, topic %q, %v; want the delivery on %s",
 				row.kind, msg.Kind, msg.ID, msg.Replayed, msg.Envelope.Topic, err, row.want)
 		}
+		if msg.Envelope.DedupeKey != "github-ci.delivery-replayed" {
+			t.Errorf("replay dedupe key = %q, want the GitHub CI copy key", msg.Envelope.DedupeKey)
+		}
 	}
 }
