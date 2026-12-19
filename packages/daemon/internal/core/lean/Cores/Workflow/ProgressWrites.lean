@@ -1,29 +1,53 @@
 import Cores.Workflow.ProgressReportRound
+import Cores.Workflow.ProgressKept
 
 /-!
 # Each engine write keeps the invariant within a fact (`WriteKeeps`)
 
-INFRA-6532. `writeKeeps` proves `Progress.WriteKeeps`: every write the engine makes between two core events of an issue
-(`EngineWrite`) keeps every task's history (`Ledger`), the starts the write leaves owed added and the starts it gives
-taken out. The contract, the absence of holds and the running steps after the write are hypotheses of `WriteKeeps`.
+INFRA-6532. `writeKeeps` proves `Progress.WriteKeeps` over every write the engine makes between two core events of an
+issue at daemon-cutover 1f57adef (`EngineWrite`, `Fact.lean`): it keeps every task's history (`Ledger`), the starts the
+write leaves owed added and the starts it gives taken out. The contract, the absence of holds and the running steps
+after the write are hypotheses of `WriteKeeps`. GitHub's state can break the ledger from a state that keeps the
+invariant and `Kept` (`Writes.ReviewRoutes.gitHub_route_breaks`), which its named gap `KeepsBranchMerge` now excludes
+(`gitHub_route_refused`). A tree member's clear, the run's start recorded, a version of the plan and the
+carrying re-admission broke it on their earlier constructors; each route is kept with the control that the constructor
+now refuses it or exempts the task (`treeClear_route_owed`, `runStarted_route_refused`, `replan_route_refused`,
+`readmitCarried_route_owed`).
 
 A task of the written state that the new list does not exempt carries what it carried before the write: the write
 keeps each field `Carried` reads (the task's state, wait, place and line, whether the plan attests, the owed starts, the
 open runs of the issue's generation, the held starts with the task `invalidAgentWait` finds for each, the issue's own
 pull request and whether the set holds its close), or the write gives what the task carries:
 
-- a read's answer writes joined inputs alone, and GitHub's state writes pull request fields and decisions alone, a
-  merged pull request staying merged where it merged; where the issue's own pull request newly merges to main, each
-  task idle at its merge is exempt (`mergeTakes`) (`Keeps`, `keeps_gitHub`);
-- a join's answer, a re-admission and an engine move to a step exempt each task they leave to start (`Q`), and every
-  other task of the state stands as it stood (`ledger_withTask`, `ledger_readmit`);
+- a read's answer, a step's pass head, a join asked again and a join's row finished write fields `Carried` does not
+  read (`Keeps`, `keeps_withSame`);
+- a join's answer and an engine move to a step exempt the task they leave to start (`Q`), and every other task of the
+  state stands as it stood (`ledger_withTask`); the move's handoff cleared writes rows and linked pull requests alone
+  (`clearHandoff_frame`, `moveWrite_frame`);
 - the start of a run opens the run its task, running idle at that step, carries (`OpenRunAt`, `ledger_startRun`);
-- the end of a run that is over leaves its idle task owed a new start there (`RunOver`, `ledger_runEnd`);
-- an engine move to finished leaves its task verifying or done, waiting for nothing (`ledger_engineMove`);
-- a re-admission that is not an orphan's leaves every task unstarted, at place 0 waiting for nothing, which carries
-  what it must in any state (`carried_unstarted`, `ledger_readmitFresh`);
-- the engine's ancestry read writes `passedHeadOnMain` alone, which no clause of `Carried` reads (`keeps_ancestry`);
-- no clause of `Carried` reads the running steps or the issue's place in the workflow (`Keeps`);
+  beside it the runs, entries and rows it writes are read by no clause of `Carried` (`ledger_frame`);
+- the end of a run that is over leaves its idle task owed a new start there, or the task stands at no step, at place 0
+  (`RunOver`, `ledger_runEnd`);
+- an engine move to finished leaves its task verifying or done, waiting for nothing, and to passed leaves it at its
+  line's end on a plan that attests (`ledger_engineMove`);
+- a fall of the close hold leaves each task idle at its merge exempt where the merge is to main (`closeTakes`,
+  `keeps_closeHeld`); the wait of a merging task for its attestation and a ready task's join start leave the task
+  settled (`Settled`, `ledger_waitAttest`, `ledger_readyJoin`); a retro opened changes no open run's task, place or
+  generation (`ledger_retroOpens`);
+- the leave and the end change leave every task the end does not read as finished done, and every task waiting for
+  nothing: a done task carries what it must in any state, and a task left as it stood is passed, verifying or done
+  (`Finished`, `ledger_endTasks`, `passed_of_finished`);
+- a new generation with no plan rows leaves its one task unstarted or done (`ledger_newRun`); the default plan at the
+  close leaves one unstarted task (`ledger_defaultPlan`); a re-admission that carries its run leaves each carried task
+  as it stood, a wait for an agent ended, and owes the start of each running task at a step (`ledger_readmitCarried`);
+- a tree member's clear leaves the issue's pull request unmerged and owes the start of each idle task at a step with
+  no owed start and no open run (`memberStarts`, `ledger_treeClear`); the run's start recorded leaves each task at the
+  step it stood at, every task at place 0 or at a first step that is no retro and no merge (`ledger_runStarted`); a
+  version of the plan extends a started task's line by retros and merges, a passed task's line kept
+  (`ledger_replan`);
+- the engine's ancestry read writes `passedHeadOnMain` alone (`keeps_ancestry`);
+- no clause of `Carried` reads the running steps, the issue's place in the workflow, its move time, its told marks, its
+  rows, its owner or tree, whether its tree waits, or its children wait (`Keeps`);
 - the engine's review handler and its settle of a review round (`EngineWrite.reviewHandler`, `EngineWrite.roundSettle`,
   `ReviewHandler.lean`) write the review consumed, refusals and decisions on rows and linked pull requests, evidence,
   told marks, and the moves of Go's `transition`, which hand each moved task's start off to the fact and write no owed
@@ -71,6 +95,9 @@ theorem Same.refl (t : Task) : Same t t := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem stepAt_line {t' t : Task} (h : t'.line = t.line) (p : Int64) : stepAt t' p = stepAt t p := by
   unfold stepAt; rw [h]
+
+theorem stepAt_zero (t : Task) : stepAt t 0 = (default, false) := by
+  unfold stepAt; simp
 
 theorem Same.phase {t' t : Task} (h : Same t' t) : phaseAt t' = phaseAt t := by
   unfold phaseAt; rw [stepAt_line h.2.1, h.2.2.1]
@@ -301,36 +328,11 @@ theorem ledger_keeps {P E X : List (String × Int64)} {s s' : State} (hK : Keeps
     hK.waiters hK.merged (fun hi hph => hK.mergeHeld _ (getD_mem hkl) hi hph hnX)
     (C5Frames.taskIndex_ids (ids_of_same hK.len hK.tasks) _) (hK.tasks _) hS (Ledger.carried hL (getD_mem hkl) hnP)
 
-/-- The answer of a read writes the task's joined inputs alone. -/
-theorem keeps_readAnswer (s : State) (i : Nat) (inputs : List Input) :
-    Keeps [] s (withTask s i { (s.tasks.getD i default) with joinedInputs := inputs }) :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, fun h1 h2 => ⟨h1, h2⟩, fun _ _ _ _ _ h => h, List.length_set,
-    same_set ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
-
-/-- GitHub's state writes the pull requests and the decisions alone, a merged pull request staying merged where it
-merged; where the issue's own pull request newly merges to main, each task idle at its merge is exempt
-(`mergeTakes`). -/
-theorem keeps_gitHub {s : State} {pr : PullRequest} {linked : List PullRequest} {rows : List Row} {tasks : List Task}
-    (h : GitHubWrite s pr rows tasks) : Keeps (mergeTakes s pr) s { s with pullRequest := pr, linked, rows, tasks } := by
-  obtain ⟨hpr, -, -, hlen, ht⟩ := h
-  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, fun h1 h2 => ?_, fun t hts hi hph hx hs hm => ?_, hlen, fun k => ?_⟩
-  · obtain ⟨h3, h4⟩ := hpr h1
-    exact ⟨h3, h4.trans h2⟩
-  · show pr.mergedIntoIssueBase = true ∨ s.closeHeld = true
-    by_cases hsm : s.pullRequest.state = PullRequestMerged
-    · obtain ⟨-, hb⟩ := hpr hsm
-      rw [hb]; exact hs hsm
-    · cases hb : pr.mergedIntoIssueBase
-      · exfalso
-        apply hx
-        unfold mergeTakes
-        rw [ite_eq_left_iff.mpr (fun hn => absurd ⟨hsm, hm, hb⟩ hn)]
-        exact List.mem_map.2 ⟨t, List.mem_filter.2 ⟨hts, by simp [hi.1, hi.2, hph]⟩, rfl⟩
-      · exact Or.inl rfl
-  · show Same (tasks.getD k default) (s.tasks.getD k default)
-    by_cases hk : k < tasks.length
-    · rw [(ht k hk).1]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
-    · rw [getD_ge (by omega), getD_ge (by omega)]; exact Same.refl _
+/-- A write of one task that keeps every field of it `Carried` reads (`Same`): a read's answer, a step's pass head, a
+join asked again, a join's row finished. -/
+theorem keeps_withSame (s : State) (i : Nat) (x : Task) (hx : Same x (s.tasks.getD i default)) :
+    Keeps [] s (withTask s i x) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, fun h1 h2 => ⟨h1, h2⟩, fun _ _ _ _ _ h => h, List.length_set, same_set hx⟩
 
 /-- The running steps are read by no clause of `Carried`. -/
 theorem keeps_snapshot (s : State) (ra : List AgentOccupant) : Keeps [] s { s with runningAgents := ra } :=
@@ -342,19 +344,22 @@ theorem keeps_wanted (s : State) (out : Bool) : Keeps [] s { s with outOfWorkflo
 
 /-! ## The end of a run -/
 
-/-- The end of a run that is over keeps every task's history: an idle task whose open run it ends is owed a new start
-at that place (`RunOver`). -/
+/-- The end of a run that is over keeps every task's history: an idle task at a step whose open run it ends is owed a
+new start at that place (`RunOver`); an idle task at no step stands at place 0, which it carries. -/
 theorem ledger_runEnd {P : List (String × Int64)} {s : State} {r : OpenRun} (hover : RunOver s r)
     (hL : Ledger P s) : Ledger P { s with openRuns := s.openRuns.erase r } := by
   refine ledger_intro (fun u hu => Ledger.passed hL hu) (fun u hu hnot => ?_)
+  have hC := Ledger.carried hL hu hnot
   refine carried_keeps (s := s) rfl rfl rfl rfl (fun hi hc => ?_) rfl (fun h1 h2 => ⟨h1, h2⟩) (fun _ _ h => h) rfl
-    (Same.refl _) (Same.refl _) (Ledger.carried hL hu hnot)
+    (Same.refl _) (Same.refl _) hC
   obtain ⟨r0, hm, h1, h2, h3⟩ := hc
   by_cases he : r0 = r
   · subst he
     rcases hover with hne | hall
     · exact absurd h3 hne
-    · exact Or.inl (hall u hu h1.symm hi h2.symm)
+    · rcases ((carried_iff s u).1 hC).1.running hi.1 with hs | ⟨h0, -⟩
+      · exact Or.inl (hall u hu h1.symm hi h2.symm hs)
+      · exact Or.inr (Or.inr (Or.inr (Or.inr h0)))
   · exact Or.inr (Or.inl ⟨r0, (List.mem_erase_of_ne he).2 hm, h1, h2, h3⟩)
 
 /-! ## The start of a run -/
@@ -429,10 +434,12 @@ theorem ledger_withTask {P E : List (String × Int64)} {s : State} {i : Nat} {x 
 
 /-- The answer of a join ends the task's wait for it and leaves its start owed: the task is exempt. -/
 theorem ledger_joinAnswer {P : List (String × Int64)} {s : State} {i : Nat} {head : String} {inputs : List Input}
-    (hN : (s.tasks.map (·.id)).Nodup) (hj : (s.tasks.getD i default).wait = WaitJoin) (hL : Ledger P s) :
+    {blocked : Bool} (hN : (s.tasks.map (·.id)).Nodup) (hj : (s.tasks.getD i default).wait = WaitJoin)
+    (hL : Ledger P s) :
     Ledger ((P ++ [((s.tasks.getD i default).id, (s.tasks.getD i default).«at»)]).filter fun p =>
         p ∉ ([] : List (String × Int64)))
-      (withTask s i { (s.tasks.getD i default) with wait := "", joinedHead := head, joinedInputs := inputs }) := by
+      (withTask s i { (s.tasks.getD i default) with
+        wait := "", joinedHead := head, joinedInputs := inputs, joinBlocked := blocked }) := by
   have hi : i < s.tasks.length := by
     rcases Nat.lt_or_ge i s.tasks.length with h | h
     · exact h
@@ -452,80 +459,77 @@ theorem carried_done {s : State} {t : Task} (hd : isDone t = true) (hw : t.wait 
   rcases hst with h | h <;>
     simp [h, hw, TaskRunning, TaskPassed, TaskVerifying, TaskDone, WaitAgent, WaitJoin, WaitAttestation]
 
-theorem running_not_finished {t : Task} (h : t.state = TaskRunning) : Finished t = false := by
-  unfold Finished inputDone isDone standsOnMain stepsPassed
-  simp [h, TaskRunning, TaskVerifying, TaskDone, TaskPassed]
+/-! ## A re-admission that carries its run -/
 
-theorem done_finished {t : Task} (h : isDone t = true) : Finished t = true := by
-  unfold Finished inputDone; simp [h]
-
-/-- The engine's move of a task: to verifying or done, waiting for nothing, which carries what it must; or to a step
-where it runs, whose start it leaves owed. The moved task keeps its id, so every other task stands as it stood. -/
-theorem ledger_engineMove {P : List (String × Int64)} {s : State} {i : Nat} {t : Task}
-    (hN : (s.tasks.map (·.id)).Nodup) (hi : i < s.tasks.length) (hid : t.id = (s.tasks.getD i default).id)
-    (hcase : isDone t = true ∧ t.wait = "" ∨ t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true)
-    (hL : Ledger P s) :
-    Ledger ((P ++ if Finished t = true then [] else [(t.id, t.«at»)]).filter fun p =>
-      p ∉ if Finished t = true then [((s.tasks.getD i default).id, (s.tasks.getD i default).«at»)] else [])
-      (withTask s i t) := by
-  rcases hcase with ⟨hd, hw⟩ | ⟨hr, -, -⟩
-  · have hnp : t.state ≠ TaskPassed := by
-      unfold isDone at hd
-      intro hp; rw [hp] at hd; exact absurd hd (by decide)
-    simp only [done_finished hd, ↓reduceIte, List.append_nil]
-    refine ledger_withTask hN hid.symm hi (fun y hy hne hp => hy ?_) (passedEnd_of_ne hnp)
-      (fun _ => carried_done hd hw) hL
-    refine List.mem_filter.2 ⟨hp, ?_⟩
-    simp only [List.mem_singleton, decide_eq_true_eq]
-    intro he; apply hne; rw [he, hid]
-  · have hnp : t.state ≠ TaskPassed := by rw [hr]; decide
-    simp only [running_not_finished hr, Bool.false_eq_true, ↓reduceIte]
-    exact ledger_withTask hN hid.symm hi (fun _ hy _ => (not_mem_append_filter hy).1) (passedEnd_of_ne hnp)
-      (fun h => absurd (List.mem_singleton_self _) (not_mem_append_filter h).2) hL
-
-/-! ## A re-admission -/
-
-/-- A re-admission carries each task whole but for its own pull request, which the new generation may drop: a carried
-task carries what it carried, but where it runs at a step waiting for nothing or for its agent, and then the
-re-admission leaves its start owed. A task that has not started (place 0) is idle at no step and carries that. -/
-theorem ledger_readmit {P : List (String × Int64)} {s s' : State} (h : Readmitted s s') (hL : Ledger P s) :
+/-- An orphan's re-admission that carries its run (`EngineWrite.readmitCarried`) writes each task where it stood, a
+wait for an agent ended: a carried task carries what it carried, but where it runs at a step waiting for nothing, and
+then the re-admission leaves its start owed (`handOffs`). A task waiting for its agent ran at a step, so it is one of
+those. A task that has not started (place 0) carries that. The plan attests as it did. -/
+theorem ledger_readmitCarried {P : List (String × Int64)} {s s' : State} (hlen : s'.tasks.length = s.tasks.length)
+    (ht : ∀ k, k < s.tasks.length →
+      taskAt s' k = { taskAt s k with
+        wait := (if (taskAt s k).wait = WaitAgent then "" else (taskAt s k).wait),
+        retroHeldTold := (taskAt s' k).retroHeldTold, joinUnqueued := (taskAt s' k).joinUnqueued,
+        agentHeldByChildren := false, pullHead := (taskAt s' k).pullHead,
+        pullMergeForward := (taskAt s' k).pullMergeForward })
+    (hatt : s'.attests = s.attests) (hL : Ledger P s) :
     Ledger ((P ++ handOffs s').filter fun p => p ∉ ([] : List (String × Int64))) s' := by
-  obtain ⟨-, -, hlen, ht, hs'⟩ := h
-  have hSk : ∀ k, k < s'.tasks.length → Same (s'.tasks.getD k default) (s.tasks.getD k default) := by
+  have hF : ∀ k, k < s'.tasks.length →
+      (s'.tasks.getD k default).id = (s.tasks.getD k default).id ∧
+      (s'.tasks.getD k default).line = (s.tasks.getD k default).line ∧
+      (s'.tasks.getD k default).«at» = (s.tasks.getD k default).«at» ∧
+      (s'.tasks.getD k default).state = (s.tasks.getD k default).state ∧
+      (s'.tasks.getD k default).ownersRetro = (s.tasks.getD k default).ownersRetro ∧
+      (s'.tasks.getD k default).wait =
+        if (s.tasks.getD k default).wait = WaitAgent then "" else (s.tasks.getD k default).wait := by
     intro k hk
     have he := ht k (hlen ▸ hk)
-    dsimp only at he
-    rw [he]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+    dsimp only [taskAt] at he
+    rw [he]
+    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   refine ledger_intro (fun u hu => ?_) (fun u hu hnot => ?_)
   · obtain ⟨k, hk, rfl⟩ := mem_getD hu
-    exact (Ledger.passed hL (getD_mem (hlen ▸ hk))).frame (hSk k hk)
+    obtain ⟨-, hl, hat, hst, -, -⟩ := hF k hk
+    have hp := Ledger.passed hL (getD_mem (hlen ▸ hk))
+    unfold PassedEnd at hp ⊢
+    rw [hst, hl, hat]
+    exact hp
   obtain ⟨hnP, hnH⟩ := not_mem_append_filter hnot
   obtain ⟨k, hk, rfl⟩ := mem_getD hu
   have hkl : k < s.tasks.length := hlen ▸ hk
-  have hS := hSk k hk
-  rw [hS.1, hS.2.2.1] at hnP
+  obtain ⟨hid, hl, hat, hst, hor, hw⟩ := hF k hk
+  rw [hid, hat] at hnP
   have hC := Ledger.carried hL (getD_mem hkl) hnP
-  have hLoc : Local s.attests (s'.tasks.getD k default) := ((carried_iff s _).1 hC).1.frame hS
+  have hLoc := ((carried_iff s _).1 hC).1
   have hout : (s'.tasks.getD k default).state = TaskRunning →
-      ¬ ((stepAt (s'.tasks.getD k default) (s'.tasks.getD k default).«at»).2 = true ∧
-        ((s'.tasks.getD k default).wait = "" ∨ (s'.tasks.getD k default).wait = WaitAgent)) :=
-    fun hr hw => hnH (mem_handOffs hu hr hw.1 hw.2)
-  refine carried_frame (s := s) hS (by rw [hs']) (fun _ _ h => by rw [hs']; exact h) (fun hi _ => ?_)
-    (fun hr ha => ?_) hC
-  · have hi' := hS.idle.2 hi
-    rcases hLoc.running hi'.1 with hs | ⟨h0, -⟩
-    · exact absurd ⟨hs, Or.inl hi'.2⟩ (hout hi'.1)
-    · exact Or.inr (Or.inr (Or.inr (Or.inr h0)))
-  · have hr' := hS.2.2.2.1.trans hr
-    have ha' := hS.2.2.2.2.1.trans ha
-    rcases hLoc.running hr' with hs | ⟨-, hw0⟩
-    · exact absurd ⟨hs, Or.inr ha'⟩ (hout hr')
-    · rw [ha'] at hw0; exact absurd hw0 (by decide)
+      (stepAt (s'.tasks.getD k default) (s'.tasks.getD k default).«at»).2 = true →
+      (s'.tasks.getD k default).wait ≠ "" :=
+    fun hr hs hw0 => hnH (mem_handOffs hu hr hs (Or.inl hw0))
+  by_cases hwa : (s.tasks.getD k default).wait = WaitAgent
+  · exfalso
+    simp only [hwa, ↓reduceIte] at hw
+    have hr : (s.tasks.getD k default).state = TaskRunning := by
+      rcases hLoc.2.1 with h0 | ⟨h0, -⟩
+      · rw [hwa] at h0; exact absurd h0 (by decide)
+      · exact h0
+    rcases hLoc.running hr with hs | ⟨-, h0⟩
+    · exact hout (hst.trans hr) (by rw [stepAt_line hl, hat]; exact hs) hw
+    · rw [hwa] at h0; exact absurd h0 (by decide)
+  · simp only [hwa, ↓reduceIte] at hw
+    have hS : Same (s'.tasks.getD k default) (s.tasks.getD k default) := ⟨hid, hl, hat, hst, hw, hor⟩
+    have hLoc' : Local s'.attests (s'.tasks.getD k default) := by rw [hatt]; exact hLoc.frame hS
+    refine (carried_iff s' _).2 ⟨hLoc', fun hi hph => ?_, fun hi => ?_, fun _ ha => absurd (hw.symm.trans ha) hwa⟩
+    · rcases hLoc'.running hi.1 with hs | ⟨h0, -⟩
+      · exact absurd hi.2 (hout hi.1 hs)
+      · exfalso
+        unfold phaseAt at hph
+        rw [h0, stepAt_zero] at hph
+        exact absurd hph (by decide)
+    · rcases hLoc'.running hi.1 with hs | ⟨h0, -⟩
+      · exact absurd hi.2 (hout hi.1 hs)
+      · exact Or.inr (Or.inr (Or.inr (Or.inr h0)))
 
-/-! ## A re-admission that is not an orphan's, and the ancestry read -/
-
-theorem stepAt_zero (t : Task) : stepAt t 0 = (default, false) := by
-  unfold stepAt; simp
+/-! ## A new generation, the default plan, the ancestry read and the tasks a write leaves unstarted -/
 
 /-- A task that has not started (running at place 0, waiting for nothing) carries what it must in any state: it stands
 at no step, so it is at no merge, waits for no agent, and carries that it has not started (`IdleCarried`). -/
@@ -539,19 +543,106 @@ theorem carried_unstarted {s : State} {t : Task} (h : Unstarted t) : Carried s t
   unfold Local
   simp [hs, hw, h0, TaskRunning, TaskPassed, TaskVerifying, TaskDone, WaitAgent, WaitJoin, WaitAttestation]
 
-/-- A re-admission that is not an orphan's leaves every task unstarted, each of which carries what it must; the held
-starts of the old generation it keeps are read by no unstarted task, which waits for no agent. -/
-theorem ledger_readmitFresh {P : List (String × Int64)} {s s' : State} (h : ReadmittedFresh s s') :
-    Ledger ((P ++ []).filter fun p => p ∉ ([] : List (String × Int64))) s' := by
-  obtain ⟨-, -, hlen, ht, -⟩ := h
-  have hU : ∀ u ∈ s'.tasks, Unstarted u := by
+/-- A new generation with no plan rows (`EngineWrite.newRun`) leaves one task, the run's, unstarted (running at place
+0, waiting for nothing) or done: each carries what it must in any state. -/
+theorem ledger_newRun {E : List (String × Int64)} {s' : State} {st : TaskState} {a : Int64} {line : List LineStep}
+    (ht : s'.tasks = [noPlanTask st a line]) (hcase : st = TaskRunning ∧ a = 0 ∨ st = TaskDone) : Ledger E s' := by
+  have hc : ∀ u ∈ s'.tasks, Carried s' u ∧ u.state ≠ TaskPassed := by
     intro u hu
-    obtain ⟨k, hk, rfl⟩ := mem_getD hu
+    rw [ht, List.mem_singleton] at hu
+    subst hu
+    rcases hcase with ⟨rfl, rfl⟩ | rfl
+    · exact ⟨carried_unstarted ⟨rfl, rfl, rfl⟩, by show TaskRunning ≠ TaskPassed; decide⟩
+    · exact ⟨carried_done (by show (TaskDone == TaskVerifying || TaskDone == TaskDone) = true; decide) rfl,
+        by show TaskDone ≠ TaskPassed; decide⟩
+  exact ledger_intro (fun u hu => passedEnd_of_ne (hc u hu).2) (fun u hu _ => (hc u hu).1)
+
+/-- The default plan at the close (`EngineWrite.defaultPlanAtClose`) leaves one task, unstarted. -/
+theorem ledger_defaultPlan {E : List (String × Int64)} {s : State} {line : List LineStep} :
+    Ledger E { s with tasks := [{ (default : Task) with id := "default", line, state := TaskRunning, «at» := 0 }] } := by
+  have hc : ∀ u ∈ [{ (default : Task) with id := "default", line, state := TaskRunning, «at» := 0 }], Unstarted u := by
+    intro u hu
+    rw [List.mem_singleton] at hu
+    subst hu
+    exact ⟨rfl, rfl, rfl⟩
+  refine ledger_intro (fun u hu => passedEnd_of_ne ?_) (fun u hu _ => carried_unstarted (hc u hu))
+  rw [(hc u hu).1]; decide
+
+/-- A task the engine's end leaves in the state it had (`Finished`) and is not done is passed: a finished task's
+steps passed (`inputDone`: done, or on main with its steps passed). -/
+theorem passed_of_finished {t : Task} (hf : Finished t = true) (hd : isDone t = false) : t.state = TaskPassed := by
+  unfold Finished inputDone at hf
+  rw [hd, Bool.false_or] at hf
+  unfold standsOnMain at hf
+  have hsp : stepsPassed t = true := (Bool.and_eq_true_iff.mp hf).1
+  unfold stepsPassed at hsp
+  unfold isDone at hd
+  simp only [Bool.or_eq_true, beq_iff_eq] at hsp
+  simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne, ne_eq] at hd
+  exact hsp.elim (fun h => h.elim (fun h => h) (fun h => absurd h hd.1)) (fun h => absurd h hd.2)
+
+/-- **The leave and the end change** (`EngineWrite.endTasks`): every task the end does not read as finished is done,
+and every task waits for nothing. A done task carries what it must in any state (`carried_done`); a task left in the
+state it had is passed, verifying or done, and a passed one keeps the history it carried, its line and its place kept
+(`passed_of_finished`). -/
+theorem ledger_endTasks {P : List (String × Int64)} {s : State} {ts : List Task}
+    (hlen : ts.length = s.tasks.length)
+    (ht : ∀ k, k < s.tasks.length → ts.getD k default =
+      { taskAt s k with state := (if Finished (taskAt s k) then (taskAt s k).state else TaskDone), wait := "" })
+    (hL : Ledger P s) :
+    Ledger ((P ++ []).filter fun p => p ∉ ([] : List (String × Int64))) { s with tasks := ts } := by
+  refine ledger_intro (fun u hu => ?_) (fun u hu hnot => ?_)
+  · obtain ⟨k, hk, rfl⟩ := mem_getD (show u ∈ ts from hu)
     have he := ht k (hlen ▸ hk)
-    dsimp only at he
-    exact he.2.2.2.1
-  refine ledger_intro (fun u hu => passedEnd_of_ne ?_) (fun u hu _ => carried_unstarted (hU u hu))
-  rw [(hU u hu).1]; decide
+    unfold PassedEnd
+    rw [he]
+    dsimp only
+    intro hst
+    by_cases hf : Finished (taskAt s k) = true
+    · rw [if_pos hf] at hst
+      exact Ledger.passed hL (getD_mem (hlen ▸ hk)) hst
+    · rw [if_neg hf] at hst
+      exact absurd hst (by decide)
+  · obtain ⟨k, hk, rfl⟩ := mem_getD (show u ∈ ts from hu)
+    have hkl : k < s.tasks.length := hlen ▸ hk
+    have he := ht k hkl
+    by_cases hd : isDone (ts.getD k default) = true
+    · exact carried_done hd (by rw [he])
+    · have hf : Finished (taskAt s k) = true := by
+        cases hF : Finished (taskAt s k) with
+        | false =>
+          refine absurd ?_ hd
+          show isDone (ts.getD k default) = true
+          rw [he]
+          unfold isDone
+          dsimp only
+          rw [if_neg (by rw [hF]; exact Bool.false_ne_true)]
+          all_goals decide
+        | true => rfl
+      have hst : (ts.getD k default).state = (taskAt s k).state := by rw [he]; dsimp only; rw [if_pos hf]
+      have hdo : isDone (taskAt s k) = false := by
+        have hiq : isDone (ts.getD k default) = isDone (taskAt s k) := by unfold isDone; rw [hst]
+        rw [← hiq]
+        simpa using hd
+      have hpass : (taskAt s k).state = TaskPassed := passed_of_finished hf hdo
+      have hnot' : ((taskAt s k).id, (taskAt s k).«at») ∉ P := by
+        have := (not_mem_append_filter hnot).1
+        rw [he] at this
+        exact this
+      obtain ⟨hLoc, -, -, -⟩ := (carried_iff s (taskAt s k)).1 (Ledger.carried hL (getD_mem hkl) hnot')
+      have hnr : (taskAt s k).state ≠ TaskRunning := by rw [hpass]; decide
+      rw [he]
+      rw [if_pos hf]
+      dsimp only
+      have hwt : ({ taskAt s k with state := (taskAt s k).state, wait := "" } : Task).wait ≠ WaitAttestation := by
+        show ("" : String) ≠ WaitAttestation
+        decide
+      have hag : ({ taskAt s k with state := (taskAt s k).state, wait := "" } : Task).wait ≠ WaitAgent := by
+        show ("" : String) ≠ WaitAgent
+        decide
+      refine (carried_iff _ _).2 ⟨⟨hLoc.1, Or.inl rfl, fun hr => absurd hr hnr, fun _ => hLoc.2.2.2.1 (Or.inl hpass),
+        fun _ => hLoc.2.2.2.2.1 hpass, fun hwa => absurd hwa hwt⟩,
+        fun hi => absurd hi.1 hnr, fun hi => absurd hi.1 hnr, fun _ ha => absurd ha hag⟩
 
 /-- The engine's ancestry read writes each task's `passedHeadOnMain` alone. -/
 theorem keeps_ancestry {s : State} {tasks : List Task} (h : AncestryWrite s tasks) : Keeps [] s { s with tasks } := by
@@ -631,6 +722,16 @@ theorem settled_waiting {a : Bool} {t : Task} (hr : t.state = TaskRunning) (hw :
   have hp : t.state ≠ TaskPassed := by rw [hr]; decide
   exact ⟨⟨Or.inl hr, Or.inr ⟨hr, Or.inr (Or.inr hw)⟩, fun _ => Or.inl hs, fun _ => ha, fun h => absurd h hp,
     fun _ => hm⟩, fun h => by rw [h.2] at hw; exact absurd hw (by decide), by rw [hw]; decide⟩
+
+/-- A task running at a step and waiting for its join is settled. -/
+theorem settled_join {a : Bool} {t : Task} (hr : t.state = TaskRunning) (hw : t.wait = WaitJoin)
+    (hs : (stepAt t t.«at»).2 = true) : Settled a t := by
+  have hp : t.state ≠ TaskPassed := by rw [hr]; decide
+  have hwa : t.wait ≠ WaitAttestation := by rw [hw]; decide
+  exact ⟨⟨Or.inl hr, Or.inr ⟨hr, Or.inr (Or.inl hw)⟩, fun _ => Or.inl hs,
+    fun h => h.elim (fun h => absurd h hp) (fun h => absurd h hwa), fun h => absurd h hp, fun h => absurd h hwa⟩,
+    fun h => by rw [h.2] at hw; exact absurd hw (by decide), by rw [hw]; decide⟩
+
 
 /-- The fields outside the tasks that `Carried` reads, the same in `x` as in `s`. -/
 def Frame (s x : State) : Prop :=
@@ -809,6 +910,11 @@ theorem opt_failure {α : Type} {I : α → Prop} : Opt I (failure : Option α) 
   intro x hx
   cases hx
 
+theorem opt_some {α : Type} {I : α → Prop} {a : α} (h : I a) : Opt I (some a) := by
+  intro x hx
+  cases hx
+  exact h
+
 theorem opt_bind {α β : Type} {I : β → Prop} {J : α → Prop} {m : Option α} {k : α → Option β}
     (hm : Opt J m) (hk : ∀ a, J a → Opt I (k a)) : Opt I (m >>= k) := by
   intro x hx
@@ -931,6 +1037,12 @@ theorem keepTell_eq (x : Stepping) (input source verdict head : String) :
   unfold keepCore
   rw [he]
 
+/-- A tell of an input's head writes the told marks alone, so every task stands as it stood. -/
+theorem keepTell_tasks (x : Stepping) (input source verdict head : String) :
+    (keepCore x (tellInputHead x input source verdict head)).s.tasks = x.s.tasks := by
+  obtain ⟨told, he⟩ := keepTell_eq x input source verdict head
+  rw [he]
+
 theorem Finish.keepTell {s : State} {x : Stepping} {input source verdict head : String} (h : Finish s x.s) :
     Finish s (keepCore x (tellInputHead x input source verdict head)).s := by
   obtain ⟨told, he⟩ := keepTell_eq x input source verdict head
@@ -943,57 +1055,90 @@ theorem Moves.keepTell {s : State} {x : Stepping} {input source verdict head : S
   rw [he]
   exact h.congr (by frame_rfl) rfl
 
-theorem finish_finishPass {x : Stepping} : Opt (fun y => Finish x.s y.s) (engineFinishPass x) := by
+/-- A loop in `Id` keeps an invariant each pass keeps, whether the pass goes on or stops. -/
+theorem id_forIn {α β : Type} (l : List α) (init : β) (f : α → β → Id (ForInStep β)) (I : β → Prop)
+    (h0 : I init) (hf : ∀ a ∈ l, ∀ b, I b → I (f a b).value) : I (forIn l init f : Id β) := by
+  induction l generalizing init with
+  | nil => exact h0
+  | cons a l ih =>
+    rw [List.forIn_cons]
+    have h1 := hf a List.mem_cons_self init h0
+    generalize f a init = m at h1 ⊢
+    cases m with
+    | yield y => exact ih y h1 fun a' ha' => hf a' (List.mem_cons_of_mem _ ha')
+    | done y => exact h1
+
+/-- A loop in `Id` whose state counts its passes: the pass over the element at index `j` starts at count `n + j` and
+goes on at `n + j + 1`. -/
+theorem id_forIn_count {α β : Type} [Inhabited α] (l : List α) (b : β) (n : Nat)
+    (f : α → β × Nat → Id (ForInStep (β × Nat))) (I : β → Prop) (h0 : I b)
+    (hf : ∀ j, j < l.length → ∀ b', I b' →
+      ∃ b'', (f (l.getD j default) (b', n + j) : Id (ForInStep (β × Nat))) =
+        ForInStep.yield (b'', n + j + 1) ∧ I b'') :
+    I (forIn l (b, n) f : Id (β × Nat)).1 := by
+  induction l generalizing b n with
+  | nil => exact h0
+  | cons a l ih =>
+    rw [List.forIn_cons]
+    obtain ⟨b'', hstep, hb''⟩ := hf 0 (by simp) b h0
+    simp only [List.getD_cons_zero, Nat.add_zero] at hstep
+    generalize f a (b, n) = m at hstep ⊢
+    rw [hstep]
+    refine ih b'' (n + 1) hb'' fun j hj b' hb' => ?_
+    have e1 : n + 1 + j = n + (j + 1) := by omega
+    rw [e1]
+    have hj' := hf (j + 1) (by simp; omega) b' hb'
+    simpa using hj'
+
+theorem finish_finishPass {x : Stepping} : Finish x.s (engineFinishPass x).s := by
   unfold engineFinishPass
   dsimp only
-  refine opt_bind (J := fun y : Stepping => Finish x.s y.s)
-    (opt_forIn _ _ _ _ (Finish.refl _) fun t _ b hb => ?_) fun y hy => ?_
-  · split
-    · exact opt_pure hb
-    · refine opt_bind (J := fun y : Stepping => Finish x.s y.s)
-        (opt_forIn _ _ _ _ hb fun a _ c hc => ?_) fun z hz => opt_pure hz
-      split
-      · exact opt_pure hc.keepTell
-      · exact opt_pure hc
-  · refine opt_bind (J := fun p : Stepping × Nat => Finish x.s p.1.s)
-      (opt_forIn_count x.s.tasks y 0 _ (fun b : Stepping => Finish x.s b.s) hy fun j _ b hb => ?_)
-      fun q hq => opt_pure hq
-    simp only [Nat.zero_add]
+  refine id_forIn_count x.s.tasks _ 0 _ (fun b : Stepping => Finish x.s b.s) ?_ fun j hj b hb => ?_
+  · refine id_forIn _ _ _ (fun b : Stepping => Finish x.s b.s) (Finish.refl _) fun t _ b hb => ?_
     split
-    · exact opt_pure ⟨b, rfl, hb⟩
+    · exact hb
+    · exact id_forIn _ _ _ (fun c : Stepping => Finish x.s c.s) hb fun a _ c hc => by
+        split
+        · exact hc.keepTell
+        · exact hc
+  · simp only [Nat.zero_add]
+    split
+    · exact ⟨b, rfl, hb⟩
     rename_i hnp
     have hp : (x.s.tasks.getD j default).state = TaskPassed := by simpa using hnp
     split
-    · exact opt_failure_bind
-    split
-    · exact opt_pure ⟨b, rfl, hb⟩
-    · exact opt_pure ⟨_, rfl, hb.done hp⟩
+    · exact ⟨b, rfl, hb⟩
+    · exact ⟨_, rfl, hb.done hp⟩
 
-theorem finish_finishRounds : ∀ {n : Nat} {x : Stepping}, Opt (fun y => Finish x.s y.s) (engineFinishRounds n x)
-  | 0, _ => opt_pure (Finish.refl _)
+theorem finish_finishRounds : ∀ (n : Nat) (x : Stepping), Finish x.s (engineFinishRounds n x).s
+  | 0, _ => Finish.refl _
   | n + 1, x => by
     unfold engineFinishRounds
-    refine opt_bind finish_finishPass fun y hy => ?_
+    dsimp only
     split
-    · exact opt_pure hy
-    · exact opt_mono finish_finishRounds fun z hz => hy.trans hz
+    · exact finish_finishPass
+    · exact finish_finishPass.trans (finish_finishRounds n _)
 
-theorem finish_mergeAttested {x : Stepping} {ti : Nat} :
-    Opt (fun p : Bool × Stepping => Finish x.s p.2.s) (engineMergeAttested x ti) := by
+theorem finish_finishAttested {x : Stepping} : Finish x.s (engineFinishAttested x).s :=
+  finish_finishRounds _ _
+
+theorem finish_mergeAttested {x : Stepping} {ti : Nat} : Finish x.s (engineMergeAttested x ti).2.s := by
   unfold engineMergeAttested
   dsimp only
   split
-  · exact opt_pure (Finish.refl _)
-  refine opt_bind (J := fun y : Stepping => Finish x.s y.s) finish_finishRounds fun y hy => ?_
-  refine opt_bind (J := fun p : Option (Bool × Stepping) × Unit => ∀ r, p.1 = some r → Finish x.s r.2.s)
-    (opt_forIn _ _ _ _ (fun r hr => by cases hr) fun u _ p _ => ?_) fun q hq => ?_
-  · split
-    · exact opt_pure fun r hr => by cases hr; exact hy
-    · exact opt_pure fun r hr => by cases hr
-  · split
-    · rename_i r hr
-      exact opt_pure (hq r hr)
-    · repeat' (first | exact opt_failure_bind | exact opt_failure | exact opt_pure hy | split)
+  · exact Finish.refl _
+  have hf : Finish x.s (engineFinishAttested x).s := finish_finishAttested
+  generalize hy : engineFinishAttested x = y at hf ⊢
+  refine bind_forIn_opt (c := (false, y)) (init := (none, ()))
+    (Q := fun d : Bool × Stepping => Finish x.s d.2.s) _ _ _ (Or.inl rfl) ?_ ?_
+  · intro u b hb
+    repeat' split
+    all_goals simp only [ForInStep.run]
+    all_goals first | exact Or.inr rfl | exact Or.inl rfl | exact hb
+  · rintro p (hp | hp) <;> simp only [hp]
+    · repeat' split
+      all_goals exact hf
+    · exact hf
 
 /-! ### The engine's moves -/
 
@@ -1031,6 +1176,45 @@ theorem moves_engineEnter {s : State} {y : Stepping} {ti : Nat} (h : Moves s y.s
     | exact h.congr (by frame_rfl) rfl
     | exact h.put (by frame_rfl) rfl ⟨rfl, rfl, Or.inr (Or.inl (settled_finished (Or.inr rfl) hw))⟩
 
+/-- The engine's entry writes the task at `ti` alone, so every other task stands as it stood. -/
+theorem engineEnter_task_ne {y : Stepping} {ti k : Nat} (h : k ≠ ti) :
+    (engineEnter y ti).s.tasks.getD k default = y.s.tasks.getD k default := by
+  unfold engineEnter
+  dsimp only [Id.run, pure]
+  repeat' split
+  all_goals first | rfl | exact getD_set_ne (Ne.symm h)
+
+/-- A task returned to its last implementation step is written at its own index alone. -/
+theorem return_task_ne {b : Stepping} {ii k : Nat} (h : k ≠ ii) :
+    (engineEnter (arrived { b with s.tasks := (putTask b.s.tasks ii
+      { b.s.tasks.getD ii default with
+        «at» := lastImplementation (b.s.tasks.getD ii default)
+        state := TaskRunning
+        wait := ""
+        pass := (b.s.tasks.getD ii default).pass + 1 }) }) ii).s.tasks.getD k default =
+      b.s.tasks.getD k default := by
+  rw [engineEnter_task_ne h]
+  exact getD_set_ne (Ne.symm h)
+
+/-- The engine's wait writes the task's wait alone, so the plan attests as it did and the task keeps its state, its
+line and its place (`engineWait`). -/
+theorem engineWait_task (y : Stepping) (ti : Nat) :
+    (engineWait y ti).s.attests = y.s.attests ∧
+      ((engineWait y ti).s.tasks.getD ti default).state = (y.s.tasks.getD ti default).state ∧
+      ((engineWait y ti).s.tasks.getD ti default).line = (y.s.tasks.getD ti default).line ∧
+      ((engineWait y ti).s.tasks.getD ti default).«at» = (y.s.tasks.getD ti default).«at» := by
+  unfold engineWait
+  dsimp only
+  split
+  · exact ⟨rfl, rfl, rfl, rfl⟩
+  · by_cases hlt : ti < y.s.tasks.length
+    · have hset : (putTask y.s.tasks ti { y.s.tasks.getD ti default with wait := WaitAttestation }).getD ti default
+          = { y.s.tasks.getD ti default with wait := WaitAttestation } := C5Frames.getD_set_self hlt
+      refine ⟨rfl, ?_, ?_, ?_⟩ <;> rw [hset]
+    · have hl : (putTask y.s.tasks ti { y.s.tasks.getD ti default with wait := WaitAttestation }).length
+          = y.s.tasks.length := by simp [putTask]
+      refine ⟨rfl, ?_, ?_, ?_⟩ <;> rw [getD_ge (by rw [hl]; omega), getD_ge (by omega)]
+
 /-- The engine's wait of the task at `ti` for its attestation, the task running at a step on a plan that attests. -/
 theorem moves_engineWait {s : State} {y : Stepping} {ti : Nat} (h : Moves s y.s)
     (hr : (y.s.tasks.getD ti default).state = TaskRunning)
@@ -1067,10 +1251,11 @@ theorem tail_head {s : State} {x : Stepping} {ti : Nat} (hT : Tail s x ti x) (a 
 
 /-- The engine's gate (`engineMergeAttested`) finishes passed tasks alone: the task at `ti`, running, stays. -/
 theorem tail_gate {s : State} {x y : Stepping} {ti : Nat} (hT : Tail s x ti y) :
-    Opt (fun p : Bool × Stepping => Tail s x ti p.2) (engineMergeAttested y ti) := by
-  refine opt_mono finish_mergeAttested fun p hp => ?_
+    Tail s x ti (engineMergeAttested y ti).2 := by
+  have hp : Finish y.s (engineMergeAttested y ti).2.s := finish_mergeAttested
+  generalize (engineMergeAttested y ti).2 = p at hp
   obtain ⟨h, hr, hs, hl, ha⟩ := hT
-  have hk : p.2.s.tasks.getD ti default = y.s.tasks.getD ti default := by
+  have hk : p.s.tasks.getD ti default = y.s.tasks.getD ti default := by
     rcases hp.tasks ti with hk | ⟨hpass, -⟩
     · exact hk
     · exact absurd (hr.symm.trans hpass) (by decide)
@@ -1078,6 +1263,11 @@ theorem tail_gate {s : State} {x y : Stepping} {ti : Nat} (hT : Tail s x ti y) :
   · exact hr
   · exact hs
   · exact hl
+
+/-- The gate in the `Option` walk of `engineMoveOn`, which reads its pure result (`some`). -/
+theorem optTail_gate {s : State} {x y : Stepping} {ti : Nat} (hT : Tail s x ti y) :
+    Opt (fun p : Bool × Stepping => Tail s x ti p.2) (some (engineMergeAttested y ti)) :=
+  opt_some (tail_gate hT)
 
 /-- The gate shut: the task waits for its attestation. Its guard (`engineMoveOn`) holds that the plan attests and the
 task (its line `x`'s task's) merges. -/
@@ -1153,8 +1343,8 @@ theorem moves_engineMoveOn {s : State} {x : Stepping} {ti : Nat} {row : Row} (h 
     | with_reducible exact moves_moveTail (T1 _ _) hB
     | with_reducible exact moves_moveTail hp hB
     | with_reducible refine opt_dite (fun _ => ?_) (fun _ => ?_)
-    | with_reducible refine opt_bind (tail_gate T0) fun p hp => ?_
-    | with_reducible refine opt_bind (tail_gate (T1 _ _)) fun p hp => ?_)
+    | with_reducible refine opt_bind (optTail_gate T0) fun p hp => ?_
+    | with_reducible refine opt_bind (optTail_gate (T1 _ _)) fun p hp => ?_)
   all_goals
     with_reducible refine opt_pure (tail_wait (x := x) (c := ?c) (b1 := ?b1) (b2 := ?b2) hp ?hg ?hc)
     case hg => assumption
@@ -1198,27 +1388,42 @@ theorem open_of_outcome {s : State} {t : Task} {row : Row} {at' : Core.Time}
     rcases h with h | h <;> exact absurd h (by decide)
   · rfl
 
-/-- The engine's rejection writes the evidence alone (`engineRejectedAttestation`). -/
-theorem evidenceOnly_engineRejected (st : Stepping) (t : Task) (row : Row) :
-    EvidenceOnly st (engineRejectedAttestation st t row).2 := by
-  unfold engineRejectedAttestation
-  simp only
-  split
-  · exact ⟨rfl, rfl⟩
-  split
-  · refine bind_forIn_opt (c := (false, st)) (init := (none, ()))
-      (Q := fun d : Bool × Stepping => EvidenceOnly st d.2) _ _ _ (Or.inl rfl) ?_ ?_
-    · intro id b hb
-      repeat' split
-      all_goals simp only [ForInStep.run]
-      all_goals first | exact Or.inr rfl | exact Or.inl rfl | exact hb
-    · rintro p (hp | hp) <;> simp only [hp] <;> exact ⟨rfl, rfl⟩
+/-- The engine's refusal of a rejection whose failure is main's writes a told mark and the reviewer's message
+(`engineRejectionReturnsWork`): no field `Carried` reads, and no task. -/
+theorem returnsWork_frame (st : Stepping) (t : Task) (row : Row) (failed : List String) (other : Nat) :
+    Frame st.s (engineRejectionReturnsWork st t row failed other).2.s ∧
+      (engineRejectionReturnsWork st t row failed other).2.s.tasks = st.s.tasks := by
+  unfold engineRejectionReturnsWork engineTell
+  dsimp only [Id.run]
   repeat' split
-  all_goals exact ⟨rfl, rfl⟩
+  all_goals exact ⟨by frame_rfl, rfl⟩
 
-theorem fr_engineRejected (st : Stepping) (t : Task) (row : Row) :
-    ProgressEntry.Fr st (engineRejectedAttestation st t row).2 :=
-  ProgressReport.fr_evidenceOnly (evidenceOnly_engineRejected st t row)
+/-- The engine's rejection writes evidence, told marks and the engine's tells (`engineRejectedAttestation`): no field
+`Carried` reads, and no task. -/
+theorem rejected_frame (st : Stepping) (t : Task) (row : Row) (other : Nat) :
+    Frame st.s (engineRejectedAttestation st t row other).2.s ∧
+      (engineRejectedAttestation st t row other).2.s.tasks = st.s.tasks := by
+  unfold engineRejectedAttestation
+  dsimp only [Id.run]
+  repeat' (first
+    | exact returnsWork_frame _ _ _ _ _
+    | (refine bind_forIn_opt (c := (false, st)) (init := (none, ()))
+        (Q := fun d : Bool × Stepping => Frame st.s d.2.s ∧ d.2.s.tasks = st.s.tasks) _ _ _ (Or.inl rfl) ?_ ?_
+       · intro id b hb
+         repeat' split
+         all_goals simp only [ForInStep.run]
+         all_goals first | exact Or.inr rfl | exact Or.inl rfl | exact hb
+       · rintro p (hp | hp) <;> simp only [hp]
+         · exact returnsWork_frame _ _ _ _ _
+         · exact ⟨by frame_rfl, rfl⟩)
+    | split)
+  all_goals first
+    | exact ⟨by frame_rfl, rfl⟩
+    | (refine ((returnsWork_frame st t row _ other).imp (fun hf => ?_) (fun ht => ?_)) <;> assumption)
+
+theorem moves_engineRejected {s : State} {y : Stepping} {t : Task} {row : Row} {other : Nat} (h : Moves s y.s) :
+    Moves s (engineRejectedAttestation y t row other).2.s :=
+  h.congr (rejected_frame y t row other).1 (rejected_frame y t row other).2
 
 /-- A review consumed writes `movedAt` alone (`seeReview`). -/
 theorem fr_seeReview (st : Stepping) (v : ReviewFact) : ProgressEntry.Fr st (seeReview st v) := by
@@ -1265,29 +1470,95 @@ theorem moves_return {s : State} {b : Stepping} {ii : Nat} (h : Moves s b.s)
   · rw [getD_ge (by simp; omega)]
     rfl
 
+/-- The rejoin of an attester whose own work is on main (`engineRejoinAttester`, LEGION 2026-12-19 01:28Z): where its
+first attesting place is a step of its line, the task runs there again, waiting for its join, which carries what it
+must in any state (`settled_join`); else it waits for its attestation. The join asked is an effect, and the mark of the
+move writes `movedAt`. -/
+theorem moves_engineRejoinAttester {s : State} {y : Stepping} {ti : Nat} (h : Moves s y.s)
+    (hwait : Moves s (engineWait y ti).s) : Moves s (engineRejoinAttester y ti).s := by
+  unfold engineRejoinAttester
+  dsimp only [Id.run]
+  split
+  · exact hwait
+  · rename_i hg
+    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at hg
+    obtain ⟨-, hok⟩ := hg
+    refine Moves.arrived (?_ : Moves s (engineTell _ _).s)
+    show Moves s _
+    refine h.put (by frame_rfl) rfl ⟨rfl, rfl, Or.inr (Or.inl (settled_join rfl rfl ?_))⟩
+    have hline : (SettleAttest.Rejoined (y.s.tasks.getD ti default)).line =
+      (y.s.tasks.getD ti default).line := rfl
+    show (stepAt (SettleAttest.Rejoined (y.s.tasks.getD ti default))
+      (firstAttesting (y.s.tasks.getD ti default))).2 = true
+    rw [stepAt_line hline]
+    simpa using hok
+
 /-- The engine's `returnAttested`, on the attester at `ti`, running at a step of a plan that attests, implementing
-nothing: it waits for its attestation, tells the failed inputs' heads, and returns each failed input that passed to its
-last implementation step, idle (`moves_return`). -/
+nothing: it waits for its attestation (or, where its own work is on main, is rejoined after the returns), tells the
+failed inputs' heads, and returns each failed input that passed to its last implementation step, idle
+(`moves_return`). The rejoin after the returns reads the attester again: it stands where the wait left it, since each
+return writes the task of a failed input, which the walk took passed, at an index the attester's, running, is not
+(`return_task_ne`). -/
 theorem moves_engineReturnAttested {s : State} {y : Stepping} {ti : Nat} {row : Row} (h : Moves s y.s)
     (hB : ∀ u ∈ s.tasks, u.line.length < 2 ^ 62) (hr : (y.s.tasks.getD ti default).state = TaskRunning)
     (hs : (stepAt (y.s.tasks.getD ti default) (y.s.tasks.getD ti default).«at»).2 = true)
     (ha : y.s.attests = true) (hi : implements (y.s.tasks.getD ti default) = false) :
     Opt (fun z => Moves s z.s) (engineReturnAttested y ti row) := by
+  have hm : implements (y.s.tasks.getD ti default) = true → merges (y.s.tasks.getD ti default) = true :=
+    fun h' => absurd (hi.symm.trans h') (by decide)
+  have hwait : Moves s (engineWait y ti).s := moves_engineWait h hr hs ha hm
   unfold engineReturnAttested
   dsimp only
   split
   · exact opt_failure_bind
-  refine opt_bind (J := fun z : Stepping => Moves s z.s)
-    (opt_forIn _ _ _ _ (moves_engineWait h hr hs ha fun h' => absurd (hi.symm.trans h') (by decide))
-      fun _ _ b hb => opt_pure hb.keepTell) fun z hz => ?_
-  refine opt_bind (J := fun z : Stepping => Moves s z.s) (opt_forIn _ _ _ _ hz fun _ _ b hb => ?_)
-    fun w hw => opt_pure hw
-  split
-  · exact opt_pure hb
-  split
-  · exact opt_failure_bind
-  · rename_i h0
-    exact opt_pure (moves_return hb hB h0)
+  generalize hT : (if (onMain (y.s.tasks.getD ti default) && !implements (y.s.tasks.getD ti default)) = true then y
+    else engineWait y ti) = x
+  have hx : Moves s x.s ∧ (x.s.tasks.getD ti default).state = TaskRunning ∧
+      (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).2 = true ∧
+      x.s.attests = y.s.attests ∧
+      implements (x.s.tasks.getD ti default) = implements (y.s.tasks.getD ti default) := by
+    rw [← hT]
+    split
+    · exact ⟨h, hr, hs, rfl, rfl⟩
+    · obtain ⟨hA, hS, hL, hAt⟩ := engineWait_task y ti
+      exact ⟨hwait, hS.trans hr, by rw [hAt, stepAt_line hL]; exact hs, hA, implements_line hL⟩
+  obtain ⟨hxm, hxr, hxs, hxa, hxi⟩ := hx
+  refine opt_bind (J := fun z : Stepping =>
+      Moves s z.s ∧ z.s.tasks.getD ti default = x.s.tasks.getD ti default)
+    (opt_forIn (I := fun z : Stepping => Moves s z.s ∧ z.s.tasks.getD ti default = x.s.tasks.getD ti default)
+      _ _ _ ⟨hxm, rfl⟩ fun id _ b hb => opt_pure ⟨hb.1.keepTell, by
+        show (keepCore b (tellInputHead b _ _ _ _)).s.tasks.getD ti default = _
+        rw [keepTell_tasks]
+        exact hb.2⟩)
+    fun z hz => ?_
+  refine opt_bind (J := fun w : Stepping =>
+      Moves s w.s ∧ w.s.tasks.getD ti default = x.s.tasks.getD ti default)
+    (opt_forIn (I := fun w : Stepping => Moves s w.s ∧ w.s.tasks.getD ti default = x.s.tasks.getD ti default)
+      _ _ _ hz fun id _ b hb => ?_) fun w hw => ?_
+  · dsimp only [ForInStep.value]
+    split
+    · exact opt_pure hb
+    rename_i hnp
+    split
+    · exact opt_failure_bind
+    · rename_i h0
+      refine opt_pure ⟨moves_return hb.1 hB h0, ?_⟩
+      have hne : ti ≠ (taskIndex b.s.tasks id).1 := by
+        intro he
+        rw [← he, hb.2, hxr] at hnp
+        exact absurd hnp (by decide)
+      rw [return_task_ne hne]
+      exact hb.2
+  · have hwr : (w.s.tasks.getD ti default).state = TaskRunning := by rw [hw.2]; exact hxr
+    have hws : (stepAt (w.s.tasks.getD ti default) (w.s.tasks.getD ti default).«at»).2 = true := by
+      rw [hw.2]; exact hxs
+    have hwa : w.s.attests = true := by rw [hw.1.frame.2.2.1, ← h.frame.2.2.1]; exact ha
+    have hwi : implements (w.s.tasks.getD ti default) = false := by rw [hw.2, hxi]; exact hi
+    split
+    · refine opt_pure (moves_engineRejoinAttester hw.1 (moves_engineWait hw.1 hwr hws hwa ?_))
+      intro h'
+      exact absurd (hwi.symm.trans h') (by decide)
+    · exact opt_pure hw.1
 
 /-- The place a return of a task's own step sends it to is a step of its line. -/
 theorem returnPlace_step {c : Task} (hs : (stepAt c c.«at»).2 = true) : (stepAt c (returnPlace c 0)).2 = true := by
@@ -1336,12 +1607,14 @@ theorem moves_engineSettleReview {s : State} {y : Stepping} {ti : Nat} {row : Ro
   split
   · rename_i hrj
     obtain ⟨hr, hs⟩ := hrun (Or.inl (by simpa using hrj))
-    have he := evidenceOnly_engineRejected y (y.s.tasks.getD ti default) row
-    have ht : (engineRejectedAttestation y (y.s.tasks.getD ti default) row).2.s.tasks = y.s.tasks := by rw [he.2]
+    have he := rejected_frame y (y.s.tasks.getD ti default) row
+      (engineReviewRound y.s (y.s.tasks.getD ti default) row y.«at»).other
+    have ht : (engineRejectedAttestation y (y.s.tasks.getD ti default) row
+        (engineReviewRound y.s (y.s.tasks.getD ti default) row y.«at»).other).2.s.tasks = y.s.tasks := he.2
     split
     · split
-      · exact opt_pure (h.evidence he)
-      · exact moves_engineReturnWork (h.evidence he) hB (by rw [ht]; exact hr) (by rw [ht]; exact hs)
+      · exact opt_pure (moves_engineRejected h)
+      · exact moves_engineReturnWork (moves_engineRejected h) hB (by rw [ht]; exact hr) (by rw [ht]; exact hs)
     · exact moves_engineReturnWork h hB hr hs
   · split
     · rename_i hap
@@ -1415,7 +1688,6 @@ theorem moves_reviewHandler {s : State} {«at» : Core.Time} {v : ReviewFact}
     | (refine moves_engineSettleReview ?_ hB ?_ _ hst
        · first | exact hK.congr (by frame_rfl) rfl | exact hK2.congr (by frame_rfl) rfl
        · first | exact hl' | exact hl2)
-    | (trace_state; sorry)
 
 /-- **The settle of a review round moves as `Moves` says**, its task loaded (`moves_engineSettleReview`); where the
 settle errs it writes nothing. -/
@@ -1435,15 +1707,651 @@ theorem moves_roundSettle {s : State} {«at» : Core.Time} {task : String} {befo
       exact moves_engineSettleReview (y := { s := s, effects := [], «at» }) (Moves.refl s) hB hl st hst
     · exact Moves.refl s
 
-/-! ## Every write -/
+/-! ## The writes at daemon-cutover 1f57adef -/
+
+/-- A write of fields `Carried` does not read: the fields `Frame` names and the tasks kept. -/
+theorem ledger_frame {E : List (String × Int64)} {s s' : State} (hF : Frame s s') (ht : s'.tasks = s.tasks)
+    (hL : Ledger E s) : Ledger E s' := by
+  obtain ⟨hg, ha, hat, ho, hr, hw, hps, hpb, hc⟩ := hF
+  refine ledger_keeps (X := []) ⟨hg, ha, hat, ho, hr, hw, fun h1 h2 => ⟨hps.trans h1, hpb.trans h2⟩,
+    fun _ _ _ _ _ h => ?_, by rw [ht], fun _ => by rw [ht]; exact Same.refl _⟩ (fun _ hx => ⟨hx, List.not_mem_nil⟩) hL
+  unfold MergeHeld at h ⊢
+  rw [hps, hpb, hc]
+  exact h
+
+/-- The handoff cleared at a move writes rows and linked pull requests alone (`clearHandoff`, `Fact.lean`). -/
+theorem clearHandoff_frame (s : State) (i : Nat) : Frame s (clearHandoff s i) ∧ (clearHandoff s i).tasks = s.tasks := by
+  unfold clearHandoff
+  dsimp only
+  split
+  · exact ⟨Frame.refl s, rfl⟩
+  · split
+    · exact ⟨by frame_rfl, rfl⟩
+    · exact ⟨by frame_rfl, rfl⟩
+
+theorem ledger_clearHandoff {E : List (String × Int64)} {s : State} {i : Nat} (hL : Ledger E s) :
+    Ledger E (clearHandoff s i) :=
+  ledger_frame (clearHandoff_frame s i).1 (clearHandoff_frame s i).2 hL
+
+/-- The engine's move writes the task, the merger owed and the handoff it clears (`moveWrite`). -/
+theorem moveWrite_frame (s : State) (i : Nat) (t : Task) (merger : Bool) :
+    Frame (withTask s i t) (moveWrite s i t merger) ∧ (moveWrite s i t merger).tasks = (withTask s i t).tasks := by
+  unfold moveWrite
+  dsimp only
+  generalize hs2 : (if t.state = TaskVerifying then { withTask s i t with mergerOwed := merger }
+    else withTask s i t) = s2
+  have h2 : Frame (withTask s i t) s2 ∧ s2.tasks = (withTask s i t).tasks := by
+    rw [← hs2]
+    split
+    · exact ⟨by frame_rfl, rfl⟩
+    · exact ⟨Frame.refl _, rfl⟩
+  split
+  · exact ⟨h2.1.trans (clearHandoff_frame s2 i).1, (clearHandoff_frame s2 i).2.trans h2.2⟩
+  · exact h2
+
+/-- The start of a run writes, beside the open run, the runs, the entries and the rows, which `Carried` does not read
+(`startWrite`). -/
+theorem ledger_startWrite {E : List (String × Int64)} {s : State} {r : OpenRun} {run : Run} {rows : List Row}
+    (hL : Ledger E { s with openRuns := s.openRuns ++ [r] }) : Ledger E (startWrite s r run rows) :=
+  ledger_frame (by frame_rfl) rfl hL
+
+/-- A task that carries what it must in any state carries it. -/
+theorem carried_of_settled {s : State} {t : Task} (h : Settled s.attests t) : Carried s t :=
+  (carried_iff s t).2 ⟨h.1, fun hi => absurd hi h.2.1, fun hi => absurd hi h.2.1, fun _ hw => absurd hw h.2.2⟩
+
+theorem ofNat_lt_succ {n : Nat} (h : n < 2 ^ 62) : Int64.ofNat n < Int64.ofNat n + 1 := by
+  have h0 : (Int64.ofNat n).toInt = n := Int64.toInt_ofNat_of_lt (by omega)
+  rw [Int64.lt_iff_toInt_lt, ProgressEntry.toInt_add_one (by rw [h0]; omega) (by rw [h0]; exact_mod_cast h)]
+  omega
+
+/-- **The engine's move** (`EngineWrite.engineMove`): to verifying or done, waiting for nothing, which carries what it
+must, its start given; to a step where it runs, its start left owed, but at its merge while its own pull request merged
+into another issue's branch, which it carries (`IdleCarried`); or to passed at its line's end on a plan that attests,
+settled. The moved task keeps its id and line, so every other task stands as it stood; the merger owed, the handoff
+cleared and the running steps are read by no clause of `Carried` (`moveWrite_frame`). -/
+theorem ledger_engineMove {P : List (String × Int64)} {s : State} {i : Nat} {t : Task} {merger : Bool}
+    {ra : List AgentOccupant} (hN : (s.tasks.map (·.id)).Nodup) (hB : ∀ u ∈ s.tasks, u.line.length < 2 ^ 62)
+    (hi : i < s.tasks.length)
+    (ht : t = { taskAt s i with «at» := t.«at», state := t.state, wait := t.wait, pass := t.pass,
+                                passedHead := t.passedHead, joinedHead := t.joinedHead, joinUnqueued := false })
+    (hcase : isDone t = true ∧ t.wait = "" ∨ t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true ∨
+      t.state = TaskPassed ∧ t.wait = "" ∧ s.attests = true ∧ merges t = false ∧ 0 < t.line.length ∧
+        t.«at» = Int64.ofNat t.line.length)
+    (hL : Ledger P s) :
+    Ledger ((P ++ if t.state = TaskRunning ∧ ¬ (phaseAt t = Merging ∧ s.pullRequest.state = PullRequestMerged ∧
+        s.pullRequest.mergedIntoIssueBase = true) then [(t.id, t.«at»)] else []).filter fun p =>
+      p ∉ if isDone t = true then [((taskAt s i).id, (taskAt s i).«at»)] else [])
+      { moveWrite s i t merger with runningAgents := ra } := by
+  have hid : t.id = (taskAt s i).id := by have h := congrArg Task.id ht; exact h
+  have hl : t.line = (taskAt s i).line := by have h := congrArg Task.line ht; exact h
+  refine ledger_frame (s := withTask s i t) ((moveWrite_frame s i t merger).1.trans (by frame_rfl))
+    (moveWrite_frame s i t merger).2 ?_
+  rcases hcase with ⟨hd, hw⟩ | ⟨hr, hw, hs⟩ | ⟨hp, hw, ha, -, hlen, hat⟩
+  · have hst : t.state = TaskVerifying ∨ t.state = TaskDone := by
+      unfold isDone at hd; simpa using hd
+    have hnr : ¬ (t.state = TaskRunning ∧ ¬ (phaseAt t = Merging ∧ s.pullRequest.state = PullRequestMerged ∧
+        s.pullRequest.mergedIntoIssueBase = true)) := by
+      rcases hst with h | h <;> rw [h] <;> exact fun hc => absurd hc.1 (by decide)
+    have hnp : t.state ≠ TaskPassed := by rcases hst with h | h <;> rw [h] <;> decide
+    rw [ite_eq_right hnr, ite_eq_left hd, List.append_nil]
+    refine ledger_withTask hN hid.symm hi (fun y hy hne hpy => hy (List.mem_filter.2 ⟨hpy, ?_⟩))
+      (passedEnd_of_ne hnp) (fun _ => carried_done hd hw) hL
+    simp only [List.mem_singleton, decide_eq_true_eq]
+    intro he
+    apply hne
+    rw [he]
+    exact hid.symm
+  · have hnd : ¬ isDone t = true := by unfold isDone; rw [hr]; decide
+    rw [ite_eq_right hnd]
+    by_cases hm : phaseAt t = Merging ∧ s.pullRequest.state = PullRequestMerged ∧
+        s.pullRequest.mergedIntoIssueBase = true
+    · rw [ite_eq_right (fun h => h.2 hm)]
+      refine ledger_withTask hN hid.symm hi (fun _ hy _ => (not_mem_append_filter hy).1)
+        (passedEnd_of_ne (by rw [hr]; decide)) (fun _ => ?_) hL
+      have hnp : t.state ≠ TaskPassed := by rw [hr]; decide
+      have hnw : t.wait ≠ WaitAttestation := by rw [hw]; decide
+      have hna : t.wait ≠ WaitAgent := by rw [hw]; decide
+      refine (carried_iff _ _).2 ⟨⟨Or.inl hr, Or.inl hw, fun _ => Or.inl hs,
+        fun h => h.elim (fun h => absurd h hnp) (fun h => absurd h hnw), fun h => absurd h hnp,
+        fun h => absurd h hnw⟩, fun _ _ => ?_, fun _ => Or.inr (Or.inr (Or.inr (Or.inl hm))),
+        fun _ h => absurd h hna⟩
+      unfold MergeHeld
+      exact fun _ => Or.inl hm.2.2
+    · rw [ite_eq_left ⟨hr, hm⟩]
+      exact ledger_withTask hN hid.symm hi (fun _ hy _ => (not_mem_append_filter hy).1)
+        (passedEnd_of_ne (by rw [hr]; decide))
+        (fun h => absurd (List.mem_singleton_self _) (not_mem_append_filter h).2) hL
+  · have hnr : ¬ (t.state = TaskRunning ∧ ¬ (phaseAt t = Merging ∧ s.pullRequest.state = PullRequestMerged ∧
+        s.pullRequest.mergedIntoIssueBase = true)) := fun hc => absurd hc.1 (by rw [hp]; decide)
+    have hnd : ¬ isDone t = true := by unfold isDone; rw [hp]; decide
+    rw [ite_eq_right hnr, ite_eq_right hnd]
+    have hB' : t.line.length < 2 ^ 62 := by rw [hl]; exact hB _ (getD_mem hi)
+    have hend : Int64.ofNat t.line.length < t.«at» + 1 := by rw [hat]; exact ofNat_lt_succ hB'
+    exact ledger_withTask hN hid.symm hi (fun _ hy _ => (not_mem_append_filter hy).1) (fun _ => ⟨hend, hlen⟩)
+      (fun _ => carried_of_settled (settled_passed hp hw ha hend hlen)) hL
+
+/-- **A wait for attestation** (`EngineWrite.waitAttest`): the task, running at a step of a plan that attests, waits
+for its attestation where it implements nothing or merges, settled; the running steps are read by no clause of
+`Carried`. -/
+theorem ledger_waitAttest {P : List (String × Int64)} {s : State} {i : Nat} {ra : List AgentOccupant}
+    (hN : (s.tasks.map (·.id)).Nodup) (hi : i < s.tasks.length) (ha : s.attests = true)
+    (hr : (taskAt s i).state = TaskRunning) (hs : (stepAt (taskAt s i) (taskAt s i).«at»).2 = true)
+    (hm : merges (taskAt s i) = true)
+    (hL : Ledger P s) :
+    Ledger ((P ++ []).filter fun p => p ∉ ([] : List (String × Int64)))
+      { withTask s i { taskAt s i with wait := WaitAttestation } with runningAgents := ra } := by
+  refine ledger_frame (s := withTask s i { taskAt s i with wait := WaitAttestation }) (by frame_rfl) rfl ?_
+  have hs' : (stepAt { taskAt s i with wait := WaitAttestation } (taskAt s i).«at»).2 = true := hs
+  refine ledger_withTask hN rfl hi (fun _ hy _ => (not_mem_append_filter hy).1)
+    (passedEnd_of_ne (by show (taskAt s i).state ≠ _; rw [hr]; decide))
+    (fun _ => carried_of_settled (settled_waiting hr rfl hs' ha fun _ => hm)) hL
+
+/-- **A ready task's join start** (`EngineWrite.readyJoin`, `joinStart`): the task, not started, moves to its first step
+(place 1, a step of its line), running and waiting for its join, settled; the handoff cleared writes rows and linked
+pull requests alone. -/
+theorem ledger_readyJoin {P : List (String × Int64)} {s : State} {i : Nat} (hN : (s.tasks.map (·.id)).Nodup)
+    (hready : ReadyAt s i) (hL : Ledger P s) :
+    Ledger ((P ++ []).filter fun p => p ∉ ([] : List (String × Int64))) (joinStart s i) := by
+  obtain ⟨hi, ⟨hr, -, -⟩, -, -, h1⟩ := hready
+  unfold joinStart
+  refine ledger_clearHandoff (ledger_withTask hN rfl hi (fun _ hy _ => (not_mem_append_filter hy).1)
+    (passedEnd_of_ne (by show (taskAt s i).state ≠ _; rw [hr]; decide))
+    (fun _ => carried_of_settled (settled_join hr rfl ?_)) hL)
+  exact h1
+
+/-- **The close hold** (`EngineWrite.closeHeldWrite`): where it falls, an idle task at its merge whose pull request
+merged to main is left owed (`closeTakes`); every other idle task at its merge reads its merge as it did. -/
+theorem keeps_closeHeld (s : State) (held : Bool) :
+    Keeps (if s.closeHeld = true ∧ held = false then closeTakes s else []) s { s with closeHeld := held } := by
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, fun h1 h2 => ⟨h1, h2⟩, fun t hts hi hph hx hm hs => ?_, rfl,
+    fun _ => Same.refl _⟩
+  show s.pullRequest.mergedIntoIssueBase = true ∨ held = true
+  by_cases hb : s.pullRequest.mergedIntoIssueBase = true
+  · exact Or.inl hb
+  by_cases hh : held = true
+  · exact Or.inr hh
+  exfalso
+  apply hx
+  have hc : s.closeHeld = true := (hm hs).resolve_left hb
+  have hf : held = false := by simpa using hh
+  rw [ite_eq_left ⟨hc, hf⟩]
+  unfold closeTakes
+  rw [ite_eq_left ⟨hs, by simpa using hb⟩]
+  exact List.mem_map.2 ⟨t, List.mem_filter.2 ⟨hts, by simp [hi.1, hi.2, hph]⟩, rfl⟩
+
+/-- Open runs that differ in whether a retro is open alone: each open run of `rs` has one in `rs'` of its task,
+place and generation. -/
+theorem openRuns_retro {rs rs' : List OpenRun} (hlen : rs'.length = rs.length)
+    (h : ∀ k, k < rs'.length →
+      rs'.getD k default = { rs.getD k default with retroOpen := (rs'.getD k default).retroOpen }) :
+    ∀ r ∈ rs, ∃ r' ∈ rs', r'.task = r.task ∧ r'.place = r.place ∧ r'.generation = r.generation := by
+  intro r hr
+  obtain ⟨k, hk, rfl⟩ := List.mem_iff_getElem.1 hr
+  have hk' : k < rs'.length := hlen ▸ hk
+  have he := h k hk'
+  have e1 : rs'.getD k default = rs'[k] := by simp [List.getD_eq_getElem?_getD, hk']
+  have e2 : rs.getD k default = rs[k] := by simp [List.getD_eq_getElem?_getD, hk]
+  rw [e1, e2] at he
+  exact ⟨rs'[k], List.getElem_mem hk', by have h := congrArg OpenRun.task he; exact h,
+    by have h := congrArg OpenRun.place he; exact h, by have h := congrArg OpenRun.generation he; exact h⟩
+
+/-- **A retro opened or ended on a run's record** (`EngineWrite.retroOpens`): each open run keeps its task, place and
+generation, so every open run a task carried stands. -/
+theorem ledger_retroOpens {P : List (String × Int64)} {s : State} {rs : List OpenRun}
+    (hlen : rs.length = s.openRuns.length)
+    (h : ∀ k, k < rs.length →
+      rs.getD k default = { s.openRuns.getD k default with retroOpen := (rs.getD k default).retroOpen })
+    (hL : Ledger P s) : Ledger P { s with openRuns := rs } := by
+  refine ledger_intro (fun u hu => Ledger.passed hL hu) (fun u hu hnot => ?_)
+  refine carried_keeps (s := s) rfl rfl rfl rfl (fun _ hc => ?_) rfl (fun h1 h2 => ⟨h1, h2⟩) (fun _ _ h => h) rfl
+    (Same.refl _) (Same.refl _) (Ledger.carried hL hu hnot)
+  obtain ⟨r, hr, h1, h2, h3⟩ := hc
+  obtain ⟨r', hr', e1, e2, e3⟩ := openRuns_retro hlen h r hr
+  exact Or.inr (Or.inl ⟨r', hr', e1.trans h1, e2.trans h2, e3.trans h3⟩)
+
+/-! ## The run's start recorded and a version of the plan: lines that change -/
+
+/-- A held start is as valid in `s'` as in `s` where the generation, the owner's architect and whether the start's id is
+found agree, and the tasks found agree on the place, state, wait, owner's retro and the step at the place. -/
+theorem invalidAgentWait_congr {s s' : State} {w : AgentWaiter} {t' t : Task} (hg : s'.generation = s.generation)
+    (ho : s'.ownArchitect = s.ownArchitect)
+    (hfound : (taskIndex s'.tasks w.task).2 = (taskIndex s.tasks w.task).2)
+    (ht' : s'.tasks.getD (taskIndex s'.tasks w.task).1 default = t')
+    (ht : s.tasks.getD (taskIndex s.tasks w.task).1 default = t)
+    (hat : t'.«at» = t.«at») (hst : t'.state = t.state) (hw : t'.wait = t.wait) (hr : t'.ownersRetro = t.ownersRetro)
+    (hs : stepAt t' t.«at» = stepAt t t.«at») : invalidAgentWait s' w = invalidAgentWait s w := by
+  unfold invalidAgentWait claimOf
+  generalize taskIndex s'.tasks w.task = p' at hfound ht'
+  generalize taskIndex s.tasks w.task = p at hfound ht
+  rcases p' with ⟨ti', f'⟩
+  rcases p with ⟨ti, f⟩
+  dsimp only at hfound ht ht'
+  subst hfound
+  by_cases hp : t.«at» = w.place
+  · have hs' : stepAt t' w.place = stepAt t w.place := by rw [← hp]; exact hs
+    simp only [Id.run, ht', ht, hg, ho, hat, hst, hw, hr, hs']
+  · have hc : (t.«at» != w.place) = true := by simp [hp]
+    simp only [Id.run, ht', ht, hg, ho, hat, hst, hw, hr, hc, Bool.or_true, ↓reduceIte]
+
+/-- A place of a step of a line of fewer than `2 ^ 62` steps is `k + 1` for an index `k` of the line. -/
+theorem stepAt_inv' {t : Task} {p : Int64} (hN : t.line.length < 2 ^ 62) (h : (stepAt t p).2 = true) :
+    ∃ k < t.line.length, p = Int64.ofNat (k + 1) := by
+  unfold stepAt at h
+  split at h
+  · exact absurd h (by decide)
+  · rename_i hc
+    simp only [Bool.or_eq_true, decide_eq_true_eq, not_or] at hc
+    obtain ⟨h1, h2⟩ := hc
+    rw [Int64.lt_iff_toInt_lt, Int64.toInt_one] at h1
+    rw [gt_iff_lt, Int64.lt_iff_toInt_lt, Rows.ofNat_toInt (by omega)] at h2
+    refine ⟨p.toInt.toNat - 1, by omega, ?_⟩
+    apply Int64.toInt_inj.mp
+    rw [Rows.ofNat_toInt (by omega)]
+    omega
+
+/-- A line that a longer line extends answers the same step at each of its steps. -/
+theorem stepAt_prefix {t' t : Task} {p : Int64} (hpre : t.line <+: t'.line) (hN' : t'.line.length < 2 ^ 62)
+    (h : (stepAt t p).2 = true) : stepAt t' p = stepAt t p := by
+  have hlen : t.line.length ≤ t'.line.length := hpre.length_le
+  obtain ⟨k, hk, rfl⟩ := stepAt_inv' (by omega) h
+  rw [Rows.stepAt_place t hk (by omega), Rows.stepAt_place t' (by omega) hN']
+  obtain ⟨r, hr⟩ := hpre
+  rw [← hr]
+  simp [List.getD_eq_getElem?_getD, List.getElem?_append_left hk]
+
+theorem ofNat_lt_mono {a b : Nat} {x : Int64} (hab : a ≤ b) (hb : b < 2 ^ 62) (h : Int64.ofNat b < x) :
+    Int64.ofNat a < x := by
+  rw [Int64.lt_iff_toInt_lt, Rows.ofNat_toInt (by omega)] at h ⊢
+  omega
+
+theorem besideMerge_length_le (l : List LineStep) : (besideMerge l).length ≤ l.length := by
+  unfold besideMerge
+  split
+  · exact List.length_filter_le _ _
+  · exact Nat.le_refl _
+
+/-- A line walking the retro beside its merge keeps a step: its merge, or every step. -/
+theorem besideMerge_pos {l : List LineStep} (h : 0 < l.length) : 0 < (besideMerge l).length := by
+  unfold besideMerge
+  split
+  · rename_i hm
+    obtain ⟨m, hm, hp⟩ := List.any_eq_true.1 hm
+    have hpm : m.phase = Merging := by simpa using hp
+    have hmf : m ∈ l.filter (fun st => st.phase != Retro) :=
+      List.mem_filter.2 ⟨hm, by show (m.phase != Retro) = true; rw [hpm]; decide⟩
+    exact List.length_pos_of_mem hmf
+  · exact h
+
+/-- A line whose first step is no retro keeps that step first when it walks the retro beside its merge. -/
+theorem besideMerge_cons {a : LineStep} {rest : List LineStep} (ha : a.phase ≠ Retro) :
+    ∃ r, besideMerge (a :: rest) = a :: r ∧ r.length ≤ rest.length := by
+  unfold besideMerge
+  split
+  · refine ⟨rest.filter fun st => st.phase != Retro, ?_, List.length_filter_le _ _⟩
+    rw [List.filter_cons_of_pos (by simpa using ha)]
+  · exact ⟨rest, rfl, Nat.le_refl _⟩
+
+/-- The first place of a line whose first step is no retro answers the same step once the line walks the retro beside
+its merge. -/
+theorem stepAt_one_beside {t t' : Task} (hl : t'.line = besideMerge t.line) (hN : t.line.length < 2 ^ 62)
+    (hph : (stepAt t 1).1.phase ≠ Retro) : stepAt t' 1 = stepAt t 1 := by
+  have e1 : (1 : Int64) = Int64.ofNat (0 + 1) := by decide
+  rw [e1] at hph ⊢
+  rcases hc : t.line with _ | ⟨a, rest⟩
+  · have : t'.line = t.line := by rw [hl, hc]; all_goals rfl
+    exact stepAt_line this _
+  · have hs : stepAt t (Int64.ofNat (0 + 1)) = (a, true) := by
+      rw [Rows.stepAt_place t (by rw [hc]; simp) hN, hc]; all_goals rfl
+    rw [hs] at hph
+    obtain ⟨r, hr, hrl⟩ := besideMerge_cons (rest := rest) hph
+    have hl' : t'.line = a :: r := by rw [hl, hc, hr]
+    have hN' : t'.line.length < 2 ^ 62 := by
+      rw [hl']; rw [hc] at hN; simp only [List.length_cons] at hN ⊢; omega
+    rw [Rows.stepAt_place t' (by rw [hl']; simp) hN', hs, hl']; all_goals rfl
+
+/-- What the run's start recorded keeps of a task: everything but its line, and the step at its place. -/
+structure Walk (t' t : Task) : Prop where
+  id : t'.id = t.id
+  place : t'.«at» = t.«at»
+  state : t'.state = t.state
+  wait : t'.wait = t.wait
+  retro : t'.ownersRetro = t.ownersRetro
+  step : stepAt t' t.«at» = stepAt t t.«at»
+  len : t'.line.length ≤ t.line.length
+  pos : 0 < t.line.length → 0 < t'.line.length
+
+theorem walk_at {s : State} {tasks : List Task} (hB : ∀ u ∈ s.tasks, u.line.length < 2 ^ 62)
+    (hlen : tasks.length = s.tasks.length)
+    (ht : ∀ k, k < s.tasks.length → tasks.getD k default = { taskAt s k with line := (tasks.getD k default).line } ∧
+      ((tasks.getD k default).line = (taskAt s k).line ∨ (tasks.getD k default).line = besideMerge (taskAt s k).line))
+    (hat : ∀ t ∈ s.tasks, Unstarted t ∨
+      (t.«at» = 1 ∧ t.state = TaskRunning ∧ t.wait ≠ WaitAttestation ∧ phaseAt t ≠ Retro ∧ phaseAt t ≠ Merging))
+    (k : Nat) :
+    Walk (tasks.getD k default) (s.tasks.getD k default) := by
+  by_cases hk : k < s.tasks.length
+  · obtain ⟨he, hl⟩ := ht k hk
+    have hu := getD_mem hk
+    refine ⟨by have h := congrArg Task.id he; exact h, by have h := congrArg Task.«at» he; exact h,
+      by have h := congrArg Task.state he; exact h, by have h := congrArg Task.wait he; exact h,
+      by have h := congrArg Task.ownersRetro he; exact h, ?_, ?_, ?_⟩
+    · rcases hl with hl | hl
+      · exact stepAt_line hl _
+      · rcases hat _ hu with h0 | ⟨h1, -, -, hph, -⟩
+        · rw [h0.2.2, stepAt_zero, stepAt_zero]
+        · unfold phaseAt at hph
+          rw [h1] at hph ⊢
+          exact stepAt_one_beside hl (hB _ hu) hph
+    · rcases hl with hl | hl
+      · rw [hl]; exact Nat.le_refl _
+      · rw [hl]; exact besideMerge_length_le _
+    · intro hp
+      rcases hl with hl | hl
+      · rw [hl]; exact hp
+      · rw [hl]; exact besideMerge_pos hp
+  · rw [getD_ge (by omega), getD_ge (by omega)]
+    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, Nat.le_refl _, id⟩
+
+/-- **The run's start recorded** (`EngineWrite.runStarted`): the plan attests from now on, and each line walks the retro
+beside its merge, every task at place 0 or at a first step that is no retro and no merge (the constructor's premise).
+So each task stands at the step it stood at; a task that carries what it must was neither passed nor waiting for its
+attestation (the plan did not attest), and a passed task's line, which shortens, still ends where it stands. -/
+theorem ledger_runStarted {P : List (String × Int64)} {s : State} {tasks : List Task}
+    (hB : ∀ u ∈ s.tasks, u.line.length < 2 ^ 62) (hfa : s.attests = false) (hlen : tasks.length = s.tasks.length)
+    (ht : ∀ k, k < s.tasks.length → tasks.getD k default = { taskAt s k with line := (tasks.getD k default).line } ∧
+      ((tasks.getD k default).line = (taskAt s k).line ∨ (tasks.getD k default).line = besideMerge (taskAt s k).line))
+    (hat : ∀ t ∈ s.tasks, Unstarted t ∨
+      (t.«at» = 1 ∧ t.state = TaskRunning ∧ t.wait ≠ WaitAttestation ∧ phaseAt t ≠ Retro ∧ phaseAt t ≠ Merging))
+    (hL : Ledger P s) :
+    Ledger ((P ++ []).filter fun p => p ∉ ([] : List (String × Int64))) { s with attests := true, tasks } := by
+  have hW : ∀ k, Walk (tasks.getD k default) (s.tasks.getD k default) := walk_at hB hlen ht hat
+  have hids : tasks.map (·.id) = s.tasks.map (·.id) := by
+    apply List.ext_getElem (by simp [hlen])
+    intro k h1 h2
+    have hk' : k < tasks.length := by simpa using h1
+    have hk : k < s.tasks.length := by simpa using h2
+    have := (hW k).id
+    rw [getD_lt hk', getD_lt hk] at this
+    simpa using this
+  refine ledger_intro (fun u hu => ?_) (fun u hu hnot => ?_)
+  · change u ∈ tasks at hu
+    obtain ⟨k, hk, rfl⟩ := mem_getD hu
+    have hk' : k < s.tasks.length := by rw [← hlen]; exact hk
+    have w := hW k
+    have hp := Ledger.passed hL (getD_mem hk')
+    unfold PassedEnd at hp ⊢
+    intro hst
+    obtain ⟨h1, h2⟩ := hp (w.state.symm.trans hst)
+    refine ⟨?_, w.pos h2⟩
+    rw [w.place]
+    exact ofNat_lt_mono w.len (hB _ (getD_mem hk')) h1
+  · change u ∈ tasks at hu
+    obtain ⟨k, hk, rfl⟩ := mem_getD hu
+    have hk' : k < s.tasks.length := by rw [← hlen]; exact hk
+    have w := hW k
+    have hu0 := getD_mem hk'
+    have hnot' : ((s.tasks.getD k default).id, (s.tasks.getD k default).«at») ∉ P := by
+      have := (not_mem_append_filter hnot).1
+      rw [w.id, w.place] at this; exact this
+    obtain ⟨hLoc, hM, hI, hH⟩ := (carried_iff s _).1 (Ledger.carried hL hu0 hnot')
+    have hph : phaseAt (tasks.getD k default) = phaseAt (s.tasks.getD k default) := by
+      unfold phaseAt; rw [w.place, w.step]
+    have hidle : Idle (tasks.getD k default) → Idle (s.tasks.getD k default) := fun hi =>
+      ⟨w.state.symm.trans hi.1, w.wait.symm.trans hi.2⟩
+    refine (carried_iff _ _).2 ⟨?_, fun hi hp => hM (hidle hi) (hph.symm.trans hp), fun hi => ?_, fun hr ha => ?_⟩
+    · obtain ⟨c1, c2, c3, c4, -, -⟩ := hLoc
+      have hnp : (s.tasks.getD k default).state ≠ TaskPassed := fun hp => by
+        have := c4 (Or.inl hp); rw [hfa] at this; exact absurd this (by decide)
+      have hnw : (s.tasks.getD k default).wait ≠ WaitAttestation := fun hw => by
+        have := c4 (Or.inr hw); rw [hfa] at this; exact absurd this (by decide)
+      refine ⟨by rw [w.state]; exact c1, by rw [w.wait, w.state]; exact c2, fun hr => ?_, fun _ => rfl,
+        fun hp => absurd (w.state.symm.trans hp) hnp, fun hw => absurd (w.wait.symm.trans hw) hnw⟩
+      rw [w.place, w.step, w.wait]
+      exact c3 (w.state.symm.trans hr)
+    · rcases hI (hidle hi) with hc | hc | hc | ⟨h1, h2, h3⟩ | hc
+      · exact Or.inl (startOwed_of rfl w.id w.place hc)
+      · exact Or.inr (Or.inl (openRunAt_of (fun r hr => hr) rfl w.id w.place hc))
+      · exact Or.inr (Or.inr (Or.inl (hph.trans hc)))
+      · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hph.trans h1, h2, h3⟩)))
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (w.place.trans hc))))
+    · obtain ⟨i, hi⟩ := hH (w.state.symm.trans hr) (w.wait.symm.trans ha)
+      refine ⟨i, heldStart_of (s := s) rfl rfl w.id w.place (fun v _ => ?_) hi⟩
+      have hidx : taskIndex tasks v.task = taskIndex s.tasks v.task := C5Frames.taskIndex_ids hids _
+      have wv := hW (taskIndex s.tasks v.task).1
+      exact invalidAgentWait_congr (s := s) (s' := { s with attests := true, tasks })
+        (t' := tasks.getD (taskIndex s.tasks v.task).1 default)
+        (t := s.tasks.getD (taskIndex s.tasks v.task).1 default)
+        rfl rfl (by show (taskIndex tasks v.task).2 = _; rw [hidx])
+        (by show tasks.getD (taskIndex tasks v.task).1 default = _; rw [hidx]) rfl
+        wv.place wv.state wv.wait wv.retro wv.step
+
+/-- **A version of the plan** (`EngineWrite.replan`): every task of the version has not started, or is the started task
+of its id with its line extended by retros and merges alone, a passed task's line kept (the constructor's premise).
+An extended task stands at the step it stood at where it runs (at a step, or at place 0), a step it adds implements
+nothing (`Rows.ImplementsAtSteps` of the version), and it merges where it merged. -/
+theorem ledger_replan {P : List (String × Int64)} {s : State} {tasks : List Task} {rows : List Row}
+    {planRoles : List String} (hN : (s.tasks.map (·.id)).Nodup)
+    (hstart : ∀ t ∈ s.tasks, ¬ Unstarted t → ∃ t' ∈ tasks, t' = { t with line := t'.line } ∧ t.line <+: t'.line ∧
+      (∀ st ∈ t'.line.drop t.line.length, st.phase = Retro ∨ st.phase = Merging) ∧
+      (t'.line ≠ t.line → t.state ≠ TaskPassed))
+    (hnew : ∀ t' ∈ tasks, (∀ t ∈ s.tasks, t.id = t'.id → Unstarted t) → Unstarted t')
+    (hnd : (tasks.map (·.id)).Nodup) (hC' : Rows.Contract { s with tasks, rows, planRoles })
+    (hL : Ledger P s) :
+    Ledger ((P ++ []).filter fun p => p ∉ ([] : List (String × Int64))) { s with tasks, rows, planRoles } := by
+  have hB' : ∀ u ∈ tasks, u.line.length < 2 ^ 62 := hC'.2.2
+  have hI' : ∀ u ∈ tasks, Rows.ImplementsAtSteps u := hC'.2.1
+  have hcase : ∀ t' ∈ tasks, Unstarted t' ∨ ∃ t ∈ s.tasks, t' = { t with line := t'.line } ∧
+      t.line <+: t'.line ∧ (∀ st ∈ t'.line.drop t.line.length, st.phase = Retro ∨ st.phase = Merging) ∧
+      (t'.line ≠ t.line → t.state ≠ TaskPassed) := by
+    intro t' ht'
+    by_cases hex : ∃ t ∈ s.tasks, t.id = t'.id ∧ ¬ Unstarted t
+    · obtain ⟨t, ht, hid, hnu⟩ := hex
+      obtain ⟨t'', ht'', he, hp, hsuf, hpass⟩ := hstart t ht hnu
+      have heq : t' = t'' :=
+        C5Frames.eq_of_ids_nodup hnd ht' ht'' (hid.symm.trans (by have h := congrArg Task.id he; exact h.symm))
+      subst heq
+      exact Or.inr ⟨t, ht, he, hp, hsuf, hpass⟩
+    · exact Or.inl (hnew t' ht' fun t ht hid => Classical.byContradiction fun hnu => hex ⟨t, ht, hid, hnu⟩)
+  refine ledger_intro (fun u hu => ?_) (fun u hu hnot => ?_)
+  · change u ∈ tasks at hu
+    rcases hcase u hu with hun | ⟨t, ht, he, -, -, hpass⟩
+    · exact passedEnd_of_ne (by rw [hun.1]; decide)
+    · by_cases hl : u.line = t.line
+      · have hut : u = t := by rw [he, hl]
+        rw [hut]; exact Ledger.passed hL ht
+      · exact passedEnd_of_ne (by have h := congrArg Task.state he; rw [h]; exact hpass hl)
+  · change u ∈ tasks at hu
+    have hnotP := (not_mem_append_filter hnot).1
+    rcases hcase u hu with hun | ⟨t, ht, he, hp, hsuf, hpass⟩
+    · exact carried_unstarted hun
+    have hid : u.id = t.id := by have h := congrArg Task.id he; exact h
+    have hat : u.«at» = t.«at» := by have h := congrArg Task.«at» he; exact h
+    have hst : u.state = t.state := by have h := congrArg Task.state he; exact h
+    have hw : u.wait = t.wait := by have h := congrArg Task.wait he; exact h
+    have hr0 : u.ownersRetro = t.ownersRetro := by have h := congrArg Task.ownersRetro he; exact h
+    have hC := Ledger.carried hL ht (by rw [← hid, ← hat]; exact hnotP)
+    obtain ⟨hLoc, hM, hI, hH⟩ := (carried_iff s t).1 hC
+    have hstep : t.state = TaskRunning → stepAt u t.«at» = stepAt t t.«at» := fun hr => by
+      rcases hLoc.running hr with hs | ⟨h0, -⟩
+      · exact stepAt_prefix hp (hB' u hu) hs
+      · rw [h0, stepAt_zero, stepAt_zero]
+    have hph : t.state = TaskRunning → phaseAt u = phaseAt t := fun hr => by
+      unfold phaseAt; rw [hat, hstep hr]
+    have himp : implements u = implements t := by
+      obtain ⟨r, hr⟩ := hp
+      have hdrop : u.line.drop t.line.length = r := by rw [← hr]; simp
+      unfold implements
+      rw [← hr, List.any_append]
+      have hno : r.any (fun step => step.implements) = false := by
+        rw [List.any_eq_false]
+        intro st hst' himpl
+        have hmem : st ∈ u.line := by rw [← hr]; exact List.mem_append_right _ hst'
+        rcases hsuf st (by rw [hdrop]; exact hst') with h | h
+        · exact (hI' u hu st hmem himpl).2.1 h
+        · exact (hI' u hu st hmem himpl).2.2 h
+      rw [hno, Bool.or_false]
+    have hmer : merges t = true → merges u = true := fun h => by
+      obtain ⟨r, hr⟩ := hp
+      unfold merges at h ⊢
+      rw [← hr, List.any_append, h, Bool.true_or]
+    have hidle : Idle u → Idle t := fun hi => ⟨hst.symm.trans hi.1, hw.symm.trans hi.2⟩
+    refine (carried_iff _ _).2 ⟨?_, fun hi hph' => ?_, fun hi => ?_, fun hr ha => ?_⟩
+    · obtain ⟨c1, c2, c3, c4, c5, c6⟩ := hLoc
+      refine ⟨by rw [hst]; exact c1, by rw [hw, hst]; exact c2, fun hr => ?_, fun h => ?_, fun h => ?_,
+        fun h hi => ?_⟩
+      · have hr' : t.state = TaskRunning := hst.symm.trans hr
+        rw [hat, hw, hstep hr']
+        exact c3 hr'
+      · rw [hst, hw] at h; exact c4 h
+      · have hpt : t.state = TaskPassed := hst.symm.trans h
+        have hl : u.line = t.line := Classical.byContradiction fun hl => hpass hl hpt
+        rw [hl, hat]; exact c5 hpt
+      · rw [himp] at hi
+        exact hmer (c6 (hw.symm.trans h) hi)
+    · have hit := hidle hi
+      exact hM hit ((hph hit.1).symm.trans hph')
+    · have hit := hidle hi
+      rcases hI hit with hc | hc | hc | ⟨h1, h2, h3⟩ | hc
+      · exact Or.inl (startOwed_of rfl hid hat hc)
+      · exact Or.inr (Or.inl (openRunAt_of (fun r hr => hr) rfl hid hat hc))
+      · exact Or.inr (Or.inr (Or.inl ((hph hit.1).trans hc)))
+      · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨(hph hit.1).trans h1, h2, h3⟩)))
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (hat.trans hc))))
+    · have hr' : t.state = TaskRunning := hst.symm.trans hr
+      obtain ⟨i, hi⟩ := hH hr' (hw.symm.trans ha)
+      refine ⟨i, heldStart_of (s := s) rfl rfl hid hat (fun v hv => ?_) hi⟩
+      obtain ⟨k, hk, hkt⟩ := mem_getD ht
+      obtain ⟨k', hk', hku⟩ := mem_getD hu
+      have e1 : taskIndex s.tasks v.task = (k, true) := by
+        rw [hv, ← hkt]; exact C5Frames.taskIndex_nodup hN hk
+      have e2 : taskIndex tasks v.task = (k', true) := by
+        rw [hv, ← hid, ← hku]; exact C5Frames.taskIndex_nodup hnd hk'
+      exact invalidAgentWait_congr (s := s) (s' := { s with tasks, rows, planRoles }) rfl rfl
+        (by show (taskIndex tasks v.task).2 = _; rw [e1, e2])
+        (by show tasks.getD (taskIndex tasks v.task).1 default = u; rw [e2]; exact hku)
+        (by rw [e1]; exact hkt) hat hst hw hr0 (hstep hr')
+
+/-- **A tree member's clear** (`EngineWrite.treeClear`): it writes rows, runs, pull requests and each task's own pull
+request alone; the issue's pull request is left unmerged, so no idle task at its merge reads a merge; an idle task at a
+step with no owed start and no open run, which its cleared pull request may have carried, is a start the clear leaves
+owed to the fact (`memberStarts`, PR-9's member scope). -/
+theorem ledger_treeClear {P : List (String × Int64)} {s s' : State}
+    (hpulls : ClearedPulls s s') (hlen : s'.tasks.length = s.tasks.length)
+    (hpull : ∀ k, k < s.tasks.length → TaskPullCleared (taskAt s k) (taskAt s' k))
+    (heq : s' = { s with rows := s'.rows, runs := s'.runs, pullRequest := s'.pullRequest, linked := s'.linked,
+                         tasks := s'.tasks, closeHeld := s'.closeHeld })
+    (hL : Ledger P s) : Ledger ((P ++ memberStarts s').filter fun p => p ∉ ([] : List (String × Int64))) s' := by
+  have hg : s'.generation = s.generation := by rw [heq]
+  have ha : s'.ownArchitect = s.ownArchitect := by rw [heq]
+  have hat : s'.attests = s.attests := by rw [heq]
+  have hw : s'.agentWaiters = s.agentWaiters := by rw [heq]
+  have hst : s'.pullRequest.state ≠ PullRequestMerged := by
+    rcases hpulls.1 with h | ⟨ho, h⟩
+    · rw [h]; decide
+    · rw [h]; show s.pullRequest.state ≠ _; rw [ho]; decide
+  have hS : ∀ k, Same (s'.tasks.getD k default) (s.tasks.getD k default) := by
+    intro k
+    by_cases hk : k < s.tasks.length
+    · show Same (taskAt s' k) (taskAt s k)
+      rcases hpull k hk with he | ⟨-, he⟩
+      · rw [he]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+      · rw [he]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+    · rw [getD_ge (by omega), getD_ge (by omega)]; exact Same.refl _
+  refine ledger_intro (fun u hu => ?_) (fun u hu hnot => ?_)
+  · obtain ⟨k, hk, rfl⟩ := mem_getD hu
+    exact (Ledger.passed hL (getD_mem (hlen ▸ hk))).frame (hS k)
+  obtain ⟨hnP, hnM⟩ := not_mem_append_filter hnot
+  obtain ⟨k, hk, rfl⟩ := mem_getD hu
+  have hT := hS k
+  have hkl : k < s.tasks.length := hlen ▸ hk
+  have hu0 := getD_mem hkl
+  rw [hT.1, hT.2.2.1] at hnP
+  have hC := Ledger.carried hL hu0 hnP
+  have hLoc := ((carried_iff s _).1 hC).1
+  refine carried_frame hT hat (fun _ _ _ hm => absurd hm hst) (fun hi _ => ?_) (fun _ _ i hi => ?_) hC
+  · have hit : Idle (s'.tasks.getD k default) := hT.idle.2 hi
+    rcases hLoc.running hi.1 with hs | ⟨h0, -⟩
+    · have hs' : (stepAt (s'.tasks.getD k default) (s'.tasks.getD k default).«at»).2 = true := by
+        rw [stepAt_line hT.2.1, hT.2.2.1]; exact hs
+      by_cases ho : StartOwed s' (s'.tasks.getD k default)
+      · exact Or.inl ho
+      by_cases hr : OpenRunAt s' (s'.tasks.getD k default)
+      · exact Or.inr (Or.inl hr)
+      exfalso
+      apply hnM
+      refine List.mem_map.2 ⟨_, List.mem_filter.2 ⟨hu, ?_⟩, rfl⟩
+      simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true', decide_eq_false_iff_not]
+      exact ⟨⟨⟨⟨hit.1, hit.2⟩, hs'⟩, ho⟩, hr⟩
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (hT.2.2.1.trans h0))))
+  · refine heldStart_of hw hg hT.1 hT.2.2.1 (fun w hwt => invalidAgentWait_eq hg ha ?_ ?_) hi
+    · rw [hwt]; exact C5Frames.taskIndex_ids (ids_of_same hlen hS) _
+    · rw [hwt]; exact hS _
+
+/-- **GitHub's state** (`EngineWrite.gitHub`): it writes the pull requests, the decisions and each task's own pull
+request alone; its named gap (`KeepsBranchMerge`) keeps a merge into another issue's branch where a task stands idle at
+its merge, so every idle task at its merge reads its merge as it did, and where the issue's pull request newly merges
+to main, each such task is exempt (`mergeTakes`). -/
+theorem ledger_gitHub {P : List (String × Int64)} {s s' : State} (hk : KeepsBranchMerge s s')
+    (h : GitHubWrite s s') (hL : Ledger P s) :
+    Ledger ((P ++ mergeTakes s s'.pullRequest).filter fun p => p ∉ ([] : List (String × Int64))) s' := by
+  obtain ⟨-, -, hlen, ht, heq⟩ := h
+  have hS : ∀ k, Same (s'.tasks.getD k default) (s.tasks.getD k default) := by
+    intro k
+    by_cases hk' : k < s.tasks.length
+    · show Same (taskAt s' k) (taskAt s k)
+      rw [(ht k hk').1]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+    · rw [getD_ge (by omega), getD_ge (by omega)]; exact Same.refl _
+  refine ledger_intro (fun u hu => ?_) (fun u hu hnot => ?_)
+  · obtain ⟨k, hk', rfl⟩ := mem_getD hu
+    exact (Ledger.passed hL (getD_mem (hlen ▸ hk'))).frame (hS k)
+  obtain ⟨hnP, hnM⟩ := not_mem_append_filter hnot
+  obtain ⟨k, hk', rfl⟩ := mem_getD hu
+  have hT := hS k
+  have hkl : k < s.tasks.length := hlen ▸ hk'
+  have hu0 := getD_mem hkl
+  rw [hT.1, hT.2.2.1] at hnP
+  have hC := Ledger.carried hL hu0 hnP
+  have hps : s'.closeHeld = s.closeHeld := by rw [heq]
+  refine carried_frame hT (by rw [heq]) (fun hi hph hm => ?_) (fun hi hc => ?_) (fun _ _ i hi => ?_) hC
+  · unfold MergeHeld at hm ⊢
+    intro hst'
+    rw [hps]
+    by_cases hb : s'.pullRequest.mergedIntoIssueBase = true
+    · exact Or.inl hb
+    have hb' : s'.pullRequest.mergedIntoIssueBase = false := by simpa using hb
+    by_cases hmain : s.pullRequest.state = PullRequestMerged ∧ s.pullRequest.mergedIntoIssueBase = false
+    · rcases hm hmain.1 with h1 | h1
+      · rw [hmain.2] at h1; exact absurd h1 (by decide)
+      · exact Or.inr h1
+    by_cases hbase : s.pullRequest.state = PullRequestMerged ∧ s.pullRequest.mergedIntoIssueBase = true
+    · exact absurd (hk ⟨_, hu0, hi, hph⟩ hbase.1 hbase.2).2 hb
+    · exfalso
+      apply hnM
+      unfold mergeTakes
+      rw [ite_eq_left ⟨hmain, hst', hb'⟩]
+      refine List.mem_map.2 ⟨_, List.mem_filter.2 ⟨hu0, ?_⟩, ?_⟩
+      · simp only [Bool.and_eq_true, beq_iff_eq]
+        exact ⟨⟨hi.1, hi.2⟩, hph⟩
+      · rw [hT.1, hT.2.2.1]
+  · rcases hc with hc | hc | hc | ⟨h1, h2, h3⟩ | hc
+    · exact Or.inl (startOwed_of (by rw [heq]) hT.1 hT.2.2.1 hc)
+    · exact Or.inr (Or.inl (openRunAt_of (fun r hr => by rw [heq]; exact hr) (by rw [heq]) hT.1 hT.2.2.1 hc))
+    · exact Or.inr (Or.inr (Or.inl (hT.phase.trans hc)))
+    · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hT.phase.trans h1,
+        (hk ⟨_, hu0, hi, h1⟩ h2 h3).1, (hk ⟨_, hu0, hi, h1⟩ h2 h3).2⟩)))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (hT.2.2.1.trans hc))))
+  · refine heldStart_of (by rw [heq]) (by rw [heq]) hT.1 hT.2.2.1
+      (fun w hwt => invalidAgentWait_eq (by rw [heq]) (by rw [heq]) ?_ ?_) hi
+    · rw [hwt]; exact C5Frames.taskIndex_ids (ids_of_same hlen hS) _
+    · rw [hwt]; exact hS _
 
 end Writes
 
-/-- **Each engine write keeps the invariant within a fact** (`WriteKeeps`): from `InvAt P s`, a write `EngineWrite s s'
-Q R` after which the contract, the absence of holds and the running steps hold leaves `InvAt ((P ++ Q).filter (· ∉ R))
-s'`. -/
+/-- **Each engine write keeps the invariant within a fact** (`WriteKeeps`): from `InvAt P s`, a write
+`EngineWrite s s' Q R` after which the contract, the absence of holds and the running steps hold leaves
+`InvAt ((P ++ Q).filter (· ∉ R)) s'`. -/
 theorem writeKeeps : WriteKeeps := by
   intro s s' P Q R hI hW hC' hN' hO'
+  have hI0 := hI
   obtain ⟨hC, -, hL, -⟩ := hI
   refine ⟨hC', hN', ?_, hO'⟩
   have hN : (s.tasks.map (·.id)).Nodup := hC.1.1
@@ -1451,29 +2359,61 @@ theorem writeKeeps : WriteKeeps := by
   have hnil : ∀ {Q : List (String × Int64)} (x : String × Int64),
       x ∉ (P ++ Q).filter (fun p => p ∉ ([] : List (String × Int64))) → x ∉ P ∧ x ∉ ([] : List (String × Int64)) :=
     fun _ hx => ⟨(Writes.not_mem_append_filter hx).1, List.not_mem_nil⟩
+  have hsame : ∀ {x : State}, Writes.Keeps [] s x →
+      Ledger ((P ++ []).filter fun p => p ∉ ([] : List (String × Int64))) x :=
+    fun hK => Writes.ledger_keeps hK hnil hL
+  have hframe : ∀ {x : State}, Writes.Frame s x → x.tasks = s.tasks →
+      Ledger ((P ++ []).filter fun p => p ∉ ([] : List (String × Int64))) x :=
+    fun hF ht => Writes.ledger_frame hF ht (Writes.ledger_mono (fun _ hx => (Writes.not_mem_append_filter hx).1) hL)
   cases hW with
-  | readAnswer i inputs _ => exact Writes.ledger_keeps (Writes.keeps_readAnswer _ i _) hnil hL
-  | joinAnswer i head inputs hj => exact Writes.ledger_joinAnswer hN hj hL
-  | startRun r hg hrun => exact Writes.ledger_startRun hg hrun hL
+  | readAnswer i inputs => exact hsame (Writes.keeps_withSame s i _ ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩)
+  | joinAnswer i head inputs blocked hj => exact Writes.ledger_joinAnswer hN hj hL
+  | startRun r run rows hg hrun => exact Writes.ledger_startWrite (Writes.ledger_startRun hg hrun hL)
   | runEnd r _ hover =>
     exact Writes.ledger_mono (fun x hx => (Writes.not_mem_append_filter hx).1) (Writes.ledger_runEnd hover hL)
-  | gitHub pr linked rows tasks hgh =>
-    exact Writes.ledger_keeps (Writes.keeps_gitHub hgh) (fun _ hx => Writes.not_mem_append_filter hx) hL
-  | snapshot ra _ => exact Writes.ledger_keeps (Writes.keeps_snapshot _ ra) hnil hL
-  | readmit _ hre => exact Writes.ledger_readmit hre hL
-  | readmitFresh _ hre => exact Writes.ledger_readmitFresh hre
-  | ancestry tasks hanc => exact Writes.ledger_keeps (Writes.keeps_ancestry hanc) hnil hL
-  | engineMove i t hi hid _ hcase => exact Writes.ledger_engineMove hN hi hid hcase hL
-  | wanted out => exact Writes.ledger_keeps (Writes.keeps_wanted _ out) hnil hL
+  | gitHub s' hk hgh => exact Writes.ledger_gitHub hk hgh hL
+  | snapshot ra => exact hsame (Writes.keeps_snapshot s ra)
+  | ancestry tasks hanc => exact hsame (Writes.keeps_ancestry hanc)
+  | engineMove i t merger ra hi ht _ _ _ _ _ hcase => exact Writes.ledger_engineMove hN hB hi ht hcase hL
+  | wanted => exact hsame (Writes.keeps_wanted s true)
+  | endTasks ts hlen ht => exact Writes.ledger_endTasks hlen ht hL
   | reviewHandler «at» v hl =>
     exact Writes.ledger_moves hN (Writes.moves_reviewHandler hB hl) (fun _ hx => Writes.not_mem_append_filter hx) hL
   | roundSettle «at» task before said answered hl =>
     exact Writes.ledger_moves hN (Writes.moves_roundSettle hB hl) (fun _ hx => Writes.not_mem_append_filter hx) hL
+  | moved m => exact hframe (by frame_rfl) rfl
+  | closeHeldWrite held =>
+    exact Writes.ledger_keeps (Writes.keeps_closeHeld s held) (fun _ hx => Writes.not_mem_append_filter hx) hL
+  | tell m => exact hframe (by frame_rfl) rfl
+  | waitAttest i ra hi ha hr _ hs hm _ _ _ => exact Writes.ledger_waitAttest hN hi ha hr hs hm hL
+  | passHead i head passed => exact hsame (Writes.keeps_withSame s i _ ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩)
+  | joinAgain i => exact hsame (Writes.keeps_withSame s i _ ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩)
+  | readyJoin i hready => exact Writes.ledger_readyJoin hN hready hL
+  | runStarted tasks ha hlen ht hat => exact Writes.ledger_runStarted hB ha hlen ht hat hL
+  | signedOff i c => exact hframe (by frame_rfl) rfl
+  | signOffTaken i => exact hframe (by frame_rfl) rfl
+  | retroOpens g b rs hlen hrs =>
+    exact Writes.ledger_mono (fun x hx => (Writes.not_mem_append_filter hx).1)
+      (Writes.ledger_retroOpens hlen (fun k hk => (hrs k hk).1) hL)
+  | rowWrite rows => exact hframe (by frame_rfl) rfl
+  | replan tasks rows planRoles _ h1 h2 h3 => exact Writes.ledger_replan hN h1 h2 h3 hC'.1 hL
+  | newRun s' st a line rs _ htasks hcase =>
+    exact Writes.ledger_newRun htasks (hcase.imp (fun h => ⟨h.1, h.2.1⟩) (fun h => h.1))
+  | readmitCarried s' rs _ _ h3 h4 _ _ _ h8 =>
+    exact Writes.ledger_readmitCarried h3 h4 (by have h := congrArg State.attests h8; exact h) hL
+  | treeClear s' _ h2 _ _ _ h6 h7 h8 => exact Writes.ledger_treeClear h2 h6 h7 h8 hL
+  | owner o => exact hframe (by frame_rfl) rfl
+  | tree tr o => exact hframe (by frame_rfl) rfl
+  | treeWaits b => exact hframe (by frame_rfl) rfl
+  | childrenWaitEnd => exact hframe (by frame_rfl) rfl
+  | defaultPlanAtClose => exact Writes.ledger_defaultPlan
+  | joinUnqueue i => exact hsame (Writes.keeps_withSame s i _ ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩)
 
 /-- info: 'Workflow.Progress.writeKeeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms writeKeeps
 
-/-! ## The review writes' routes: a passed task's round, and the premise that the round's task is loaded -/
+/-! ## The routes: the review writes (a passed task's round, the premise that the round's task is loaded, the starts
+they hand off), and the four writes `writeKeeps` carries as hypotheses -/
 
 namespace Writes.ReviewRoutes
 
@@ -1648,6 +2588,209 @@ theorem handoff_route_refutes :
   obtain ⟨hI, hl, hC, hN, hO, hL, -⟩ := handoff_route_breaks
   exact hL (h handBefore 100 "m" default "" true hI hl hC hN hO)
 
+/-! ### The four writes whose constructors break the ledger -/
+
+def mergeStep : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "mer" }
+
+def retroStep : LineStep := { (default : LineStep) with phase := Retro, role := Implementer, claim := "ret" }
+
+/-- `m` runs idle at its merge. -/
+def mergingM : Task := { (default : Task) with id := "m", line := [mergeStep], «at» := 1, state := TaskRunning }
+
+/-- `m`'s pull request merged into another issue's branch (`mergedIntoIssueBase`), which `m`, idle at its merge,
+carries (M7, `IdleCarried`). -/
+def ghBefore : State :=
+  { (default : State) with
+    runningAgentsKnown := true, tasks := [mergingM],
+    pullRequest := { (default : PullRequest) with
+      state := PullRequestMerged, head := "h1", task := "m", mergedIntoIssueBase := true } }
+
+/-- GitHub's state: the merge into the other branch gives way to an open pull request (`GitHubWrite` keeps a merge to
+main alone). -/
+def ghAfter : State := { ghBefore with pullRequest := { ghBefore.pullRequest with state := PullRequestOpen } }
+
+/-- **GitHub's state breaks the ledger.** From `ghBefore`, which keeps the invariant and `Kept`, GitHub's state reopens
+`m`'s pull request, merged into another issue's branch: a `GitHubWrite` that leaves no merge to take (`mergeTakes`), the
+written state meets the contract, holds no hold and its running steps, and `m`, idle at its merge, carries nothing. -/
+theorem gitHub_route_breaks :
+    Inv ghBefore ∧ Kept ghBefore ∧ GitHubWrite ghBefore ghAfter ∧ mergeTakes ghBefore ghAfter.pullRequest = [] ∧
+      Contract ghAfter ∧ NoHolds ghAfter ∧ Occupants ghAfter ∧ ¬ Ledger [] ghAfter := by
+  refine ⟨⟨⟨?_, ?_, ?_, ⟨fun _ => 0, ?_⟩, ?_⟩, ?_⟩, kept_empty rfl (by decide +kernel),
+    ⟨fun h => absurd h.2 (by decide +kernel), fun _ _ _ => rfl, rfl, fun _ _ => ⟨rfl, id⟩, rfl⟩, by decide +kernel,
+    ⟨?_, ?_, ?_, ⟨fun _ => 0, ?_⟩, ?_⟩, ?_, ?_, ?_⟩ <;>
+    first | (unfold Ledger; decide +kernel) | inv_decide
+
+/-- The control: `EngineWrite.gitHub`'s named gap refuses the route, `m` standing idle at its merge. -/
+theorem gitHub_route_refused : ¬ KeepsBranchMerge ghBefore ghAfter := by
+  intro h
+  have hm := h ⟨mergingM, by decide +kernel, by decide +kernel, by decide +kernel⟩ (by decide +kernel)
+    (by decide +kernel)
+  exact absurd hm.1 (by decide +kernel)
+
+/-- `r` runs idle at a retro before its merge, the retro's run open (M3). -/
+def retroR : Task :=
+  { (default : Task) with id := "r", line := [retroStep, mergeStep], «at» := 1, state := TaskRunning }
+
+/-- A plan that does not attest, `r`'s pull request merged to main, the close not held. -/
+def rsBefore : State :=
+  { (default : State) with
+    runningAgentsKnown := true, tasks := [retroR],
+    pullRequest := { (default : PullRequest) with state := PullRequestMerged, head := "h1", task := "r" },
+    openRuns := [{ (default : OpenRun) with task := "r", place := 1, role := Implementer, claim := "ret" }] }
+
+/-- The run's start recorded: `r`'s line walks the retro beside its merge (`besideMerge`). -/
+def rsTasks : List Task := [{ retroR with line := besideMerge retroR.line }]
+
+def rsAfter : State := { rsBefore with attests := true, tasks := rsTasks }
+
+/-- **The run's start recorded broke the ledger before its premise on the places.** From `rsBefore`, which keeps the
+invariant and `Kept`, the record of the run's start drops the retro beside `r`'s merge: `r` stands idle at its merge,
+its pull request merged to main and the close not held, which `Carried`'s merge clause refuses; the written state meets
+the contract, holds no hold and its running steps. The route meets the premise the constructor had (every task at a
+place up to 1); the constructor now refuses it (`runStarted_route_refused`). -/
+theorem runStarted_route_breaks :
+    Inv rsBefore ∧ Kept rsBefore ∧ rsBefore.attests = false ∧ rsTasks.length = rsBefore.tasks.length ∧
+      (∀ k, k < rsBefore.tasks.length →
+        rsTasks.getD k default = { taskAt rsBefore k with line := (rsTasks.getD k default).line } ∧
+          ((rsTasks.getD k default).line = (taskAt rsBefore k).line ∨
+            (rsTasks.getD k default).line = besideMerge (taskAt rsBefore k).line)) ∧
+      (∀ t ∈ rsBefore.tasks, t.«at» ≤ 1) ∧
+      Contract rsAfter ∧ NoHolds rsAfter ∧ Occupants rsAfter ∧ ¬ Ledger [] rsAfter := by
+  refine ⟨⟨⟨?_, ?_, ?_, ⟨fun _ => 0, ?_⟩, ?_⟩, ?_⟩, kept_empty rfl (by decide +kernel), rfl, rfl,
+    fun k hk => ?k, by decide +kernel,
+    ⟨?_, ?_, ?_, ⟨fun _ => 0, ?_⟩, ?_⟩, ?_, ?_, ?_⟩
+  case k =>
+    obtain rfl : k = 0 := by have hk1 : k < 1 := hk; omega
+    exact ⟨rfl, Or.inr rfl⟩
+  all_goals first | (unfold Ledger; decide +kernel) | inv_decide
+
+/-- The control: `EngineWrite.runStarted` refuses the route, `r` standing at its first step, a retro. -/
+theorem runStarted_route_refused :
+    ¬ ∀ t ∈ rsBefore.tasks, t.«at» = 0 ∨ t.«at» = 1 ∧ phaseAt t ≠ Retro ∧ phaseAt t ≠ Merging := by
+  intro h
+  rcases h retroR (List.mem_singleton_self _) with h0 | ⟨-, hr, -⟩
+  · exact absurd h0 (by decide)
+  · exact hr (by decide +kernel)
+
+/-- `p` implements; passed at its line's end, on a plan that attests. -/
+def passedP : Task := { (default : Task) with id := "p", line := [implStep], «at» := 1, state := TaskPassed }
+
+def rpBefore : State := { (default : State) with attests := true, runningAgentsKnown := true, tasks := [passedP] }
+
+/-- A version of the plan: `p`'s line gains a merge, as `replan` admits for a started task. -/
+def rpTasks : List Task := [{ passedP with line := [implStep, mergeStep] }]
+
+def rpAfter : State := { rpBefore with tasks := rpTasks, rows := [], planRoles := [] }
+
+/-- **A version of the plan broke the ledger before its premise on passed tasks.** From `rpBefore`, which keeps the
+invariant and `Kept`, the version gives passed `p` a merge after its last step: `p` no longer stands at its line's end,
+which `Ledger` reads of every task; the written state meets the contract, holds no hold and its running steps. The
+route meets the premises the constructor had; the constructor now refuses it (`replan_route_refused`). -/
+theorem replan_route_breaks :
+    Inv rpBefore ∧ Kept rpBefore ∧ rpBefore.lingers = false ∧
+      (∀ t ∈ rpBefore.tasks, ¬ Unstarted t → ∃ t' ∈ rpTasks, t' = { t with line := t'.line } ∧ t.line <+: t'.line ∧
+        ∀ st ∈ t'.line.drop t.line.length, st.phase = Retro ∨ st.phase = Merging) ∧
+      (∀ t' ∈ rpTasks, (∀ t ∈ rpBefore.tasks, t.id = t'.id → Unstarted t) → Unstarted t') ∧
+      (rpTasks.map (·.id)).Nodup ∧ RowsOnLines rpBefore rpTasks [] ∧
+      Contract rpAfter ∧ NoHolds rpAfter ∧ Occupants rpAfter ∧ ¬ Ledger [] rpAfter := by
+  refine ⟨⟨⟨?_, ?_, ?_, ⟨fun _ => 0, ?_⟩, ?_⟩, ?_⟩, kept_empty rfl (by decide +kernel), rfl, fun t ht _ => ?started,
+    fun t' ht' hall => ?new, by decide +kernel,
+    ⟨fun w hw => absurd hw List.not_mem_nil, fun w hw => absurd hw List.not_mem_nil⟩,
+    ⟨?_, ?_, ?_, ⟨fun _ => 0, ?_⟩, ?_⟩, ?_, ?_, ?_⟩
+  case started =>
+    obtain rfl := List.mem_singleton.1 ht
+    refine ⟨_, List.mem_singleton_self _, rfl, ⟨[mergeStep], rfl⟩, fun st hst => ?_⟩
+    obtain rfl := List.mem_singleton.1 hst
+    exact Or.inr rfl
+  case new =>
+    obtain rfl := List.mem_singleton.1 ht'
+    exact absurd (hall passedP (List.mem_singleton_self _) rfl) (by decide +kernel)
+  all_goals first | (unfold Ledger; decide +kernel) | inv_decide
+
+/-- The control: `EngineWrite.replan` refuses the route, a passed task's line changing. -/
+theorem replan_route_refused :
+    ¬ ∀ t ∈ rpBefore.tasks, ¬ Unstarted t → ∃ t' ∈ rpTasks, t' = { t with line := t'.line } ∧ t.line <+: t'.line ∧
+      (∀ st ∈ t'.line.drop t.line.length, st.phase = Retro ∨ st.phase = Merging) ∧
+      (t'.line ≠ t.line → t.state ≠ TaskPassed) := by
+  intro h
+  obtain ⟨t', ht', -, -, -, hpass⟩ := h passedP (List.mem_singleton_self _) (by decide +kernel)
+  obtain rfl := List.mem_singleton.1 ht'
+  exact hpass (fun he => absurd (congrArg List.length he) (by decide)) rfl
+
+/-- A tree member's clear: `m`'s pull request cleared. -/
+def tcAfter : State := { ghBefore with pullRequest := default }
+
+/-- **A tree member's clear breaks the ledger.** From `ghBefore`, which keeps the invariant and `Kept`, the clear of
+the generation empties the issue's pull request, merged into another issue's branch, which `m`, idle at its merge,
+carried; the written state meets the contract, holds no hold and its running steps. -/
+theorem treeClear_route_breaks :
+    Inv ghBefore ∧ Kept ghBefore ∧ ClearedRows tcAfter.rows ∧ ClearedPulls ghBefore tcAfter ∧
+      (∀ r ∈ tcAfter.runs, r.given = false) ∧ tcAfter.runs.length = ghBefore.runs.length ∧
+      (∀ k, k < ghBefore.runs.length →
+        tcAfter.runs.getD k default = { ghBefore.runs.getD k default with given := false }) ∧
+      tcAfter.tasks.length = ghBefore.tasks.length ∧
+      (∀ k, k < ghBefore.tasks.length → TaskPullCleared (taskAt ghBefore k) (taskAt tcAfter k)) ∧
+      tcAfter = { ghBefore with rows := tcAfter.rows, runs := tcAfter.runs, pullRequest := tcAfter.pullRequest,
+                                linked := tcAfter.linked, tasks := tcAfter.tasks, closeHeld := tcAfter.closeHeld } ∧
+      Contract tcAfter ∧ NoHolds tcAfter ∧ Occupants tcAfter ∧ ¬ Ledger [] tcAfter := by
+  refine ⟨⟨⟨?_, ?_, ?_, ⟨fun _ => 0, ?_⟩, ?_⟩, ?_⟩, kept_empty rfl (by decide +kernel),
+    fun w hw => absurd hw List.not_mem_nil,
+    ⟨Or.inl rfl, fun p hp => absurd hp List.not_mem_nil⟩, fun r hr => absurd hr List.not_mem_nil, rfl,
+    fun k hk => absurd hk (Nat.not_lt_zero k), rfl, fun k hk => ?k, rfl,
+    ⟨?_, ?_, ?_, ⟨fun _ => 0, ?_⟩, ?_⟩, ?_, ?_, ?_⟩
+  case k =>
+    obtain rfl : k = 0 := by have hk1 : k < 1 := hk; omega
+    exact Or.inl rfl
+  all_goals first | (unfold Ledger; decide +kernel) | inv_decide
+
+/-- The control: the tree member's clear now owes `m`'s start to the fact (`memberStarts`), and the ledger holds. -/
+theorem treeClear_route_owed : memberStarts tcAfter = [("m", 1)] ∧ Ledger (memberStarts tcAfter) tcAfter := by
+  refine ⟨?_, ?_⟩
+  · unfold memberStarts; decide +kernel
+  · unfold Ledger memberStarts; decide +kernel
+
+/-- `w` implements; its one step. -/
+def implI : LineStep :=
+  { (default : LineStep) with phase := Implementing, role := Implementer, claim := "i", implements := true }
+
+/-- The start of `w`'s step, as the engine hands it and as its held start keeps it. -/
+def raStart : Owe :=
+  { (default : Owe) with claim := "i", role := Implementer, task := "w", place := 1, phase := Implementing }
+
+/-- The core's held start of `raStart` (episode 1) in generation 3. -/
+def raHeld : AgentWaiter :=
+  { generation := 3, task := "w", place := 1, role := Implementer, claim := "i", agent := "", claimAgent := "i",
+    since := 100, episode := 1, childrenHeld := false, start := raStart }
+
+/-- `w` waits for its agent on `raHeld` (M2), an agent no running step holds; no owe, no open run. -/
+def raBefore : State :=
+  { (default : State) with
+    issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect",
+    pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h1" },
+    tasks := [{ (default : Task) with
+      id := "w", line := [implI], «at» := 1, state := TaskRunning, wait := WaitAgent }],
+    agentWaiters := [raHeld], lastEffect := 2, runningAgentsKnown := true }
+
+/-- The orphan's re-admission into generation 4 that carries its run: `w` where it stood, its wait for its agent ended;
+the issue roots its own tree; no open run or owe to carry. -/
+def raAfter : State :=
+  { raBefore with
+    generation := 4, runs := [], told := [], tree := raBefore.issue,
+    tasks := raBefore.tasks.map fun t => { t with wait := if t.wait = WaitAgent then "" else t.wait } }
+
+/-- **The carrying re-admission broke the ledger when it left no start to its fact.** From `raBefore`, which keeps the
+invariant and `Kept`, the re-admission ends `w`'s wait for its agent: `w` stands idle at its step with no owe, no open
+run, no acceptance or merge, and has started, so the written state fails `Ledger []`. `EngineWrite.readmitCarried`
+now leaves each carried running task's start owed to its fact (`handOffs`, PR-9's core event), which exempts `w`, and
+the ledger holds. -/
+theorem readmitCarried_route_owed :
+    Inv raBefore ∧ Kept raBefore ∧ Contract raAfter ∧ NoHolds raAfter ∧ Occupants raAfter ∧ ¬ Ledger [] raAfter ∧
+      handOffs raAfter = [("w", 1)] ∧ Ledger (handOffs raAfter) raAfter := by
+  refine ⟨⟨⟨?_, ?_, ?_, ⟨fun _ => 0, ?_⟩, ?_⟩, ?_⟩, kept_empty rfl (by decide +kernel),
+    ⟨?_, ?_, ?_, ⟨fun _ => 0, ?_⟩, ?_⟩, ?_, ?_, ?_, ?_, ?_⟩ <;>
+    first | (unfold handOffs; decide +kernel) | (unfold Ledger handOffs; decide +kernel) | (unfold Ledger; decide +kernel) |
+      inv_decide
+
 end Writes.ReviewRoutes
 
 /--
@@ -1674,6 +2817,42 @@ info: 'Workflow.Progress.Writes.ReviewRoutes.handoff_route_refutes' depends on a
 #guard_msgs in #print axioms Writes.moves_reviewHandler
 /-- info: 'Workflow.Progress.Writes.moves_roundSettle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Writes.moves_roundSettle
+/--
+info: 'Workflow.Progress.Writes.ReviewRoutes.gitHub_route_breaks' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Writes.ReviewRoutes.gitHub_route_breaks
+/-- info: 'Workflow.Progress.Writes.ReviewRoutes.gitHub_route_refused' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Writes.ReviewRoutes.gitHub_route_refused
+/--
+info: 'Workflow.Progress.Writes.ReviewRoutes.runStarted_route_breaks' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms Writes.ReviewRoutes.runStarted_route_breaks
+/-- info: 'Workflow.Progress.Writes.ReviewRoutes.runStarted_route_refused' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Writes.ReviewRoutes.runStarted_route_refused
+/--
+info: 'Workflow.Progress.Writes.ReviewRoutes.replan_route_breaks' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Writes.ReviewRoutes.replan_route_breaks
+/-- info: 'Workflow.Progress.Writes.ReviewRoutes.replan_route_refused' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Writes.ReviewRoutes.replan_route_refused
+/--
+info: 'Workflow.Progress.Writes.ReviewRoutes.treeClear_route_breaks' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms Writes.ReviewRoutes.treeClear_route_breaks
+/--
+info: 'Workflow.Progress.Writes.ReviewRoutes.treeClear_route_owed' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Writes.ReviewRoutes.treeClear_route_owed
+/--
+info: 'Workflow.Progress.Writes.ReviewRoutes.readmitCarried_route_owed' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms Writes.ReviewRoutes.readmitCarried_route_owed
 
 end Progress
 end Workflow

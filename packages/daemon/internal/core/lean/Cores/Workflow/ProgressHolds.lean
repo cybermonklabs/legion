@@ -32,19 +32,18 @@ the old reading and the new.
   children stays held after every fact (`agentWaitReady`, `Step.lean:163-164`), yet M2 holds of it, since no occupant
   and no earlier held start holds its agent: `agent_held_moves`; control `agent_free_control`. What refutes this hold
   is the no-obsolete-hold invariant (draft section 8): the start is held, and its agent does no other step.
-- (6) A held start held by children (`AgentWaiter.childrenHeld`, R29): `stale_children_excluded`, control
-  `stale_free_control`. Code reading, not proved here: such a start is valid only while its task waits for its agent at
-  its place in its generation, and then `Ledger []` gives the task a valid held start that children do not hold, with
-  the same task, place and generation. The two stay valid together through every act but a re-admission, and the copy's
-  reads (`agentWaitReady`, `agentBusyUnder`, `awaitAgent`, `mootAgentTask`) decide as if only the second stood. A
-  re-admission into the generation of a stored start held by children makes that start the task's only current one
-  (Go's re-admission enters `Generation + 1`, `admit/admit.go:2303`, but neither `Contract` nor `Readmitted` says that
-  no start of a later generation is stored). The hand-off of the task's start then meets `EventOK` and changes nothing:
-  its loop meets that start, valid (it reads no `childrenHeld`), before the free branch that ends the wait (LEGION's
-  rule of 2026-12-18 08:34Z). The close does not release it, and the task has no next move. Until that rule the
-  hand-off also failed the exclusion `HandOffNotStale`, so this file said (6) gave no counterexample of the statement;
-  with that exclusion gone, `NoHolds`' part `childrenHeld = false` is what excludes the fact. What refutes this hold is
-  the no-obsolete-hold invariant.
+- (6) A held start held by children (`AgentWaiter.childrenHeld`, R29): no progress counterexample. Code reading, not
+  proved here: such a start is valid only while its task waits for its agent at its place in its generation, and then
+  `Ledger []` gives the task a valid held start that children do not hold, with the same task, place and generation.
+  The two stay valid together through every act but a re-admission, and the copy's reads (`agentWaitReady`,
+  `agentBusyUnder`, `awaitAgent`, `mootAgentTask`) decide as if only the second stood. This file's route was a
+  re-admission into the generation of a stored start held by children, which left that start the task's only current
+  one, the task still waiting for its agent, with no next move (`stale_children_excluded`). The engine's re-admission
+  (`EngineWrite.readmitCarried`) ends a wait for an agent (`CarryPlan`, `record/plan.go:1579-1583`), so after it the
+  start held by children is superseded (`invalidAgentWait`), the hand-off owes the task's start and the close
+  withdraws both held starts: the same fact from `staleChildren` leaves the task M1 (`stale_children_moves`), as from
+  `staleFree` (`stale_free_control`), and `stale_children_excluded` was deleted. `NoHolds`' part `childrenHeld = false`
+  still excludes the write; what refutes this hold is the no-obsolete-hold invariant.
 -/
 
 namespace Workflow
@@ -72,7 +71,8 @@ instance (P : List (String × Int64)) (s : State) : Decidable (Ledger P s) := by
 instance (s : State) : Decidable (Occupants s) := by unfold Occupants; infer_instance
 instance (s : State) : Decidable (NoHolds s) := by unfold NoHolds; infer_instance
 instance (s : State) (t : Task) : Decidable (OpenTask s t) := by unfold OpenTask; infer_instance
-instance (s s' : State) : Decidable (Readmitted s s') := by unfold Readmitted; infer_instance
+instance (rs rs' : List OpenRun) : Decidable (OpenRunsRemapped rs rs') := by unfold OpenRunsRemapped; infer_instance
+instance (rows rows' : List Row) : Decidable (RowsCarried rows rows') := by unfold RowsCarried; infer_instance
 
 /-- `Contract` of a concrete state whose tasks need nothing: the needs are acyclic under the rank 0, and every other part
 is decided. -/
@@ -393,6 +393,11 @@ theorem running_unheld {t : Task} (h : t.state = TaskRunning) : Unheld t := by
   rw [h]
   decide
 
+theorem passed_unheld {t : Task} (h : t.state = TaskPassed) : Unheld t := by
+  unfold Unheld
+  rw [h]
+  decide
+
 /-- `Ledger []` already excludes every held task: a task carries a state the core writes, running, passed, verifying
 or done. So no state meeting `Ledger []` fails `NoHolds` in its `held`, `held_for_children` or `awaiting_children`
 part. -/
@@ -410,46 +415,90 @@ theorem unheld_moved {a : Bool} {t' t : Task} (hm : Writes.MovedTask a t' t) (hu
   · exact running_unheld hS.1.1
 
 /-- No engine write from a state that keeps the invariant within a fact puts a task in a held state: each keeps every
-task's state, moves one task to running or to verifying or done, or (a fresh re-admission) leaves every task running at
-place 0; the review handler and the settle of a review round leave each task as it was, settled or running
-(`Writes.moves_reviewHandler`, `Writes.moves_roundSettle`, `unheld_moved`). -/
+task's state, moves one task to running, passed, verifying or done, or leaves its new tasks running or done (a new
+generation, a version of the plan, the default plan); the review handler and the settle of a review round leave each
+task as it was, settled or running (`Writes.moves_reviewHandler`, `Writes.moves_roundSettle`, `unheld_moved`). -/
 theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw : EngineWrite s s' Q R)
     (hI : InvAt P s) : ∀ t ∈ s'.tasks, Unheld t := by
   have h : ∀ t ∈ s.tasks, Unheld t := fun t ht =>
     ⟨(hI.2.1.2.2.2.2.1 t ht).1, (hI.2.1.2.2.2.2.1 t ht).2.1, (hI.2.1.2.2.2.2.1 t ht).2.2.1⟩
+  have hone : ∀ (i : Nat) (x : Task), x.state = (s.tasks.getD i default).state → ∀ t ∈ (withTask s i x).tasks,
+      Unheld t := fun i _ hx => unheld_set h (unheld_of_state hx (unheld_getD h i))
   cases hw with
-  | readAnswer i inputs _ _ _ => exact unheld_set h (unheld_of_state rfl (unheld_getD h i))
-  | joinAnswer i head inputs _ => exact unheld_set h (unheld_of_state rfl (unheld_getD h i))
-  | startRun r _ _ => exact h
-  | runEnd r _ _ => exact h
-  | gitHub pr linked rows tasks hg =>
-    refine unheld_pointwise h hg.2.2.2.1 fun k hk => ?_
-    have he := congrArg Task.state (hg.2.2.2.2 k hk).1
+  | readAnswer i => exact hone i _ (by rfl)
+  | joinAnswer i => exact hone i _ (by rfl)
+  | passHead i => exact hone i _ (by rfl)
+  | joinAgain i => exact hone i _ (by rfl)
+  | joinUnqueue i => exact hone i _ (by rfl)
+  | waitAttest i => exact hone i _ (by rfl)
+  | readyJoin i =>
+    rw [joinStart, (Writes.clearHandoff_frame _ i).2]
+    exact hone i _ (by rfl)
+  | endTasks ts hlen ht =>
+    intro t htm
+    obtain ⟨k, hk, rfl⟩ := Writes.mem_getD (show t ∈ ts from htm)
+    rw [ht k (hlen ▸ hk)]
+    by_cases hf : Finished (taskAt s k) = true
+    · rw [if_pos hf]
+      exact unheld_of_state rfl (h (taskAt s k) (Writes.getD_mem (hlen ▸ hk)))
+    · rw [if_neg hf]
+      refine isDone_unheld ?_
+      show isDone { taskAt s k with state := TaskDone, wait := "" } = true
+      simp [isDone]
+  | gitHub s' _ hg =>
+    refine unheld_pointwise h hg.2.2.1 fun k hk => ?_
+    have he := congrArg Task.state (hg.2.2.2.1 k (hg.2.2.1 ▸ hk)).1
     exact he
-  | snapshot ra _ => exact h
-  | readmit s' hr =>
-    refine unheld_pointwise h hr.2.2.1 fun k hk => ?_
-    have he := hr.2.2.2.1 k (hr.2.2.1 ▸ hk)
-    dsimp only at he
-    have he' := congrArg Task.state he
-    exact he'
-  | readmitFresh s' hr =>
-    intro t ht
-    obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem ht
-    have he := hr.2.2.2.1 k (hr.2.2.1 ▸ hk)
-    dsimp only at he
-    have hu := he.2.2.2.1
-    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hk, Option.getD_some] at hu
-    exact running_unheld hu.1
   | ancestry tasks ha =>
     refine unheld_pointwise h ha.1 fun k hk => ?_
     have he := congrArg Task.state (ha.2 k hk).1
     exact he
-  | engineMove i t _ _ _ hf =>
-    rcases hf with ⟨hf, _⟩ | ⟨hr, _⟩
+  | engineMove i t merger ra _ _ _ _ _ _ _ hcase =>
+    show ∀ u ∈ (moveWrite s i t merger).tasks, Unheld u
+    rw [(Writes.moveWrite_frame s i t merger).2]
+    rcases hcase with ⟨hf, _⟩ | ⟨hr, _⟩ | ⟨hp, _⟩
     · exact unheld_set h (isDone_unheld hf)
     · exact unheld_set h (running_unheld hr)
-  | wanted out => exact h
+    · exact unheld_set h (passed_unheld hp)
+  | runStarted tasks _ hlen ht =>
+    refine unheld_pointwise h hlen fun k hk => ?_
+    have he := congrArg Task.state (ht k (hlen ▸ hk)).1
+    exact he
+  | replan tasks rows planRoles _ hstart hnew hnd =>
+    intro t' ht'
+    by_cases hex : ∃ t ∈ s.tasks, t.id = t'.id ∧ ¬ Unstarted t
+    · obtain ⟨t, ht, hid, hnu⟩ := hex
+      obtain ⟨t'', ht'', he, -, -, -⟩ := hstart t ht hnu
+      have hid'' : t'.id = t''.id := hid.symm.trans (congrArg Task.id he).symm
+      have heq : t' = t'' := C5Frames.eq_of_ids_nodup hnd ht' ht'' hid''
+      subst heq
+      exact unheld_of_state (congrArg Task.state he) (h t ht)
+    · exact running_unheld (hnew t' ht' fun t ht hid => Classical.byContradiction fun hnu => hex ⟨t, ht, hid, hnu⟩).1
+  | newRun s' st a line rs _ htasks hcase =>
+    intro t ht
+    rw [htasks, List.mem_singleton] at ht
+    subst ht
+    rcases hcase with ⟨rfl, -⟩ | ⟨rfl, -⟩
+    · exact running_unheld rfl
+    · refine isDone_unheld ?_
+      show isDone (noPlanTask TaskDone a line) = true
+      simp [isDone, noPlanTask]
+  | readmitCarried s' rs _ _ hlen htasks =>
+    refine unheld_pointwise h hlen fun k hk => ?_
+    have he := congrArg Task.state (htasks k (hlen ▸ hk))
+    exact he
+  | treeClear s' _ _ _ _ _ hlen hpull =>
+    refine unheld_pointwise h hlen fun k hk => ?_
+    rcases hpull k (hlen ▸ hk) with he | ⟨-, he⟩
+    · have h2 := congrArg Task.state he
+      exact h2
+    · have h2 := congrArg Task.state he
+      exact h2
+  | defaultPlanAtClose =>
+    intro t ht
+    rw [List.mem_singleton] at ht
+    subst ht
+    exact running_unheld rfl
   | reviewHandler «at» v hl =>
     intro t' ht'
     obtain ⟨t, ht, hm⟩ := (Writes.moves_reviewHandler hI.1.1.2.2 hl).mem ht'
@@ -458,6 +507,7 @@ theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw :
     intro t' ht'
     obtain ⟨t, ht, hm⟩ := (Writes.moves_roundSettle hI.1.1.2.2 hl).mem ht'
     exact unheld_moved hm (h t ht)
+  | _ => exact h
 
 /-- A review step that attests nothing (the retro after it is `retroStep`). -/
 def reviewPlain : LineStep :=
@@ -488,7 +538,8 @@ theorem review_holds_none :
       (handedOff reviewBeneath (Workflow.reviewHandler reviewBeneath 300 approval).1) [] ∧
     ((Workflow.reviewHandler reviewBeneath 300 approval).1.tasks.getD 0 default).«at» = 2 ∧
     ((Workflow.reviewHandler reviewBeneath 300 approval).1.tasks.getD 0 default).state = TaskRunning := by
-  refine ⟨?_, by decide +kernel, EngineWrite.reviewHandler _ _ _ (by decide +kernel), by decide +kernel,
+  refine ⟨?_, by decide +kernel, EngineWrite.reviewHandler _ _ _ (by decide +kernel)
+    (by unfold RoundFresh; dsimp only; intro h; exact absurd h (by decide +kernel)), by decide +kernel,
     by decide +kernel⟩
   intro t ht
   simp only [reviewBeneath, List.mem_singleton] at ht
@@ -583,8 +634,14 @@ def staleChildren : State := { waitingAgent with agentWaiters := [heldStart, sta
 /-- (6)'s control: `staleChildren` with the stale held start not held by children. -/
 def staleFree : State := { waitingAgent with agentWaiters := [heldStart, { staleHeld with childrenHeld := false }] }
 
-/-- The re-admission of `s` into generation 4 (`Generation + 1`). -/
-def readmitted (s : State) : State := { s with generation := 4, runs := [] }
+/-- The re-admission of `s` into generation 4 that carries its run (`EngineWrite.readmitCarried`; Go's re-admission
+enters `Generation + 1`, `admit/admit.go:2303`): each task where it stood, a wait for its agent ended (`CarryPlan`,
+`record/plan.go:1579-1583`); the issue roots its own tree; no run or told mark of generation 3 (`s` holds no open run
+and no owe to carry). -/
+def readmitted (s : State) : State :=
+  { s with
+    generation := 4, runs := [], told := [], tree := s.issue,
+    tasks := s.tasks.map fun t => { t with wait := if t.wait = WaitAgent then "" else t.wait } }
 
 /-- The hand-off of task `a`'s start, which the re-admission leaves owed. -/
 def handOff : Event := NewAwaitAgent 250 implStart
@@ -592,49 +649,41 @@ def handOff : Event := NewAwaitAgent 250 implStart
 /-- The fact of (6): the re-admission into generation 4, then the hand-off; the close at 300. -/
 def readmitFact (s : State) : List Act := [.write (readmitted s), .event handOff]
 
-/-- (6)'s control: from `staleFree`, which keeps the invariant, the re-admission makes the second held start current;
-the hand-off changes nothing (a valid held start of the task stands); the close withdraws the first (`moot`,
-`run_end`) and releases the second (`close`, `started`), owing task `a`'s start. Task `a` has M1. -/
+theorem readmit_free : EngineWrite staleFree (readmitted staleFree) (handOffs (readmitted staleFree)) [] :=
+  EngineWrite.readmitCarried staleFree (readmitted staleFree) staleFree.openRuns (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)
+
+theorem readmit_children :
+    EngineWrite staleChildren (readmitted staleChildren) (handOffs (readmitted staleChildren)) [] :=
+  EngineWrite.readmitCarried staleChildren (readmitted staleChildren) staleChildren.openRuns (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)
+
+/-- (6)'s control: from `staleFree`, which keeps the invariant, the re-admission ends task `a`'s wait for its agent; the
+hand-off owes its start; the close withdraws both held starts. Task `a` has M1. -/
 theorem stale_free_control :
     Inv staleFree ∧ FactActs step 300 [] staleFree [] (readmitFact staleFree) ∧
     ∀ reaches, Progressing reaches (factOf step staleFree (readmitFact staleFree) 300 []) := by
   refine ⟨by inv_dec, ?_, fun reaches => ?_⟩
   · simp only [readmitFact, FactActs, ActsOK, CloseOK, true_and]
-    exact ⟨handOffs (readmitted staleFree), [], EngineWrite.readmit _ _ (by decide +kernel), by contract_dec,
+    exact ⟨handOffs (readmitted staleFree), [], readmit_free, by contract_dec,
       by decide +kernel, by decide +kernel, by decide +kernel⟩
   · exact progressing_one (by decide +kernel) (NextMove.owed (by decide +kernel) (by decide +kernel))
 
-/-- (6), excluded by `NoHolds` alone (its part `∀ w ∈ s.agentWaiters, w.childrenHeld = false`): from `staleChildren`,
-which meets `Contract`, `Ledger []` and `Occupants` and fails `NoHolds` in that part only (`staleFree`, the same state
-with the second held start not held by children, meets `Inv`), the fact meets every contract of `FactActs` but the
-write's `NoHolds`. The re-admission into generation 4 is an `EngineWrite` after which `Contract` and `Occupants` hold
-and the held start held by children is the only current start of task `a`, whose start it leaves to be handed. The
-hand-off meets `EventOK` (its start matches the step, and the id allocator has room) and mints nothing; its loop meets
-the held start held by children, valid in generation 4 (the loop reads no `childrenHeld`), so it changes nothing and
-LEGION's rule (the free branch ends the wait) is not reached. The close meets `CloseOK`: it withdraws the first held
-start (`moot`, `run_end`) and does not release the second (`agentWaitReady` is false for a held start held by
-children). Task `a` waits for its agent with no held start M2 can read: no next move. Until 2026-12-18 the hand-off
-failed the exclusion `HandOffNotStale` too; with that exclusion gone, `NoHolds` is what excludes this fact. -/
-theorem stale_children_excluded :
+/-- (6) now moves: the same fact from `staleChildren` (which meets `Contract`, `Ledger []` and `Occupants` and fails
+`NoHolds` in its part `∀ w ∈ s.agentWaiters, w.childrenHeld = false` alone), the re-admission written as the engine
+writes it, leaves task `a` its owed start (M1): the re-admission ends the task's wait for its agent, so the held start
+held by children is superseded (`invalidAgentWait`), the hand-off owes the start and the close withdraws both held
+starts. The write still fails `NoHolds` in that part. -/
+theorem stale_children_moves :
     Contract staleChildren ∧ Ledger [] staleChildren ∧ Occupants staleChildren ∧ ¬ NoHolds staleChildren ∧
-    staleChildren = { staleFree with agentWaiters := [heldStart, staleHeld] } ∧
     EngineWrite staleChildren (readmitted staleChildren) (handOffs (readmitted staleChildren)) [] ∧
-    handOffs (readmitted staleChildren) = [("a", 1)] ∧
-    Contract (readmitted staleChildren) ∧ Occupants (readmitted staleChildren) ∧
     ¬ NoHolds (readmitted staleChildren) ∧
-    EventOK (readmitted staleChildren) handOff ∧ IdsPositive (step (readmitted staleChildren) handOff).2 ∧
-    step (readmitted staleChildren) handOff = (readmitted staleChildren, []) ∧
-    pendAfter (handOffs (readmitted staleChildren)) handOff = [] ∧
-    CloseOK step 300 [] (step (readmitted staleChildren) handOff).1 ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step staleChildren (readmitFact staleChildren) 300 []) := by
-  refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl,
-    EngineWrite.readmit _ _ (by decide +kernel), by decide +kernel, by contract_dec, by decide +kernel,
-    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, ?_,
-    fun reaches => ?_⟩
-  · simp only [CloseOK, ActsOK]
-    decide +kernel
-  exact not_progressing (by decide +kernel) (by decide +kernel)
-    (waiting_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel))
+    ∀ reaches, Progressing reaches (factOf step staleChildren (readmitFact staleChildren) 300 []) := by
+  refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, readmit_children,
+    by decide +kernel, fun reaches => ?_⟩
+  exact progressing_one (by decide +kernel) (NextMove.owed (by decide +kernel) (by decide +kernel))
 
 /-! ## The axioms check -/
 
@@ -668,8 +717,8 @@ theorem stale_children_excluded :
 #guard_msgs in #print axioms agent_held_moves
 /-- info: 'Workflow.Progress.Holds.stale_free_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms stale_free_control
-/-- info: 'Workflow.Progress.Holds.stale_children_excluded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms stale_children_excluded
+/-- info: 'Workflow.Progress.Holds.stale_children_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms stale_children_moves
 
 end Holds
 end Progress
