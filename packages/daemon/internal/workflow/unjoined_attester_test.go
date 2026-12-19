@@ -1,0 +1,146 @@
+package workflow
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+// INFRA-6532, the two engine-path contracts the Lean copy's JoinedHeadKept reads (Fact.lean's
+// EngineWrite.engineMove and AttestsAnInput, ProgressProof 2026-12-19). A request for changes at an
+// attester's first join leaves the attester X, which implements nothing, waiting for its
+// attestation with no joined head (ProgressJoinedHead.lean's fj_moves; ClassifyJoinWait's case
+// (iii)). The copy assumes that no transition moves such a task but the review handler's, and that
+// the handler's task attests an input at its place. These tests hold Go to both on that state.
+
+// unjoinedAttester is an attesting plan of two tasks: A implements; X implements nothing, needs A,
+// and its line is a review step, which attests, then the owner's acceptance. A passes, X waits for
+// its first join with no joined head, and a maintainer's request for changes of X's pull request at
+// A's head sends A back and leaves X waiting for its attestation, still with no joined head.
+type unjoinedAttester struct {
+	f   *attestationFixture
+	key string
+	x   record.PlanTask
+}
+
+func newUnjoinedAttester(t *testing.T) unjoinedAttester {
+	t.Helper()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "x", steps: []string{"reviewer", "acceptance:owner"}, agents: []claim.Agent{"rev-x", "owner"}, needs: []string{"a"}, state: record.TaskWaiting})
+	key := f.issue.Key
+	// No path writes a joined head before a first join; newAttestationFixture writes one for every task.
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		return record.NewStore().SetJoinedHeads(t.Context(), tx, key, 1, "x", "", nil)
+	})
+	mustTake(t, "A's implementation", f.complete("a", claim.RoleImplementer, "impl-a", "", "a-report"))
+	a1 := tasksOf(t, f.pool, f.engine, key)["a"].PassedHead
+	pullX := f.pulls["x"]
+	pullX.HeadSHA = a1
+	seedPR(t, f.pool, pullX)
+	before := tasksOf(t, f.pool, f.engine, key)["x"]
+	if a1 == "" || before.State != record.TaskRunning || before.Place != stepPlace(1) || before.StepWait != record.StepWaitJoin ||
+		before.JoinedHead != "" {
+		t.Fatalf("setup: X before the review = state %s, place %+v, wait %q, joined head %q; want it running at %+v, waiting for its first join with no joined head",
+			before.State, before.Place, before.StepWait, before.JoinedHead, stepPlace(1))
+	}
+	review := intake.PullRequestReview{Repo: pullX.Repo, Number: pullX.Number, ID: 1, SubmittedAt: stepClock.Add(time.Hour),
+		State: "changes_requested", CommitID: a1, HeadSHA: a1, Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}
+	bootBefore(t, f.pool, f.engine)
+	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(f.pool), "api", "review-x", review, f.engine, admissionStub{}); err != nil {
+		t.Fatalf("the request for changes: %v", err)
+	}
+	x := tasksOf(t, f.pool, f.engine, key)["x"]
+	if x.State != record.TaskRunning || x.Place != stepPlace(1) || x.StepWait != record.StepWaitAttestation || x.JoinedHead != "" {
+		t.Fatalf("setup: X after the request for changes = state %s, place %+v, wait %q, joined head %q; want it running at %+v, waiting for its attestation with no joined head",
+			x.State, x.Place, x.StepWait, x.JoinedHead, stepPlace(1))
+	}
+	return unjoinedAttester{f: f, key: key, x: x}
+}
+
+// unmoved fails the test unless X stands as the request for changes left it.
+func (u unjoinedAttester) unmoved(t *testing.T, after string) {
+	t.Helper()
+	x := tasksOf(t, u.f.pool, u.f.engine, u.key)["x"]
+	if x.State != u.x.State || x.Place != u.x.Place || x.StepWait != u.x.StepWait || x.JoinedHead != u.x.JoinedHead {
+		t.Errorf("X after %s = state %s, place %+v, wait %q, joined head %q; want it as the request for changes left it: state %s, place %+v, wait %q, joined head %q",
+			after, x.State, x.Place, x.StepWait, x.JoinedHead, u.x.State, u.x.Place, u.x.StepWait, u.x.JoinedHead)
+	}
+}
+
+// Fact.lean's EngineWrite.engineMove contract: no transition moves a task that implements nothing and
+// waits for its attestation with no joined head, but the review handler's (EngineWrite.reviewHandler).
+// Of the transition's other triggers, the owner's sign-off takes only a task at accepting and the
+// backward move serves only an earlier place: X stands at its first step, a review, so both are
+// refused and X stays. The merge's take moves only a task at its merge, which X is not.
+func TestNoTransitionMovesAnUnjoinedTaskWaitingForAttestation(t *testing.T) {
+	t.Parallel()
+	t.Run("the owner's sign-off", func(t *testing.T) {
+		t.Parallel()
+		u := newUnjoinedAttester(t)
+		var entry record.StepEntry
+		seedRecord(t, u.f.pool, func(tx pgx.Tx) (err error) {
+			entry, err = u.f.engine.store.OpenStep(t.Context(), tx, u.key, u.f.issue.Generation, "")
+			return err
+		})
+		apply := applyFactsRaw(t, u.f.pool, u.f.engine)
+		result := apply("sign-off-x", intake.SignOff{Issue: u.key, By: claim.Token(treeRoleToken(t, u.key, claim.RoleArchitect)),
+			Generation: u.f.issue.Generation, Entry: entry, Task: "x"})
+		t.Logf("the sign-off of X at the run that stands (%+v): refusal %+v", entry, result.Refusal)
+		if result.Refusal == nil {
+			t.Errorf("the sign-off of X, at its review = %+v; want it refused: X stands at no acceptance", result)
+		}
+		u.unmoved(t, "the sign-off")
+	})
+	t.Run("the reviewer's move back", func(t *testing.T) {
+		t.Parallel()
+		u := newUnjoinedAttester(t)
+		apply := applyFactsRaw(t, u.f.pool, u.f.engine)
+		result := apply("back-x", intake.BackwardMove{Issue: u.key, Requester: claim.RoleReviewer, To: phase.Implementing,
+			Reason: "the change misses a case", Task: "x"})
+		t.Logf("the move back of X: refusal %+v", result.Refusal)
+		if refusalCode(result) != "BACKWARD_REFUSED" {
+			t.Errorf("the move back of X from its first step = %+v; want BACKWARD_REFUSED: X has no earlier place", result.Refusal)
+		}
+		u.unmoved(t, "the move back")
+	})
+}
+
+// Fact.lean's AttestsAnInput contract: the task the review handler reviews, where it implements nothing
+// on a plan that attests, attests an input at its place. X's review step attests (record.AttestingStep)
+// and X reads A, which implements, so X's attested inputs at its place hold A.
+func TestReviewedTaskWithNoImplementerAttestsAnInput(t *testing.T) {
+	t.Parallel()
+	u := newUnjoinedAttester(t)
+	var stored *record.StoredPlan
+	seedRecord(t, u.f.pool, func(tx pgx.Tx) (err error) {
+		stored, err = record.NewStore().Plan(t.Context(), tx, u.key, u.f.issue.Generation)
+		return err
+	})
+	if stored.Implements("x") {
+		t.Fatal("setup: X implements, want a task with no implementer")
+	}
+	step, ok := record.StepAt(stored.Steps["x"], u.x.Place)
+	if !ok || !record.AttestingStep(step) {
+		t.Fatalf("X's step at %+v = %+v (found %t); want a review step that attests", u.x.Place, step, ok)
+	}
+	inputs := stored.AttestedInputs("x", u.x.Place.Position)
+	t.Logf("X's attested inputs at %+v: %v", u.x.Place, inputs)
+	if len(inputs) == 0 {
+		t.Errorf("X's attested inputs at its review are empty; want A, the implementing task it reads")
+	}
+	// Control: the same reading answers empty where X stands at no attesting step: its acceptance, which
+	// record.AttestingStep excludes.
+	accept, ok := record.StepAt(stored.Steps["x"], stepPlace(2))
+	if empty := stored.AttestedInputs("x", 2); !ok || record.AttestingStep(accept) || len(empty) != 0 {
+		t.Errorf("control: X's acceptance %+v (found %t) attests %t with inputs %v; want a step that attests nothing",
+			accept, ok, record.AttestingStep(accept), empty)
+	}
+}

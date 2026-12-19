@@ -605,6 +605,7 @@ theorem acceptance_move (s : State) (i : Nat) (ph : String) (hi : i < s.tasks.le
     (fun h => absurd h (not_passed_of_running hidle.1))
     (Or.inr (Or.inl ⟨hrun, hidle.2, hst⟩)) (fun h => absurd h (by decide)) (Or.inl rfl) (fun _ => Or.inl rfl)
     (by show (s.tasks.getD i default).wait ≠ WaitJoin; rw [hidle.2]; decide)
+    (fun hw => absurd (hidle.2.symm.trans hw) (by decide))
   rw [ite_eq_right hnd] at hW
   have hW' : EngineWrite s s' (if ¬ (phaseAt t' = Merging ∧ s.pullRequest.state = PullRequestMerged ∧
       s.pullRequest.mergedIntoIssueBase = true) then [(t.id, t.«at» + 1)] else []) [] := by
@@ -788,7 +789,9 @@ place (`EngineWrite.engineMove`'s done branch, with the running steps kept and n
 that has started; the task moved is not finished (`hfin`, the guard). A finished task has recorded its head, so the
 contract asks it not empty: the heads' invariant gives it of the task before the move (`hG`, `Heads.Good`) where that
 task stood past its recording places (`hP`), and a head the move writes is not empty by its own premise. The moved
-task keeps its joined head or writes one (`hjh`), and waits for no join (`hwj`, the named gap of `engineMove`). -/
+task keeps its joined head or writes one (`hjh`), waits for no join (`hwj`, `engineMove`'s join-wait guard), and is no
+task that implements nothing waiting for its attestation with no joined head (`hwa`, `engineMove`'s engine-path
+contract). -/
 theorem engineMove_releases (s : State) (i : Nat) (t : Task) (hi : i < s.tasks.length)
     (ht : t = { taskAt s i with «at» := t.«at», state := t.state, wait := t.wait, pass := t.pass,
                                 passedHead := t.passedHead, joinedHead := t.joinedHead, joinUnqueued := false })
@@ -805,7 +808,9 @@ theorem engineMove_releases (s : State) (i : Nat) (t : Task) (hi : i < s.tasks.l
     (hd : isDone t = true) (hw : t.wait = "")
     (hjh : implements (s.tasks.getD i default) = false →
       t.joinedHead = (s.tasks.getD i default).joinedHead ∨ t.joinedHead ≠ "")
-    (hwj : (s.tasks.getD i default).wait ≠ WaitJoin) :
+    (hwj : (s.tasks.getD i default).wait ≠ WaitJoin)
+    (hwa : (s.tasks.getD i default).wait = WaitAttestation → implements (s.tasks.getD i default) = false →
+      (s.tasks.getD i default).joinedHead ≠ "") :
     EngineWrite s { moveWrite s i t false with runningAgents := s.runningAgents } []
       [((s.tasks.getD i default).id, (s.tasks.getD i default).«at»)] := by
   have hr : ¬ t.state = TaskRunning := by
@@ -820,7 +825,7 @@ theorem engineMove_releases (s : State) (i : Nat) (t : Task) (hi : i < s.tasks.l
   have h := EngineWrite.engineMove s i t false s.runningAgents hi ht hpass hhead hA hrec
     (fun hp => absurd hd (by unfold isDone; rw [hp]; decide)) (fun _ => hsU) (fun hU => absurd hU hsU) hfin
     (Or.inl ⟨hd, hw⟩)
-    (fun h => absurd h (by decide)) (Or.inl rfl) hjh hwj
+    (fun h => absurd h (by decide)) (Or.inl rfl) hjh hwj hwa
   rw [ite_eq_right (fun hc => hr hc.1), ite_eq_left hd] at h
   exact h
 
@@ -844,7 +849,8 @@ theorem closeHeld_releases (s : State) (i : Nat) (hi : i < s.tasks.length) (hw :
   refine ⟨engineMove_releases s i t' hi rfl (Or.inl rfl) (Or.inl rfl) (Or.inl (Int64.le_refl _))
       (hH.2.1 _ (getD_mem_of_lt hi)) hSt (Or.inr (Heads.pastRecord_merging hSt hph))
       (not_unstarted_of_phase hph (by decide)) (fun h => absurd h (not_passed_of_running hrun))
-      (by simp [t', isDone]) hw (fun _ => Or.inl rfl) (by rw [hw]; decide),
+      (by simp [t', isDone]) hw (fun _ => Or.inl rfl) (by rw [hw]; decide)
+      (fun h => absurd (hw.symm.trans h) (by decide)),
     finished_verifying rfl, ?_⟩
   show (moveWrite s i t' false).tasks.getD i default = t'
   rw [moveWrite_verifying (t := t') rfl]
@@ -935,7 +941,8 @@ theorem mergeQueued_releases (s : State) (i : Nat) (pr : PullRequest) (hi : i < 
       (hH.2.1 _ (getD_mem_of_lt hi)) (hS _ (getD_mem_of_lt hi))
       (Or.inr (Heads.pastRecord_merging (hS _ (getD_mem_of_lt hi)) hph))
       (not_unstarted_of_phase hph (by decide)) (fun h => absurd h (not_passed_of_running hidle.1))
-      (by simp [t', isDone]) hidle.2 (fun _ => Or.inl rfl) (by show (s.tasks.getD i default).wait ≠ WaitJoin; rw [hidle.2]; decide),
+      (by simp [t', isDone]) hidle.2 (fun _ => Or.inl rfl) (by show (s.tasks.getD i default).wait ≠ WaitJoin; rw [hidle.2]; decide)
+      (fun h => absurd (hidle.2.symm.trans h) (by decide)),
     finished_verifying rfl⟩
   unfold mergeTakes
   simp only [ne_eq, hnm, not_false_eq_true, hpr, hmib, and_self, ↓reduceIte]

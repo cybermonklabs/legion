@@ -535,6 +535,23 @@ def RoundFresh (s : State) (task : String) : Prop :=
       (evidenceOf s.evidence T.id T.id T.«at»).1.attempt = T.joinAttempt ∧
         (evidenceOf s.evidence T.id T.id T.«at»).1.entry ≤ (entryRun s.runs T.id (rolePlace T Reviewer) Reviewer).1.entry
 
+/-- **Engine-path contract (L), of the review handler's task** (ProgressProof 2026-12-19, for `JoinedHeadKept`): on a
+plan that attests, the task the handler reviews, where it implements nothing, attests an input at its place. Go's
+handler judges a round only of a task at its review (`settleReview`, `workflow/review.go:1737-1809`, on the engine's
+standing), a review step attests (`record.AttestingStep`, `record/attestations.go:17-19`), and a task with no
+implementer reads an implementing task (`noImplementer`, `plan/validate_steps.go:99-108`, the plan's needs acyclic),
+so its attested inputs (`AttestedInputs`, `record/attestations.go:67-82`) are not empty. The copy carries neither the
+step's attest flag of a review nor acyclic needs, so it is assumed here, not proved. With it, an approval moves no task
+that waits (`approveAttestation`'s wait refusal reads only a task with an attested input, `Review.lean:363-369`) and a
+rejection returns the work through the attestation wait (`engineReturnWork`). Its Go test is
+`TestReviewedTaskWithNoImplementerAttestsAnInput` (`workflow/unjoined_attester_test.go`); the route showing it
+matters is `JoinedHead.emptyAttestApprove_breaks` (`ProgressJoinedHead.lean`). -/
+def AttestsAnInput (s : State) (task : String) : Prop :=
+  let T := s.tasks.getD (taskIndex s.tasks task).1 default
+  s.attests = true → implements T = false → attestedInputs s T T.«at» ≠ []
+
+instance (s : State) (task : String) : Decidable (AttestsAnInput s task) := by unfold AttestsAnInput; infer_instance
+
 /-- **Named gap** (kind G, the #10082 finding of 2026-12-19, FactNext; LEGION to rule): the issue's tasks have ended:
 it is out of the workflow, a task verifying stands (the issue in verifying: Go's loader reads the done merging task as
 verifying, `corerun/workflowcore/line.go:213-216`, `record_holds.go:116-117`), or every task is done. Go accepts a
@@ -693,7 +710,17 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   `infra-6532/signoff-joined-head` c262bfa7: `SignOffRules.join_wait_refused`, `sign_off_rule`; the sign-off the copy
   moves stands with no wait, `signsOff_not_joining`). The review handler's triggers (2a), (2b) are `reviewHandler`'s.
   The route showing the move out of a join wait breaks `JoinedHeadKept` is `JoinedHead.joinWaitMove_breaks`
-  (`ProgressJoinedHead.lean`). -/
+  (`ProgressJoinedHead.lean`). **Engine-path contract (L): it moves no task that implements nothing and waits for its
+  attestation with no joined head** (the wait a request for changes leaves on a task waiting for its first join,
+  `JoinedHead.fj_moves`, until the settle rejoins it, `FirstJoinRules.fj_settle_rejoins`). Go has no guard for it
+  (`engine_transition.go:136` only skips the head writes of a move from an attestation wait); it is reachability: of
+  the four triggers of `transition`, the owner's sign-off (`engine_acceptance.go:320`) takes only a task at accepting
+  (`:272-278`) and an acceptance never attests (`record/attestations.go:17-19`), so no attestation wait stands there;
+  the backward move (`engine_backward.go:226`) serves only an earlier place (`:135-163`), and this wait stands at the
+  task's first step place, the join's start (`line.go:532-546`); the merge's take (`pullrequest.go:1556`) moves only a
+  task at its merge, to verifying or done; the review handler (`review.go:1766, 1775`) is `reviewHandler`. Its Go test
+  is `TestNoTransitionMovesAnUnjoinedTaskWaitingForAttestation` (`workflow/unjoined_attester_test.go`); the route
+  showing it matters is `JoinedHead.attestWaitMove_breaks` (`ProgressJoinedHead.lean`). -/
   | engineMove (s : State) (i : Nat) (t : Task) (merger : Bool) (ra : List AgentOccupant) : i < s.tasks.length →
       t = { taskAt s i with «at» := t.«at», state := t.state, wait := t.wait, pass := t.pass,
                             passedHead := t.passedHead, joinedHead := t.joinedHead, joinUnqueued := false } →
@@ -718,6 +745,7 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
       Snap (moveWrite s i t merger) ra s.runningAgents →
       (implements (taskAt s i) = false → t.joinedHead = (taskAt s i).joinedHead ∨ t.joinedHead ≠ "") →
       (taskAt s i).wait ≠ WaitJoin →
+      ((taskAt s i).wait = WaitAttestation → implements (taskAt s i) = false → (taskAt s i).joinedHead ≠ "") →
       EngineWrite s { moveWrite s i t merger with runningAgents := ra }
         (if t.state = TaskRunning ∧ ¬ (phaseAt t = Merging ∧ s.pullRequest.state = PullRequestMerged ∧
             s.pullRequest.mergedIntoIssueBase = true) then [(t.id, t.«at»)] else [])
@@ -764,21 +792,25 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   carry.go:818-831`). Pending with LEGION: an approval after such a rejoin may pass the task on its reviewer's
   pre-rejoin report, which `carry.go:818-831` keeps. An approval moves no task that waits (trigger (2b), UNREACHABLE:
   `approveAttestation` answers false while any wait stands, Go `attestation.go:177`, the copy's `Review.lean`
-  `approveAttestation`). A request for changes on a task that waits for its first join, with no run of its own, is
-  applied as Go applies it (ClassifyJoinWait's case (iii), SHARED): it moves the task to its attestation wait with no
-  joined head (`JoinedHead.fj_moves`, `ProgressJoinedHead.lean`; Go's `entryRunIn` gives the zero run,
-  `engine_workers.go:201-210`), and once its inputs pass again the core's settle rejoins it (LEGION 2026-12-19
-  11:30:16Z, option (a): `SettleAttest.unjoined_rejoins`, `FirstJoinRules.fj_settle_rejoins`;
-  `Faults/FirstJoinStalls.lean` plants the skip before the ruling). -/
+  `approveAttestation`, where the task attests an input: `AttestsAnInput`). A request for changes on a task that waits
+  for its first join, with no run of its own, is applied as Go applies it (ClassifyJoinWait's case (iii), SHARED): it
+  moves the task to its attestation wait with no joined head (`JoinedHead.fj_moves`, `ProgressJoinedHead.lean`; Go's
+  `entryRunIn` gives the zero run, `engine_workers.go:201-210`), and once its inputs pass again the core's settle
+  rejoins it (LEGION 2026-12-19 11:30:16Z, option (a): `SettleAttest.unjoined_rejoins`,
+  `FirstJoinRules.fj_settle_rejoins`; `Faults/FirstJoinStalls.lean` plants the skip before the ruling).
+  **Engine-path contract (L): the reviewed task, where it implements nothing on a plan that attests, attests an input
+  at its place (`AttestsAnInput`).** -/
   | reviewHandler (s : State) («at» : Core.Time) (v : ReviewFact) :
       LoadedState (s.tasks.getD (taskIndex s.tasks v.task).1 default) → RoundFresh s v.task →
+      AttestsAnInput s v.task →
       EngineWrite s (Workflow.reviewHandler s «at» v).1 (handedOff s (Workflow.reviewHandler s «at» v).1) []
   /-- The engine's settle of a task's review round on the row the record holds (`roundSettle`): the task's state is
   one the loader gives (`LoadedState`), and the starts it hands off are left owed to the fact (`handedOff`). As
   `reviewHandler`: a request for changes on a task that waits for its first join is applied as Go applies it, and the
-  settle rejoins the task once its inputs pass again. -/
+  settle rejoins the task once its inputs pass again; the task, where it implements nothing on a plan that attests,
+  attests an input at its place (`AttestsAnInput`). -/
   | roundSettle (s : State) («at» : Core.Time) (task : String) (before : Round) (said : String) (answered : Bool) :
-      LoadedState (s.tasks.getD (taskIndex s.tasks task).1 default) → RoundFresh s task →
+      LoadedState (s.tasks.getD (taskIndex s.tasks task).1 default) → RoundFresh s task → AttestsAnInput s task →
       EngineWrite s (roundSettle s «at» task before said answered).1
         (handedOff s (roundSettle s «at» task before said answered).1) []
   /-- G1. The issue marked moved (`record.MarkIssueMoved`, `record/store_issue_writes.go:184-191`, `where moved_at <=
@@ -1154,7 +1186,7 @@ theorem readyWrite_engineMove (s : State) (i : Nat) (hi : i < s.tasks.length)
         ((taskAt s i).state == TaskVerifying || (taskAt s i).state == TaskDone) = true)
       rw [hU.1]; decide))
     (Or.inr (Or.inl ⟨hU.1, hU.2.1, h1⟩)) (fun h => by simp at h) (Or.inl rfl) (fun _ => Or.inl rfl)
-    (by rw [hU.2.1]; decide)
+    (by rw [hU.2.1]; decide) (fun hw => absurd (hU.2.1.symm.trans hw) (by decide))
   have hr : ({ taskAt s i with «at» := 1, joinUnqueued := false } : Task).state = TaskRunning := hU.1
   have c2 : ¬ (isDone { taskAt s i with «at» := 1, joinUnqueued := false } = true) := by
     show ¬ (((taskAt s i).state == TaskVerifying || (taskAt s i).state == TaskDone) = true)

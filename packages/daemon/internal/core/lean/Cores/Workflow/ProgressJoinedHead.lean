@@ -85,10 +85,19 @@ def JGt (a : Bool) (u : Task) : Prop :=
 def RunJ (a : Bool) (s : State) : Prop :=
   ∀ r ∈ s.runs, ∀ u ∈ s.tasks, u.id = r.task → Reads a u → u.joinedHead ≠ ""
 
+/-- A task the field reads with no joined head has no joined inputs: only a join's answer writes them, with its head
+(`EngineWrite.joinAnswer`; the core's report writes the report's commit with its read's inputs, `keepAttestations`, a
+read's answer takes a task with a run, `EngineWrite.readAnswer`). -/
+def InputsJ (a : Bool) (s : State) : Prop :=
+  ∀ u ∈ s.tasks, Reads a u → u.joinedHead = "" → u.joinedInputs = []
+
 /-- **The invariant.** Every task with no implementer has a need (the plan contract); a task with a run has a joined
-head where the field reads it; and every task keeps `JGt`. -/
+head where the field reads it; every task keeps `JGt`; and one the field reads with no joined head has no joined
+inputs (`InputsJ`: the settle rejoins a task waiting for its attestation with no joined head, since no join of its
+needs is current on it). -/
 def JoinedHeadKept (s : State) : Prop :=
-  (∀ u ∈ s.tasks, implements u = false → u.needs ≠ []) ∧ RunJ s.attests s ∧ ∀ u ∈ s.tasks, JGt s.attests u
+  (∀ u ∈ s.tasks, implements u = false → u.needs ≠ []) ∧ RunJ s.attests s ∧ (∀ u ∈ s.tasks, JGt s.attests u) ∧
+    InputsJ s.attests s
 
 /-- `u`, a task of `s`, as the field reads it: on a plan that attests, where `u` implements nothing, its last step place
 is an acceptance, it stands past place 0 and it has not ended, it has a joined head, or waits for its first join with no
@@ -101,7 +110,7 @@ def JG (s : State) (u : Task) : Prop :=
 /-- The invariant gives `JG` of each task. -/
 theorem jg_of_kept {s : State} (h : JoinedHeadKept s) {u : Task} (hu : u ∈ s.tasks) : JG s u := by
   intro ha hi hl h0 hd hv
-  rcases h.2.2 u hu ⟨ha, hi, hl⟩ with hj | ⟨hw, -⟩ | ⟨hw, -⟩ | hU | hD | hV
+  rcases h.2.2.1 u hu ⟨ha, hi, hl⟩ with hj | ⟨hw, -⟩ | ⟨hw, -⟩ | hU | hD | hV
   · exact Or.inl hj
   · by_cases hj : u.joinedHead = ""
     · exact Or.inr (Or.inl ⟨hw, fun r hr hid => h.2.1 r hr u hu hid.symm ⟨ha, hi, hl⟩ hj⟩)
@@ -226,7 +235,8 @@ theorem fj_moves :
     intro _ _ _ _ himp
     exact absurd himp (by decide +kernel)
   exact ⟨hL, hR, by decide +kernel, by decide +kernel, jg_of (by decide +kernel),
-    EngineWrite.reviewHandler fjState 200 fjReview hL hR, by decide +kernel, by decide +kernel, by decide +kernel,
+    EngineWrite.reviewHandler fjState 200 fjReview hL hR (by decide +kernel), by decide +kernel, by decide +kernel,
+    by decide +kernel,
     by decide +kernel, jg_of (Or.inr (Or.inr (by decide +kernel))), FirstJoinRules.fj_settle_rejoins.2.2.1⟩
 
 namespace Routes
@@ -265,6 +275,91 @@ theorem joinWaitMove_breaks :
     ⟨rfl, rfl, by decide +kernel⟩, rfl, rfl, jg_of (by decide +kernel), by decide +kernel,
     by decide +kernel, by decide +kernel,
     not_jg (by decide +kernel) (by decide +kernel) (lastAccept_line (by decide +kernel) firstJoin_lastAccept)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
+
+namespace Routes
+
+/-- `x` waiting for its attestation with no joined head: the state the request for changes at its first join leaves
+(`fj_moves`), until the settle rejoins it. -/
+def attestX : Task := { firstJoin with wait := WaitAttestation }
+
+def awState : State := { fjState with tasks := [ReviewHandler.inputA, attestX] }
+
+/-- `x` as the engine's move leaves it where it stands, its attestation wait cleared. -/
+def stayedA : Task := { attestX with wait := "", joinUnqueued := false }
+
+def stayedAState : State := { moveWrite awState 1 stayedA false with runningAgents := awState.runningAgents }
+
+/-- `x`'s review step with its attest flag off, so `x` attests no input there. -/
+def reviewQuiet : LineStep := { ReviewHandler.reviewStep with attests := false }
+
+/-- `x` waiting for its first join at a review that attests nothing. -/
+def quietJoin : Task := { firstJoin with line := [reviewQuiet, acceptStep] }
+
+theorem quietJoin_lastAccept : LastAccept quietJoin :=
+  lastAccept_of_nat (by decide) ⟨0, by decide, by decide⟩ (by decide)
+
+/-- `fjState` with `x` at a review that attests nothing, its own pull request open and clean. -/
+def eaState : State :=
+  { fjState with tasks := [ReviewHandler.inputA, quietJoin],
+                 pullRequest := { fjState.pullRequest with mergeState := "clean" } }
+
+/-- The reviewer's own approval of the pull request at `a1`, by the App, fresh, its entry standing. -/
+def eaApproval : ReviewFact :=
+  { fjReview with state := DecisionApproved, body := "", byReviewer := true, answered := true, entryStands := true }
+
+end Routes
+
+open Routes in
+/-- **Route of `engineMove`'s engine-path contract on the attestation wait.** Without it, `engineMove` takes `x`, which
+implements nothing and waits for its attestation with no joined head (`fj_moves`' state), out of that wait where it
+stands: every other premise holds, the join-wait guard included, and `x`, waiting for nothing with no joined head at its
+review, breaks `JG`. Go refuses no transition of an attestation wait (`engine_transition.go:136` only skips the head
+writes); none of its triggers reaches this task (`EngineWrite.engineMove`'s docstring). -/
+theorem attestWaitMove_breaks :
+    1 < awState.tasks.length ∧
+      stayedA = { taskAt awState 1 with «at» := stayedA.«at», state := stayedA.state, wait := stayedA.wait,
+                                        pass := stayedA.pass, passedHead := stayedA.passedHead,
+                                        joinedHead := stayedA.joinedHead, joinUnqueued := false } ∧
+      stayedA.pass = (taskAt awState 1).pass ∧ stayedA.passedHead = (taskAt awState 1).passedHead ∧
+      EngineMoveAhead (taskAt awState 1) stayedA ∧ ¬ HeadRecordedAt stayedA ∧
+      ¬ isDone stayedA = true ∧ ¬ Unstarted (taskAt awState 1) ∧
+      ¬ ((taskAt awState 1).state = TaskPassed ∨ isDone (taskAt awState 1) = true) ∧
+      (stayedA.state = TaskRunning ∧ stayedA.wait = "" ∧ (stepAt stayedA stayedA.«at»).2 = true) ∧
+      stayedA.joinedHead = (taskAt awState 1).joinedHead ∧ (taskAt awState 1).wait ≠ WaitJoin ∧
+      ((taskAt awState 1).wait = WaitAttestation ∧ implements (taskAt awState 1) = false ∧
+        (taskAt awState 1).joinedHead = "") ∧
+      JG awState (taskAt awState 1) ∧
+      stayedAState.tasks.getD 1 default = stayedA ∧ stayedAState.attests = true ∧ stayedAState.runs = awState.runs ∧
+      ¬ JG stayedAState stayedA := by
+  refine ⟨by decide +kernel, by decide +kernel, rfl, rfl, Or.inl (by decide +kernel),
+    not_headRecordedAt_one _ rfl rfl, by decide +kernel, by unfold Unstarted; decide +kernel, by decide +kernel,
+    ⟨rfl, rfl, by decide +kernel⟩, rfl, by decide +kernel, ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩,
+    jg_of (Or.inr (Or.inr (by decide +kernel))), by decide +kernel, by decide +kernel, by decide +kernel,
+    not_jg (by decide +kernel) (by decide +kernel) (lastAccept_line (by decide +kernel) firstJoin_lastAccept)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
+
+open Routes in
+/-- **Route of the review handler's engine-path contract (`AttestsAnInput`).** Without it, the handler takes the
+approval of `x`, which implements nothing and waits for its first join at a review that attests no input: the copy's
+`approveAttestation` answers ready where the task attests no input (`Review.lean:365-366`), so `engineMoveOn` moves
+`x` on to its acceptance, waiting for nothing with no joined head. The write's other premises hold, `x` keeps `JG`
+before, and breaks it after. In Go the review step attests (`record.AttestingStep`) and `x` reads `a`, which
+implements, so its attested inputs are not empty (`AttestsAnInput`'s docstring). -/
+theorem emptyAttestApprove_breaks :
+    LoadedState (eaState.tasks.getD 1 default) ∧ RoundFresh eaState "x" ∧ ¬ AttestsAnInput eaState "x" ∧
+      JG eaState (eaState.tasks.getD 1 default) ∧
+      ((Workflow.reviewHandler eaState 200 eaApproval).1.tasks.getD 1 default).wait = "" ∧
+      ((Workflow.reviewHandler eaState 200 eaApproval).1.tasks.getD 1 default).joinedHead = "" ∧
+      ¬ JG (Workflow.reviewHandler eaState 200 eaApproval).1
+        ((Workflow.reviewHandler eaState 200 eaApproval).1.tasks.getD 1 default) := by
+  have hR : RoundFresh eaState "x" := by
+    unfold RoundFresh
+    intro _ _ _ _ himp
+    exact absurd himp (by decide +kernel)
+  exact ⟨by decide +kernel, hR, by decide +kernel, jg_of (Or.inr (Or.inl (by decide +kernel))), by decide +kernel,
+    by decide +kernel,
+    not_jg (by decide +kernel) (by decide +kernel) (lastAccept_line (by decide +kernel) quietJoin_lastAccept)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
 
 namespace Routes
@@ -411,6 +506,12 @@ end Workflow
 
 /-- info: 'Workflow.Progress.JoinedHead.joinWaitMove_breaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.JoinedHead.joinWaitMove_breaks
+
+/-- info: 'Workflow.Progress.JoinedHead.attestWaitMove_breaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.JoinedHead.attestWaitMove_breaks
+
+/-- info: 'Workflow.Progress.JoinedHead.emptyAttestApprove_breaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.JoinedHead.emptyAttestApprove_breaks
 
 /-- info: 'Workflow.Progress.JoinedHead.readHead_clears' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.JoinedHead.readHead_clears
