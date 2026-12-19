@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -46,7 +47,7 @@ func newGithubRelayRig(t *testing.T, repo string) *githubRelayRig {
 	t.Helper()
 	rig, _ := newRelayRigOnFakeClock(t)
 	g := &githubRelayRig{relayRig: rig, repo: repo, sessionID: "ses_" + repo,
-		hook: webhook.GitHubHandler(webhookSecret, "@legion", "", rig.harness.client, noCI{}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))}
+		hook: webhook.GitHubHandler(webhookSecret, "@legion", "", rig.harness.client, noCI{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))}
 	g.standIn = startSessionStandIn(t, rig.url, g.sessionID, answerDone)
 	rig.subscribe(t, consumerRegistration(g.sessionID, "epoch-1", g.topics()))
 	return g

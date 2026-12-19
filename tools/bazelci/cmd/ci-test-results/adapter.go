@@ -402,9 +402,9 @@ func heldReport(ctx context.Context, issue, name string) (slug, digest string, f
 	return "", "", false, nil
 }
 
-// writeReport writes report to output, which must not exist yet or must hold report already, as
-// the one a run that stopped after writing it left.
-func writeReport(output string, report []byte) error {
+// writeReadingReport writes report to output, which must not exist yet or must hold report
+// already, as the one a run that stopped after writing it left.
+func writeReadingReport(output string, report []byte) error {
 	err := writeNew(output, report)
 	if !errors.Is(err, os.ErrExist) {
 		return err
@@ -449,7 +449,7 @@ func postReading(ctx context.Context, issue, name, output string, lines []string
 		}
 		fmt.Printf("%s already holds %s with the report's text: %s\n", issue, name, ref)
 	}
-	if err := writeReport(output, report); err != nil {
+	if err := writeReadingReport(output, report); err != nil {
 		return err
 	}
 	if !found {
