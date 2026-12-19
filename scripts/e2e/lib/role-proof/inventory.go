@@ -2,31 +2,36 @@
 
 // Command role-proof-inventory builds the inventory of RoleChangeArchitectureCoverage, the
 // roles-v-architecture check of scripts/e2e/envoy-role-proof.sh, and judges its six rows.
-// lib/role-proof/architecture.sh copies these files into a module of their own, which imports the
-// standard library alone, builds them, and runs the binary once the head tree, the base tree's
-// notes and changed Go and TypeScript files, the committed diff and the existing
-// architecture-check's answer are on disk. scripts/e2e/docs/envoy-role-proof.md says what each
-// row means and how each inventory is read.
+// lib/role-proof/architecture.sh copies these files, with go.mod.txt and go.sum.txt as the module's
+// go.mod and go.sum, into a module of their own, which imports the standard library and
+// golang.org/x/tools, builds them, and runs the binary once the head tree, the base tree's notes
+// and changed Go and TypeScript files, the committed diff and the existing architecture-check's
+// answer are on disk. scripts/e2e/docs/envoy-role-proof.md says what each row means and how each
+// inventory is read.
 //
 // Usage:
 //
 //	role-proof-inventory -base SHA -head SHA -head-tree DIR -base-tree DIR -base-tree-id TREE \
-//	    -diff FILE -checker-exit N -checker-stdout FILE -checker-stderr FILE -out DIR \
-//	    [-base-cache DIR]
+//	    -diff FILE -checker-exit N -checker-stdout FILE -checker-stderr FILE \
+//	    -head-notes FILE -base-notes FILE -out DIR [-base-cache DIR]
 //
-// -base-tree-id is the base commit's root tree id.
+// -base-tree-id is the base commit's root tree id. -head-notes and -base-notes are each tree's
+// architecture notes as lib/role-proof/notes-model.go.txt, built from the head's notes package,
+// writes them.
 //
 // It writes DIR/architecture.json and, under DIR/logs, the arguments, output and exit status of
 // each go list it runs. It prints each finding as "<row>: <finding>" and exits 0 when every row
-// passes, 1 when a row fails, and 2 when it cannot read its inputs at all. The same inputs give
-// the same bytes: every list is sorted, and no time or scratch path enters the file. Standard
-// error has the test inventory's progress, a line for each listing, type check and test binary,
-// and the time each of its phases took.
+// passes, 1 when a row fails, and 2 when it cannot read its inputs at all or meets a fault of its
+// own, a form its analysis has no rule for or SSA it cannot build, which it names as a runner
+// defect. The same inputs give the same bytes: every list is sorted, and no time or scratch path
+// enters the file. Standard error has the test inventory's progress, a line for each listing,
+// type check, SSA build and test binary, and the time each of its phases took.
 package main
 
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -38,9 +43,11 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -51,30 +58,26 @@ const (
 	listenerRoot = "packages/envoy/cmd/listener"
 )
 
-// rowNames are the rows of the check, in the order the report prints them.
 var rowNames = []string{"path", "dependency", "schema", "boundary", "clock", "engine"}
 
-// report is architecture.json. BaseTree is the base commit's root tree id, and BaseModules each
-// module and build the base pass reads a test or a binary from, with the tree it reads it from.
 type report struct {
-	Check       string       `json:"check"`
-	Scenario    string       `json:"scenario"`
-	Base        string       `json:"base"`
-	BaseTree    string       `json:"base_tree"`
-	Head        string       `json:"head"`
-	BaseModules []baseModule `json:"base_modules"`
-	Paths       []pathEntry  `json:"paths"`
-	Edges       []edge       `json:"edges"`
-	Tests       []testEntry  `json:"tests"`
-	Consumers   []consumer   `json:"consumers"`
-	Deliveries  []delivery   `json:"deliveries"`
-	Checker     checkerEntry `json:"checker"`
-	Rows        rows         `json:"rows"`
-	Verdict     string       `json:"verdict"`
+	Check                 string             `json:"check"`
+	Scenario              string             `json:"scenario"`
+	Base                  string             `json:"base"`
+	BaseTree              string             `json:"base_tree"`
+	Head                  string             `json:"head"`
+	BaseModules           []baseModule       `json:"base_modules"`
+	Paths                 []pathEntry        `json:"paths"`
+	Edges                 []edge             `json:"edges"`
+	Tests                 []testEntry        `json:"tests"`
+	PreexistingIncomplete []preexistingBuild `json:"preexisting_incomplete"`
+	Consumers             []consumer         `json:"consumers"`
+	Deliveries            []delivery         `json:"deliveries"`
+	Checker               checkerEntry       `json:"checker"`
+	Rows                  rows               `json:"rows"`
+	Verdict               string             `json:"verdict"`
 }
 
-// row is one row's verdict, every finding that fails it, and the boundary and clock evidence the
-// base already held, which is listed and fails nothing.
 type row struct {
 	Verdict     string   `json:"verdict"`
 	Findings    []string `json:"findings"`
@@ -97,22 +100,9 @@ type checkerEntry struct {
 	ErrorFile  string `json:"error_file"`
 }
 
-// runner holds the inputs of one run, the findings each row has gathered so far, the base path of
-// each changed file the base held, what it has read of a tree's Go (each Go file it parsed, on one
-// file set, each import's package name, each logic package and each module's odatrace
-// workspace), and how long each phase of the test inventory has taken. headTree is the tree the
-// runner reads: the head's, or the base's in the base pass's runner (side "base"), which names its
-// logs with logPrefix, its tree in messages with treeMark, and reads only the tests and binaries
-// in wanted. altered names, by file, the functions the range adds or alters, alteredSpecs and
-// alteredLits by line and column its package-level variable specifications and function
-// literals, changedPkgs each directory a non-test Go file the range adds, changes or
-// deletes is in, and changedTests each such directory of a _test.go file; records are the
-// boundary and clock evidence of each test read, shared that of each binary's shared bodies, read
-// the tests and binaries whose listing was complete, and preexisting the findings judgeTests lists
-// apart. baseTreeID is the base commit's root tree id, which keys baseCache, where set, that keeps
-// the base pass's answers; baseModules is what the base pass read each module and build from.
 type runner struct {
 	headTree, baseTree, out   string
+	headNotes, baseNotes      string
 	head, base                *noteSet
 	tree                      *treeIndex
 	findings                  map[string][]string
@@ -123,6 +113,7 @@ type runner struct {
 	packageNames              map[string]string
 	logic                     map[string]logicInfo
 	prepared                  map[module]*prepared
+	contexts                  map[module]*goContext
 	phases                    map[string]time.Duration
 	side, logPrefix           string
 	treeMark                  string
@@ -133,33 +124,31 @@ type runner struct {
 	changedPkgs, changedTests map[string]bool
 	records, shared           []testRecord
 	basePhases                map[string]time.Duration
-	// noCallee counts the calls the binaries' fixpoints reach that reach no callee, and
-	// baseNoCallee the base pass's.
-	noCallee, baseNoCallee int
-	baseCache              string
-	baseTreeID             string
-	baseModules            []baseModule
-	// failed names, in the base pass's runner, each module and build whose listing failed, with
-	// the first problem.
-	failed map[string]string
+	noCallee, baseNoCallee    int
+	baseCache                 string
+	baseTreeID                string
+	baseModules               []baseModule
+	failed                    map[string]string
+	declared                  map[module]map[goBuild]map[string][]string
+	extendedFrom              map[module]map[goBuild]map[string][]extensionOf
+	diffPaths                 map[string]bool
+	compareBase               *runner
+	preexistingBuilds         []preexistingBuild
 }
 
-// phaseNames are the phases of the test inventory whose times the run writes to standard error.
-var phaseNames = []string{"selection", "listing", "type check", "fixpoint", "walks", "per-test fixpoints"}
+var phaseNames = []string{"selection", "listing", "type check", "ssa", "fixpoint", "walks", "per-test fixpoints"}
 
-// newRunner is a runner that reads one tree, with nothing gathered yet.
 func newRunner(tree string) *runner {
-	return &runner{headTree: tree, treeMark: "<head>", findings: map[string][]string{}, preexisting: map[string][]string{}, fset: token.NewFileSet(), parsed: map[string]parsedFile{}, packageNames: map[string]string{}, logic: map[string]logicInfo{}, prepared: map[module]*prepared{}, phases: map[string]time.Duration{}, read: map[string]bool{}}
+	return &runner{headTree: tree, treeMark: "<head>", findings: map[string][]string{}, preexisting: map[string][]string{}, fset: token.NewFileSet(), parsed: map[string]parsedFile{}, packageNames: map[string]string{}, logic: map[string]logicInfo{}, prepared: map[module]*prepared{}, contexts: map[module]*goContext{}, phases: map[string]time.Duration{}, read: map[string]bool{}}
 }
 
-// progress writes one line of the test inventory's progress to standard error, which no byte of
-// architecture.json depends on.
 func (r *runner) progress(format string, args ...any) {
 	side := "head "
 	if r.side != "" {
 		side = r.side + " "
 	}
-	fmt.Fprintf(os.Stderr, "inventory: %s %s"+format+"\n", append([]any{time.Now().UTC().Format(time.RFC3339Nano), side}, args...)...)
+	line := strings.ReplaceAll(fmt.Sprintf(format, args...), "\n", "\\n")
+	fmt.Fprintf(os.Stderr, "inventory: %s %s%s\n", time.Now().UTC().Format(time.RFC3339Nano), side, line)
 }
 
 type activity struct {
@@ -209,9 +198,26 @@ func (a *activity) end() {
 	close(a.stop)
 	<-a.ended
 	a.log("end")
+	if peak := peakResident(); peak != "" {
+		a.r.progress("phase=%s event=memory unit=%q vmhwm=%s", a.phase, a.unit, peak)
+	}
 }
 
-// lap adds the time since started to a phase, and prints it as seconds does.
+func peakResident() string {
+	if data, err := os.ReadFile("/proc/self/status"); err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			if value, ok := strings.CutPrefix(line, "VmHWM:"); ok {
+				return strings.Join(strings.Fields(value), "")
+			}
+		}
+	}
+	var usage syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil || usage.Maxrss == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%dkB", usage.Maxrss)
+}
+
 func (r *runner) lap(phase string, started time.Time) string {
 	took := time.Since(started)
 	r.phases[phase] += took
@@ -220,7 +226,6 @@ func (r *runner) lap(phase string, started time.Time) string {
 
 func seconds(d time.Duration) string { return fmt.Sprintf("%.2fs", d.Seconds()) }
 
-// count is n of a thing, by its singular or its plural.
 func count(n int, one, many string) string {
 	if n == 1 {
 		return "1 " + one
@@ -230,11 +235,26 @@ func count(n int, one, many string) string {
 
 func main() { os.Exit(run()) }
 
-func run() int {
+func run() (code int) {
+	defer func() {
+		if r := recover(); r != nil {
+			d, ok := r.(runnerDefect)
+			if !ok {
+				panic(r)
+			}
+			fmt.Fprintf(os.Stderr, "role-proof-inventory: runner defect: %s\n", d)
+			code = 2
+		}
+	}()
+	return inventory()
+}
+
+func inventory() int {
 	var (
 		base, head, headTree, baseTree, diffFile string
 		baseTreeID                               string
 		checkerStdout, checkerStderr, out        string
+		headNotes, baseNotes                     string
 		baseCache                                string
 		checkerExit                              int
 	)
@@ -248,12 +268,14 @@ func run() int {
 	flags.IntVar(&checkerExit, "checker-exit", -1, "the exit status of architecture-check at the head")
 	flags.StringVar(&checkerStdout, "checker-stdout", "", "architecture-check's standard output, a file under -out")
 	flags.StringVar(&checkerStderr, "checker-stderr", "", "architecture-check's standard error, a file under -out")
+	flags.StringVar(&headNotes, "head-notes", "", "the head's architecture notes as notes-model reads them")
+	flags.StringVar(&baseNotes, "base-notes", "", "the base's architecture notes as notes-model reads them")
 	flags.StringVar(&out, "out", "", "the directory architecture.json and logs/ go to")
 	flags.StringVar(&baseCache, "base-cache", "", "a directory that keeps each base tree's evidence for later runs on that tree")
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		return 2
 	}
-	for name, value := range map[string]string{"base": base, "head": head, "head-tree": headTree, "base-tree": baseTree, "base-tree-id": baseTreeID, "diff": diffFile, "checker-stdout": checkerStdout, "checker-stderr": checkerStderr, "out": out} {
+	for name, value := range map[string]string{"base": base, "head": head, "head-tree": headTree, "base-tree": baseTree, "base-tree-id": baseTreeID, "diff": diffFile, "checker-stdout": checkerStdout, "checker-stderr": checkerStderr, "head-notes": headNotes, "base-notes": baseNotes, "out": out} {
 		if value == "" {
 			fmt.Fprintf(os.Stderr, "role-proof-inventory: -%s is required\n", name)
 			return 2
@@ -265,7 +287,8 @@ func run() int {
 	}
 	r := newRunner(headTree)
 	r.baseTree, r.out, r.baseCache, r.baseTreeID = baseTree, out, baseCache, baseTreeID
-	r.progress("runtime=%s GOMAXPROCS=%d available_cpus=%d head=%s base=%s base_tree=%s cache=%q", runtime.Version(), runtime.GOMAXPROCS(0), runtime.NumCPU(), head, base, baseTreeID, baseCache)
+	r.headNotes, r.baseNotes = headNotes, baseNotes
+	r.progress("runtime=%s GOMAXPROCS=%d available_cpus=%d GOMEMLIMIT=%d head=%s base=%s base_tree=%s cache=%q", runtime.Version(), runtime.GOMAXPROCS(0), runtime.NumCPU(), debug.SetMemoryLimit(-1), head, base, baseTreeID, baseCache)
 	rep, err := r.build(base, head, diffFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "role-proof-inventory: %v\n", err)
@@ -305,13 +328,10 @@ func run() int {
 	return 0
 }
 
-// finding adds one finding to a row, on one line: a tool's message that spans lines, as go list's
-// does, is joined with its runs of white space taken to one space.
 func (r *runner) finding(rowName, format string, args ...any) {
 	r.findings[rowName] = append(r.findings[rowName], strings.Join(strings.Fields(fmt.Sprintf(format, args...)), " "))
 }
 
-// build reads the diff, both note sets and the head tree, and fills every inventory.
 func (r *runner) build(base, head, diffFile string) (*report, error) {
 	changes, err := readDiff(diffFile)
 	if err != nil {
@@ -324,8 +344,8 @@ func (r *runner) build(base, head, diffFile string) (*report, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.head = readNotes("head", r.headTree)
-	r.base = readNotes("base", r.baseTree)
+	r.head = loadNotes("head", r.headNotes)
+	r.base = loadNotes("base", r.baseNotes)
 	for _, set := range []*noteSet{r.base, r.head} {
 		for _, problem := range set.problems {
 			r.finding("path", "%s", problem)
@@ -349,17 +369,24 @@ func (r *runner) build(base, head, diffFile string) (*report, error) {
 	r.judgeEdges(rep.Edges)
 	sortEdges(rep.Edges)
 	rep.Tests = r.testInventory(changes)
+	r.dropParsed()
 	r.judgeTests()
 	rep.BaseModules = r.baseModules
 	if rep.BaseModules == nil {
 		rep.BaseModules = []baseModule{}
+	}
+	rep.PreexistingIncomplete = slices.SortedStableFunc(slices.Values(r.preexistingBuilds), func(a, b preexistingBuild) int {
+		return cmp.Or(strings.Compare(a.Module, b.Module), strings.Compare(a.Build, b.Build))
+	})
+	if rep.PreexistingIncomplete == nil {
+		rep.PreexistingIncomplete = []preexistingBuild{}
 	}
 	r.progress("calls the binaries' fixpoints reach that reach no callee: %d (base %d)", r.noCallee, r.baseNoCallee)
 	var phases []string
 	for _, phase := range phaseNames {
 		phases = append(phases, fmt.Sprintf("%s %s (base %s)", phase, seconds(r.phases[phase]), seconds(r.basePhases[phase])))
 	}
-	r.progress("phases: %s", strings.Join(phases, ", "))
+	r.progress("phases: %s; peak resident %s", strings.Join(phases, ", "), cmp.Or(peakResident(), "unknown"))
 	rep.Consumers, rep.Deliveries = r.engineInventory(present)
 	if rep.Edges == nil {
 		rep.Edges = []edge{}
@@ -370,7 +397,6 @@ func (r *runner) build(base, head, diffFile string) (*report, error) {
 	return rep, nil
 }
 
-// checker reads architecture-check's answer, which architecture.sh ran at the head tree.
 func (r *runner) checker(exit int, stdout, stderr string) (checkerEntry, error) {
 	entry := checkerEntry{
 		Command:    "go run ./cmd/architecture-check ../../.dispatch/architecture (in packages/envoy of the head tree)",
@@ -394,7 +420,6 @@ func (r *runner) checker(exit int, stdout, stderr string) (checkerEntry, error) 
 	return entry, nil
 }
 
-// relOut names a file under the out directory as a path relative to it.
 func (r *runner) relOut(file string) string {
 	rel, err := filepath.Rel(r.out, file)
 	if err != nil || strings.HasPrefix(rel, "..") {
@@ -403,8 +428,6 @@ func (r *runner) relOut(file string) string {
 	return filepath.ToSlash(rel)
 }
 
-// judge sorts each row's findings and pre-existing findings, and gives each row and the run its
-// verdict.
 func (r *runner) judge() (rows, string) {
 	judged := map[string]row{}
 	verdict := "pass"
@@ -433,9 +456,6 @@ func (r *runner) judge() (rows, string) {
 	}, verdict
 }
 
-// writeReport writes rep as json.Encoder does with SetIndent("", "  ") and no HTML escaping, one
-// top-level field and one element of each list at a time: the test inventory of a real range runs
-// to gigabytes, and the whole file never has to be in memory.
 func writeReport(file string, rep *report) error {
 	f, err := os.Create(file)
 	if err != nil {
@@ -455,8 +475,6 @@ func writeReport(file string, rep *report) error {
 	return nil
 }
 
-// encodeReport writes each field of report under its json tag, at the depth Indent gives it in
-// the whole object, and a list that holds an element one element to a line.
 func encodeReport(w *bufio.Writer, rep *report) error {
 	v := reflect.ValueOf(rep).Elem()
 	w.WriteString("{\n")
@@ -489,8 +507,6 @@ func encodeReport(w *bufio.Writer, rep *report) error {
 	return err
 }
 
-// encodeIndented writes one value as json.Encoder does with SetIndent(prefix, "  ") and no HTML
-// escaping, without the newline Encode ends with.
 func encodeIndented(w *bufio.Writer, value any, prefix string) error {
 	var buf bytes.Buffer
 	encoder := json.NewEncoder(&buf)
@@ -503,15 +519,12 @@ func encodeIndented(w *bufio.Writer, value any, prefix string) error {
 	return err
 }
 
-// writeLog writes one log file under the out directory's logs/.
 func (r *runner) writeLog(name string, data []byte) {
 	if err := os.WriteFile(filepath.Join(r.out, "logs", name), data, 0o644); err != nil {
 		r.finding("dependency", "cannot write the log %s: %v", name, err)
 	}
 }
 
-// treeIndex is what one walk of the head tree finds: the Go modules, the package.json files,
-// the source files a fixture reader may be among, and the committed fixtures.
 type treeIndex struct {
 	modules      []module
 	workUses     map[string]bool
@@ -582,7 +595,6 @@ func indexTree(root string) (*treeIndex, error) {
 	return index, nil
 }
 
-// readModulePath reads the module line of a go.mod.
 func readModulePath(file string) (string, error) {
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -597,7 +609,6 @@ func readModulePath(file string) (string, error) {
 	return "", fmt.Errorf("%s names no module", file)
 }
 
-// workUses reads the use directives of a go.work, in its one-line and block forms.
 func workUses(text string) []string {
 	var uses []string
 	inBlock := false
@@ -618,7 +629,6 @@ func workUses(text string) []string {
 	return uses
 }
 
-// moduleOf names the module whose directory holds dir, the deepest one.
 func (r *runner) moduleOf(dir string) (module, bool) {
 	var best module
 	found := false
@@ -630,10 +640,6 @@ func (r *runner) moduleOf(dir string) (module, bool) {
 	return best, found
 }
 
-// dirOfImport names the directory of the runner's tree an import path of one of its modules names.
-// The module is the one with the longest path the import path is in. Several modules can declare
-// one path, as a copy of a module that a build tool keeps (bazel/tools/served-modules) does: the
-// one the tree's go.work uses wins, then the first whose directory holds the package.
 func (r *runner) dirOfImport(importPath string) (string, bool) {
 	var matches []module
 	for _, m := range r.tree.modules {
@@ -664,7 +670,6 @@ func (r *runner) dirOfImport(importPath string) (string, bool) {
 	return dirOf(matches[0]), true
 }
 
-// sortedKeys lists a set's members in order, as an empty list for an empty set.
 func sortedKeys(set map[string]bool) []string {
 	keys := slices.Sorted(maps.Keys(set))
 	if keys == nil {
@@ -673,18 +678,15 @@ func sortedKeys(set map[string]bool) []string {
 	return keys
 }
 
-// under reports whether p is dir or lies below it; "." holds every path.
 func under(p, dir string) bool {
 	return dir == "." || p == dir || strings.HasPrefix(p, dir+"/")
 }
 
-// exists reports whether the head tree holds a regular file at rel.
 func (r *runner) exists(rel string) bool {
 	info, err := os.Stat(filepath.Join(r.headTree, filepath.FromSlash(rel)))
 	return err == nil && info.Mode().IsRegular()
 }
 
-// isDir reports whether the head tree holds a directory at rel.
 func (r *runner) isDir(rel string) bool {
 	info, err := os.Stat(filepath.Join(r.headTree, filepath.FromSlash(rel)))
 	return err == nil && info.IsDir()

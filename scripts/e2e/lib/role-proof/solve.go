@@ -8,14 +8,6 @@ import (
 	"slices"
 )
 
-// state is one fixpoint over calls, stores and conversions together: what each node can hold,
-// the bodies reached, the call graph, and the types converted to an interface. A per-test state
-// layers over its test binary's seed, which it reads and never writes, so the seed is built once
-// for every test of the binary. A state that walks candidates, the seed and each per-test state,
-// also takes as callees of a call through a function value the walk cannot see or that reaches
-// no callee, and as what a bubble whose callback the walk cannot see runs, the candidates of its
-// signature: each function, method value and function literal of that signature that its reach
-// uses as a value. bin is the test binary whose facts, of the packages it links, the state reads.
 type state struct {
 	p          *program
 	bin        *binary
@@ -23,6 +15,7 @@ type state struct {
 	candidates bool
 
 	pts          map[*node]map[*object]bool
+	held         map[*node][]*object
 	reach        map[*funcNode]bool
 	order        []*funcNode
 	edges        map[*funcNode]map[*funcNode]bool
@@ -41,24 +34,100 @@ type state struct {
 	callees      map[*callSite][]*object
 	escaped      map[escapeKey]bool
 	escapedVia   map[*callSite][]*funcNode
+	handed       map[*funcNode][]handedFunc
 	madeCalls    map[*callSite][]*funcNode
 	promoted     map[*node][]promotedUse
 	promotedSeen map[promotedUse]bool
 	startsMemo   map[*funcNode]bool
-	usesSeen     map[*funcNode]bool
-	valueUses    map[types.Type][]*funcNode
+	usesSeen     map[valueUse]bool
+	valueUses    map[types.Type][]valueUse
 	valueSites   map[types.Type][]candidateSite
-	callbacks    map[*callSite][]*funcNode
-	filed        map[*callSite]bool
+	callbacks    map[*callSite][]source
+	filed        map[filing]bool
 	calleeless   map[*callSite]bool
+	emptied      map[*callSite]bool
 	work         []pending
+	track        *consulted
 }
 
-// candidateSite is a call through a function value the walk cannot see or that reaches no callee,
-// or a bubble start whose callback it cannot see, with the signature its candidates have.
+type consulted struct {
+	nodes   map[*node]bool
+	sites   map[*callSite]bool
+	holders map[*funcNode]bool
+}
+
+func newConsulted() *consulted {
+	return &consulted{nodes: map[*node]bool{}, sites: map[*callSite]bool{}, holders: map[*funcNode]bool{}}
+}
+
+func (c *consulted) node(n *node) {
+	if c != nil {
+		c.nodes[n] = true
+	}
+}
+
+func (c *consulted) site(site *callSite) {
+	if c != nil {
+		c.sites[site] = true
+	}
+}
+
+func (c *consulted) holder(holder *funcNode) {
+	if c != nil {
+		c.holders[holder] = true
+	}
+}
+
+func (c *consulted) addedIn(l *state) bool {
+	for n := range c.nodes {
+		if len(l.held[n]) > 0 {
+			return true
+		}
+	}
+	for site := range c.sites {
+		if len(l.callees[site]) > 0 || l.calleeless[site] {
+			return true
+		}
+	}
+	for holder := range c.holders {
+		if len(l.handed[holder]) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+type handedFunc struct {
+	via *callSite
+	fn  *types.Func
+}
+
+func (s *state) hand(holder *funcNode, h handedFunc) {
+	for l := s; l != nil; l = l.parent {
+		if slices.Contains(l.handed[holder], h) {
+			return
+		}
+	}
+	s.handed[holder] = append(s.handed[holder], h)
+}
+
+func (s *state) handedBy(holder *funcNode) []handedFunc {
+	s.track.holder(holder)
+	var out []handedFunc
+	for l := s; l != nil; l = l.parent {
+		out = append(out, l.handed[holder]...)
+	}
+	return out
+}
+
 type candidateSite struct {
 	site     *callSite
 	sig      *types.Signature
+	callback bool
+}
+
+type filing struct {
+	site     *callSite
 	callback bool
 }
 
@@ -73,13 +142,11 @@ type siteObject struct {
 }
 
 type mvKey struct {
-	n *node
-	f *types.Func
+	n    *node
+	f    *types.Func
+	recv *types.Var
 }
 
-// escapeTo is where a value leaves the repository: the body that hands it to code outside, the
-// NATS call it hands it to, whose connections the NATS values that code passes it belong to, and
-// the call of code outside it is handed to, whose function values made outside may call it.
 type escapeTo struct {
 	holder *funcNode
 	call   *callSite
@@ -89,14 +156,23 @@ type escapeTo struct {
 type escapeKey struct {
 	fn        *funcNode
 	call, via *callSite
+	recv      *node
+}
+
+func (s *state) boundValue(bound *node) source {
+	if bound.v != nil && s.bin.taken.vars[bound.v] {
+		return source{obj: s.p.unknown(0, varPlace(bound.v), "the embedded field %s, whose address is taken", bound.v.Name())}
+	}
+	return source{node: bound}
 }
 
 func newState(b *binary, parent *state) *state {
-	return &state{
+	s := &state{
 		p:            b.p,
 		bin:          b,
 		parent:       parent,
 		pts:          map[*node]map[*object]bool{},
+		held:         map[*node][]*object{},
 		reach:        map[*funcNode]bool{},
 		edges:        map[*funcNode]map[*funcNode]bool{},
 		copies:       map[*node][]*node{},
@@ -114,16 +190,37 @@ func newState(b *binary, parent *state) *state {
 		callees:      map[*callSite][]*object{},
 		escaped:      map[escapeKey]bool{},
 		escapedVia:   map[*callSite][]*funcNode{},
+		handed:       map[*funcNode][]handedFunc{},
 		madeCalls:    map[*callSite][]*funcNode{},
 		promoted:     map[*node][]promotedUse{},
 		promotedSeen: map[promotedUse]bool{},
 		startsMemo:   map[*funcNode]bool{},
-		usesSeen:     map[*funcNode]bool{},
-		valueUses:    map[types.Type][]*funcNode{},
+		usesSeen:     map[valueUse]bool{},
+		valueUses:    map[types.Type][]valueUse{},
 		valueSites:   map[types.Type][]candidateSite{},
-		callbacks:    map[*callSite][]*funcNode{},
-		filed:        map[*callSite]bool{},
+		callbacks:    map[*callSite][]source{},
+		filed:        map[filing]bool{},
 		calleeless:   map[*callSite]bool{},
+		emptied:      map[*callSite]bool{},
+	}
+	if parent == nil {
+		s.takenElements()
+	}
+	return s
+}
+
+func (s *state) takenElements() {
+	var nodes []*node
+	for elem := range s.bin.taken.elems {
+		if n := s.p.elemNodeOf(elem); n != nil {
+			nodes = append(nodes, n)
+		}
+	}
+	slices.SortFunc(nodes, func(x, y *node) int { return x.id - y.id })
+	for _, n := range nodes {
+		unknown := s.p.unknown(0, s.p.elemPlace(n.typ), "an element whose address is taken")
+		s.add(n, unknown)
+		s.addUnseenSocket(n, unknown)
 	}
 }
 
@@ -136,19 +233,26 @@ func (s *state) has(n *node, o *object) bool {
 	return false
 }
 
-// objects lists what a node holds, the base's first.
 func (s *state) objects(n *node) []*object {
-	var out []*object
-	if s.parent != nil {
-		out = s.parent.objects(n)
+	s.track.node(n)
+	own := slices.Clip(s.held[n])
+	if s.parent == nil {
+		return own
 	}
-	for o := range s.pts[n] {
-		out = append(out, o)
+	inherited := s.parent.objects(n)
+	switch {
+	case len(own) == 0:
+		return inherited
+	case len(inherited) == 0:
+		return own
 	}
-	return out
+	return append(slices.Clip(inherited), own...)
 }
 
 func (s *state) sourceObjects(srcs []source) []*object {
+	if len(srcs) == 1 && srcs[0].obj == nil {
+		return s.objects(srcs[0].node)
+	}
 	var out []*object
 	for _, src := range srcs {
 		if src.obj != nil {
@@ -168,6 +272,7 @@ func (s *state) add(n *node, o *object) {
 		s.pts[n] = map[*object]bool{}
 	}
 	s.pts[n][o] = true
+	s.held[n] = append(s.held[n], o)
 	s.work = append(s.work, pending{n, o})
 }
 
@@ -189,7 +294,6 @@ func (s *state) addFlow(from source, to *node) {
 	}
 }
 
-// addSockFlow makes to hold each socket value and each NATS connection from holds.
 func (s *state) addSockFlow(from source, to *node) {
 	if to == nil {
 		return
@@ -217,7 +321,6 @@ func (s *state) reached(fn *funcNode) bool {
 	return false
 }
 
-// reachable lists every body reached, the base's first.
 func (s *state) reachable() []*funcNode {
 	if s.parent == nil {
 		return s.order
@@ -244,21 +347,32 @@ func (s *state) successors(from *funcNode) []*funcNode {
 			out = append(out, to)
 		}
 	}
+	slices.SortFunc(out, func(x, y *funcNode) int { return x.id - y.id })
 	return out
 }
 
 func (s *state) siteCallees(site *callSite) []*object {
-	var out []*object
-	for l := s; l != nil; l = l.parent {
-		out = append(out, l.callees[site]...)
+	s.track.site(site)
+	own := slices.Clip(s.callees[site])
+	if s.parent == nil {
+		return own
 	}
-	return out
+	inherited := s.parent.siteCallees(site)
+	switch {
+	case len(inherited) == 0:
+		return own
+	case len(own) == 0:
+		return inherited
+	}
+	return append(own, inherited...)
 }
 
-// activate adds a body's template to the state, once.
 func (s *state) activate(fn *funcNode) {
 	if s.reached(fn) {
 		return
+	}
+	if !s.bin.linked[fn.pkg] {
+		defect("a fixpoint of %s entered %s, of %s, which the binary does not link", s.bin.id, fn.name(s.p.fset), fn.pkg.id)
 	}
 	s.reach[fn] = true
 	s.order = append(s.order, fn)
@@ -296,10 +410,7 @@ func (s *state) activate(fn *funcNode) {
 	}
 }
 
-// addValueUse files a function, method or literal the reach uses as a value as a candidate of
-// its signature, by the signature's identity, and walks it for each candidate site of that
-// signature.
-func (s *state) addValueUse(use *funcNode) {
+func (s *state) addValueUse(use valueUse) {
 	if use.sig == nil {
 		return
 	}
@@ -318,7 +429,6 @@ func (s *state) addValueUse(use *funcNode) {
 	}
 }
 
-// addValueSite files a candidate site, and walks each candidate of its signature for it.
 func (s *state) addValueSite(cs candidateSite) {
 	key := s.p.intern(cs.sig)
 	s.valueSites[key] = append(s.valueSites[key], cs)
@@ -329,90 +439,192 @@ func (s *state) addValueSite(cs candidateSite) {
 	}
 }
 
-// candidate walks one candidate for a candidate site of its signature: as a callee of the call,
-// or as what code outside the repository may call from the bubble's start, with what code outside
-// passes it.
-func (s *state) candidate(cs candidateSite, use *funcNode) {
-	o := s.p.nodeObj(use)
-	if o == nil {
-		return
-	}
+func (s *state) candidate(cs candidateSite, use valueUse) {
 	if !cs.callback {
-		s.dispatch(cs.site, o)
+		s.addCallee(cs.site, use.src)
 		return
 	}
-	s.callbacks[cs.site] = append(s.callbacks[cs.site], use)
-	s.escape(o, escapeTo{holder: cs.site.holder})
+	s.callbacks[cs.site] = append(s.callbacks[cs.site], use.src)
+	s.addEscape(use.src, escapeTo{holder: cs.site.holder, via: cs.site})
 }
 
-// callbackCandidates are the candidates a bubble start whose callback the walk cannot see runs.
-func (s *state) callbackCandidates(site *callSite) []*funcNode {
-	var out []*funcNode
+func (s *state) callbackCandidates(site *callSite) []source {
+	var out []source
 	for l := s; l != nil; l = l.parent {
 		out = append(out, l.callbacks[site]...)
 	}
 	return out
 }
 
-// settle solves the state and, in a state that walks candidates, files as a candidate site each
-// bubble start whose callback the walk cannot see and each call through a function value that
-// reaches no callee, and solves again, until no such call is left to file. A call through an
-// interface's method already reaches that method of each runtime type of the reach that
-// implements the interface, its candidates, so it is filed for none.
-func (s *state) settle() {
-	s.solve()
-	if !s.candidates {
-		return
+func (s *state) useBodies(use valueUse) []*funcNode {
+	var out []*funcNode
+	for _, o := range s.sourceObjects([]source{use.src}) {
+		if body := s.p.bodyOf(o); body != nil {
+			out = append(out, body)
+		}
 	}
+	return out
+}
+
+func callable(o *object) bool {
+	switch o.kind {
+	case objFunc, objLit, objMade, objUnknown:
+		return true
+	}
+	return false
+}
+
+func dispatchable(o *object) bool {
+	switch o.kind {
+	case objType, objMade, objUnknown:
+		return true
+	}
+	return false
+}
+
+func (s *state) settle() {
 	for {
-		filed := false
+		s.solve()
+		var empty []*callSite
+		var files []candidateSite
+		var noCallee []bool
+		var unbound []pending
 		for _, fn := range s.reachable() {
-			for _, site := range s.p.template(fn).calls {
-				if s.isFiled(site) {
+			t := s.p.template(fn)
+			for _, site := range t.calls {
+				calleeless := s.noCallable(site)
+				if (calleeless || s.recvUnseen(site)) && !s.isEmptied(site) {
+					empty = append(empty, site)
+				}
+				if !s.candidates {
 					continue
 				}
-				cs := candidateSite{site: site, sig: s.unseenCallback(site), callback: true}
-				if cs.sig == nil && site.iface == nil && len(s.siteCallees(site)) == 0 {
-					cs = candidateSite{site: site, sig: calleeSig(site)}
-					s.calleeless[site] = true
+				if sig := s.unseenCallback(site); sig != nil && !s.isFiled(filing{site, true}) {
+					files = append(files, candidateSite{site: site, sig: sig, callback: true})
+					noCallee = append(noCallee, calleeless)
 				}
-				if cs.sig != nil {
-					s.filed[site] = true
-					s.addValueSite(cs)
-					filed = true
+				unseen := slices.ContainsFunc(s.siteCallees(site), func(o *object) bool { return o.kind == objUnknown })
+				if site.iface == nil && (calleeless || unseen) && !s.isFiled(filing{site, false}) {
+					if sig := calleeSig(site); sig != nil {
+						files = append(files, candidateSite{site: site, sig: sig})
+						noCallee = append(noCallee, calleeless)
+					}
+				}
+			}
+			for _, mv := range t.mvals {
+				if o := s.methodValueUnseen(mv); o != nil && !s.has(mv.node, o) {
+					unbound = append(unbound, pending{mv.node, o})
 				}
 			}
 		}
-		if !filed {
+		if len(empty) == 0 && len(files) == 0 && len(unbound) == 0 {
+			s.checkHeld()
 			return
 		}
-		s.solve()
+		for _, site := range empty {
+			s.emptied[site] = true
+			s.unknownResults(site)
+		}
+		for _, u := range unbound {
+			s.add(u.n, u.o)
+		}
+		for i, cs := range files {
+			s.filed[filing{cs.site, cs.callback}] = true
+			if !cs.callback && noCallee[i] {
+				s.calleeless[cs.site] = true
+			}
+			s.addValueSite(cs)
+		}
 	}
 }
 
-// isFiled reports whether a layer has filed a call as a candidate site.
-func (s *state) isFiled(site *callSite) bool {
+func (s *state) methodValueUnseen(mv methodValue) *object {
+	switch {
+	case mv.bound && s.p.repoInterface(mv.iface) && !slices.ContainsFunc(s.sourceObjects(mv.recv), dispatchable):
+		return s.p.obj(objKey{kind: objUnknown, why: "a method value of an interface value that holds no dynamic type the walk can see"})
+	case !slices.ContainsFunc(s.objects(mv.node), callable):
+		return s.p.obj(objKey{kind: objUnknown, why: "a method value that holds no method the walk can see"})
+	}
+	return nil
+}
+
+func (s *state) checkHeld() {
+	for _, fn := range s.reachable() {
+		t := s.p.template(fn)
+		for _, site := range t.calls {
+			if s.holdsNothing(site) {
+				defect("a fixpoint of %s reached the call %s in %s, which holds neither a candidate source nor an unknown", s.bin.id, site.callExpr(), site.holder.name(s.p.fset))
+			}
+		}
+		for _, mv := range t.mvals {
+			if !slices.ContainsFunc(s.objects(mv.node), callable) {
+				defect("a fixpoint of %s reached a method value of %s in %s, which holds neither a method nor an unknown", s.bin.id, mv.method.FullName(), fn.name(s.p.fset))
+			}
+		}
+	}
+}
+
+func (s *state) holdsNothing(site *callSite) bool {
+	return !s.isEmptied(site) && (s.noCallable(site) || s.emptyRecv(site))
+}
+
+func (s *state) noCallable(site *callSite) bool {
+	return !slices.ContainsFunc(s.siteCallees(site), callable)
+}
+
+func (s *state) emptyRecv(site *callSite) bool {
+	return site.iface != nil && s.p.repoInterface(site.iface) && !slices.ContainsFunc(s.sourceObjects(site.recv), dispatchable)
+}
+
+func (s *state) recvUnseen(site *callSite) bool {
+	if s.emptyRecv(site) {
+		return true
+	}
+	if site.iface == nil || !s.p.repoInterface(site.iface) {
+		return false
+	}
+	return slices.ContainsFunc(s.sourceObjects(site.recv), func(o *object) bool { return o.kind == objUnknown || o.kind == objMade })
+}
+
+func (s *state) isEmptied(site *callSite) bool {
 	for l := s; l != nil; l = l.parent {
-		if l.filed[site] {
+		if l.emptied[site] {
 			return true
 		}
 	}
 	return false
 }
 
-// reachesNoCallee reports whether a call reaches no callee: none at all, or none but the
-// candidates a layer took for it when it reached none.
+func (s *state) unknownResults(site *callSite) {
+	unknown := s.p.unknown(site.call.Pos(), place{}, "a result of a call that does not resolve")
+	for i, r := range site.results {
+		for _, n := range []*node{r, site.resElems[i]} {
+			s.add(n, unknown)
+			s.addUnseenSocket(n, unknown)
+			s.socketResult(site, n, "", nil)
+		}
+	}
+}
+
+func (s *state) isFiled(f filing) bool {
+	for l := s; l != nil; l = l.parent {
+		if l.filed[f] {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *state) reachesNoCallee(site *callSite) bool {
+	s.track.site(site)
 	for l := s; l != nil; l = l.parent {
 		if l.calleeless[site] {
 			return true
 		}
 	}
-	return len(s.siteCallees(site)) == 0
+	return s.emptyRecv(site) || s.noCallable(site)
 }
 
-// unseenCallback is the signature of the callback of a call that starts a bubble, where the walk
-// cannot see that callback, and nil otherwise.
 func (s *state) unseenCallback(site *callSite) *types.Signature {
 	index := -1
 	for _, o := range s.siteCallees(site) {
@@ -427,7 +639,7 @@ func (s *state) unseenCallback(site *callSite) *types.Signature {
 		return nil
 	}
 	objs := s.sourceObjects(site.args[index])
-	unseen := len(objs) == 0
+	unseen := !slices.ContainsFunc(objs, callable)
 	for _, o := range objs {
 		unseen = unseen || o.kind == objUnknown || o.kind == objMade
 	}
@@ -442,9 +654,6 @@ func (s *state) unseenCallback(site *callSite) *types.Signature {
 	return sig
 }
 
-// addSite applies a call to what its callee can be. A call through an interface's method also
-// reaches that method of every type the reach converts to an interface and of every dynamic type
-// its receiver holds.
 func (s *state) addSite(site *callSite) {
 	if site.iface != nil {
 		name := site.method.Name()
@@ -470,19 +679,21 @@ func (s *state) addSite(site *callSite) {
 		}
 	}
 	for _, src := range site.callee {
-		if src.obj != nil {
-			s.dispatch(site, src.obj)
-			continue
-		}
-		s.sites[src.node] = append(s.sites[src.node], site)
-		for _, o := range s.objects(src.node) {
-			s.dispatch(site, o)
-		}
+		s.addCallee(site, src)
 	}
 }
 
-// hasRuntimeType reports whether a layer has made a type, by its identity, one that interface
-// calls dispatch to.
+func (s *state) addCallee(site *callSite, src source) {
+	if src.obj != nil {
+		s.dispatch(site, src.obj)
+		return
+	}
+	s.sites[src.node] = append(s.sites[src.node], site)
+	for _, o := range s.objects(src.node) {
+		s.dispatch(site, o)
+	}
+}
+
 func (s *state) hasRuntimeType(t types.Type) bool {
 	for l := s; l != nil; l = l.parent {
 		if l.rtypes[t] {
@@ -492,8 +703,6 @@ func (s *state) hasRuntimeType(t types.Type) bool {
 	return false
 }
 
-// addRuntimeType makes a type one that interface calls and method values dispatch to: those of
-// the name of each method in its method set.
 func (s *state) addRuntimeType(t types.Type) {
 	t = s.p.intern(t)
 	if s.hasRuntimeType(t) {
@@ -515,9 +724,6 @@ func (s *state) addRuntimeType(t types.Type) {
 	}
 }
 
-// addConversion makes a type converted to an interface a type interface calls dispatch to. Code
-// outside the repository may call, on a value of an interface it declares, each method that
-// interface names, on the converted value.
 func (s *state) addConversion(c conversion, holder *funcNode) {
 	s.addRuntimeType(c.typ)
 	if s.p.repoInterface(c.iface) {
@@ -528,10 +734,12 @@ func (s *state) addConversion(c conversion, holder *funcNode) {
 		return
 	}
 	for i := range iface.NumMethods() {
-		f, field := s.p.methodOf(c.typ, iface.Method(i))
+		f, field, recv := s.p.methodOf(c.typ, iface.Method(i))
 		switch {
 		case field != nil:
 			s.promote(promotedUse{field: field, method: f, holder: holder})
+		case recv != nil:
+			s.escape(s.p.boundTo(f, recv), escapeTo{holder: holder})
 		case f != nil:
 			s.bindReceiver(f, c.value)
 			s.escape(s.p.funcObj(f), escapeTo{holder: holder})
@@ -539,8 +747,6 @@ func (s *state) addConversion(c conversion, holder *funcNode) {
 	}
 }
 
-// bindReceiver gives a repository method's receiver the values it is called on, where the
-// analysis follows its type.
 func (s *state) bindReceiver(f *types.Func, recv []source) {
 	body := s.p.decls[f.Origin()]
 	if body == nil || body.sig == nil {
@@ -565,41 +771,63 @@ func (s *state) addMethodValue(mv methodValue) {
 	}
 	for _, src := range mv.recv {
 		if src.obj != nil {
-			if src.obj.kind == objType {
-				s.methodValueDispatch(mv, src.obj.typ)
-			}
+			s.methodValueObject(mv, src.obj)
 			continue
 		}
 		s.mvRecvs[src.node] = append(s.mvRecvs[src.node], mv)
 		for _, o := range s.objects(src.node) {
-			if o.kind == objType {
-				s.methodValueDispatch(mv, o.typ)
-			}
+			s.methodValueObject(mv, o)
 		}
 	}
 }
 
-// implementation is the method of a dynamic type that a call of an interface's method reaches,
-// and the embedded field it goes on through where methodOf names one.
-func (p *program) implementation(t, ifaceType types.Type, m *types.Func) (*types.Func, *types.Var) {
+func (s *state) methodValueObject(mv methodValue, o *object) {
+	switch o.kind {
+	case objType:
+		s.methodValueDispatch(mv, o.typ)
+	case objUnknown, objMade:
+		if !s.p.repoInterface(mv.iface) {
+			return
+		}
+		why := "a method value of an interface value code outside the repository made, whose dynamic type the walk cannot see"
+		if o.kind == objUnknown {
+			why = "a method value of an interface value whose dynamic type the walk cannot see: " + o.why
+		}
+		var at place
+		if len(o.places) > 0 {
+			at = o.places[0]
+		}
+		s.add(mv.node, s.p.obj(objKey{kind: objUnknown, why: why, at: at}))
+	}
+}
+
+func (p *program) implementation(t, ifaceType types.Type, m *types.Func) (f *types.Func, field, recv *types.Var) {
 	iface, ok := ifaceType.Underlying().(*types.Interface)
-	if !ok || !types.Implements(t, iface) {
-		return nil, nil
+	if !ok || !p.implements(t, ifaceType, iface) {
+		return nil, nil, nil
 	}
 	return p.methodOf(t, m)
 }
 
+type implKey struct{ t, iface types.Type }
+
+func (p *program) implements(t, ifaceType types.Type, iface *types.Interface) bool {
+	return cached(&p.memoMu, p.implemented, implKey{p.intern(t), p.intern(ifaceType)}, func() bool { return types.Implements(t, iface) })
+}
+
 func (s *state) ifaceDispatch(site *callSite, t types.Type) {
-	switch f, field := s.p.implementation(t, site.iface, site.method); {
+	switch f, field, recv := s.p.implementation(t, site.iface, site.method); {
 	case field != nil:
 		s.promote(promotedUse{field: field, method: f, site: site})
+	case recv != nil:
+		s.dispatch(site, s.p.boundTo(f, recv))
 	case f != nil:
 		s.dispatch(site, s.p.funcObj(f))
 	}
 }
 
 func (s *state) methodValueDispatch(mv methodValue, t types.Type) {
-	f, field := s.p.implementation(t, mv.iface, mv.method)
+	f, field, recv := s.p.implementation(t, mv.iface, mv.method)
 	switch {
 	case field != nil:
 		s.promote(promotedUse{field: field, method: f, mv: mv.node})
@@ -607,21 +835,21 @@ func (s *state) methodValueDispatch(mv methodValue, t types.Type) {
 	case f == nil:
 		return
 	}
-	key := mvKey{mv.node, f}
+	key := mvKey{mv.node, f, recv}
 	for l := s; l != nil; l = l.parent {
 		if l.mvDispatched[key] {
 			return
 		}
 	}
 	s.mvDispatched[key] = true
+	if recv != nil {
+		s.add(mv.node, s.p.boundTo(f, recv))
+		return
+	}
 	s.add(mv.node, s.p.funcObj(f))
 	s.bindReceiver(f, mv.recv)
 }
 
-// promotedUse is a use of a method a type promotes from an embedded field of a repository
-// interface: a call through it, a method value of it, or a conversion that hands it to code
-// outside the repository (holder). Each is a use of that method of each value the field's
-// location holds.
 type promotedUse struct {
 	field  *types.Var
 	method *types.Func
@@ -630,9 +858,6 @@ type promotedUse struct {
 	holder *funcNode
 }
 
-// promote applies a use of a promoted method to each value the embedded field's location holds,
-// and to each it gains. A field whose address a package the binary links takes holds a value the
-// walk cannot see, one for each field, lost at that field's places.
 func (s *state) promote(u promotedUse) {
 	for l := s; l != nil; l = l.parent {
 		if l.promotedSeen[u] {
@@ -651,24 +876,23 @@ func (s *state) promote(u promotedUse) {
 	}
 }
 
-// applyPromoted applies a use of a promoted method to one value of the embedded field: the method
-// of its dynamic type, through that type's own embedded field where it promotes the method too.
-// A value whose dynamic type the walk cannot see is the callee, so the call does not resolve, and
-// a socket value is the callee, so the call is classified as taking it.
 func (s *state) applyPromoted(u promotedUse, o *object) {
 	callee := o
 	switch o.kind {
 	case objType:
-		f, inner := s.p.methodOf(o.typ, u.method)
+		f, inner, recv := s.p.methodOf(o.typ, u.method)
 		switch {
 		case inner != nil:
 			s.promote(promotedUse{field: inner, method: f, site: u.site, mv: u.mv, holder: u.holder})
 			return
 		case f == nil:
 			return
+		case recv != nil:
+			callee = s.p.boundTo(f, recv)
+		default:
+			s.bindReceiver(f, []source{{node: s.p.varNode(u.field)}})
+			callee = s.p.funcObj(f)
 		}
-		s.bindReceiver(f, []source{{node: s.p.varNode(u.field)}})
-		callee = s.p.funcObj(f)
 		if u.site == nil && u.mv == nil {
 			s.escape(callee, escapeTo{holder: u.holder})
 			return
@@ -687,10 +911,6 @@ func (s *state) applyPromoted(u promotedUse, o *object) {
 	}
 }
 
-// dispatch applies one callee object to a call: a repository body is reached with its parameters
-// and receiver bound to the call's, a function outside the repository makes the call's results,
-// and a function value made outside the repository or one the walk cannot see makes them too and
-// may call each function value the call passes it.
 func (s *state) dispatch(site *callSite, o *object) {
 	key := siteObject{site, o}
 	for l := s; l != nil; l = l.parent {
@@ -703,75 +923,162 @@ func (s *state) dispatch(site *callSite, o *object) {
 	switch o.kind {
 	case objFunc:
 		if body := s.p.decls[o.fn]; body != nil {
-			s.enter(site, body)
+			s.enter(site, body, o.recv)
 		} else {
-			s.outside(site, o.fn)
+			s.outside(site, o.fn, o.recv)
 		}
 	case objLit:
-		s.enter(site, o.lit)
+		s.enter(site, o.lit, nil)
 	case objMade:
 		s.callMade(site, o.site)
 	case objUnknown:
-		unknown := s.p.unknown(site.call.Pos(), place{}, "a result of a call that does not resolve")
-		for i, r := range site.results {
-			for _, n := range []*node{r, site.resElems[i]} {
-				s.add(n, unknown)
-				s.addUnseenSocket(n, unknown)
-				s.socketResult(site, n, "")
-			}
-		}
+		s.unknownResults(site)
 		s.escapeArgs(site, escapeTo{holder: site.holder, via: site})
-		if s.candidates && site.iface == nil {
-			if sig := calleeSig(site); sig != nil {
-				s.addValueSite(candidateSite{site: site, sig: sig})
-			}
-		}
 	}
 }
 
-func (s *state) enter(site *callSite, body *funcNode) {
+func (s *state) enter(site *callSite, body *funcNode, bound *node) {
 	s.edge(site.holder, body)
 	s.activate(body)
 	if body.sig == nil {
 		return
 	}
-	args := site.args
+	args, argTypes, recv, recvType := site.args, site.argTypes, site.recv, site.recvType
 	params := body.sig.Params()
+	sig := calleeSig(site)
+	switch {
+	case bound != nil:
+		recv, recvType = []source{s.boundValue(bound)}, bound.typ
+	case body.sig.Recv() != nil && !site.hasRecv && sig != nil && sig.Params().Len() == params.Len()+1 && len(args) > 0:
+		args, argTypes, recv, recvType = args[1:], argTypes[1:], args[0], argTypes[0]
+	}
+	var generic *object
+	unseen := func(n *node) {
+		if generic == nil {
+			generic = s.p.unknown(site.call.Pos(), place{}, "a value that a call of %s passes through a type parameter (SSA call across a generic function's instance)", body.name(s.p.fset))
+		}
+		s.add(n, generic)
+		s.addUnseenSocket(n, generic)
+	}
+	elems := func(declared, actual types.Type) {
+		for _, e := range typeParamElems(declared, actual, nil, nil) {
+			if n := s.p.elemNodeOf(s.p.intern(e)); n != nil {
+				unseen(n)
+			}
+		}
+	}
 	for i := range params.Len() {
 		v := params.At(i)
 		if body.sig.Variadic() && i == params.Len()-1 {
+			if site.ellipsis {
+				if i < len(argTypes) {
+					elems(v.Type(), argTypes[i])
+				}
+				continue
+			}
 			elem := s.p.elemNode(containerElem(v.Type()))
-			if elem != nil && !site.call.Ellipsis.IsValid() {
-				for j := i; j < len(args); j++ {
-					for _, src := range args[j] {
-						s.addFlow(src, elem)
-					}
+			for j := i; j < len(args); j++ {
+				elems(containerElem(v.Type()), argTypes[j])
+				for _, src := range args[j] {
+					s.addFlow(src, elem)
 				}
 			}
 			continue
 		}
-		if i >= len(args) || !s.p.tracked(v.Type()) {
+		if i >= len(args) {
+			continue
+		}
+		elems(v.Type(), argTypes[i])
+		if !s.p.tracked(v.Type()) {
 			continue
 		}
 		pn := s.p.varNode(v)
 		for _, src := range args[i] {
 			s.addFlow(src, pn)
 		}
-	}
-	if recv := body.sig.Recv(); recv != nil && s.p.tracked(recv.Type()) {
-		for _, src := range site.recv {
-			s.addFlow(src, s.p.varNode(recv))
+		if len(args[i]) == 0 && isTypeParam(argTypes[i]) {
+			unseen(pn)
 		}
 	}
+	if r := body.sig.Recv(); r != nil {
+		elems(r.Type(), recvType)
+		if s.p.tracked(r.Type()) {
+			for _, src := range recv {
+				s.addFlow(src, s.p.varNode(r))
+			}
+			if len(recv) == 0 && isTypeParam(recvType) {
+				unseen(s.p.varNode(r))
+			}
+		}
+	}
+	results := body.sig.Results()
 	for i, r := range site.results {
-		if r != nil && i < len(body.results) && body.results[i] != nil {
+		switch {
+		case r == nil:
+		case i < len(body.results) && body.results[i] != nil:
 			s.addFlow(source{node: body.results[i]}, r)
+		default:
+			unseen(r)
+		}
+		if sig != nil && i < results.Len() && i < sig.Results().Len() {
+			elems(results.At(i).Type(), sig.Results().At(i).Type())
 		}
 	}
 }
 
-// natsInputs are the NATS values a call takes: its receiver, where the method is one of a NATS
-// type, and its arguments of NATS types.
+func isTypeParam(t types.Type) bool {
+	_, ok := types.Unalias(t).(*types.TypeParam)
+	return ok
+}
+
+func typeParamElems(x, y types.Type, seen []*types.Named, out []types.Type) []types.Type {
+	if x == nil || y == nil {
+		return out
+	}
+	for _, t := range []types.Type{x, y} {
+		if n, ok := types.Unalias(t).(*types.Named); ok {
+			if slices.Contains(seen, n.Origin()) {
+				return out
+			}
+			seen = append(seen, n.Origin())
+		}
+	}
+	pair := func(ex, ey types.Type) {
+		switch {
+		case isTypeParam(ex) && !isTypeParam(ey):
+			out = append(out, ey)
+		case isTypeParam(ey) && !isTypeParam(ex):
+			out = append(out, ex)
+		case !isTypeParam(ex):
+			out = typeParamElems(ex, ey, seen, out)
+		}
+	}
+	switch ux := x.Underlying().(type) {
+	case *types.Pointer:
+		if uy, ok := y.Underlying().(*types.Pointer); ok {
+			return typeParamElems(ux.Elem(), uy.Elem(), seen, out)
+		}
+	case *types.Slice:
+		if uy, ok := y.Underlying().(*types.Slice); ok {
+			pair(ux.Elem(), uy.Elem())
+		}
+	case *types.Array:
+		if uy, ok := y.Underlying().(*types.Array); ok {
+			pair(ux.Elem(), uy.Elem())
+		}
+	case *types.Chan:
+		if uy, ok := y.Underlying().(*types.Chan); ok {
+			pair(ux.Elem(), uy.Elem())
+		}
+	case *types.Map:
+		if uy, ok := y.Underlying().(*types.Map); ok {
+			pair(ux.Key(), uy.Key())
+			pair(ux.Elem(), uy.Elem())
+		}
+	}
+	return out
+}
+
 func (s *state) natsInputs(site *callSite) []source {
 	var in []source
 	if site.natsRecv {
@@ -788,14 +1095,13 @@ func (s *state) natsInputs(site *callSite) []source {
 	return in
 }
 
-// outside applies a call of a function outside the repository: a NATS value it returns belongs to
-// the connections its NATS inputs belong to, nats.Connect makes a connection, any other value it
-// returns was made outside by this call, with the socket values socketResult gives it, and each
-// function value it is given is called by code outside.
-func (s *state) outside(site *callSite, fn *types.Func) {
+func (s *state) outside(site *callSite, fn *types.Func, bound *node) {
 	natsCall := fn.Pkg() != nil && isNATSPackage(fn.Pkg().Path())
 	in := s.natsInputs(site)
-	op := socketOp(fn)
+	if bound != nil && isNATS(bound.typ) {
+		in = append(in, source{node: bound})
+	}
+	op := s.p.socketOp(fn)
 	for i, r := range site.results {
 		switch {
 		case r == nil:
@@ -807,7 +1113,7 @@ func (s *state) outside(site *callSite, fn *types.Func) {
 			}
 		default:
 			s.add(r, s.p.made(fn, site))
-			s.socketResult(site, r, op)
+			s.socketResult(site, r, op, bound)
 		}
 		if e := site.resElems[i]; e != nil {
 			if isNATS(e.typ) && !isFunc(e.typ) {
@@ -816,7 +1122,7 @@ func (s *state) outside(site *callSite, fn *types.Func) {
 				}
 			} else {
 				s.add(e, s.p.made(fn, site))
-				s.socketResult(site, e, op)
+				s.socketResult(site, e, op, bound)
 			}
 		}
 	}
@@ -827,10 +1133,7 @@ func (s *state) outside(site *callSite, fn *types.Func) {
 	s.escapeArgs(site, to)
 }
 
-// socketResult gives a result of a call of code outside the repository the socket values it is,
-// where its type can carry one: the result of a socket operation (op names it) is one, and so is
-// the result of a call that takes one as its receiver or an argument.
-func (s *state) socketResult(site *callSite, r *node, op string) {
+func (s *state) socketResult(site *callSite, r *node, op string, bound *node) {
 	if r == nil || !r.socketOnly {
 		return
 	}
@@ -840,6 +1143,9 @@ func (s *state) socketResult(site *callSite, r *node, op string) {
 	}
 	for _, src := range site.recv {
 		s.addSockFlow(src, r)
+	}
+	if bound != nil {
+		s.addSockFlow(source{node: bound}, r)
 	}
 	for _, arg := range site.args {
 		for _, src := range arg {
@@ -853,24 +1159,18 @@ func (s *state) socketResult(site *callSite, r *node, op string) {
 	}
 }
 
-// addUnseenSocket gives a location that receives a value the walk cannot see the socket value
-// that value is, where a socket type the binary links implements the location's type.
 func (s *state) addUnseenSocket(n *node, unknown *object) {
 	if n != nil && s.bin.couldHoldSocket(n.typ) {
 		s.add(n, s.p.socket("a value the walk cannot see: "+unknown.why))
 	}
 }
 
-// callMade applies a call of a function value made outside the repository by the call maker: its
-// results are made outside by this call, with the socket values socketResult gives them, each
-// function value it is given is called by code outside, and it may call each function value
-// handed to maker.
 func (s *state) callMade(site, maker *callSite) {
 	made := s.p.made(nil, site)
 	for i, r := range site.results {
 		for _, n := range []*node{r, site.resElems[i]} {
 			s.add(n, made)
-			s.socketResult(site, n, "")
+			s.socketResult(site, n, "", nil)
 		}
 	}
 	s.escapeArgs(site, escapeTo{holder: site.holder, via: site})
@@ -885,8 +1185,6 @@ func (s *state) callMade(site, maker *callSite) {
 	}
 }
 
-// escapeArgs hands each function value a call passes, its arguments' elements included, to code
-// outside the repository.
 func (s *state) escapeArgs(site *callSite, to escapeTo) {
 	for _, arg := range site.args {
 		for _, src := range arg {
@@ -911,31 +1209,25 @@ func (s *state) addEscape(src source, to escapeTo) {
 	}
 }
 
-// escape makes a repository function that code outside the repository may call reached from the
-// body that hands it out, and from each body that calls a function value the code it was handed
-// to made. What that code passes its parameters is a value the walk cannot see, and a socket value
-// where a parameter's type could hold one, unless it is a NATS value of the NATS call the
-// function was handed to, which belongs to that call's connections. Its receiver was bound where
-// the method value or the conversion was made.
 func (s *state) escape(o *object, to escapeTo) {
-	var body *funcNode
-	switch o.kind {
-	case objFunc:
-		body = s.p.decls[o.fn]
-	case objLit:
-		body = o.lit
-	}
+	body := s.p.bodyOf(o)
 	if body == nil {
+		if o.kind == objFunc && s.p.inRepo(o.fn.Pkg()) {
+			s.hand(to.holder, handedFunc{via: to.via, fn: o.fn})
+		}
 		return
 	}
 	s.edge(to.holder, body)
-	key := escapeKey{body, to.call, to.via}
+	key := escapeKey{body, to.call, to.via, o.recv}
 	for l := s; l != nil; l = l.parent {
 		if l.escaped[key] {
 			return
 		}
 	}
 	s.escaped[key] = true
+	if o.recv != nil {
+		s.bindReceiver(o.fn, []source{s.boundValue(o.recv)})
+	}
 	if to.via != nil {
 		s.escapedVia[to.via] = append(s.escapedVia[to.via], body)
 		for l := s; l != nil; l = l.parent {
@@ -977,7 +1269,6 @@ func (s *state) escape(o *object, to escapeTo) {
 	}
 }
 
-// solve runs the fixpoint until no node gains an object.
 func (s *state) solve() {
 	for len(s.work) > 0 {
 		w := s.work[len(s.work)-1]
@@ -1004,17 +1295,14 @@ func (s *state) solve() {
 				for _, site := range l.recvSites[w.n] {
 					s.ifaceDispatch(site, w.o.typ)
 				}
-				for _, mv := range l.mvRecvs[w.n] {
-					s.methodValueDispatch(mv, w.o.typ)
-				}
+			}
+			for _, mv := range l.mvRecvs[w.n] {
+				s.methodValueObject(mv, w.o)
 			}
 		}
 	}
 }
 
-// heldTypes are the types a package-level variable holds, through pointers, struct fields and the
-// elements and keys of slices, arrays, maps and channels: each struct field, each element or key
-// type and each interface with methods met on the way, each type by its identity, interned by p.
 type heldTypes struct {
 	p      *program
 	seen   map[types.Type]bool
@@ -1039,9 +1327,8 @@ func (h *heldTypes) add(t types.Type) {
 		h.add(u.Elem())
 	case *types.Struct:
 		for i := range u.NumFields() {
-			f := u.Field(i)
-			h.fields = append(h.fields, f.Origin())
-			h.add(f.Type())
+			h.fields = append(h.fields, h.p.field(t, i))
+			h.add(u.Field(i).Type())
 		}
 	case *types.Slice:
 		h.addElem(u.Elem())
@@ -1055,7 +1342,6 @@ func (h *heldTypes) add(t types.Type) {
 	}
 }
 
-// first reports whether the type is met for the first time, and marks it met.
 func (h *heldTypes) first(t types.Type) bool {
 	if h.seen == nil {
 		h.seen = map[types.Type]bool{}
@@ -1077,8 +1363,6 @@ func (h *heldTypes) addElem(t types.Type) {
 
 func (h *heldTypes) holdsInterface(t types.Type) bool { return h.ifaces[h.p.intern(t)] }
 
-// placesOf names the places a variable, field or element node is: the variable, field or element,
-// and, where a package the binary links takes its address, a pointer's target of its type.
 func (s *state) placesOf(n *node) []place {
 	switch {
 	case n.v != nil && s.bin.taken.vars[n.v]:
