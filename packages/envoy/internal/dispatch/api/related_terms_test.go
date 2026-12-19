@@ -92,6 +92,20 @@ func addIssueComment(t *testing.T, handler http.Handler, issueKey, body string) 
 	}
 }
 
+// wordedRows is how many of the project's rows of search_items hold a word once the worker has
+// taken every write (drainSearchItems): the N of a pick by a reader who may be given every row.
+func wordedRows(t *testing.T, database *store.Store, project string) int {
+	t.Helper()
+	ctx := context.Background()
+	drainSearchItems(t, ctx, database)
+	var rows int
+	if err := database.Pool.QueryRow(ctx,
+		`select count(*) from search_items where project_key = $1 and length(search) > 0`, project).Scan(&rows); err != nil {
+		t.Fatalf("count %s's rows of search_items that hold a word: %v", project, err)
+	}
+	return rows
+}
+
 // A 10,000-word spec offers far more distinctive words than the keyword query may OR together;
 // the picker keeps relatedTermLimit of them.
 func TestRelatedTermsCapAt25(t *testing.T) {
@@ -121,8 +135,8 @@ func TestRelatedTermsCapAt25(t *testing.T) {
 
 // A word in more than a tenth of the project's items, where a tenth is past relatedCommonFloor,
 // is what made the old query match thousands of rows; the picker leaves it out and keeps the rare
-// words beside it. N is the project's items the index holds, which are the items the statistics
-// refresh counts too.
+// words beside it. N is the project's rows that hold a word (wordedRows): each issue's, and not
+// the empty primary document an issue created without a spec has.
 func TestRelatedTermsDropAWordInMoreThanATenthOfTheProject(t *testing.T) {
 	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
@@ -133,7 +147,7 @@ func TestRelatedTermsDropAWordInMoreThanATenthOfTheProject(t *testing.T) {
 	for _, word := range []string{"zephyr", "quokka", "marimba", "obsidian"} {
 		createSearchIssue(t, handler, "COMMON", "The "+word+" ledger", "")
 	}
-	items := refreshTermStats(t, database, "COMMON")
+	items := wordedRows(t, database, "COMMON")
 	if items/10 <= relatedCommonFloor {
 		t.Fatalf("the project has %d items, too few for a tenth of it to pass %d", items, relatedCommonFloor)
 	}
@@ -191,8 +205,8 @@ func TestRelatedTermsLeaveOutAWordOnlyTheExcludedSourceHolds(t *testing.T) {
 	}
 }
 
-// Each df is counted live, from the items the index holds now: a word each item holds counts, the
-// excluded source's items aside, and a word no item holds is not picked.
+// Each df counts every item the project holds now: a word each item holds counts, the excluded
+// source's items aside, and a word no item holds is not picked.
 func TestRelatedTermsCountEveryItemTheIndexHoldsNow(t *testing.T) {
 	t.Parallel()
 	handler, _, srv := relatedTermsServer(t)
@@ -492,26 +506,176 @@ func TestRelatedTermsTokenizeATextAsADocumentVersionsVectorIsBuilt(t *testing.T)
 	}
 }
 
-// TestRelatedTermsCountNoDeletedRowAndNoRowOfAProjectTheReaderMayNotRead: each frequency is counted
-// live over the rows of search_items that the pick's request may give its reader, as a search of
-// the present reads them, never a deleted row. bob reads OPEN and not VAULT, alice's private
-// project. A pick of VAULT's own words finds nothing for bob, while alice's finds them. In OPEN one
-// issue holds "quillwort", so the word is picked at df 1, in the related-item check's pick (as
-// nobody) and in the near-copy gate's (as bob). Then more than relatedCommonFloor rows bob may not
-// be given gain the word: comments of OPEN, taken by the worker and then deleted, whose rows the
-// worker has not written again, and comments of VAULT, whose rows are labelled OPEN as a stale label
-// reads. Both picks are as they were. The control is the same comments written to OPEN and kept:
-// counted, they make the word too common to pick.
-func TestRelatedTermsCountNoDeletedRowAndNoRowOfAProjectTheReaderMayNotRead(t *testing.T) {
+// pickIn picks text in project, the whole text its title, as who under every project with drop,
+// on the pool as the related-item check picks, with no drain before it: a write the worker has not
+// taken stays queued.
+func pickIn(t *testing.T, srv *server, project, text string, exclude relatedExclusion, who model.Actor, drop bool) relatedTerms {
+	t.Helper()
+	picked, err := srv.pickRelatedTerms(context.Background(), srv.deps.Store.Pool, project, text, text, exclude, who, everyProjectViewer, drop)
+	if err != nil {
+		t.Fatalf("pick the terms of %q in %s as %q: %v", text, project, who.ID, err)
+	}
+	return picked
+}
+
+// retitleIssue sets key's title as alice, which queues the issue for the search items worker and
+// runs no drain of the queue.
+func retitleIssue(t *testing.T, handler http.Handler, key, title string) {
+	t.Helper()
+	if retitled := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"title": title}, "alice"); retitled.Code != http.StatusOK {
+		t.Fatalf("retitle %s: status=%d body=%s", key, retitled.Code, retitled.Body.String())
+	}
+}
+
+// requireQueuedIssue fails t unless a row of search_items_queue names the issue key and its row of
+// search_items does not hold lexeme yet: a pick that reads search_items as it stands reads the
+// issue without its last write.
+func requireQueuedIssue(t *testing.T, database *store.Store, key, lexeme string) {
+	t.Helper()
+	var queued, held bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select exists (select from search_items_queue where kind = 'issue' and item_id = $1),
+		       coalesce((select search @@ quote_literal($2)::tsquery from search_items where kind = 'issue' and id = $1), false)`,
+		key, lexeme).Scan(&queued, &held); err != nil {
+		t.Fatalf("read whether %s is queued: %v", key, err)
+	}
+	if !queued || held {
+		t.Fatalf("%s queued %t, its row of search_items holding %q %t: want it queued and its row without the word", key, queued, lexeme, held)
+	}
+}
+
+// TestRelatedTermsCountAQueuedEditBeforeTheWorkerTakesIt: a pick counts a write the search items
+// worker has not taken as the worker will write it. "Harbour crane schedule" retitled "Harbour
+// zeppelin schedule", whose queue row no batch has taken while search_items holds the old title,
+// counts toward "zeppelin" and no longer toward "crane"; once a batch takes it the pick is the
+// same.
+func TestRelatedTermsCountAQueuedEditBeforeTheWorkerTakesIt(t *testing.T) {
+	t.Parallel()
+	handler, database, srv := relatedTermsServer(t)
+	createSuggestionProject(t, handler, "QUEUED")
+	edited := createSearchIssue(t, handler, "QUEUED", "Harbour crane schedule", "")
+	createSearchIssue(t, handler, "QUEUED", "Flamingo enclosure", "")
+	drainSearchItems(t, context.Background(), database)
+	retitleIssue(t, handler, edited, "Harbour zeppelin schedule")
+	requireQueuedIssue(t, database, edited, "zeppelin")
+
+	const text = "zeppelin crane flamingo"
+	before := pickIn(t, srv, "QUEUED", text, relatedExclusion{}, model.Actor{}, dropUnheldTerms)
+	if term, ok := pickedTerm(before, "zeppelin"); !ok || term.DF != 1 {
+		t.Fatalf("before the worker takes the retitle picked %+v, want 'zeppelin' at df 1: the retitled issue holds it", before.Terms)
+	}
+	if _, ok := pickedTerm(before, "crane"); ok {
+		t.Fatalf("before the worker takes the retitle picked %v, want no 'crane': only the issue's old title held it", termLexemes(before))
+	}
+	drainSearchItems(t, context.Background(), database)
+	if after := pickIn(t, srv, "QUEUED", text, relatedExclusion{}, model.Actor{}, dropUnheldTerms); !slices.Equal(after.Terms, before.Terms) || after.Items != before.Items {
+		t.Fatalf("once the worker took the retitle picked %+v over %d items, want %+v over %d as before it",
+			after.Terms, after.Items, before.Terms, before.Items)
+	}
+}
+
+// TestRelatedTermsCountARowReservedForItsAuthorForItsAuthorAlone: a row whose node is reserved for
+// its author counts in its author's pick and in no other reader's. With "Quillwort survey"
+// reserved for alice, her pick counts "quillwort" at df 1 and bob's leaves the word out over one
+// item fewer; so it stays while a queue row names the issue, which the pick reads live.
+func TestRelatedTermsCountARowReservedForItsAuthorForItsAuthorAlone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, srv := relatedTermsServer(t)
+	createSuggestionProject(t, handler, "RESERVE")
+	reserved := createSearchIssue(t, handler, "RESERVE", "Quillwort survey", "")
+	createSearchIssue(t, handler, "RESERVE", "Harbour lantern rota", "")
+	drainSearchItems(t, ctx, database)
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		return reserveSearchItemNode(ctx, tx, "issue", reserved)
+	}); err != nil {
+		t.Fatalf("reserve %s's node for %s: %v", reserved, searchItemsAuthor.ID, err)
+	}
+	const text = "quillwort harbour"
+	requireAuthorAlone := func(when string) {
+		t.Helper()
+		author := pickIn(t, srv, "RESERVE", text, relatedExclusion{}, searchItemsAuthor, dropUnheldTerms)
+		reader := pickIn(t, srv, "RESERVE", text, relatedExclusion{}, searchItemsReader, dropUnheldTerms)
+		if term, ok := pickedTerm(author, "quillwort"); !ok || term.DF != 1 {
+			t.Errorf("%s, %s's pick = %+v, want 'quillwort' at df 1: the node is reserved for her", when, searchItemsAuthor.ID, author.Terms)
+		}
+		if _, ok := pickedTerm(reader, "quillwort"); ok || reader.Items != author.Items-1 {
+			t.Errorf("%s, %s's pick = %+v over %d items, want no 'quillwort' over one item fewer than %s's %d",
+				when, searchItemsReader.ID, reader.Terms, reader.Items, searchItemsAuthor.ID, author.Items)
+		}
+	}
+	requireAuthorAlone("with the issue as the worker wrote it")
+	seedExec(t, database, "a queue row naming the reserved issue",
+		`insert into search_items_queue (kind, item_id) values ('issue', $1)`, reserved)
+	requireAuthorAlone("with a queue row naming the issue")
+}
+
+// TestRelatedTermsTakeTheExcludedOwnersRowsOffTheWordsAlone: the excluded owner's rows count
+// toward no df and still count in N, as the rows the pick reads hold them. With the issue
+// "Quixotic rollout plan" excluded, which says "quixotic" on its row, its spec's and a comment's,
+// the word is not picked, over the N of a pick with nothing excluded. Retitled to say "zebu" too,
+// a write the worker has not taken, the issue counts toward "zebu" for a pick with nothing
+// excluded and toward no word for one that excludes it; once the worker takes the retitle both
+// picks are the same.
+func TestRelatedTermsTakeTheExcludedOwnersRowsOffTheWordsAlone(t *testing.T) {
+	t.Parallel()
+	handler, database, srv := relatedTermsServer(t)
+	createSuggestionProject(t, handler, "OWNED")
+	source := createSearchIssue(t, handler, "OWNED", "Quixotic rollout plan", "The quixotic part.")
+	addIssueComment(t, handler, source, "Still quixotic.")
+	createSearchIssue(t, handler, "OWNED", "Gizmo inventory", "")
+	drainSearchItems(t, context.Background(), database)
+	const text = "quixotic gizmo zebu"
+	picks := func() (unexcluded, excluded relatedTerms) {
+		t.Helper()
+		return pickIn(t, srv, "OWNED", text, relatedExclusion{}, model.Actor{}, dropUnheldTerms),
+			pickIn(t, srv, "OWNED", text, relatedExclusion{issueKey: source}, model.Actor{}, dropUnheldTerms)
+	}
+	unexcluded, excluded := picks()
+	if term, ok := pickedTerm(unexcluded, "quixot"); !ok || term.DF != 3 {
+		t.Fatalf("with nothing excluded picked %+v, want 'quixot' at df 3 (the issue, its spec, its comment)", unexcluded.Terms)
+	}
+	if got := termLexemes(excluded); !slices.Equal(got, []string{"gizmo"}) || excluded.Items != unexcluded.Items {
+		t.Fatalf("excluding %s picked %v over %d items, want only 'gizmo' over the %d items of a pick with nothing excluded",
+			source, got, excluded.Items, unexcluded.Items)
+	}
+
+	retitleIssue(t, handler, source, "Quixotic zebu rollout plan")
+	requireQueuedIssue(t, database, source, "zebu")
+	unexcluded, excluded = picks()
+	if term, ok := pickedTerm(unexcluded, "zebu"); !ok || term.DF != 1 {
+		t.Fatalf("with the retitle queued and nothing excluded picked %+v, want 'zebu' at df 1: the retitled issue holds it", unexcluded.Terms)
+	}
+	if got := termLexemes(excluded); !slices.Equal(got, []string{"gizmo"}) || excluded.Items != unexcluded.Items {
+		t.Fatalf("with the retitle queued, excluding %s picked %v over %d items, want only 'gizmo' over the %d items of a pick with nothing excluded",
+			source, got, excluded.Items, unexcluded.Items)
+	}
+	drainSearchItems(t, context.Background(), database)
+	takenUnexcluded, takenExcluded := picks()
+	for _, compared := range []struct {
+		name          string
+		before, after relatedTerms
+	}{{"with nothing excluded", unexcluded, takenUnexcluded}, {"excluding " + source, excluded, takenExcluded}} {
+		if !slices.Equal(compared.after.Terms, compared.before.Terms) || compared.after.Items != compared.before.Items {
+			t.Errorf("%s, once the worker took the retitle picked %+v over %d items, want %+v over %d as before it",
+				compared.name, compared.after.Terms, compared.after.Items, compared.before.Terms, compared.before.Items)
+		}
+	}
+}
+
+// TestRelatedTermsReadNothingOfAProjectTheReaderMayNotRead: a reader who may not read the project
+// reads no count of it. bob reads OPEN and not VAULT, alice's private project: his picks of
+// VAULT's own words, the related-item check's and the near-copy gate's, count no item and no word,
+// while alice's count them.
+func TestRelatedTermsReadNothingOfAProjectTheReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	handler, database, deps, srv := newRegisteredTestServer(t, testServerOptions{})
 	createSuggestionProject(t, handler, "OPEN")
 	createSuggestionProject(t, handler, "VAULT")
 	seedMember(t, database, deps, "bob", "full", "")
-	createSearchIssue(t, handler, "OPEN", "Quillwort survey", "")
-	host := createSearchIssue(t, handler, "OPEN", "Harbour lantern rota", "")
-	vault := createSearchIssue(t, handler, "VAULT", "Vault ledger audit", "")
+	createSearchIssue(t, handler, "VAULT", "Vault ledger audit", "")
+	createSearchIssue(t, handler, "VAULT", "Vault ledger rota", "")
 	accessWrite(t, database, "give VAULT to alice and make it private", func(tx pgx.Tx) error {
 		by := model.Actor{Kind: "user", ID: "alice"}
 		if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
@@ -520,76 +684,87 @@ func TestRelatedTermsCountNoDeletedRowAndNoRowOfAProjectTheReaderMayNotRead(t *t
 		_, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by)
 		return err
 	})
-	viewerOf := func(login string) model.Viewer {
+	drainSearchItems(t, ctx, database)
+	const text = "Vault ledger audit"
+	pick := func(login string, drop bool) relatedTerms {
 		t.Helper()
 		viewer, err := access.Resolve(ctx, database.Pool, model.BrowserActor(login))
 		if err != nil {
 			t.Fatalf("resolve %s's projects: %v", login, err)
 		}
-		return viewer
-	}
-	bob, alice := viewerOf("bob"), viewerOf("alice")
-	pick := func(project, text string, who model.Actor, viewer model.Viewer, drop bool) relatedTerms {
-		t.Helper()
-		picked, err := srv.pickRelatedTerms(ctx, database.Pool, project, text, text, relatedExclusion{}, who, viewer, drop)
+		picked, err := srv.pickRelatedTerms(ctx, database.Pool, "VAULT", text, text, relatedExclusion{},
+			model.Actor{Kind: "user", ID: login}, viewer, drop)
 		if err != nil {
-			t.Fatalf("pick the terms of %q in %s: %v", text, project, err)
+			t.Fatalf("pick VAULT's words as %s: %v", login, err)
 		}
 		return picked
 	}
+	if check := pick("bob", dropUnheldTerms); len(check.Terms) != 0 || check.Items != 0 {
+		t.Errorf("bob's check pick of VAULT's words = %+v over %d items, want none over none: he may read no row of VAULT", check.Terms, check.Items)
+	}
+	if gate := pick("bob", priceUnheldTerms); gate.Items != 0 || slices.ContainsFunc(gate.Terms, func(term relatedTerm) bool { return term.DF != 1 }) {
+		t.Errorf("bob's gate pick of VAULT's words = %+v over %d items, want every word priced at df 1 over none: he may read no row of VAULT", gate.Terms, gate.Items)
+	}
+	if readable := pick("alice", dropUnheldTerms); len(readable.Terms) == 0 || readable.Items == 0 {
+		t.Errorf("alice's pick of VAULT's words = %+v over %d items, want them counted: she reads VAULT", readable.Terms, readable.Items)
+	}
+}
+
+// TestRelatedTermsCountAListedProjectLiveAndTheSameOnceTheWalkFillsIt: a project on the
+// not-filled list is counted over search_items as it stands, since its kept counts hold none of
+// its rows; once the walk has filled it, the kept counts give the same terms with the same df and
+// idf over the same N, for the related-item check's pick and the near-copy gate's. Both N are of
+// the rows that hold a word: the project's issues created without a spec each have an empty
+// primary document, which holds none.
+func TestRelatedTermsCountAListedProjectLiveAndTheSameOnceTheWalkFillsIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, srv := relatedTermsServer(t)
+	createSuggestionProject(t, handler, "WALKED")
+	for index := range 12 {
+		createSearchIssue(t, handler, "WALKED", fmt.Sprintf("Lighthouse lamp %d", index), "")
+	}
+	createSearchIssue(t, handler, "WALKED", "Beacon keeper rota", "The beacon keeper logs each lamp.")
+	createSearchIssue(t, handler, "WALKED", "Foghorn drill", "")
 	drainSearchItems(t, ctx, database)
-
-	const vaultText = "Vault ledger audit"
-	if hidden := pick("VAULT", vaultText, model.Actor{}, bob, dropUnheldTerms); len(hidden.Terms) != 0 || hidden.Items != 0 {
-		t.Fatalf("bob's pick of VAULT's words = %+v over %d items, want none: he may read no row of VAULT", hidden.Terms, hidden.Items)
-	}
-	if readable := pick("VAULT", vaultText, model.Actor{}, alice, dropUnheldTerms); len(readable.Terms) == 0 || readable.Items == 0 {
-		t.Fatalf("alice's pick of VAULT's words = %+v over %d items, want them: she reads VAULT", readable.Terms, readable.Items)
-	}
-
-	const text = "Quillwort harbour"
-	modes := []struct {
-		name string
-		who  model.Actor
-		drop bool
-	}{
-		{"the related-item check's pick", model.Actor{}, dropUnheldTerms},
-		{"the near-copy gate's pick", model.Actor{Kind: "user", ID: "bob"}, priceUnheldTerms},
-	}
-	before := make([]relatedTerms, len(modes))
-	for index, mode := range modes {
-		before[index] = pick("OPEN", text, mode.who, bob, mode.drop)
-		if term, ok := pickedTerm(before[index], "quillwort"); !ok || term.DF != 1 {
-			t.Fatalf("%s before the hidden rows = %+v, want 'quillwort' at df 1", mode.name, before[index].Terms)
+	listed := func() bool {
+		t.Helper()
+		var listed bool
+		if err := database.Pool.QueryRow(ctx, `select `+store.SearchWordCountsListedSQL, "WALKED").Scan(&listed); err != nil {
+			t.Fatalf("read whether WALKED is on the not-filled list: %v", err)
 		}
+		return listed
 	}
-
-	var deleted []string
-	for index := range relatedCommonFloor + 1 {
-		body := map[string]any{"body": fmt.Sprintf("Quillwort sighting %d.", index)}
-		deleted = append(deleted, createThreadComment(t, handler, host, body, "alice").ID)
-		createThreadComment(t, handler, vault, body, "alice")
+	if err := database.RecountSearchWordCounts(ctx, "WALKED"); err != nil {
+		t.Fatalf("list WALKED for a recount: %v", err)
 	}
-	drainSearchItems(t, ctx, database)
-	for _, id := range deleted {
-		deleteThreadComment(t, handler, id, "alice")
+	if !listed() {
+		t.Fatal("WALKED is off the not-filled list after its recount listed it")
 	}
-	seedExec(t, database, "label VAULT's rows of search_items OPEN", `update search_items set project_key = 'OPEN' where project_key = 'VAULT'`)
-	for index, mode := range modes {
-		after := pick("OPEN", text, mode.who, bob, mode.drop)
-		if !slices.Equal(after.Terms, before[index].Terms) || after.Items != before[index].Items {
-			t.Errorf("%s beside the deleted comments and VAULT's = %+v over %d items, want %+v over %d as before",
-				mode.name, after.Terms, after.Items, before[index].Terms, before[index].Items)
-		}
+	const text = "lighthouse beacon keeper foghorn lamp"
+	gate := model.Actor{Kind: "user", ID: "alice"}
+	before := [2]relatedTerms{
+		pickIn(t, srv, "WALKED", text, relatedExclusion{}, model.Actor{}, dropUnheldTerms),
+		pickIn(t, srv, "WALKED", text, relatedExclusion{}, gate, priceUnheldTerms),
 	}
-
-	for index := range relatedCommonFloor + 1 {
-		createThreadComment(t, handler, host, map[string]any{"body": fmt.Sprintf("Quillwort sighting %d.", index)}, "alice")
+	if len(before[0].Terms) == 0 || before[0].Items != wordedRows(t, database, "WALKED") {
+		t.Fatalf("the listed project's check pick = %+v over %d items, want terms over its rows that hold a word, counted live: its kept counts hold none",
+			before[0].Terms, before[0].Items)
 	}
-	drainSearchItems(t, ctx, database)
-	for _, mode := range modes {
-		if counted := pick("OPEN", text, mode.who, bob, mode.drop); slices.Contains(termLexemes(counted), "quillwort") {
-			t.Errorf("%s beside the same comments kept = %+v, want 'quillwort' too common to pick", mode.name, counted.Terms)
+	if _, err := database.FillSearchWordCounts(ctx); err != nil {
+		t.Fatalf("walk search_items for the listed project: %v", err)
+	}
+	if listed() {
+		t.Fatal("WALKED is still on the not-filled list after the walk")
+	}
+	after := [2]relatedTerms{
+		pickIn(t, srv, "WALKED", text, relatedExclusion{}, model.Actor{}, dropUnheldTerms),
+		pickIn(t, srv, "WALKED", text, relatedExclusion{}, gate, priceUnheldTerms),
+	}
+	for index, name := range []string{"the check's pick", "the gate's pick"} {
+		if !slices.Equal(after[index].Terms, before[index].Terms) || after[index].Items != before[index].Items {
+			t.Errorf("%s from the kept counts = %+v over %d items, want %+v over %d as counted live before the walk",
+				name, after[index].Terms, after[index].Items, before[index].Terms, before[index].Items)
 		}
 	}
 }

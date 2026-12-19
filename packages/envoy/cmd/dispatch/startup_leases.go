@@ -206,9 +206,11 @@ func (startup *startupState) reserveLeases() {
 	leases.meaningVectorsFill = reserve("meaning vectors fill")
 	// The search items fill (api.RunSearchItemsFill) under the lease search-items-fill: leased
 	// like the embeddings fill above, it holds the connection for the whole of its one pass, so it
-	// reserves a caller of its own here, which goes back for good once its record reads done. The
-	// search items worker beside it takes no lease and so no caller: it writes through the shared
-	// pool, its batches serialised by their own transaction lock.
+	// reserves a caller of its own here. When the fill's loop returns, the same goroutine runs the
+	// search word counts' walk (api.RunSearchWordCountsFill) under the lease search-word-counts-fill
+	// on this caller, so the two never hold a connection at once. The search items worker beside
+	// them takes no lease and so no caller: it writes through the shared pool, its batches
+	// serialised by their own transaction lock.
 	leases.searchItemsFill = reserve("search items fill")
 	// The display tree fill (texttreefill.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whether or not it has work to do.

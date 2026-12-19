@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -102,4 +103,83 @@ func runSearchItemsFillOn(ctx context.Context, c clock.Clock, database *store.St
 		doneFailedLine: "dispatch: reading whether the search items fill is finished failed",
 		goneLine:       "dispatch: the search items fill has no record to keep its place in, so this process will not try to fill again",
 	})
+}
+
+// searchWordCountsFillLease names the lease a walk of the search word counts runs under, so one
+// process of a roll walks and the other skips: two would read the same batches, each batch of the
+// second waiting on the search items lock behind the first's and counting nothing the first had
+// not. Lower case and hyphenated, as every other lease name is (store.LeasePoolSize's comment).
+const searchWordCountsFillLease = "search-word-counts-fill"
+
+// searchWordCountsFillInterval is how often a process looks for a project on the search word
+// counts' list: the migration lists every project once, and a recount by hand
+// (store.RecountSearchWordCounts) lists one while the server runs, which is walked within this
+// long, without a restart. A look costs two reads of one row each, and takes no lease.
+const searchWordCountsFillInterval = time.Minute
+
+// RunSearchWordCountsFill walks search_items for the search word counts
+// (store.FillSearchWordCounts) whenever a project is on their list, under
+// searchWordCountsFillLease, and looks again every searchWordCountsFillInterval, jittered, until
+// ctx ends. It walks only once the search items fill reads done (store.SearchItemsFillDone): until
+// then a search of the present refuses and the term picker counts a project's rows itself, and a
+// walk beside the fill would add its batches to the ones a worker batch already waits behind.
+//
+// The boot runs it on the goroutine of RunSearchItemsFill, once that loop has returned, and on that
+// fill's reservation of the lease pool (cmd/dispatch/startup_store_loops.go): it starts only after
+// that fill's loop ends, so the two never hold a connection of the pool at once, and the pool needs
+// no connection more for it.
+//
+// A failed walk is logged and the next look tries again from the cursors its committed batches
+// left; ctx ending is no failure. It stops for good where the search items fill's record is gone
+// (store.ErrSearchItemsFillGone), which that fill's own loop has logged: search refuses for as long
+// as it is gone, and waiting does not bring it back.
+func RunSearchWordCountsFill(ctx context.Context, database *store.Store, leases duty.Leases) {
+	runSearchWordCountsFillOn(ctx, clock.Real(), database, leases)
+}
+
+// runSearchWordCountsFillOn is RunSearchWordCountsFill with its wait between looks on c, so a test
+// moves a fake to the next look.
+func runSearchWordCountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases) {
+	for {
+		owed, stop := searchWordCountsOwed(ctx, database)
+		if stop {
+			return
+		}
+		if owed {
+			duty.Exclusive(ctx, nil, leases, searchWordCountsFillLease, time.Time{}, 0, func(ctx context.Context) {
+				rows, err := database.FillSearchWordCounts(ctx)
+				if err != nil && ctx.Err() == nil {
+					slog.Error("dispatch: the search word counts walk failed", "error", err, "rows", rows)
+				}
+			})
+		}
+		if c.Sleep(ctx, duty.Jittered(searchWordCountsFillInterval)) != nil {
+			return
+		}
+	}
+}
+
+// searchWordCountsOwed answers whether a walk is owed, the search items fill done and a project on
+// the list, and whether the loop stops: ctx ended, or the search items fill's record is gone. A read
+// that fails otherwise is logged and owes no walk until the next look.
+func searchWordCountsOwed(ctx context.Context, database *store.Store) (owed, stop bool) {
+	done, err := database.SearchItemsFillDone(ctx)
+	switch {
+	case ctx.Err() != nil, errors.Is(err, store.ErrSearchItemsFillGone):
+		return false, true
+	case err != nil:
+		slog.Error("dispatch: the search word counts walk could not read whether the search items fill is finished", "error", err)
+		return false, false
+	case !done:
+		return false, false
+	}
+	listed, err := database.SearchWordCountsListed(ctx)
+	switch {
+	case ctx.Err() != nil:
+		return false, true
+	case err != nil:
+		slog.Error("dispatch: the search word counts walk could not read whether a project is listed", "error", err)
+		return false, false
+	}
+	return listed, false
 }

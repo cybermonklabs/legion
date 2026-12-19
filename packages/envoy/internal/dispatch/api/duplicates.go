@@ -566,7 +566,9 @@ func duplicateGateText(title, spec string) string {
 // create run it, so the record of what a forced create went past is the refusal an unforced one
 // would have met.
 //
-// It runs in a read transaction of its own, bounded by duplicateGateBound on the context and by
+// It runs in a read transaction of its own, read-only and repeatable read so that its pick reads
+// the word counts, the queue and each queued item's live row in one snapshot
+// (relatedTermReadOptions), bounded by duplicateGateBound on the context and by
 // statement_timeout inside it, because the create waits on it. One bound for both paths: with
 // two, a read that ends between the two deadlines would refuse an unforced create while recording
 // for a forced one that the check did not answer.
@@ -626,10 +628,10 @@ func nearCopyReadStage(err error) string {
 }
 
 // readDuplicateCandidates picks the new text's rarest words and scores the project's open issues
-// that who may read under viewer against them, in one read transaction, answering those at or
-// above floor, best score first. The gate's floor is duplicateNudgeScore, the lowest score it ever
-// names; the replay that sets the two bars reads from zero, so the whole distribution is visible
-// to it.
+// that who may read under viewer against them, in one read-only repeatable-read transaction,
+// answering those at or above floor, best score first. The gate's floor is duplicateNudgeScore,
+// the lowest score it ever names; the replay that sets the two bars reads from zero, so the whole
+// distribution is visible to it.
 func (s *server) readDuplicateCandidates(
 	ctx context.Context, who model.Actor, viewer model.Viewer, project, title, spec string, ancestors []string,
 	bound time.Duration, floor float64,
@@ -654,9 +656,13 @@ func (s *server) readDuplicateCandidates(
 	if err := s.drainSearchItemsBeforeSearch(ctx); err != nil {
 		return nil, err
 	}
-	tx, err := s.begin(ctx)
+	pool, err := s.readyPool()
 	if err != nil {
 		return nil, err
+	}
+	tx, err := pool.BeginTx(ctx, relatedTermReadOptions)
+	if err != nil {
+		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
 	// The rollback runs on a context of its own, not the gate's: the gate's is expired exactly
 	// when the rollback matters, and pgx answers a rollback on an expired context by destroying

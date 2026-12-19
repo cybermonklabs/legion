@@ -125,9 +125,12 @@ type searchItemSource struct {
 	// the fill. They are two statements rather than one whose predicate tests whether the cursor
 	// is empty or the key is past it, so that each one's plan is a range of the primary key's
 	// index: an `or` the planner cannot resolve at plan time is no index condition, and a generic
-	// plan of that statement would read the kind from its first key in every batch. All three are
-	// built once, from the parts above, as searchItemSources is (withSearchItemStatements).
-	byIDsQuery, firstQuery, afterQuery string
+	// plan of that statement would read the kind from its first key in every batch. liveQuery
+	// reads byIDsQuery's items as SearchItemLiveRows answers them: each one's key, project, issue
+	// and node, and the words searchItemWords makes of its search text, and no text, which
+	// nothing of that answer needs. All four are built once, from the parts above, as
+	// searchItemSources is (withSearchItemStatements).
+	byIDsQuery, firstQuery, afterQuery, liveQuery string
 }
 
 // searchItemSources are the five kinds in the order the fill walks them. Each one's from and where
@@ -217,7 +220,7 @@ func (source searchItemSource) where(predicate string) string {
 	return source.filter + " and " + predicate
 }
 
-// withSearchItemStatements sets each source's three statements from its parts and answers the
+// withSearchItemStatements sets each source's four statements from its parts and answers the
 // sources.
 func withSearchItemStatements(sources []searchItemSource) []searchItemSource {
 	for at := range sources {
@@ -236,6 +239,14 @@ func withSearchItemStatements(sources []searchItemSource) []searchItemSource {
 		 where ` + source.where(source.key+` > $1::`+source.keyType) + `
 		 order by ` + source.key + `
 		 limit $2`
+		// The column list names byIDsQuery's answer in the order searchItemSource gives it. Every
+		// function the source computes its text with is immutable or stable, so the planner folds
+		// the subquery into this one and computes no text that nothing reads.
+		source.liveQuery = `
+		select r.id, coalesce(r.project_key, ''), coalesce(r.issue_key, ''), r.node_kind, r.node_id,
+		       tsvector_to_array(` + searchItemWords("r.search") + `)
+		  from (` + source.byIDsQuery + `
+		       ) as r (id, project_key, issue_key, author, written_at, node_kind, node_id, first, second, text, search)`
 	}
 	return sources
 }
@@ -289,16 +300,22 @@ func readSearchItems(ctx context.Context, tx pgx.Tx, source searchItemSource, qu
 	return items, nil
 }
 
+// searchItemWords is the one expression that makes a row's stored words out of the search text
+// its source answers (searchItemSource): the upsert stores what it makes, and SearchItemLiveRows
+// reads a queued item's words through it, so an item holds the same words before the worker
+// takes it as after.
+func searchItemWords(search string) string { return search + "::tsvector" }
+
 // upsertSearchItemsQuery writes a batch of items, one array a column, as one statement. An item
 // whose row holds every value already writes nothing - the `where` refuses the update - so a
 // worker that reads an item again after a write that changed none of its values (an edit
 // that left the text as it was, an artifact's write of a column the row does not hold) and a
 // fill that passes an item the worker already wrote leave the row's tuple as it is: every
 // rewrite of a row costs an entry in the bm25 indexes on the table.
-const upsertSearchItemsQuery = `
+var upsertSearchItemsQuery = `
 	insert into search_items (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search)
 	select u.kind, u.id, u.project_key, u.issue_key, u.author::jsonb, u.written_at, u.node_kind, u.node_id, u.name, u.text,
-	       u.search::tsvector
+	       ` + searchItemWords("u.search") + `
 	  from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::timestamptz[], $7::text[], $8::text[],
 	              $9::text[], $10::text[], $11::text[])
 	       as u (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search)
@@ -473,6 +490,64 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("commit a search items worker batch: %w", err)
 	}
 	return taken, nil
+}
+
+// SearchItemKey is an item as search_items keys it and as a row of search_items_queue names it:
+// its kind and its id.
+type SearchItemKey struct{ Kind, ID string }
+
+// SearchItemLiveRow is the row of search_items the worker would write for an item now, as much
+// of it as a count of its words reads: its key, its project and its issue ("" for none), the node
+// refs.VisibleEnd reads for it, and its words.
+type SearchItemLiveRow struct {
+	Kind, ID, ProjectKey, IssueKey, NodeKind, NodeID string
+	Words                                            []string
+}
+
+// SearchItemLiveRows answers the row each of keys would have were the worker to take it now: read
+// from the worker's own source of its kind (searchItemSources) and with the words searchItemWords
+// makes, which is what the upsert stores, on q, the caller's transaction, so in its snapshot. A
+// key whose item is gone or no longer searched (a document turned image, a message whose issue
+// went) has no row, as the worker deletes that item's row, and so does a key of a kind no source
+// reads. Each item is answered once, however many of keys name it.
+func SearchItemLiveRows(ctx context.Context, q Queryer, keys []SearchItemKey) ([]SearchItemLiveRow, error) {
+	ids := map[string][]string{}
+	for _, key := range keys {
+		ids[key.Kind] = append(ids[key.Kind], key.ID)
+	}
+	var live []SearchItemLiveRow
+	for _, source := range searchItemSources {
+		if len(ids[source.kind]) == 0 {
+			continue
+		}
+		read, err := readSearchItemLiveRows(ctx, q, source, ids[source.kind])
+		if err != nil {
+			return nil, err
+		}
+		live = append(live, read...)
+	}
+	return live, nil
+}
+
+// readSearchItemLiveRows runs source's liveQuery over ids and answers its rows.
+func readSearchItemLiveRows(ctx context.Context, q Queryer, source searchItemSource, ids []string) ([]SearchItemLiveRow, error) {
+	rows, err := q.Query(ctx, source.liveQuery, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read the live %s items: %w", source.kind, err)
+	}
+	defer rows.Close()
+	var live []SearchItemLiveRow
+	for rows.Next() {
+		row := SearchItemLiveRow{Kind: source.kind}
+		if err := rows.Scan(&row.ID, &row.ProjectKey, &row.IssueKey, &row.NodeKind, &row.NodeID, &row.Words); err != nil {
+			return nil, fmt.Errorf("read a live %s item: %w", source.kind, err)
+		}
+		live = append(live, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the live %s items: %w", source.kind, err)
+	}
+	return live, nil
 }
 
 // ErrSearchItemsFillGone is the row 20261201082431 creates for the fill to record its place in

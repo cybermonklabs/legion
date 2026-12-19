@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -40,8 +41,8 @@ const (
 // SearchTermStatsInterval is how often RunSearchTermStatsRefresh brings every project's term
 // statistics up to date: it applies the items 20261101182522's triggers queued since the last
 // pass, and counts every item of a project again only where no pass of this build has counted
-// it. The release before's related-item check reads them; this build's counts each frequency live
-// (pickRelatedTerms).
+// it. The release before's related-item check reads them; this build's reads the word counts the
+// database keeps on search_items (pickRelatedTerms).
 const SearchTermStatsInterval = 10 * time.Minute
 
 // searchTermStatsLease names the lease one refresh pass runs under, as the suggestion-outcome
@@ -485,6 +486,14 @@ type relatedExclusion struct {
 	artifactID string
 }
 
+// artifact is the excluded document as the count statements bind it at $4: null for none.
+func (exclude relatedExclusion) artifact() *string {
+	if exclude.artifactID == "" {
+		return nil
+	}
+	return &exclude.artifactID
+}
+
 // relatedTerm is one lexeme the picker chose.
 type relatedTerm struct {
 	Lexeme string
@@ -505,8 +514,8 @@ type relatedTerms struct {
 	// TSQuery is Terms as one tsquery text, each lexeme quoted by quote_literal and joined with
 	// " | ", to be cast with ::tsquery (relatedQOpener); empty when Terms is.
 	TSQuery string
-	// Items is N: how many rows of search_items of the project the pick's reader may be given
-	// (relatedTermCountsSQL); zero for a text none of whose lexemes is counted.
+	// Items is N: how many rows of the project that hold a word the pick's reader may be given
+	// (readRelatedTermCounts); zero for a text none of whose lexemes is counted.
 	Items int
 	// NoLexemes is a text that holds no lexeme at all: blank, or stopwords alone.
 	NoLexemes bool
@@ -577,10 +586,17 @@ var relatedTermRowOwn = `(coalesce(s.issue_key = $3, false)
                                            where k.id = ` + store.CastableUUID("s.id") + `
                                              and coalesce(k.artifact_id, k.block_artifact_id) = $4::uuid)))))`
 
+// relatedTermRowWorded is the test of a row s that it holds a word, which is what puts it in its
+// project's item count, as the kept counts test it (migration 20261219040000): a row with no word,
+// such as a soft-deleted comment's, weighs nothing.
+const relatedTermRowWorded = `length(s.search) > 0`
+
 // relatedTermCountsSQL counts, live, the rows of search_items of the project that the pick's
-// reader may be given (relatedTermRowReadable): their number, N, on the row whose lexeme is null,
-// and for each lexeme of $1 its df, the rows holding it less the excluded owner's
-// (relatedTermRowOwn).
+// reader may be given (relatedTermRowReadable): how many of them hold a word, N, on the row whose
+// lexeme is null, and for each lexeme of $1 its df, the rows holding it less the excluded owner's
+// (relatedTermRowOwn). It is the pick's count where the kept counts do not answer for the project
+// (readRelatedTermCounts), and its N is over the rows that hold a word, as the kept item count is,
+// so that the two mean the same.
 //
 // A df is counted only as far as the pick can tell two apart: one past the df a lexeme is too
 // common at, max(relatedCommonFloor, N/10), and one past relatedMatchBudget, since a lexeme above
@@ -594,7 +610,7 @@ var relatedTermCountsSQL = `
 with total as materialized (
   select count(*)::int as items
     from search_items s
-   where s.project_key = $2
+   where s.project_key = $2 and ` + relatedTermRowWorded + `
      and ` + relatedTermRowReadable + `
 )
 select null::text, t.items from total t
@@ -608,6 +624,139 @@ select l.lexeme, (
      limit (select least(greatest(` + strconv.Itoa(relatedCommonFloor) + `, t.items / 10), ` +
 	strconv.Itoa(relatedMatchBudget) + `) + 1 from total t)) held)
   from unnest($1::text[]) l(lexeme)`
+
+// relatedTermReadOptions is the transaction a pick reads its counts in: read-only and repeatable
+// read, so that the kept counts, the queue and each queued item's live row are read as of one
+// moment (readRelatedTermCounts). The near-copy gate's read opens its transaction with them too
+// (readDuplicateCandidates), and the gate's pick reads in it.
+var relatedTermReadOptions = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+
+// relatedTermKeptSQL reads what the database keeps for the project $1: on the row whose word is
+// null, the project's item count (search_word_projects), and whether the kept counts answer for
+// it, which they do once the search_items fill is done and the project is off the not-filled list
+// (store.SearchWordCountsListedSQL); and on each other row, a word of $2 with the count of the
+// project's rows that hold it (search_word_counts). A project or a word with no row is held by no
+// row.
+var relatedTermKeptSQL = `
+select null::text, coalesce((select p.items from search_word_projects p where p.project_key = $1), 0),
+       coalesce((select f.done from search_items_fill f), false) and not ` + store.SearchWordCountsListedSQL + `
+union all
+select w.word, w.items, null::boolean
+  from search_word_counts w
+ where w.project_key = $1 and w.word = any($2::text[])`
+
+// relatedTermQueueSQL reads each item a committed row of search_items_queue names, once however
+// many rows name it: the items whose row in search_items the worker has yet to write.
+const relatedTermQueueSQL = `select distinct kind, item_id from search_items_queue`
+
+// relatedTermSetSQL turns the kept counts into the counts of one set of the project's rows, the
+// set a search of the present would read for the pick's reader. It answers, on the row whose
+// lexeme is null, what to add to the kept item count, and on each other row a lexeme of $1 with
+// what to add to its kept count. The set is the rows the counts hold, which for a project off the
+// not-filled list are its rows of search_items, with these changes:
+//
+//   - live: each queued item's live row (store.SearchItemLiveRows) of the project that holds a
+//     word and that the reader may be given (relatedTermRowReadable, read live) is one item more,
+//     and one more for each lexeme it holds, unless the excluded owner holds it
+//     (relatedTermRowOwn), whose words count nowhere;
+//   - replaced: each queued item's row as search_items holds it, which the counts hold, is one
+//     item less and one less for each lexeme it holds;
+//   - hidden: each other row the counts hold whose node is reserved for another author than the
+//     reader (refs.VisibleEnd, read live) is one item less and its lexemes less;
+//   - owned: each other row the counts hold that the excluded owner holds and that is not hidden
+//     is its lexemes less, and the item count as it is.
+//
+// So no row comes off twice: a queued item's row is live or replaced alone, hidden and owned take
+// no queued item, owned takes none hidden, and a live row reserved from the reader is not added.
+//
+// search_items holds no index but its key that hidden and owned could read their rows by, so
+// each finds its rows' keys first, and relatedTermRowOwn and refs.VisibleEnd then decide as the
+// live count decides: hidden from each node reserved for its author (graph_nodes, read through
+// its rows of visibility author), mapped to the item whose row names it as searchItemSources
+// writes a row's node, an issue, a comment, an ask and a message being their own node and a
+// document its artifact's, by ref_key; owned from the items the excluded owner holds. A node
+// reserved for its author is of no kind a search row names in production, so hidden reads
+// nothing there.
+//
+// Parameters: $1 the lexemes, $2 the project, $3 the excluded issue key (empty for none), $4 the
+// excluded document artifact id (null for none), $5 the reader's credential (refs.VisibilityArg),
+// $6 the reader's projects (access.VisibilityArgument), $7 and $8 the kind and id of each queued
+// item, $9 to $13 the kind, id, issue (null for none), node kind and node id of each live row of
+// the project that holds a word, and $14 and $15 each lexeme of $1 such a row holds, beside the
+// row's place among $9 to $13, from 1 (relatedTermSetArguments).
+var relatedTermSetSQL = `
+with queued as materialized (
+  select q.kind, q.id from unnest($7::text[], $8::text[]) as q (kind, id)
+),
+live as materialized (
+  select s.at, ` + relatedTermRowOwn + ` as own
+    from unnest($9::text[], $10::text[], $11::text[], $12::text[], $13::text[])
+         with ordinality as s (kind, id, issue_key, node_kind, node_id, at)
+   where ` + relatedTermRowReadable + `
+),
+replaced as materialized (
+  select s.search
+    from queued q join search_items s on s.kind = q.kind and s.id = q.id
+   where s.project_key = $2 and ` + relatedTermRowWorded + `
+),
+reserved (kind, id) as materialized (
+  select g.kind, g.id
+    from graph_nodes g
+   where g.visibility = '` + graphstore.VisibilityAuthor + `' and g.kind in ('issue', 'comment', 'ask', 'message')
+  union all
+  select 'document', a.id::text
+    from graph_nodes g join artifacts a on a.ref_key = g.id
+   where g.visibility = '` + graphstore.VisibilityAuthor + `' and g.kind = 'artifact'
+),
+hidden as materialized (
+  select s.kind, s.id, s.search
+    from reserved r join search_items s on s.kind = r.kind and s.id = r.id
+   where s.project_key = $2 and ` + relatedTermRowWorded + `
+     and not exists (select from queued q where q.kind = s.kind and q.id = s.id)
+     and not ` + refs.VisibleEnd(searchRowKinds, "s.node_kind", "s.node_id", true, "$5") + `
+),
+held (kind, id) as (
+  select 'issue', $3::text where $3::text <> ''
+  union
+  select 'document', a.id::text from artifacts a where a.issue_key = $3::text
+  union
+  select 'comment', c.id::text from comments c where c.issue_key = $3::text
+  union
+  select 'ask', k.id::text from asks k where k.issue_key = $3::text
+  union
+  select 'message', m.id::text from messages m where m.issue_key = $3::text
+  union
+  select 'document', $4::uuid::text where $4::uuid is not null
+  union
+  select 'comment', c.id::text from comments c where c.artifact_id = $4::uuid
+  union
+  select 'ask', k.id::text from asks k
+   where k.artifact_id = $4::uuid or coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) = $4::uuid
+),
+owned as materialized (
+  select s.search
+    from held h join search_items s on s.kind = h.kind and s.id = h.id
+   where s.project_key = $2 and ` + relatedTermRowOwn + `
+     and not exists (select from queued q where q.kind = s.kind and q.id = s.id)
+     and not exists (select from hidden x where x.kind = s.kind and x.id = s.id)
+),
+changed (lexeme, delta) as (
+  select h.lexeme, 1
+    from unnest($14::bigint[], $15::text[]) as h (at, lexeme) join live s on s.at = h.at
+   where not s.own
+  union all
+  select u.lexeme, -1 from replaced r cross join lateral unnest(r.search) u
+  union all
+  select u.lexeme, -1 from hidden r cross join lateral unnest(r.search) u
+  union all
+  select u.lexeme, -1 from owned r cross join lateral unnest(r.search) u
+)
+select null::text, ((select count(*) from live) - (select count(*) from replaced) - (select count(*) from hidden))::int
+union all
+select c.lexeme, sum(c.delta)::int
+  from changed c
+ where c.lexeme = any($1::text[])
+ group by c.lexeme`
 
 var (
 	// relatedDigitsLexeme is a lexeme of digits and separators alone: a number, a version, a date
@@ -636,10 +785,11 @@ type relatedCandidate struct {
 // dropUnheldTerms and priceUnheldTerms are pickRelatedTerms's two ways with a lexeme that no row
 // its reader may be given holds (df 0). The related-item check drops it: it matches nothing the
 // check could offer. The near-copy gate, which a create waits on before it is written, prices it
-// at the rarest df the pick counted, the highest idf it carries: such a word is new, or in a write
-// the search items worker has not taken yet, as a copy filed seconds after its original is. Df 1
-// would rank it above every counted word and reorder the pick, and zero weight would be wrong the
-// other way: that copy would lose exactly the words that make it a copy.
+// at the rarest df the pick counted, the highest idf it carries: such a word is in no row of the
+// project, a queued one's included, so it is new with the text. Df 1 would rank it above every
+// counted word and reorder the pick, and zero weight would be wrong the other way: the text's
+// new words would weigh nothing in the share of the picked weight a candidate is scored on
+// (duplicateScoreQuery).
 const (
 	dropUnheldTerms  = true
 	priceUnheldTerms = false
@@ -647,20 +797,20 @@ const (
 
 // pickRelatedTerms chooses the related-item check's keywords from text (as More Like This does):
 // each lexeme scored tf × idf, idf = ln(1 + (N − df + 0.5)/(df + 0.5)) (Lucene's BM25 idf), where
-// df is how many rows of search_items of the project the reader may be given hold it and N how
-// many such rows the project has, both counted live by each pick (relatedTermCountsSQL), never
-// from search_term_stats, which is the release before's. The reader is who under viewer's
-// projects: the related-item check reads as nobody under its caller's, and the near-copy gate as
-// its creator. It keeps at most relatedTermLimit lexemes by score, ties by lower df then lexeme,
-// and drops a lexeme in more than a tenth of the project (past relatedCommonFloor), numbers and
-// hashes (relatedNoise), and one no row holds where drop says so (dropUnheldTerms,
-// priceUnheldTerms); a lexeme whose df would take the summed df past relatedMatchBudget is
-// skipped, and the next by score is weighed in its place. The excluded owner's items count toward
-// no df. Each chosen term's surface is read from title alone (relatedTermsSQL).
+// df is how many rows of the project the reader may be given hold it and N how many such rows
+// hold a word at all, read from the counts the database keeps (readRelatedTermCounts), never from
+// search_term_stats, which is the release before's. The reader is who under viewer's projects:
+// the related-item check reads as nobody under its caller's, and the near-copy gate as its
+// creator. It keeps at most relatedTermLimit lexemes by score, ties by lower df then lexeme, and
+// drops a lexeme in more than a tenth of the project (past relatedCommonFloor), numbers and hashes
+// (relatedNoise), and one no row holds where drop says so (dropUnheldTerms, priceUnheldTerms); a
+// lexeme whose df would take the summed df past relatedMatchBudget is skipped, and the next by
+// score is weighed in its place. The excluded owner's items count toward no df. Each chosen
+// term's surface is read from title alone (relatedTermsSQL).
 //
-// The pick reads search_items as it stands: a server whose process runs no search items worker
-// drains the queue before it, outside any transaction its caller holds
-// (drainSearchItemsBeforeSearch).
+// A q that is a transaction is the near-copy gate's read, which is read-only and repeatable read
+// (relatedTermReadOptions); the counts are read in it. Any other q is a pool, on which the counts
+// are read in a transaction of their own.
 func (s *server) pickRelatedTerms(
 	ctx context.Context, q queryer, project, text, title string, exclude relatedExclusion,
 	who model.Actor, viewer model.Viewer, drop bool,
@@ -687,57 +837,211 @@ func (s *server) pickRelatedTerms(
 	candidates = slices.DeleteFunc(candidates, func(candidate relatedCandidate) bool {
 		return relatedNoise(candidate.Lexeme)
 	})
-	items, err := countRelatedTerms(ctx, q, project, candidates, exclude, who, viewer)
-	if err != nil {
-		return relatedTerms{}, err
-	}
-	return chooseRelatedTerms(candidates, items, drop), nil
-}
-
-// countRelatedTerms sets each candidate's df and answers N, as relatedTermCountsSQL counts them for
-// who under viewer's projects. It reads nothing for no candidate.
-func countRelatedTerms(
-	ctx context.Context, q queryer, project string, candidates []relatedCandidate, exclude relatedExclusion,
-	who model.Actor, viewer model.Viewer,
-) (int, error) {
 	if len(candidates) == 0 {
-		return 0, nil
+		return chooseRelatedTerms(candidates, 0, drop), nil
 	}
 	lexemes := make([]string, len(candidates))
 	for index, candidate := range candidates {
 		lexemes[index] = candidate.Lexeme
 	}
-	var artifactID *string
-	if exclude.artifactID != "" {
-		artifactID = &exclude.artifactID
-	}
-	rows, err := q.Query(ctx, relatedTermCountsSQL, lexemes, project, exclude.issueKey, artifactID,
-		refs.VisibilityArg(who), access.VisibilityArgument(viewer))
+	items, df, err := s.readRelatedTermCounts(ctx, q, project, lexemes, exclude, who, viewer)
 	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-	items := 0
-	df := make(map[string]int, len(candidates))
-	for rows.Next() {
-		var lexeme *string
-		var count int
-		if err := rows.Scan(&lexeme, &count); err != nil {
-			return 0, err
-		}
-		if lexeme == nil {
-			items = count
-		} else {
-			df[*lexeme] = count
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return 0, err
+		return relatedTerms{}, err
 	}
 	for index := range candidates {
 		candidates[index].DF = df[candidates[index].Lexeme]
 	}
-	return items, nil
+	return chooseRelatedTerms(candidates, items, drop), nil
+}
+
+// readRelatedTermCounts answers N and each lexeme's df as pickRelatedTerms weighs them, for who
+// under viewer's projects, with the excluded owner's rows in no df; a lexeme no row holds is not
+// in df.
+//
+// The reader's project test comes first: a reader who may not read project reads nothing, since
+// every row of a project is readable by exactly the project's readers but for a node reserved for
+// its author. Then, in one snapshot (beginRelatedTermRead), it reads the counts the database keeps
+// (relatedTermKeptSQL) and makes them the counts of the project's rows as a search of the present
+// would read them for the reader (relatedTermSetSQL): each item a committed row of
+// search_items_queue names counts as the worker would write it now (store.SearchItemLiveRows), so
+// a pick reads every write committed before it whether or not the worker has taken it. Where the
+// kept counts do not answer for the project, which is still on the not-filled list, or while the
+// search_items fill is not done, it counts search_items as it stands (relatedTermCountsSQL), where
+// a write the worker has not taken counts as it stood before that write.
+//
+// The test seam betweenKeptCountReads runs between the read of the counts and the read of the
+// queue.
+func (s *server) readRelatedTermCounts(
+	ctx context.Context, q queryer, project string, lexemes []string, exclude relatedExclusion,
+	who model.Actor, viewer model.Viewer,
+) (int, map[string]int, error) {
+	if !viewerReads(viewer, project) {
+		return 0, nil, nil
+	}
+	tx, end, err := beginRelatedTermRead(ctx, q)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer end()
+	items, df, kept, err := readKeptRelatedTermCounts(ctx, tx, project, lexemes)
+	if err != nil {
+		return 0, nil, err
+	}
+	if !kept {
+		rows, err := tx.Query(ctx, relatedTermCountsSQL, lexemes, project, exclude.issueKey, exclude.artifact(),
+			refs.VisibilityArg(who), access.VisibilityArgument(viewer))
+		if err != nil {
+			return 0, nil, err
+		}
+		items, df = 0, make(map[string]int, len(lexemes))
+		if err := addRelatedTermCounts(rows, &items, df); err != nil {
+			return 0, nil, err
+		}
+		return items, df, nil
+	}
+	if s.betweenKeptCountReads != nil {
+		if err := s.betweenKeptCountReads(ctx); err != nil {
+			return 0, nil, err
+		}
+	}
+	queued, err := readRelatedTermQueue(ctx, tx)
+	if err != nil {
+		return 0, nil, err
+	}
+	live, err := store.SearchItemLiveRows(ctx, tx, queued)
+	if err != nil {
+		return 0, nil, err
+	}
+	rows, err := tx.Query(ctx, relatedTermSetSQL, relatedTermSetArguments(project, lexemes, exclude, who, viewer, queued, live)...)
+	if err != nil {
+		return 0, nil, err
+	}
+	if err := addRelatedTermCounts(rows, &items, df); err != nil {
+		return 0, nil, err
+	}
+	return items, df, nil
+}
+
+// beginRelatedTermRead answers the transaction a pick reads its counts in and what ends it: q
+// itself where it is a transaction, the near-copy gate's, which its caller ends; on a pool, a
+// transaction of the pick's own (relatedTermReadOptions), rolled back on a context of its own, as
+// the gate's read is (readRollbackBound), since the pick's context can have ended under it.
+func beginRelatedTermRead(ctx context.Context, q queryer) (pgx.Tx, func(), error) {
+	if tx, ok := q.(pgx.Tx); ok {
+		return tx, func() {}, nil
+	}
+	pool, ok := q.(interface {
+		BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
+	})
+	if !ok {
+		return nil, nil, fmt.Errorf("a pick reads its counts in a transaction or opens one on a pool, and %T is neither", q)
+	}
+	tx, err := pool.BeginTx(ctx, relatedTermReadOptions)
+	if err != nil {
+		return nil, nil, fmt.Errorf("begin the read of the pick's counts: %w", err)
+	}
+	return tx, func() {
+		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRollbackBound)
+		defer cancel()
+		_ = tx.Rollback(rollback)
+	}, nil
+}
+
+// readKeptRelatedTermCounts reads relatedTermKeptSQL on tx: the project's kept item count, each
+// lexeme's kept count, and whether those answer for the project.
+func readKeptRelatedTermCounts(ctx context.Context, tx pgx.Tx, project string, lexemes []string) (int, map[string]int, bool, error) {
+	rows, err := tx.Query(ctx, relatedTermKeptSQL, project, lexemes)
+	if err != nil {
+		return 0, nil, false, err
+	}
+	defer rows.Close()
+	items, kept, df := 0, false, make(map[string]int, len(lexemes))
+	for rows.Next() {
+		var word *string
+		var count int
+		var answers *bool
+		if err := rows.Scan(&word, &count, &answers); err != nil {
+			return 0, nil, false, err
+		}
+		if word == nil {
+			items, kept = count, answers != nil && *answers
+		} else {
+			df[*word] = count
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, nil, false, err
+	}
+	return items, df, kept, nil
+}
+
+// readRelatedTermQueue reads relatedTermQueueSQL on q: each item the queue names, once.
+func readRelatedTermQueue(ctx context.Context, q store.Queryer) ([]store.SearchItemKey, error) {
+	rows, err := q.Query(ctx, relatedTermQueueSQL)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (store.SearchItemKey, error) {
+		var key store.SearchItemKey
+		err := row.Scan(&key.Kind, &key.ID)
+		return key, err
+	})
+}
+
+// relatedTermSetArguments binds relatedTermSetSQL for a pick of lexemes in project by who under
+// viewer's projects, leaving exclude out, over the queued items and their live rows: of those, the
+// rows of project that hold a word, each with the lexemes of the pick it holds.
+func relatedTermSetArguments(
+	project string, lexemes []string, exclude relatedExclusion, who model.Actor, viewer model.Viewer,
+	queued []store.SearchItemKey, live []store.SearchItemLiveRow,
+) []any {
+	queuedKinds, queuedIDs := make([]string, len(queued)), make([]string, len(queued))
+	for index, key := range queued {
+		queuedKinds[index], queuedIDs[index] = key.Kind, key.ID
+	}
+	picked := make(map[string]bool, len(lexemes))
+	for _, lexeme := range lexemes {
+		picked[lexeme] = true
+	}
+	kinds, ids, issues, nodeKinds, nodeIDs := []string{}, []string{}, []*string{}, []string{}, []string{}
+	heldAt, held := []int64{}, []string{}
+	for _, row := range live {
+		if row.ProjectKey != project || len(row.Words) == 0 {
+			continue
+		}
+		var issue *string
+		if row.IssueKey != "" {
+			issue = &row.IssueKey
+		}
+		kinds, ids, issues = append(kinds, row.Kind), append(ids, row.ID), append(issues, issue)
+		nodeKinds, nodeIDs = append(nodeKinds, row.NodeKind), append(nodeIDs, row.NodeID)
+		for _, word := range row.Words {
+			if picked[word] {
+				heldAt, held = append(heldAt, int64(len(kinds))), append(held, word)
+			}
+		}
+	}
+	return []any{lexemes, project, exclude.issueKey, exclude.artifact(), refs.VisibilityArg(who), access.VisibilityArgument(viewer),
+		queuedKinds, queuedIDs, kinds, ids, issues, nodeKinds, nodeIDs, heldAt, held}
+}
+
+// addRelatedTermCounts adds what rows answer, an item count on the row whose lexeme is null and a
+// lexeme's count on each other, to items and df, and closes rows.
+func addRelatedTermCounts(rows pgx.Rows, items *int, df map[string]int) error {
+	defer rows.Close()
+	for rows.Next() {
+		var lexeme *string
+		var count int
+		if err := rows.Scan(&lexeme, &count); err != nil {
+			return err
+		}
+		if lexeme == nil {
+			*items += count
+		} else {
+			df[*lexeme] += count
+		}
+	}
+	return rows.Err()
 }
 
 // chooseRelatedTerms chooses among candidates, a text's lexemes with their df counted, in a project

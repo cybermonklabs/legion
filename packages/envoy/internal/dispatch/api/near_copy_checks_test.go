@@ -216,7 +216,7 @@ func TestNearCopyChecksRecordACheckNotMadeAndNoneForAnExternalCreate(t *testing.
 	}
 }
 
-// gateTermReadWaiting is the backend of this test's database whose term count (relatedTermCountsSQL)
+// gateTermReadWaiting is the backend of this test's database whose term count (relatedTermSetSQL)
 // waits for a lock on search_items, or 0 when none does. It matches any term count, the
 // related-item check's too, so it names the gate's only before the gate's count is cancelled.
 func gateTermReadWaiting(t *testing.T, ctx context.Context, database *store.Store) int {
@@ -226,7 +226,7 @@ func gateTermReadWaiting(t *testing.T, ctx context.Context, database *store.Stor
 		select l.pid from pg_locks l join pg_stat_activity a on a.pid = l.pid
 		 where not l.granted and l.relation = 'search_items'::regclass
 		   and l.database = (select oid from pg_database where datname = current_database())
-		   and a.query like '%with total as materialized%'
+		   and a.query like '%with queued as materialized%'
 		 limit 1`).Scan(&pid)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0
@@ -278,7 +278,7 @@ func TestNearCopyChecksRecordTheStepAReadWaitedAt(t *testing.T) {
 	// the pool and wait on the same lock, and it waits until the lock is let go.
 	testwait.Until(t, "the cancelled term count to end", func() (string, bool) {
 		ended := slices.ContainsFunc(trace.recorded()[mark:], func(event statementTraceEvent) bool {
-			return event.ended && event.err != nil && int(event.pid) == reader && event.sql == relatedTermCountsSQL
+			return event.ended && event.err != nil && int(event.pid) == reader && event.sql == relatedTermSetSQL
 		})
 		return fmt.Sprintf("the term count on backend %d has ended with an error: %t", reader, ended), ended
 	})
