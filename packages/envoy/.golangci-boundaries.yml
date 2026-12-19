@@ -3259,9 +3259,6 @@ linters:
         path: ^internal/dispatch/store/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/githubreads' is not allowed from list 'dispatch-module-order-platform'
       - linters: [depguard]
-        path: ^internal/dispatch/store/[^/]+\.go$
-        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-platform'
-      - linters: [depguard]
         path: ^internal/dispatch/store/cmd/connections/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/testlimits' is not allowed from list 'dispatch-test-support-from-tests-only'
       - linters: [depguard]

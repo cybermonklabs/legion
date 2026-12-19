@@ -1271,11 +1271,12 @@ func TestIssuePatchExternalLinksNamingAURLTwiceIsRefusedNamingTheIssue(t *testin
 	}
 }
 
-// A URL another issue takes after the patch read the links' owners and before its insert is one
-// the insert skips at the unique index (issue_external_links_url), answered 409 EXTERNAL_LINK_TAKEN naming the
-// URL, with none of the patch's links written. The other issue's insert is held uncommitted while
-// the patch reads the owners, so the read does not see it and the patch's insert waits on it; its
-// commit is the race.
+// A URL another issue takes after the patch read the links' owners and before its insert is
+// answered 409 EXTERNAL_LINK_TAKEN naming the URL, with none of the patch's links written. The
+// other issue's links are held uncommitted while the patch reads the owners, so the read does not
+// see them and the patch's insert waits on them; their commit is the race. Of two URLs taken, the
+// answer names the first in the insert's order, the order of the URLs (writeExternalLinks): the
+// one its unique violation named, not the first the patch listed.
 func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -1294,20 +1295,22 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 	}
 	first := create("First")
 	second := create("Second")
-	raced := "https://github.com/owner/repo/pull/9"
+	raced, racedToo := "https://github.com/owner/repo/pull/9", "https://github.com/owner/repo/pull/11"
 	ctx := context.Background()
 	other, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the other issue's link: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = other.Rollback(context.Background()) })
-	if _, err := other.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, first.Key, raced); err != nil {
-		t.Fatalf("link %s to %s uncommitted: %v", raced, first.Key, err)
+	for _, url := range []string{raced, racedToo} {
+		if _, err := other.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, first.Key, url); err != nil {
+			t.Fatalf("link %s to %s uncommitted: %v", url, first.Key, err)
+		}
 	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		answered <- sessionRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+second.Key, map[string]any{
-			"external_links": []map[string]string{{"url": "https://github.com/owner/repo/pull/10"}, {"url": raced}},
+			"external_links": []map[string]string{{"url": "https://github.com/owner/repo/pull/10"}, {"url": raced}, {"url": racedToo}},
 			"actor":          sessionActor(),
 		})
 	}()
@@ -1319,8 +1322,8 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 	if answer.Code != http.StatusConflict {
 		t.Fatalf("a URL taken while the patch ran: status=%d body=%s, want 409", answer.Code, answer.Body.String())
 	}
-	// The message names the URL the insert skipped, not every URL the patch named.
-	want := raced + " is already linked from another issue"
+	// pull/11 sorts before pull/9, so the insert met it first; the patch listed pull/9 first.
+	want := racedToo + " is already linked from another issue"
 	if code, text := refusalOf(t, answer); code != "EXTERNAL_LINK_TAKEN" || text != want {
 		t.Fatalf("a URL taken while the patch ran answered %s %q, want EXTERNAL_LINK_TAKEN %q", code, text, want)
 	}

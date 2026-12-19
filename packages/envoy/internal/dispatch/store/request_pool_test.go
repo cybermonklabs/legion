@@ -1171,8 +1171,13 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		if err := RequireViewer(WithViewer(WithSystemWork(ctx), seesPublic)); err != nil {
 			t.Errorf("RequireViewer of a marked context with a viewer answered %v, want nil", err)
 		}
-		if viewer, ok := ViewerFrom(WithViewer(ctx, seesPublic)); !ok || viewer.Person != seesPublic.Person || !slices.Equal(viewer.Sees, seesPublic.Sees) {
-			t.Errorf("ViewerFrom gives %+v, %t, want the viewer the context carries", viewer, ok)
+		viewer, ok := ViewerFrom(WithViewer(ctx, seesPublic))
+		carried, isModel := viewer.(model.Viewer)
+		if !ok || !isModel || carried.Person != seesPublic.Person || !slices.Equal(carried.Sees, seesPublic.Sees) {
+			t.Errorf("ViewerFrom gives %#v, %t, want the model.Viewer the context carries", viewer, ok)
+		}
+		if viewer, ok := ViewerFrom(ctx); ok || viewer != nil {
+			t.Errorf("ViewerFrom of a context with no viewer gives %#v, %t, want nil and false", viewer, ok)
 		}
 	})
 }

@@ -1543,34 +1543,35 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []mode
 		urls[index] = link.URL
 		kinds[index] = cmp.Or(link.Kind, "url")
 	}
-	// The insert skips a URL another issue holds and answers the URLs it wrote, rather than fail on
-	// the unique index: under row security PostgreSQL leaves the refused key out of a unique
-	// violation's detail, so the violation would not say which URL was taken.
-	var written []string
+	// The insert skips a URL another issue holds and answers the first one it skipped in its own
+	// order, the URL its unique violation would have named, rather than fail on the unique index:
+	// under row security PostgreSQL leaves the refused key out of a unique violation's detail.
+	var taken *string
 	if err := store.RunWrite(ctx, tx, func(write *store.WriteBatch) error {
 		write.Queue("", `delete from issue_external_links where issue_key = $1`, key)
 		if len(links) > 0 {
 			write.Queue("", `
-				with written as (
+				with links as (
+					select link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
+				), written as (
 					insert into issue_external_links (issue_key, url, kind)
-					select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
-					order by link.url
+					select $1, links.url, links.kind from links
+					order by links.url
 					on conflict (url) do nothing
 					returning url
 				)
-				select coalesce(array_agg(url), '{}') from written
+				select min(links.url) from links
+				where not exists (select from written where written.url = links.url)
 			`, key, urls, kinds).QueryRow(func(row pgx.Row) error {
-				return row.Scan(&written)
+				return row.Scan(&taken)
 			})
 		}
 		return nil
 	}); err != nil {
 		return err
 	}
-	for _, url := range urls {
-		if !slices.Contains(written, url) {
-			return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", url)
-		}
+	if taken != nil {
+		return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", *taken)
 	}
 	return nil
 }

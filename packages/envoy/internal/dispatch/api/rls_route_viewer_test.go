@@ -96,14 +96,15 @@ func TestEveryRouteResolvesItsViewer(t *testing.T) {
 		// another row's answer under one key.
 		request.Header.Set(contracts.IdempotencyKeyHeader, "route-viewer-"+strconv.Itoa(index))
 		response := serveAnswer(t, chain, request)
+		kept, isModel := stand.viewer.(model.Viewer)
 		switch {
 		case stand.runs == 0:
 			answered++
 		case !stand.carried:
 			t.Errorf("%s ran its handler under no viewer (answered %d), so the request store refuses every statement it sends (store.ErrNoViewer)",
 				name, response.Code)
-		case stand.viewer.Person != person:
-			t.Errorf("%s ran its handler under %q's viewer, want its caller %q's", name, stand.viewer.Person, person)
+		case !isModel || kept.Person != person:
+			t.Errorf("%s ran its handler under the viewer %#v, want its caller %q's model.Viewer", name, stand.viewer, person)
 		default:
 			ran++
 		}
@@ -121,7 +122,7 @@ func TestEveryRouteResolvesItsViewer(t *testing.T) {
 // receives, so the walk reads what it kept after it kept it.
 type handlerViewer struct {
 	runs    int
-	viewer  model.Viewer
+	viewer  store.Viewer
 	carried bool
 }
 

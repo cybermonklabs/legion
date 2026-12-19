@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -26,6 +25,14 @@ var ErrNoViewer = errors.New("store: the request pool runs a statement only unde
 // a statement would run outside the viewer's settings.
 var ErrRequestPoolRefuses = errors.New("store: the request pool hands out no connection, copy or side pool, since a statement sent on one would run outside the viewer's settings; take it from the system pool")
 
+// Viewer is a request's viewer as the store reads it, which model.Viewer satisfies: the values the
+// request role's six settings carry (ViewerSettingsSQL), and whether it reads every row without a
+// statement asking what it may see.
+type Viewer interface {
+	RequestSettings() (sees, hidden []string, person, session string, open, everyProject bool)
+	ReadsEveryRow() bool
+}
+
 // viewerKey is the context key WithViewer stores a viewerContext under.
 type viewerKey struct{}
 
@@ -35,15 +42,15 @@ type systemWorkKey struct{}
 // WithViewer returns ctx carrying viewer: each statement the request pool runs under ctx runs as
 // RequestRole with the viewer's settings, computed once here. A viewer whose settings cannot be
 // sent is refused at its first statement, before any SQL.
-func WithViewer(ctx context.Context, viewer model.Viewer) context.Context {
+func WithViewer(ctx context.Context, viewer Viewer) context.Context {
 	return context.WithValue(ctx, viewerKey{}, newViewerContext(viewer))
 }
 
 // ViewerFrom is the viewer ctx carries (WithViewer), and false when it carries none.
-func ViewerFrom(ctx context.Context) (model.Viewer, bool) {
+func ViewerFrom(ctx context.Context) (Viewer, bool) {
 	viewed, ok := ctx.Value(viewerKey{}).(*viewerContext)
 	if !ok {
-		return model.Viewer{}, false
+		return nil, false
 	}
 	return viewed.viewer, true
 }
@@ -108,9 +115,9 @@ const ownerReadSettingsSQL = `select set_config('role', 'none', true), ` + viewe
 const ownerSettingsSQL = `select ` + viewerSettingsSelect
 
 // ViewerSettingsSQL is the request role's settings statement for viewer and its arguments. It
-// checks nothing: the pools that send it refuse a viewer it cannot carry (checkSettingValues).
-func ViewerSettingsSQL(viewer model.Viewer) (string, []any) {
-	values := settingValues(viewer)
+// checks nothing: the pools that send it refuse a viewer it cannot carry (settingValues).
+func ViewerSettingsSQL(viewer Viewer) (string, []any) {
+	values, _ := settingValues(viewer)
 	return requestSettingsSQL, settingArgs(&values)
 }
 
@@ -143,15 +150,15 @@ type viewerSettings struct {
 // viewerContext is what WithViewer keeps: the viewer's settings in each form, computed once, or
 // err, why they cannot be sent, which route answers before any SQL.
 type viewerContext struct {
-	viewer   model.Viewer
+	viewer   Viewer
 	settings [settingsForms]viewerSettings
 	err      error
 }
 
-func newViewerContext(viewer model.Viewer) *viewerContext {
+func newViewerContext(viewer Viewer) *viewerContext {
 	viewed := &viewerContext{viewer: viewer}
-	values := settingValues(viewer)
-	if err := checkSettingValues(viewer, &values); err != nil {
+	values, err := settingValues(viewer)
+	if err != nil {
 		viewed.err = err
 		return viewed
 	}
@@ -170,37 +177,35 @@ func settingArgs(values *[settingCount]string) []any {
 	return args
 }
 
-func settingValues(viewer model.Viewer) [settingCount]string {
-	return [settingCount]string{
-		settingSees:         strings.Join(viewer.Sees, ","),
-		settingPerson:       viewer.Person,
-		settingOpen:         strconv.FormatBool(viewer.Open),
-		settingSession:      viewer.Session,
-		settingHidden:       strings.Join(viewer.Hidden, ","),
-		settingEveryProject: strconv.FormatBool(viewer.EveryProject),
+// settingValues is viewer's six settings, and the refusal of one the statement cannot carry whole:
+// a project key holding a comma, which the readers split on (no stored key, [A-Z][A-Z0-9]{1,9},
+// holds one), or a NUL byte, which no string literal carries (beginWith).
+func settingValues(viewer Viewer) ([settingCount]string, error) {
+	sees, hidden, person, session, open, everyProject := viewer.RequestSettings()
+	values := [settingCount]string{
+		settingSees:         strings.Join(sees, ","),
+		settingPerson:       person,
+		settingOpen:         strconv.FormatBool(open),
+		settingSession:      session,
+		settingHidden:       strings.Join(hidden, ","),
+		settingEveryProject: strconv.FormatBool(everyProject),
 	}
-}
-
-// checkSettingValues refuses settings the statement cannot carry whole: a project key holding a
-// comma, which the readers split on (no stored key, [A-Z][A-Z0-9]{1,9}, holds one), and a NUL
-// byte, which no string literal carries (beginWith).
-func checkSettingValues(viewer model.Viewer, values *[settingCount]string) error {
 	for _, list := range [...]struct {
 		setting string
 		keys    []string
-	}{{"dispatch.viewer_sees", viewer.Sees}, {"dispatch.viewer_hidden", viewer.Hidden}} {
+	}{{"dispatch.viewer_sees", sees}, {"dispatch.viewer_hidden", hidden}} {
 		for _, key := range list.keys {
 			if strings.Contains(key, ",") {
-				return fmt.Errorf("store: the viewer's %s names a project key %q holding a comma, which the setting, a list joined with commas, cannot carry", list.setting, key)
+				return values, fmt.Errorf("store: the viewer's %s names a project key %q holding a comma, which the setting, a list joined with commas, cannot carry", list.setting, key)
 			}
 		}
 	}
 	for index, value := range values {
 		if strings.IndexByte(value, 0) >= 0 {
-			return fmt.Errorf("store: the viewer's setting $%d holds a NUL byte, which no setting can carry", index+1)
+			return values, fmt.Errorf("store: the viewer's setting $%d holds a NUL byte, which no setting can carry", index+1)
 		}
 	}
-	return nil
+	return values, nil
 }
 
 func (s *viewerSettings) queue(batch *pgx.Batch) {
@@ -281,7 +286,7 @@ func (p *Pool) beginOwn(ctx context.Context, options pgx.TxOptions, settings *vi
 // BeginViewed opens a transaction on pool, a system or a request pool, that runs as RequestRole
 // under viewer whatever viewer or mark ctx carries, with the settings sent in its begin. AsOwner
 // reads its settings as it reads those of a transaction Pool.BeginTx opens under a viewer.
-func BeginViewed(ctx context.Context, pool *Pool, viewer model.Viewer, options pgx.TxOptions) (pgx.Tx, error) {
+func BeginViewed(ctx context.Context, pool *Pool, viewer Viewer, options pgx.TxOptions) (pgx.Tx, error) {
 	if err := pool.guard(ctx); err != nil {
 		return nil, err
 	}
@@ -658,7 +663,7 @@ func (b *statementBatch) Tx() pgx.Tx { return nil }
 
 // needsOwnerSwitch reports whether a rule run on a transaction begun with s switches to the owner:
 // the transaction runs as RequestRole under a viewer that does not read every row
-// (model.Viewer.ReadsEveryRow), since every policy passes such a viewer every row and the owner
+// (Viewer.ReadsEveryRow), since every policy passes such a viewer every row and the owner
 // would read what it reads.
 func (s *viewerSettings) needsOwnerSwitch() bool {
 	return s != nil && s.form == asRequestRole && !s.everyRow
