@@ -5,6 +5,11 @@ body: |-
   withdrawal state unsettled. Valid facts recover through a validated canonical stored replacement
   before HTTP acceptance, consumer acknowledgement or takeover progress, for a role-lane forward
   named by its event id as well as one named by its dedupe key.
+  Recovery forwards only to a holder the role lane would forward to: not the message's own sender,
+  and one that advertises the payload's delivery mode. An ineligible holder leaves the original
+  unsettled, and no remembered delivery or attempt counts as the stored replacement. A replacement
+  or takeover copy receipt without an envelope topic settles nothing. The relay's first read takes
+  integer timestamps exactly, as its full envelope read does.
   The listener provides a read-only withdrawal-index audit with actual stream configuration and a
   supplied-set bootstrap that writes only validated legacy prompt-withdrawal metadata.
   Neither command runs at serving startup or enables new steady-state withdrawal decisions.

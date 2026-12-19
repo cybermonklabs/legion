@@ -117,6 +117,21 @@ func TestTheEnvelopeReadTakesAWholeNumberAndNoStringHoldingOne(t *testing.T) {
 			t.Errorf("envelope reads issued_at %d and expires_at %s; want 0 and none, as encoding/json reads neither", issued, expires)
 		}
 	})
+	t.Run("an integer past 2^53 and each int64 endpoint is read exactly", func(t *testing.T) {
+		for _, c := range []struct {
+			text string
+			want int64
+		}{
+			{"9007199254740993", 1<<53 + 1},
+			{"9223372036854775807", 9223372036854775807},
+			{"-9223372036854775808", -9223372036854775808},
+		} {
+			issued, _ := read(t, `{"topic":"notifications.role.reader","issued_at":`+c.text+`,"kept_at":`+c.text+`}`)
+			if issued != c.want {
+				t.Errorf("envelope reads issued_at %d from %s; want %d", issued, c.text, c.want)
+			}
+		}
+	})
 	t.Run("kept timestamp eligibility uses exact keys and the last value", func(t *testing.T) {
 		for _, data := range []string{
 			`{"topic":"notifications.role.reader","issued_at":12.0,"kept_at":7.0}`,

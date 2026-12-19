@@ -87,6 +87,7 @@ func TestEveryRoleFrameReaderHonorsTheWithdrawalIndex(t *testing.T) {
 	runWithdrawalRecoveryInvariants(t)
 	runKeptWithdrawalReceipts(t)
 	runMismatchedWithdrawalWinners(t)
+	runRecoveryVerdicts(t)
 	t.Run("RD4", func(t *testing.T) {
 		t.Run("empty-index-write-parity", func(t *testing.T) {
 			for _, reader := range emptyIndexWriteReaders {
@@ -147,8 +148,12 @@ func TestEveryRoleFrameReaderHonorsTheWithdrawalIndex(t *testing.T) {
 
 // emptyIndexBaseWrites is every write emptyIndexWrites (role_withdrawal_parity_test.go) stored
 // at the measured commit, by stream and subject, with a takeover record's own id written <id>.
-// Measured commit: db3dc1a40c24cf7cae401d611683e515de2ca8ad.
-// The same file measured them there, overlaid on that checkout, not at the first head sample.
+// Measured commit: 69dae6245ca1d8b91d10e078379e7af1e5d15a22.
+// Three agreeing runs measured all 27 rows there with the parity/observer/proxy overlays
+// (role_withdrawal_parity_test.go, role_withdrawal_observer_test.go, internal/testnats/proxy.go)
+// and fixture-only teardown overlays (role_takeover_crash_rig_test.go,
+// role_late_forward_helpers_test.go). No product file was replaced. These are merge-base
+// measurements, not a first head sample.
 func emptyIndexBaseWrites(reader, state string) map[string]int {
 	const old, next, role = "ses_parity_old", "ses_parity_new", "write-parity"
 	stream := bus.Stream + " "
@@ -254,6 +259,77 @@ func runIndexReader(t *testing.T, reader, state string, phase time.Duration) {
 		response := rig.send(mux, http.MethodPost, "/v1/messages/publish", body)
 		if bad {
 			requireIndexRefusal(t, response, state)
+			return
+		}
+		if reader == "HTTP held echo" && state == "valid fact" {
+			if !contracts.DedupeKeyNamesTheUpstreamEvent(item) {
+				t.Fatal("held-echo retry requires a key that names the upstream event")
+			}
+			requireIndexUnavailable(t, response)
+			previous := rig.relayed(holder, answerDone)
+			if got := framesOf(rig.throughMarker(previous, holder), message); len(got) != 0 {
+				t.Fatalf("withdrawn original reached its previous holder: %v", frameEvents(got))
+			}
+			if floor := processedAckFloor(t, rig, holder); floor >= original.Sequence {
+				t.Fatalf("echo refusal acknowledged the original: floor=%d original=%d", floor, original.Sequence)
+			}
+			if got := rig.stored(contracts.LegacyAgentSubject(next)); len(got) != 0 {
+				t.Fatalf("echo refusal stored replacement copies: %+v", got)
+			}
+			if got := rig.kept(role); len(got) != 0 {
+				t.Fatalf("echo refusal stored kept copies: %v", got)
+			}
+
+			const target = "ses_index_recovered"
+			rig.gone(target)
+			rig.claim(rig.away, target, role)
+			answer := requireAnswered(t, "eligible held-echo retry", rig.send(mux, http.MethodPost, "/v1/messages/publish", body), target)
+			if answer.EventID == "" {
+				t.Fatal("eligible held-echo retry answered no canonical event")
+			}
+			targetSubject := contracts.LegacyAgentSubject(target)
+			stored := rig.stored(targetSubject)
+			if len(stored) != 1 || stored[0].item.EventID != answer.EventID {
+				t.Fatalf("recovery stored %+v, want canonical event %s once", stored, answer.EventID)
+			}
+			if stored[0].item.Payload != storedFrame.Payload || stored[0].item.PayloadSummary != storedFrame.PayloadSummary {
+				t.Fatal("recovery changed the original message meaning")
+			}
+			actual, err := readStoredAt(ctx, rig.cfg().client, targetSubject, stored[0].seq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected := roleForward{item: item, sessionID: target}
+			if err := validateRoleWinner(roleStoredFrame{frame: stored[0].item, stored: actual}, expected.forwarded(), targetSubject, expected.msgID(targetSubject), role); err != nil {
+				t.Fatalf("stored replacement is not the validated winner: %v", err)
+			}
+			stand := rig.relayed(target, answerDone)
+			if got := framesOf(rig.throughMarker(stand, target), message); len(got) != 1 || got[0].item.EventID != answer.EventID {
+				t.Fatalf("actual recipient got %v, want canonical event %s once", frameEvents(got), answer.EventID)
+			}
+			// Restart at the unchanged ack floor; the held retry clock need not move.
+			rig.register(rig.mux, holder, "epoch-2")
+			if got := framesOf(rig.throughMarker(previous, holder), message); len(got) != 0 {
+				t.Fatalf("settled original reached its previous holder: %v", frameEvents(got))
+			}
+			awaitAcked(t, rig.consumers, holder, original.Sequence)
+			copies := 0
+			for _, stored := range rig.stored(targetSubject) {
+				// throughMarker stores a separate direct message beside the role copy.
+				if stored.item.Topic == targetSubject && stored.item.PayloadSummary == "a marker to "+target {
+					continue
+				}
+				copies++
+				if stored.item.EventID != answer.EventID {
+					t.Fatalf("recovery stored event %s after acknowledgement, want canonical event %s", stored.item.EventID, answer.EventID)
+				}
+			}
+			if copies != 1 {
+				t.Fatalf("recovery left %d stored copies after acknowledgement, want canonical event %s once", copies, answer.EventID)
+			}
+			if got := rig.kept(role); len(got) != 0 {
+				t.Fatalf("recovery stored kept copies after acknowledgement: %v", got)
+			}
 			return
 		}
 		if response.Code != http.StatusOK {

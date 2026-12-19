@@ -485,6 +485,17 @@ func wholeNumber(raw json.RawMessage) (int64, bool) {
 	if len(raw) == 0 || raw[0] == '"' {
 		return 0, false
 	}
+	// Read integer tokens before float64 can round them, including both int64 endpoints.
+	// ParseInt accepts a leading plus and leading zeroes, which JSON numbers do not.
+	digits := raw
+	if digits[0] == '-' {
+		digits = digits[1:]
+	}
+	if len(digits) > 0 && digits[0] != '+' && (digits[0] != '0' || len(digits) == 1) {
+		if integer, err := strconv.ParseInt(string(raw), 10, 64); err == nil {
+			return integer, true
+		}
+	}
 	var number json.Number
 	if err := json.Unmarshal(raw, &number); err != nil {
 		return 0, false

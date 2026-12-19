@@ -86,6 +86,9 @@ type crashRig struct {
 	// answered it, with that answer, in place of the answer itself: a row holds or loses an
 	// acknowledgement of a forward the stream stored (afterStoreOf).
 	afterStore atomic.Pointer[func(contracts.Envelope, bus.StoredAck) (bus.StoredAck, error)]
+	// releaseGates holds shared fixture gates each listener cleanup releases before joining
+	// that listener's own admitted handovers.
+	releaseGates []func()
 }
 
 // crashRigSettings is what a row sets of the listener its crash rig builds (crashRigOption).
@@ -244,6 +247,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	t.Cleanup(roleLane.Close)
 	rig.lane = testnats.Connect(t, sessionsURL)
 	t.Cleanup(rig.lane.Close)
+	rig.cleanupHandovers(*cfg)
 	return rig
 }
 
@@ -297,6 +301,7 @@ func (rig *crashRig) anotherListener() listenerDeliveryHandlerConfig {
 	cfg.takeoverFaults = rig.harness.config.takeoverFaults
 	cfg.keptScanMax = rig.harness.config.keptScanMax
 	holdDeliveryBounds(&cfg)
+	rig.cleanupHandovers(cfg)
 	return wireTestRoleForwarder(rig.t, cfg)
 }
 
@@ -606,6 +611,7 @@ func (rig *crashRig) holdForwardOf(matches func(contracts.Envelope) bool) (held 
 	rig.hold.Store(&hold)
 	release = func() { releaseOnce.Do(func() { close(gate) }) }
 	rig.t.Cleanup(release)
+	rig.releaseGates = append(rig.releaseGates, release)
 	return waiting, release
 }
 
@@ -642,6 +648,7 @@ func (rig *crashRig) renewEveryTry(role string) (tries *atomic.Int32, failed *at
 	}})
 	release = func() { releaseOnce.Do(func() { close(gate) }) }
 	rig.t.Cleanup(release)
+	rig.releaseGates = append(rig.releaseGates, release)
 	return tries, failed, waiting, release
 }
 
@@ -790,4 +797,22 @@ func crashRequireOneEach(t *testing.T, what string, events, want []string) {
 	if len(events) != len(want) {
 		t.Fatalf("%s holds %v; want each of %v exactly once and nothing else", what, events, want)
 	}
+}
+
+// cleanupHandovers is registered after each listener's clients and caches. It releases shared
+// fixture gates and joins only that listener before its resources close. An earlier listener's
+// handover may wait on a test-local cleanup registered before this listener; joining that earlier
+// listener here would prevent its gate's cleanup from running.
+func (rig *crashRig) cleanupHandovers(cfg listenerDeliveryHandlerConfig) {
+	rig.t.Cleanup(func() {
+		for _, release := range rig.releaseGates {
+			release()
+		}
+		cfg.roleKeepDrains.end()
+		if !cfg.roleKeepDrains.await(rig.ctx) {
+			rig.t.Error("an admitted handover did not return before the crash rig closed its clients and caches")
+		}
+		cfg.registry.StopWatch()
+		cfg.sessions.StopWatch()
+	})
 }

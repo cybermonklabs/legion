@@ -140,6 +140,94 @@ func TestTheListenersStopEndsTheRoleHandoversAndWaitsForThem(t *testing.T) {
 		testwait.Receive(t, "the uncancelled handover's forward of the second kept copy to be held at the proxy", h.withheldSecond.Held())
 	})
 
+	// A claim's handover whose takeover pass recovers a withdrawn original is held inside that
+	// recovery's holder resolution while the stop begins. The stop must cancel the handover and
+	// join it before it returns; released after the cancellation, the recovery ends before its
+	// forward, so nothing is written for the role's holder.
+	t.Run("withdrawal recovery", func(t *testing.T) {
+		t.Parallel()
+		rig := newCrashRig(t)
+		const previous, holder, role = "ses_kept_stop_recovery_old", "ses_kept_stop_recovery_new", "kept-stop-recovery"
+		rig.gone(previous)
+		rig.gone(holder)
+		cfg := rig.cfg()
+		guards := cfg.roleKeepDrains
+		setTakeoverFaults(t, cfg, takeoverFaultSet{skipClaimHandover: func(string) bool { return true }})
+		rig.claim(rig.away, previous, role)
+		_, original := indexOriginal(t, cfg.client, previous, role)
+		indexFixture(t, cfg.client, cfg.takeoverFaults, original, nil)
+		held, gate := make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(gate) })
+		t.Cleanup(release)
+		var paused sync.Once
+		setTakeoverFaults(t, cfg, takeoverFaultSet{recoveryHolderLive: func(r, h string) {
+			if r == role && h == holder {
+				paused.Do(func() {
+					close(held)
+					<-gate
+				})
+			}
+		}})
+		rig.claim(rig.away, holder, role)
+		testwait.Receive(t, "the claim's handover to hold its recovery inside the holder resolution", held)
+
+		observer := setupPublishTestClientOn(t, rig.url)
+		awaiting := make(chan struct{})
+		var began sync.Once
+		guards.awaiting = func() { began.Do(func() { close(awaiting) }) }
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			stopListener(cfg.logger, listenerParts{
+				server:    &http.Server{},
+				client:    rig.harness.client,
+				lane:      roleLane{forwards: newRoleForwarder(cfg), stopWatch: func() {}},
+				handovers: guards,
+			}, listenerLoops{})
+		}()
+		select {
+		case <-awaiting:
+		case <-stopped:
+			t.Fatalf("the stop returned before it began a wait for the handover held in its recovery; log:\n%s", rig.harness.logs.String())
+		case <-rig.ctx.Done():
+			t.Fatalf("the stop neither waited for the handover nor returned by the test's deadline; log:\n%s", rig.harness.logs.String())
+		}
+		select {
+		case <-guards.handovers.Done():
+		default:
+			t.Fatal("the stop began joining without cancelling the handovers")
+		}
+		if guards.running.wait(endedContext()) {
+			t.Fatal("the stop lost track of the handover held in its recovery")
+		}
+		select {
+		case <-stopped:
+			t.Fatal("the stop returned while the handover's recovery was still held")
+		default:
+		}
+
+		release()
+		testwait.Receive(t, "the stop to return once the held recovery was released", stopped)
+		if logs := rig.harness.logs.String(); strings.Contains(logs, "role handovers still running at shutdown") {
+			t.Fatalf("the stop gave up its wait for the handover held in its recovery:\n%s", logs)
+		}
+		if !guards.await(endedContext()) {
+			t.Fatal("the stop returned with handovers still running")
+		}
+		if got := storedEnvelopesFrom(t, rig.ctx, observer, contracts.LegacyAgentSubject(holder), 1); len(got) != 0 {
+			t.Fatalf("the cancelled recovery stored %d replacements for %s", len(got), holder)
+		}
+		records, err := observer.TakeoverRecords(rig.ctx, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, record := range records {
+			if record.Record.Previous == previous && record.Record.Next > original.Sequence {
+				t.Fatalf("the cancelled recovery moved the takeover past the withdrawn original: next=%d original=%d", record.Record.Next, original.Sequence)
+			}
+		}
+	})
+
 	// A stop closes admission under the lock the join's count is kept under: a handover admitted
 	// before it is counted, one after it is refused, and a refused start gives back what it took.
 	t.Run("a stopped set admits no handover and gives back what a refused start took", func(t *testing.T) {

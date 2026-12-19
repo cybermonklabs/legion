@@ -672,7 +672,9 @@ accepted in place of a loss nothing reports.
 
 A duplicate withdraws nothing new: the listener classifies the actual acknowledged frame and its
 server store time, not the pending request. A forward already stamped `kept_at` and a late-stored
-frame both skip prompt withdrawal lookup. An unstamped prompt original reads
+frame both skip prompt withdrawal lookup. The relay's first read takes `issued_at` and `kept_at`
+exactly as its full envelope read does: each reads an integer before any float conversion, so both
+give the same value for one past 2^53 or at either int64 end. An unstamped prompt original reads
 `notifications.envoy.kept.withdrawn.<role>.<original-stream-sequence>`: one filtered stream-info
 request establishes absence, and a present subject adds one complete stored-message read.
 Absence adds no data write. A malformed, contradictory or unreadable fact is unsettled.
@@ -700,13 +702,21 @@ continues with the next copy.
 
 Prompt recovery resolves an eligible live holder and checks its age bound again after that read,
 immediately before forwarding.
+It judges that holder as the role lane and the kept walk do (`beforeForward`): a holder that is
+the message's own sender, one that does not advertise the payload's delivery mode, and a payload
+whose mode cannot be read get no forward, and the original stays unsettled. No delivery or attempt
+the listener remembers stands for a stored replacement. Recovery cannot learn without another read
+whether an earlier attempt already stored a winner, so an ineligible holder keeps the original
+unsettled up to the existing bound: recovery answers neither delivered nor failed for it.
 It uses the same holder-specific key and message id as the role lane and kept drain.
 For a named upstream event, the first canonical record stored on the holder's agent subject wins,
 even when a later HTTP operation built another envelope for that same event.
 For other key classes, the envelope's event id remains its identity.
 The listener validates the actual replacement receipt's subject, sequence, message id, role, key,
 identity class and deliverable meaning before accepting HTTP, acknowledging the original or
-advancing a takeover cursor.
+advancing a takeover cursor. A deliverable copy carries its envelope topic: a replacement receipt
+or a takeover copy's duplicate receipt with no topic settles nothing, even when its role mark
+names the role. A validated legacy mark keeps its own branch.
 A replacement that is itself withdrawn extends the complete stored message-id chain.
 No eligible holder or an ambiguous receipt leaves the original unsettled; successful recovery
 lets the same takeover pass continue to its next unread frame.

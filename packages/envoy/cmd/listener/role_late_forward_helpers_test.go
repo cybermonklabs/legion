@@ -101,6 +101,7 @@ func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 	awaitConsumerDeletesAtEnd(rig.t, delivery)
 	cfg.consumerGrant = answeredBy(delivery.holdsConsumerGrant)
 	cfg = wireTestRoleForwarder(rig.t, cfg)
+	rig.cleanupHandovers(cfg)
 	return &listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions,
 		consumers: delivery, delivery: &cfg, confirmed: newConfirmedRecord(rig.t)}
 }

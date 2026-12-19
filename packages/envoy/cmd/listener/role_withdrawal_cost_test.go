@@ -11,18 +11,21 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// Measured at db3dc1a40c24cf7cae401d611683e515de2ca8ad, the reader pull request's merge base, for
-// both paths at lengths 0/60/600 and ages 0/59/61 minutes, through the same client-wire observer
-// (role_withdrawal_observer_test.go over internal/testnats/proxy.go, both overlaid byte for byte
-// on that checkout, with no product file replaced). KeptAt has the same vector. The legacy-late
-// vector adds one read of the kept prefix from the copy's sequence (readKeptRoleAt, under
-// notifications.envoy.kept.>) and one kept publication, on both paths. These constants are
-// merge-base measurements, not a first head sample or a disabled head implementation.
+// Measured at 69dae6245ca1d8b91d10e078379e7af1e5d15a22, the reader pull request's merge base.
+// Three agreeing runs measured all 30 rows: both paths at lengths 0/60/600 and ages 0/59/61
+// minutes, through the same client-wire observer (role_withdrawal_observer_test.go over
+// internal/testnats/proxy.go), both overlaid byte for byte on that checkout, with fixture-only
+// teardown overlays (role_takeover_crash_rig_test.go, role_late_forward_helpers_test.go).
+// No product file was replaced. KeptAt has the same vector. The legacy-late vector adds one read
+// of the kept prefix from the copy's sequence (readKeptRoleAt, under notifications.envoy.kept.>)
+// and one kept publication, on both paths. These constants are merge-base measurements, not a
+// first head sample or a disabled head implementation.
 func indexCostBaseRequests(role string) map[string]int {
 	return map[string]int{
 		"$JS.API.DIRECT.GET.KV_envoy_interests.$KV.envoy_interests.ses_crash_sender":           1,
@@ -102,12 +105,20 @@ func runIndexCost(t *testing.T, entry, state string, length int, age time.Durati
 	}
 	prefix := "_INBOX.indexcost" + id.New()
 	proxy, watch := watchIndexRequestCost(t, rig.url)
-	client, err := bus.Connect([]string{proxy.URL()}, heldClient(t, bus.WithInboxPrefix(prefix))...)
+	client, err := bus.Connect([]string{proxy.URL()}, heldClient(t, bus.WithInboxPrefix(prefix), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	t.Cleanup(client.Close)
 	harness := newListenerDeliveryHarnessOn(t, client, session.WithSessionClock(rig.harness.sessionClock.Now))
+	heldProbes := kvwatch.WithStreamProbeInterval(backgroundReadsHeld)
+	replaceWatcher(t, harness.registry, "watcher", "interest registry", unwrappedKV, heldProbes)
+	replaceWatcher(t, harness.registry, "roleWatcher", "role claims", unwrappedKV, heldProbes)
+	replaceWatcher(t, harness.sessions, "watcher", "session registry", unwrappedKV, heldProbes)
+	testwait.Eventually(t, "every measured cache to complete its quiet first read", func() bool {
+		return harness.registry.Servable() == nil && harness.registry.RoleViewErr() == nil && harness.sessions.Servable() == nil
+	})
+	rig.cleanupHandovers(harness.config)
 	holdHarnessDeliveryBounds(t, &harness)
 	cfg := harness.config
 	cfg.now = rig.clock.Now

@@ -245,7 +245,7 @@ func validateRoleWinner(actual roleStoredFrame, expected contracts.Envelope, sub
 	winner := item
 	winner.DedupeKey = logical.DedupeKey
 	named := contracts.DedupeKeyNamesTheUpstreamEvent(logical)
-	if actual.stored.Sequence == 0 || actual.stored.Subject != subject || actual.stored.MsgID != msgID || item.DedupeKey != expected.DedupeKey || storedFrameRole(item, "") != role || item.EventID == "" || item.Source != expected.Source || item.SourceSession != expected.SourceSession || contracts.DedupeKeyNamesTheUpstreamEvent(winner) != named || (!named && item.EventID != expected.EventID) || isWithdrawnFrame(item.DedupeKey, actual.stored.MsgID, role) {
+	if actual.stored.Sequence == 0 || actual.stored.Subject != subject || actual.stored.MsgID != msgID || item.Topic == "" || item.DedupeKey != expected.DedupeKey || storedFrameRole(item, "") != role || item.EventID == "" || item.Source != expected.Source || item.SourceSession != expected.SourceSession || contracts.DedupeKeyNamesTheUpstreamEvent(winner) != named || (!named && item.EventID != expected.EventID) || isWithdrawnFrame(item.DedupeKey, actual.stored.MsgID, role) {
 		return fmt.Errorf("%w: acknowledged replacement at %d has another identity or is not a deliverable role copy", errLateFrameUnsettled, actual.stored.Sequence)
 	}
 	return nil
@@ -288,6 +288,11 @@ func recoverRoleStoredFrame(ctx context.Context, cfg listenerDeliveryHandlerConf
 		}
 		if recipient != "" && resolved.Holder != recipient {
 			return roleStoredFrame{}, fmt.Errorf("%w: role %s now belongs to %s, not the replacement target %s", errLateFrameUnsettled, role, resolved.Holder, recipient)
+		}
+		// Recovery owns an unstored outcome: a prior delivery or attempt is not storage.
+		verdict := beforeForward(message, resolved.Holder, resolved.Entry, func(string, string) bool { return false })
+		if verdict.kind != forwardAllowed {
+			return roleStoredFrame{}, fmt.Errorf("%w: the replacement holder refuses recovery (judgment %d): %s", errLateFrameUnsettled, verdict.kind, verdict.refusal)
 		}
 		forward := roleForward{item: message, sessionID: resolved.Holder}
 		subject := contracts.LegacyAgentSubject(resolved.Holder)
@@ -397,7 +402,7 @@ func takenRoleFrameOutcome(ctx context.Context, cfg listenerDeliveryHandlerConfi
 		}
 		return fmt.Errorf("%w: a legacy mark is not a prompt replacement", errLateFrameUnsettled)
 	}
-	if copy.DedupeKey != takenFrameDedupeKey(key, seq) {
+	if copy.Topic == "" || copy.DedupeKey != takenFrameDedupeKey(key, seq) {
 		return fmt.Errorf("%w: arbitration receipt is not this original's copied envelope", errLateFrameUnsettled)
 	}
 	return nil
