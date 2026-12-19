@@ -507,7 +507,8 @@ func TestTheEventFeedResumeCursorOrdersConcurrentEventCommits(t *testing.T) {
 // event above since can arrive later below it.
 func TestTheEventFeedDoesNotResendAnEventAtOrBelowItsSince(t *testing.T) {
 	t.Parallel()
-	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
+	// No outbox beside the server: the relay runs on a fake clock (newRelayClock says why).
+	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held(), noRelay: true}, nil)
 	// The relay's coalescing window and its listener run on this clock, which stands still while the
 	// second subscription opens, so the relay is guaranteed to stand behind that subscription's
 	// since on every run without waiting out a real second.
