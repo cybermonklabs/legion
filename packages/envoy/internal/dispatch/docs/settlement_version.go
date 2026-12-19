@@ -38,13 +38,16 @@ import (
 func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutcome) {
 	s, room, state, tx, ledger := st.service, st.room, st.state, st.tx, st.ledger
 	// read is the settlement's private copy of the document (readSettlementTree), and nothing but
-	// planRepairs changes it in place, which records each change it makes (changedTree).
-	// versioned is another tree once a stamp replaced the read or a write read the document again.
-	// So the version takes the rendering of the read when it is that tree, unchanged.
+	// planRepairs changes it in place, which records each change it makes (changedTree), save the
+	// repairs it withholds at the decode cap, whose changes the room never takes
+	// (withholdRepairsPastDecodeCap). versioned is another tree once a stamp replaced the read, or
+	// the settlement read the document again because it wrote into it or withheld a repair
+	// (commitRepairs). So the version takes the rendering of the read when it is that tree,
+	// unchanged.
 	markdown, offsets, err := st.markdown, st.offsets, st.renderErr
 	reused := st.versioned == st.read && !st.reconciliation.changedTree()
 	if s.beforeSettleVersionRender != nil {
-		s.beforeSettleVersionRender(room, st.read, reused)
+		s.beforeSettleVersionRender(room, st.read, st.versioned, reused)
 	}
 	if !reused {
 		markdown, offsets, err = renderTreeWithOffsets(st.versioned)

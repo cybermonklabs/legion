@@ -57,10 +57,13 @@ import (
 // within the cap (Service.leavesPastDecodeCap), and leaves one it would carry past as it was
 // (LEGION-545): settlement writes none of its repairs that can add a struct, so each ask keeps its
 // answer or resolution, the store each decision's attributes, and the settlement counts no
-// failure, while a repair that only deletes attributes adds no struct and is still written; the
-// stamp and the sweep write nothing, settlement carries on without them, and the backfill reports
-// the document skipped. The stamp and the sweep log it once a room rather than on every pass
-// (errPastDecodeCap, logPastDecodeCap), and settlement logs each pass that withholds repairs.
+// failure, while the deletion of a check's broken ci_check or ci_repo adds no struct and is still
+// written; the stamp and the sweep write nothing, settlement carries on without them, and the
+// backfill reports the document skipped. The stamp and the sweep log it once a room rather than
+// on every pass (errPastDecodeCap, logPastDecodeCap), and settlement logs each pass that withholds
+// repairs. An issue's close, reopen or repair of its ask blocks writes through applyLive, whose
+// refusal it takes the same way: it goes on without that document, logged once a room
+// (writeDocumentAskStates).
 // Asking of the document as it stands would not do: one at exactly the cap decodes, and each of
 // the three would push it past. The question is asked first of the
 // document's own struct total, which costs neither an encode nor a decode, and only where that
@@ -367,7 +370,7 @@ func elements(size pmdoc.DocumentSize) string {
 // The room is asked instead, by leavesPastDecodeCap's two steps, as the server's own writes
 // outside applyLive ask it: its own struct total with what the transaction's updates added to the
 // fork (updatesAdd), then the transaction's updates applied to a copy of the room, the second step
-// answering only where the first cannot (decodeCapWithoutCopy, structsAfter). Nothing the
+// answering only where the first cannot (structsAfter). Nothing the
 // operation holds here is a transaction on the room: it wrote the fork, and the fork's read of
 // the room ended before the operation began (warmFork), so the copy can take the room document's
 // lock. A browser's edit landing between the count and the publish is the peer update hook's to
@@ -418,11 +421,8 @@ func (s *Service) leavesRoomPastDecodeCap(write *liveWrite, fork *crdt.Doc, upda
 			unapplied = true
 		}
 	}}
-	if past, decided := decodeCapWithoutCopy(live, counted); decided {
-		return past
-	}
-	past := s.structsAfter(live, counted) > maxUpdateItems
-	return unapplied || past
+	// unapplied is set only by apply, which runs only on the copy, before || reads it.
+	return s.leavesPastDecodeCap(live, counted) || unapplied
 }
 
 // updatesAdd is how many structs the transaction's own writes have added to fork, its copy of
@@ -455,19 +455,11 @@ func plusCapped(a, b uint64) uint64 {
 
 // structCeiling is how many items doc is weighed at against the decode cap, the one measure of a
 // document against that cap that costs neither an encode nor a decode: the structs its store
-// holds (crdt.Doc.StructCount, a walk of the handful of client slices) and what it has parked,
-// weighed as ceilingWithQueue weighs them. Every sum here is capped rather than wrapped
-// (plusCapped). It is read on a live write's fork, the copy a server write's count is
-// taken on (structsAfter), and the room that count compares with that copy
-// (leavesPastDecodeCap), which must weigh the two alike.
-func structCeiling(doc *crdt.Doc) uint64 {
-	parked := doc.PendingStats().Items
-	return ceilingWithQueue(plusCapped(uint64(doc.StructCount()), uint64(parked)), parked)
-}
-
-// ceilingWithQueue is how many items a room is weighed at against the decode cap: held, the
-// structs the room holds now with each of the parkedItems structs its pending queue holds counted
-// once, and each parked struct once more.
+// holds (crdt.Doc.StructCount, a walk of the handful of client slices), with each struct its
+// pending queue holds counted twice. Every sum here is capped rather than wrapped (plusCapped).
+// It is read on a live write's fork, the copy a server write's count is taken on (structsAfter),
+// and the room that count compares with that copy (leavesPastDecodeCap), which must weigh the two
+// alike.
 //
 // The pending queue's structs are in the state a load decodes - ygo encodes them beside what its
 // store holds, and the room stores the bytes that parked them (storeParked) - so each counts once
@@ -477,8 +469,9 @@ func structCeiling(doc *crdt.Doc) uint64 {
 // crdt/doc.go:2220-2222 in cybermonklabs/ygo v1.55.1-legion.18), so no load decodes them, and they
 // are not counted. A parked delete range adds no struct to what the store holds, so it is counted
 // nowhere here.
-func ceilingWithQueue(held uint64, parkedItems int) uint64 {
-	return plusCapped(held, uint64(parkedItems))
+func structCeiling(doc *crdt.Doc) uint64 {
+	parked := uint64(doc.PendingStats().Items)
+	return plusCapped(plusCapped(uint64(doc.StructCount()), parked), parked)
 }
 
 // serverWrite is one of the server's writes into a room's live document outside applyLive - the
@@ -532,24 +525,14 @@ type serverWrite struct {
 // bound they were answered on whatever such an edit leaves (stampBlockIDs, unmarkExpired), and
 // each of settlement's repairs lands on the one block its id names (repairLive).
 func (s *Service) leavesPastDecodeCap(doc *crdt.Doc, write serverWrite) bool {
-	if past, decided := decodeCapWithoutCopy(doc, write); decided {
-		return past
-	}
-	return s.structsAfter(doc, write) > maxUpdateItems
-}
-
-// decodeCapWithoutCopy is leavesPastDecodeCap's first step: whether doc's own struct total
-// (structCeiling) and what write adds at most answer the question without a copy of doc, and the
-// answer where they do.
-func decodeCapWithoutCopy(doc *crdt.Doc, write serverWrite) (past, decided bool) {
 	held := structCeiling(doc)
 	if held > maxUpdateItems {
-		return true, true
+		return true
 	}
 	if write.bounded && plusCapped(held, write.adds) <= maxUpdateItems {
-		return false, true
+		return false
 	}
-	return false, false
+	return s.structsAfter(doc, write) > maxUpdateItems
 }
 
 // structsAfter is the struct total doc, a room's live document, would hold after write: doc's
@@ -561,6 +544,9 @@ func decodeCapWithoutCopy(doc *crdt.Doc, write serverWrite) (past, decided bool)
 func (s *Service) structsAfter(doc *crdt.Doc, write serverWrite) uint64 {
 	live := structCeiling(doc)
 	copied := newDocumentCopy(crdt.WithClientID(doc.ClientID()))
+	if s.afterDecodeCapCopy != nil {
+		s.afterDecodeCapCopy()
+	}
 	if err := crdt.ApplyUpdateV1(copied, crdt.EncodeStateAsUpdateV1(doc, nil), nil); err != nil {
 		// A state whose total is within the cap is within what a decode reads; one that still
 		// does not decode cannot be written to and loaded again.

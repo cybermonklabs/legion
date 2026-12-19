@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -301,7 +302,7 @@ func answeredDocument(t *testing.T, logger *slog.Logger, seed func(string) strin
 	}
 	editAsPeer(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-			if node.Type == askType {
+			if pmdoc.TypeWaitsOnPerson(node.Type) {
 				askReadableWriteWithheld(model.Ask{State: "answered", Answer: &answer}, "")(node)
 			}
 			return true
@@ -404,6 +405,24 @@ func clockSum(doc *crdt.Doc) uint64 {
 	return clocks
 }
 
+// countDecodeCapCopies counts, from here on, each copy of a room's document service makes to count
+// a write on it (structsAfter, afterDecodeCapCopy).
+func countDecodeCapCopies(service *Service) *atomic.Int64 {
+	copies := &atomic.Int64{}
+	service.afterDecodeCapCopy = func() { copies.Add(1) }
+	return copies
+}
+
+// requireNoDecodeCapCopy requires copies, a count from countDecodeCapCopies, to be none: a write
+// on a document well short of the decode cap is answered by its struct total with what the write
+// adds at most (leavesPastDecodeCap's first step), with no copy of the document.
+func requireNoDecodeCapCopy(t *testing.T, copies *atomic.Int64) {
+	t.Helper()
+	if counted := copies.Load(); counted != 0 {
+		t.Errorf("the writes copied the room %d times to count them, want none: a document well short of the cap needs no copy", counted)
+	}
+}
+
 // A document whose clocks sum past the decode cap only because people typed and deleted a lot in it
 // holds far fewer structs than the cap, and the sweep still sweeps it: the mark comes off, which
 // changes the document, and the sweep neither records nor logs leaving it alone. Its clocks sum
@@ -415,12 +434,14 @@ func TestTheMarkSweepStillSweepsADocumentOnlyItsClockSumPutsPastTheDecodeCap(t *
 	service, artifactID := sweepableDocument(t, logger, quarterMebibyte)
 	room := pushPastClockSum(t, service, artifactID)
 	before := crdt.EncodeStateAsUpdateV1(room, nil)
+	copies := countDecodeCapCopies(service)
 
 	settleCurrentGeneration(t, service, artifactID)
 	requireWrittenTo(t, service, artifactID, room, before)
 	requireMarked(t, service, artifactID, false)
 	requireRoomNotFailed(t, service, artifactID)
 	requireNeverLogged(t, service, artifactID, "unrecorded-mark sweep", logs)
+	requireNoDecodeCapCopy(t, copies)
 }
 
 // A document whose clocks sum past the decode cap only because people typed and deleted a lot in it
@@ -437,6 +458,7 @@ func TestTheBlockIDStampStillStampsADocumentOnlyItsClockSumPutsPastTheDecodeCap(
 			service, artifactID := unstampedDocument(t, logger, quarterMebibyte)
 			room := pushPastClockSum(t, service, artifactID)
 			before := crdt.EncodeStateAsUpdateV1(room, nil)
+			copies := countDecodeCapCopies(service)
 
 			if report := test.stamp(t, service, artifactID); report != nil &&
 				(report.Err != nil || report.Stamped == 0 || report.Skipped != "") {
@@ -447,6 +469,7 @@ func TestTheBlockIDStampStillStampsADocumentOnlyItsClockSumPutsPastTheDecodeCap(
 				t.Fatalf("%d blocks of a document that decodes were left unstamped", repairs)
 			}
 			requireNeverLogged(t, service, artifactID, test.write, logs)
+			requireNoDecodeCapCopy(t, copies)
 		})
 	}
 }
@@ -463,6 +486,7 @@ func TestSettlementStillReturnsAnAnswerToADocumentOnlyItsClockSumPutsPastTheDeco
 	service, artifactID := answeredDocument(t, logger, quarterMebibyte, text)
 	room := pushPastClockSum(t, service, artifactID)
 	before := crdt.EncodeStateAsUpdateV1(room, nil)
+	copies := countDecodeCapCopies(service)
 
 	settleAnswered(t, service, artifactID)
 	requireWrittenTo(t, service, artifactID, room, before)
@@ -470,36 +494,43 @@ func TestSettlementStillReturnsAnAnswerToADocumentOnlyItsClockSumPutsPastTheDeco
 	if lines := withheldRepairLines(logs) + withheldAnswerLines(logs); lines != "" {
 		t.Fatalf("settlement withheld an answer from a document that decodes:\n%s", lines)
 	}
+	requireNoDecodeCapCopy(t, copies)
 }
 
 // Each of the three writes on a document well short of the decode cap is answered by its struct
-// total, StructCount with what it parks (structCeiling), and what the write adds at most, and the
-// write writes.
+// total, StructCount with what it parks (structCeiling), and what the write adds at most, with no
+// copy of the document, and the write writes.
 func TestServerWritesWellShortOfTheDecodeCapAreNeverCounted(t *testing.T) {
 	t.Parallel()
 	t.Run("the sweep", func(t *testing.T) {
 		t.Parallel()
 		service, artifactID := sweepableDocument(t, nil, func(seed string) string { return seed })
+		copies := countDecodeCapCopies(service)
 		settleCurrentGeneration(t, service, artifactID)
 		requireMarked(t, service, artifactID, false)
+		requireNoDecodeCapCopy(t, copies)
 	})
 	for _, test := range stampWrites {
 		t.Run("the stamp, "+test.name, func(t *testing.T) {
 			t.Parallel()
 			service, artifactID := unstampedDocument(t, nil, func(seed string) string { return seed })
+			copies := countDecodeCapCopies(service)
 			if report := test.stamp(t, service, artifactID); report != nil && (report.Err != nil || report.Stamped == 0) {
 				t.Fatalf("the backfill reports %+v, want the document's blocks stamped", *report)
 			}
 			if repairs := pmdoc.BlockIDRepairCount(liveTree(t, service, artifactID)); repairs != 0 {
 				t.Fatalf("%d blocks were left unstamped", repairs)
 			}
+			requireNoDecodeCapCopy(t, copies)
 		})
 	}
 	t.Run("settlement's repair of a returning answer", func(t *testing.T) {
 		t.Parallel()
 		text := "Ship it on Friday."
 		service, artifactID := answeredDocument(t, nil, func(seed string) string { return seed + "\n" }, text)
+		copies := countDecodeCapCopies(service)
 		settleAnswered(t, service, artifactID)
 		requireRendersAnswer(t, service, artifactID, text)
+		requireNoDecodeCapCopy(t, copies)
 	})
 }

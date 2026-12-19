@@ -91,6 +91,10 @@ type settlementReconciliation struct {
 	// serves (rollWindowAskAttributes), in document order, which withholdAnswersWithoutRoom weighs.
 	// kept for one release: roll-window-attributes
 	inStep []answerInStep
+	// pastDecodeCap is whether withholdRepairsPastDecodeCap dropped repairs: their changes stay in
+	// the tree reconciled, which the room never takes, so the settlement reads the document again
+	// for its version (commitRepairs).
+	pastDecodeCap bool
 }
 
 // answerInStep is an ask block settlement wrote an answer's words into (repairAskInStep): the
@@ -393,11 +397,12 @@ func (r *settlementReconciliation) planRemovalRetractions(ctx context.Context, t
 
 // blockRepair repeats an attribute repair on the live block with blockID (repairLive): a
 // server-owned attribute of a waiting block, or ci_check or ci_repo on a check that breaks a rule.
-// attributes is how many map items set can add to the block it lands on, none for a set that only
-// deletes (repairDeleting), and bounded is false for a repair that rewrites the block's content
-// (decidedWording), which no count of attributes bounds, as serverWrite.bounded says the same of a
-// server write (addedStructs). event is the index in events of the event the repair emits, -1 for
-// none (emit).
+// attributes is how many map items set can add to the block it lands on, none for the deletion of
+// a check's broken ci_check or ci_repo (repairDeleting), and bounded is false for a repair that
+// rewrites the block's content (decidedWording), which no count of attributes bounds, as
+// serverWrite.bounded says the same of a server write (addedStructs). event is the index in events
+// of the event the repair emits, -1 for none (emit). askRepair's repairs, an issue's ask-state
+// writes, go through applyLive (writeDocumentAskStates), which reads none of the three.
 type blockRepair struct {
 	blockID    string
 	blockType  string
@@ -409,20 +414,16 @@ type blockRepair struct {
 }
 
 // addsStructs reports whether the repair can add a struct to the document it is written into
-// (addedStructs): every repair but one whose set only deletes attributes.
+// (addedStructs): every repair but the deletion of a check's broken ci_check or ci_repo
+// (repairDeleting).
 func (repair blockRepair) addsStructs() bool {
 	return !repair.bounded || repair.attributes > 0
 }
 
-// askRepair is the repair set makes to the ask block carrying blockID, where set writes the block's
-// server attributes and nothing else (repair names each such set).
+// askRepair is the repair set makes to the ask block carrying blockID.
 func askRepair(blockID string, set func(*pmdoc.Node) bool) blockRepair {
-	return blockRepair{blockID: blockID, waiting: true, set: set, attributes: len(pmdoc.ServerAttributes(askType)), bounded: true, event: -1}
+	return blockRepair{blockID: blockID, waiting: true, set: set}
 }
-
-// askType is the block type of an ask, the one type that waits on a person
-// (pmdoc.TypeWaitsOnPerson).
-const askType = "ask"
 
 // copiedBlock is one block settlement wrote a copy's attributes into: its id and its source.
 type copiedBlock struct {
@@ -530,11 +531,14 @@ func (r *settlementReconciliation) repairAskInStep(node *pmdoc.Node, blockID str
 // decisions' (reconcileDecisionBlocks) - and before any is written, since near the cap it counts
 // the document and writes the repairs on a copy of it. What a dropped repair would write stays
 // where it is: an ask keeps its state, answer and resolution, the store a decision's attributes,
-// and the block is left as it was, so the next settlement of a document with room for it plans it
-// again. A repair that only deletes attributes adds no struct, and is written as the settlement
-// planned it. A document at the cap is answered the way a full document is rather than as a failed
-// write: three failures in a row fail the room (maxSettleFailures). The warning of repairs
-// withheld goes to logger, the settling service's (logTo).
+// and the room's block is left as it was, so the next settlement of a document with room for it
+// plans it again. The tree reconciled keeps what the dropped repairs changed in it, so the
+// settlement versions the document as the room holds it, read again (pastDecodeCap,
+// commitRepairs). The deletion of a check's broken ci_check or ci_repo adds no struct
+// (repairDeleting), and is written as the settlement planned it. A document at the cap is answered
+// the way a full document is rather than as a failed write: three failures in a row fail the room
+// (maxSettleFailures). The warning of repairs withheld goes to logger, the settling service's
+// (logTo).
 func (r *settlementReconciliation) withholdRepairsPastDecodeCap(logger *slog.Logger, artifactID string, leavesPastDecodeCap func(serverWrite) bool) {
 	adds, bounded := r.addedStructs()
 	if bounded && adds == 0 {
@@ -551,6 +555,7 @@ func (r *settlementReconciliation) withholdRepairsPastDecodeCap(logger *slog.Log
 	}
 	logTo(logger).Warn("dispatch: settlement withholds its repairs from a document at the decode cap", "room", artifactID,
 		"withheld", len(dropped), "repairs", len(r.repairs), "reason", errPastDecodeCap)
+	r.pastDecodeCap = true
 	r.withoutRepairs(dropped)
 }
 
@@ -728,9 +733,12 @@ func (r *settlementReconciliation) returnAnswersWithRoom(tree *pmdoc.Node, befor
 }
 
 // changedTree reports whether settlement changed the tree it reconciled. Every change
-// reconcileAskBlocks and reconcileCICheckBlocks make in place is recorded in repairs - by repair,
-// which the deletion of a broken ci_check or ci_repo goes through too, by repairAsk, and by the
-// write of a decided ask's wording - so changedTree is true whenever the tree was touched.
+// reconcileAskBlocks, reconcileCICheckBlocks and reconcileDecisionBlocks make in place is recorded
+// in repairs - by repair, which the deletion of a broken ci_check or ci_repo goes through too, by
+// repairAsk, and by the write of a decided ask's wording - so changedTree is true whenever the
+// tree was touched by a repair the settlement keeps. One it withholds at the decode cap leaves its
+// change in the tree with no repair to record it, and the settlement versions the document read
+// again instead (pastDecodeCap).
 func (r *settlementReconciliation) changedTree() bool {
 	return len(r.repairs) > 0
 }

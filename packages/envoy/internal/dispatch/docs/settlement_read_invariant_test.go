@@ -46,7 +46,7 @@ func requireReadUnchangedWhenReused(t *testing.T, service *Service) *readInvaria
 		}
 		invariant.read[room] = encoded
 	}
-	service.beforeSettleVersionRender = func(room string, read *pmdoc.Node, reused bool) {
+	service.beforeSettleVersionRender = func(room string, read, _ *pmdoc.Node, reused bool) {
 		invariant.mu.Lock()
 		defer invariant.mu.Unlock()
 		if !reused {

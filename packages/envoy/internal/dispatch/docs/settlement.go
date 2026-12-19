@@ -737,6 +737,7 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 
 	st.versioned = st.reconciled
 	versionRead := st.first
+	readAgain := len(st.slots) > 0 || st.reconciliation.pastDecodeCap
 	if len(st.slots) > 0 {
 		update, err := mergeUpdates(st.updates)
 		if err != nil {
@@ -745,11 +746,17 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		if err := s.srv.BroadcastUpdate(ctx, room, update); err != nil {
 			return settleDone, st.abandon(fmt.Errorf("broadcast document closure update: %w", err))
 		}
+	}
+	if readAgain {
 		// The version is the document as it stands after the repairs, read at an exact commit
 		// position with every update through it stored first, not the tree settlement reconciled
 		// before them: a peer's edit made since is in the room, its browsers and, stored here, its
 		// stored updates, and a version rendered from the earlier tree would leave it out. An edit
-		// made after this read is in neither the version nor its authors.
+		// made after this read is in neither the version nor its authors. A settlement that
+		// withheld repairs at the decode cap reads again whatever it wrote: the tree it reconciled
+		// holds the changes of the repairs it withheld, which the room does not
+		// (withholdRepairsPastDecodeCap).
+		var err error
 		if versionRead, err = s.readSettlementTree(st.state, st.doc, room, s.afterSettleAuthorsTake, true); err != nil {
 			return settleDone, st.abandon(err)
 		}
@@ -772,7 +779,7 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		return settleDone, st.abandon(err)
 	}
 	st.snapshotCursor = snapshotCursor
-	if len(st.slots) > 0 && s.afterSettleVersionRead != nil {
+	if readAgain && s.afterSettleVersionRead != nil {
 		s.afterSettleVersionRead(room)
 	}
 	return settleOn, settleOutcome{}

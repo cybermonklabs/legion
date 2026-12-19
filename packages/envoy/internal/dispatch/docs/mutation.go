@@ -207,11 +207,12 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 // rendering the room after the update (publishedRendering), the zero value for a fork read cold
 // and for a margin write.
 func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, rendered renderedTree, contentChanged bool, rendering publishedRendering) error {
-	// Every write is refused when the live state it leaves could not be decoded, the one check
-	// that decodes a whole second copy of the document, except an upload or the decisions step's
-	// own write, which rebuilds where nothing may hold its room (rebuildUpload) or is refused.
-	// The caller has let go of whatever tree it held from before the change, so the decode runs
-	// beside the fork and the tree the change left, not a third tree (LEGION-504).
+	// Every write is refused when the live state it leaves in its room could not be decoded,
+	// except an upload or the decisions step's own write, which rebuilds where nothing may hold its
+	// room (rebuildUpload) or is refused. Only a write near the cap decodes a second copy of the
+	// room to count it (refuseUndecodable); the caller has let go of whatever tree it held from
+	// before the change, so that copy runs beside the fork and the tree the change left, not a
+	// third tree (LEGION-504).
 	var update []byte
 	var version persistence.Version
 	if refusal := s.refuseUndecodable(op.write, op.fork, op.updates); refusal != nil {

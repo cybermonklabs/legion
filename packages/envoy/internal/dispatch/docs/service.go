@@ -393,18 +393,23 @@ type Service struct {
 	// use it to record the tree as read.
 	afterSettleTreeRead func(room string, read *pmdoc.Node)
 	// beforeSettleVersionRender runs once a settlement has decided whether its version takes the
-	// rendering it made of read, the tree it read (reused), or renders the tree it versions again,
-	// and before either. Nil outside tests; tests use it to require read unchanged since
-	// afterSettleTreeRead whenever its rendering is reused.
-	beforeSettleVersionRender func(room string, read *pmdoc.Node, reused bool)
+	// rendering it made of read, the tree it read (reused), or renders versioned, the tree it
+	// versions, again, and before either. Nil outside tests; tests use it to require read unchanged
+	// since afterSettleTreeRead whenever its rendering is reused, and to read the tree versioned.
+	beforeSettleVersionRender func(room string, read, versioned *pmdoc.Node, reused bool)
 	// afterSettleReconcile runs after settleRoom has reconciled the document's ask blocks with
 	// their rows and before it writes their repairs into the room. Nil outside tests; tests use it
 	// to edit the room in that window.
 	afterSettleReconcile func(room string)
-	// afterSettleVersionRead runs after a settlement that wrote into the room has read the tree
-	// its version is rendered from, and before it renders it. Nil outside tests; tests use it to
-	// edit the room while the version renders.
+	// afterSettleVersionRead runs after a settlement that wrote into the room, or withheld a
+	// repair (withholdRepairsPastDecodeCap), has read again the tree its version is rendered from,
+	// and before it renders it. Nil outside tests; tests use it to edit the room while the version
+	// renders.
 	afterSettleVersionRead func(room string)
+	// afterDecodeCapCopy runs each time a write is counted on a copy of a room's document, the
+	// second step of the decode cap's question (structsAfter). Nil outside tests; tests use it to
+	// require that a write well short of the cap copies nothing.
+	afterDecodeCapCopy func()
 	// afterSettleVersionWrite runs once a settlement that is writing a version has queued it
 	// (writeVersionTx) and the delete of the pending authors it lists, and before it queues that
 	// version's own event; the write phase has not run. Nil outside tests; tests return an error from
