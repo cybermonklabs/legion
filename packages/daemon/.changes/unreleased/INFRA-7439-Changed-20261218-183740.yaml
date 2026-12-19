@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `legion-testpg` starts its Postgres with `max_connections=1055`, in place of 1047: each
+  Dispatch test process may open one more connection, for the anchor artifact spelling fill's
+  lease.
+time: 2026-12-18T18:37:40Z
+custom:
+    Issue: INFRA-7439

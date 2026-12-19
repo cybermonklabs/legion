@@ -33,6 +33,7 @@ COUNTED = [
 go_library(
     name = "pmdoc",
     srcs = [
+        "alignment.go",
         "attribute_json.go",
         "attrs.go",
         "authored.go",
@@ -49,6 +50,7 @@ go_library(
         "directive.go",
         "display.go",
         "display_body.go",
+        "display_decode.go",
         "display_encode.go",
         "display_exact.go",
         "display_json.go",
@@ -115,6 +117,7 @@ go_library(
         "token.go",
         "update.go",
         "valid_document.go",
+        "version_block_ids.go",
         "version_source.go",
         "walk.go",
         "whole_addresses.go",
@@ -150,6 +153,12 @@ go_test(
     name = "pmdoc_test",
     timeout = "long",  # keep
     srcs = [
+        "alignment_corpus_test.go",
+        "alignment_cost_test.go",
+        "alignment_generated_test.go",
+        "alignment_reference_test.go",
+        "alignment_rows_test.go",
+        "alignment_subsequence_test.go",
         "attribute_encodings_test.go",
         "attrs_heap_test.go",
         "autolink_backslash_test.go",
@@ -177,6 +186,7 @@ go_test(
         "display_body_test.go",
         "display_bytes_test.go",
         "display_cache_heap_test.go",
+        "display_decode_test.go",
         "display_encode_test.go",
         "display_json_test.go",
         "display_test.go",
@@ -280,6 +290,7 @@ go_test(
         "valid_methods_bench_test.go",
         "valid_methods_equivalence_test.go",
         "valid_methods_test.go",
+        "version_block_ids_test.go",
         "version_source_test.go",
         "waiting_type_choices_test.go",
         "waiting_type_install_test.go",
@@ -445,6 +456,7 @@ exports_files(
 # keep
 exports_files(
     [
+        "testdata/block-id-corpus.json",
         "testdata/fixtures.json",
     ],
     visibility = [
@@ -494,6 +506,7 @@ filegroup(
 filegroup(
     name = "reads_proof_editor",
     srcs = glob(["schema/**"]) + [
+        "testdata/block-id-corpus.json",
         "testdata/directive-like-text.json",
         "testdata/engine-answers.json",
         "testdata/fixtures.json",

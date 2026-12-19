@@ -1,0 +1,282 @@
+//go:build basebuild
+
+// The basebuild tag, and how a test of it is run: store_census_test.go. This file's test reads the
+// base release the Verification document's preamble builds once per head (baseRelease). It is run
+// as
+//
+//	go test -tags basebuild -timeout 60m ./cmd/dispatch -run '^TestAReuploadCostsAtMostTwiceTheBase$' -count=1 -v
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// costShape is a document and a whole-document upload over it whose pairing costs most where the
+// pairing is weakest: many blocks of one content, or of one text and different attributes, or a
+// reversal, whose change is the whole document.
+type costShape struct {
+	name, live, upload string
+}
+
+func costShapes(t *testing.T) []costShape {
+	var table strings.Builder
+	table.WriteString("| Item | Value |\n| --- | --- |\n")
+	for row := range 2_000 {
+		fmt.Fprintf(&table, "| item %d | same value |\n", row)
+	}
+	paragraphs := func(first, last string) string {
+		return first + "\n\n" + strings.Repeat("Same paragraph.\n\n", 6_000) + last + "\n"
+	}
+	var callouts, code strings.Builder
+	for index := range 4_000 {
+		fmt.Fprintf(&callouts, ":::callout{#c%d}\nOne body.\n:::\n\n", index)
+	}
+	for index := range 6_000 {
+		fmt.Fprintf(&code, "```lang%d\nsame code\n```\n\n", index)
+	}
+	unique := numberedParagraphs(6_000, func(index int) string { return fmt.Sprintf("Paragraph %d with words of its own.", index) })
+	twice := numberedParagraphs(6_000, func(index int) string { return fmt.Sprintf("Paragraph %d written twice.", index/2) })
+	most := mostShortParagraphs(t)
+	short := numberedParagraphs(most, shortParagraph)
+	tbd := numberedParagraphs(most, func(index int) string {
+		if index%10 == 9 {
+			return "TBD."
+		}
+		return shortParagraph(index)
+	})
+	return []costShape{
+		{name: "an unchanged table of 2,000 rows", live: table.String(), upload: table.String()},
+		{name: "6,000 equal paragraphs, their unique ends swapped", live: paragraphs("Start unique.", "End unique."), upload: paragraphs("End unique.", "Start unique.")},
+		{name: "4,000 named callouts of one body, a paragraph inserted", live: callouts.String(), upload: "Inserted.\n\n" + callouts.String()},
+		{name: "6,000 code blocks of one text in distinct languages, a paragraph inserted", live: code.String(), upload: "Inserted.\n\n" + code.String()},
+		{name: "6,000 code blocks of one text in distinct languages, the first and the last swapped", live: code.String(), upload: swapEnds(code.String())},
+		{name: "6,000 unique paragraphs, reversed", live: joinParagraphs(unique), upload: joinParagraphs(reversedParagraphs(unique))},
+		{name: "6,000 paragraphs of 3,000 texts each written twice, reversed", live: joinParagraphs(twice), upload: joinParagraphs(reversedParagraphs(twice))},
+		{name: fmt.Sprintf("%d short unique paragraphs, as many as one upload may hold, reversed", most), live: joinParagraphs(short), upload: joinParagraphs(reversedParagraphs(short))},
+		{
+			name:   fmt.Sprintf("%d short paragraphs, every tenth TBD., the first half's unique ones reversed, the first written as TBD. and the last changed", most),
+			live:   joinParagraphs(tbd),
+			upload: joinParagraphs(firstHalfReversed(tbd, "TBD.")),
+		},
+	}
+}
+
+// swapEnds is markdown with its first and its last block swapped, its blocks parted by blank lines.
+func swapEnds(markdown string) string {
+	blocks := strings.Split(strings.TrimRight(markdown, "\n"), "\n\n")
+	blocks[0], blocks[len(blocks)-1] = blocks[len(blocks)-1], blocks[0]
+	return strings.Join(blocks, "\n\n") + "\n"
+}
+
+// shortParagraph is a short paragraph of its own text, each as long as the others up to the
+// 100,000th, so that one paragraph measures what each adds to a document (mostShortParagraphs).
+// Its text holds no space: a space parts a paragraph's text into two inline nodes, which weigh
+// it a quarter more, so a document would hold a fifth fewer such paragraphs.
+func shortParagraph(index int) string {
+	return fmt.Sprintf("Short-%05d.", index)
+}
+
+// mostShortParagraphs is how many short paragraphs (shortParagraph) one upload may hold: as many
+// as both caps of a document, pmdoc.MaxDocumentBytes of markdown and pmdoc.MaxDocumentElements,
+// accept, each paragraph's bytes and weight, and what the document adds beside them, measured as
+// an upload's parse counts them (pmdoc.MeasureDocument). That many measure within both caps, and
+// one more past one of them; each server's upload of them is then taken (uploadTimes).
+func mostShortParagraphs(t *testing.T) int {
+	t.Helper()
+	measure := func(count int) pmdoc.DocumentSize {
+		return pmdoc.MeasureDocument(joinParagraphs(numberedParagraphs(count, shortParagraph)))
+	}
+	one, two := measure(1), measure(2)
+	elements, bytes := two.Elements-one.Elements, two.Bytes-one.Bytes
+	most := min((pmdoc.MaxDocumentElements-(one.Elements-elements))/elements, (pmdoc.MaxDocumentBytes-(one.Bytes-bytes))/bytes)
+	if size := measure(most); size.TooLong() || size.TooHeavy() {
+		t.Fatalf("%d short paragraphs measure %+v, past what one upload may send", most, size)
+	}
+	if size := measure(most + 1); !size.TooLong() && !size.TooHeavy() {
+		t.Fatalf("%d short paragraphs measure %+v, within what one upload may send, so %d is not the most", most+1, size, most)
+	}
+	return most
+}
+
+// numberedParagraphs is the texts of count paragraphs, text(index) each.
+func numberedParagraphs(count int, text func(index int) string) []string {
+	texts := make([]string, count)
+	for index := range texts {
+		texts[index] = text(index)
+	}
+	return texts
+}
+
+// joinParagraphs is markdown of one paragraph of each text, parted by blank lines.
+func joinParagraphs(texts []string) string {
+	return strings.Join(texts, "\n\n") + "\n"
+}
+
+// reversedParagraphs is texts in reverse order.
+func reversedParagraphs(texts []string) []string {
+	reversed := slices.Clone(texts)
+	slices.Reverse(reversed)
+	return reversed
+}
+
+// firstHalfReversed is texts with the texts of the first half other than repeated in reverse order
+// among the places they hold, each repeated text and the rest of the second half left where they
+// stand, the first text written as repeated and the last one changed, with no space added, which
+// would weigh it more than the cap leaves: the second half's repeated texts then stand at neither
+// end of the list, nor in the same places among the repeated texts alone.
+func firstHalfReversed(texts []string, repeated string) []string {
+	upload := slices.Clone(texts)
+	var places []int
+	for index, text := range texts[:len(texts)/2] {
+		if text != repeated {
+			places = append(places, index)
+		}
+	}
+	for at, place := range places {
+		upload[place] = texts[places[len(places)-1-at]]
+	}
+	upload[0], upload[len(upload)-1] = repeated, texts[len(texts)-1]+"Changed."
+	return upload
+}
+
+// timedServer is one build's server on a database of its own, for uploadTimes.
+type timedServer struct {
+	process  *dispatchProcess
+	database *pgx.Conn
+}
+
+// startTimedServer starts binary on a database of its own with a project to write into.
+func startTimedServer(t *testing.T, ctx context.Context, binary string) timedServer {
+	t.Helper()
+	databaseURL := storetest.Empty(t)
+	database, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("connect to the run's database: %v", err)
+	}
+	t.Cleanup(func() { _ = database.Close(ctx) })
+	p := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
+	t.Cleanup(func() { stopProcess(t, p) })
+	p.waitHealthy(t)
+	p.call(t, http.MethodPost, "/api/v1/projects", `{"key":"COST","name":"Upload cost"}`, http.StatusCreated)
+	return timedServer{process: p, database: database}
+}
+
+// settledAndIndexed waits until server's document artifactID owes neither a settlement
+// (settledReplay) nor a block index, which a background tick writes for a version that its own
+// write did not index (docs.RunBlockIndexReconciliation).
+func settledAndIndexed(t *testing.T, ctx context.Context, server timedServer, artifactID string) {
+	t.Helper()
+	settledReplay(t, ctx, server.process, server.database, artifactID)
+	deadline := time.Now().Add(15 * time.Minute)
+	for {
+		var owed bool
+		if err := server.database.QueryRow(ctx, `select exists (select 1 from document_block_versions
+			where artifact_id = $1::uuid and (version is null or store_owed_at is not null))`, artifactID).Scan(&owed); err != nil {
+			t.Fatalf("read whether %s owes a block index: %v", artifactID, err)
+		}
+		if !owed {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s still owes a block index after 15m", artifactID)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+// uploadTimes writes each shape's live text as a document under each binary, each on a server and
+// a database of its own, then uploads the shape's upload and its live text over it in turn, three
+// times each, and answers, for each binary, the shortest time of an upload of each shape's upload
+// text, with every server's document settled and indexed before each upload so that no
+// background work runs beside it. The servers take their turns upload by upload, so that neither
+// build runs on a database and a machine the other has already worn.
+func uploadTimes(t *testing.T, binaries []string, shapes []costShape) [][]time.Duration {
+	t.Helper()
+	ctx := context.Background()
+	servers := make([]timedServer, len(binaries))
+	times := make([][]time.Duration, len(binaries))
+	for side, binary := range binaries {
+		servers[side] = startTimedServer(t, ctx, binary)
+		times[side] = make([]time.Duration, len(shapes))
+	}
+	for index, shape := range shapes {
+		name := fmt.Sprintf("timed-%d.md", index)
+		issues, artifacts := make([]string, len(servers)), make([]string, len(servers))
+		upload := func(side int, text string) (string, time.Duration) {
+			p := servers[side].process
+			started := time.Now()
+			answer := p.send(t, http.MethodPost, "/api/v1/issues/"+issues[side]+"/artifacts",
+				encodeJSON(t, map[string]any{"name": name, "content": text}), asUser(dispatchTestLogin))
+			took := time.Since(started)
+			if answer.status != http.StatusCreated && answer.status != http.StatusOK {
+				t.Fatalf("upload %s (%s): %s", name, shape.name, answer)
+			}
+			var stored struct {
+				Artifact struct {
+					ID string `json:"id"`
+				} `json:"artifact"`
+			}
+			if err := json.Unmarshal(answer.body, &stored); err != nil || stored.Artifact.ID == "" {
+				t.Fatalf("decode the upload of %s: %v: %s", name, err, answer.body)
+			}
+			return stored.Artifact.ID, took
+		}
+		for side, server := range servers {
+			issues[side], _ = createCensusIssue(t, server.process, "COST", "An upload timed: "+shape.name, "The issue of a timed document.\n")
+			artifacts[side], _ = upload(side, shape.live)
+		}
+		// Every server's document is settled and indexed before each timed upload, so neither
+		// server's settlement or block-index tick runs beside the other's timed upload.
+		quiet := func() {
+			for side, server := range servers {
+				settledAndIndexed(t, ctx, server, artifacts[side])
+			}
+		}
+		for round := range 3 {
+			for side := range servers {
+				quiet()
+				_, took := upload(side, shape.upload)
+				if round == 0 || took < times[side][index] {
+					times[side][index] = took
+				}
+				quiet()
+				upload(side, shape.live)
+			}
+		}
+	}
+	return times
+}
+
+// A whole-document upload over the documents its pairing finds hardest - many blocks of one
+// content, many of one text that differ in an attribute alone, and reversals of unique and of
+// repeated paragraphs, up to as many as one upload may hold, whose change is the whole document -
+// takes at most twice the time it takes under the base release, each timed on a server of its
+// own in this one run, the two servers taking turns, the shortest of three uploads on each side
+// (c-upload-ids, the cost).
+func TestAReuploadCostsAtMostTwiceTheBase(t *testing.T) {
+	shapes := costShapes(t)
+	base := baseRelease(t)
+	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)
+	times := uploadTimes(t, []string{base, head}, shapes)
+	atBase, atHead := times[0], times[1]
+	for index, shape := range shapes {
+		t.Logf("%s: the upload took %s at this head and %s under the base release", shape.name, atHead[index], atBase[index])
+		if atHead[index] > 2*atBase[index] {
+			t.Errorf("%s: the upload took %s at this head, more than twice the base release's %s", shape.name, atHead[index], atBase[index])
+		}
+	}
+}

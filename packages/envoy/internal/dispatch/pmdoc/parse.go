@@ -130,6 +130,25 @@ func ParseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, err
 	return parseStampedAt(markdown, fromStart, dropLeadingMark, readBackBudget(), mint)
 }
 
+// ParseVersionRendering is ParseRendering of the stored text of a past version of the artifact
+// artifactID: the same read-back parse, with StampVersionBlockIDs in place of the mint, so each
+// block the markdown names no id for takes the id the artifact and the block's own content
+// derive and the rendering this parse feeds writes that id into a typed block's opening line.
+// Two reads of one version then answer one rendering and one set of blocks.
+//
+// ParseRendering stays the parse of every other read-back: the approval carry rests on its
+// repair of a repeated written id (TestAnApprovedVersionHoldingARepeatedBlockIDCarriesNothing).
+func ParseVersionRendering(markdown, artifactID string) (*Node, error) {
+	doc, err := parseUnstamped(markdown, readBackBudget())
+	if err != nil {
+		return nil, err
+	}
+	if err := StampVersionBlockIDs(artifactID, doc); err != nil {
+		return nil, err
+	}
+	return doc, nil
+}
+
 // ParseWithSourceStarts parses markdown as Parse does, but for a U+FEFF it starts with, and also
 // answers, for each of the tree's top-level children, the byte offset in markdown where the
 // goldmark block it was converted from starts (startOf): a paragraph's first line, and every other
@@ -247,7 +266,7 @@ func parseStampedAt(markdown string, at origin, leading leadingMark, budget *Wri
 // ParseWritten is this parse with that read-back, for a write that goes on to read the same
 // rendering.
 func ParseForWrite(markdown string, live *Node) (*Node, error) {
-	doc, _, err := ParseWritten(markdown, live)
+	doc, _, _, err := ParseWritten(markdown, live)
 	return doc, err
 }
 
@@ -256,12 +275,18 @@ func ParseForWrite(markdown string, live *Node) (*Node, error) {
 // (WrittenReadBack). A write that stores that rendering and reads it again - for its task items,
 // for its blocks - shares this parse rather than making a second one of the same markdown. A
 // refused parse answers the zero read-back.
-func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
-	doc, err := parseForWrite(markdown, live, NewWriteBudget())
+//
+// It answers the ids the markdown itself named, by the path of the block naming each
+// (writtenBlockIDs), beside the tree: once the parse has carried and minted ids, a block's id no
+// longer says whether the markdown wrote it, which is what an upload's stand-in rule asks
+// (StandInBlocks).
+func ParseWritten(markdown string, live *Node) (*Node, map[string]string, WrittenReadBack, error) {
+	doc, written, err := parseForWrite(markdown, live, NewWriteBudget())
 	if err != nil {
-		return nil, WrittenReadBack{}, err
+		return nil, nil, WrittenReadBack{}, err
 	}
-	return withWrittenReadBack(doc)
+	doc, read, err := withWrittenReadBack(doc)
+	return doc, written, read, err
 }
 
 // ParseWrittenAsReplacement is ParseWritten of markdown as the most permissive replacement of a
@@ -307,7 +332,8 @@ func withWrittenReadBack(doc *Node) (*Node, WrittenReadBack, error) {
 // piece of the text it is written into, so a U+FEFF it starts with is its first character
 // (keepLeadingMark), wherever it is written.
 func ParseFragment(markdown string, opensDocument bool, budget *WriteBudget) (*Node, error) {
-	return parseForWriteHolding(markdown, nil, nil, opensDocument, "", keepLeadingMark, budget)
+	doc, _, err := parseForWriteHolding(markdown, nil, nil, opensDocument, "", keepLeadingMark, budget)
+	return doc, err
 }
 
 // ParseFragmentHolding is ParseFragment of markdown written into live - an insert, a replace's
@@ -316,7 +342,8 @@ func ParseFragment(markdown string, opensDocument bool, budget *WriteBudget) (*N
 // document over live may keep it; a `minutes` value outside the bound of an attribute this build
 // creates is still refused where the fragment sets or changes it (refuseUncreatable).
 func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error) {
-	return parseForWriteHolding(markdown, nil, live, opensDocument, "", keepLeadingMark, budget)
+	doc, _, err := parseForWriteHolding(markdown, nil, live, opensDocument, "", keepLeadingMark, budget)
+	return doc, err
 }
 
 // ParseFragmentInto parses markdown a caller writes inside a block of type parent of live, as
@@ -332,7 +359,8 @@ func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudg
 // is; whether they may stand where they land is judged against the children the block holds
 // already, by InsertInto, and for the anchored insert by docs' insertDoesNotFit.
 func ParseFragmentInto(markdown, parent string, budget *WriteBudget, live *Node) (*Node, error) {
-	return parseForWriteHolding(markdown, nil, live, false, parent, keepLeadingMark, budget)
+	doc, _, err := parseForWriteHolding(markdown, nil, live, false, parent, keepLeadingMark, budget)
+	return doc, err
 }
 
 // parseForWrite is the parse of a whole text a caller writes (ParseWritten), which drops the byte
@@ -343,7 +371,7 @@ func ParseFragmentInto(markdown, parent string, budget *WriteBudget, live *Node)
 // (EnsureBlockIDs), so the refusal and the carry see only the ids the markdown named. The tree is
 // held to the content rule of each block a live document keeps in any order (writtenContentError),
 // since a caller wrote it in one piece.
-func parseForWrite(markdown string, live *Node, budget *WriteBudget) (*Node, error) {
+func parseForWrite(markdown string, live *Node, budget *WriteBudget) (*Node, map[string]string, error) {
 	return parseForWriteHolding(markdown, live, live, true, "", dropLeadingMark, budget)
 }
 
@@ -354,17 +382,19 @@ func parseForWrite(markdown string, live *Node, budget *WriteBudget) (*Node, err
 // written into held without them is a fragment of it (refuseUncreatableFragment). With no held
 // document the two judge alike. leading says whether the markdown is a whole text or a piece of
 // one (leadingMark). within is the type of the block whose children the markdown's blocks are, ""
-// for a document's (validateWithin).
-func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget) (*Node, error) {
+// for a document's (validateWithin). It answers the ids the markdown named, by the path of each
+// block naming one (writtenBlockIDs), read before the carry and the stamp, after which no block's
+// id says who wrote it.
+func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget) (*Node, map[string]string, error) {
 	doc, err := parseMarkdown(writtenReader, LineFeeds(markdown), fromStart, leading, readFrontmatter, within, budget, nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := writtenContentError(doc); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := RepeatedBlockID(live, doc, doc); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrSchema, err)
+		return nil, nil, fmt.Errorf("%w: %w", ErrSchema, err)
 	}
 	// A write may keep an element held holds that this build cannot create, never add one.
 	refuse := refuseUncreatable
@@ -372,11 +402,12 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 		refuse = refuseUncreatableFragment
 	}
 	if err := refuse([]*Node{doc}, func() *Node { return held }); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	carryBlockIDs(doc, live)
+	written := writtenBlockIDs(doc)
+	carryBlockIDs(doc, live, written)
 	EnsureBlockIDs(doc)
-	return doc, nil
+	return doc, written, nil
 }
 
 // LineFeeds is text with each CR LF and each lone carriage return written as a line feed. Both

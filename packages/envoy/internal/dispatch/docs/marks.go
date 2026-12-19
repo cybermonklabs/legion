@@ -67,6 +67,20 @@ var (
 
 type skippedAnchorRefreshKey struct{}
 
+// skippedAnchorRow is the one anchored row an anchor refresh under the context leaves alone: the
+// table it lives in and its row id.
+type skippedAnchorRow struct{ table, id string }
+
+// SkipAnchorRefreshOfComment marks ctx as the document call of a route that decides the comment
+// row id in the same transaction - the accept or the reject of its suggestion, which resolves it
+// and builds its state event itself - so that the anchor refreshes of that call leave this one
+// row as the route leaves it. Only this row is left alone: a browser-made suggestion's mark id is
+// not its row id (api's anchors tests), so another comment or an ask can share the mark, and each
+// refresh gives every such row the block id of its own mark.
+func SkipAnchorRefreshOfComment(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, skippedAnchorRefreshKey{}, skippedAnchorRow{table: "comments", id: id})
+}
+
 // ActorRef returns the Proof actor reference for an actor.
 func ActorRef(actor model.Actor) string {
 	return actor.Kind + ":" + actor.ID
@@ -308,15 +322,19 @@ func (s *Service) SuggestionKind(ctx context.Context, artifactID, id string) (st
 	return suggestionKind(attrs, id)
 }
 
-// AcceptSuggestion applies the replacement for a suggestion mark.
+// AcceptSuggestion applies the replacement for a suggestion mark. The row whose suggestion this
+// accepts is left to its route, which decides it in the same transaction and names it on the
+// context (SkipAnchorRefreshOfComment); every other row anchored to the same mark id is
+// refreshed here, as a refresh refreshes every row.
 func (s *Service) AcceptSuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor) error {
-	_, err := s.applySuggestion(context.WithValue(ctx, skippedAnchorRefreshKey{}, id), artifactID, id, replaceWith, actor, true)
+	_, err := s.applySuggestion(ctx, artifactID, id, replaceWith, actor, true)
 	return err
 }
 
-// RejectSuggestion removes a suggestion mark and its inserted text when necessary.
+// RejectSuggestion removes a suggestion mark and its inserted text when necessary. Its route
+// names the row it decides, as the accept's does (AcceptSuggestion).
 func (s *Service) RejectSuggestion(ctx context.Context, artifactID, id string, actor model.Actor) error {
-	_, err := s.applySuggestion(context.WithValue(ctx, skippedAnchorRefreshKey{}, id), artifactID, id, "", actor, false)
+	_, err := s.applySuggestion(ctx, artifactID, id, "", actor, false)
 	return err
 }
 
@@ -352,7 +370,7 @@ func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID
 	if retired {
 		return "", ErrRetiredDocumentKeepsText
 	}
-	return s.applySuggestion(context.WithValue(commentMarkOperation(ctx), skippedAnchorRefreshKey{}, id), artifactID, id, "", actor, false)
+	return s.applySuggestion(commentMarkOperation(ctx), artifactID, id, "", actor, false)
 }
 
 // applySuggestion accepts or rejects the suggestion mark id, and answers the kind that mark
@@ -395,13 +413,15 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 
 		// An accept is one implicit operation, so every run its own update inserts is its own and
 		// no tree diff tells them apart: recordInsertedText reads the blocks it inserted into and
-		// this hands them straight back (editBatch.writes, LEGION-269). It stamps no block ids -
-		// a replacement's blocks are minted by pmdoc.Parse already, and EnsureBlockIDs would also
-		// repair a repeat the live document carries, which is settlement's to repair and a
-		// write's to leave as it found it (TestWritesBesideALiveRepeatedBlockIDAreTaken). Text
-		// left in a block with no id at all - the far half of a split, which no caller can
-		// address either - is simply not tracked, so the check under-reports there rather than
-		// naming a block nobody can name.
+		// this hands them straight back (editBatch.writes, LEGION-269). Each block the splice
+		// made of its own - the leading paragraph of a list item a block replacement writes into,
+		// the cell and the paragraph a reject's padding writes - is given an id here, since every
+		// block an edit makes is named at once rather than at the settlement, and a block nobody
+		// can name is a block the check cannot track either. The ids of the replacement's own
+		// blocks are its parse's (pmdoc.Parse), and no id a block already holds is changed: a
+		// repeat the live document carries, on a block this write left, is settlement's to
+		// repair and a write's to leave as it found it
+		// (TestWritesBesideALiveRepeatedBlockIDAreTaken).
 		//
 		// The write judges next against tree, which is what the fork holds until it writes
 		// (pmdoc.UpdateDocument). next is validated first, and a tree Validate refuses is refused
@@ -409,6 +429,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		// judgement's (pmdoc's refuseUncreatable): an element, or a `minutes` value set or changed,
 		// this build cannot write. refused, where given, words that refusal for the caller.
 		write := func(next *pmdoc.Node, refused func(error) error) error {
+			stampWrittenBlockIDs(tree, next)
 			valid, err := pmdoc.ValidateDocument(next, "Update")
 			if err != nil {
 				return err
@@ -512,6 +533,18 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		}
 		if err := pmdoc.RepeatedBlockID(tree, next, replacement); err != nil {
 			return fmt.Errorf("%w: %v", ErrInvalidMarkdown, err)
+		}
+		// An accept that writes blocks splits the textblock they land in, and the splice gives
+		// both halves that textblock's id: the carry the `replace` path runs leaves the id on
+		// the half holding the text the id was written about and mints a fresh one for the
+		// other, so the accept names each block once at the moment it writes, as every edit
+		// does, rather than leaving the repeat for the settlement. It runs after the check
+		// above, which reads the ids the splice left, and before the checks below, which read
+		// no id but an ask's, and no ask block is a half or a written paragraph. The trim of
+		// the whitespace the split leaves at each half's edge is the `replace` path's alone
+		// (trimSplitEdges): an accept writes the text it was given.
+		if !inline {
+			carryReplacedBlockIDs(next, at, range_, replacement)
 		}
 		if err := refuseBrokenAsks(tree, next); err != nil {
 			return err

@@ -195,6 +195,7 @@ go_test(
     name = "docs_test",
     timeout = "eternal",  # keep
     srcs = [
+        "accept_block_ids_test.go",
         "adapter_verdict_test.go",
         "anchor_blocks_test.go",
         "anchor_blocks_xid_window_test.go",
@@ -202,6 +203,7 @@ go_test(
         "anchor_reads_test.go",
         "anchor_refresh_test.go",
         "anchor_refreshed_ask_test.go",
+        "anchor_spelling_fill_test.go",
         "anchored_write_bench_test.go",
         "answer_parties_test.go",
         "append_author_overlays_test.go",
@@ -242,6 +244,7 @@ go_test(
         "block_anchor_test.go",
         "block_attribute_forms_test.go",
         "block_id_bound_test.go",
+        "block_id_corpus_test.go",
         "block_index_backlog_test.go",
         "block_index_event_log_reset_test.go",
         "block_index_fence_test.go",
@@ -509,6 +512,7 @@ go_test(
         "typed_block_delete_test.go",
         "typed_block_insert_test.go",
         "upload_anchors_test.go",
+        "upload_block_ids_test.go",
         "upload_container_id_test.go",
         "upload_memory_test.go",
         "upload_rebuild_plain_test.go",
@@ -540,6 +544,8 @@ go_test(
         # Each part but docs_block_path_test and docs_walks_test, which name their own data, takes
         # this data, so a test moved between groups keeps its files.
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
+        # block_id_corpus_test.go reads the shared block-id corpus the proof editor's runner reads.
+        "//packages/envoy/internal/dispatch/pmdoc:testdata/block-id-corpus.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],

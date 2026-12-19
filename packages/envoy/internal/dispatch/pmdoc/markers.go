@@ -137,6 +137,60 @@ func ContainingTextblock(doc *Node, position int) (TextblockAt, bool) {
 	return at, found
 }
 
+// BlockSpan is where one block stands in a tree: the block itself and the range its content
+// covers, which is where its text stands.
+type BlockSpan struct {
+	Node    *Node
+	Content Range
+}
+
+// TextblocksForRanges is, for each of ranges, the textblocks of tree it lies in, in document
+// order and in one walk: the one textblock holding the whole range, where one does, and
+// otherwise every textblock the range covers, which is where a mark across textblocks
+// (TargetSpansBlocks) stands. A walk per range would cost a write once the whole document for
+// each of the anchors it carries over.
+func TextblocksForRanges(tree *Node, ranges []Range) [][]BlockSpan {
+	blocks := make([][]BlockSpan, len(ranges))
+	if tree == nil || len(ranges) == 0 {
+		return blocks
+	}
+	held := make([]bool, len(ranges))
+	walk(tree, func(node *Node, _ []int, pos, end int) bool {
+		if !isTextblock(node.Type) {
+			return true
+		}
+		span := BlockSpan{Node: node, Content: Range{From: pos + 1, To: end - 1}}
+		for index, r := range ranges {
+			switch {
+			case held[index]:
+			case span.Content.From <= r.From && r.To <= span.Content.To:
+				// A textblock holds no other, so the one holding the range is the only block the
+				// range lies in.
+				blocks[index], held[index] = []BlockSpan{span}, true
+			case span.Content.From < r.To && r.From < span.Content.To:
+				blocks[index] = append(blocks[index], span)
+			}
+		}
+		return true
+	})
+	return blocks
+}
+
+// BlockSpansOf is where each block of want stands in tree, in one walk.
+func BlockSpansOf(tree *Node, want map[*Node]struct{}) map[*Node]BlockSpan {
+	spans := make(map[*Node]BlockSpan, len(want))
+	if tree == nil || len(want) == 0 {
+		return spans
+	}
+	walk(tree, func(node *Node, _ []int, pos, end int) bool {
+		if _, wanted := want[node]; wanted {
+			spans[node] = BlockSpan{Node: node, Content: Range{From: pos + 1, To: end - 1}}
+		}
+		return true
+	})
+	return spans
+}
+
 // OneLine reports whether the textblock is written on one markdown line - a heading, or a table
 // cell's paragraph - where a hard break would end the block.
 func (at TextblockAt) OneLine() bool {

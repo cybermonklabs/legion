@@ -901,7 +901,7 @@ one. Three things have to be true first; Dispatch checks the first for you.
 
 Fourteen timer loops, including the [HNSW freeze](#hnsw-heap-freezing), record each pass in `duty_passes` under a named session-level advisory lease.
 Each loop runs once per period across the servers.
-Together with three leased woken loops, they make seventeen leased loops among twenty-seven leased names.
+Together with three leased woken loops, they make seventeen leased loops among twenty-eight leased names.
 Each lease caller reserves a connection by name at boot, and Dispatch refuses to serve unless the reservations match the lease pool's size.
 The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three intakes' holds and the two callers of the keyword fill's hold.
 
@@ -923,12 +923,12 @@ The [connection budgets for one server and for two servers](/legion/dispatch/ref
 Check the database's connection limit before you start the second server: a limit sized for one server, with whatever else uses that database counted in, is the thing that runs
 out.
 
-Each Dispatch server process has a ceiling of 128 connections, including 36 lease connections and one direct HNSW freeze work connection.
+Each Dispatch server process has a ceiling of 129 connections, including 37 lease connections and one direct HNSW freeze work connection.
 The HNSW freeze uses one lease reservation and one direct work connection.
 That direct connection remains unscaled even in a budgeted test process, and the lease pool's test minimum is four.
 Count serving, surge and terminating Dispatch processes together when sizing a roll.
-A PostgreSQL instance with `max_connections=500` and `superuser_reserved_connections=3` permits three Dispatch processes at this ceiling, not four (`4 * 128 = 512 > 497`).
-A PostgreSQL instance with `max_connections=800` and `superuser_reserved_connections=3` permits six Dispatch processes (`6 * 128 = 768 <= 797`), not seven.
+A PostgreSQL instance with `max_connections=500` and `superuser_reserved_connections=3` permits three Dispatch processes at this ceiling, not four (`4 * 129 = 516 > 497`).
+A PostgreSQL instance with `max_connections=800` and `superuser_reserved_connections=3` permits six Dispatch processes (`6 * 129 = 774 <= 797`), not seven.
 
 What a reader sees while two servers are serving:
 

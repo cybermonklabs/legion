@@ -90,14 +90,18 @@ func EnsureBlockIDs(tree *Node) bool {
 // RepeatedBlockID reports the first block id named carries, in named's document order, that next
 // carries on two or more blocks and on more blocks than live does, or nil. next is the document a
 // write would store over live (live is nil for a document with none before it), and named is what
-// the write itself wrote: the markdown's tree, or the fragment it splices in. Only named's ids are
-// judged, because a splice that splits a block gives both halves the block's id, which is the
-// document's to repair, not the caller's. A repeat live already carries is the document's own too
-// - a browser write can leave one until settlement repairs it. Any other is refused rather than
-// left to EnsureBlockIDs, which keeps the id for the first holder in document order: the write
-// would move the id, and the ask row or anchor keyed on it, onto whichever of the blocks comes
-// first. Only a typed block's markdown can name its id, so what this finds is markdown naming one
-// id twice, or naming an id live holds outside the text the write replaces.
+// the write itself wrote: the markdown's tree, or the fragment it splices in. It reads the tree
+// the splice made, before the write carries any id over it. Only named's ids are judged, because
+// a splice that splits a block gives both halves the block's id until the write's own carry
+// leaves it on the half holding the text it was written about and mints a fresh id for the other
+// (docs' carryReplacedBlockIDs): that repeat is the write's own to decide, not the caller's. A
+// repeat live already carries is the document's own - a browser write can leave one until
+// settlement repairs it. Any other is refused rather than left to EnsureBlockIDs, which keeps the
+// id for the first holder in document order: the write would move the id, and the ask row or
+// anchor keyed on it, onto whichever of the blocks comes first. Only a typed block's markdown can
+// name its id, so what this finds is markdown naming one id twice, naming an id live holds
+// outside the text the write replaces, or naming the id of the textblock the write splits, which
+// the carry would otherwise leave on the written block while the split textblock keeps none.
 func RepeatedBlockID(live, next, named *Node) error {
 	held := blockIDCounts(live)
 	written := blockIDCounts(next)
@@ -154,11 +158,20 @@ func BlockIDRepairCount(tree *Node) (repairs int) {
 // EnsureBlockIDsCount gives every block in tree a unique blockId and reports how many missing
 // (storedBlockID) or duplicate IDs it replaced. The ids come from the package-level generator
 // (SetBlockIDGenerator); ParseWithBlockIDs stamps a parse from a generator its caller holds.
+//
+// This is the one duplicated-id rule for a repeat no edit decided: the first holder in document
+// order keeps the id and each later holder takes a fresh one. An edit decides for itself as it
+// writes - a split keeps the id on the text it was written about (docs' carryReplacedBlockIDs),
+// a move keeps the block, a written id that would repeat is refused (RepeatedBlockID), and each
+// block an edit made is named when it is written - so a repeat that reaches this is one that
+// peers' merged edits or a client running no such rule left, and the settlement repairs it
+// whatever made it.
 func EnsureBlockIDsCount(tree *Node) (stamped int) {
 	return ensureBlockIDs(tree, mintBlockID)
 }
 
-// ensureBlockIDs is EnsureBlockIDsCount with mint minting every id it stamps.
+// ensureBlockIDs is EnsureBlockIDsCount with mint minting every id it stamps. It walks in
+// document order, so the first holder of a repeated id is the one that keeps it.
 func ensureBlockIDs(tree *Node, mint func() string) (stamped int) {
 	seen := make(map[string]struct{})
 	Walk(tree, func(node *Node) bool {
@@ -213,4 +226,65 @@ func BlockIDForRange(tree *Node, r Range) (string, error) {
 		return true
 	})
 	return blockID, nil
+}
+
+// RangeBlock is where one range stands in a tree: the block id BlockIDForRange gives it, whether
+// a read of that id resolves to the block the id came from, and whether a block of the tree holds
+// the whole range.
+type RangeBlock struct {
+	// ID is the id of the deepest block holding the range, empty where no block holding it carries
+	// one.
+	ID string
+	// FirstHolder is whether the block ID came from is the first holder of ID in document order,
+	// the block every read of the id answers with (BlockPathOf, EnsureBlockIDsCount's rule for a
+	// repeat). A second holder's range therefore names a block no read of the id reaches, and a
+	// range with no id is no holder at all: false.
+	FirstHolder bool
+	// InsideBlock is whether a block holds the whole range. It tells the two ranges BlockIDForRange
+	// gives no id for apart: a range inside a block that carries no id yet, as a peer's new
+	// paragraph is until the settlement stamps it, and a range across top-level blocks, which no
+	// block holds.
+	InsideBlock bool
+}
+
+// BlockIDsForRanges is BlockIDForRange for many ranges in one walk, with the set of block ids the
+// tree holds. Each range gets the id BlockIDForRange gives it, with what the one walk reads
+// besides: whether a read of that id reaches the range's own block, and whether a block holds the
+// range at all. A write refreshes every open anchor's block from the range of its mark, and a walk
+// per anchor would make that refresh quadratic in a document carrying many of them.
+//
+// The ids are the set an anchor's block is looked up in: a row whose mark the tree no longer holds
+// keeps its block id only while a block of the tree carries it.
+func BlockIDsForRanges(tree *Node, ranges []Range) ([]RangeBlock, map[string]struct{}, error) {
+	if tree == nil || tree.Type != "doc" {
+		return nil, nil, ErrTargetNotFound
+	}
+	blocks := make([]RangeBlock, len(ranges))
+	ids := make(map[string]struct{})
+	walk(tree, func(node *Node, _ []int, pos, end int) bool {
+		if node.Type == "doc" || isInlineNodeType(node.Type) {
+			return true
+		}
+		id, carried := storedBlockID(node)
+		first := false
+		if carried {
+			if _, held := ids[id]; !held {
+				first = true
+				ids[id] = struct{}{}
+			}
+		}
+		for index := range ranges {
+			if ranges[index].From < pos || ranges[index].To > end {
+				continue
+			}
+			blocks[index].InsideBlock = true
+			if carried {
+				// The walk is in document order, so the deepest block holding the range is the
+				// last one to write here.
+				blocks[index].ID, blocks[index].FirstHolder = id, first
+			}
+		}
+		return true
+	})
+	return blocks, ids, nil
 }

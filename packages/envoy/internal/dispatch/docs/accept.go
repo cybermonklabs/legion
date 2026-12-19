@@ -15,8 +15,11 @@ import (
 // nothing written and the suggestion left open. applySuggestion runs refuseCutLink before it
 // splices, then these in order: settleAccepted, refuseCodePipeInTableCell, then outside an ask
 // refuseUnreadableAccept and refuseReshapedAccept over each document-level block the accept
-// changed, the write's block-id check, refuseBrokenAsks, and last refuseMisreadAccept over the
-// whole document.
+// changed, the write's block-id check, the carry of the id of the textblock the blocks split
+// (carryReplacedBlockIDs, which the `replace` path runs too), refuseBrokenAsks, and last
+// refuseMisreadAccept over the whole document. The write itself then gives an id to each block the
+// splice made (stampWrittenBlockIDs), so an accept leaves every block it wrote under an id of its
+// own, as every other edit does.
 
 // refuseCutLink refuses an accepted suggestion over part of a link written as its own text - a
 // bare URL, an autolink, a www link or an email address - and not all of it, naming replace_with

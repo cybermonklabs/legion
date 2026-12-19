@@ -28,10 +28,11 @@ const anchoredWriteSection = 40
 
 var anchoredWriteActor = model.Actor{Kind: "user", ID: "alice"}
 
-// BenchmarkAnchoredWrite measures one write to a 150 KB document carrying N open anchored
-// comments, for the three writes every open anchor is refreshed after: an edit through the edit
-// route, a new anchored comment, and an upload of the whole document, which also re-anchors every
-// row. A write whose cost grows with N walks the document once per anchor.
+// BenchmarkAnchoredWrite measures one write to a 150 KB document carrying N anchored comments, all
+// open or half of them resolved, for the three writes every anchor is refreshed after: an edit
+// through the edit route, a new anchored comment, and an upload of the whole document, which also
+// re-anchors every row. A write whose cost grows with N walks the document once per anchor, and
+// the resolved half shows what the refresh's read of closed rows' marks costs.
 func BenchmarkAnchoredWrite(b *testing.B) {
 	markdown := anchoredWriteMarkdown()
 	for _, op := range []struct {
@@ -59,9 +60,16 @@ func BenchmarkAnchoredWrite(b *testing.B) {
 			return err
 		}},
 	} {
-		for _, anchors := range []int{10, 40, 80} {
-			b.Run(fmt.Sprintf("%s/%d", op.name, anchors), func(b *testing.B) {
-				fixture := newAnchoredWriteFixture(b, markdown, anchors)
+		for _, shape := range []struct {
+			anchors      int
+			halfResolved bool
+		}{{10, false}, {40, false}, {80, false}, {10, true}, {40, true}, {80, true}} {
+			rows := "open"
+			if shape.halfResolved {
+				rows = "half-resolved"
+			}
+			b.Run(fmt.Sprintf("%s/%d/%s", op.name, shape.anchors, rows), func(b *testing.B) {
+				fixture := newAnchoredWriteFixture(b, markdown, shape.anchors, shape.halfResolved)
 				fixture.assertRefreshesNothing(b, op.write)
 				b.ReportAllocs()
 				b.ResetTimer()
@@ -137,7 +145,8 @@ func anchoredWriteMarkdown() string {
 type anchoredWriteFixture struct {
 	service    *Service
 	artifactID string
-	anchors    int
+	// open is how many of the fixture's anchored comments are open.
+	open int
 	// uploads are the document's own text with the middle section's free remark changed, two
 	// ways, so consecutive uploads never send the text the document already holds.
 	uploads []string
@@ -146,8 +155,9 @@ type anchoredWriteFixture struct {
 // newAnchoredWriteFixture stores the document in a fresh database, as artifact creation does (the
 // seed and version 1 in one transaction), and anchors comments over anchors of its slots, spread
 // evenly, each written as the comment route writes one: MarkQuote, then the row carrying the
-// anchor MarkQuote returned, in one committed transaction.
-func newAnchoredWriteFixture(b *testing.B, markdown string, anchors int) *anchoredWriteFixture {
+// anchor MarkQuote returned, in one committed transaction. With halfResolved every second row is
+// resolved, and its mark stays in the document, as a resolve leaves it.
+func newAnchoredWriteFixture(b *testing.B, markdown string, anchors int, halfResolved bool) *anchoredWriteFixture {
 	b.Helper()
 	database := storetest.Open(b)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour})
@@ -156,7 +166,7 @@ func newAnchoredWriteFixture(b *testing.B, markdown string, anchors int) *anchor
 			b.Errorf("shutdown anchored write benchmark service: %v", err)
 		}
 	})
-	fixture := &anchoredWriteFixture{service: service, anchors: anchors}
+	fixture := &anchoredWriteFixture{service: service, open: anchors}
 	fixture.commit(b, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `insert into projects (key, name, default_assignee) values ('BENCH', 'Benchmark', 'alice')`); err != nil {
 			return err
@@ -187,6 +197,10 @@ func newAnchoredWriteFixture(b *testing.B, markdown string, anchors int) *anchor
 	for index := range anchors {
 		slot := index * anchoredWriteSections / anchors
 		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", index+1)
+		resolved := halfResolved && index%2 == 1
+		if resolved {
+			fixture.open--
+		}
 		fixture.commit(b, func(ctx context.Context, tx pgx.Tx) error {
 			anchored, err := service.MarkQuote(ctx, fixture.artifactID, MarkSpec{Kind: MarkComment, ID: id, By: anchoredWriteActor}, anchoredClaim(slot), nil)
 			if err != nil {
@@ -205,9 +219,9 @@ func newAnchoredWriteFixture(b *testing.B, markdown string, anchors int) *anchor
 			}
 			// The comment's owner is the document's issue: a row names one owner (comments_one_owner).
 			_, err = tx.Exec(ctx, `
-				insert into comments (id, issue_key, author, body, anchor)
-				values ($1, 'BENCH-1', '{"kind":"user","id":"alice"}', 'Anchored comment', $2)
-			`, id, encoded)
+				insert into comments (id, issue_key, author, body, anchor, resolved)
+				values ($1, 'BENCH-1', '{"kind":"user","id":"alice"}', 'Anchored comment', $2, $3)
+			`, id, encoded, resolved)
 			return err
 		})
 	}
@@ -259,8 +273,8 @@ func (f *anchoredWriteFixture) assertRefreshesNothing(b *testing.B, write func(c
 	joined, ledger := f.service.Join(ctx, tx)
 	defer ledger.Discard()
 	before, beforeEvents := f.openRows(b, tx)
-	if len(before) != f.anchors {
-		b.Fatalf("the fixture holds %d open rows, want %d", len(before), f.anchors)
+	if len(before) != f.open {
+		b.Fatalf("the fixture holds %d open rows, want %d", len(before), f.open)
 	}
 	if err := write(joined, f, 0); err != nil {
 		b.Fatal(err)

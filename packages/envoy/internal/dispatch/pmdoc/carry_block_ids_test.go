@@ -3,7 +3,9 @@ package pmdoc
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -15,14 +17,14 @@ import (
 
 // An upload writes the whole document's markdown over the live one, and that markdown names no
 // untyped block's id (GET /text renders none), nor any id at all in a body an agent composed. The
-// blocks it leaves unchanged keep the ids live gave them, so the write tombstones no blockId
-// attribute it did not change, and an anchor or a reference keyed on such a block's id stays on
-// it; an ask keeping its id is what keeps the row holding a person's answer on the question it
-// answers. Only the changed block itself takes a fresh id, and an untyped container holding it
-// keeps its own, whose identity is its place in the tree (carryKept); an id never moves onto
-// other content (a swapped, retyped, moved or replaced block), a typed block whose markdown
-// names an id holds the one it names, and a repeat live carries is kept for its first holder
-// alone.
+// blocks it leaves unchanged keep the ids live gave them, wherever the upload moved them, so the
+// write tombstones no blockId attribute it did not change, and an anchor or a reference keyed on
+// such a block's id stays on it; an ask keeping its id is what keeps the row holding a person's
+// answer on the question it answers. Only the changed block itself takes a fresh id, and an
+// untyped container holding it keeps its own, whose identity is its place in the tree
+// (carryKept); an id never moves onto other content (a retyped or replaced block), a typed block
+// whose markdown names an id holds the one it names, and a repeat live carries is kept for its
+// first holder alone.
 func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 	t.Parallel()
 	spec, _, _ := crafted.LoadSpec(rand.New(rand.NewPCG(715, 1)), "LOAD-1", 25_000)
@@ -103,10 +105,13 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 				if newID == "ask-1" || slices.Contains(blockIDsOf(live), newID) {
 					t.Fatalf("the ask naming no id has id %q, a live block's; want a fresh one", newID)
 				}
-				for _, id := range newInner {
-					if slices.Contains(oldInner, id) {
-						t.Fatalf("a block inside the new ask took id %q from inside the replaced ask (%q)", id, oldInner)
-					}
+				// Only the question changed: it takes a fresh id, and the option list and its
+				// blocks, unchanged and held by no other block of either text, keep live's.
+				if slices.Contains(blockIDsOf(live), newInner[0]) {
+					t.Errorf("the changed question took live id %q, want a fresh one", newInner[0])
+				}
+				if !slices.Equal(newInner[1:], oldInner[1:]) {
+					t.Errorf("the unchanged options inside the new ask have ids %q, want live's %q", newInner[1:], oldInner[1:])
 				}
 			})
 		}
@@ -163,18 +168,15 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 		if last.Type != "ask" {
 			t.Fatalf("the last block after the upload is a %s, want the ask the upload moved there", last.Type)
 		}
-		if id, _ := storedBlockID(last); slices.Contains(blockIDsOf(live), id) {
-			t.Fatalf("the moved ask has id %q, a live block's; want a fresh one, since live's ids are %q", id, blockIDsOf(live))
+		want, _ := storedBlockID(live.Children[1])
+		if id, _ := storedBlockID(last); id != want {
+			t.Fatalf("the moved ask has id %q, want the live ask's %q: no other block of either text holds its content", id, want)
 		}
 	})
 
 	t.Run("an uploaded ask naming an id of its own", func(t *testing.T) {
-		for _, test := range []struct {
-			name    string
-			named   string
-			carried bool
-		}{
-			{name: "the id the live ask carries", named: "ask-1", carried: true},
+		for _, test := range []struct{ name, named string }{
+			{name: "the id the live ask carries", named: "ask-1"},
 			{name: "an id the live ask does not carry", named: "ask-9"},
 		} {
 			t.Run(test.name, func(t *testing.T) {
@@ -198,18 +200,12 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 				if newAsk.Type != "ask" || id != test.named {
 					t.Fatalf("block 1 after the upload is a %s with id %q, want the ask holding the id its markdown names, %q", newAsk.Type, id, test.named)
 				}
+				// The ask's own id is the one its markdown names, and each block inside it is
+				// unchanged and held by no other block of either text, so it keeps its live id.
 				oldInner := blockIDsOf(&Node{Type: "doc", Children: live.Children[1].Children})
 				newInner := blockIDsOf(&Node{Type: "doc", Children: newAsk.Children})
-				if test.carried {
-					if !slices.Equal(newInner, oldInner) {
-						t.Errorf("the blocks inside the ask naming its own id have ids %q, want live's %q", newInner, oldInner)
-					}
-					return
-				}
-				for _, inner := range newInner {
-					if slices.Contains(oldInner, inner) {
-						t.Errorf("a block inside the ask naming %q took id %q from inside the live ask (%q)", test.named, inner, oldInner)
-					}
+				if !slices.Equal(newInner, oldInner) {
+					t.Errorf("the blocks inside the ask naming %q have ids %q, want live's %q", test.named, newInner, oldInner)
 				}
 			})
 		}
@@ -327,17 +323,40 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 		}
 		after, diff := uploadOver(t, doc, frag, live, swapped)
 		t.Logf("diff update %d bytes", diff)
-		liveIDs := blockIDsOf(live)
-		for _, index := range []int{1, 2} {
-			if id, _ := storedBlockID(after.Children[index]); slices.Contains(liveIDs, id) {
-				t.Errorf("swapped paragraph %d (%q) has live id %q, want a fresh one", index, TextContent(after.Children[index]), id)
+		for index, from := range map[int]int{0: 0, 1: 2, 2: 1, 3: 3} {
+			got, _ := storedBlockID(after.Children[index])
+			if want, _ := storedBlockID(live.Children[from]); got != want {
+				t.Errorf("paragraph %d (%q) has id %q, want live's %q", index, TextContent(after.Children[index]), got, want)
 			}
 		}
-		for _, index := range []int{0, 3} {
+	})
+
+	t.Run("a moved block whose content another block holds", func(t *testing.T) {
+		parsed, err := Parse("Opening paragraph.\n\nSame paragraph.\n\nMiddle paragraph.\n\nSame paragraph.\n\nClosing paragraph.\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, frag, live := writeLiveDocument(t, parsed)
+		moved := "Opening paragraph.\n\nMiddle paragraph.\n\nSame paragraph.\n\nClosing paragraph.\n\nSame paragraph.\n"
+		after, diff := uploadOver(t, doc, frag, live, moved)
+		t.Logf("diff update %d bytes", diff)
+		for index, from := range map[int]int{0: 0, 1: 2, 3: 4} {
 			got, _ := storedBlockID(after.Children[index])
-			if want, _ := storedBlockID(live.Children[index]); got != want {
+			if want, _ := storedBlockID(live.Children[from]); got != want {
 				t.Errorf("unchanged paragraph %d (%q) has id %q, want live's %q", index, TextContent(after.Children[index]), got, want)
 			}
+		}
+		// Either copy of the shared text may keep either live id, but no id moves onto other
+		// content and none is held twice.
+		first, _ := storedBlockID(live.Children[1])
+		second, _ := storedBlockID(live.Children[3])
+		for _, index := range []int{2, 4} {
+			if id, _ := storedBlockID(after.Children[index]); slices.Contains(blockIDsOf(live), id) && id != first && id != second {
+				t.Errorf("the copy of the shared paragraph at %d has live id %q of another block", index, id)
+			}
+		}
+		if err := RepeatedBlockID(nil, after, after); err != nil {
+			t.Fatal(err)
 		}
 	})
 
@@ -391,6 +410,39 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 		}
 		if id, _ := storedBlockID(after.Children[1]); slices.Contains(blockIDsOf(live), id) {
 			t.Fatalf("the retyped heading has live id %q, want a fresh one", id)
+		}
+	})
+
+	t.Run("typed blocks reordered, one edited, their children repeating lines", func(t *testing.T) {
+		task := func(id, last string) string {
+			return ":::plan_task{#" + id + "}\nStatus: open.\n\n" + last + "\n:::\n"
+		}
+		doc, frag, live, _ := liveMarkdown(t, "Intro.\n\nMover paragraph.\n\n"+task("t1", "Do X.")+"\n"+task("t2", "Do Y."))
+		if len(live.Children) != 4 || live.Children[2].Type != "plan_task" || live.Children[3].Type != "plan_task" {
+			t.Fatalf("the live document holds %d blocks, want the intro, the mover and two plan tasks", len(live.Children))
+		}
+		after, diff := uploadOver(t, doc, frag, live, "Intro.\n\n"+task("t1", "Do X now.")+"\nMover paragraph.\n\n"+task("t2", "Do Y."))
+		t.Logf("diff update %d bytes", diff)
+		liveT1, liveT2 := live.Children[2], live.Children[3]
+		t1, mover, t2 := after.Children[1], after.Children[2], after.Children[3]
+		for _, pair := range []struct {
+			what      string
+			got, want *Node
+		}{
+			{"the intro", after.Children[0], live.Children[0]},
+			{"the mover", mover, live.Children[1]},
+			{"t1", t1, liveT1},
+			{"t1's unchanged first line", t1.Children[0], liveT1.Children[0]},
+			{"t2", t2, liveT2},
+			{"t2's first line", t2.Children[0], liveT2.Children[0]},
+			{"t2's last line", t2.Children[1], liveT2.Children[1]},
+		} {
+			if got, want := blockIDOfNode(t, pair.got), blockIDOfNode(t, pair.want); got != want {
+				t.Errorf("%s (%q) has id %q, want live's %q", pair.what, TextContent(pair.got), got, want)
+			}
+		}
+		if id := blockIDOfNode(t, t1.Children[1]); slices.Contains(blockIDsOf(live), id) {
+			t.Errorf("t1's changed line has live id %q, want a fresh one", id)
 		}
 	})
 }
@@ -487,15 +539,18 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 		}
 
 		doc, frag, live, markdown = liveMarkdown(t, typedDocument)
+		liveCallout = live.Children[1]
 		renamed, diff := uploadOver(t, doc, frag, live, strings.Replace(markdown, "{#held ", "{#renamed ", 1))
 		t.Logf("the upload naming the callout anew: diff update %d bytes", diff)
 		callout = renamed.Children[1]
 		if got := blockIDOfNode(t, callout); got != "renamed" {
 			t.Fatalf("the callout the upload names renamed has id %q", got)
 		}
+		// The callout named anew is another block, and each paragraph inside it is unchanged and
+		// held by no other block of either text, so it keeps its own id under the new callout.
 		for index, child := range callout.Children {
-			if id := blockIDOfNode(t, child); slices.Contains(blockIDsOf(live), id) {
-				t.Errorf("paragraph %d of the callout named anew has live id %q, want a fresh one: it is another block", index, id)
+			if got, want := blockIDOfNode(t, child), blockIDOfNode(t, liveCallout.Children[index]); got != want {
+				t.Errorf("paragraph %d of the callout named anew has id %q, want live's %q", index, got, want)
 			}
 		}
 	})
@@ -514,13 +569,6 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 				old:      "- Alpha item\n- Beta item\n- Gamma item",
 				written:  "1. Alpha item\n2. Beta item\n3. Gamma item",
 				list:     func(after *Node) *Node { return after.Children[1] },
-			},
-			{
-				name:     "the same list under another parent",
-				document: listDocument,
-				old:      "- Alpha item\n- Beta item\n- Gamma item",
-				written:  "> - Alpha item\n> - Beta item\n> - Gamma item",
-				list:     func(after *Node) *Node { return after.Children[1].Children[0] },
 			},
 			{
 				name:     "a list live never held",
@@ -546,6 +594,27 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 					t.Errorf("the %s has live id %q, want a fresh one", list.Type, id)
 				}
 			})
+		}
+	})
+
+	t.Run("an unchanged list moved under another parent keeps its ids", func(t *testing.T) {
+		doc, frag, live, markdown := liveMarkdown(t, listDocument)
+		old := "- Alpha item\n- Beta item\n- Gamma item"
+		quoted := strings.Replace(markdown, old, "> - Alpha item\n> - Beta item\n> - Gamma item", 1)
+		if quoted == markdown {
+			t.Fatalf("the rendered document does not hold %q:\n%s", old, markdown)
+		}
+		after, diff := uploadOver(t, doc, frag, live, quoted)
+		t.Logf("diff update %d bytes", diff)
+		list := after.Children[1].Children[0]
+		if list.Type != "bullet_list" {
+			t.Fatalf("the block inside the quote is a %s, want the list", list.Type)
+		}
+		if got, want := blockIDsOf(&Node{Type: "doc", Children: []*Node{list}}), blockIDsOf(&Node{Type: "doc", Children: []*Node{live.Children[1]}}); !slices.Equal(got, want) {
+			t.Errorf("the moved list and its blocks have ids %q, want live's %q", got, want)
+		}
+		if id := blockIDOfNode(t, after.Children[1]); slices.Contains(blockIDsOf(live), id) {
+			t.Errorf("the new quote has live id %q, want a fresh one", id)
 		}
 	})
 
@@ -746,4 +815,242 @@ func blockIDOfNode(t *testing.T, node *Node) string {
 		t.Fatalf("the %s holding %q carries no block id", node.Type, TextContent(node))
 	}
 	return id
+}
+
+// standInCallout is the markdown of a callout under id holding text; an empty id writes one that
+// names none, whose id the parse mints.
+func standInCallout(id, text string) string {
+	named := `kind="note" title=""`
+	if id != "" {
+		named = "#" + id + " " + named
+	}
+	return ":::callout{" + named + "}\n" + text + "\n:::\n"
+}
+
+// standInTable is the markdown of a table of two rows, the second cell of the second row being
+// cell.
+func standInTable(cell string) string {
+	return "| Name | Value |\n| --- | --- |\n| alpha | first cell |\n| beta | " + cell + " |\n"
+}
+
+// blockPaths is the path of every block of tree (blockPathKey), by node.
+func blockPaths(tree *Node) map[*Node]string {
+	paths := map[*Node]string{}
+	var read func(node *Node, path string)
+	read = func(node *Node, path string) {
+		for index, child := range blockChildren(node) {
+			key := blockPathKey(path, index)
+			paths[child] = key
+			read(child, key)
+		}
+	}
+	read(tree, "")
+	return paths
+}
+
+// An upload's block stands for a live block where no other block of the live document or of the
+// upload could stand in the same place: a written id decides first, then a block that keeps the
+// id of the one live block whose content it holds, unique in both texts, under any parent, then
+// unchanged content of which both parents hold the same count, and then one block against one
+// between two neighbours that stand for each other, or, in a longer run, a type that occurs once
+// on each side. The blocks of two that stand for each other are paired again by the same rules.
+func TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, live, upload string
+		// noBlocks writes the upload as a document holding no block at all, which no markdown
+		// writes: markdown of nothing parses as one empty paragraph. What the row holds is the
+		// rule a live block facing an empty run is left by.
+		noBlocks bool
+		// stands is the path of the uploaded block standing for each live block, by the live
+		// block's path (blockPathKey), and holds every pair the upload leaves.
+		stands map[string]string
+	}{
+		{
+			name: "two blocks the upload leaves alone", live: "A\n\nB\n", upload: "A\n\nB\n",
+			stands: map[string]string{"0": "0", "1": "1"},
+		},
+		{
+			name: "two unchanged blocks moved", live: "A\n\nB\n", upload: "B\n\nA\n",
+			stands: map[string]string{"0": "1", "1": "0"},
+		},
+		{
+			name: "one block changed in place", live: "A\n\nB\n\nC\n", upload: "A\n\nB!\n\nC\n",
+			stands: map[string]string{"0": "0", "1": "1", "2": "2"},
+		},
+		{
+			name: "one block retyped in place", live: "A\n\nB\n\nC\n", upload: "A\n\n```\nB\n```\n\nC\n",
+			stands: map[string]string{"0": "0", "1": "1", "2": "2"},
+		},
+		{
+			name: "two blocks holding the quote, one deleted and one changed",
+			live: "red Q\n\nblue Q\n", upload: "blue Q!\n",
+			stands: map[string]string{},
+		},
+		{
+			name: "two blocks of equal text, one deleted",
+			live: "Same.\n\nSame.\n\nC\n", upload: "Same.\n\nC\n",
+			stands: map[string]string{"2": "1"},
+		},
+		{
+			name: "two blocks of equal text, both kept",
+			live: "Same.\n\nSame.\n", upload: "Same.\n\nSame.\n\nD\n",
+			stands: map[string]string{"0": "0", "1": "1"},
+		},
+		{
+			name: "one block uploaded as two", live: "A\n\nB\n", upload: "A\n\nB1\n\nB2\n",
+			stands: map[string]string{"0": "0"},
+		},
+		{
+			name: "two blocks of one type, both changed", live: "A\n\nB\n", upload: "A!\n\nB!\n",
+			stands: map[string]string{},
+		},
+		{
+			name: "two blocks of one type, one deleted and one added",
+			live: "red Q\n\nblue Q\n", upload: "blue Q!\n\nUnrelated.\n",
+			stands: map[string]string{},
+		},
+		{
+			name: "a table whose paragraph, row and cell changed",
+			live: "Intro.\n\n" + standInTable("second cell"), upload: "Intro, revised.\n\n" + standInTable("other cell"),
+			stands: map[string]string{
+				"0": "0", "1": "1",
+				"1/0": "1/0", "1/0/0": "1/0/0", "1/0/0/0": "1/0/0/0", "1/0/1": "1/0/1", "1/0/1/0": "1/0/1/0",
+				"1/1": "1/1", "1/1/0": "1/1/0", "1/1/0/0": "1/1/0/0", "1/1/1": "1/1/1", "1/1/1/0": "1/1/1/0",
+				"1/2": "1/2", "1/2/0": "1/2/0", "1/2/0/0": "1/2/0/0", "1/2/1": "1/2/1", "1/2/1/0": "1/2/1/0",
+			},
+		},
+		{
+			name: "a list whose second item changed", live: "- x\n- y\n", upload: "- x\n- y!\n",
+			stands: map[string]string{"0": "0", "0/0": "0/0", "0/0/0": "0/0/0", "0/1": "0/1", "0/1/0": "0/1/0"},
+		},
+		{
+			name: "the one block deleted", live: "A\n", noBlocks: true,
+			stands: map[string]string{},
+		},
+		{
+			name: "a written id naming another block",
+			live: standInCallout("old", "Q"), upload: standInCallout("new", "Q"),
+			// The callout is another block; its paragraph, unique in both texts, keeps its id and
+			// stands for its live block under the new callout.
+			stands: map[string]string{"0/0": "0/0"},
+		},
+		{
+			name: "a changed typed block naming no id",
+			live: standInCallout("old", "Q"), upload: standInCallout("", "Q!"),
+			stands: map[string]string{"0": "0", "0/0": "0/0"},
+		},
+		{
+			name: "a changed typed block naming its own id",
+			live: standInCallout("k", "Q"), upload: standInCallout("k", "Q!"),
+			stands: map[string]string{"0": "0", "0/0": "0/0"},
+		},
+		{
+			name: "a typed block that moved across a changed block",
+			live: "P\n\n" + standInCallout("k", "K"), upload: standInCallout("k", "K") + "\nP!\n",
+			stands: map[string]string{"1": "0", "1/0": "0/0"},
+		},
+		{
+			name:   "an unchanged block of unique content moved into a callout",
+			live:   "Intro.\n\nMover unique words.\n\n" + standInCallout("c1", "Inside one.") + "\nOutro.\n",
+			upload: "Intro.\n\n" + standInCallout("c1", "Inside one.\n\nMover unique words.") + "\nOutro.\n",
+			stands: map[string]string{"0": "0", "1": "1/1", "2": "1", "2/0": "1/0", "3": "2"},
+		},
+		{
+			name:   "an unchanged block of unique content moved out of a callout",
+			live:   "Intro.\n\n" + standInCallout("c1", "Inside one.\n\nLeaver unique words.") + "\nOutro.\n",
+			upload: "Intro.\n\n" + standInCallout("c1", "Inside one.") + "\nLeaver unique words.\n\nOutro.\n",
+			stands: map[string]string{"0": "0", "1": "1", "1/0": "1/0", "1/1": "2", "2": "3"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			live, err := Parse(test.live)
+			if err != nil {
+				t.Fatalf("parse the live document: %v", err)
+			}
+			// The upload's own parse, which carries and mints ids after it has recorded the ids
+			// its markdown named (parseForWriteHolding), as docs' ReplaceText parses it.
+			next, written := &Node{Type: "doc"}, map[string]string(nil)
+			if !test.noBlocks {
+				if next, written, err = parseForWriteHolding(test.upload, live, live, true, "", dropLeadingMark, NewWriteBudget()); err != nil {
+					t.Fatalf("parse the upload: %v", err)
+				}
+			}
+			livePaths, nextPaths := blockPaths(live), blockPaths(next)
+			stands := map[string]string{}
+			for block, stand := range StandInBlocks(live, next, written) {
+				livePath, known := livePaths[block]
+				nextPath, uploaded := nextPaths[stand]
+				if !known || !uploaded {
+					t.Fatalf("a stand-in names a node of neither document: %s for %s", stand.Type, block.Type)
+				}
+				stands[livePath] = nextPath
+			}
+			if !maps.Equal(stands, test.stands) {
+				t.Errorf("the blocks standing in are %v, want %v", standInPaths(stands), standInPaths(test.stands))
+			}
+		})
+	}
+}
+
+// standInPaths reads a stand-in map for a failure, one pair a line in the live blocks' order.
+func standInPaths(stands map[string]string) string {
+	pairs := make([]string, 0, len(stands))
+	for live, next := range stands {
+		pairs = append(pairs, live+"="+next)
+	}
+	slices.Sort(pairs)
+	return "[" + strings.Join(pairs, " ") + "]"
+}
+
+// The pairing an upload runs grows with the document and the size of its change, never with the
+// product of the two runs it pairs: an upload of many equal paragraphs whose two unique ends it
+// swaps pairs every paragraph again within memory in proportion to their count. The bytes are the
+// Go runtime's count, read while no parallel test of the package runs, since this test is not
+// one.
+func TestThePairingOfAnUploadGrowsWithTheDocumentNotItsSquare(t *testing.T) {
+	document := func(paragraphs int, first, last string) string {
+		var markdown strings.Builder
+		markdown.WriteString(first + "\n\n")
+		for range paragraphs {
+			markdown.WriteString("Same paragraph.\n\n")
+		}
+		markdown.WriteString(last + "\n")
+		return markdown.String()
+	}
+	allocated := func(paragraphs int) uint64 {
+		live, err := Parse(document(paragraphs, "Start unique.", "End unique."))
+		if err != nil {
+			t.Fatal(err)
+		}
+		next, err := parseUnstamped(document(paragraphs, "End unique.", "Start unique."), NewWriteBudget())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		carryBlockIDs(next, live, writtenBlockIDs(next))
+		runtime.ReadMemStats(&after)
+		last := len(live.Children) - 1
+		for index := 1; index < last; index++ {
+			if got, want := next.Children[index].ID(), live.Children[index].ID(); got != want {
+				t.Fatalf("paragraph %d of %d has id %q, want live's %q", index, paragraphs, got, want)
+			}
+		}
+		if next.Children[0].ID() != live.Children[last].ID() || next.Children[last].ID() != live.Children[0].ID() {
+			t.Fatalf("the swapped ends hold %q and %q, want live's %q and %q",
+				next.Children[0].ID(), next.Children[last].ID(), live.Children[last].ID(), live.Children[0].ID())
+		}
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	small, large := allocated(3_000), allocated(6_000)
+	t.Logf("the pairing allocates %d bytes for 3,000 paragraphs and %d for 6,000", small, large)
+	if large > 64<<20 {
+		t.Errorf("the pairing of 6,000 paragraphs allocates %d bytes, want at most 64 MiB", large)
+	}
+	if large > 3*small {
+		t.Errorf("the pairing allocates %d bytes for 6,000 paragraphs and %d for 3,000, want it to grow with their count, not its square", large, small)
+	}
 }

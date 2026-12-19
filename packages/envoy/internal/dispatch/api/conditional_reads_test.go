@@ -608,8 +608,9 @@ func TestAVersionReadAnswers304UnderAQuotedTag(t *testing.T) {
 // holds a typed block that names its id, which keeps it, a typed block that names none, as a
 // version another build stored can, and a paragraph. The upload writes an id into each typed
 // block's opening line, so the test writes that text into version 1's row itself, and inserts a
-// version 2 that holds the same unnamed block in another text: the id a version mints is named
-// from that version's own text, so version 2's is not version 1's.
+// version 2 that holds the same unnamed block in another text: the id a version read gives a block
+// is derived from the artifact and the block's own content (pmdoc.StampVersionBlockIDs), so the
+// block version 2 leaves unchanged keeps version 1's id.
 func TestAVersionReadGivesEachBlockTheSameIDOnEachRead(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -694,8 +695,8 @@ func TestAVersionReadGivesEachBlockTheSameIDOnEachRead(t *testing.T) {
 		t.Fatalf("store version 2 with the same task that names no id: %v", err)
 	}
 	second := "/api/v2/artifacts/" + document.ID + "/versions/2?include=blocks"
-	if other := mintedOf(t, readVersionBlocks(t, handler, second), "GET "+second); other == minted {
-		t.Errorf("GET %s gives the task that names no id %s, the id version 1 gives it, want one named from version 2's own text", second, other)
+	if other := mintedOf(t, readVersionBlocks(t, handler, second), "GET "+second); other != minted {
+		t.Errorf("GET %s gives the task that names no id %s, and version 1 gives it %s, want the one id the artifact and the unchanged block derive", second, other, minted)
 	}
 }
 

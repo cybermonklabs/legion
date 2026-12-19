@@ -19,8 +19,8 @@ import (
 // It writes one row per transaction (backfillAnchorBlock), and the whole of what that
 // transaction holds its transaction id for is the update that pins the row's block. The window
 // is declared below as two statements and each is named: everything before the update - the
-// row's owner lock, the re-read of its anchor under that lock, and the document work that
-// resolves the quote - runs with no transaction id held, the lock because it is advisory and
+// row's owner lock, the re-read of its anchor under that lock, and the document work that finds
+// the row's own mark - runs with no transaction id held, the lock because it is advisory and
 // the reads because a read takes none.
 //
 // The file builds without the race detector, as xid_window_test.go does and for its reason.
@@ -37,6 +37,16 @@ func TestXidWindowAnchorBlockBackfill(t *testing.T) {
 	quote := quotes[len(quotes)/2]
 	askID := insertAnchoredAsk(t, service, artifactID, quote)
 	commentID := insertAnchoredComment(t, service, artifactID, quote)
+	// Both rows are legacy ones, as a release before anchors named their block left them: the
+	// last live write above is the comment's own mark, whose refresh gives the ask row - which
+	// stood before it - the block its mark lies in, and the window this measures is the
+	// backfill's pin.
+	for _, row := range []struct{ table, id string }{{"asks", askID}, {"comments", commentID}} {
+		if _, err := database.Pool.Exec(context.Background(),
+			`update `+row.table+` set anchor = anchor - 'block_id' where id = $1`, row.id); err != nil {
+			t.Fatalf("leave the %s row with no block id: %v", row.table, err)
+		}
+	}
 	t.Logf("xid fixture: an ask and a comment anchored to a quote of a document of %d bytes, neither pinned to a block", len(spec))
 
 	var backfill AnchorBlockBackfill

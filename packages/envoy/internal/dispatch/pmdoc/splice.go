@@ -470,7 +470,9 @@ func insertAt(doc *Node, pos int, with *Node, rows *CutRows) (*Node, error) {
 	for index := len(boundaries) - 1; index >= 0; index-- {
 		boundary := boundaries[index]
 		parent := nodeAtPath(doc, boundary.path)
-		replacement, fits := fitReplacement(parent, with, enclosingListItem(doc, boundary.path), parent.Children[:boundary.index])
+		// An insert replaces nothing, so the item its anchor stands in stands on and every item
+		// the fit makes for the blocks is an item of its own.
+		replacement, fits := fitReplacement(parent, with, enclosingListItem(doc, boundary.path), parent.Children[:boundary.index], true)
 		if !fits {
 			continue
 		}
@@ -597,7 +599,7 @@ func fitContent(parent *Node, selection spliceSelection, path []int, r Range, wi
 	if before != nil {
 		kept = before.Children
 	}
-	replacement, fits := fitReplacement(parent, with, openingItem, kept)
+	replacement, fits := fitReplacement(parent, with, openingItem, kept, holdsBlockID(before, openingItem))
 	if !fits {
 		return nil, CutRows{}, false, nil
 	}
@@ -903,7 +905,10 @@ func EmptyDocument(doc *Node) bool {
 // of parent the splice keeps ahead of them: an insert's are the children before its boundary, and
 // a range replacement's the fragment of parent before the range (sliceBoundaries). It reports
 // false where parent holds no such blocks, so the fit climbs to the parent above.
-func fitReplacement(parent, with, openingListItem *Node, kept []*Node) ([]*Node, bool) {
+// openingItemStands says whether part of the list item the match opens in is left standing
+// before the replacement, which decides whether the first item the fit wraps a block in is that
+// item carried on or an item of its own.
+func fitReplacement(parent, with, openingListItem *Node, kept []*Node, openingItemStands bool) ([]*Node, bool) {
 	var source []*Node
 	if !EmptyDocument(with) {
 		source = make([]*Node, 0, len(with.Children))
@@ -919,12 +924,24 @@ func fitReplacement(parent, with, openingListItem *Node, kept []*Node) ([]*Node,
 			return source[0].Children, true
 		}
 		items := make([]*Node, 0, len(source))
+		// Each item the fit makes takes the opening item's look - its marker, its list type and
+		// its spread - and an id of its own, since it is a block the edit made. The first of
+		// them is the opening item carried on, and keeps its id, where nothing of that item is
+		// left: where the text before the match stays behind in it, that standing item keeps the
+		// id and this one takes none either.
+		carried := !openingItemStands
 		for _, node := range source {
 			if node.Type == "list_item" {
 				items = append(items, node)
 				continue
 			}
-			item := &Node{Type: "list_item", Attrs: listItemAttrs(openingListItem)}
+			attrs := listItemAttrs(openingListItem)
+			if carried {
+				carried = false
+			} else {
+				attrs = attrs.withoutID()
+			}
+			item := &Node{Type: "list_item", Attrs: attrs}
 			if node.Type == "paragraph" {
 				item.Children = []*Node{node}
 			} else {
@@ -983,6 +1000,26 @@ func listItemAttrs(item *Node) Attrs {
 	core := tightListItemCore
 	core.Checked = Attr[bool]{}
 	return Attrs{Core: core}
+}
+
+// holdsBlockID reports whether any block of fragment, the part of the parent the splice leaves
+// standing before what it writes, holds the id block holds: the clone of a list item whose text
+// runs on before the match carries that item's id, and a wrapper the fit then makes must not
+// carry it too.
+func holdsBlockID(fragment, block *Node) bool {
+	if fragment == nil || block == nil {
+		return false
+	}
+	id, ok := storedBlockID(block)
+	if !ok {
+		return false
+	}
+	held := false
+	walkBlockIDs(fragment, func(other string) bool {
+		held = other == id
+		return !held
+	})
+	return held
 }
 
 // normalizeCut is out, which a splice built from original by cutting it, as the content rules

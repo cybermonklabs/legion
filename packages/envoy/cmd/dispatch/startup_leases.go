@@ -210,6 +210,11 @@ func (startup *startupState) reserveLeases() {
 	// search items worker beside it takes no lease and so no caller: it writes through the shared
 	// pool, its batches serialised by their own transaction lock.
 	leases.searchItemsFill = reserve("search items fill")
+	// The anchor artifact spelling fill (api.RunAnchorArtifactSpellingFill): leased like the
+	// fills above it, it holds its connection for the whole of its one pass over the anchors
+	// spelled in a legacy form and gives it back for good once its record reads done, so it
+	// reserves a caller of its own here.
+	leases.anchorSpellingFill = reserve("anchor artifact spelling fill")
 	// The display tree fill (texttreefill.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whether or not it has work to do.
 	leases.textTreeFill = reserve("text tree fill")

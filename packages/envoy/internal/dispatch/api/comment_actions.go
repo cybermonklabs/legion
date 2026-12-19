@@ -230,6 +230,9 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The mark write above refreshed this row's anchor, so the state event names the anchor it
+	// left (anchorAsTheWriteLeftIt).
+	anchorAsTheWriteLeftIt(ledger, &comment)
 	payload, err := s.commentEventPayload(r.Context(), tx, &comment, artifactName, commentEventThread{}, model.ReferenceChanges{})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -404,6 +407,9 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The mark write above refreshed this row's anchor, so the state event names the anchor it
+	// left (anchorAsTheWriteLeftIt).
+	anchorAsTheWriteLeftIt(ledger, &comment)
 	// An edit of a comment's words made for a run (store.WithRun, which withinGoingRun puts on a
 	// request naming its run) names the comment as changed by that run where it changed them
 	// (spec requirement r-interaction). Nothing else this route writes reaches the comment's node,
@@ -536,12 +542,16 @@ func recordOrphanedCommentAnchor(ledger *docs.Ledger, comment *model.Comment) er
 // a read at a cut after the orphaning and before the comment's next event gave the anchor as not
 // orphaned (asof.CommentAnchorsOrphanedNotGivenStatement). The route publishes the event after
 // its commit.
+//
+// The event carries orphaned_before as false, as a refresh's event carries the flag it read on
+// the row: the route queues it only for an anchor that was not orphaned, and this write is the one
+// that sets the flag, so a read at a cut before the event answers that the anchor was not orphaned.
 func (s *server) queueOrphanedAnchorEvent(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment model.Comment, actor model.Actor) (*model.Event, error) {
 	build, err := s.commentAnchorRefreshEvent(ctx, tx, comment, actor, true)
 	if err != nil {
 		return nil, err
 	}
-	event, err := build(*comment.Anchor)
+	event, err := build(docs.AnchorRefresh{Anchor: *comment.Anchor, OrphanedBefore: false})
 	if err != nil {
 		return nil, err
 	}
@@ -682,11 +692,15 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			projectionKind = kind
 		}
 		if comment.Anchor != nil {
+			// The document call leaves this comment's own row to this route, which resolves it
+			// below and builds its state event itself; every other row anchored to the same mark
+			// id is refreshed by the write (docs.SkipAnchorRefreshOfComment).
+			markCtx := docs.SkipAnchorRefreshOfComment(documentCtx, comment.ID)
 			var markErr error
 			if action == "accept" {
-				markErr = s.deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)
+				markErr = s.deps.Docs.AcceptSuggestion(markCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)
 			} else {
-				markErr = s.deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor)
+				markErr = s.deps.Docs.RejectSuggestion(markCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor)
 			}
 			if markErr != nil {
 				if !errors.Is(markErr, docs.ErrAnchorOrphaned) {
@@ -695,13 +709,13 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 				}
 				// An anchor already orphaned changes nothing, and appends no event, as a refresh
 				// that changes nothing appends none.
-				changed := !comment.Anchor.Orphaned
+				orphanedBefore := comment.Anchor.Orphaned
 				if err := recordOrphanedCommentAnchor(ledger, &comment); err != nil {
 					s.writeHandlerError(w, r, err)
 					return
 				}
 				var orphaned *model.Event
-				if changed {
+				if !orphanedBefore {
 					if orphaned, err = s.queueOrphanedAnchorEvent(r.Context(), tx, ledger, comment, actor); err != nil {
 						s.writeHandlerError(w, r, err)
 						return
@@ -806,6 +820,9 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		}
 		events = append(events, versionEvent)
 	}
+	// The document writes above refreshed this row's anchor, so the state event names the anchor
+	// they left and not the one the route read before them.
+	anchorAsTheWriteLeftIt(ledger, &comment)
 	payload, err := s.commentEventPayload(r.Context(), tx, &comment, artifactName, commentEventThread{}, model.ReferenceChanges{})
 	if err != nil {
 		s.writeHandlerError(w, r, err)

@@ -344,6 +344,10 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     A level whose widest text is in its own font keeps `20ch`.
     A level is given its room only where the level around it, whose room it inherits, keeps another.
 
+93. A copy of a record's marked words, beside 9.
+    `src/lib.ts` installs `recordMarkCopiesPlugin` from `./record-mark-copies` and `compositionPastePlugin` from `./composition-paste` right after `recordMarkHistoryPlugin`, with a comment naming both modules.
+    It imports `editorViewOptionsCtx` from `@milkdown/core` and, in its last `config`, sets the view's own `clipboardTextSerializer` to that module's `copiedText`, over the schema, the editor's serializer and the names of `opts.blockSchema`'s typed blocks, with a comment saying why: the copy's plain text writes each typed block's id and no comment, suggestion or ask span.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

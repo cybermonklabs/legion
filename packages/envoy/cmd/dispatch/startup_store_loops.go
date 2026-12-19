@@ -26,6 +26,7 @@ func (startup *startupState) startStoreLoops() {
 	referenceExcerptLeases, documentCompactionLeases, editNoticesLeases := leases.referenceExcerpt, leases.documentCompaction, leases.editNotices
 	blockIndexLeases, refsFormsLeases, issueAskRepairLeases := leases.blockIndex, leases.refsForms, leases.issueAskRepair
 	embeddingProjectKeyFillLeases, searchItemsFillLeases := leases.embeddingProjectKeyFill, leases.searchItemsFill
+	anchorSpellingFillLeases := leases.anchorSpellingFill
 	meaningVectorsFillLeases := leases.meaningVectorsFill
 	textTreeFillLeases := leases.textTreeFill
 	// The block schema the store holds, read again each time a supertag write announces itself.
@@ -98,6 +99,20 @@ func (startup *startupState) startStoreLoops() {
 	// with no searchable item at 20261201082431 has that record done already, so there the fill
 	// costs one take of the lease and one read of the record.
 	go api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
+	// An anchor whose artifact_id spells its document in a form only a release before migration
+	// 0148_asks_anchor_artifact_id wrote - upper case, braces, no hyphens - is outside every read
+	// of that document's anchors, since each of them compares that text with the document's id:
+	// the refresh never gives its mark a block, an upload never carries it, and the settlement's
+	// sweep never sees its mark. This rewrites each of those spellings into the canonical
+	// spelling of the id it already names, once (migration 20261218172019 holds the record it
+	// counts into).
+	//
+	// In the background, as the fills above, and for their reason: the boot does not wait for a
+	// pass over rows the server will serve correctly as soon as the rewrite reaches each one, and
+	// a failure is logged while the process serves on. It is a background pass and no migration
+	// because each row is written under its own owner lock as every other writer of a comment or
+	// an ask row writes one.
+	go api.RunAnchorArtifactSpellingFill(ctx, documentService, anchorSpellingFillLeases)
 	// The search indexes, where the boot did not build them before serving
 	// (buildSearchIndexesAtBoot): the task takes no lease, since the build's own advisory key keeps
 	// a second process from building beside it, and it tries again every minute until every index

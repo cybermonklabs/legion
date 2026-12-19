@@ -565,12 +565,12 @@ func TestTaskFormReadings(t *testing.T) {
 							if fx.Name == "task-form-typed-plan_role" || fx.Name == "plan-role-outside-task" {
 								// This build reads plan_role but cannot create it. A write may keep
 								// one already present; creating it must keep its actual refusal.
-								if _, _, err := ParseWritten(spelling.markdown, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), `typed block "plan_role"`) || !strings.Contains(err.Error(), "cannot write it yet") {
+								if _, _, _, err := ParseWritten(spelling.markdown, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), `typed block "plan_role"`) || !strings.Contains(err.Error(), "cannot write it yet") {
 									t.Errorf("new plan_role write = %v, want its uncreatable-type refusal", err)
 								}
 								live = oracle
 							}
-							doc, readback, err := ParseWritten(spelling.markdown, live)
+							doc, _, readback, err := ParseWritten(spelling.markdown, live)
 							if refused {
 								if !errors.Is(err, ErrBlockHTML) {
 									t.Fatalf("ParseWritten = %v, want ErrBlockHTML", err)
@@ -716,7 +716,7 @@ func TestTaskHeadingBoxReadsAsText(t *testing.T) {
 			}{
 				{"Parse", func() (*Node, error) { return Parse(fx.Markdown) }, false},
 				{"ParseWritten", func() (*Node, error) {
-					doc, _, err := ParseWritten(fx.Markdown, nil)
+					doc, _, _, err := ParseWritten(fx.Markdown, nil)
 					return doc, err
 				}, false},
 				{"DisplayLatest", func() (*Node, error) { return ReadForDisplay(fx.Markdown, DisplayLatest), nil }, false},

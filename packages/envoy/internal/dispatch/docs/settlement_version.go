@@ -229,6 +229,19 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 			return settleDone, st.abandon(err)
 		}
 	}
+	// A version write refreshes the document's anchors (writeVersionTx), and a settlement that
+	// writes none refreshes them here instead, over the tree it settled, in the same transaction
+	// and before the write phase. Without it a burst of peers' updates that leaves the markdown
+	// as it was would leave the anchors unrefreshed: neither a mark nor an ordinary block's id is
+	// in markdown, so a peer can delete the anchored block and write the same words, unmarked, in
+	// a new block under a new id, and the spec's premise that the settlement refreshes once for a
+	// burst holds only with this. The refresh writes no row and no event where nothing changed,
+	// so a settlement with no anchor change costs its reads of the document's anchors alone.
+	if !versioning {
+		if err := s.refreshAnchors(ctx, tx, room, st.versioned, st.credit.versionActor()); err != nil {
+			return settleDone, st.abandon(err)
+		}
+	}
 	// An ask this settlement opened has its row and node only in this write phase, so the index of
 	// the version this settlement writes, which reads the asks table, states none of its block's
 	// shaped ties, and nor did the index of a version written before. They are written here, after
