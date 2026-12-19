@@ -1611,7 +1611,7 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"T
   expect(result.stdout.toString()).toContain("nats-server 2.15.3, the nats-server");
   expect(existsSync(join(work, "bin", "nats-server"))).toBe(true);
   expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
-    "1\tTestFake\tPASS\t./internal/intake\n"
+    "1\tTestFake\tPASS\t./internal/intake\t\n"
   );
 });
 
