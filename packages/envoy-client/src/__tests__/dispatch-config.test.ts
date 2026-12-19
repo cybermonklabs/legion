@@ -16,6 +16,7 @@ import {
   sessionDispatchSettings,
   sessionDispatchUrl,
 } from "../session-settings";
+import { shellQuote } from "../shell-quote";
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
@@ -35,9 +36,6 @@ const PROFILE_TOKEN = fixtureSecret("profile");
 const USER_TOKEN = fixtureSecret("user");
 /** The Dispatch bearer a checkout's `.envoy/envoy.json` names. */
 const REPO_TOKEN = fixtureSecret("repo");
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
 
 /** Writes the neutral file, `$HOME/.config/legion/envoy.json`, which a command reads when it is
  * handed no file and runs under no harness. Returns its path. */

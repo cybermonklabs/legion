@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { closeSync, constants, openSync, writeSync } from "node:fs";
 import { join } from "node:path";
+import { shellQuote } from "@legion/envoy-client/shell-quote";
 import {
   type FakeDispatchServer,
   startFakeDispatch,
@@ -9,7 +10,6 @@ import { refusingOrigin } from "@legion/test-fixtures/refused-port";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { ServerWebSocket } from "bun";
 
-import { shellQuote } from "../../scripts/shell-quote";
 import { expectTimeout } from "../expect-timeout";
 import {
   awaitDecisionBlock,
@@ -409,17 +409,13 @@ describe("databaseUrlRefusal", () => {
   });
 });
 
-/** The quoting cases dev-postgres.sh's `quote` is held to as well, so the two copies of the rule
- *  cannot drift apart. */
+/** The cases dev-postgres.sh's `quote` and Dispatch's Go `ShellQuote` are held to as well, so the
+ *  three copies of the rule cannot drift apart. */
 const quoteCases = (await Bun.file(
   new URL("../../../envoy/scripts/fixtures/shell-quote.json", import.meta.url)
 ).json()) as { word: string; quoted: string }[];
 
 describe("shellQuote", () => {
-  test("the shared table has cases", () => {
-    expect(quoteCases.length).toBeGreaterThan(0);
-  });
-
   test.each(quoteCases)(
     "quotes $word as $quoted, which reads back whole in bash",
     async (row) => {

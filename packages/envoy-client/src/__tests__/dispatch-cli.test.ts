@@ -53,6 +53,7 @@ import {
   stillRunningText,
 } from "../dispatch-http";
 import { forgetShownPictures } from "../dispatch-picture-tools";
+import { shellQuote } from "../shell-quote";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 interface Recorded {
@@ -65,9 +66,6 @@ const makeDirectory = temporaryDirectories("dispatch-cli");
 
 /** The Dispatch bearer each command is handed. */
 const TOKEN = fixtureSecret("dsp");
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
 
 /**
  * What each child `bun` a row starts is given beside its own environment: no transpiler cache.
@@ -4349,7 +4347,7 @@ describe("the dispatch CLI's envoy.json", () => {
     const { code, stdout } = await run(["projects"], fromFile);
 
     expect(stdout).toBe(
-      `dispatch: ${old} is not read: mkdir -p ${join(stateDir, ".envoy")} && mv ${old} ${join(stateDir, ".envoy", "envoy.json")}\nCORE Core\nSMOKE684 Smoke\n`
+      `dispatch: ${old} is not read: mkdir -p ${shellQuote(join(stateDir, ".envoy"))} && mv ${shellQuote(old)} ${shellQuote(join(stateDir, ".envoy", "envoy.json"))}\nCORE Core\nSMOKE684 Smoke\n`
     );
     expect(code).toBe(0);
   });

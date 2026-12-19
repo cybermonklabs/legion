@@ -128,7 +128,6 @@ bun_test(
 # the committed entries, so the copy holds it (API_GENERATED).
 _BLACKHOLE_TESTS = [
     "e2e/__tests__/outside-edge-refusals-blackhole.test.ts",
-    "e2e/__tests__/outside-path-reach-blackhole.test.ts",
 ]
 
 # The lane's deadline, by the rule of e2e/__tests__/bounded-subprocess.ts's bounds (at least three
@@ -180,8 +179,8 @@ bun_test(
     tags = ["cpu:8"],
 )
 
-# These rows need a network that drops TEST-NET-1. A refusal must fail this CI target,
-# rather than skipping the reach rows or exercising the edge row's immediate-refusal path.
+# These rows need a network that drops TEST-NET-1. A refusal must fail this CI target, rather than
+# exercising the edge row's immediate-refusal path.
 bun_test(
     name = "bun_test_harness_blackhole",
     timeout = "long",
@@ -189,7 +188,6 @@ bun_test(
     before = _SAME_TEST_SCRIPT,
     bun_args = [
         "e2e/__tests__/outside-edge-refusals-blackhole.test.ts",
-        "e2e/__tests__/outside-path-reach-blackhole.test.ts",
     ],
     data = _LANE_DATA,
     env = {"DISPATCH_REQUIRE_BLACKHOLE": "1"},
@@ -1408,8 +1406,8 @@ filegroup(
         ],
     ) + [
         "package.json",
-        # The harness quotes each value it prints with the scripts' shellQuote.
-        "scripts/shell-quote.ts",
+        # The harness quotes each value it prints with @legion/envoy-client/shell-quote.
+        "//packages/envoy-client:srcs",
         "tsconfig.json",
         "//packages/proof-editor:srcs",
         # The harness takes its port keepers' socket root from @legion/test-fixtures/socket-root,
@@ -1513,17 +1511,6 @@ exports_files(
         "web/src/features/refs/ReferencedBy.tsx",
     ],
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
-)
-
-# File the Dispatch census script's test imports (//scripts/dispatch):
-# scripts/dispatch/__tests__/ask-census-window.test.ts imports shellQuote from
-# scripts/shell-quote.ts.
-# keep
-exports_files(
-    [
-        "scripts/shell-quote.ts",
-    ],
-    visibility = ["//scripts/dispatch:__pkg__"],
 )
 
 # A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for

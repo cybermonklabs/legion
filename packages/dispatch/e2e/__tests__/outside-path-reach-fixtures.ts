@@ -1,11 +1,10 @@
 /** The fixtures of the tests of `e2e/acceptance/outside-path-reach.sh`, the driver of the check
  *  `c-outside-path-reach`, which measures which of our listed addresses a machine reaches over the
  *  path we give a person from outside.
- *  Four files use them: `outside-path-reach-input.test.ts` (the inputs the script refuses, the
+ *  Three files use them: `outside-path-reach-input.test.ts` (the inputs the script refuses, the
  *  origin's two answers and its classifier, none of which reaches a probe),
- *  `outside-path-reach.test.ts` (runs that probe), `outside-path-reach-blackhole.test.ts` (the
- *  two runs that need a network dropping TEST-NET-1) and `outside-path-reach-tmout.test.ts` (a
- *  list on a pipe under an inherited TMOUT). The tests of the sibling HTTPS check
+ *  `outside-path-reach.test.ts` (runs that probe) and `outside-path-reach-tmout.test.ts` (a list
+ *  on a pipe under an inherited TMOUT). The tests of the sibling HTTPS check
  *  `e2e/acceptance/outside-edge-refusals.sh` take `fakeHost`, `closedPort`, `bash`, `curl`,
  *  `verdict` and `Run` from here too, through `outside-edge-refusals-fixtures.ts` and directly.
  *  `bun test` collects only `*.test.ts` and its kin, so this module runs nowhere of its own.
@@ -48,11 +47,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { shellQuote } from "@legion/envoy-client/shell-quote";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { holdRefusedPort } from "@legion/test-fixtures/refused-port";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { shellQuote } from "../../scripts/shell-quote";
 import type { Answers, Seen } from "./outside-path-reach-origin";
 
 export const script = fileURLToPath(

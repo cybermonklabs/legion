@@ -12,9 +12,9 @@ import {
 } from "node:fs";
 import { delimiter, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { shellQuote } from "@legion/envoy-client/shell-quote";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { shellQuote } from "../../scripts/shell-quote";
 import { ciKeys, readModuleTimingRecords } from "../tools/module-timing-records";
 import { rowLimit } from "./bounded-subprocess";
 import {

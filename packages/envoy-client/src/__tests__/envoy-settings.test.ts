@@ -15,6 +15,7 @@ import {
   heartbeatRetryDelayMs,
 } from "../envoy-settings";
 import { sessionSettings } from "../session-settings";
+import { shellQuote } from "../shell-quote";
 
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
@@ -50,9 +51,6 @@ const ENVIRONMENT_TOKEN = fixtureSecret("envoy");
 const FILE_TOKEN = fixtureSecret("file");
 /** The listener's bearer an ENVOY_TOKEN_FILE holds. */
 const POINTER_TOKEN = fixtureSecret("pointer");
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
 
 /** What `read` resolves to on a held clock, for a read that must run a `!` command to its end: the
  * command runs in real time, and its 10 s bound is a timer the held clock never reaches, so a

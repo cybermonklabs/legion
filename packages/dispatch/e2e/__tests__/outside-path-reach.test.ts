@@ -1,7 +1,6 @@
 /** What `e2e/acceptance/outside-path-reach.sh` decides once it probes: every row here gets past
  *  the inputs and reaches the five rounds of probes, against listeners on this host's loopback.
- *  The inputs it refuses and its classifier are `outside-path-reach-input.test.ts`'s, the two runs
- *  that need a network dropping TEST-NET-1 are `outside-path-reach-blackhole.test.ts`'s, and
+ *  The inputs it refuses and its classifier are `outside-path-reach-input.test.ts`'s, and
  *  `outside-path-reach-fixtures.ts` holds the fixtures and says how they work.
  *
  *  The script probes in five rounds 6 s apart, and a probe that connects to a holding listener
@@ -12,7 +11,7 @@
 import { describe, expect } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { shellQuote } from "../../scripts/shell-quote";
+import { shellQuote } from "@legion/envoy-client/shell-quote";
 import {
   bash,
   blackhole,

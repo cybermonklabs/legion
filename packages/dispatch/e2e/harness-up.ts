@@ -36,9 +36,9 @@
  *  this one: it is a Dispatch for a person to open, on the repository's dev Postgres, seeded with
  *  `e2e/workspace.ts` and printing a signed-in URL. This prints an environment and seeds nothing.
  *
- *  Every value is shell-quoted, since a `DATABASE_URL` carries characters a reader would
- *  otherwise have to think about (`scripts/shell-quote.ts`). */
-import { shellQuote } from "../scripts/shell-quote";
+ *  Every value is shell-quoted (`@legion/envoy-client/shell-quote`), since a `DATABASE_URL`
+ *  carries characters a reader would otherwise have to think about. */
+import { shellQuote } from "@legion/envoy-client/shell-quote";
 import { startStacks, stopStacks } from "./harness-pool";
 import { armsStopListener } from "./signal-ignores";
 

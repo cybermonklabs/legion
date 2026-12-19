@@ -45,8 +45,8 @@ refuse() {
 
 # Each argument as one shell word, joined by spaces: a word a shell would split or expand (a dump
 # path under a TMPDIR with a space in it) is single-quoted, so a printed command pastes as it reads.
-# The same rule as shellQuote in packages/dispatch/e2e/local-instance-support.ts; both tests hold
-# it to fixtures/shell-quote.json.
+# The same rule as @legion/envoy-client's shellQuote and Dispatch's Go ShellQuote
+# (internal/dispatch/config); the three tests hold it to fixtures/shell-quote.json.
 quote() {
   local words=() word
   for word in "$@"; do

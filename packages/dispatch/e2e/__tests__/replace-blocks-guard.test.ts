@@ -18,18 +18,18 @@
  *  (require_commands). LEGION_TEST_PG_DSN passes through to the driver where it is set, so the
  *  guard compares with the shared database in a pod.
  *
- *  Every row that runs the driver skips where psql is not on PATH: the driver requires it before
- *  its guard and the guard asks each server through it. The rows that need a server also skip
- *  where LEGION_TEST_PG_DSN names none, as in //packages/dispatch:bun_test_harness_cached, a target
- *  that inherits no job service URL; the two of them the guard lets through run on a scratch
- *  database they make and drop on that server, as
- *  psql-session.test.ts does. The refusal rows that need none hold strings psql gets no answer
- *  through: a database named `mine`, which the pod's server does not hold, a port nothing listens
- *  on, or a string libpq refuses outright. One more row reads two source files and runs nothing.
- *  Four rows put a stand-in psql first on PATH instead and need neither: it records what each read
- *  handed it, so they hold how a string reaches psql. A postgres:// URL reaches it without its
- *  password, which psql gets in PGPASSWORD alone; a key=value string with a password key is
- *  refused before psql runs, naming its variable; one with none reaches psql as it is.
+ *  The rows that use real psql skip where it is not on PATH: the driver requires it before its
+ *  guard and the guard asks each server through it. The rows that need a server also skip where
+ *  LEGION_TEST_PG_DSN names none, as in //packages/dispatch:bun_test_harness_cached, a target that
+ *  inherits no job service URL; the two of them the guard lets through run on a scratch database
+ *  they make and drop on that server, as psql-session.test.ts does. The refusal rows that need
+ *  none hold strings psql gets no answer through: a database named `mine`, which the pod's server
+ *  does not hold, a port nothing listens on, or a string libpq refuses outright. Five rows put a
+ *  stand-in psql first on PATH instead and need neither: four hold how a string reaches psql, and
+ *  one runs the driver's failed-start log handling against the real hand-over message. A
+ *  postgres:// URL reaches psql without its password, which psql gets in PGPASSWORD alone; a
+ *  key=value string with a password key is refused before psql runs, naming its variable; one with
+ *  none reaches psql as it is.
  */
 
 import { expect, test } from "bun:test";
@@ -37,17 +37,15 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { shellQuote } from "@legion/envoy-client/shell-quote";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { shellQuote } from "../../scripts/shell-quote";
+import { handOverMessage } from "../local-instance-hand-over";
 import { dropDatabase, sqlAt } from "../psql";
 import { masked, rowLimit, runBounded } from "./bounded-subprocess";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
-const driverPath = join(dispatchPackage, "e2e/acceptance/replace-blocks.sh");
-/** Where the hand-over message e2e/local-instance.ts prints is written (`handOverMessage`). */
-const handOverPath = join(dispatchPackage, "e2e/local-instance-support.ts");
 
 /** LEGION_TEST_PG_DSN as this run has it, quotes and all, which `drive` hands the driver
  *  unchanged, so the guard reads it through the driver's own strip of its quotes. */
@@ -84,12 +82,6 @@ if (!live) {
       `${missing.join("; ")}. Supply what is missing and run the tests again.`
   );
 }
-
-/** The first line of the hand-over message e2e/local-instance.ts prints once the instance is up
- *  (`handOverMessage` in e2e/local-instance-support.ts), the message that holds DATABASE_URL. The
- *  fixture log below is built from it, and a row ties it to the line the message writes and to
- *  the line the driver's cut names. */
-const handOverHeading = "Dispatch local instance is up.";
 
 /** The user and the host of a postgres:// URL, which `withPassword` puts around a password. */
 type Authority = { user: string; host: string };
@@ -133,6 +125,21 @@ const fakeBunDirectories = temporaryDirectories("replace-blocks-fake-bun");
 /** A directory for the fixture log the failed-start row hands `tail`, one per row. */
 const logDirectories = temporaryDirectories("replace-blocks-log");
 
+/** A directory to put first on a driver run's PATH, holding the row's own `bun`: it leaves
+ *  `marker`, prints `log` as the instance's output, and exits 1. */
+function failedStartBun(log = ""): { bin: string; marker: string } {
+  const bin = fakeBunDirectories();
+  const marker = join(bin, "bun-ran");
+  const logFile = join(bin, "instance.log");
+  writeFileSync(logFile, log);
+  writeFileSync(
+    join(bin, "bun"),
+    `#!/usr/bin/env bash\n: >${shellQuote(marker)}\ncat ${shellQuote(logFile)}\nexit 1\n`,
+    { mode: 0o755 }
+  );
+  return { bin, marker };
+}
+
 /** The driver run from the package root with `databaseUrl`, LEGION_TEST_PG_DSN as this run has it
  *  where it has one, `label` as DISPATCH_E2E_CASE, and no other Dispatch, Envoy or libpq variable,
  *  so what it does is the guard's own. The driver never reads DISPATCH_E2E_CASE, and its scrub
@@ -146,17 +153,7 @@ async function drive(
   databaseUrl: string,
   log = ""
 ): Promise<{ code: number; stdout: string; stderr: string; started: boolean }> {
-  const bin = fakeBunDirectories();
-  const marker = join(bin, "bun-ran");
-  const logFile = join(bin, "instance.log");
-  writeFileSync(logFile, log);
-  writeFileSync(
-    join(bin, "bun"),
-    `#!/usr/bin/env bash\n: >${shellQuote(marker)}\ncat ${shellQuote(logFile)}\nexit 1\n`,
-    {
-      mode: 0o755,
-    }
-  );
+  const { bin, marker } = failedStartBun(log);
   const { code, stdout, stderr } = await runBounded({
     argv: ["bash", "e2e/acceptance/replace-blocks.sh"],
     bound: "short",
@@ -313,30 +310,28 @@ function keywordPasswordReason(name: string): string {
 }
 
 /** The driver run as `drive` runs it, with `env` for its connection strings and a stand-in psql
- *  first on PATH beside the fake `bun`: it records each call's arguments and the PGPASSWORD it was
- *  given, and exits 1, so the guard reads no answer and refuses, and the run ends there. No server
- *  is needed. `calls` holds one entry per psql call. */
+ *  first on PATH beside the fake `bun`: it records each call's arguments and PGPASSWORD in
+ *  `calls`. With no `instance` it exits 1, so the guard refuses the unread string. With `instance`
+ *  it answers that fixture's database and port, so the guard reaches the fake bun, which prints
+ *  the fixture's log and exits 1. Neither mode connects to a database or starts Dispatch. */
 async function driveWithStandIn(
   label: string,
-  env: { DATABASE_URL: string; LEGION_TEST_PG_DSN?: string }
+  env: { DATABASE_URL: string; LEGION_TEST_PG_DSN?: string },
+  instance?: { database: string; log: string }
 ): Promise<{
   code: number;
   stderr: string;
   started: boolean;
   calls: { args: string[]; pgpassword: string }[];
 }> {
-  const bin = fakeBunDirectories();
-  const marker = join(bin, "bun-ran");
+  const { bin, marker } = failedStartBun(instance?.log);
   const record = join(bin, "psql-calls");
-  writeFileSync(join(bin, "bun"), `#!/usr/bin/env bash\n: >${shellQuote(marker)}\nexit 1\n`, {
-    mode: 0o755,
-  });
   writeFileSync(
     join(bin, "psql"),
     [
       "#!/usr/bin/env bash",
       `{ printf 'call\\0'; printf '%s\\0' "$@"; printf 'PGPASSWORD=%s\\0' "\${PGPASSWORD-unset}"; } >>${shellQuote(record)}`,
-      "exit 1",
+      instance === undefined ? "exit 1" : `printf '%s\\n' '${instance.database}|5433'`,
       "",
     ].join("\n"),
     { mode: 0o755 }
@@ -507,20 +502,25 @@ test.skipIf(!live)(
   rowLimit("short")
 );
 
-/** The log a start leaves when the driver's read misses the signed-in line and the instance then
- *  stops: what came before the hand-over, then the hand-over message itself, as
- *  e2e/local-instance.ts once wrote it, holding DATABASE_URL whole, twice (it now leaves out a
- *  password the run gave; the cut is held to the worse case). The signed-in line is left out of
- *  it, which is the read missing it: with that line the driver takes the run for started and
- *  prints no log at all. */
-function stoppedInstanceLog(databaseUrl: string): { log: string; handOver: string[] } {
-  const handOver = [
-    handOverHeading,
-    `  Database (truncated and reseeded on every start): ${databaseUrl}`,
-    "  Run a spec against it from packages/dispatch (this empties the instance; restart it to reseed):",
-    `    DISPATCH_E2E_REUSE_SERVERS=1 DATABASE_URL=${databaseUrl} bunx playwright test`,
-    "Press Ctrl-C to stop.",
-  ];
+/** The real hand-over output after the driver's read missed its signed-in line and the instance
+ *  stopped. Leaving out that line makes the driver take its failed-start path. `supplied`
+ *  is false so the message carries DATABASE_URL whole, twice. A plain tail must expose the URL
+ *  before either driver run can prove it omitted the payload. */
+async function stoppedInstanceLog(
+  databaseUrl: string
+): Promise<{ log: string; handOver: string[] }> {
+  const handOver = handOverMessage({
+    baseUrl: "http://127.0.0.1:9030",
+    broadcastId: "broadcast-1",
+    plannerSessionId: "planner-1",
+    fakeEnvoy: "http://127.0.0.1:9031",
+    databaseUrl,
+    supplied: false,
+    ports: {},
+    env: {},
+  })
+    .split("\n")
+    .filter((line) => line.trim() !== "" && !line.startsWith("  Open (signed in as alice): "));
   const log = [
     "$ cd packages/dispatch && bun run dispatch:local",
     "$ bun e2e/local-instance.ts",
@@ -528,60 +528,83 @@ function stoppedInstanceLog(databaseUrl: string): { log: string; handOver: strin
     ...handOver,
     "",
   ].join("\n");
+  const logFile = join(logDirectories(), "instance.log");
+  writeFileSync(logFile, log);
+  const tail = await runBounded({
+    argv: ["tail", "-n", "10", logFile],
+    bound: "short",
+    from: import.meta.url,
+  });
+  expect(
+    tail.stdout.includes(databaseUrl),
+    "The real hand-over's last ten lines do not hold DATABASE_URL, so this row cannot see a leak."
+  ).toBe(true);
   return { log, handOver };
 }
 
-test("the hand-over heading is the line the instance writes and the line the driver cuts at", () => {
-  const source = readFileSync(handOverPath, "utf8");
-  const written = JSON.stringify(`\n${handOverHeading}\n`);
+/** Both driver paths must keep the preamble and omit every line of the hand-over payload. */
+function expectFailedStart(
+  run: { code: number; stderr: string; started: boolean },
+  databaseUrl: string,
+  handOver: readonly string[]
+): void {
   expect(
-    source.split(written).length - 1,
-    `e2e/local-instance-support.ts (handOverMessage, which e2e/local-instance.ts prints) does not ` +
-      `write ${written} once, as a line of its own. The driver cuts the instance's log at that ` +
-      "line, and this file's fixture log is built from it."
-  ).toBe(1);
-  const cut = `sed '/^${handOverHeading.replaceAll(".", "\\.")}/,$d'`;
-  expect(
-    readFileSync(driverPath, "utf8"),
-    `replace-blocks.sh does not cut the instance's log at ${handOverHeading}: its cut no ` +
-      "longer names the line local-instance.ts writes, so a failed start prints the hand-over."
-  ).toContain(cut);
-});
+    {
+      code: run.code,
+      started: run.started,
+      stopped: run.stderr.includes("it stopped while it started"),
+      printedPreamble: run.stderr.includes("$ bun e2e/local-instance.ts"),
+      printedUrl: run.stderr.includes(databaseUrl),
+      printedHandOver: handOver.filter((line) => run.stderr.includes(line.trim())),
+    },
+    "The failed start must keep the log before the real hand-over and omit its entire payload." +
+      driverSaid(run)
+  ).toEqual({
+    code: 1,
+    started: true,
+    stopped: true,
+    printedPreamble: true,
+    printedUrl: false,
+    printedHandOver: [],
+  });
+}
+
+test(
+  "a failed start omits the real hand-over payload, including DATABASE_URL, without a database",
+  async () => {
+    const database = "replace_blocks_hand_over_fixture";
+    const url = withPassword("not-a-secret-hand-over", database);
+    const { log, handOver } = await stoppedInstanceLog(url);
+
+    const run = await driveWithStandIn(
+      "failed-start-with-stand-in",
+      { DATABASE_URL: url },
+      { database, log }
+    );
+    expect(run.calls, driverSaid(run)).toEqual([
+      {
+        args: [
+          "-XAtqw",
+          `--dbname=postgres://legion_test@127.0.0.1:5433/${database}`,
+          "-c",
+          "select current_database(), inet_server_port()",
+        ],
+        pgpassword: "PGPASSWORD=not-a-secret-hand-over",
+      },
+    ]);
+    expectFailedStart(run, url, handOver);
+  },
+  rowLimit("short", "short")
+);
 
 test.skipIf(!live)(
   "a start that fails prints the instance's log without the hand-over message",
   async () => {
     await withScratchDatabase(async (scratch) => {
-      const { log, handOver } = stoppedInstanceLog(scratch.url);
-      // The control: the last ten lines of that log, as a plain tail reads them, hold the URL, so
-      // a row that finds none of it in stderr has seen the leak it guards against and not a log
-      // too short to carry it.
-      const logFile = join(logDirectories(), "instance.log");
-      writeFileSync(logFile, log);
-      const tail = await runBounded({
-        argv: ["tail", "-n", "10", logFile],
-        bound: "short",
-        from: import.meta.url,
-      });
-      expect(
-        tail.stdout.includes(scratch.url),
-        "The fixture log's last ten lines do not hold DATABASE_URL, so this row cannot see a leak."
-      ).toBe(true);
+      const { log, handOver } = await stoppedInstanceLog(scratch.url);
 
       const run = await drive("failed-start", scratch.url, log);
-      const { code, stderr, started } = run;
-      expect(
-        {
-          code,
-          started,
-          stopped: stderr.includes("it stopped while it started"),
-          printedUrl: stderr.includes(scratch.url),
-          printedHandOver: handOver.filter((line) => stderr.includes(line.trim())),
-        },
-        "The failed start printed the instance's hand-over message, which holds DATABASE_URL " +
-          "whole. Print the log only up to that message." +
-          driverSaid(run)
-      ).toEqual({ code: 1, started: true, stopped: true, printedUrl: false, printedHandOver: [] });
+      expectFailedStart(run, scratch.url, handOver);
     });
   },
   // Two bounded children one after the other, `tail` then the driver, each under the short
