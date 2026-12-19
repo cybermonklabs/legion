@@ -1,0 +1,180 @@
+{
+  "after_stop": null,
+  "agent": {
+    "login": "legion-implementer[bot]",
+    "type": "Bot",
+    "check_status": 403,
+    "check_message": "Resource not accessible by integration"
+  },
+  "bot_app": {
+    "id": 5341240,
+    "slug": "legion-implementer"
+  },
+  "current_user_can_bypass": "never",
+  "main_rules": [
+    {
+      "type": "pull_request",
+      "ruleset_id": 1,
+      "parameters": {
+        "allowed_merge_methods": ["squash"],
+        "strict_required_status_checks_policy": false
+      }
+    },
+    {
+      "type": "required_linear_history",
+      "ruleset_id": 1,
+      "parameters": {
+        "strict_required_status_checks_policy": false
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "ruleset_id": 1,
+      "parameters": {
+        "required_status_checks": [
+          {
+            "context": "merge-bot",
+            "integration_id": 5341240
+          }
+        ],
+        "strict_required_status_checks_policy": false
+      }
+    }
+  ],
+  "new_head": null,
+  "no_success": {
+    "pull": {
+      "number": 1,
+      "head": "commit-3",
+      "branch": "success-window-4ddf14cee5c5bcf6/no-success",
+      "merged_at": null
+    },
+    "main_before": "main-0",
+    "posts": null,
+    "merges": [
+      {
+        "number": 1,
+        "sha": "commit-3",
+        "checks": [],
+        "called_at": "2026-12-18T21:02:03.513425067Z",
+        "answered_at": "2026-12-18T21:02:03.513498168Z",
+        "http_status": 405,
+        "merged": false,
+        "message": "Repository rule violations found\n\nRequired status check \"merge-bot\" is expected.\n\n",
+        "after": {
+          "number": 1,
+          "head": "commit-3",
+          "branch": "success-window-4ddf14cee5c5bcf6/no-success",
+          "merged_at": null
+        }
+      }
+    ],
+    "main_after": "main-0"
+  },
+  "plain_limit": {
+    "pull": {
+      "number": 2,
+      "head": "commit-5",
+      "branch": "success-window-4ddf14cee5c5bcf6/plain-limit",
+      "merged_at": null
+    },
+    "main_before": "main-0",
+    "posts": [
+      {
+        "number": 2,
+        "posted_at": "2026-12-18T21:02:03.514730987Z",
+        "check": {
+          "id": 6,
+          "name": "merge-bot",
+          "status": "completed",
+          "conclusion": "success",
+          "completed_at": "2026-12-18T21:02:03.514731342Z",
+          "head_sha": "commit-5",
+          "app": {
+            "id": 5341240,
+            "slug": "legion-implementer"
+          }
+        }
+      }
+    ],
+    "merges": [
+      {
+        "number": 2,
+        "sha": "commit-5",
+        "checks": [
+          {
+            "id": 6,
+            "name": "merge-bot",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T21:02:03.514731342Z",
+            "head_sha": "commit-5",
+            "app": {
+              "id": 5341240,
+              "slug": "legion-implementer"
+            }
+          }
+        ],
+        "called_at": "2026-12-18T21:02:03.514995068Z",
+        "answered_at": "2026-12-18T21:02:03.515105945Z",
+        "http_status": 502,
+        "merged": false,
+        "after": null
+      }
+    ],
+    "main_after": ""
+  },
+  "read_error": "GitHub PUT /repos/acme/spike/pulls/2/merge: HTTP 502",
+  "repo": "acme/spike",
+  "ruleset": {
+    "id": 1,
+    "enforcement": "active",
+    "bypass_actors": [],
+    "rules": [
+      {
+        "type": "pull_request",
+        "parameters": {
+          "allowed_merge_methods": ["squash"],
+          "strict_required_status_checks_policy": false
+        }
+      },
+      {
+        "type": "required_linear_history",
+        "parameters": {
+          "strict_required_status_checks_policy": false
+        }
+      },
+      {
+        "type": "required_status_checks",
+        "parameters": {
+          "required_status_checks": [
+            {
+              "context": "merge-bot",
+              "integration_id": 5341240
+            }
+          ],
+          "strict_required_status_checks_policy": false
+        }
+      }
+    ]
+  },
+  "stack": null,
+  "sweep": [
+    {
+      "number": 2,
+      "posted_at": "2026-12-18T21:02:03.515607792Z",
+      "check": {
+        "id": 7,
+        "name": "merge-bot",
+        "status": "completed",
+        "conclusion": "failure",
+        "completed_at": "2026-12-18T21:02:03.515607865Z",
+        "head_sha": "commit-5",
+        "app": {
+          "id": 5341240,
+          "slug": "legion-implementer"
+        }
+      }
+    }
+  ]
+}
