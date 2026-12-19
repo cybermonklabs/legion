@@ -4,9 +4,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// This file builds every statement the engine sends.
+// This file builds every statement the engine sends; the fact marks' statements are the record
+// layer's, which holds every statement on the tables intake owns.
 
 // lockStatement takes the fact lock for Global, or the registered engine locks in numeric hash
 // order. All non-global locks are one statement so hash collisions cannot reverse lock order.
@@ -29,13 +31,12 @@ func consumeStatement(id int64, project string) pg.Statement {
 
 // markStatement marks a fact's event id; it touches a row only for the delivery that made the mark.
 func markStatement(f *FactMark) pg.Statement {
-	return pg.Write(`insert into processed_events (source, event_id) values ($1, $2) on conflict (source, event_id) do nothing`,
-		f.Source, f.EventID)
+	return record.MarkProcessedStatement(f.Source, f.EventID)
 }
 
 // forgetStatement deletes the mark a delivery made, so the event id applies again.
 func forgetStatement(f *FactMark) pg.Statement {
-	return pg.Write(`delete from processed_events where source = $1 and event_id = $2`, f.Source, f.EventID)
+	return record.ForgetProcessedStatement(f.Source, f.EventID)
 }
 
 // sendStatement queues a message to key, due at once.

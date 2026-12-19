@@ -17,7 +17,10 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/engine",
     visibility = ["//packages/daemon:__subpackages__"],
-    deps = ["//packages/daemon/internal/platform/pg"],
+    deps = [
+        "//packages/daemon/internal/platform/pg",
+        "//packages/daemon/internal/record",
+    ],
 )
 
 go_test(
@@ -27,6 +30,7 @@ go_test(
         "backoff_batch_test.go",
         "bounds_test.go",
         "cancel_test.go",
+        "epoch_gate_test.go",
         "export_test.go",
         "hooks_savepoint_test.go",
         "join_keys_test.go",

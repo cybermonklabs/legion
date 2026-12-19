@@ -27,6 +27,7 @@ go_library(
         "design_news.go",
         "design_news_store.go",
         "dispatch_issues.go",
+        "fact_mark.go",
         "fact_writes.go",
         "forward_merge.go",
         "gate_basis.go",
