@@ -190,12 +190,17 @@ func msSince(start time.Time) float64 { return float64(time.Since(start).Microse
 // asked for.
 const lateTolerance = 100 * time.Millisecond
 
-// schedule calls issue for each arrival n of scheduled, the n-th (from 0) due (n+1)/rate seconds
-// after start. An arrival reached more than lateTolerance after it came due is not issued, nor is
-// one issue declines (it returns false): each is missed, not waited for or issued late, so a
-// stalled sender shows as missed arrivals rather than a lower rate or a burst that looks like
-// success. Arrivals an end of ctx leaves unreached are missed too.
-func schedule(ctx context.Context, start time.Time, rate float64, scheduled int, issue func(n int) bool) (issued, missed int) {
+// schedule calls issue for each arrival n of scheduled over the duration that ends at ctx's
+// deadline, the n-th (from 0) due (n+1)/rate seconds after the start, the deadline less duration.
+// Starting there, and not at the call, puts the last arrival at or before the deadline, so the
+// sweep at the end issues it however late the call came. An arrival reached more than
+// lateTolerance after it came due is not issued, nor is one issue declines (it returns false): each
+// is missed, not waited for or issued late, so a stalled sender shows as missed arrivals rather than
+// a lower rate or a burst that looks like success. Arrivals an early end of ctx leaves unreached are
+// missed too. ctx must have a deadline.
+func schedule(ctx context.Context, duration time.Duration, rate float64, scheduled int, issue func(n int) bool) (issued, missed int) {
+	deadline, _ := ctx.Deadline()
+	start := deadline.Add(-duration)
 	dueAt := func(n int) time.Time { return start.Add(time.Duration(float64(n+1) / rate * float64(time.Second))) }
 	try := func(n int) {
 		if time.Since(dueAt(n)) > lateTolerance || !issue(n) {

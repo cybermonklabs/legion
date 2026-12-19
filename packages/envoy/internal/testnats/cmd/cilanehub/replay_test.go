@@ -151,6 +151,26 @@ func TestEachClassSendsItsEventAtItsRate(t *testing.T) {
 	}
 }
 
+// A schedule owes its arrivals by its context's deadline, however late it is called: called 20 ms
+// after its 1-second deadline was set, 4 a second issues all 4, the last, due at the deadline,
+// included. (A start read at the call would put the last 20 ms past the deadline, and miss it.)
+func TestAScheduleOwesEveryArrivalByItsDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	time.Sleep(20 * time.Millisecond)
+	var mu sync.Mutex
+	var arrivals []int
+	issued, missed := schedule(ctx, time.Second, 4, 4, func(n int) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		arrivals = append(arrivals, n)
+		return true
+	})
+	if issued != 4 || missed != 0 || len(arrivals) != 4 || arrivals[3] != 3 {
+		t.Errorf("issued %d, missed %d, arrivals %v; want 4, 0 and [0 1 2 3]", issued, missed, arrivals)
+	}
+}
+
 // A class with redeliver-every k sends every k-th delivery a second time under the delivery id it
 // was first sent with, once the listener has answered the first send, as GitHub redelivers; the
 // other deliveries are sent once, each under an id of its own.

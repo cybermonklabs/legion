@@ -95,7 +95,9 @@ func flood(args []string) error {
 		}
 	}()
 	publishErrs := 0
-	_, result.Missed = schedule(context.Background(), time.Now(), *rate, result.Scheduled, func(int) bool {
+	scheduleCtx, cancel := context.WithTimeout(context.Background(), *duration)
+	defer cancel()
+	_, result.Missed = schedule(scheduleCtx, *duration, *rate, result.Scheduled, func(int) bool {
 		id := floodPrefix + uuid.NewString()
 		data, err := envelope(id)
 		if err == nil {
