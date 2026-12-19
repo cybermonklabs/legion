@@ -116,8 +116,8 @@ var heldSlots []*os.File
 // processes where it takes fewer.
 //
 // A failure names the server by its host and port only, since adminURL carries a credential. Where
-// nothing listens at the server (serverSlots), the error is a *nothingListensError, and MainSlots
-// runs the tests after it; on any other, MainSlots's caller exits 1 without running them.
+// nothing listens at the server (serverSlots), the error is a *nothingListensError, on which
+// MainSlots answers that the binary may run its tests; on any other it answers that it may not.
 // TakeSlots itself prints its waiting and took lines to stderr, and at the wait's bound
 // testwait.InHelper writes its own give-up line there first (`testwait: testdb.TakeSlots: gave up
 // waiting for …`); the error then repeats that text with who holds the slots.
@@ -131,11 +131,12 @@ func TakeSlots(adminURL string, processes, fewest int) (Slots, error) {
 // adminURL is empty, or the command line names -test.list (go test -list runs TestMain and no
 // test), it takes nothing and answers processes as Processes, and true. Where nothing listens at
 // the server, it also takes nothing and answers processes and true, after the error's one line on
-// stderr: no connection of the binary reaches that server, and each test that asks it for a
-// database fails at its own connect. Otherwise it answers TakeSlots's take and true, or, where
-// TakeSlots fails, writes the error to stderr as one line and answers false, for the caller to exit
-// 1 without running its tests: a server that answers the take's connect and refuses it, a full one
-// (SQLSTATE 53300) among them, ends the binary, since it is the server the budget guards.
+// stderr: while nothing listens there, each test that asks that server for a database fails at its
+// own connect, and a test that reaches it once it listens again holds no slot. Otherwise it answers
+// TakeSlots's take and true, or, where TakeSlots fails, writes the error to stderr as one line and
+// answers false, for the caller to exit 1 without running its tests: a server that answers the
+// take's connect and refuses it, a full one (SQLSTATE 53300) among them, ends the binary, since it
+// is the server the budget guards.
 // storetest's Run calls it for every package that runs it, and internal/dispatch/store's,
 // internal/pgmigrate's, consumernames/pgstore's and infra/core's natslive TestMains for theirs.
 func MainSlots(adminURL string, processes, fewest int) (Slots, bool) {
