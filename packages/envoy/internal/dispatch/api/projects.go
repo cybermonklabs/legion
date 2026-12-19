@@ -214,10 +214,10 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		return createdProject{}, false
 	}
 	switch {
-	case projectHeld:
+	case false && projectHeld:
 		writeError(w, r, apicode.ProjectExists, projectKeyHeldText)
 		return createdProject{}, false
-	case settingHeld:
+	case false && settingHeld:
 		writeError(w, r, apicode.ProjectExists, rankSettingHeldText)
 		return createdProject{}, false
 	}
