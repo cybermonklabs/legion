@@ -582,19 +582,29 @@ function preparedOf(
   };
 }
 
-/** What a worker's qualification of one step on one process found: the producer it selected, or
- *  none, with every candidate it tried. A case's alone controls hold the case's own step objects,
- *  so a step is one key for the case's orders and its controls alike. */
+/** What a worker's qualification of one step on one seed and process found: the producer it
+ *  selected, or none, with every candidate it tried. A case's alone controls hold the case's own
+ *  step objects and seed, so its orders and its controls share one qualification. */
 interface Qualified {
   readonly selected: ProducerName | undefined;
   readonly trials: readonly ProducerTrial[];
 }
 
-/** Each step this worker qualified, on each process. The candidates' trees depend only on the
- *  build, the seed and the process, so the first row of a worker that needs a step qualifies it
- *  and the case's later rows on that worker take its result, the row that tried each candidate
- *  named in its trial (`madeIn`). A trial that met an error is kept by no row but its own. */
-const qualified = new Map<WitnessStep, Map<DispatchProcess, Qualified>>();
+/** The key of `witnessCase`'s qualification of a step on `process`: the candidates' trees depend
+ *  only on the build, the seed and the process, so cases that share a step object but not a seed
+ *  (the list-item cases' `deleteAlpha` and `deleteBravo`, `cases.ts`) qualify it each on its own. */
+export function qualificationKey(
+  witnessCase: Pick<WitnessCase, "seed">,
+  process: DispatchProcess
+): string {
+  return `${witnessCase.seed} ${process}`;
+}
+
+/** Each step this worker qualified, by `qualificationKey`. The first row of a worker that needs a
+ *  step on its seed and process qualifies it, and the later rows on that worker that need the same
+ *  take its result, the row that tried each candidate named in its trial (`madeIn`). A trial that
+ *  met an error is kept by no row but its own. */
+const qualified = new Map<WitnessStep, Map<string, Qualified>>();
 
 /** Selects the producer in the same order for a case and its single-writer controls. An exception
  *  is a run error, not permission to fall through: only a settled tree that lacks the intended
@@ -615,7 +625,8 @@ export async function prepareSteps(
     }
     const process = topology.writers[step.writer];
     if (process === undefined) throw new Error(`the topology places no ${step.writer}`);
-    const known = qualified.get(step)?.get(process);
+    const key = qualificationKey(witnessCase, process);
+    const known = qualified.get(step)?.get(key);
     if (known !== undefined) {
       out.push(preparedOf(step, known.selected, known.trials, undefined));
       continue;
@@ -694,9 +705,9 @@ export async function prepareSteps(
       if (selected !== undefined || fatal !== undefined) break;
     }
     if (fatal === undefined) {
-      const byProcess = qualified.get(step) ?? new Map<DispatchProcess, Qualified>();
-      byProcess.set(process, { selected, trials });
-      qualified.set(step, byProcess);
+      const byKey = qualified.get(step) ?? new Map<string, Qualified>();
+      byKey.set(key, { selected, trials });
+      qualified.set(step, byKey);
     }
     out.push(preparedOf(step, selected, trials, fatal));
   }

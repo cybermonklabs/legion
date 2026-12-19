@@ -82,8 +82,9 @@ export interface ServingBuild {
 export interface ProducerTrial {
   readonly producer: string;
   readonly programmatic: boolean;
-  /** The row that made this trial: the first row of its worker to qualify the step on its process,
-   *  from fresh seeds; the step's later rows on that worker take its qualification. */
+  /** The row that made this trial: the first row of its worker to qualify the step on its seed and
+   *  process, from fresh seeds; the later rows on that worker that need the same take its
+   *  qualification. */
   readonly madeIn: string;
   readonly at: number;
   readonly process: DispatchProcess;

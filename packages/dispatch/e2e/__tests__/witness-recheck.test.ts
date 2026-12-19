@@ -5,12 +5,11 @@ import type { DispatchProcess } from "../harness-processes";
 import type { DocWire, WireClose } from "../witness/doc-wire";
 import { awaitRecheck } from "../witness/recheck";
 import type { RoomProbe } from "../witness/room-probe";
-import { settle } from "../witness/settle";
+import { type Settling, settle } from "../witness/settle";
 import type { StoredState } from "../witness/shadow";
 import * as shadow from "../witness/shadow";
 import * as surfaces from "../witness/surfaces";
 
-type Driving = Parameters<typeof settle>[0];
 const restores: (() => void)[] = [];
 afterEach(() => {
   for (const restore of restores.splice(0).reverse()) restore();
@@ -38,7 +37,7 @@ function rig() {
     probes: new Map(),
     processes: [],
     record: { order: { events: [] } },
-  } as unknown as Driving;
+  } as unknown as Settling;
   return { driving, reads: () => reads };
 }
 
@@ -150,7 +149,7 @@ test("a process whose re-check count never rises fails the wait at three live wi
   );
   const replaced = admissions();
   await expect(
-    awaitRecheck({ others: () => [], processes: ["a", "b"], remaining: (cap) => cap, writers: [] })
+    awaitRecheck({ others: [], processes: ["a", "b"], remaining: (cap) => cap, writers: [] })
   ).rejects.toThrow(
     "a schema-admission re-check ran on every process within 3 live windows of 20 ms"
   );
@@ -171,7 +170,7 @@ test("the wait ends once every process counted a pass, and a pass that closed no
   });
   const replaced = admissions();
   const run = await awaitRecheck({
-    others: () => [],
+    others: [],
     processes: ["a", "b"],
     remaining: (cap) => cap,
     writers: [quietWire()],
@@ -219,7 +218,7 @@ for (const [what, close] of [
     );
     const replaced = admissions();
     await awaitRecheck({
-      others: () => [],
+      others: [],
       processes: ["a"],
       remaining: (cap) => cap,
       writers: [wire],
@@ -254,11 +253,48 @@ test("the page's own close with 4412 is not the re-check's: it counts as no clos
   const replaced = admissions();
   await expect(
     awaitRecheck({
-      others: () => [],
+      others: [],
       processes: ["a"],
       remaining: (cap) => Math.min(cap, 600),
       writers: [wire],
     })
   ).rejects.toThrow("every one of the 1 sockets the re-check closed received its close");
   expect(replaced).toEqual([]);
+});
+
+test("a server close with another code is not the re-check's: only the re-check's writer waits for a replacement", async () => {
+  let a = "writerA#1";
+  const b = "writerB#1";
+  const wireA = quietWire();
+  Object.assign(wireA, { current: () => a });
+  const wireB = quietWire();
+  Object.assign(wireB, { current: () => b });
+  rechecks(
+    {
+      a: [
+        [1, 0],
+        [2, 1],
+      ],
+    },
+    {
+      onRead: (_process, read) => {
+        if (read !== 2) return;
+        for (const [wire, connection, code, page] of [
+          [wireA, a, 4412, "A"],
+          [wireB, b, 4403, "B"],
+        ] as const) {
+          wire.closes.push({ at: Date.now(), by: "server", code, connection, page, unsent: 0 });
+        }
+        a = "writerA#2";
+      },
+    }
+  );
+  const replaced = admissions();
+  await awaitRecheck({
+    others: [],
+    processes: ["a"],
+    remaining: (cap) => cap,
+    writers: [wireA, wireB],
+  });
+  expect(replaced).toEqual(["writerA#1"]);
 });

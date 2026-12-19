@@ -43,7 +43,8 @@ function revokedSince(closes: readonly WireClose[], since: number): readonly Wir
 
 /** Waits for one re-check pass on each of `processes` to end after this call begins. `writers` are
  *  the writer pages' wires, `others` every other socket's closes the run holds (readers, room
- *  observers), and `remaining` caps a wait at what is left of the run's deadline. */
+ *  observers), each a list its socket's closes are pushed onto, and `remaining` caps a wait at what
+ *  is left of the run's deadline. */
 export async function awaitRecheck({
   processes,
   writers,
@@ -52,22 +53,22 @@ export async function awaitRecheck({
 }: {
   readonly processes: readonly DispatchProcess[];
   readonly writers: readonly DocWire[];
-  readonly others: () => readonly (readonly WireClose[])[];
+  readonly others: readonly (readonly WireClose[])[];
   readonly remaining: (cap: number) => number;
 }): Promise<RecheckRun> {
   const startedAt = Date.now();
   const held = new Map(writers.map((wire) => [wire, wire.current()] as const));
-  const before: Partial<Record<DispatchProcess, SchemaRechecks>> = {};
-  for (const target of processes) before[target] = await schemaRechecks(target);
-  const window = Math.max(...processes.map((target) => before[target]?.live_window_ms ?? 0));
-  const after: Partial<Record<DispatchProcess, SchemaRechecks>> = {};
+  // Each reading lines up with `processes`.
+  const before: SchemaRechecks[] = [];
+  for (const target of processes) before.push(await schemaRechecks(target));
+  const window = Math.max(...before.map((reading) => reading.live_window_ms));
+  let after: SchemaRechecks[] = [];
   await expect
     .poll(
       async () => {
-        for (const target of processes) after[target] = await schemaRechecks(target);
-        return processes.every(
-          (target) => (after[target]?.passes ?? 0) > (before[target]?.passes ?? 0)
-        );
+        after = [];
+        for (const target of processes) after.push(await schemaRechecks(target));
+        return after.every((reading, index) => reading.passes > before[index].passes);
       },
       {
         intervals: [100, 250],
@@ -76,16 +77,20 @@ export async function awaitRecheck({
       }
     )
     .toBe(true);
+  const run: RecheckRun = {
+    after: Object.fromEntries(processes.map((target, index) => [target, after[index]])),
+    before: Object.fromEntries(processes.map((target, index) => [target, before[index]])),
+  };
 
-  const closed = processes.reduce(
-    (sum, target) => sum + (after[target]?.closed ?? 0) - (before[target]?.closed ?? 0),
+  const closed = after.reduce(
+    (sum, reading, index) => sum + reading.closed - before[index].closed,
     0
   );
-  if (closed === 0) return { after, before };
+  if (closed === 0) return run;
   await expect
     .poll(
       () =>
-        [...writers.map((wire) => wire.closes), ...others()].reduce(
+        [...writers.map((wire) => wire.closes), ...others].reduce(
           (sum, closes) => sum + revokedSince(closes, startedAt).length,
           0
         ),
@@ -104,5 +109,5 @@ export async function awaitRecheck({
       await awaitAdmission(wire, remaining(60_000), connection);
     }
   }
-  return { after, before };
+  return run;
 }

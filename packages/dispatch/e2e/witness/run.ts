@@ -682,7 +682,7 @@ async function observe(driving: Driving): Promise<void> {
   // The claim is a span: the room's verdict once one schema-admission re-check has run, which the
   // server makes on its own ticker, every live window of the registry, and counts for its hooks.
   const recheck = await awaitRecheck({
-    others: () => [
+    others: [
       ...driving.readers.map((reader) => reader.wire.closes),
       ...[...driving.probes.values()].map((probe) => probe.closes),
     ],
