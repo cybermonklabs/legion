@@ -235,6 +235,8 @@ export interface PhaseHookDeps {
   readonly now?: () => number
   /** The bound itself, `UNREPORTED_TASK_BOUND_MS` when absent; a test sets it short. */
   readonly unreportedTaskBoundMs?: number
+  /** The safety bound, `UNLISTED_TASK_SAFETY_BOUND_MS` when absent; a test sets it short. */
+  readonly unlistedTaskSafetyBoundMs?: number
   /** The server's own Envoy client's `publish`, or undefined when Envoy is off for the session:
    * the architect is then not told, and the count still climbs. */
   readonly publish: EnvoyPublish | undefined
@@ -321,19 +323,29 @@ export interface BackgroundReading {
 }
 
 /** One task of `BackgroundReading.unreported`: its id, which the `<task-id>` of its notification
- * names, and the moment a turn end first found it no longer running (`owedSince`), absent while
- * it may still run. */
+ * names; the moment a `Stop` first no longer listed it (`owedSince`), absent while a `Stop` lists
+ * it; and the moment a turn end that carries no task list (`StopFailure`, an operator's stop)
+ * first owed it with no bound yet (`unlistedSince`). */
 export interface UnreportedTask {
   readonly id: string
   readonly owedSince?: number
+  readonly unlistedSince?: number
 }
 
-/** How long a task whose result the worker is owed may hold the working copy after a turn end
- * first found it no longer running. Its result reaches the worker about 5 s after that `Stop` on
- * Claude Code 2.1.311; the bound is the limit of a result whose hook call the worker never made,
- * as across a restart of this server, so a missed removal holds the working copy for this long,
- * not until the next launch. */
+/** How long a task whose result the worker is owed may hold the working copy after a `Stop` first
+ * no longer lists it. Its result reaches the worker about 5 s after that `Stop` on Claude Code
+ * 2.1.311; the bound is the limit of a result whose hook call the worker never made, as across a
+ * restart of this server, so a missed removal holds the working copy for this long, not until the
+ * next launch. */
 export const UNREPORTED_TASK_BOUND_MS = 10 * 60_000
+
+/** How long a task may hold the working copy when no turn end has said whether it still runs:
+ * owed at a `StopFailure` or an operator's stop, which carry no task list, with no `Stop` since.
+ * It is the longest a background task may run in Claude Code 2.1.311: a `run_in_background`
+ * command's `timeout` is capped at 7,200,000 ms (2 hours), at which Claude Code stops it and
+ * notifies the worker. A background build often runs past 10 minutes, so the shorter bound would
+ * drop a task still running in the issue's working copy. */
+export const UNLISTED_TASK_SAFETY_BOUND_MS = 2 * 60 * 60_000
 
 /** A `<task-notification>` block that starts the prompt or a line of it, as Claude Code writes
  * one (`<task-notification>`, then `<task-id>` on the next line), with the task id it names. */
@@ -343,7 +355,15 @@ const recordedBackgroundReading = z.object({
   generation: z.number().int(),
   backgroundWork: z.boolean(),
   toolSince: z.boolean(),
-  unreported: z.array(z.object({ id: z.string(), owedSince: z.number().optional() })).optional(),
+  unreported: z
+    .array(
+      z.object({
+        id: z.string(),
+        owedSince: z.number().optional(),
+        unlistedSince: z.number().optional(),
+      }),
+    )
+    .optional(),
 })
 
 const NO_RECORD: PhaseStallRecord = {
@@ -408,11 +428,11 @@ export function readPhaseStallRecord(file: string, log: PhaseReminderLog): Phase
     backgroundReading: reading.success
       ? {
           ...reading.data,
-          unreported: (reading.data.unreported ?? []).map((task) =>
-            task.owedSince === undefined
-              ? { id: task.id }
-              : { id: task.id, owedSince: task.owedSince },
-          ),
+          unreported: (reading.data.unreported ?? []).map((task) => ({
+            id: task.id,
+            ...(task.owedSince === undefined ? {} : { owedSince: task.owedSince }),
+            ...(task.unlistedSince === undefined ? {} : { unlistedSince: task.unlistedSince }),
+          })),
         }
       : undefined,
   }
@@ -564,18 +584,35 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     r.backgroundWork || r.unreported.length > 0
   const now = deps.now ?? Date.now
   const unreportedBound = deps.unreportedTaskBoundMs ?? UNREPORTED_TASK_BOUND_MS
-  /** `tasks` less each one owed past the bound since a turn end found it no longer running
-   * (`UNREPORTED_TASK_BOUND_MS`), each of which it logs. */
+  const safetyBound = deps.unlistedTaskSafetyBoundMs ?? UNLISTED_TASK_SAFETY_BOUND_MS
+  /** When `task` stops holding the working copy: its bound past the turn end that found it ended
+   * (`owedSince`), else its safety bound past the turn end that could not tell (`unlistedSince`),
+   * else never while it may still run. */
+  const dueOf = (task: UnreportedTask): number | undefined =>
+    task.owedSince !== undefined
+      ? task.owedSince + unreportedBound
+      : task.unlistedSince !== undefined
+        ? task.unlistedSince + safetyBound
+        : undefined
+  /** `tasks` less each one past its bound (`dueOf`), each of which it logs. */
   const expired = (tasks: readonly UnreportedTask[], at: number): readonly UnreportedTask[] => {
-    const kept = tasks.filter(
-      (task) => task.owedSince === undefined || at - task.owedSince < unreportedBound,
-    )
+    const kept = tasks.filter((task) => {
+      const until = dueOf(task)
+      return until === undefined || at < until
+    })
     for (const task of tasks) {
       if (kept.includes(task)) continue
-      deps.log.warn(
-        "legion: a background task's result never reached this worker within its bound; the task no longer holds the working copy",
-        { task: task.id, boundMs: unreportedBound },
-      )
+      if (task.owedSince !== undefined) {
+        deps.log.warn(
+          "legion: a background task's result never reached this worker within its bound; the task no longer holds the working copy",
+          { task: task.id, boundMs: unreportedBound },
+        )
+      } else {
+        deps.log.warn(
+          "legion: a background task no turn end has listed or reported within the longest a background task may run; it no longer holds the working copy",
+          { task: task.id, boundMs: safetyBound },
+        )
+      }
     }
     return kept
   }
@@ -593,9 +630,10 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     dropOwedBound()
     const claim = deps.claim()
     if (closed || claim === undefined) return
-    const due = readingOf(claim).unreported.flatMap((task) =>
-      task.owedSince === undefined ? [] : [task.owedSince + unreportedBound],
-    )
+    const due = readingOf(claim).unreported.flatMap((task) => {
+      const until = dueOf(task)
+      return until === undefined ? [] : [until]
+    })
     if (due.length === 0) return
     owedTimer = setTimeout(
       () => {
@@ -747,7 +785,10 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
 
   // Neither StopFailure nor an operator's Stop carries a current background-task reading.
   // A tool since the previous reading may have started a task that survives the turn, which keeps
-  // the report naming background work; an owed task's bound starts here as at a `Stop`.
+  // the report naming background work. Such a turn end cannot tell an owed task that ended from
+  // one still running, so it starts only the safety bound of a task with no bound yet
+  // (`UNLISTED_TASK_SAFETY_BOUND_MS`); the 10-minute bound waits for a `Stop` that no longer
+  // lists the task.
   const retainBackgroundReading = (claim: ClaimCapability): boolean => {
     const before = readingOf(claim)
     const at = now()
@@ -755,7 +796,9 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       backgroundWork: before.backgroundWork || before.toolSince,
       toolSince: false,
       unreported: before.unreported.map((task) =>
-        task.owedSince === undefined ? { id: task.id, owedSince: at } : task,
+        task.owedSince === undefined && task.unlistedSince === undefined
+          ? { id: task.id, unlistedSince: at }
+          : task,
       ),
     }
     keepReading(claim, next)

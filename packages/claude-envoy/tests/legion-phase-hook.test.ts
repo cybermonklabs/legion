@@ -120,6 +120,9 @@ async function harness(
     readonly activity?: (init: RequestInit | undefined) => Response | Promise<Response>
     /** The bound of a task whose result is owed (`UNREPORTED_TASK_BOUND_MS` when absent). */
     readonly unreportedTaskBoundMs?: number
+    /** The safety bound of a task owed at a turn end with no task list
+     * (`UNLISTED_TASK_SAFETY_BOUND_MS` when absent). */
+    readonly unlistedTaskSafetyBoundMs?: number
     /** The clock the owed bound reads (`Date.now` when absent). */
     readonly now?: () => number
     /** Whether the claim stays unregistered until `boot` runs, as the channel server builds the
@@ -199,6 +202,9 @@ async function harness(
     ...(options.unreportedTaskBoundMs === undefined
       ? {}
       : { unreportedTaskBoundMs: options.unreportedTaskBoundMs }),
+    ...(options.unlistedTaskSafetyBoundMs === undefined
+      ? {}
+      : { unlistedTaskSafetyBoundMs: options.unlistedTaskSafetyBoundMs }),
     ...(options.now === undefined ? {} : { now: options.now }),
   })
   return {
@@ -976,8 +982,17 @@ test("a task owed past its bound since a turn end found it ended no longer holds
   }
 })
 
-test("a turn that ends in StopFailure starts the bound of a task it owes", async () => {
-  const { endpoint, lines, close } = await harness({
+/** The warning the endpoint logs when a task's safety bound passes. */
+const SAFETY_BOUND_PASSED = "within the longest a background task may run"
+const safetyWarnings = (lines: readonly string[]): number =>
+  lines.filter((line) => line.includes(SAFETY_BOUND_PASSED)).length
+
+// A StopFailure carries no task list, so it cannot tell an owed task that ended from one still
+// running, a long background build say: the task keeps holding the working copy past the
+// 10-minute bound, until a `Stop` no longer lists it or its notification comes, and only the
+// safety bound ends that hold when neither ever does.
+test("a task owed at a StopFailure is still held when the bound of an ended task has passed", async () => {
+  const { endpoint, reports, lines, close } = await harness({
     record: recorded("active", 0),
     claim: implementer,
     owed: owesNothing,
@@ -991,7 +1006,51 @@ test("a turn that ends in StopFailure starts the bound of a task it owes", async
       backgroundTaskId: "b8k2m4q1x",
     })
     await endpoint.handle({ event: "StopFailure", lastAssistantMessage: "API Error: 529" })
-    await waitFor(async () => boundWarnings(lines) === 1, "the bound StopFailure started")
+    // Nothing is to happen within many times the bound of an ended task, so the wait is a fixed one.
+    await Bun.sleep(400)
+    expect(boundWarnings(lines) + safetyWarnings(lines)).toBe(0)
+    expect(reports.at(-1)?.activity.backgroundWork).toEqual({
+      running: true,
+      kinds: ["claude-background-task"],
+    })
+    // A `Stop` that no longer lists the task starts its bound, which then ends the hold.
+    await endpoint.handle({
+      event: "Stop",
+      lastAssistantMessage: "WAITING.",
+      backgroundTasks: "[]",
+    })
+    await waitFor(async () => boundWarnings(lines) === 1, "the bound the Stop started")
+  } finally {
+    await close()
+  }
+})
+
+test("a task owed at a StopFailure that no turn end lists again is dropped at the safety bound", async () => {
+  const { endpoint, lines, record, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    owed: owesNothing,
+    unreportedTaskBoundMs: 50,
+    unlistedTaskSafetyBoundMs: 150,
+  })
+  try {
+    await endpoint.handle({
+      event: "PostToolUse",
+      toolName: "Bash",
+      agentId: "",
+      backgroundTaskId: "b8k2m4q1x",
+    })
+    await endpoint.handle({ event: "StopFailure", lastAssistantMessage: "API Error: 529" })
+    await waitFor(async () => safetyWarnings(lines) === 1, "the safety bound")
+    expect(boundWarnings(lines)).toBe(0)
+    // The task no longer holds the working copy. The turn's tool call still does until the next
+    // `Stop` (`toolSince`), as it did before tasks were followed, so the record is what shows it.
+    const saved = (await record()) as { backgroundReading?: Record<string, unknown> }
+    expect(saved.backgroundReading).toEqual({
+      generation: implementer.generation,
+      backgroundWork: true,
+      toolSince: false,
+    })
   } finally {
     await close()
   }
