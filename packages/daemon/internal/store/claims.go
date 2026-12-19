@@ -119,11 +119,10 @@ const claimSelect = claimColumns + `
 // claim it holds in memory, so a mark written here would undo one made since that machine read the
 // claim, and MarkClaimMessageTx and MarkClaimSignOff alone write them. It clears the message mark
 // as the claim's session ends (the move into queued from another state), as the machine's own end
-// of the session drops it (supervise's retire), and as the move into retired did before the claim
-// words: the start that brings the claim back marks afresh. It ends the sign-off mark, nulling its
-// time and keeping its row, where the claim ended the mark of the row the store holds (supervise's
-// endSignOffMark), never a newer one. The move into over clears the message mark too
-// (20261218160511_claims_over's triggers).
+// of the session drops it (supervise's ended): the start that brings the claim back marks afresh.
+// It ends the sign-off mark, nulling its time and keeping its row, where the claim ended the mark
+// of the row the store holds (supervise's endSignOffMark), never a newer one. The move into over
+// clears the message mark too (20261218160511_claims_over's triggers).
 func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) error {
 	var wrote error
 	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {

@@ -176,9 +176,9 @@ func relaunchesOntoTheCurrentPlugin(c *letGoCell) {
 	c.h.must(StalePlugin{Claim: c.h.token, Trigger: "sweep"})
 }
 
-// stopsForTheOperator is the operator's stop (stop, end, retire), which records what it ended
-// under its own cause (endStopped) and puts the claim where the operator's retry reaches it:
-// retired (RequestAskedRetry's row, askedRetry).
+// stopsForTheOperator is the operator's stop (stop, end, ended), which records what it ended
+// under its own cause (endStopped) and leaves the claim queued, where the operator's retry reaches
+// it (RequestAskedRetry's row, askedRetry).
 func stopsForTheOperator(c *letGoCell) {
 	c.h.t.Helper()
 	c.h.must(RequestStop{Claim: c.h.token, By: AskedByOperator})

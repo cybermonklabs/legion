@@ -4655,11 +4655,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// close, a stop or its agent's own exit let go. The workspace of a claim that ran before
 			// is provisioned first, which brings back one a tree's linger removed. A workflow start of
 			// a claim that ran before is a fresh run of its role: it retries the claim with fresh
-			// budgets on its recorded session (startRetry, supervise.RequestRetry), as main retried a
-			// claim a stop, a close or an exit had retired, so the launches, deaths and refused
-			// prompts of the run before count against nothing. The boot's resume of a claim the
-			// daemon's own end left queued is no fresh run: it spawns the claim and its budgets stand,
-			// as do a claim never launched, which has spent none. The spawn and the retry both resume
+			// budgets on its recorded session (startRetry, supervise.RequestRetry), so the launches,
+			// deaths and refused prompts of the run before count against nothing. The boot's resume of
+			// a claim the daemon's own end left queued is no fresh run: it spawns the claim and its
+			// budgets stand, as do a claim never launched, which has spent none. The spawn and the retry both resume
 			// the recorded session unless the start is for another agent (revive). A check start and
 			// a retro's start relaunch so the role their record names, in a tree past its linger in
 			// the lifecycle reopened above. A start that asks for a new session (the operator's

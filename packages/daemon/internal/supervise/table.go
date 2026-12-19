@@ -1488,7 +1488,7 @@ func fillTable(t *builder) {
 	// is every other live state.
 	t.row(onWakeTimer, "the wake the pacing held runs its launch now", wakeNow,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, live...)
-	t.ignore(onWakeTimer, "no wake is waiting: a paced wake of a claim with no process is written launching before it waits, and an end, a failure, a retirement and an undecided pane each leave the claim without one",
+	t.ignore(onWakeTimer, "no wake is waiting: a paced wake of a claim with no process is written launching before it waits, and an end, a failure and an undecided pane each leave the claim without one",
 		processless...)
 
 	// The gate's own stop of a launch it held while the project is paused (pauseGate). A claim
@@ -1498,13 +1498,13 @@ func fillTable(t *builder) {
 	// launch here (letOutHeldLaunch).
 	t.row(onPauseTimer, "the gate held this claim's launch while the project is paused: end the claim's session for the pause, or let the launch out if the pause is over", pauseStopDue,
 		[]ClaimState{StateQueued, StateLaunching, StateFailed}, live...)
-	t.ignore(onPauseTimer, "no launch is held by the pause's gate: a claim with no process it holds is written launching, and an end, a failure, a retirement and an undecided pane each leave the claim without one",
+	t.ignore(onPauseTimer, "no launch is held by the pause's gate: a claim with no process it holds is written launching, and an end, a failure and an undecided pane each leave the claim without one",
 		processless...)
 
 	// The grant of its issue pod's start to a launch parked at the pod's gate (askPod). The park
 	// keeps the claim launching with no process, and every decision that moves the claim out of
 	// launching drops the parked launch's wake, and its end takes the start out of the gate for
-	// what it left of the claim and disarms this timer (endPodPark, after ended, retire, and
+	// what it left of the claim and disarms this timer (endPodPark, after ended, and
 	// letGo, which a failure makes), so the grant reaches a launching claim alone. Its launch ends
 	// as any launch does: started and launching, failed, or launching again for a retry; or held
 	// by the pause's gate, where the project is paused at the grant (pauseGate); or ended and
@@ -2800,11 +2800,10 @@ func (m *Machine) busyTurnBegun(delivery string) {
 //   - a death of the process (died): "supervise: process died";
 //   - an end over a process found gone (endOverADeadProcess), which writes its own line;
 //   - a failure of the claim (fail): "supervise: claim failed";
-//   - a retirement (retire), which writes no line of its own: the agent's own exit says
-//     "supervise: the agent reported its exit" before it, a stop that ended work of the agent
-//     says "supervise: the relaunch ended work the agent had running" under the stop's cause
-//     (recordEnd, endStopped), and the workflow's close of the issue or the tree retires the
-//     claim with no line at all;
+//   - an end of the session (ended): "supervise: the claim's session ended; the claim is queued
+//     with its session kept", after the agent's own exit's "supervise: the agent reported its
+//     exit", and after a stop's "supervise: the relaunch ended work the agent had running" where
+//     the stop ended work of the agent (recordEnd, endStopped);
 //   - a stale-plugin relaunch of a claim whose turn is not waited out (relaunchStale):
 //     "supervise: the process speaks another plugin contract; relaunching it onto the current
 //     plugin" — one that is waited out says "supervise: the process speaks another plugin
@@ -3859,24 +3858,18 @@ func askedRetry(m *Machine, ctx context.Context, ev Event) error {
 }
 
 // stop ends one claim's session: the runtime releases it and the claim is left queued with its
-// session kept (end, retire), recording what the released process ended under the stop's own cause
+// session kept (end), recording what the released process ended under the stop's own cause
 // (endStopped), so the start that runs it again tells its next process the turn the stop cut off
 // and the background work it ended. A release that fails changes nothing, so the stop can be asked
-// again. The tree's root architect is released the same way, first and whatever its tree's state,
-// so a person or the controller can stop the architect of a root parked in backlog or of a done
-// root without closing its tree; its session then ends as the root's exit ends it (ended), which
-// also retires its phase's unconfirmed task and stops its Envoy session cleanly.
+// again. The tree's root architect is stopped the same way, whatever its tree's state, so a person
+// or the controller can stop the architect of a root parked in backlog or of a done root without
+// closing its tree; a worker's stop keeps the task of its phase and the root's retires it
+// (endKeepsTask).
 func stop(m *Machine, ctx context.Context, ev Event) error {
 	if err := askedBy(m, "stop", ev.(RequestStop).By); err != nil {
 		return err
 	}
-	if !m.claim.treeRoot() {
-		return m.end(ctx, endStopped)
-	}
-	if err := m.release(ctx); err != nil {
-		return err
-	}
-	return m.ended(ctx, endStopped, stopMade)
+	return m.end(ctx, stopEnd)
 }
 
 // treeClose is the workflow's close of the tree, which ends the root claim too. It is the
@@ -3888,7 +3881,7 @@ func treeClose(m *Machine, ctx context.Context, ev Event) error {
 			"claim", m.claim.Token, "state", m.claim.State)
 		return nil
 	}
-	return m.end(ctx, noEnd)
+	return m.end(ctx, closeEnd)
 }
 
 // spawnRetire refuses a queued claim that already has a process locator.
@@ -3897,7 +3890,7 @@ func spawnRetire(m *Machine, ctx context.Context, ev Event) error {
 		name, _ := requestName(ev)
 		return &RefusedError{State: m.claim.State, Request: name, Reason: "the claim already has a locator"}
 	}
-	return m.end(ctx, noEnd)
+	return m.end(ctx, closeEnd)
 }
 
 // issueClose is the workflow's close of a child issue as done: it releases the claim through the
@@ -3926,7 +3919,7 @@ func spawnRetire(m *Machine, ctx context.Context, ev Event) error {
 // outcome R8 forbids. Nothing of the workspace is recovered either way: a later start of the
 // issue runs on a pod and a disk of its own, resuming the agent's session on it.
 func issueClose(m *Machine, ctx context.Context, _ Event) error {
-	return m.end(ctx, noEnd)
+	return m.end(ctx, closeEnd)
 }
 
 // forgottenBy is why a forget left the claim's session behind, as the claim records it
@@ -3967,7 +3960,7 @@ func operatorClose(m *Machine, ctx context.Context, _ Event) error {
 	if err := m.closeRefusal(ctx); err != nil {
 		return err
 	}
-	return m.end(ctx, noEnd)
+	return m.end(ctx, closeEnd)
 }
 
 // closeRefusal is the refusal an operator's close earns, or nil. It is the two questions the
@@ -4000,22 +3993,22 @@ func (m *Machine) treeClosable(ctx context.Context) (bool, error) {
 }
 
 // end releases the claim's process and ends its session, which is what every stop and close does
-// once it is allowed, recording what that process ended under cause (retire): the stop's own
-// (endStopped), and noEnd for a close, which ends the claim's work on purpose. The release comes
-// first: one the runtime refuses returns its refusal and writes nothing, so the claim, its row, its
-// registration, the tree's cleanup reservation and the process it could not release stand as they
-// were, across a restart too, and the stop or the close can be asked again. What the end
-// ends outside the machine follows its record (retire, releaseMade).
+// once it is allowed (ended), kind saying which (endKind): a stop records what that process ended
+// under the stop's own cause, and a close records nothing, since it ends the claim's work on
+// purpose. The release comes first: one the runtime refuses returns its refusal and writes nothing,
+// so the claim, its row, its registration, the tree's cleanup reservation and the process it could
+// not release stand as they were, across a restart too, and the stop or the close can be asked
+// again. What the end ends outside the machine follows its record, the clean stop of the released
+// process's Envoy session among it (ended, stopMade).
 //
 // A close or a stop of a claim whose session is already ended is that same end again: the release
 // is the runtime's own no-op over objects it has let go, and the write leaves the claim as it
-// stands, queued with its session. Before the claim words were taken out, the state retired made
-// the second one nothing at all.
-func (m *Machine) end(ctx context.Context, cause string) error {
+// stands, queued with its session.
+func (m *Machine) end(ctx context.Context, kind endKind) error {
 	if err := m.release(ctx); err != nil {
 		return err
 	}
-	return m.retire(ctx, cause, releaseMade)
+	return m.ended(ctx, kind, stopMade)
 }
 
 func deliverLater(m *Machine, ctx context.Context, ev Event) error {
@@ -4043,21 +4036,17 @@ func failSessionConflict(m *Machine, ctx context.Context, ev Event) error {
 	return m.fail(ctx, CauseLaunchRefused, ev.(SessionConflict).Reason)
 }
 
-// exit is the agent reporting its own end. A worker's or sub-architect's claim ends with it and is
-// retired, and released once the retirement is written (retire, releaseOwed). The tree's root
-// architect's exit ends its session, kept and queued (ended), which retires its phase's unconfirmed
-// task, and the runtime releases its process once the end is written, as a worker's is released,
-// with the clean stop of its Envoy session after that release (releaseAfter). The agent has ended
-// either way, so a runtime that cannot release its process once the claim's record is written is
-// logged and the claim moves all the same (stopRecorded): a finished agent's claim never stays
-// live, its secret still authenticating. Neither records what it ended (noEnd), since the exit is
-// the agent's own end of its work.
+// exit is the agent reporting its own end, a tree root's architect's as any worker's: its session
+// ends, kept and queued (ended), and the runtime releases its claim once the end is written, with
+// the clean stop of its Envoy session after that release (releaseAfter). The agent has ended, so a
+// runtime that cannot release its process once the claim's record is written is logged and the
+// claim moves all the same (stopRecorded): a finished agent's claim never stays live, its secret
+// still authenticating. The end records nothing of what it ended, since the exit is the agent's
+// own end of its work, and a worker's exit keeps the task of its phase where the root's retires it
+// (exitEnd, endKeepsTask).
 func exit(m *Machine, ctx context.Context, ev Event) error {
 	m.log.Info("supervise: the agent reported its exit", "reason", ev.(RequestExit).Reason)
-	if m.claim.treeRoot() {
-		return m.ended(ctx, noEnd, releaseAfter)
-	}
-	return m.retire(ctx, noEnd, releaseOwed)
+	return m.ended(ctx, exitEnd, releaseAfter)
 }
 
 // openPodUpdate records this claim's update round (PodUpdateOpen). The daemon's sweep posts the
@@ -4165,17 +4154,6 @@ func updateRoundOf(id string) (string, bool) {
 	return rest[:cut], true
 }
 
-// dropsUpdateTask is whether the claim's pending delivery is the ask of the round the claim
-// records now that no turn has confirmed: the one delivery a round leaving the claim takes
-// back. It is a question of its own, apart from the drop, for the claim that ends in the same
-// step: the retirement reads it, clears the round's fields and then writes the claim and the
-// delete together, where a drop made first would store an ended claim that still records its
-// round (machine.go's retire).
-func (m *Machine) dropsUpdateTask() bool {
-	p := m.claim.Pending
-	return updatesRound(p, m.claim.UpdateRound) && p.ConfirmedAt.IsZero()
-}
-
 // dropUpdateTask retires an ask of this claim's round that an older daemon queued as a task and
 // that no turn has confirmed. This daemon queues no such task and sends none (sendPending drops
 // it), but a claim it restored from the store can hold one, and a round leaving the claim takes
@@ -4186,8 +4164,8 @@ func (m *Machine) dropsUpdateTask() bool {
 // confirmed is left where it is: that turn is the worker's, and its end retires the delivery
 // (settle). Every end of a round for this claim runs it — the sweep's (endPodUpdate,
 // leaveRound), the round a new one replaces (openPodUpdate), and the registration's
-// (endCurrentPluginRound). The claim's own retirement makes the same drop in its one write
-// instead (machine.go's retire).
+// (endCurrentPluginRound) — and nothing else does: an end of the claim's session leaves the round
+// and its ask to the round's end (ended).
 //
 // The mark a restart armed for that ask goes in the same step, here rather than in each caller
 // (answerAskFirstAfterDrop): left armed, it would make the claim's next task the running turn's,
@@ -4195,7 +4173,7 @@ func (m *Machine) dropsUpdateTask() bool {
 // is answered whether or not this drop took a task back: the question is the pending delivery's,
 // and a claim that still holds one is answered nothing there.
 func (m *Machine) dropUpdateTask(ctx context.Context) error {
-	if m.dropsUpdateTask() {
+	if p := m.claim.Pending; updatesRound(p, m.claim.UpdateRound) && p.ConfirmedAt.IsZero() {
 		m.log.Info("supervise: the update round is over for this claim; the ask an older daemon queued as a task and nothing read is taken back",
 			"round", m.claim.UpdateRound, "delivery", m.claim.Pending.ID)
 		if err := m.retirePending(ctx); err != nil {
@@ -4211,7 +4189,7 @@ func (m *Machine) dropUpdateTask(ctx context.Context) error {
 //
 // A claim in no round ends nothing. The sweep posts the end from what it read at the start of a
 // tick, so a claim whose round ended in between — this same post at an earlier tick, a round the
-// registration ended (endCurrentPluginRound), a round cleared by a retirement — is posted an end
+// registration ended (endCurrentPluginRound) — is posted an end
 // for a round that is already over, and ending whichever round it stands in now would end a
 // round nobody has weighed.
 //
@@ -4292,12 +4270,12 @@ func (m *Machine) endCurrentPluginRound(ctx context.Context) error {
 }
 
 // clearUpdate drops every field an update round writes, which is what a round leaving this claim
-// means: the round the sweep ends (endPodUpdate), the round a new one replaces, whose fields are
-// each the earlier round's (openPodUpdate), and the round in which a claim's session ends (retire).
+// means: the round the sweep ends (endPodUpdate), and the round a new one replaces, whose fields
+// are each the earlier round's (openPodUpdate).
 //
 // It is the one place the round a claim left goes too (UpdateLeftRound): the end of the round is
-// the only thing that may forget any part of it, and a relaunch, a suspension, a letGo and a
-// restart each leave it exactly as it is.
+// the only thing that may forget any part of it, and a relaunch, an end of the session, a letGo
+// and a restart each leave it exactly as it is.
 func (m *Machine) clearUpdate() {
 	m.claim.UpdateRound, m.claim.UpdateReasons, m.claim.UpdateHead = "", "", ""
 	m.claim.UpdateRepository = ghrepo.Repository{}

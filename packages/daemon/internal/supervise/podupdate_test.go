@@ -935,15 +935,20 @@ func TestPodUpdateSignalIsFenced(t *testing.T) {
 	}
 }
 
-// A claim that retires while a round is open leaves no round behind: a worker that finished its
-// phase and exited, and a claim the workflow stopped, each take their round with them. A round
-// left recorded on a retired claim outlives the pod it was opened over, and the daemon's sweep
-// reads it against the pod that replaced it at every tick it runs.
-func TestPodUpdateARetiredClaimLeavesNoRoundBehind(t *testing.T) {
+// A claim whose session ends while a round is open keeps the round, its answer with it, until the
+// round's end: a worker that finished its phase and exited, a claim the workflow stopped, and one
+// the daemon ended each leave the claim queued in the round. Only the round's end forgets any part
+// of it (clearUpdate); the round passes over the queued claim (Claim.PassedOverByRound), and the
+// sweep posts its end to every member whatever its state, which clears it, in the store too.
+//
+// The control is the daemon's end, which kept the round before the stop and the exit were made
+// the same end (ended); each of those cleared it.
+func TestPodUpdateAClaimWhoseSessionEndsKeepsItsRoundUntilTheRoundEnds(t *testing.T) {
 	t.Parallel()
-	for name, retire := range map[string]func(*harness){
+	for name, end := range map[string]func(*harness){
 		"the agent reports its exit": func(h *harness) { h.exit() },
 		"the workflow stops it":      func(h *harness) { h.must(RequestStop{Claim: h.token, By: AskedByOperator}) },
+		"the daemon ends it":         func(h *harness) { h.must(RequestEnd{Claim: h.token, Reason: "the issue left the workflow"}) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := updateHarness(t, PodUpdateContract)
@@ -952,16 +957,24 @@ func TestPodUpdateARetiredClaimLeavesNoRoundBehind(t *testing.T) {
 			h.signalUpdate("c0ffee")
 			h.wantRound(testRound)
 
-			retire(h)
+			end(h)
 
 			h.wantState(StateQueued)
-			c := h.wantRound("")
-			if c.UpdateSignalledAt != nil || c.UpdateHead != "" || c.UpdateOpenedAt != nil ||
-				c.UpdateTaskedAt != nil || c.UpdateReasons != "" {
-				t.Errorf("retired claim = %+v, want every update field cleared with the round", c)
+			if c := h.wantRound(testRound); c.UpdateSignalledAt == nil || c.UpdateHead != "c0ffee" {
+				t.Errorf("the ended claim = %+v, want the round kept with its answer", c)
 			}
-			stored := h.store.load(h.token)
-			if stored.UpdateRound != "" || stored.UpdateSignalledAt != nil || stored.UpdateHead != "" {
+			if stored := h.store.load(h.token); stored.UpdateRound != testRound || stored.UpdateSignalledAt == nil {
+				t.Errorf("stored claim = %+v, want the round kept with its answer in the store too", stored)
+			}
+
+			h.must(PodUpdateEnded{Claim: h.token, Round: testRound})
+
+			h.wantState(StateQueued)
+			if c := h.wantRound(""); c.UpdateSignalledAt != nil || c.UpdateHead != "" || c.UpdateOpenedAt != nil ||
+				c.UpdateTaskedAt != nil || c.UpdateReasons != "" {
+				t.Errorf("the claim after the round's end = %+v, want every update field cleared with the round", c)
+			}
+			if stored := h.store.load(h.token); stored.UpdateRound != "" || stored.UpdateSignalledAt != nil || stored.UpdateHead != "" {
 				t.Errorf("stored claim = %+v, want the round cleared in the store too", stored)
 			}
 		})

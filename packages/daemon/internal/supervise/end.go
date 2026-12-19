@@ -128,35 +128,61 @@ func (m *Machine) startCutShort() bool {
 // same row would (rebuild). A claim that records no process has nothing to stop.
 func (m *Machine) endNow(ctx context.Context) error {
 	if m.claim.Locator == nil {
-		return m.ended(ctx, endEnded, stopOwed)
+		return m.ended(ctx, daemonEnd, stopOwed)
 	}
 	if err := m.makeStop(ctx, processStop{loc: cloneLocator(m.claim.Locator)}); err != nil {
 		return fmt.Errorf("end %s: %w", m.claim.Token, err)
 	}
-	return m.ended(ctx, endEnded, stopMade)
+	return m.ended(ctx, daemonEnd, stopMade)
 }
 
-// ended leaves the claim queued with its session kept, the process it ends let go (letGo) and
-// what that process ended recorded under cause. The end is written first, and only once that
-// write has landed or failed owed does what it ends outside the machine follow (afterRecord): the
-// process's capability revoked, its session's registration stopped, and, as stops says, the
-// runtime's stop of the process the claim recorded (Runtime.Suspend of the locator read before
-// letGo cleared it) and the clean stop of its Envoy session once that stop has returned
-// (sessionGone). endNow made the runtime's stop before the record (stopMade), so only the clean
-// stop follows it. Every other end that lets a process go — one over a process found gone, a
-// relaunch the tree's lifecycle refuses, a root's exit — stops or releases it after the record, best effort:
-// a stop the runtime refuses then is logged at Error and recorded as a process possibly running
-// (stopUnconfirmed), the end stands, and no clean stop follows it (stopRecorded). An end over a
-// process a report found gone holds that clean stop for the record itself, ahead of the runtime's
-// stop and whatever that stop answers (stopSent, endOverADeadProcess). An end the store refuses
-// acts on none of it: the claim is built again over its row, and the decision answers the
-// refusal. A claim that records no process has nothing to stop, and revokes and stops what the
-// let-go leaves.
+// ended ends the claim's session: the process it ends is let go (letGo) and what that process
+// ended recorded under the cause kind names, the recorded session kept, and the claim left queued
+// for whatever start its desired state queues next. It is the one end of a session, whoever asks
+// it: the daemon's end and a project pause's (endNow), an end over a process a report found gone
+// (endOverADeadProcess), a relaunch the tree's lifecycle refuses, a start whose work the issue
+// left (startLeft), a stop and every close (end), and the agent's own exit (exit), a tree root's
+// architect's as any worker's. kind is who ends the session (endKind), which names the cause and
+// decides whether the end keeps the claim's phase task (endKeepsTask).
+//
+// The end is written first, and only once that write has landed or failed owed does what it ends
+// outside the machine follow (afterRecord): the process's capability revoked, its session's
+// registration stopped, and, as stops says, the runtime's act on the process the claim recorded
+// (the locator read before letGo cleared it) and the clean stop of its Envoy session once that act
+// has returned (sessionGone). A decision that made the runtime's act before the record (stopMade:
+// endNow's stop, end's release) leaves only the clean stop to follow it. Every other end stops or
+// releases the process after the record, best effort: an act the runtime refuses then is logged at
+// Error and recorded as a process possibly running (stopUnconfirmed), the end stands, and no clean
+// stop follows it (stopRecorded). An end over a process a report found gone holds that clean stop
+// for the record itself, ahead of the runtime's stop and whatever that stop answers (stopSent,
+// endOverADeadProcess). An end the store refuses acts on none of it: the claim is built again over
+// its row, and the decision answers the refusal. A claim that records no process has nothing to
+// stop, and revokes and stops what the let-go leaves; an exit releases its claim all the same
+// (releaseAfter).
+//
+// What the end leaves of the claim is what the store's write leaves of its row, so memory holds
+// what the row holds:
+//
+//   - The move into queued from another state ends the message mark, which the store's write
+//     clears (store.PutClaim): the start that brings the claim back marks afresh. A claim already
+//     queued keeps its mark, as its row does.
+//   - The phase task the end finds the claim holding is kept or retired by who ends the session
+//     (endKeepsTask): one the end retires is retired after it by settle (Machine.endRetires), as a
+//     build from the stored claim retires it (endRetiresOf), so the next start of the claim is
+//     handed the task its start brings, never the old one.
+//   - The update round stays: only the round's end forgets any part of it (clearUpdate). The round
+//     passes over a claim whose session ended (Claim.PassedOverByRound), and its end reads the
+//     claim's part in it (UpdateLeftRound, the answer) for the work its pod took.
+//   - The sign-off mark stays: a pause's start carries it on to the launch the pause stopped, and
+//     only a failure or a start whose work the issue left ends it (Claim.SignOffMarked).
+//   - A queued restart is spent with the process the end lets go: the claim is queued for the
+//     desired state's next start, which dates its own launch.
 //
 // A launch its issue pod's gate holds leaves the gate as this end's at the end of the decision,
 // so the start the gate grants next names an end as what ended its wait (endPodPark,
 // podEnded).
-func (m *Machine) ended(ctx context.Context, cause string, stops endStops) error {
+func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error {
+	cause := kind.cause()
 	loc, session, file := cloneLocator(m.claim.Locator), m.claim.Session, m.claim.SessionFile
 	after := m.letGo(ctx, cause)
 	if loc != nil || stops == releaseAfter {
@@ -166,13 +192,14 @@ func (m *Machine) ended(ctx context.Context, cause string, stops endStops) error
 		}
 		after.stops = []processStop{s}
 	}
-	// An end spends a queued restart with the process it lets go, as a stop does: the claim is
-	// queued for the desired state's next start, which dates its own launch.
 	if !m.launchMet() {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
 	}
+	if m.claim.State != StateQueued {
+		m.claim.MessageMarkAt = time.Time{}
+	}
 	m.claim.State = StateQueued
-	if p := m.claim.Pending; p != nil && p.Phase != "" {
+	if p := m.claim.Pending; p != nil && p.Phase != "" && !m.endKeepsTask(kind) {
 		m.endRetires = p.ID
 	}
 	m.awaitRecord(after)
@@ -183,26 +210,80 @@ func (m *Machine) ended(ctx context.Context, cause string, stops endStops) error
 	return nil
 }
 
-// endStops is what an end that lets its claim's process go owes that process once the end's
-// record is written (ended): the runtime's stop, and the clean stop of the process's Envoy
-// session once that stop has returned (sessionGone).
+// endKind is who ends the claim's session (ended). It names the cause what the ended process was
+// doing is recorded under (cause, endedwork.go), and it decides whether the end keeps the task of
+// the claim's phase it finds the claim holding (endKeepsTask).
+type endKind int
+
+const (
+	// daemonEnd is an end the daemon makes on its own: its end of the session and a project
+	// pause's (endNow), an end over a process a report found gone (endOverADeadProcess), a
+	// relaunch the tree's lifecycle refuses (relaunchRefused) and a start whose work the issue
+	// left (startLeft). Its cause is endEnded.
+	daemonEnd endKind = iota
+	// stopEnd is an asker's stop (stop): the operator's, the controller's or the daemon's
+	// RequestStop. Its cause is the stop's own, endStopped.
+	stopEnd
+	// closeEnd is a close: the workflow's of the tree or of an issue, the operator's, and the
+	// spawn's retire of a claim it stored but did not launch (end). Its cause is noEnd: a close
+	// ends the claim's work on purpose, so a record left on it would tell a later start of the
+	// claim that work it ended on purpose was lost.
+	closeEnd
+	// exitEnd is the agent's own exit (exit). Its cause is noEnd, as a close's is: the exit is the
+	// agent's own end of its work.
+	exitEnd
+)
+
+// cause is the cause an end of kind records what its process ended under (letGo).
+func (k endKind) cause() string {
+	switch k {
+	case stopEnd:
+		return endStopped
+	case closeEnd, exitEnd:
+		return noEnd
+	}
+	return endEnded
+}
+
+// endKeepsTask is whether an end of kind keeps the task of the claim's phase it finds the claim
+// holding, for the start that brings the claim back, rather than retiring it after the end
+// (Machine.endRetires). A worker's stop keeps it, so the operator's retry sends it, the task the
+// provider-error ladder kept among them (R3, scripts/e2e/provider-error-retry.sh); a worker's exit
+// keeps it, so the worker started again is sent it again; and every close keeps it, so the start
+// of the tree's re-admission gives the claim that task once. A tree root's stop and exit end the
+// root's phase, and every end the daemon makes on its own ends the claim's: each of those retires
+// it, so the next start is handed the task its start brings, never the finished one
+// (TestEveryEndOfASessionKeepsOrRetiresThePhaseTaskByWhoEndsIt).
+func (m *Machine) endKeepsTask(kind endKind) bool {
+	switch kind {
+	case closeEnd:
+		return true
+	case stopEnd, exitEnd:
+		return !m.claim.treeRoot()
+	}
+	return false
+}
+
+// endStops is the runtime's act an end owes the process it lets go once the end's record is
+// written (ended): a stop or a release, and the clean stop of the process's Envoy session once that
+// act has returned (sessionGone).
 type endStops int
 
 const (
 	// stopOwed owes both: the decision has stopped nothing and sent nothing, and its stop is best
-	// effort (a relaunch the tree's lifecycle refuses).
+	// effort (a relaunch the tree's lifecycle refuses, a start whose work the issue left).
 	stopOwed endStops = iota
 	// stopSent owes the runtime's stop alone: the decision letting the process go sends the clean
 	// stop itself, for a process a report found gone (endOverADeadProcess, ahead of this stop
 	// among the acts that wait for the record).
 	stopSent
-	// stopMade owes the clean stop alone: the decision made the runtime's stop before the record,
-	// and a stop the runtime refused ended the decision there (endNow).
+	// stopMade owes the clean stop alone: the decision made the runtime's act before the record —
+	// endNow's stop, end's release — and an act the runtime refused ended the decision there.
 	stopMade
 	// releaseAfter owes the runtime's release of the claim, in place of the stop, and the clean
-	// stop of its Envoy session once that release has returned: the root's exit, which releases its
-	// claim as a worker's exit does. It is owed whether or not the claim records a process, since a
-	// release ends at the runtime what it holds for a claim that records none (Runtime.Release).
+	// stop of its Envoy session once that release has returned: the agent's own exit (exit). It is
+	// owed whether or not the claim records a process, since a release ends at the runtime what it
+	// holds for a claim that records none (Runtime.Release).
 	releaseAfter
 )
 
@@ -255,7 +336,7 @@ func (m *Machine) endOverADeadProcess(ctx context.Context) error {
 	m.recordEnd(ctx, endDied(m.goneDeath), m.goneDeath.Cause.Kind, false, false, false)
 	m.awaitRecord(afterRecord{stops: []processStop{{loc: cloneLocator(m.claim.Locator), made: true,
 		session: m.claim.Session, sessionFile: m.claim.SessionFile}}})
-	return m.ended(ctx, endEnded, stopSent)
+	return m.ended(ctx, daemonEnd, stopSent)
 }
 
 // freshSessionOf is an asker's fresh session of an agent (RequestFreshSession), one decision

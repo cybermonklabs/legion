@@ -489,9 +489,10 @@ func (s *memStore) PutClaim(_ context.Context, c Claim) error {
 		c.ActivityKinds, c.ActivityNextReminderAt = slices.Clone(held.ActivityKinds), held.ActivityNextReminderAt
 	}
 	// So is the message mark the store's own (markMessage), which a write never sets, as the store's
-	// putClaim keeps it.
+	// putClaim keeps it, but for the move into queued from another state, which clears it: the
+	// claim's session ended (store.PutClaim's message_mark_at).
 	c.MessageMarkAt = time.Time{}
-	if stored {
+	if stored && (c.State != StateQueued || held.State == StateQueued) {
 		c.MessageMarkAt = held.MessageMarkAt
 	}
 	s.claims[c.Token] = c

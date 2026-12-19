@@ -3,6 +3,7 @@ package supervise
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -205,6 +206,71 @@ func TestARootsExitEndsItsSessionAndLeavesItQueued(t *testing.T) {
 	h.m.Wait()
 	h.wantCalls("Suspend", stops)
 	h.wantCalls("Release", releases+1)
+}
+
+// Every end of a claim's session leaves the claim's message mark in memory as the store's write
+// leaves it in the row (store.PutClaim): the move into queued from another state clears it, since
+// the start that brings the claim back marks afresh, and a claim already queued keeps it. Each row
+// marks the claim for a waiting message, ends its session one way, and reads the claim against its
+// stored row; the mark standing before the end is the control that the row has a mark to lose.
+//
+// The fault it catches: an end that keeps the mark in memory where the store's write clears it, so
+// the claim's next wake waits in the message queue until a restart reads the row, and an end that
+// clears it in memory where the store keeps it.
+func TestEveryEndOfASessionLeavesTheMessageMarkAsTheStoreDoes(t *testing.T) {
+	t.Parallel()
+	daemonsEnd := func(h *harness) { h.must(RequestEnd{Claim: h.token, Reason: "the issue left the workflow"}) }
+	operatorStop := func(h *harness) { h.must(RequestStop{Claim: h.token, By: AskedByOperator}) }
+	ownExit := func(h *harness) { h.exit() }
+	issueClose := func(h *harness) { h.must(RequestIssueClose{Claim: h.token}) }
+	for _, row := range []struct {
+		name string
+		root bool
+		// queued is whether an end has already ended the claim's session when the row's end comes.
+		queued bool
+		end    func(h *harness)
+	}{
+		{name: "the daemon's end", end: daemonsEnd},
+		{name: "a worker's stop", end: operatorStop},
+		{name: "the root's stop", root: true, end: operatorStop},
+		{name: "a worker's exit", end: ownExit},
+		{name: "the root's exit", root: true, end: ownExit},
+		{name: "the close of an issue", end: issueClose},
+		{name: "the daemon's end of a claim already queued", queued: true, end: daemonsEnd},
+		{name: "the close of a claim already queued", queued: true, end: issueClose},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := queuedClaim()
+			if row.root {
+				c = rootClaim()
+			}
+			h := newHarnessOf(t, c)
+			if row.queued {
+				endedSession(h)
+			} else {
+				h.reach(StateIdle)
+			}
+			h.clock.Advance(time.Second)
+			mark := h.clock.Now()
+			h.markMessage(h.m, mark)
+			if c := h.claim(); !c.MessageMarked() || !c.MessageMarkAt.Equal(mark) {
+				t.Fatalf("control: the claim holds message mark %s, standing %t; want %s standing", c.MessageMarkAt, c.MessageMarked(), mark)
+			}
+
+			row.end(h)
+
+			h.wantState(StateQueued)
+			want := time.Time{}
+			if row.queued {
+				want = mark
+			}
+			got, stored := h.claim().MessageMarkAt, h.store.load(h.token).MessageMarkAt
+			if !got.Equal(stored) || !got.Equal(want) {
+				t.Fatalf("after the end the claim holds message mark %s and its row %s; want both %s", got, stored, want)
+			}
+		})
+	}
 }
 
 // A queued claim names no unfinished launch, whatever it records: its session was ended or it never
