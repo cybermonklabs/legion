@@ -10,7 +10,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/me/agent-tokens", Auth: authAny, Versions: onlyV2,
 		Read: declaredRead("GET /api/v1/me/agent-tokens"),
-		Description: "The caller's personal agent tokens, newest first: " +
+		Description: "The caller's personal agent tokens, newest first, each with its expires_at: " +
 			"a revoked token stays listed with its revoked_at; a read-only token lists read. Needs the person scope. " +
 			"limit 1 to 200 (default 50) and offset; {items, total, limit, offset}.",
 		Handler:  s.listAgentTokensV2,
