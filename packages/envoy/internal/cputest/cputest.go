@@ -3,11 +3,9 @@
 // that out. A busy machine can still slow CPU work through shared caches and clock frequency,
 // so growth comparisons sample each side more than once.
 //
-// The remaining callers time pmdoc's growth rows, the API's pathological-search saves and
-// plain-form judgment bound, and specgraph's linear-time rows. OnThread counts the OS thread
-// a call runs on; MeasureThread resolves short calls and Growth compares two input sizes.
-// This is an ordinary package because Go cannot share test-only code across packages
-// (see internal/stacktest's identical reasoning).
+// OnThread counts the OS thread a call runs on; MeasureThread resolves short calls and Growth
+// compares two input sizes. This is an ordinary package because Go cannot share test-only code
+// across packages (see internal/stacktest's identical reasoning).
 package cputest
 
 import (
@@ -40,18 +38,18 @@ func OnThread(op func()) time.Duration {
 var threadResolution = sync.OnceValue(func() time.Duration {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	return smallestStep(thread)
+	return smallestStep()
 })
 
-// smallestStep is the fewest nanoseconds between two readings of clock that differ, over
-// resolutionSamples spins.
-func smallestStep(clock func() time.Duration) time.Duration {
+// smallestStep is the fewest nanoseconds between two readings of the thread clock that differ,
+// over resolutionSamples spins, on the thread its caller locks the calling goroutine to.
+func smallestStep() time.Duration {
 	var step time.Duration
 	for range resolutionSamples {
-		start := clock()
-		next := clock()
+		start := thread()
+		next := thread()
 		for next == start {
-			next = clock()
+			next = thread()
 		}
 		if step == 0 || next-start < step {
 			step = next - start
@@ -60,9 +58,9 @@ func smallestStep(clock func() time.Duration) time.Duration {
 	return step
 }
 
-// resolutionSamples is how many changes of a clock smallestStep waits for. A sample that also
-// counts another goroutine's CPU time reads a larger step, never a smaller one, so the smallest
-// of a few is the clock's own step.
+// resolutionSamples is how many changes of the thread clock smallestStep waits for. A sample whose
+// thread is charged for more than one step between its two readings reads a larger step, never a
+// smaller one, so the smallest of a few is the clock's own step.
 const resolutionSamples = 5
 
 // windowSteps is how many steps of the thread clock's resolution a timed window must last before
