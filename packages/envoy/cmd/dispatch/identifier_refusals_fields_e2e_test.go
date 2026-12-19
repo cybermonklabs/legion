@@ -573,7 +573,7 @@ func fieldRowBuildArtifactUpload(t *testing.T, env *identifierCaseEnv, entry ide
 		Credential:           credPersonalPerson,
 		IdempotencyKey:       fieldRowIdemKey(entry, form, env.Seq),
 		SideTokens:           fieldRowSideTokens(entry.Field, form, left, right),
-		ExtraTables:          []string{"artifacts", "artifact_versions"},
+		ExtraTables:          []string{"artifacts", "artifact_versions", "artifact_version_counts"},
 		ExpectWarning:        fieldRowIsLoneCRForm(form),
 		ExpectedWarningRoute: "POST " + entry.Pattern,
 		ExpectedWarningField: "name",

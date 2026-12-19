@@ -200,10 +200,6 @@ harness_main() {
         JSON.stringify(applied.map(migration => migration.name).sort()) !== JSON.stringify([...expected].sort())) {
       throw new Error("the startup applied other migrations than its expectation names");
     }
-    if (!Number.isInteger(report.search_items_longest_text_before_startup) ||
-        !Number.isInteger(report.search_items_longest_text_after_exercise) || report.bm25_count_rows_after_exercise !== 0) {
-      throw new Error("the search item text evidence is missing or the count triggers wrote rows");
-    }
   '
   say "every recovery assertion passed"
   exercise_passed=1

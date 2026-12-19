@@ -627,7 +627,8 @@ type identifierInventoryCompat struct {
 }
 
 type identifierInventoryOrdinary struct {
-	Status int `json:"status"`
+	Status int    `json:"status"`
+	Code   string `json:"code"`
 }
 
 type identifierInventoryEntry struct {
@@ -669,12 +670,30 @@ type identifierInventoryFile struct {
 	Entries []identifierInventoryEntry `json:"entries"`
 }
 
+// The classes of an inventory entry, which the inventory's provenanceLegend defines.
+const (
+	entryClassRefuses      = "refuses"
+	entryClassCompat       = "compat"
+	entryClassReads        = "reads"
+	entryClassUnreadAtBase = "unread-at-base"
+)
+
+// knownIdentifierEntryClasses is every class the harness reads; an entry of any other class, the
+// empty one included, registers no form.
+var knownIdentifierEntryClasses = []string{entryClassRefuses, entryClassCompat, entryClassReads, entryClassUnreadAtBase}
+
+// identifierLoneCRForms are the forms that send the entry's field with a lone CR in it.
+var identifierLoneCRForms = []string{"leading", "interior", "trailing", "only"}
+
 type identifierFormClass string
 
 const (
-	formClassControl     identifierFormClass = "control"
-	formClassCompat      identifierFormClass = "compat"
-	formClassAnsweredBy  identifierFormClass = "answered-by"
+	formClassControl    identifierFormClass = "control"
+	formClassCompat     identifierFormClass = "compat"
+	formClassAnsweredBy identifierFormClass = "answered-by"
+	// formClassOrdinary is the ordinary form's class, and the class of each lone-CR form of an
+	// unread-at-base entry, whose field no build reads: each build answers such a form as it
+	// answers the ordinary form.
 	formClassOrdinary    identifierFormClass = "ordinary"
 	formClassLineEndings identifierFormClass = "line-endings"
 )
@@ -713,12 +732,25 @@ func classifyIdentifierForm(entry identifierInventoryEntry, byID map[string]iden
 	if entry.Unreachable {
 		return identifierFormSpec{}, fmt.Errorf("entry %s is marked unreachable (%s) and must not register request forms", entry.ID, entry.NoControl)
 	}
+	if !slices.Contains(knownIdentifierEntryClasses, entry.Class) {
+		return identifierFormSpec{}, fmt.Errorf("entry %s: class %q is none of %q, so the harness cannot tell what any build answers its forms", entry.ID, entry.Class, knownIdentifierEntryClasses)
+	}
 	canonical := form
 	if form == "lone-cr" {
 		if entry.Control == nil || entry.Control.Form == "" {
 			return identifierFormSpec{}, fmt.Errorf("entry %s has no control.form for legacy alias %q", entry.ID, form)
 		}
 		canonical = entry.Control.Form
+	}
+
+	if entry.Class == entryClassUnreadAtBase && slices.Contains(identifierLoneCRForms, canonical) {
+		return identifierFormSpec{
+			Form:          form,
+			CanonicalForm: canonical,
+			Class:         formClassOrdinary,
+			WarningStatus: entry.Ordinary.Status,
+			HeadStatus:    entry.Ordinary.Status,
+		}, nil
 	}
 
 	if entry.Control != nil && (slices.Contains(entry.Control.Forms, canonical) || (len(entry.Control.Forms) == 0 && entry.Control.Form == canonical)) {
@@ -813,6 +845,11 @@ func requiredFormsForEntry(entry identifierInventoryEntry) []string {
 	}
 	for _, c := range entry.Compat {
 		add(c.Form)
+	}
+	if entry.Class == entryClassUnreadAtBase {
+		for _, f := range identifierLoneCRForms {
+			add(f)
+		}
 	}
 	if len(entry.AnsweredBy) > 0 {
 		keys := make([]string, 0, len(entry.AnsweredBy))
@@ -1252,6 +1289,38 @@ func TestIdentifierRefusalParsersReadCapturedOutput(t *testing.T) {
 		wantReq := []string{"leading", "trailing", "only", "interior", "ordinary", "lf", "crlf"}
 		if !slices.Equal(gotReq, wantReq) {
 			t.Fatalf("requiredFormsForEntry=%v, want %v", gotReq, wantReq)
+		}
+	})
+
+	// Each lone-CR form of an unread-at-base entry is a case of its own held to the ordinary status
+	// on B and H, so a head that refuses one fails it; an entry of a class the harness does not know
+	// registers no form.
+	t.Run("unread-at-base-and-unknown-class-classification", func(t *testing.T) {
+		var entry identifierInventoryEntry
+		raw := `{"id":"r01-delete-unread","method":"DELETE","field":"actor.id","class":"unread-at-base","status":204,"code":"","control":null,"noControl":"B reads no body actor on this route.","compat":[],"answeredBy":{},"ordinary":{"status":204}}`
+		if err := json.Unmarshal([]byte(raw), &entry); err != nil {
+			t.Fatal(err)
+		}
+		byID := map[string]identifierInventoryEntry{entry.ID: entry}
+		for _, form := range identifierLoneCRForms {
+			spec, err := classifyIdentifierForm(entry, byID, form)
+			if err != nil || spec.Class != formClassOrdinary || spec.CanonicalForm != form || spec.WarningStatus != http.StatusNoContent || spec.HeadStatus != http.StatusNoContent || spec.HeadCode != "" {
+				t.Errorf("unread-at-base form %s: err=%v spec=%+v, want an ordinary case answered 204 on every build", form, err, spec)
+			}
+		}
+		if _, err := classifyIdentifierForm(entry, byID, "lone-cr"); err == nil {
+			t.Error("an unread-at-base entry has no control form for the lone-cr alias to name")
+		}
+		wantReq := []string{"leading", "interior", "trailing", "only", "ordinary", "lf", "crlf"}
+		if got := requiredFormsForEntry(entry); !slices.Equal(got, wantReq) {
+			t.Errorf("requiredFormsForEntry=%v, want %v", got, wantReq)
+		}
+		for _, class := range []string{"refused-later", ""} {
+			unknown := entry
+			unknown.Class = class
+			if _, err := classifyIdentifierForm(unknown, byID, "ordinary"); err == nil || !strings.Contains(err.Error(), strconv.Quote(class)) {
+				t.Errorf("class %q: err=%v, want the class named", class, err)
+			}
 		}
 	})
 

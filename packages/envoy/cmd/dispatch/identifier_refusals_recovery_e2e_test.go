@@ -172,31 +172,28 @@ type recoveryCompDigest struct {
 }
 
 type recoveryEvidenceReport struct {
-	Role                       string                  `json:"role"`
-	TargetLabel                string                  `json:"target_label"`
-	RehearsalNotice            string                  `json:"rehearsal_notice,omitempty"`
-	RecoveryImage              string                  `json:"recovery_image"`
-	RecoveryIndexDigest        string                  `json:"recovery_index_digest,omitempty"`
-	RecoveryCommit             string                  `json:"recovery_commit"`
-	WarningCommit              string                  `json:"warning_commit"`
-	HeadCommit                 string                  `json:"head_commit"`
-	VersionsExitCode           int                     `json:"versions_exit_code"`
-	VersionsOutputSHA256       string                  `json:"versions_output_sha256"`
-	HealthzCommit              string                  `json:"healthz_commit"`
-	HealthzSchemaVersion       int64                   `json:"healthz_schema_version"`
-	SidecarStarts              int                     `json:"sidecar_starts"`
-	StartupStateSHA256         string                  `json:"startup_state_sha256"`
-	StartupUnchanged           bool                    `json:"startup_unchanged"`
-	StartupMigrations          []string                `json:"startup_migrations"`
-	RecoveryOnlyTables         []string                `json:"recovery_only_tables"`
-	SearchTextBeforeStartup    *int64                  `json:"search_items_longest_text_before_startup"`
-	SearchTextAfterExercise    *int64                  `json:"search_items_longest_text_after_exercise"`
-	BM25CountRowsAfterExercise *int64                  `json:"bm25_count_rows_after_exercise"`
-	NegativeControlsPassed     bool                    `json:"negative_controls_passed"`
-	HistoricalIdentityExact    bool                    `json:"historical_identity_exact"`
-	RawBindingsComplete        bool                    `json:"raw_bindings_complete"`
-	Records                    []recoveryRequestRecord `json:"records"`
-	StorageDigests             map[string]string       `json:"storage_digests"`
+	Role                    string                  `json:"role"`
+	TargetLabel             string                  `json:"target_label"`
+	RehearsalNotice         string                  `json:"rehearsal_notice,omitempty"`
+	RecoveryImage           string                  `json:"recovery_image"`
+	RecoveryIndexDigest     string                  `json:"recovery_index_digest,omitempty"`
+	RecoveryCommit          string                  `json:"recovery_commit"`
+	WarningCommit           string                  `json:"warning_commit"`
+	HeadCommit              string                  `json:"head_commit"`
+	VersionsExitCode        int                     `json:"versions_exit_code"`
+	VersionsOutputSHA256    string                  `json:"versions_output_sha256"`
+	HealthzCommit           string                  `json:"healthz_commit"`
+	HealthzSchemaVersion    int64                   `json:"healthz_schema_version"`
+	SidecarStarts           int                     `json:"sidecar_starts"`
+	StartupStateSHA256      string                  `json:"startup_state_sha256"`
+	StartupUnchanged        bool                    `json:"startup_unchanged"`
+	StartupMigrations       []string                `json:"startup_migrations"`
+	RecoveryOnlyTables      []string                `json:"recovery_only_tables"`
+	NegativeControlsPassed  bool                    `json:"negative_controls_passed"`
+	HistoricalIdentityExact bool                    `json:"historical_identity_exact"`
+	RawBindingsComplete     bool                    `json:"raw_bindings_complete"`
+	Records                 []recoveryRequestRecord `json:"records"`
+	StorageDigests          map[string]string       `json:"storage_digests"`
 }
 
 func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
@@ -1055,8 +1052,8 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 						control{name: "dropped-table", table: table, after: func(t *testing.T, in startupInputs) { delete(in, table) }},
 					)
 				}
-				// The schema entries of migrations 20261213152844 and 20261215074101, which H's schema
-				// holds now as R's does, are a change of schema like any other at R's startup.
+				// The schema entries of migration 20261215074101, which H's schema holds now as R's does,
+				// are a change of schema like any other at R's startup.
 				addSchema := func(table, kind, name, definition string) func(*testing.T, startupInputs) {
 					return func(t *testing.T, in startupInputs) {
 						if in[table].schema[kind] == nil {
@@ -1066,11 +1063,6 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 					}
 				}
 				controls = append(controls,
-					control{name: "bm25-count-trigger-added", table: "search_items", after: addSchema("search_items", "trigger", "search_items_bm25_counts_insert",
-						"CREATE TRIGGER  AFTER INSERT ON public.search_items FOR EACH ROW WHEN ((octet_length(new.text) > search_items_bm25_min_bytes())) EXECUTE FUNCTION search_items_bm25_counts_write() enabled O")},
-					control{name: "referential-trigger-added", table: "search_items", after: addSchema("search_items", "trigger",
-						"search_items_bm25_counts.search_items_bm25_counts_kind_id_fkey RI_FKey_cascade_del",
-						`CREATE CONSTRAINT TRIGGER  AFTER DELETE ON public.search_items FROM search_items_bm25_counts NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION "RI_FKey_cascade_del"() enabled O`)},
 					control{name: "nullable-column-added", table: "merge_window_post_attempts", after: func(t *testing.T, in startupInputs) {
 						addSchema("merge_window_post_attempts", "column", "success_held_until", "timestamp with time zone")(t, in)
 						for i, line := range in["merge_window_post_attempts"].rows {
@@ -2367,7 +2359,7 @@ func recoveryDecisionBlocks(t *testing.T, markdown string) int {
 // decision_blocks counts the spec's blocks and whose suggestions are the related_checks row the
 // create recorded, beside the near_copy_checks row of a gate that passed, which names nothing. H
 // and R answer the issue's needs, the same list as blocked_by, and its delivery-rank revision
-// (rank_revision, from 666b4d3746, an ancestor of B b8d58194, H and R and not of W); W has neither
+// (rank_revision, from 666b4d3746, an ancestor of B 9021eea7, H and R and not of W); W has neither
 // member.
 func recoveryIssueAnswerWant(t *testing.T, pool *pgxpool.Pool, writer, project, title string) map[string]any {
 	t.Helper()
@@ -2795,7 +2787,7 @@ func recoveryAssertCountsUnchanged(t *testing.T, label string, before, after map
 	}
 }
 
-var recoveryEffectTables = []string{"artifacts", "artifact_versions", "comments", "asks", "ask_followers", "architecture_sources"}
+var recoveryEffectTables = []string{"artifacts", "artifact_versions", "artifact_version_counts", "comments", "asks", "ask_followers", "architecture_sources"}
 
 // recoveryStatusChangeTables are the tables a status change's window compares: the counts
 // recoveryCheckStatusEffects reads, the statuses and the outcome recoveryAssertStatusOutcome reads,
@@ -3693,7 +3685,7 @@ const recoveryFactsAheadCursor = "legion_observations_ahead"
 // the reach it computes stands at most (store/text_versions.go textVersionsReachMargin).
 const recoveryStartupReachMargin = time.Second
 
-// recoveryStartupLiveWindow is how recent a heartbeat keeps a registry row live (processes.go:67,
+// recoveryStartupLiveWindow is how recent a heartbeat keeps a registry row live (processes.go:70,
 // LiveWindow, at H and R). The target's Legion facts pass counts a live row of another stamped build
 // as a roll and stamps the roll row of issue_facts_cursor (legionfacts/scope.go:182-232 at R), and
 // a row the seeds' killed processes leave beats no more, so it is live for this long after its last
@@ -4402,46 +4394,48 @@ func recoveryJudgeStartup(t *testing.T, in recoveryInputs, report *recoveryEvide
 // and a request.
 const recoveryWindowSpan = time.Minute
 
-// recoveryPruneInterval is how often the registry's prune runs (processes.go:75, PruneInterval, at
-// H and R), deleting each row whose heartbeat is recoveryStartupPruneAge old (processes.go:795-830).
+// recoveryPruneInterval is how often the registry's prune runs (processes.go:78, PruneInterval, at
+// H and R), deleting each row whose heartbeat is recoveryStartupPruneAge old
+// (processes.go:833-870).
 const recoveryPruneInterval = time.Minute
 
 // recoveryOwedWork is the work a loop of H or of the recovery target takes up later from rows
 // already written, each with the count of the rows it owes: the loops that run under no lease the
 // exercise holds and come due on a clock or on a later wake, so one of them could write inside a
 // window, or at the target's startup, for work no request of that window or startup did. Before H
-// stops and before each window opens, the exercise waits until none is owed. The loops, R's and
-// the same at H:
-//   - the suggestion outcome sweep (startup_late_background.go:21, no lease) judges each event past
-//     its cursor and each suggestion not swept, once each is a minute old, in passes at least a
-//     minute apart (api/suggestion_outcomes.go:51, :245-278): every such row is owed, whatever its
-//     age, since the image's startup check refuses any change to suggestion_outcome_cursor or
-//     write_suggestions;
-//   - the edit notices sweep (startup_store_loops.go:194) sends each notice once its document has
-//     been quiet 30 s (docs/edit_notices.go:20, :142-157), appending an event;
-//   - the registry's prune (registry.go:83) deletes each row recoveryStartupPruneAge stale, with
-//     its rows of server_process_keyword_spec_vectors and the other per-process tables, once every
-//     recoveryPruneInterval: owed for a row that comes that stale within recoveryWindowSpan;
-//   - the maintenance sweep (startup_late_background.go:51, :58 at H) repairs the meaning-vector
-//     owners queued (api/maintenance.go:29-36) and sends each delivery attempt still pending
-//     (api/delivery_sweep.go owedMessageAttempt, owedCommentAttempt);
-//   - the Legion facts consumer (startup_late_background.go:32, :39 at H) reads the events,
-//     observations and delivery changes past its cursors (legionfacts/feeds.go:916-1000);
-//   - the reference excerpt reconciliation and the reference forms drain (startup_store_loops.go:173,
-//     :209) work their queues, and the compaction queue each process starts with its document service
-//     (docs/service.go:1247 at H and b8d58194, :1196 at W) compacts the documents that process wrote
-//     or read (compaction_queue.go:69), taking one off doc_compaction_owed once a compaction leaves no
-//     row above its fold point (compaction.go:303); the hourly compaction sweep
-//     (startup_store_loops.go:177) runs under document-compaction, an idle duty the exercise holds
-//     (identifierIdleDuties), so a document only it would compact stays owed;
-//   - delivery.DrainPending moves the pending changes at the target's boot (startup_database.go:99-104);
-//   - the BM25 counts fill (startup_store_loops.go:105-108) counts each long search text once its
-//     process serves, until it records its pass done (search_items_bm25_fill.done, migration
-//     20261213152844), which H's process does now that H's schema holds that migration;
-//   - at H alone, as at b8d58194, the check states settler (startup_late_background.go:28), which
-//     R has no code for, deletes each check_states_owed mark due, in a pass at most a second
-//     after the one before it (api/check_states.go:79-82, :153-191 and :948,
-//     identifierCheckStatesOwedBusy).
+// stops and before each window opens, the exercise waits until none is owed. The loops, the same
+// code at R and H, at R's lines and then H's where those differ:
+//   - the suggestion outcome sweep (startup_late_background.go:24, :26 at H, no lease) judges each
+//     event past its cursor and each suggestion not swept, once each is a minute old, in passes at
+//     least a minute apart (api/suggestion_outcomes.go:52, :246-279): every such row is owed,
+//     whatever its age, since the image's startup check refuses any change to
+//     suggestion_outcome_cursor or write_suggestions;
+//   - the edit notices sweep (startup_store_loops.go:196, :217 at H) sends each notice once its
+//     document has been quiet 30 s (docs/edit_notices.go:21, :144-159, :141-156 at H), appending
+//     an event;
+//   - the registry's prune (registry.go:83, :85 at H) deletes each row recoveryStartupPruneAge
+//     stale, with its rows of server_process_keyword_spec_vectors and the other per-process
+//     tables, once every recoveryPruneInterval: owed for a row that comes that stale within
+//     recoveryWindowSpan;
+//   - the maintenance sweep (startup_late_background.go:55, :60 at H) repairs the meaning-vector
+//     owners queued (api/maintenance.go:30-37, :30-36 at H) and sends each delivery attempt still
+//     pending (api/delivery_sweep.go owedMessageAttempt, owedCommentAttempt);
+//   - the Legion facts consumer (startup_late_background.go:36, :40 at H) reads the events,
+//     observations and delivery changes past its cursors (legionfacts/feeds.go:917-1001);
+//   - the reference excerpt reconciliation and the reference forms drain
+//     (startup_store_loops.go:171 and :211, :188 and :234 at H) work their queues, and the
+//     compaction queue each process starts with its document service (docs/service.go:1253 at R
+//     and H, :1196 at W) compacts the documents that process wrote or read
+//     (compaction_queue.go:69), taking one off doc_compaction_owed once a compaction leaves no row
+//     above its fold point (compaction.go:303); the hourly compaction sweep
+//     (startup_store_loops.go:175, :193 at H) runs under document-compaction, an idle duty the
+//     exercise holds (identifierIdleDuties), so a document only it would compact stays owed;
+//   - delivery.DrainPending moves the pending changes at the target's boot
+//     (startup_database.go:100-105, :103-109 at H);
+//   - the check states settler (startup_late_background.go:25, :28 at H), woken by each mark of
+//     check_states_owed and by each mark's due time, deletes each mark due, in passes at least a
+//     second apart (api/check_states.go:93-96, :161-178, :336-389 and :1197; :97-100, :165-182,
+//     :340-393 and :1201 at H; identifierCheckStatesOwedBusy).
 var recoveryOwedWork = []struct{ work, count string }{
 	{"events past the suggestion outcome cursor", `SELECT count(*) FROM events WHERE id > coalesce((SELECT event_id FROM suggestion_outcome_cursor), 0)`},
 	{"write_suggestions not swept", `SELECT count(*) FROM write_suggestions WHERE NOT swept`},
@@ -4463,7 +4457,6 @@ var recoveryOwedWork = []struct{ work, count string }{
 	{"refs_result_forms_owed", `SELECT count(*) FROM refs_result_forms_owed`},
 	{"refs_store_forms_owed", `SELECT count(*) FROM refs_store_forms_owed`},
 	{"delivery_changes_pending", `SELECT count(*) FROM delivery_changes_pending`},
-	{"search_items_bm25_fill not done", `SELECT count(*) FROM search_items_bm25_fill WHERE NOT done`},
 	{"check_states_owed due", `SELECT count(*) FROM check_states_owed WHERE due_at <= now()`},
 }
 
@@ -4547,18 +4540,6 @@ func recoveryAwaitNoLiveRegistryRow(t *testing.T, pool *pgxpool.Pool) {
 		live := recoveryLiveRegistryRows(registry)
 		return strings.Join(live, "; "), len(live) == 0
 	})
-}
-
-// recoveryLongestSearchText reads the length in bytes of the longest text of search_items: the
-// count triggers of migration 20261213152844, H's and the image's, write a row only for a text
-// longer than 4096.
-func recoveryLongestSearchText(t *testing.T, pool *pgxpool.Pool) *int64 {
-	t.Helper()
-	var longest int64
-	if err := pool.QueryRow(context.Background(), `SELECT coalesce(max(octet_length(text)), 0) FROM search_items`).Scan(&longest); err != nil {
-		t.Fatalf("read the longest search item text: %v", err)
-	}
-	return &longest
 }
 
 func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
@@ -5232,7 +5213,6 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 	// back: the database the recovery target's startup finds.
 	recoveryAwaitNoLiveRegistryRow(t, pool)
 	startupBefore := recoveryReadStartupSnapshot(t, pool, "before "+in.targetLabel()+" starts")
-	report.SearchTextBeforeStartup = recoveryLongestSearchText(t, pool)
 
 	recording.target(in.targetLabel(), "recovery")
 	versionsRC, versionsOut, health, starts := recoveryStartSidecarAndCheckVersions(t, dbURL, in, client)
@@ -5741,18 +5721,6 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			}
 		}
 		report.HistoricalIdentityExact = exact
-	})
-	t.Run("phase-7-search-item-counts", func(t *testing.T) {
-		dbStack.quiesce(t, "after the exercise")
-		report.SearchTextAfterExercise = recoveryLongestSearchText(t, pool)
-		var counts int64
-		if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM search_items_bm25_counts`).Scan(&counts); err != nil {
-			t.Fatalf("count the BM25 count rows: %v", err)
-		}
-		report.BM25CountRowsAfterExercise = &counts
-		if counts != 0 {
-			t.Errorf("search_items_bm25_counts holds %d rows after the exercise, want none: the count triggers fired on a text the exercise wrote (longest %d bytes)", counts, *report.SearchTextAfterExercise)
-		}
 	})
 	recording.mu.Lock()
 	defer recording.mu.Unlock()

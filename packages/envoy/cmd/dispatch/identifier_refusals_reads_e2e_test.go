@@ -32,6 +32,7 @@ var actRowReadMounts = []actRowReadMount{
 	{"/api/v1/machine-logins", nil},
 	{"/api/v1/me/agent-tokens", nil},
 	{"/api/v1/me/agents/state", nil},
+	{"/api/v1/me/agreements", nil},
 	{"/api/v1/me/answers", nil},
 	{"/api/v1/me/asks/by-session", nil},
 	{"/api/v1/me/asks/waiting-count", nil},

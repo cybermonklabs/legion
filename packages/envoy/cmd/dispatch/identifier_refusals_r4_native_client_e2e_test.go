@@ -603,16 +603,16 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 // attempt's error; its role windows, d27-rnk-pref's and d27-rnk-bare's, also hold the wait for the
 // attempt to await the role holder and the aged retry's send. A send the stand-in refuses with a
 // failure the product holds retryable (retryableDeliveryFailure,
-// internal/dispatch/api/envoy_resolve.go:279 at W 6cece6d2, :366 at B b8d58194, :385 at H) runs the
+// internal/dispatch/api/envoy_resolve.go:279 at W 6cece6d2, :379 at B 9021eea7, :398 at H) runs the
 // product's listener take-over retry, whose last try starts at most r4ListenerTakeoverWindow after
-// its first (takeoverRetry.again, :397 at W, :484 at B, :503 at H) and is answered at once: the
+// its first (takeoverRetry.again, :397 at W, :497 at B, :516 at H) and is answered at once: the
 // prefixed role_not_kept reason, and d27-ms's 503 maybe_stored, which the listener client takes as
 // unreachable (internal/dispatch/envoy/client.go:1226-1227 at W, :1447-1448 at B, :1477-1478 at H)
-// and the send records as storeUnconfirmedText (api/comment_delivery.go:175 and :271 at W, :310
-// and :535 at B and H). The bare reason is no such failure, so each of its sends is one try.
+// and the send records as storeUnconfirmedText (api/comment_delivery.go:175 and :271 at W, :340
+// and :565 at B and H). The bare reason is no such failure, so each of its sends is one try.
 const (
 	// r4ListenerTakeoverWindow is the product's listenerTakeoverWindow (envoy_resolve.go:246 at W,
-	// :333 at B, :352 at H), which only DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW replaces
+	// :346 at B, :365 at H), which only DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW replaces
 	// (cmd/dispatch/boot_config_testing.go:28 at the three), and this case's stack leaves it unset.
 	r4ListenerTakeoverWindow   = 12 * time.Second
 	r4ListenerReasonHolderWait = 10 * time.Second
@@ -1212,10 +1212,11 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 
 		// The stack holds the delivery-reconcile lease as it holds every idle duty's, so each tick of
 		// the reconcile, which ticks every second here (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL,
-		// boot_config_testing.go:34 at W 6cece6d2, :37 at B b8d58194 and H, set by
-		// startup_delivery.go:45-46 into reconcile.go:166 RunJittered, whose ticks run leasedPass,
-		// reconcile.go:177-178, at all three), is skipped until the prclose window gives the lease
-		// back for exactly one pass of the product's own loop (r4OnePass).
+		// boot_config_testing.go:34 at W 6cece6d2, :37 at B 9021eea7 and H, set by
+		// startup_delivery.go:45-46 at all three into RunJittered, whose ticks run leasedPass,
+		// reconcile.go:166 and :177-178 at W, :168 and :179-180 at B and H), is skipped until the
+		// prclose window gives the lease back for exactly one pass of the product's own loop
+		// (r4OnePass).
 		prCloseEph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
 			Role:            role + "-d27-prclose",
 			Input:           input,
