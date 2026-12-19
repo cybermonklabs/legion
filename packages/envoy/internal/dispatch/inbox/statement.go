@@ -249,12 +249,11 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		ctes = `
 	mine as materialized (
 		select a.*
-		from asks a
-		left join issues i on i.key = a.issue_key
+		from asks a` + inboxsql.AskedOfPersonJoins + `
 		where ` + inboxsql.AskRowOpenOf("a") + `
 		  and ` + inboxsql.InboxIssueOpen + `
-		  and ` + inboxsql.ProjectVisible("coalesce(i.project_key, (select ar.project_key from artifacts ar where ar.id = a.artifact_id))", viewer()) + `
-		  and ` + inboxsql.AskedOfPersonLookup + ` = ` + login + `
+		  and ` + inboxsql.ProjectVisible("coalesce(i.project_key, ar.project_key)", viewer()) + `
+		  and ` + inboxsql.AskedOfPersonExpression + ` = ` + login + `
 	),
 	waiting_asks as materialized (
 		select ` + askType + ` as type
