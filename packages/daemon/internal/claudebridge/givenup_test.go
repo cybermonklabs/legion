@@ -123,7 +123,7 @@ func TestAnOlderPluginsLineDroppedAtItsFirstOfferRunsOnceAsThePersonsTurn(t *tes
 // while the line waits for its answer. The third drop gives the Send up: only then is the line
 // answered, not taken, naming that drop, and the bridge posts that drop's error reply to Dispatch
 // once (GivenUpReply), which replaces "Delivered" with the failure. The card the client then brings,
-// which its relay keeps sending after its own give-up, is refused unwritten (errGivenUp). A bridge
+// which its relay keeps sending after its own give-up, is refused unwritten (givenUpError). A bridge
 // that answers the line not taken at its first drop leaves the Send to come back as a card; one
 // that counts nothing posts nothing and writes every copy to Claude Code again.
 func TestAnOlderPluginsSendDroppedAtEveryOfferIsGivenUpAtItsThirdDrop(t *testing.T) {

@@ -800,10 +800,12 @@ func (b *bridge) clearStep() {
 // or result still proves the take. d's take waits for that evidence until its record is durable
 // (awaitsEcho, provingTakes): the take record of d's row, ahead of this one in the journal, can be
 // durable first, and the report of the take rests on this one (takenOf). So d's transcript_unread
-// answer or line, and any later transcript_unread answer of its attempt, carries that report, at
-// this start and after a restart. Only the client of a person's Send that takes receipts reads that
-// report. Once a sync covers the row nothing reads the evidence, and a take record after the ack
-// of the take's settled line would owe that line again (receiptsOwed).
+// answer or line carries that report, at this start and after a restart, unless the take was
+// recorded unsynced before, as at its bound (expireSyncWait): such a take waits for no evidence
+// (awaitsEcho), so its line, and any later answer of its attempt, carries the report only where
+// this record is durable before it goes out. Only the client of a person's Send that takes receipts
+// reads that report. Once a sync covers the row nothing reads the evidence, and a take record after
+// the ack of the take's settled line would owe that line again (receiptsOwed).
 func (b *bridge) provesRowTake(d delivery, evidence string) {
 	if !d.receipts || d.message == "" {
 		return

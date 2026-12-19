@@ -348,9 +348,10 @@ func TestTheStartLeavesAResumeThatStopsAtARowWithNoTime(t *testing.T) {
 // Claude Code's later Send rests on the answer the start writes back and holds no time, and a newer
 // answer of Claude Code's own, with no parent, ends the file. Written back, the answer is
 // the file's last row, and Claude Code resumes from it: the pass for the newest row below it leaves
-// the later Send out, as it has no time. So the start writes the turn and no last-prompt row; a
-// repair that counted the later Send in that pass would read Claude Code's resume as an exit from
-// it and name the answer in a last-prompt row of its own.
+// the later Send out, as it has no time. So the start writes the turn and no last-prompt row. A
+// repair that counted the later Send in that pass would read Claude Code's resume of the repaired
+// file as an exit from it; the file as it stands resumes from the newer answer, so that exit would
+// be the turn's own, and the repair would end it with a last-prompt row naming the answer.
 func TestTheStartLeavesOutARowWithNoTimeBelowTheRepairedTurn(t *testing.T) {
 	later := `{"parentUuid":"` + observedAnswer + `","isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
 		`","gitBranch":"main","type":"user","message":{"role":"user","content":[{"type":"text","text":"the later Send"}]},"uuid":"` + laterSend + `"}` + "\n"
@@ -383,7 +384,8 @@ func TestTheStartLeavesOutARowWithNoTimeBelowTheRepairedTurn(t *testing.T) {
 // resume: nothing more where the turn rests on the row with no time; past the later Send, the gap
 // row before it and Legion's last-prompt row naming it, the newest row whose resume holds the turn.
 // It logs no exit and records the repair done. A start that judged the file without the turn would
-// log an exit, write neither row, and leave the repair owed until the next start.
+// log an exit in both and write neither row; past the later Send, whose resume needs them, it would
+// also leave the repair owed until the next start.
 func TestTheStartJudgesAnExitWithTheTurnItWritesBack(t *testing.T) {
 	timelessParent := `{"parentUuid":null,"isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
 		`","gitBranch":"main","type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"an earlier answer"}]},"uuid":"` + repairParent + `"}` + "\n"
