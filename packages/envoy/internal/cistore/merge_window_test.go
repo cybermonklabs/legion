@@ -66,7 +66,7 @@ func claimWindowHead(t *testing.T, listenerApp string) *windowHead {
 		window: windowRun(2, "failure", "2026-11-22T00:06:00Z", windowApp),
 	}
 	for _, run := range []contracts.CIObservation{h.ciOK, h.window} {
-		if err := h.s.Record(context.Background(), run); err != nil {
+		if _, err := h.s.Record(context.Background(), run); err != nil {
 			t.Fatalf("record %s: %v", run.CheckName, err)
 		}
 	}
@@ -93,7 +93,7 @@ func (h *windowHead) pass() {
 // store's cache holds the record with it.
 func (h *windowHead) observe(t *testing.T, run contracts.CIObservation) {
 	t.Helper()
-	if err := h.s.Record(context.Background(), run); err != nil {
+	if _, err := h.s.Record(context.Background(), run); err != nil {
 		t.Fatalf("record %s run %d: %v", run.CheckName, run.CheckRunID, err)
 	}
 	waitHeadCached(t, func(st State) bool { return uint64(st.Checks[run.CheckName].CheckRunID) == run.CheckRunID }, h.s)

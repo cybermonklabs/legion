@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/verify"
@@ -47,10 +49,12 @@ func githubSenderField(payload map[string]any, field string) string {
 	return s
 }
 
-// CIRecorder folds check-run and check-suite observations into CI state, each within ctx.
+// CIRecorder folds check-run and check-suite observations into CI state, each within ctx, and
+// answers what the record's rules decided of each (cistore.Decision), which the handler counts
+// (envoy_ci_observations_total), or the error of a write that failed.
 type CIRecorder interface {
-	Record(context.Context, contracts.CIObservation) error
-	RecordSuite(context.Context, contracts.CIObservation) error
+	Record(context.Context, contracts.CIObservation) (cistore.Decision, error)
+	RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error)
 }
 
 // githubMaxBody is the largest webhook body the handler reads: GitHub's documented payload cap,
@@ -112,9 +116,19 @@ var (
 // does not cover them, and one signed suite can reach the listener through several Apps' webhooks
 // or a repository's, so the webhook that delivered it cannot say whose suite it is. Each handler
 // remembers the failed deliveries it has logged (failedDeliveries).
-func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget, opts ...GitHubOption) http.HandlerFunc {
+//
+// The handler counts in the series its options give it (WithSeries): each delivery whose
+// signature verifies once, as it returns, the CI branch's included (envoy_webhook_deliveries_total
+// and its body size), each delivery refused at its header or signature check by its reason alone
+// (envoy_webhook_refused_total), and each check observation the CI record folds by what the record
+// decided (envoy_ci_observations_total).
+//
+// With WithCILane it publishes each workflow_job delivery on the CI lane; without it, the route
+// takes workflow_job as any other event it does not record.
+func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget, opts ...HandlerOption) http.HandlerFunc {
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
-	options := githubHandlerOptions(opts)
+	options := webhookOptions(opts)
+	series := options.series
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusOK)
@@ -139,18 +153,28 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		event := r.Header.Get("X-GitHub-Event")
 		signature := r.Header.Get("X-Hub-Signature-256")
 		if delivery == "" || event == "" {
+			series.refusal(routeGitHub, reasonMissingHeaders)
 			http.Error(w, "missing github headers", http.StatusBadRequest)
 			return
 		}
 		if !verify.Github(secret, body, signature) {
+			series.refusal(routeGitHub, reasonInvalidSignature)
 			http.Error(w, "invalid signature", http.StatusUnauthorized)
 			return
 		}
+		// A delivery whose signature verified counts once, as the handler returns, under what it
+		// came to: result is set before each answer below, and the action once the body parses.
+		// Its event and its hook (X-GitHub-Hook-ID, the webhook that delivered it) are kept whole.
+		hook := r.Header.Get("X-GitHub-Hook-ID")
+		result, actionLabel := "", labelNone
+		defer func() { series.delivery(routeGitHub, event, actionLabel, hook, result, len(body)) }()
 		var payload map[string]any
 		if err := json.Unmarshal(body, &payload); err != nil {
+			result = resultRefused
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
+		actionLabel = actionOf(event, payload)
 		// The hook target is the resource whose webhook sent the delivery: for an App's webhook,
 		// integration and the App's id, so a line that names it says which App delivered.
 		targetType := r.Header.Get("X-GitHub-Hook-Installation-Target-Type")
@@ -178,11 +202,26 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// Records and publishes end with the request and at its write deadline (extendDeadlines).
 		answer, cancelAnswer := context.WithDeadline(r.Context(), start.Add(githubBodyDeadline+githubHandleDeadline))
 		defer cancelAnswer()
+		// The delivery's publishes, its envelopes' and its CI lane's, are one logical publish, begun
+		// before the first of them and counted once one reached its publisher. The lane's refusals
+		// of a delivery it cannot store (errCILaneNoGUID, errCILaneNoObject) are its publisher's own,
+		// so they count; a delivery refused before any publish, as an envelope that fails validation
+		// is, publishes nothing and counts none, as in Slack. Only the publishes send under the
+		// operation's observer (observed): the CI record writes under answer.
+		publication := options.publishes.Begin(bus.ProducerWebhook)
+		publishing := false
+		defer func() {
+			if publishing {
+				publication.Finish()
+			}
+		}()
+		observed := bus.WithPublishObserver(answer, publication.Observer())
 		// A pull request's CI events only update durable state. The summary loop publishes one
 		// settled checks envelope for each commit whose suites and check runs are done. A finished
 		// Actions job on the default branch, of a run with no pull request, records nothing and is
 		// published below.
 		if obs := contracts.GithubCIObservations(event, payload, verdictAppID); len(obs) > 0 {
+			result = resultIgnored
 			recorded := 0
 			logRecorded := func(o contracts.CIObservation) {
 				log.Printf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q status=%q conclusion=%q",
@@ -191,10 +230,14 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			}
 			for _, o := range obs {
 				if o.CheckName == "" {
-					if err := ci.RecordSuite(answer, o); err != nil {
+					decision, err := ci.RecordSuite(answer, o)
+					if err != nil {
+						result = failedResult(err)
 						failures.deliveryFailed(w, delivery, "github ci suite record", err)
 						return
 					}
+					series.ciObservation(decision)
+					result = resultCIRecorded
 					logRecorded(o)
 					recorded++
 					continue
@@ -210,10 +253,14 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					log.Printf("ci: left out the verdict App's own legion-verdict run check_run=%d app_id=%s repo=%s/%s sha=%s pr=%s", o.CheckRunID, o.AppID, o.Owner, o.Repo, o.SHA, o.Number)
 					continue
 				}
-				if err := ci.Record(answer, o); err != nil {
+				decision, err := ci.Record(answer, o)
+				if err != nil {
+					result = failedResult(err)
 					failures.deliveryFailed(w, delivery, "github ci record", err)
 					return
 				}
+				series.ciObservation(decision)
+				result = resultCIRecorded
 				logRecorded(o)
 				recorded++
 			}
@@ -237,8 +284,10 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			EventID:  id.New(),
 			TraceID:  id.New(),
 		}, trigger)
+		result = resultIgnored
 		for _, item := range items {
 			if err := item.Validate(); err != nil {
+				result = resultRefused
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
@@ -252,11 +301,13 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			if event == "merge_group" {
 				group = mergeGroupFields(item.Payload)
 			}
-			err := publisher.PublishEachWithin(answer, item, func(topic string, duplicate, resent bool) {
+			publishing = true
+			err := publisher.PublishEachWithin(observed, item, func(topic string, duplicate, resent bool) {
 				log.Printf("github published delivery=%q event=%s action=%s topic=%s key=%q target_id=%q result=%s resent=%t%s",
 					delivery, event, action, topic, item.DedupeKey, targetID, publishResult(duplicate, resent), resent, group)
 			})
 			if err != nil {
+				result = failedResult(err)
 				failures.deliveryFailed(w, delivery, githubPublishAction, err)
 				return
 			}
@@ -267,12 +318,17 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// branch above never takes a CI-lane event: contracts.GithubCIObservations reads check_run
 		// and check_suite alone.
 		laneStored := contracts.IsCILaneEvent(event) && options.ciLane != nil
-		if laneStored && !options.publishCILane(answer, w, failures, delivery, event, action, payload, body) {
-			return
+		if laneStored {
+			publishing = true
+			if err := options.publishCILane(observed, w, failures, delivery, event, action, payload, body); err != nil {
+				result = failedResult(err)
+				return
+			}
 		}
 		effect := "ignored"
 		if len(items) > 0 || laneStored {
 			effect = "published"
+			result = resultPublished
 		}
 		log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, targetID, effect)
 		// Only a comment or a review that mentions the trigger is published more than once for

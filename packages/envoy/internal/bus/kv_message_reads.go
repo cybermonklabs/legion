@@ -39,13 +39,15 @@ type streamMessageReads struct {
 }
 
 // newStreamMessageReads wraps kv, a legacy handle on conn, the connection owner owns, to read with
-// stream message gets.
+// stream message gets, through a context that carries the trace of owner's bank (tracedJetStream)
+// and names its requests' errors as each context JetStreamOn builds does (namedRequests), but holds
+// no bank to count operations in, so its reads count none.
 func newStreamMessageReads(owner *Client, conn *nats.Conn, kv nats.KeyValue) (nats.KeyValue, error) {
-	js, err := JetStreamOn(conn, nats.MaxWait(owner.jetStreamWait()))
+	js, err := tracedJetStream(owner.apiBank(), conn, nats.MaxWait(owner.jetStreamWait()))
 	if err != nil {
 		return nil, fmt.Errorf("the stream message reads of KV bucket %s: %w", kv.Bucket(), err)
 	}
-	return streamMessageReads{KeyValue: kv, js: js}, nil
+	return streamMessageReads{KeyValue: kv, js: namedRequests{JetStreamContext: js, conn: conn}}, nil
 }
 
 // ReadingFromLeader is kv with every read of a key sent to the bucket's stream leader, as a handle

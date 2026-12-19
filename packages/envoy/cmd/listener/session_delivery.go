@@ -346,6 +346,11 @@ type sessionDelivery struct {
 	// grantProbeMu holds one probe of the grant at a time (holdsConsumerGrant), so callers that ask
 	// together, a sweep and the handovers of claims granted at once, send one read between them.
 	grantProbeMu sync.Mutex
+	// grantHeld is closed, once (grantHeldOnce), when a session consumer call of this listener has
+	// succeeded: its NATS user holds the session consumers' calls, so this listener gives its
+	// sessions consumer delivery (consumerGrantHeld).
+	grantHeld     chan struct{}
+	grantHeldOnce sync.Once
 }
 
 // admitHeld records the projects of r's broker token as sessionID's latest admission at the edge
@@ -440,7 +445,7 @@ func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stre
 	// it and one whose connection failed logs no threshold at all.
 	logger.Info("session consumer inactive threshold resolved; the server removes a session consumer this long after its last pull, which stands above the sweep's own bound",
 		slog.String("inactive_threshold", inactiveThreshold.String()))
-	return &sessionDelivery{consumers: consumers, stream: stream, logger: logger, now: time.Now}, nil
+	return &sessionDelivery{consumers: consumers, stream: stream, logger: logger, now: time.Now, grantHeld: make(chan struct{})}, nil
 }
 
 // close closes the session-consumer connection, if one is open.
@@ -1314,14 +1319,36 @@ func (m *sessionDelivery) refusingAt(now time.Time) bool {
 	return !m.noGrantUntil.IsZero() && now.Before(m.noGrantUntil)
 }
 
-// granted caches a successful consumer operation the server answered and ends a refusal episode,
-// so a later refusal is logged again. A cleanup that makes no consumer request must not call it.
+// granted caches a successful consumer operation the server answered, ends a refusal episode so a
+// later refusal is logged again, and says this listener gives consumer delivery
+// (markConsumerGrantHeld). A cleanup that makes no consumer request must not call it.
 func (m *sessionDelivery) granted() {
 	m.grantMu.Lock()
 	m.noGrantUntil = time.Time{}
 	m.noGrantLogged = false
 	m.grantedAt = m.now()
 	m.grantMu.Unlock()
+	m.markConsumerGrantHeld()
+}
+
+// markConsumerGrantHeld records that a session consumer call of this listener succeeded: granted's
+// record of a registration's, a delete's or a grant probe's call (holdsConsumerGrant), and the list
+// of the session consumers that gaining the durable binding reads (sessionRelays.listConsumers),
+// which ends no refusal episode of the creates, since a grant may allow the list and refuse them.
+// Any of them says the NATS user holds the session consumers' calls, which only the grant of a
+// listener that gives its sessions consumer delivery holds (natsgrant.Listener and
+// natsgrant.ListenerHost). The server's answer is how this listener learns it gives consumer
+// delivery: nothing in its configuration says so, and a listener connecting as a host or Dispatch
+// user is refused every one of those calls. consumerGrantReady is closed from here on.
+func (m *sessionDelivery) markConsumerGrantHeld() {
+	m.grantHeldOnce.Do(func() { close(m.grantHeld) })
+}
+
+// consumerGrantReady is closed once a session consumer call of this listener has succeeded
+// (markConsumerGrantHeld): from then on the listener gives its sessions consumer delivery, and the
+// census store, which only such a listener's grant carries, opens its bucket (openOnceGranted).
+func (m *sessionDelivery) consumerGrantReady() <-chan struct{} {
+	return m.grantHeld
 }
 
 // consumerGrantHeld reports whether the server has answered a consumer API request on this
@@ -1349,17 +1376,19 @@ func (m *sessionDelivery) grantKnown() (holds, known bool) {
 }
 
 // holdsConsumerGrant reports whether this listener's NATS user may make the session consumers'
-// calls, which a takeover pass needs, and the durable's hold of a message for a session's consumer
-// and its read of that consumer (readsSessionConsumers), and which Dispatch's user and every
-// host's hold none of (listenerDeliveryHandlerConfig.consumerGrant). It answers from grantKnown while an answer stands,
+// calls, which a takeover pass and the census store's open need (census_store.go), and the
+// durable's hold of a message for a session's consumer and its read of that consumer
+// (readsSessionConsumers), and which Dispatch's user and every host's hold none of
+// (listenerDeliveryHandlerConfig.consumerGrant). It answers from grantKnown while an answer stands,
 // with no call: a registration of a listener that relays sessions keeps the yes fresh. Otherwise it
 // asks the server with one bounded consumer list (bus.SessionConsumers.ProbeConsumerCalls).
 // A refusal starts an episode as any consumer call's does, so Dispatch's listener is refused
 // that list once per episode, and an answer counts as a call that succeeded. A read that did not
-// answer is no answer: its error is returned, which the takeover pass's caller logs, and a loss of
-// the connection among them is waited for with the role's guard let go and the records read again
-// (handOverTakenRole). Callers hold grantProbeMu from entry, so those that ask together take one
-// answer. A delivery with no consumer connection manages no session consumer, and answers no.
+// answer is no answer: its error is returned, which the takeover pass's caller and the census
+// store's wait (awaitConsumerGrant) log, and a loss of the connection among them is waited for with
+// the role's guard let go and the records read again (handOverTakenRole). Callers hold grantProbeMu
+// from entry, so those that ask together take one answer. A delivery with no consumer connection
+// manages no session consumer, and answers no.
 func (m *sessionDelivery) holdsConsumerGrant(ctx context.Context) (bool, error) {
 	if m == nil || m.consumers == nil {
 		return false, nil
@@ -1374,7 +1403,7 @@ func (m *sessionDelivery) holdsConsumerGrant(ctx context.Context) (bool, error) 
 	case err == nil:
 		m.granted()
 		return true, nil
-	case m.grantRefusal("list session consumers, to learn whether a takeover pass may run and whether the durable may hold and read a message for a session's consumer", "", err):
+	case m.grantRefusal("list session consumers to read their grant", "", err):
 		return false, nil
 	}
 	return false, fmt.Errorf("read the session consumers' grant: %w", err)

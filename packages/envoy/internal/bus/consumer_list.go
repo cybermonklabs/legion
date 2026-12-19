@@ -81,7 +81,7 @@ func (p consumerListPage) positions() map[string]struct{} {
 // pages.
 func ListConsumers(ctx context.Context, conn *nats.Conn, stream string) ([]*jetstream.ConsumerInfo, error) {
 	subject := "$JS.API.CONSUMER.LIST." + stream
-	return listConsumers(ctx, stream, func(ctx context.Context, offset int) (consumerListPage, error) {
+	listed, err := listConsumers(ctx, stream, func(ctx context.Context, offset int) (consumerListPage, error) {
 		request, err := json.Marshal(struct {
 			Offset int `json:"offset"`
 		}{offset})
@@ -101,31 +101,36 @@ func ListConsumers(ctx context.Context, conn *nats.Conn, stream string) ([]*jets
 		}
 		return page, nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return listed.Consumers, nil
 }
 
 // listConsumers reads the consumer list of stream through page, which asks for the page at an
 // offset, and answers the consumers it lists: each answered record whose name is not empty and
 // that no page names in Missing or Offline, once, in the order the pages answer them. So it
 // answers neither a consumer the server could not read nor the stand-in of one whose peers are all
-// offline (consumerListPage). It answers only from a read whose pages add up to one list
-// (readConsumerList), collected whole before it is answered, so a caller never acts on a read it
-// then throws away, and reads a list that does not add up again from its start, up to
-// consumerListReads reads; past them it fails, naming stream and why each read did not add up. A
-// page that fails fails the list with its error: one the NATS user may not ask for, one lost with
-// its connection, or one whose ctx ended.
-func listConsumers(ctx context.Context, stream string, page func(ctx context.Context, offset int) (consumerListPage, error)) ([]*jetstream.ConsumerInfo, error) {
+// offline (consumerListPage). Beside them it answers the names the same read's pages report
+// missing and offline (ConsumerList.Missing, ConsumerList.Offline), and no Selections. It answers
+// only from a read whose pages add up to one list (readConsumerList), collected whole before it is
+// answered, so a caller never acts on a read it then throws away, and reads a list that does not
+// add up again from its start, up to consumerListReads reads; past them it fails, naming stream
+// and why each read did not add up. A page that fails fails the list with its error: one the NATS
+// user may not ask for, one lost with its connection, or one whose ctx ended.
+func listConsumers(ctx context.Context, stream string, page func(ctx context.Context, offset int) (consumerListPage, error)) (ConsumerList, error) {
 	var changed []string
 	for read := 1; read <= consumerListReads; read++ {
 		listed, change, err := readConsumerList(ctx, page)
 		if err != nil {
-			return nil, err
+			return ConsumerList{}, err
 		}
 		if change == "" {
 			return listed, nil
 		}
 		changed = append(changed, fmt.Sprintf("read %d: %s", read, change))
 	}
-	return nil, fmt.Errorf("bus: the consumer list of %s did not add up in %d reads: %s",
+	return ConsumerList{}, fmt.Errorf("bus: the consumer list of %s did not add up in %d reads: %s",
 		stream, consumerListReads, strings.Join(changed, "; "))
 }
 
@@ -147,7 +152,9 @@ func listConsumers(ctx context.Context, stream string, page func(ctx context.Con
 //
 // The read adds up when every page reports the first page's total, each page after the first
 // shares exactly one name with the page before it, and the pages together name as many distinct
-// consumers as that total counts. It then answers the consumers the pages answered and "".
+// consumers as that total counts. It then answers the consumers the pages answered, with the
+// names, empty ones aside, its pages report missing, each once in the order the pages report them,
+// and offline, with the reason the last page that names one gives (ConsumerList), and "".
 // Otherwise it answers why not, at the first page that shows it:
 //   - A page reports another total: a consumer was created or deleted between two pages.
 //   - A page shares no name, or two, with the page before it: a delete or a create before its
@@ -165,27 +172,30 @@ func listConsumers(ctx context.Context, stream string, page func(ctx context.Con
 //
 // The read ends once its pages' positions reach the total, which is how it ends at a list its
 // first page holds whole, an empty one among them, whose page reports a total of 0.
-func readConsumerList(ctx context.Context, page func(context.Context, int) (consumerListPage, error)) ([]*jetstream.ConsumerInfo, string, error) {
+func readConsumerList(ctx context.Context, page func(context.Context, int) (consumerListPage, error)) (ConsumerList, string, error) {
 	var (
 		answered []*jetstream.ConsumerInfo
 		named    = map[string]struct{}{}
 		unlisted = map[string]struct{}{}
+		missed   map[string]struct{}
+		missing  []string
+		offline  map[string]string
 		previous map[string]struct{}
 		total    int
 	)
 	for offset := 0; ; {
 		p, err := page(ctx, offset)
 		if err != nil {
-			return nil, "", err
+			return ConsumerList{}, "", err
 		}
 		if offset == 0 {
 			total = p.Total
 		} else if p.Total != total {
-			return nil, fmt.Sprintf("the page at offset %d reported a total of %d, the first page %d", offset, p.Total, total), nil
+			return ConsumerList{}, fmt.Sprintf("the page at offset %d reported a total of %d, the first page %d", offset, p.Total, total), nil
 		}
 		positions := p.positions()
 		if len(positions) == 0 && (offset > 0 || total > 0) {
-			return nil, fmt.Sprintf("the page at offset %d named no consumer, of a total of %d", offset, total), nil
+			return ConsumerList{}, fmt.Sprintf("the page at offset %d named no consumer, of a total of %d", offset, total), nil
 		}
 		if offset > 0 {
 			shared := 0
@@ -195,7 +205,7 @@ func readConsumerList(ctx context.Context, page func(context.Context, int) (cons
 				}
 			}
 			if shared != 1 {
-				return nil, fmt.Sprintf("the page at offset %d shared %d names with the page before it, not one", offset, shared), nil
+				return ConsumerList{}, fmt.Sprintf("the page at offset %d shared %d names with the page before it, not one", offset, shared), nil
 			}
 		}
 		for name := range positions {
@@ -203,9 +213,22 @@ func readConsumerList(ctx context.Context, page func(context.Context, int) (cons
 		}
 		for _, name := range p.Missing {
 			unlisted[name] = struct{}{}
+			if _, kept := missed[name]; name != "" && !kept {
+				if missed == nil {
+					missed = map[string]struct{}{}
+				}
+				missed[name] = struct{}{}
+				missing = append(missing, name)
+			}
 		}
-		for name := range p.Offline {
+		for name, reason := range p.Offline {
 			unlisted[name] = struct{}{}
+			if name != "" {
+				if offline == nil {
+					offline = map[string]string{}
+				}
+				offline[name] = reason
+			}
 		}
 		answered = append(answered, p.Consumers...)
 		end := offset + len(positions)
@@ -215,15 +238,15 @@ func readConsumerList(ctx context.Context, page func(context.Context, int) (cons
 		// The next page begins at this page's last position, so a page that names no position
 		// past the one it begins with, short of the total, moves the read on to no new one.
 		if end-1 <= offset {
-			return nil, fmt.Sprintf("the page at offset %d named %d consumers, short of a total of %d", offset, len(positions), total), nil
+			return ConsumerList{}, fmt.Sprintf("the page at offset %d named %d consumers, short of a total of %d", offset, len(positions), total), nil
 		}
 		offset, previous = end-1, positions
 	}
 	if len(named) != total {
-		return nil, fmt.Sprintf("its pages named %d distinct consumers, of a total of %d", len(named), total), nil
+		return ConsumerList{}, fmt.Sprintf("its pages named %d distinct consumers, of a total of %d", len(named), total), nil
 	}
 	handed := map[string]struct{}{}
-	return slices.DeleteFunc(answered, func(info *jetstream.ConsumerInfo) bool {
+	consumers := slices.DeleteFunc(answered, func(info *jetstream.ConsumerInfo) bool {
 		if info == nil || info.Name == "" {
 			return true
 		}
@@ -235,5 +258,6 @@ func readConsumerList(ctx context.Context, page func(context.Context, int) (cons
 		}
 		handed[info.Name] = struct{}{}
 		return false
-	}), "", nil
+	})
+	return ConsumerList{Consumers: consumers, Missing: missing, Offline: offline}, "", nil
 }

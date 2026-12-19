@@ -17,6 +17,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
@@ -129,17 +130,17 @@ func TestSlackAttachmentWordsReachTheStream(t *testing.T) {
 // to be.
 type refusingRecorder struct{ t *testing.T }
 
-func (r refusingRecorder) refuse(kind string) error {
+func (r refusingRecorder) refuse(kind string) (cistore.Decision, error) {
 	r.t.Helper()
 	r.t.Errorf("unexpected CI record (%s): the fixture is not the event it claims to be", kind)
-	return nil
+	return cistore.DecisionNew, nil
 }
 
-func (r refusingRecorder) Record(context.Context, contracts.CIObservation) error {
+func (r refusingRecorder) Record(context.Context, contracts.CIObservation) (cistore.Decision, error) {
 	return r.refuse("check")
 }
 
-func (r refusingRecorder) RecordSuite(context.Context, contracts.CIObservation) error {
+func (r refusingRecorder) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error) {
 	return r.refuse("suite")
 }
 

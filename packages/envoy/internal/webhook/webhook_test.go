@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -39,7 +40,8 @@ func (m *mockPublisher) PublishEachWithin(_ context.Context, item contracts.Enve
 	return m.err
 }
 
-// mockRecorder records CIRecorder calls for test assertions.
+// mockRecorder records CIRecorder calls for test assertions, and answers each a check the record
+// did not hold, or its error.
 type mockRecorder struct {
 	calls      []contracts.CIObservation
 	suiteCalls []contracts.CIObservation
@@ -47,14 +49,20 @@ type mockRecorder struct {
 	suiteErr   error
 }
 
-func (m *mockRecorder) Record(_ context.Context, observation contracts.CIObservation) error {
+func (m *mockRecorder) Record(_ context.Context, observation contracts.CIObservation) (cistore.Decision, error) {
 	m.calls = append(m.calls, observation)
-	return m.err
+	if m.err != nil {
+		return "", m.err
+	}
+	return cistore.DecisionNew, nil
 }
 
-func (m *mockRecorder) RecordSuite(_ context.Context, observation contracts.CIObservation) error {
+func (m *mockRecorder) RecordSuite(_ context.Context, observation contracts.CIObservation) (cistore.Decision, error) {
 	m.suiteCalls = append(m.suiteCalls, observation)
-	return m.suiteErr
+	if m.suiteErr != nil {
+		return "", m.suiteErr
+	}
+	return cistore.DecisionNew, nil
 }
 
 // filterDate and filterTime are the date and time fields the listener's webhook alarm filters

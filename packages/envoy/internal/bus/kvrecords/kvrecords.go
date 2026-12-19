@@ -415,13 +415,32 @@ type apiError struct {
 // through nats.go's request and 1.96 to 2.05 s through the helper, measured on a pod of two CPUs,
 // against maxCatchUp's 30 s for the passes after the first and maxPasses, which counts passes and
 // no time, so neither bound widens.
-func request(ctx context.Context, nc *nats.Conn, subject string, body []byte, out any) (*apiError, error) {
+//
+// It is a raw request of the caller kv, counted at its send and answer in the bank of the client
+// that owns nc (bus.JetStreamAPIBankOn), and its outcome one operation of that caller; a connection
+// no counting client owns counts nothing. The helper counts nothing of its own on a connection it
+// is handed, so the request counts once.
+func request(ctx context.Context, nc *nats.Conn, subject string, body []byte, out any) (refused *apiError, err error) {
+	bank := bus.JetStreamAPIBankOn(nc)
+	defer func() {
+		switch {
+		case refused != nil:
+			bank.OperationCodedError(bus.CallerKV, bus.OperationAPI, refused.ErrCode)
+		case err != nil:
+			bank.OperationReturnedError(bus.CallerKV, bus.OperationAPI)
+		default:
+			bank.OperationSucceeded(bus.CallerKV, bus.OperationAPI)
+		}
+	}()
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
+	attempt := bank.RawAttempt(bus.CallerKV, subject)
 	msg, err := bus.RequestConfirmedOnConn(ctx, nc, subject, body)
 	if err != nil {
+		attempt.Refused(err)
 		return nil, fmt.Errorf("kvrecords: %s: %w", subject, err)
 	}
+	attempt.Answered(msg.Data, msg.Header)
 	var answer struct {
 		Error *apiError `json:"error"`
 	}

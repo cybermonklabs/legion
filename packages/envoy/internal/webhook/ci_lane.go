@@ -20,10 +20,7 @@ type CILane interface {
 	PublishCI(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error)
 }
 
-// GitHubOption is an optional setting of GitHubHandler; the route without one takes workflow_job
-// as any other event it does not record, and publishes workflow_run on the GitHub lane alone.
-type GitHubOption func(*githubOptions)
-
+// githubOptions is what the GitHub route's own options set (WithCILane), held in handlerOptions.
 type githubOptions struct {
 	ciLane    CILane
 	ciCounted *metrics.Counter
@@ -32,20 +29,13 @@ type githubOptions struct {
 // WithCILane has GitHubHandler publish each CI-lane delivery, workflow_job or workflow_run, of
 // every action, on lane, the CI lane, after the GitHub lane's publish, and count each in counted
 // by its event, its action and its result (ciLaneStored and the other results below). A nil lane
-// leaves the route as it is without the option.
-func WithCILane(lane CILane, counted *metrics.Counter) GitHubOption {
-	return func(o *githubOptions) {
+// leaves the route as it is without the option, which takes workflow_job as any other event it
+// does not record and publishes workflow_run on the GitHub lane alone.
+func WithCILane(lane CILane, counted *metrics.Counter) HandlerOption {
+	return func(o *handlerOptions) {
 		o.ciLane = lane
 		o.ciCounted = counted
 	}
-}
-
-func githubHandlerOptions(opts []GitHubOption) githubOptions {
-	var o githubOptions
-	for _, opt := range opts {
-		opt(&o)
-	}
-	return o
 }
 
 // The results the CI lane's counter counts a CI-lane delivery under: stored by this
@@ -85,19 +75,19 @@ func githubDeliveryGUID(delivery string) bool {
 
 // publishCILane takes a CI-lane delivery of event, workflow_job or workflow_run, of any action, raw
 // as GitHub sent it and payload decoded, within ctx, after the GitHub lane's publish of it, counts
-// it by event, action and result, and reports whether the lane stored it, so the route goes on to
+// it by event, action and result, and returns nil once the lane stored it, so the route goes on to
 // answer it as any other delivery. One whose id is no GUID, or whose body holds no object named as
 // its event, is refused, and one whose publish the stream did not confirm failed; each is logged
-// and answered as the GitHub route's own publish is, as `github publish` through failures, so the
-// listener's `webhook-refused` and `publish-failure` alarms count the delivery's first refusal or
-// failure, and GitHub's redelivery can send it again, which the stream's duplicate window keeps to
-// one copy.
+// and answered as the GitHub route's own publish is, as `github publish` through failures, and
+// returned, so the listener's `webhook-refused` and `publish-failure` alarms count the delivery's
+// first refusal or failure, and GitHub's redelivery can send it again, which the stream's
+// duplicate window keeps to one copy.
 // Every other is published in the envelope that carries its body whole
 // (contracts.GithubCIEnvelope), stored now or a duplicate of a copy the stream holds. An
 // envelope past the connected server's max payload (bus.ErrTooLarge) is published as a marker that
 // names the delivery without its body (contracts.GithubCIMarkerEnvelope), since the same body would
 // fail again on every redelivery.
-func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, delivery, event, action string, payload map[string]any, raw []byte) bool {
+func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, delivery, event, action string, payload map[string]any, raw []byte) error {
 	count := func(result string) {
 		o.ciCounted.Inc([2]string{"event", event}, [2]string{"action", action}, [2]string{"result", result})
 	}
@@ -108,11 +98,11 @@ func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter,
 	}
 	if !githubDeliveryGUID(delivery) {
 		failed(errCILaneNoGUID)
-		return false
+		return errCILaneNoGUID
 	}
 	if _, ok := payload[event].(map[string]any); !ok {
 		failed(errCILaneNoObject)
-		return false
+		return errCILaneNoObject
 	}
 	input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload, EventID: id.New(), TraceID: id.New()}
 	result := ciLaneStored
@@ -125,12 +115,12 @@ func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter,
 	}
 	if err != nil {
 		failed(err)
-		return false
+		return err
 	}
 	if ack.Duplicate && !ack.Resent {
 		result = ciLaneDuplicate
 	}
 	count(result)
 	log.Printf("github ci lane %s delivery=%q subject=%s sequence=%d", result, delivery, item.Topic, ack.Sequence)
-	return true
+	return nil
 }

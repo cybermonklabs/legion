@@ -798,7 +798,7 @@ func TestEachSuccessfulBindWritesOneRecordOfItsJudgment(t *testing.T) {
 		rebound := 0
 		from := serverNow(t, client)
 		ctx := testwait.Context(t)
-		if err := rebuildListenerDependencies(ctx, client, nil, func() error { return durableProbe(ctx, client, consumer) }, consumer, handler, func() { rebound++ }, holder); err != nil {
+		if err := rebuildListenerDependencies(ctx, client, nil, func() error { return durableProbe(ctx, client, consumer, holder) }, consumer, handler, func() { rebound++ }, holder); err != nil {
 			t.Fatalf("rebuild: %v", err)
 		}
 		to := serverNow(t, client)

@@ -36,11 +36,14 @@ var apiBodyTooLarge = webhook.BodyTooLarge(apiBodyLimit)
 // read, so a decode the limit stopped meets the limit again in that read. A body that did not
 // decode, or whose rest could not be read, and is not past the limit is answered 400
 // "invalid json"; an empty body is such a body. The status is 0 when the body decoded.
+// http.MaxBytesReader is given the native writer under the census records' registration wrapper
+// (nativeWriter), as beginMessageRoute gives it under the request record's: it tells the server
+// through a private interface of net/http not to reuse the connection of a body past the limit.
 func readAPIBody(w http.ResponseWriter, r *http.Request, into any) (status int, message string) {
 	if r.ContentLength > apiBodyLimit {
 		return http.StatusRequestEntityTooLarge, apiBodyTooLarge
 	}
-	body := http.MaxBytesReader(w, r.Body, apiBodyLimit)
+	body := http.MaxBytesReader(nativeWriter(w), r.Body, apiBodyLimit)
 	decodeErr := json.NewDecoder(body).Decode(into)
 	_, drainErr := io.Copy(io.Discard, body)
 	var tooLarge *http.MaxBytesError

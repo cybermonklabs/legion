@@ -15,13 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -208,25 +206,13 @@ func (startup *startupState) configureRuntime() {
 		os.Exit(1)
 	}
 	built.BrokerTokens = brokerTokens
-	// The registry /metrics serves (dispatchHandler), built whether or not NATS is configured:
-	// the probe answers from the moment the server does, and a process with no bus simply leaves
-	// the outbox's counter at zero. The API adds the gauges of the mention sends it holds behind
-	// an earlier event to it (api.Deps.Metrics), and the outbox those of its fallback copies.
-	met := metrics.New()
-	registerStreamMetric(met, startup.presence)
-	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_entries", "Number of cached (document, version) entries in the question-blocks cache", func() int64 {
-		entries, _ := refs.DefaultQuestionBlocksCache().Stats()
-		return int64(entries)
-	})
-	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_bytes", "Estimated bytes held in the question-blocks cache", func() int64 {
-		_, approxBytes := refs.DefaultQuestionBlocksCache().Stats()
-		return approxBytes
-	})
-	built.Metrics = met
+	// Reusing the pre-connect registry keeps the API on the same bank as the NATS clients.
+	registerStreamMetric(startup.met, startup.presence)
+	built.Metrics = startup.met
 	// The series of the calls gitHubCalls counts, whose recorder is set here, once, before the
 	// first GitHub client is built and the first loop that calls GitHub starts: a call the
 	// counter sees before its recorder is set is in no series.
-	api.RegisterGitHubCalls(met, gitHubCalls)
+	api.RegisterGitHubCalls(startup.met, gitHubCalls)
 	if brokerTokens != nil {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
 	}
@@ -239,7 +225,6 @@ func (startup *startupState) configureRuntime() {
 	// prepareServer starts it.
 	startup.serving = make(chan struct{})
 	startup.built = built
-	startup.met = met
 }
 
 // newDocumentService is the document service main serves the document websocket and the API's

@@ -199,11 +199,11 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 		publish := listener.cfg.keepPublish
 		t.Cleanup(func() { listener.cfg.keepPublish = publish })
 		var keepForSeen time.Duration
-		listener.cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+		listener.cfg.keepPublish = func(ctx context.Context, caller bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
 			if subject == laneSubject {
 				keepForSeen = keep.For
 			}
-			return publish(ctx, subject, item, msgID, keep)
+			return publish(ctx, caller, subject, item, msgID, keep)
 		}
 		answer := postMessage(mux, "publish", token, mustJSON(t, map[string]any{
 			"topic": contracts.RoleTopicPrefix + role, "source": "dispatch", "message": "For the next holder", "keep_for": "3h",

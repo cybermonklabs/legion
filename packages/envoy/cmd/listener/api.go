@@ -206,6 +206,7 @@ func hasCaseVariantSibling(keys map[string]json.RawMessage, exact string) bool {
 }
 
 func writeJSON(w http.ResponseWriter, status int, value interface{}) {
+	noteRegistrationAnswer(w, value)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
@@ -1060,6 +1061,10 @@ func refuseTooLargeToPublish(ctx context.Context, w http.ResponseWriter, d *list
 func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		record, w := beginMessageRoute(w, r, logger, sendRoute)
+		publication := d.publishes.BeginReadBack(bus.ProducerListenerSend)
+		record.publication = publication
+		defer record.finishPublication()
+		r = r.WithContext(bus.WithPublishObserver(r.Context(), publication.Observer()))
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
 			return
@@ -1144,6 +1149,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		defer charge.settle()
 		sender := senderOf(r, item)
+		observePublicationContext(ctx, body.IdempotencyKey)
 		keep := bus.KeepFor(keepFor, item.DedupeKey)
 		if item.Role != "" {
 			holder, err := readRoleClaimHolder(ctx, *d.delivery, item.Role)
@@ -1152,6 +1158,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 			if holder != targetSession {
+				d.census.roleRequest(logger, r, d.dispatchPrincipal, "send_mark", item.SourceSession)
 				answerRoleSend(ctx, w, d, record, charge, &item, sender, request, targetSession, holder, keep)
 				return
 			}
@@ -1291,7 +1298,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		probed := hasEntry && target.Delivery == session.DeliveryConsumer
 		connected := make(chan bool, 1)
 		if probed {
-			go func() { connected <- probeSessionConnection(ctx, d.clk(), d.client, targetSession, logger) }()
+			go func() { connected <- probeSessionConnection(ctx, d.clk(), d.client, d.delivery, targetSession, logger) }()
 		} else {
 			connected <- hasEntry
 		}
@@ -1474,6 +1481,8 @@ func daemonCleanStop(r *http.Request, millis int64, valid bool, now time.Time) b
 // this answer.
 func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		answer := &deregistrationWriter{ResponseWriter: w, request: r, series: d.census, caller: "session", result: "deleted"}
+		w = answer
 		if r.Method != http.MethodDelete {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
@@ -1487,7 +1496,9 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 		// makes, so the stop it admits writes no line calling it another session's act. The moment
 		// is read once, so the check and the delete act on the same one.
 		moment, named, valid := notRegisteredAfter(r)
-		if !daemonCleanStop(r, moment, valid, time.Now()) {
+		if daemonCleanStop(r, moment, valid, time.Now()) {
+			answer.caller = "daemon_clean_stop"
+		} else {
 			if refusal := sessionNotBound(r, logger, sessionID); refusal != "" {
 				writeJSONError(w, http.StatusForbidden, refusal, "session_id")
 				return
@@ -1549,17 +1560,21 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			writeStoreError(ctx, w, err, listenerwire.FaultStatus)
 			return
 		}
+		answer.result = "kept_lost_race"
 		switch outcome {
 		case session.EntryDeleted:
+			answer.result = "deleted"
 			recordStop()
 			writeJSON(w, http.StatusOK, listenerwire.DeleteSessionResponse{Deleted: new(true)})
 			d.consumers.deleteAfterAnswer(deleting, d, sessionID)
 		case session.EntryKeptForAnotherInstance:
+			answer.result = "kept_another_instance"
 			writeJSON(w, http.StatusOK, listenerwire.DeleteSessionResponse{
 				Deleted: new(false),
 				Reason:  "the registration belongs to another client instance",
 			})
 		case session.EntryKeptForALaterRegistration:
+			answer.result = "kept_later_registration"
 			writeJSON(w, http.StatusOK, listenerwire.DeleteSessionResponse{
 				Deleted: new(false),
 				Reason:  "the registration was written after the moment the delete belongs to",
@@ -1730,6 +1745,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// the real clock in production.
 		arrived := d.clk().Now()
 		record, w := beginMessageRoute(w, r, logger, publishRoute)
+		publication := d.publishes.BeginReadBack(bus.ProducerListenerPublish)
+		record.publication = publication
+		defer record.finishPublication()
+		r = r.WithContext(bus.WithPublishObserver(r.Context(), publication.Observer()))
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
 			return
@@ -1902,6 +1921,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		defer cancelBudget()
 		ctx, cancel := clock.WithShownDeadline(budget)
 		defer cancel()
+		observePublicationContext(ctx, request.IdempotencyKey)
 		if refuseTooLargeToPublish(ctx, w, d, record, item) {
 			return
 		}
@@ -1957,6 +1977,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// publisher that sets none is unchanged. The keep time travels on the frames and the
 			// kept copy the send stores, in headers, never on the envelope.
 			keep := bus.KeepFor(keepFor, item.DedupeKey)
+			d.census.roleRequest(logger, r, d.dispatchPrincipal, "publish", item.SourceSession)
 			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, arrived, warnings, keep)
 			return
 		}
@@ -4208,6 +4229,8 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			return
 		}
 		body.SessionID = strings.TrimSpace(body.SessionID)
+		noteRegistrationBody(w, body)
+		d.records.panicAt(censusHookPanicBeforeStatus)
 		if body.SessionID == "" {
 			refusals.writeError(w, r, refusedSessionIDMissing, http.StatusBadRequest, "session_id is required", "session_id")
 			return
@@ -4729,8 +4752,10 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	}
 	notice.answeredOK()
 	move.answeredOK()
+	d.census.registered(body, len(record.Topics))
 	logger.Info("listener subscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics), slog.Int("port", body.Port), slog.Bool("self_subscribed", body.SelfSubscribed), slog.String("dir", body.Dir), slog.String("plugin", body.Plugin), slog.String("plugin_version", body.PluginVersion), slog.String("host", body.Host), slog.String("client_instance_id", body.ClientInstanceID))
 	writeJSON(w, http.StatusOK, answer)
+	d.records.panicAt(censusHookPanicAfterCommit)
 }
 
 // registerV1Routes builds the /v1 routes over the listener's dependencies, which main hands over
@@ -4738,7 +4763,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 // registry is the one that may be unavailable, and its routes answer that themselves
 // (legionAgentRegistry).
 func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logger *logging.Logger) {
-	v1.HandleFunc(subscribeRoute, subscribeHandler(d, machineID, logger))
+	v1.Handle(subscribeRoute, d.records.registrationRoute(subscribeHandler(d, machineID, logger)))
 	v1.HandleFunc("/v1/interests/unsubscribe", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")

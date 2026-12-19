@@ -34,7 +34,8 @@ const ciPublishBound = 2 * time.Second
 // nats.ErrNoStreamResponse without ErrUnacknowledged when no stream took it; the server's refusals
 // as *nats.APIError; and ErrUnacknowledged wrapping a failure after a send that may have reached
 // the stream. A duplicate is no error: it comes back Duplicate. topology.CIEventsStream discards its
-// oldest messages at its byte limit, so a full stream refuses nothing.
+// oldest messages at its byte limit, so a full stream refuses nothing. The publish is one operation
+// of the caller stored_publish (sendStored).
 func (c *Client) PublishCI(ctx context.Context, item contracts.Envelope) (StoredAck, error) {
 	if err := checkSubject(item.Topic); err != nil {
 		return StoredAck{}, err
@@ -46,21 +47,24 @@ func (c *Client) PublishCI(ctx context.Context, item contracts.Envelope) (Stored
 			ErrTooLarge, len(item.Payload), maxPayload)
 	}
 	header := nats.Header{nats.ExpectedStreamHdr: []string{topology.CIEventsStream}}
-	return c.publishStoredEnvelope(ctx, item.Topic, item, item.SourceEventID, header)
+	return c.publishStoredEnvelope(ctx, CallerStoredPublish, item.Topic, item, item.SourceEventID, header)
 }
 
 // APIRequester sends one JetStream API request at a time over a client's connection, as
 // internal/topology's Requester takes them: each through requestConfirmed, so a request the
 // connection's grant refuses ends at once with ErrPublishDenied naming the subject, rather than at
-// the end of its wait as a request nothing answered.
+// the end of its wait as a request nothing answered. Each request is a raw request of the caller
+// topology, counted at its send and answer in the client's bank, and what it returns one operation
+// of that caller (operationAnswered).
 type APIRequester struct{ client *Client }
 
 // APIRequester is the requester that the webhook listener's start hands internal/topology's
 // CreateOnly, over c's connection.
 func (c *Client) APIRequester() APIRequester { return APIRequester{client: c} }
 
-func (r APIRequester) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
-	return r.client.requestConfirmed(ctx, subject, data)
+func (r APIRequester) RequestWithContext(ctx context.Context, subject string, data []byte) (reply *nats.Msg, err error) {
+	defer func() { r.client.apiBank().operationAnswered(CallerTopology, OperationAPI, reply, err) }()
+	return r.client.requestConfirmed(ctx, CallerTopology, subject, data)
 }
 
 // StartHangGuard is the start's hang guard of c, the bound of each step of a start that waits on

@@ -294,7 +294,7 @@ func TestARetirementStopsOnlyTheEpisodeOfItsRequest(t *testing.T) {
 			return h.request
 		}},
 		{name: "generation moved", want: RetirementEnded, change: func(t *testing.T, h *retiring) contracts.CIVerifyRequest {
-			if err := h.s.Record(t.Context(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
+			if _, err := h.s.Record(t.Context(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
 				t.Fatalf("record lint: %v", err)
 			}
 			if st, _ := recordRunsStored(t, h.s); st.Generation <= h.claimed.Generation || st.Claim == nil || st.Claim.ID != h.claimed.Claim.ID {
@@ -622,7 +622,7 @@ func TestCarriesHeadReportsAStoppedRecordAsNotCarried(t *testing.T) {
 		}},
 		{name: "another release's snapshot", foreign: true, stopped: true},
 		{name: "claimed", after: func(t *testing.T, h *retiring, _ State) {
-			if err := h.s.Record(t.Context(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
+			if _, err := h.s.Record(t.Context(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
 				t.Fatalf("record a changed snapshot within the stop's backoff: %v", err)
 			}
 			waitHeadCached(t, func(st State) bool { return len(st.Checks) == 2 && st.Claim == nil }, h.s)

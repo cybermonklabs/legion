@@ -51,12 +51,14 @@ func (c *Client) StreamInfoTime(stream string, opts ...nats.JSOpt) (time.Time, e
 // only once read has returned its answer with no error: nats.go hands them to the trace on the
 // goroutine that then returns that answer, which reaches this one through the waits that carried
 // it (Bounded, refusedBy), so the read of them follows the write. A read whose ctx ended or whose
-// grant refused it first returns its error and leaves them unread.
+// grant refused it first returns its error and leaves them unread. The client's bank counts the
+// request and the read's outcome as for any request of the client's own context: its trace runs
+// beside this one, which hears each answer first (observedBy).
 func stampedRead[T any](c *Client, read func(nats.JetStreamContext) (T, error)) (T, time.Time, error) {
 	var none T
 	var answer []byte
 	conn := c.Connection()
-	js, err := JetStreamOn(conn, nats.MaxWait(c.jetStreamWait()), nats.ClientTrace{
+	js, err := jetStreamObservedBy(c.apiBank(), conn, nats.MaxWait(c.jetStreamWait()), nats.ClientTrace{
 		ResponseReceived: func(_ string, payload []byte, _ nats.Header) { answer = payload },
 	})
 	if err != nil {

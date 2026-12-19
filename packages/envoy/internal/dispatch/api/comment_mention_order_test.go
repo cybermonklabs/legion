@@ -90,6 +90,8 @@ func (v *sessionView) PublishStoredAsync(_ string, item contracts.Envelope, _ st
 
 func (v *sessionView) Probe(time.Duration) error { return nil }
 
+func (*sessionView) ObservePublishes(bus.PublishObserver) {}
+
 func (v *sessionView) PublishAsync(item contracts.Envelope) <-chan error {
 	answer := make(chan error, 1)
 	v.mu.Lock()

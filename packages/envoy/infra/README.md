@@ -5095,6 +5095,11 @@ may not subscribe; only `create --break-glass` runs as one
 
 This static user lasts until the cutover to the auth service's callout, which replaces it.
 
+With `ENVOY_METRICS_ADDR` set, a run serves its JetStream API counts on that address at
+`/metrics`, from before it connects until it exits: the run's lifetime and the counter bank of
+`packages/envoy/docs/architecture.md`, "JetStream API requests". `create --break-glass` counts in
+the same way.
+
 `create` creates every copied bucket that is missing (or each `--bucket`), with its configuration
 (file storage, `--replicas` copies or else `ENVOY_NATS_REPLICAS`, each 1 to 5 and refused with exit
 2 outside it, and the session bucket's 2 hours, the known sessions' 30 days and the CI state's 7
@@ -5256,7 +5261,7 @@ An unlimited byte, message or age limit counts as greater than a finite one.
 It also refuses a retention change, a change the server cannot make in place (turning per-message TTLs off among them) and a key that `check` has no rule for.
 It prints each refusal on its own line and exits 1.
 
-`apply` and `check` read `ENVOY_CONSUMER_NAMES` once.
+`apply` and `check` read `ENVOY_CONSUMER_NAMES` and `ENVOY_METRICS_ADDR` once.
 Unset or `fixed` selects fixed names: `apply` creates each declared durable when absent.
 With `fresh`, Dispatch creates its durable `dispatch-ci-revisions` under a fresh name and records
 that selection, and the topology command does not create it.
@@ -5268,6 +5273,10 @@ ClickHouse's durable `clickhouse-ci` keeps its declared name in either mode: `ap
 absent, and `check` counts its absence as a difference.
 Any other setting value is a usage error.
 A value containing an nkey seed is refused without printing the value.
+
+With `ENVOY_METRICS_ADDR` set, the command serves its JetStream API counts there at `/metrics`,
+from before it connects until it exits.
+Each request counts as a raw request of the caller `topology`.
 
 `--admit-wait <duration>` defaults to `0`.
 On an authorization refusal, the command logs the refusal and its time.
@@ -6299,14 +6308,37 @@ asks for consumer delivery `503 no_grant` (one probe and one refusal per ten-min
 episode), writing nothing, and a session registering through it is not registered at all and
 receives nothing until that user's grant carries the session consumers.
 
+After the session consumers' calls, in `ListenerPermissions`, `ListenerHostPermissions` and
+`WebhookListenerHostPermissions`, and at the end of `DispatchPermissions`' publish list, comes the
+read of a page of the stream's consumer names, `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`
+(`bus.StreamConsumerNamesSubject`), the one stream's alone.
+A listener's start that moves the role lanes off a stream an older listener created with them lists the stream's consumers with it, page by page, before it reads and updates each one; a grant without it refuses that start at its first page.
+It reads names alone, no consumer's configuration.
+`HostPermissions`, `SessionPermissions` and the auth service's session grant hold none of it, and `EdgePermissions` takes it out, since an edge listener owns no stream.
+
 The listener, listener-host, webhook-listener, host, Dispatch, session and edge grants hold no
 subject of the Legion task bucket `legion_tasks`.
 The topology service keeps the stream's info, create and update calls because its table declares
 the store ([Topology](#envoy-infra-topology)).
 
-Last in `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`
-come the session consumers' selection bucket's calls, `envoy_session_consumers`,
-which a listener in the fresh consumer naming mode
+After the read of the stream's consumer names, and in `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions` alone, come the calls of the census
+bucket `envoy_census` (`natsgrant.Census`), which holds the stream census's committed record and
+the floor counting's checkpoint: the calls nats.go's KV makes on the bucket with its create and
+the keeper's raise (`natsgrant.KVWrite` of the bucket, from `$JS.API.STREAM.INFO.KV_envoy_census`
+to `$JS.FC.KV_envoy_census.>`), and `$JS.API.STREAM.PURGE.KV_envoy_census`, which the census
+store's marker pass sends, each purge filtered to one deleted chunk's subject: the bucket has no
+maximum age, so nothing else removes a deleted chunk's marker. A NATS purge is granted by stream
+alone, so it reaches the whole bucket, which the bucket's writes already do. A grant that lacks the
+purge leaves those markers in the bucket, and the store purges them at a later pass once the grant
+carries it. The listener opens the bucket only once a session consumer call has succeeded, and
+registers it with its keeper only then. The bucket is not one of the listener's buckets above, so
+`HostPermissions`, `DispatchPermissions`, `SessionPermissions`, `EdgePermissions` and the
+measurement user hold none of its writes and not its purge. Adding these subjects rewrites every
+hub's rendered authorization, as any change to a set does: a VM hub is replaced, a clustered hub
+reloads it, and a listener under the NATS auth service takes the grant at its next connection.
+
+Last in those three sets come the session consumers' selection bucket's calls,
+`envoy_session_consumers`, which a listener in the fresh consumer naming mode
 (`ENVOY_CONSUMER_NAMES=fresh`) keeps each session's current consumer name in, and which a listener
 in the default fixed mode reads at its start and on every new connection, making no consumer call
 on that connection until the read says the cutover has not converted the bucket: the leader read
@@ -6422,7 +6454,8 @@ every set built on the listener grant does, since an edge listener publishes non
 publish list names none of them, so the deny refuses nothing that list admits today; it keeps each
 lane refused if the list grows.
 It holds none of the subjects of the listener state bucket `envoy_listener` or of the last-seen
-bucket `envoy_last_seen`, which `ListenerPermissions` holds.
+bucket `envoy_last_seen`, nor the read of the stream's consumer names
+(`$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`), all of which `ListenerPermissions` holds.
 It refuses a machine id that holds a wildcard, white space, a control character or
 `%`, and a project list that is empty or not project keys, sorted, each once. It takes a dotted
 machine id, such as a fully qualified host name, as a listener's durable does: its inbox prefix and
@@ -6466,6 +6499,7 @@ bucket, so it can change no stream's subjects, limits or republish:
   too, so no deployed edge has the reach.
 
 It holds no subject of the Legion task bucket, as `ListenerPermissions` holds none.
+It holds none of the census bucket's calls that `ListenerPermissions` adds, its purge included, and an edge listener runs no census store.
 
 An edge listener reads the stream and its start ends, naming the stream, on a server that has
 none. It finds each bucket it opens: the interest, role, session and DPoP-proof buckets end its
@@ -6652,8 +6686,11 @@ filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `d
 on every Legion daemon's state lane); the key-value calls for `envoy_webhook_redelivery`;
 publication of every session's agent-stream control subject; subscription to every session's
 agent-stream frames; and publication and subscription on `dispatch.rooms.>` for document-room
-messages and their replies under the same prefix. A `gcp:NatsHub` user with `dispatchMachineId`
-holds it. No session shares the user, so it holds none of `SessionPermissions`: it is a direct
+messages and their replies under the same prefix, and, last, the read of the stream's consumer
+names, `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`.
+The listener beside `envoy-dispatch`, which shares this user and owns the stream (`bus.ConnectOwningStream`), uses that read when its start migrates a stream that still carries the role lanes.
+A `gcp:NatsHub` user with `dispatchMachineId` holds it.
+No session shares the user, so it holds none of `SessionPermissions`: it is a direct
 publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
 Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, and the CI
 lane, `notifications.ci.>`, taken off, so it still publishes Dispatch's lane: `envoy-dispatch`
@@ -7304,9 +7341,11 @@ a later release.
 The listener's set covers a stream it creates, or one a listener of the same names created. A
 stream an older listener created with the role lanes on it is migrated by the listener's start-up
 (`packages/envoy/internal/bus/stream.go`, `migrateRoleLanesOffStream`), which lists the stream's
-consumers, reads and updates every one, and purges the role lanes. The set grants none of those
-calls, so on such a stream, as on a hub given a backup of one, the server refuses the migration.
-Dispatch's server connects with `bus.Connect` and does not attempt the stream migration.
+consumers, reads and updates every one, and purges the role lanes.
+The set grants the list (`$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`) and, through the session consumers' calls, the read and update of every consumer, but not the purge of `ENVOY_NOTIFICATIONS`.
+On such a stream, as on a hub given a backup of one, the server refuses the migration at its purge.
+The listener beside `envoy-dispatch`, which shares Dispatch's user and owns the stream (`bus.ConnectOwningStream`), attempts the same migration: its grant holds the list but reads no consumer but Dispatch's own durables and its listener's, so the server refuses it the read of the first other consumer the list names, and the start returns that refusal, naming the consumer.
+`envoy-dispatch` itself connects with `bus.Connect` and does not attempt the stream migration.
 It does not set the stream's byte limit; `streamMaxBytes` applies only to the dispatch-listener.
 
 ## Changing the module

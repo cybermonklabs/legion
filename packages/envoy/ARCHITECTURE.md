@@ -47,6 +47,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Its import path lies under this module's, so it may import `internal/` packages such as `internal/bus`, but it builds apart.
 
+- `envoy-infra buckets` and `envoy-infra topology` count their JetStream API requests and serve them on `ENVOY_METRICS_ADDR`.
+
 - Each package `infra/core` imports becomes a release input of the plugin, so `core` copies small listener rules rather than import them.
 
 ## Invariants

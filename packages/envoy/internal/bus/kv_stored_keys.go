@@ -301,15 +301,19 @@ func subjectsRequest(bucket, keys string, offset int) (string, []byte, error) {
 // "context deadline exceeded": a read makes one list, so this costs what a watch's create costs,
 // not what every key read would. The wait for the page ends at the loss of the connection the
 // request went out on, ErrRequestLostWithConnection, where nats.go's own request would wait out
-// ctx for an answer the drop lost. The helper names the answer's error (namedOn), once.
-func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) (subjectsPage, error) {
+// ctx for an answer the drop lost. The helper names the answer's error (namedOn), once. The page
+// is a raw request of the caller kv, counted at its send and answer in the bank of the client that
+// owns the handle's connection (KeyValue.owner, requestConfirmed), and what it returns one
+// operation of that caller; a handle no client owns counts nothing.
+func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) (page subjectsPage, err error) {
+	defer func() { kv.owner.apiBank().operationReturned(CallerKV, OperationAPI, err) }()
 	subject, request, err := subjectsRequest(kv.Bucket(), keys, offset)
 	if err != nil {
 		return subjectsPage{}, err
 	}
 	var answer *nats.Msg
 	if kv.owner != nil {
-		answer, err = kv.owner.requestConfirmed(ctx, subject, request)
+		answer, err = kv.owner.requestConfirmed(ctx, CallerKV, subject, request)
 	} else {
 		answer, err = RequestConfirmedOnConn(ctx, kv.streams.Conn(), subject, request)
 	}

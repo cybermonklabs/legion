@@ -269,7 +269,9 @@ const (
 // again, go where the client owning conn writes (loggerOwning). The jetstream handle it opens takes
 // the owning client's default timeout (WithJetStreamDefaultTimeout), and that client's request
 // wait where it sets none, which a connection no client owns waits too (jetStreamOptions); a wait
-// among opts, set after it, wins.
+// among opts, set after it, wins. Its jetstream context carries the trace of that client's bank
+// (NewJetStreamOn), and so do the jetstream handle it opens and the legacy push context nats.go
+// derives from that handle for each watch.
 //
 // created says this start has just created the bucket, so the STREAM.INFO that opens the
 // jetstream handle is taken again until the member answering has applied that create
@@ -298,7 +300,7 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 	// line when no client owns it: every caller of this function wants that one reading.
 	logger := loggerOwning(conn)
 	owner := clientOwning(conn)
-	js, err := jetstream.New(conn, append(owner.jetStreamOptions(), opts...)...)
+	js, err := NewJetStreamOn(conn, append(owner.jetStreamOptions(), opts...)...)
 	if err != nil {
 		return KeyValue{}, err
 	}
@@ -914,6 +916,7 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, watch fu
 	// never ready.
 	pending := (<-chan connWatch)(watches)
 	run := startBounded(call)
+	defer run.stopped()
 	// lost stays nil, and so never ready, until the watch is taken on a connection, which followed
 	// then holds.
 	var lost <-chan struct{}
@@ -1798,6 +1801,7 @@ func Bounded[T any](ctx context.Context, conn *nats.Conn, call func() (T, error)
 	}
 	log := func() *slog.Logger { return loggerOwning(conn) }
 	run := startBounded(call)
+	defer run.stopped()
 	select {
 	case got := <-run.answers:
 		got.raise(log)
@@ -1820,6 +1824,9 @@ func Bounded[T any](ctx context.Context, conn *nats.Conn, call func() (T, error)
 // with, as if it had never recovered it.
 type boundedRun[T any] struct {
 	answers chan boundedAnswer[T]
+	// stopped ends the hand-over of the waiting goroutine's operation to call's goroutine, which
+	// the observation build makes (observeCallAside): each wait defers it.
+	stopped func()
 	// left is set, under mu, once the wait has left without call's answer.
 	mu   sync.Mutex
 	left bool
@@ -1834,10 +1841,11 @@ type boundedAnswer[T any] struct {
 	stack    []byte
 }
 
-// startBounded starts call on a goroutine of its own.
+// startBounded starts call on a goroutine of its own, handed the operation of the goroutine that
+// waits for it until that wait stops it (observeCallAside, boundedRun.stopped).
 func startBounded[T any](call func() (T, error)) *boundedRun[T] {
 	run := &boundedRun[T]{answers: make(chan boundedAnswer[T], 1)}
-	go func() {
+	aside, stopped := observeCallAside(func() {
 		defer func() {
 			panicked := recover()
 			if panicked == nil {
@@ -1856,7 +1864,9 @@ func startBounded[T any](call func() (T, error)) *boundedRun[T] {
 		}()
 		value, err := call()
 		run.answers <- boundedAnswer[T]{value: value, err: err}
-	}()
+	})
+	run.stopped = stopped
+	go aside()
 	return run
 }
 

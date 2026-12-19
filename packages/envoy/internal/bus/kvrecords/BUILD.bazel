@@ -16,6 +16,7 @@ go_library(
 go_test(
     name = "kvrecords_test",
     srcs = [
+        "kvrecords_jsapi_test.go",
         "kvrecords_line_test.go",
         "kvrecords_loss_test.go",
         "kvrecords_test.go",
@@ -30,6 +31,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natsgrant",

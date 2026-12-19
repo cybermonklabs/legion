@@ -34,7 +34,10 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else {
 		var err error
-		natsClient, err = bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))...)
+		natsClient, err = bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(
+			bus.WithEnvironment(env.lookup), bus.WithName("dispatch"),
+			natsInboxPrefix(env), bus.WithJetStreamAPIBank(state.apiBank),
+		)...)
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
 			os.Exit(1)
@@ -101,6 +104,11 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	state.agentPublisher = agentPublisher
 	returned = true
 	return closeStream, closeNATS
+}
+
+// A recorder can attribute every Dispatch API request by its reply subject.
+func natsInboxPrefix(env settingValues) bus.DialOption {
+	return bus.WithInboxPrefix(env.get("DISPATCH_NATS_INBOX_PREFIX"))
 }
 
 // serverBus is the options every NATS connection of the server is made with: it connects in the

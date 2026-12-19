@@ -685,9 +685,12 @@ func consumerGenerationMetadata() map[string]string {
 func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	msg, handling := message.msg, d.handling
 	// notStored requests a delayed hand-back. Head and merge-group writes, a settlement's mark of
-	// its issues' check states, and a merged head's kept runs are capped (notStoredHandBack).
-	// Authority failures follow the uncapped WARN/ERROR rule above. Every other path acknowledges.
-	notStored := false
+	// its issues' check states, a push's hand-over and a merged head's kept runs are capped
+	// (notStoredHandBack). Authority failures follow the uncapped WARN/ERROR rule above. Every
+	// other path acknowledges. givenUp is set by a capped write once its envelope has spent the
+	// deliveries allowed: it is acknowledged, and that acknowledgement counts as a give-up too
+	// (intakeDelivery.giveUp).
+	notStored, givenUp := false, false
 	defer func() {
 		if handling.Err() != nil {
 			in.tuning.log.Warn("dispatch delivery: the intake stopped before the event's handling finished; handing it back", "subject", msg.Subject)
@@ -696,6 +699,10 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		}
 		if notStored {
 			d.handBackOwn(msg, in.tuning.headWriteRedeliverAfter)
+			return
+		}
+		if givenUp {
+			d.giveUp(msg)
 			return
 		}
 		d.acknowledge(msg)
@@ -721,12 +728,14 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		notStored = in.notStoredHandBack(msg, err,
 			"dispatch delivery: a pull request's head row could not be stored in the deliveries allowed; acknowledging the envelope, whose pull request now has no head row until a later `pull_request` event for it, or the read-through a recorded result makes, writes one",
 			"dispatch delivery: a pull request's head row was not stored; handing the envelope back")
+		givenUp = !notStored
 		return
 	case errors.Is(err, errMergeGroupNotRecorded):
 		notStored = in.notStoredHandBack(msg, err,
 			"dispatch delivery: a merge group event could not be recorded for the merge-group cancel in the deliveries allowed; acknowledging the envelope, whose group the cancel does not act on",
 			"dispatch delivery: a merge group event was not recorded for the merge-group cancel; handing the envelope back",
 			"delivery_guid", envelope.SourceEventID)
+		givenUp = !notStored
 		return
 	case errors.Is(err, errGitHubAuthorityNotApplied):
 		notStored = true
@@ -736,16 +745,19 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		notStored = in.notStoredHandBack(msg, err,
 			"dispatch delivery: a settlement of a pull request's checks could not mark its issues in the deliveries allowed; acknowledging the envelope, whose issues' check states wait for their next mark",
 			"dispatch delivery: a settlement of a pull request's checks marked no issue; handing the envelope back")
+		givenUp = !notStored
 		return
 	case errors.Is(err, errPushNotHandedOver):
 		notStored = in.notStoredHandBack(msg, err,
 			"dispatch delivery: a push of a branch could not be handed to the architecture importer in the deliveries allowed; acknowledging the envelope, whose sources the importer's pass reads once an hour has passed since their last successful sync",
 			"dispatch delivery: a push of a branch was not handed to the architecture importer; handing the envelope back")
+		givenUp = !notStored
 		return
 	case errors.Is(err, errMergedHeadCINotKept):
 		notStored = in.notStoredHandBack(msg, err,
 			"dispatch delivery: the CI runs of a merged pull request's final head could not be kept in the deliveries allowed; acknowledging the envelope, whose head's kept runs lack its record until a later settlement of the head folds it in, and whose merge's delivery row waits for the reconcile's merged-PR search",
 			mergedHeadHandBackLine)
+		givenUp = !notStored
 		return
 	case err != nil:
 		in.tuning.log.Warn("dispatch delivery: process event", "subject", msg.Subject, "error", err)
@@ -849,7 +861,8 @@ const headWriteRedeliverAfter = 10 * time.Second
 //
 // It is the default of the intake's own headWriteMaxDeliveries (intakeTuning), which a test
 // lowers on the intakes it builds: thirty deliveries of one envelope is minutes of wall clock no
-// test should spend.
+// test should spend. A test of a Dispatch process lowers it in that process's build instead
+// (headWriteMaxDeliveriesBuild).
 const headWriteMaxDeliveries uint64 = 30
 
 // headWriteDeliveriesSpent reports how many times the server has delivered msg and whether

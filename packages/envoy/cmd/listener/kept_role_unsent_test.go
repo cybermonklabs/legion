@@ -343,11 +343,11 @@ func TestADeadLetterTheBusRefusedUnsentGivesItsClaimUp(t *testing.T) {
 	paused := newPausedForward(t)
 	var letters atomic.Int32
 	publish := rig.cfg.publishDeadLetter
-	rig.cfg.publishDeadLetter = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
+	rig.cfg.publishDeadLetter = func(ctx context.Context, caller bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string) error {
 		if err := paused.forward(int(letters.Add(1))); err != nil {
 			return err
 		}
-		return publish(ctx, subject, item, msgID)
+		return publish(ctx, caller, subject, item, msgID)
 	}
 	pastItsHour := func() time.Time { return time.Now().Add(roleKeepWindow + time.Minute) }
 	ended := startDrain(testwait.Context(t), rig.cfg, rig.role, pastItsHour)
@@ -414,9 +414,9 @@ func newUnsentWriteRig(t *testing.T, role string, forward func(*bus.Client, *clo
 	rig.kept = kept
 	claimRoleWith(t, harness, rig.holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 	start := forward(client, rig.clk)
-	rig.cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+	rig.cfg.forwardRole = func(caller bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, observer bus.PublishObserver) (func() (bus.StoredAck, error), error) {
 		rig.forwards.Add(1)
-		return start(subject, item, msgID, timeout, keep)
+		return start(caller, subject, item, msgID, timeout, keep, observer)
 	}
 	return rig
 }

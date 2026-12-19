@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -58,3 +59,37 @@ func (s ProcessStamp) Start() time.Time { return s.start }
 
 // Sequence is the stamp's record sequence number.
 func (s ProcessStamp) Sequence() uint64 { return s.sequence }
+
+// The series of a process lifetime (RegisterProcessLifetime): its id as four 32-bit parts, and its
+// start in Unix seconds. The JetStream API counter bank serves them beside its counters, and every
+// program serves them once, from the one identity it made at its start.
+const (
+	LifetimeIDMetric    = "envoy_jetstream_api_lifetime_id"
+	LifetimeStartMetric = "envoy_jetstream_api_lifetime_start_seconds"
+)
+
+// LifetimeParts are the values of LifetimeIDMetric's part label: part 0 is the id's first 8
+// hexadecimal digits as an unsigned 32-bit number, part 3 its last 8, so the four values give
+// back the 128-bit id exactly.
+var LifetimeParts = []string{"0", "1", "2", "3"}
+
+// RegisterProcessLifetime registers on r the lifetime of p: LifetimeIDMetric{part} and
+// LifetimeStartMetric, written from one snapshot of fixed values with no lock and no request. A
+// program registers them once, on its one registry, for its one identity; every writer and
+// collector that names the lifetime, a record writer's sequence or the counter bank, reads that
+// same identity and registers no second copy.
+func RegisterProcessLifetime(r *Registry, p *ProcessIdentity) {
+	var parts [4]uint64
+	for i := range parts {
+		parts[i], _ = strconv.ParseUint(p.lifetime[8*i:8*i+8], 16, 32)
+	}
+	start := float64(p.start.UnixNano()) / 1e9
+	idFamily := NewSnapshotGauge(LifetimeIDMetric, "The id of this process's lifetime as four unsigned 32-bit parts, part 0 its first 8 hexadecimal digits; made when the process starts, so a restart under the same name is a new id", Label{Name: "part", Values: LifetimeParts})
+	startFamily := NewSnapshotGauge(LifetimeStartMetric, "The UTC time this process's lifetime started, in Unix seconds")
+	r.NewSnapshotCollector(func(samples *SnapshotSamples) {
+		for i, part := range LifetimeParts {
+			samples.Uint(idFamily, parts[i], part)
+		}
+		samples.Float(startFamily, start)
+	}, idFamily, startFamily)
+}

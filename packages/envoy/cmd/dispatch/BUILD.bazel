@@ -61,10 +61,54 @@ _STAMPED = {
     "dispatch_test_nats_down": ("envoy-dispatch-nats-down", "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"),
 }
 
+# The acknowledgement test's bound on the deliveries of an envelope whose head row could not be
+# stored (acks_live_test.go's acksLimit), which its Dispatch build sets with -X.
+# keep
+_ACKS_LIMIT = "3"
+
+# The listener builds the tests ask cmdtest for through listenertest.Binary, by go_binary, each
+# with the flags listenertest.Binary passes for it: the flag-less build (jsapi_commands_test.go);
+# the acknowledgement test's delivery limit and retry delay (acks_live_test.go); the observation
+# build (jsapi_live_test.go), and that build with the bus's API observation counts off (its
+# J5_J6/counts_off row); with the census pin's 3 s TTL and the maximum gauges' 10 s window
+# (recipients_live_test.go); and with that window alone (traffic_live_test.go).
+# keep
+_LISTENER_BUILDS = {
+    "//packages/envoy/cmd/listener": [],
+    "//packages/envoy/cmd/listener:listener_test_dispatch_acks": [
+        "-ldflags",
+        "-X main.consumerMaxDeliverBuild=" + _ACKS_LIMIT + " -X main.durableRetryDelayBuild=1s",
+    ],
+    "//packages/envoy/cmd/listener:listener_test_observation_plain": [
+        "-tags",
+        "envoy_observation_test",
+    ],
+    "//packages/envoy/cmd/listener:listener_test_observation_counts_off": [
+        "-tags",
+        "envoy_observation_test",
+        "-ldflags",
+        "-X github.com/sjawhar/envoy/internal/bus.apiObservationCountsBuild=off",
+    ],
+    "//packages/envoy/cmd/listener:listener_test_observation_recipients": [
+        "-tags",
+        "envoy_observation_test",
+        "-ldflags",
+        "-X main.censusPinnedTTLBuild=3s -X github.com/sjawhar/envoy/internal/metrics.maxWindowBuild=10s",
+    ],
+    "//packages/envoy/cmd/listener:listener_test_observation_traffic": [
+        "-tags",
+        "envoy_observation_test",
+        "-ldflags",
+        "-X github.com/sjawhar/envoy/internal/metrics.maxWindowBuild=10s",
+    ],
+}
+
 # ENVOY_TEST_BINARIES (internal/cmdtest): every build those tests ask for, by command name and
 # flags. The unstamped envoy-dispatch is cmdtest.Build's, with no flags, and github-native-cost is
 # the receipt reader native_receipts_test.go builds (nativeReceiptReaderCommand). A stamped build's
-# flags are cmdtest.StampedCommand's.
+# flags are cmdtest.StampedCommand's. envoy-dispatch-acks is acks_live_test.go's Dispatch, the
+# listener's builds are _LISTENER_BUILDS, and envoy-infra, envoy-mcp and natstail are the commands
+# jsapi_commands_test.go runs.
 # keep
 _TEST_BINARIES = [
     {
@@ -76,10 +120,51 @@ _TEST_BINARIES = [
     },
     {
         "binaries": [{
+            "flags": [
+                "-ldflags",
+                "-X github.com/sjawhar/envoy/internal/dispatch/delivery.headWriteMaxDeliveriesBuild=" + _ACKS_LIMIT,
+            ],
+            "path": "$(rlocationpath :dispatch_test_acks)",
+        }],
+        "command": "envoy-dispatch-acks",
+    },
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/infra/cmd/envoy-infra)",
+        }],
+        "command": "envoy-infra",
+    },
+    {
+        "binaries": [
+            {
+                "flags": flags,
+                "path": "$(rlocationpath %s)" % binary,
+            }
+            for binary, flags in _LISTENER_BUILDS.items()
+        ],
+        "command": "envoy-listener",
+    },
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/mcp)",
+        }],
+        "command": "envoy-mcp",
+    },
+    {
+        "binaries": [{
             "flags": [],
             "path": "$(rlocationpath //packages/envoy/cmd/github-native-cost)",
         }],
         "command": "github-native-cost",
+    },
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/natstail)",
+        }],
+        "command": "natstail",
     },
 ] + [
     {
@@ -233,6 +318,15 @@ go_binary(
 
 # keep
 go_binary(
+    name = "dispatch_test_acks",
+    embed = [":dispatch_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {"github.com/sjawhar/envoy/internal/dispatch/delivery.headWriteMaxDeliveriesBuild": _ACKS_LIMIT},
+)
+
+# keep
+go_binary(
     name = "dispatch_test_c1",
     embed = [":dispatch_lib"],
     race = "off",
@@ -299,6 +393,7 @@ go_test(
         anchored(ALONE + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME),
     ],  # keep
     data = glob(["testdata/**"]) + [
+        ":dispatch_test_acks",  # keep
         ":dispatch_test_c1",  # keep
         ":dispatch_test_c2",  # keep
         ":dispatch_test_facts_c1",  # keep
@@ -310,8 +405,24 @@ go_test(
         # (merge_bot_runtime_inputs_test.go), and a staging control mutates it
         # (merge_bot_runtime_control_anchors_test.go).
         "//:.github/workflows/ci.yaml",  # keep
+        # jsapi_commands_test.go's inventory runs go list over every command of this module and of
+        # envoy-infra's, and the dependencies of each, in the checkout (testcheckout).
+        "//packages/envoy:tree",  # keep
         "//packages/envoy/cmd/github-native-cost",  # keep
+        # The builds of other commands the tests ask cmdtest for (_LISTENER_BUILDS, _TEST_BINARIES):
+        # the listener's, through listenertest.Binary, and envoy-mcp's, natstail's and envoy-infra's
+        # (jsapi_commands_test.go).
+        "//packages/envoy/cmd/listener",  # keep
+        "//packages/envoy/cmd/listener:listener_test_dispatch_acks",  # keep
+        "//packages/envoy/cmd/listener:listener_test_observation_counts_off",  # keep
+        "//packages/envoy/cmd/listener:listener_test_observation_plain",  # keep
+        "//packages/envoy/cmd/listener:listener_test_observation_recipients",  # keep
+        "//packages/envoy/cmd/listener:listener_test_observation_traffic",  # keep
+        "//packages/envoy/cmd/mcp",  # keep
+        "//packages/envoy/cmd/natstail",  # keep
         "//packages/envoy/githubrate:all_files",  # keep
+        "//packages/envoy/infra:tree",  # keep
+        "//packages/envoy/infra/cmd/envoy-infra",  # keep
         "//packages/envoy/infra/gcp:dispatch.go",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-pod.golden",  # keep
         # document_gone_test.go's apiFunctions parses every non-test Go file of
@@ -436,10 +547,13 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/jsapitap",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/metrics/metricstest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/pgmigrate",
@@ -455,16 +569,19 @@ go_test(
         "//packages/envoy/internal/testsocks5",
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsurl",
         "//packages/envoy/poolguard",
+        "//packages/envoy/servicedurables",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
+        "//packages/envoy/topology",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -472,6 +589,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//sync",
@@ -494,13 +612,19 @@ go_tagged_test(
 
 # The tests of dispatch_test's //go:build multiprocess files, in its build with that tag. It takes
 # dispatch_test's declared binaries (its env), the fleet's and the Legion facts' stamped builds
-# among them, and the Postgres its services start, in the sandbox.
+# among them, and the Postgres its services start, in the sandbox. jsapi_commands_test.go's
+# inventory runs go list with the declared go in the tree of the declared files made a git
+# repository of one commit (source_tree_git, testcheckout).
 # keep
 go_tagged_test(
     name = "dispatch_multiprocess_test",
     of = "dispatch_test",
     deadline = 1200,
     tag = "multiprocess",
+    tools = [
+        "go",
+        "source_tree_git",
+    ],
 )
 
 # ALONE, with nothing else running beside its bounds (exclusive). It takes dispatch_test's

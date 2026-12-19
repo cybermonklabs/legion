@@ -8,6 +8,8 @@ go_library(
         "config.go",
         "github.go",
         "github_failures.go",
+        "githubactions.go",
+        "series.go",
         "slack.go",
         "webhook.go",
     ],
@@ -15,6 +17,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/envconf",
@@ -39,7 +42,11 @@ go_test(
         "github_log_lines_test.go",
         "github_payload_digest_test.go",
         "github_test.go",
+        "githubactions_test.go",
         "main_test.go",
+        "publishes_test.go",
+        "publishes_unresolved_test.go",
+        "series_test.go",
         "slack_test.go",
         "subject_not_deployed_test.go",
         "suite_request_test.go",
@@ -51,11 +58,14 @@ go_test(
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
         "//packages/envoy/scripts:fixtures/github/workflow-run-default-branch-schedule.json",  # keep
         "//packages/envoy/topology:testdata/ci-events-readings.json",  # keep
+        # TestTheAppManifestEventsAreAmongTheAppsLiveEvents reads the App's manifest.
+        "//scripts/github-apps:all_files",  # keep
     ],
     embed = [":webhook"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/ghrename",

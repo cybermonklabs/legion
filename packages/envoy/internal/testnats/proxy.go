@@ -68,6 +68,12 @@ type Proxy struct {
 	// The slice is replaced and never written, so a relay reads the one it was handed (relaying)
 	// without the lock.
 	withholds []*Withheld
+	// subs records each client SUB subject parsed by clientOperations, in wire order.
+	subs []string
+	// clientEOFs counts client-to-server readers that have finished reading their client side to
+	// EOF or error, and clientEOFCh is closed and replaced on each increment.
+	clientEOFs  int
+	clientEOFCh chan struct{}
 	// keepServerEnds is set from KeepServerEnds on: the server's end of a connection whose client
 	// goes stays open (keepServerEnd).
 	keepServerEnds bool
@@ -119,15 +125,16 @@ func StartProxy(t testing.TB, target string, options ...ProxyOption) *Proxy {
 	proxied.Host = listener.Addr().String()
 	ctx, stop := context.WithCancel(context.Background())
 	p := &Proxy{
-		listener: listener,
-		target:   server.Host,
-		url:      proxied.String(),
-		clock:    clock.Real(),
-		ctx:      ctx,
-		stop:     stop,
-		conns:    map[net.Conn]struct{}{},
-		atGate:   map[string]bool{},
-		changed:  make(chan struct{}),
+		listener:    listener,
+		target:      server.Host,
+		url:         proxied.String(),
+		clock:       clock.Real(),
+		ctx:         ctx,
+		stop:        stop,
+		conns:       map[net.Conn]struct{}{},
+		clientEOFCh: make(chan struct{}),
+		atGate:      map[string]bool{},
+		changed:     make(chan struct{}),
 	}
 	for _, option := range options {
 		option(p)
@@ -162,6 +169,47 @@ func (p *Proxy) relaying() (time.Duration, []*Withheld) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.delay, p.withholds
+}
+
+// Subscriptions returns every SUB subject clients have sent through the proxy, in wire order.
+func (p *Proxy) Subscriptions() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.subs)
+}
+
+// ClientEOFs returns how many client-to-server connections have reached EOF or read error.
+func (p *Proxy) ClientEOFs() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.clientEOFs
+}
+
+// WaitClientEOF waits until at least want client-to-server connections have reached EOF or error,
+// or ctx ends. Every byte flushed before Close has been parsed by clientOperations before it returns.
+func (p *Proxy) WaitClientEOF(ctx context.Context, want int) error {
+	for {
+		p.mu.Lock()
+		if p.clientEOFs >= want {
+			p.mu.Unlock()
+			return nil
+		}
+		ch := p.clientEOFCh
+		p.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (p *Proxy) recordClientEOF() {
+	p.mu.Lock()
+	p.clientEOFs++
+	close(p.clientEOFCh)
+	p.clientEOFCh = make(chan struct{})
+	p.mu.Unlock()
 }
 
 // Cut closes every connection the proxy is relaying and every one it accepts until Restore, as a
@@ -409,11 +457,13 @@ func (p *Proxy) recordKept(c *proxyConn, line []byte) {
 }
 
 // recordSubscription records that c's client subscribed to subject under sid, so a kept delivery
-// on c names the subscription it reached (recordKept).
+// on c names the subscription it reached (recordKept), and adds subject to the wire-order list
+// Subscriptions reads.
 func (p *Proxy) recordSubscription(c *proxyConn, sid, subject []byte) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	c.subscriptions[string(sid)] = string(subject)
+	p.subs = append(p.subs, string(subject))
 }
 
 // recorded closes the channel Traffic hands out, at each record, and makes the next one. The
@@ -609,6 +659,9 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 	}
 	go func() {
 		defer queue.close()
+		if !serverToClient {
+			defer p.recordClientEOF()
+		}
 		buffer := make([]byte, proxyReadBuffer)
 		for {
 			p.pass(serverToClient, reader)

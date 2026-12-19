@@ -14,8 +14,8 @@ import (
 )
 
 // Row selects one metric by name and opts its labels into whole-value collection instead of a
-// finite list. Only plugin, plugin_version, event and hook may be kept whole, and only by opt-in
-// on that metric's row. Every other label takes its values from a finite list.
+// finite list. Only route, plugin, plugin_version, event and hook may be kept whole, and only by
+// opt-in on that metric's row. Every other label takes its values from a finite list.
 type Row struct {
 	Name  string
 	Whole []string
@@ -49,7 +49,7 @@ func CheckLabels(r *metrics.Registry, rows ...Row) error {
 		}
 		for _, name := range row.Whole {
 			switch name {
-			case "plugin", "plugin_version", "event", "hook":
+			case "route", "plugin", "plugin_version", "event", "hook":
 			default:
 				errs = append(errs, fmt.Errorf("%s: its row cannot keep the label %q whole", s.Name, name))
 				continue

@@ -207,7 +207,7 @@ func TestAClaimThatRunsOutKeepsItsRequest(t *testing.T) {
 		// changes the record during the lapse.
 		restarted := openVerifyingStore(t, h.conn, h.fake)
 		h.fake.Set(h.lapse)
-		if err := restarted.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
+		if _, err := restarted.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
 			t.Fatalf("record lint: %v", err)
 		}
 		waitCacheChecks(t, restarted, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, 2)
@@ -399,7 +399,7 @@ func TestARecreatedRecordMustNotReuseAnEarlierIncarnationsVerifyRequest(t *testi
 	}
 
 	restarted := openVerifyingStore(t, h.conn, h.fake)
-	if err := restarted.Record(context.Background(), recordRunsCheck("ci-new", 99, "completed", "success", "2026-11-22T00:10:00Z")); err != nil {
+	if _, err := restarted.Record(context.Background(), recordRunsCheck("ci-new", 99, "completed", "success", "2026-11-22T00:10:00Z")); err != nil {
 		t.Fatalf("recreate the head record: %v", err)
 	}
 	waitHeadCached(t, func(st State) bool { return st.Checks["ci-new"].CheckRunID == 99 && st.Claim == nil }, restarted)

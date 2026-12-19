@@ -15,11 +15,13 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/shapetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -2571,6 +2573,205 @@ func TestListedConsumersAreKeptWhenARestartWouldChangeNothing(t *testing.T) {
 	}
 }
 
+// consumerListStandIn answers every consumer-list request of the stream on a server with no
+// JetStream, so it is the one that answers, with nats-server v2.15.1's own answer type
+// (JSApiConsumerListResponse): total consumers named names[i] in name order, pageSize a page, each
+// position as entry gives it. entry answers the info the page places in Consumers, nil for none,
+// and whether the page names the consumer missing. It returns the session consumers connected to
+// that server and a read of the offsets the list asked for, in order.
+func consumerListStandIn(t *testing.T, names []string, pageSize int, entry func(i int) (*natsserver.ConsumerInfo, bool)) (*SessionConsumers, func() []int) {
+	t.Helper()
+	server := testnats.StartWithoutJetStream(t)
+	stand, err := nats.Connect(server.URL(), nats.Name(t.Name()+"-stand-in"))
+	if err != nil {
+		t.Fatalf("connect the stand-in: %v", err)
+	}
+	t.Cleanup(stand.Close)
+	total := len(names)
+	var asked sync.Mutex
+	var offsets []int
+	if _, err := stand.Subscribe("$JS.API.CONSUMER.LIST."+Stream, func(msg *nats.Msg) {
+		var request struct {
+			Offset int `json:"offset"`
+		}
+		if err := json.Unmarshal(msg.Data, &request); err != nil {
+			t.Errorf("read the consumer-list request %s: %v", msg.Data, err)
+			return
+		}
+		asked.Lock()
+		offsets = append(offsets, request.Offset)
+		asked.Unlock()
+		offset := min(max(request.Offset, 0), total)
+		answer := natsserver.JSApiConsumerListResponse{
+			ApiResponse: natsserver.ApiResponse{Type: natsserver.JSApiConsumerListResponseType},
+			ApiPaged:    natsserver.ApiPaged{Total: total, Offset: offset, Limit: pageSize},
+			Consumers:   []*natsserver.ConsumerInfo{},
+		}
+		for i := offset; i < min(offset+pageSize, total); i++ {
+			info, missing := entry(i)
+			if info != nil {
+				answer.Consumers = append(answer.Consumers, info)
+			}
+			if missing {
+				answer.Missing = append(answer.Missing, names[i])
+			}
+		}
+		data, err := json.Marshal(answer)
+		if err != nil {
+			t.Errorf("write the consumer-list answer: %v", err)
+			return
+		}
+		if err := msg.Respond(data); err != nil {
+			t.Errorf("answer the consumer-list request: %v", err)
+		}
+	}); err != nil {
+		t.Fatalf("subscribe the stand-in: %v", err)
+	}
+	if err := stand.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the stand-in's subscription: %v", err)
+	}
+	consumers, err := ConnectSessionConsumers([]string{server.URL()}, 0, nil, answered(t, WithJetStreamAPIBank(NewJetStreamAPIBank(metrics.NewProcessIdentity())))...)
+	if err != nil {
+		t.Fatalf("connect session consumers: %v", err)
+	}
+	t.Cleanup(consumers.Close)
+	return consumers, func() []int {
+		asked.Lock()
+		defer asked.Unlock()
+		return slices.Clone(offsets)
+	}
+}
+
+// standInNames is total consumer names in name order.
+func standInNames(total int) []string {
+	names := make([]string, total)
+	for i := range names {
+		names[i] = sessionConsumerPrefix + fmt.Sprintf("ses_%03d", i)
+	}
+	return names
+}
+
+// readInfo is the info a consumer-list page places for a consumer the server read.
+func readInfo(name string) *natsserver.ConsumerInfo {
+	return &natsserver.ConsumerInfo{
+		Stream: Stream,
+		Name:   name,
+		Config: &natsserver.ConsumerConfig{Durable: name, AckPolicy: natsserver.AckExplicit},
+	}
+}
+
+// The census's read of the consumer list goes on past a page the server could read none of. A hub
+// whose consumer leaders do not answer within its wait names each of them missing and places no
+// entry for it (nats-server v2.15.1 server/jetstream_cluster.go, jsClusteredConsumerListRequest,
+// the timeout after its requests): over 600 consumers whose positions 256-511 the server could not
+// read, the read lists every consumer it could read, names each of 256-511 missing once, and asks
+// for each page after the first at the offset of the last name the page before held, read or
+// missing (readConsumerList).
+func TestTheConsumerListReadsPastAPageWhoseConsumersAreAllMissing(t *testing.T) {
+	t.Parallel()
+	const total, pageSize = 600, 256
+	names := standInNames(total)
+	missing := func(i int) bool { return i >= pageSize && i < 2*pageSize }
+	consumers, offsets := consumerListStandIn(t, names, pageSize, func(i int) (*natsserver.ConsumerInfo, bool) {
+		if missing(i) {
+			return nil, true
+		}
+		return readInfo(names[i]), false
+	})
+
+	before := bankCounts(consumers.client.apiBank())
+	list, err := consumers.ListConsumers(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("list the consumers: %v", err)
+	}
+	wantCounts := countsOf(rawAnswered("CONSUMER.LIST", "census", "none", 3), operation("census", "api", "success", "none", 3))
+	if got := countsSince(before, bankCounts(consumers.client.apiBank())); !maps.Equal(got, wantCounts) {
+		t.Errorf("the three pages counted\n%swant\n%s", sortedCounts(got), sortedCounts(wantCounts))
+	}
+	if consumers.ConsumerCallAnswered() {
+		t.Error("a census list recorded evidence of the session consumer grant")
+	}
+	read := map[string]bool{}
+	for _, info := range list.Consumers {
+		read[info.Name] = true
+	}
+	named := map[string]bool{}
+	for _, name := range list.Missing {
+		named[name] = true
+	}
+	var wrong []string
+	for i, name := range names {
+		if read[name] == missing(i) || named[name] != missing(i) {
+			wrong = append(wrong, name)
+		}
+	}
+	if len(wrong) != 0 || len(list.Consumers) != total-pageSize || len(list.Missing) != pageSize {
+		t.Errorf("the list read %d consumers and named %d missing, wrong about %d of them (the first %q), want the %d of the first and the third page read and the %d of the second missing",
+			len(list.Consumers), len(list.Missing), len(wrong), wrong[:min(len(wrong), 3)], total-pageSize, pageSize)
+	}
+	if want := []int{0, pageSize - 1, 2*pageSize - 2}; !slices.Equal(offsets(), want) {
+		t.Errorf("the list asked for the pages at offsets %v, want %v", offsets(), want)
+	}
+}
+
+// A consumer all of whose servers are offline holds one position of its page, though the page
+// both names it missing and places an entry for it: nats-server v2.15.1's
+// jsClusteredConsumerListRequest builds that entry by hand from the consumer's assignment, with its
+// configuration (Config.Name set), its creation time, its cluster and a timestamp, and no
+// top-level Name. Over 300 consumers with such an entry at position 100 of the first full page of
+// 256, the read asks for the second page at offset 255 exactly, the last position of the first
+// page (readConsumerList), reads every other consumer the two pages hold, names the offline one
+// missing, and gives no consumer without a name.
+func TestAnOfflineConsumersUnnamedEntryHoldsOnePositionOfItsPage(t *testing.T) {
+	t.Parallel()
+	const total, pageSize, offline = 300, 256, 100
+	names := standInNames(total)
+	created := time.Now().UTC().Add(-time.Hour)
+	consumers, offsets := consumerListStandIn(t, names, pageSize, func(i int) (*natsserver.ConsumerInfo, bool) {
+		if i != offline {
+			return readInfo(names[i]), false
+		}
+		return &natsserver.ConsumerInfo{
+			Config:    &natsserver.ConsumerConfig{Name: names[i], Durable: names[i], AckPolicy: natsserver.AckExplicit},
+			Created:   created,
+			Cluster:   &natsserver.ClusterInfo{Name: "stand-in"},
+			TimeStamp: time.Now().UTC(),
+		}, true
+	})
+
+	before := bankCounts(consumers.client.apiBank())
+	list, err := consumers.ListConsumers(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("list the consumers: %v", err)
+	}
+	wantCounts := countsOf(rawAnswered("CONSUMER.LIST", "census", "none", 2), operation("census", "api", "success", "none", 2))
+	if got := countsSince(before, bankCounts(consumers.client.apiBank())); !maps.Equal(got, wantCounts) {
+		t.Errorf("the two pages counted\n%swant\n%s", sortedCounts(got), sortedCounts(wantCounts))
+	}
+	read := map[string]bool{}
+	for _, info := range list.Consumers {
+		if info.Name == "" {
+			t.Errorf("the list read a consumer with no name, with config name %q", info.Config.Name)
+		}
+		read[info.Name] = true
+	}
+	var unread []string
+	for i, name := range names {
+		if i != offline && !read[name] {
+			unread = append(unread, name)
+		}
+	}
+	if len(unread) != 0 || read[names[offline]] {
+		t.Errorf("the list left %d consumers unread (the first %q) and read the offline one: %v, want every consumer but the offline one read", len(unread), unread[:min(len(unread), 3)], read[names[offline]])
+	}
+	if !slices.Equal(list.Missing, []string{names[offline]}) {
+		t.Errorf("the list named %q missing, want %q alone", list.Missing, names[offline])
+	}
+	if want := []int{0, pageSize - 1}; !slices.Equal(offsets(), want) {
+		t.Errorf("the list asked for the pages at offsets %v, want %v", offsets(), want)
+	}
+}
+
 // A page of the consumer list ($JS.API.CONSUMER.LIST) can hold positions that answer no session
 // consumer: nats-server v2.15.1 names a consumer it could not read in `missing`, one it reports
 // offline in `offline` and in `missing`, and one all of whose peers are offline as a stand-in
@@ -2738,13 +2939,14 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 			}
 			_, uri := testnats.StartConfig(t, "", nil, true)
 			asked := serveConsumerList(t, uri, shapes, false, func(int) (int, []listPosition) { return tc.total, positions })
-			consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
+			consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, WithJetStreamAPIBank(NewJetStreamAPIBank(metrics.NewProcessIdentity())))...)
 			if err != nil {
 				t.Fatalf("connect session consumers: %v", err)
 			}
 			t.Cleanup(consumers.Close)
 
 			ctx := testwait.Context(t)
+			before := bankCounts(consumers.client.apiBank())
 			var listed map[string]*jetstream.ConsumerInfo
 			err = madeAgainOnceBack(ctx, func() (err error) {
 				listed, err = consumers.ListSessionConsumers(ctx)
@@ -2763,6 +2965,11 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 			}
 			if err != nil {
 				t.Fatalf("list the session consumers: %v; the list asked for the pages at offsets %v", err, asked())
+			}
+			pages := uint64(len(tc.offsets))
+			wantCounts := countsOf(rawAnswered("CONSUMER.LIST", "session_consumers", "none", pages), operation("session_consumers", "api", "success", "none", pages))
+			if got := countsSince(before, bankCounts(consumers.client.apiBank())); !maps.Equal(got, wantCounts) {
+				t.Errorf("the pages counted\n%swant\n%s", sortedCounts(got), sortedCounts(wantCounts))
 			}
 			if got := asked(); !slices.Equal(got, tc.offsets) {
 				t.Errorf("the list asked for the pages at offsets %v, want %v", got, tc.offsets)
@@ -2924,7 +3131,7 @@ func TestTheConsumerListIsReadAgainFromItsStartUntilItsPagesAddUp(t *testing.T) 
 			var handed []string
 			err = madeAgainOnceBack(ctx, func() error {
 				handed = nil
-				return consumers.eachListedConsumer(ctx, func(info *jetstream.ConsumerInfo) { handed = append(handed, info.Name) })
+				return consumers.eachListedConsumer(ctx, CallerSessionConsumers, true, func(info *jetstream.ConsumerInfo) { handed = append(handed, info.Name) })
 			})
 			if got := asked(); !slices.Equal(got, tc.offsets) {
 				t.Errorf("the list asked for the pages at offsets %v, want %v", got, tc.offsets)
@@ -3039,7 +3246,7 @@ func TestEachCheckOfAConsumerListReadRefusesAReadOnItsOwn(t *testing.T) {
 				t.Errorf("the read's reason to refuse it = %q, want %q", change, tc.change)
 			}
 			var names []string
-			for _, info := range listed {
+			for _, info := range listed.Consumers {
 				names = append(names, info.Name)
 			}
 			if !slices.Equal(names, tc.listed) {
@@ -4361,7 +4568,7 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 				t.Fatalf("the narrowing call returned %v; want the counting consumer %s's unsent create loss", err, counter)
 			}
 			loss := err
-			unchanged, err := owner.consumerInfo(ctx, start.Name)
+			unchanged, err := owner.consumerInfo(ctx, CallerSessionConsumers, start.Name)
 			if err != nil {
 				t.Fatalf("read the original consumer while the narrowing connection is down: %v", err)
 			}

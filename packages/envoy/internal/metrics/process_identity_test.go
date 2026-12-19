@@ -2,6 +2,10 @@ package metrics
 
 import (
 	"encoding/hex"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -87,5 +91,37 @@ func TestTheProcessIdentityIssuesEachRecordBeforeItIsWritten(t *testing.T) {
 	}
 	if kept := process.Snapshot(); kept.Sequence() != writers*each {
 		t.Fatalf("after the new lifetime's first record, the first lifetime serves %d; want its own %d", kept.Sequence(), writers*each)
+	}
+}
+
+// The lifetime series serve the identity's id as four 32-bit parts that give it back exactly, and
+// its start in Unix seconds, each series once.
+func TestTheProcessLifetimeIsServedAsItsIDPartsAndStart(t *testing.T) {
+	t.Parallel()
+	process := NewProcessIdentity()
+	r := New()
+	RegisterProcessLifetime(r, process)
+	text := string(r.Text(LifetimeIDMetric, LifetimeStartMetric))
+	var id strings.Builder
+	for _, part := range LifetimeParts {
+		series := LifetimeIDMetric + `{part="` + part + `"} `
+		if strings.Count(text, "\n"+series) != 1 {
+			t.Fatalf("the series %s is served %d times, want once:\n%s", series, strings.Count(text, "\n"+series), text)
+		}
+		value, err := strconv.ParseUint(strings.Fields(text[strings.Index(text, "\n"+series)+len(series)+1:])[0], 10, 32)
+		if err != nil {
+			t.Fatalf("part %s is no unsigned 32-bit number: %v\n%s", part, err, text)
+		}
+		fmt.Fprintf(&id, "%08x", value)
+	}
+	if id.String() != process.Snapshot().Lifetime() {
+		t.Fatalf("the parts give back the id %s, want %s", id.String(), process.Snapshot().Lifetime())
+	}
+	if strings.Count(text, "\n"+LifetimeStartMetric+" ") != 1 {
+		t.Fatalf("the start is served %d times, want once:\n%s", strings.Count(text, "\n"+LifetimeStartMetric+" "), text)
+	}
+	start, err := strconv.ParseFloat(strings.Fields(text[strings.Index(text, "\n"+LifetimeStartMetric+" ")+len(LifetimeStartMetric)+2:])[0], 64)
+	if want := float64(process.Snapshot().Start().UnixNano()) / 1e9; err != nil || math.Abs(start-want) > 1e-6 {
+		t.Fatalf("the start is served as %v (%v), want %v", start, err, want)
 	}
 }

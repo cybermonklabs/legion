@@ -266,7 +266,7 @@ func newKeeperPassRow(t *testing.T, bucket string, buckets ...string) *keeperPas
 	t.Helper()
 	clock, logs := keeperTestClock(), captureLogs()
 	return &keeperPassRow{t: t, js: newAnsweringJetStream(), clock: clock, logs: logs, stream: "KV_" + bucket,
-		buckets: buckets, client: &Client{name: "keeper-grant-test", stopCh: make(chan struct{}), reconnectErrClock: clock.Now, logger: logs.logger, keptBuckets: buckets}}
+		buckets: buckets, client: &Client{name: "keeper-grant-test", stopCh: make(chan struct{}), reconnectErrClock: clock.Now, logger: logs.logger, kept: buckets}}
 }
 
 // pass runs one bucket pass.
