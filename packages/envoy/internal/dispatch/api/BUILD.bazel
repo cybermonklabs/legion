@@ -1614,6 +1614,8 @@ go_test(
         "priority_list_plan_stable_test.go",
         "priority_members_append_cost_test.go",
         "priority_members_fill_test.go",
+        "priority_members_indexes_test.go",
+        "priority_members_test.go",
         "priority_newest_event_test.go",
         "priority_node_test.go",
         "priority_page_test.go",
@@ -1621,9 +1623,13 @@ go_test(
         "priority_read_bound_test.go",
         "priority_read_corpus_test.go",
         "priority_read_fields_fill_test.go",
+        "priority_read_flat_cost_base_test.go",
+        "priority_read_flat_cost_test.go",
         "priority_read_harness_test.go",
         "priority_read_merge_base_test.go",
         "priority_read_plan_stable_test.go",
+        "priority_read_tenfold_test.go",
+        "priority_read_writes_test.go",
         "priority_speed_seed_test.go",
         "priority_speed_test.go",
         "priority_speed_timing_test.go",
@@ -1729,6 +1735,7 @@ go_test(
         "reply_quote_routes_test.go",
         "reply_quote_test.go",
         "repository_applicability_test.go",
+        "request_duration_test.go",
         "request_keys_precision_test.go",
         "request_keys_test.go",
         "request_keys_unkeyed_test.go",
@@ -2228,6 +2235,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/prioritystore",
+        "//packages/envoy/internal/dispatch/prioritystore/prioritytest",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refstest",
@@ -2452,7 +2460,10 @@ go_test_part(
 
 # The priorities read's bounds, on the Postgres of their own that preloads pg_stat_statements
 # (bazel/postgres:server_pg_stat, whose URL its service gives as DISPATCH_PG_STAT_DATABASE_URL).
-# The target's env names that variable as its server's (storetest's DatabaseURLFromEnv).
+# The target's env names that variable as its server's (storetest's DatabaseURLFromEnv). The read's
+# cost as the issues grow tenfold, its answers after each kind of write and its time at ten times
+# the members run their fixtures that are a build Job's work only under DISPATCH_PRIORITIES_HEAVY=1,
+# which this part does not set.
 # keep
 go_test_part(
     name = "api_pg_stat_test",
@@ -2461,7 +2472,10 @@ go_test_part(
         "-test.run",
         anchored([
             "TestThePrioritiesReadAnswersAsTheMergeBaseAnswers",
+            "TestThePrioritiesReadAnswersAsTheMergeBaseAnswersAfterEachWrite",
             "TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan",
+            "TestThePrioritiesReadAtTenTimesTheMembers",
+            "TestThePrioritiesReadCostDoesNotGrowWithTheIssues",
             "TestThePrioritiesReadKeepsItsPlansWithAProjectNamed",
             "TestThePrioritiesReadWalksIssuesOnceOnTheCorpus",
         ]),
@@ -2472,13 +2486,17 @@ go_test_part(
     tags = _API_PART_TAGS,
 )
 
-# Four of the six tests the race build cannot run, in the plain build, at full size and on the
-# service's Postgres, all in //go:build !race files: the read route's 1 MB bound, a ratio of the
-# judging thread's CPU time and of the process's heap allocation (spec_form_bound_plain_test.go);
-# the two tests of the priorities read across the fill of the fields priority_members stores
-# (priority_read_fields_fill_test.go); and the test of what that fill costs an append
-# (priority_members_append_cost_test.go, which skips unless DISPATCH_APPEND_COST is 1). The other
-# two, which read raceEnabled, run in api_norace_counted_test.
+# The tests the race build cannot run but the two of api_norace_counted_test, in the plain build,
+# at full size and on the service's Postgres, all in //go:build !race files: the read route's 1 MB
+# bound, a ratio of the judging thread's CPU time and of the process's heap allocation
+# (spec_form_bound_plain_test.go); the two tests of the priorities read across the fill of the
+# fields priority_members stores (priority_read_fields_fill_test.go); the test of
+# what the fields fill costs an append (priority_members_append_cost_test.go, which skips unless
+# DISPATCH_APPEND_COST is 1); the test of the partial indexes the priorities read counts
+# priority_members through (priority_members_indexes_test.go); and the two tests of the seed
+# scripts/e2e/dispatch-priorities-both-forms.sh serves (priority_read_corpus_test.go), which skip
+# unless DISPATCH_PRIORITIES_CORPUS_URL or DISPATCH_PRIORITIES_ANSWER_FILE names their input. The
+# other two, which read raceEnabled, run in api_norace_counted_test.
 # keep
 go_test_part(
     name = "api_norace_test",
@@ -2487,7 +2505,10 @@ go_test_part(
         "-test.run",
         anchored([
             "TestAnAppendWaitsAtMostOneFillBatchWithThePairStored",
+            "TestBuildThePrioritiesReadCorpusInto",
             "TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill",
+            "TestThePrioritiesReadCorpusAnswerFileHoldsItsCounts",
+            "TestThePrioritiesReadCountsPriorityMembersThroughItsPartialIndexes",
             "TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns",
             "TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork",
         ]),
@@ -2701,4 +2722,11 @@ go_control_test(
     driver = "//scripts:e2e/issue-create-receiver.sh",
     library = ":api",
     patch = "//scripts:e2e/testdata/issue-create-receiver-v1-only.patch",
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    ["testdata/priorities-read-corpus.sql"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )

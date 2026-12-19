@@ -277,7 +277,8 @@ export function accessLogRead(...terms: readonly string[]): string[] {
 }
 
 /** One access log line as Dispatch's server writes it through slog's text handler (see the example
- *  in `docs/site/src/content/docs/dispatch/server/access-log.md`, "Access log"). */
+ *  in `docs/site/src/content/docs/dispatch/server/access-log.md`, "Access log"). No look reads a
+ *  request line's `commit`; each reads the fields it needs from a line that carries it. */
 export function requestLine(line: {
   readonly method: string;
   readonly route: string;
@@ -289,7 +290,7 @@ export function requestLine(line: {
   readonly elapsed: number;
   readonly bytes: number;
 }): string {
-  return `time=2026-11-25T09:00:00.000Z level=INFO msg="dispatch: request" method=${line.method} route=${line.route} path=${line.path} caller_kind=${line.callerKind} caller=${line.caller} address=203.0.113.9 peer=10.8.0.12 user_agent=${line.agent} status=${line.status} elapsed_ms=${line.elapsed} bytes=${line.bytes} db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0`;
+  return `time=2026-11-25T09:00:00.000Z level=INFO msg="dispatch: request" method=${line.method} route=${line.route} path=${line.path} caller_kind=${line.callerKind} caller=${line.caller} address=203.0.113.9 peer=10.8.0.12 user_agent=${line.agent} status=${line.status} elapsed_ms=${line.elapsed} bytes=${line.bytes} db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0 github_calls=0 commit=0123456789abcdef0123456789abcdef01234567`;
 }
 
 /** `count` of `value`. */

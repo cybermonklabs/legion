@@ -34,6 +34,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
+- Each function that a trigger of `priority_members` runs, and each function it calls, runs as its owner, with `search_path` set to `pg_catalog, public, pg_temp` (`pg_temp` last, so a caller's temporary schema names no type or table a body reads) and every table named with its schema, so a writer whose row security shows it some projects still computes the projection from every issue.
+  None of them grants `EXECUTE` to `PUBLIC`, so no other role calls one with its owner's rights.
+  The priorities read names none of them, so it reads the projection with its caller's rights (`TestThePriorityMembersKeepingFunctionsRunAsTheirOwner`).
+
 - Dispatch reads the result of a check carrying `ci_check` from CI, and refuses an agent's (`CHECK_PROVED_BY_CI`); it refuses a `ci_check` naming `merge-bot` or `merge-window`, which prove no check (`INVALID_CI_CHECK`).
   A ci-ok run that started at or after 2026-12-19T02:00:00Z proves no check, since a pull request's run tests nothing from then, and the newest ci-ok run from before then still decides a check whatever later ci-ok runs its head holds (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`; the CI record keeps that run for the check states settler, `cistore.Check.BeforeCIOKEnd`).
   A document write that introduces a `ci_check` naming ci-ok is refused, and settlement deletes one a browser introduces; a check the document held with it in its newest version from before 2026-12-19T02:00:00Z keeps it.

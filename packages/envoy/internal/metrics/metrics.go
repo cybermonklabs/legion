@@ -32,6 +32,17 @@ func TopicPrefix(topic string) string {
 // DefaultBuckets are the standard histogram buckets for delivery duration.
 var DefaultBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
 
+// LimitBuckets are the bounds, in seconds, of Dispatch's latency histogram of a priorities read's
+// time (envoy_dispatch_priorities_request_duration_seconds). Each response-time limit Dispatch is
+// judged against (0.3, 0.5, 1, 2 and 2.5 s) is a bound, so a verdict counts the observations at or
+// below its limit exactly, and the bounds are close enough that a percentile interpolated inside
+// one bucket lands near the percentile of the observations themselves. Above 60 s is the +Inf
+// bucket alone.
+var LimitBuckets = []float64{
+	0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.75,
+	1, 1.5, 2, 2.5, 3, 4, 5, 7.5, 10, 15, 20, 30, 60,
+}
+
 // Registry collects metrics and serves them in Prometheus text exposition format.
 type Registry struct {
 	mu         sync.RWMutex
