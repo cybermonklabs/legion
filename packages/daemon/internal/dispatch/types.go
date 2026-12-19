@@ -108,15 +108,15 @@ type Client interface {
 	// (envoy_dispatch_document_replacements_unguarded_total); a token behind the live document is
 	// still refused 409 PRECONDITION_FAILED.
 	UploadArtifact(ctx context.Context, key, name, content string) (slug string, err error)
-	// ArtifactToken reads the whole-document token and the version of the issue's document at
-	// slug, which an upload names to replace exactly what it read (UploadArtifactOver). A
-	// document the issue does not hold is ErrDocumentNotFound.
+	// ArtifactToken reads the whole-document token, the version and the count of deletes of the
+	// issue's document at slug, which an upload names to replace exactly what it read
+	// (UploadArtifactOver). A document the issue does not hold is ErrDocumentNotFound.
 	ArtifactToken(ctx context.Context, key, slug string) (DocumentToken, error)
 	// UploadArtifactOver writes a markdown document on the issue under name over the version whose
-	// token it names, and answers the slug Dispatch filed it under. An empty token names none, as
-	// the first write of a document does. A token the document moved past is refused with the
-	// token that stands (StaleDocument).
-	UploadArtifactOver(ctx context.Context, key, name, content, token string) (slug string, err error)
+	// token over names, at the count of deletes over names, and answers the slug Dispatch filed it
+	// under. An empty token names none, as the first write of a document does. A token the
+	// document moved past is refused with the token that stands (StaleDocument).
+	UploadArtifactOver(ctx context.Context, key, name, content string, over DocumentToken) (slug string, err error)
 	// EventsAfter is the issue's event log after a sequence, oldest first, each event as Dispatch
 	// serves it: the boot catch-up's read of what a root's durable stream may not have delivered.
 	EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error)
@@ -1123,13 +1123,17 @@ var ErrNoChangesRoute = errors.New("dispatch has no changes route")
 // a wait.
 var ErrDocumentNotFound = errors.New("dispatch holds no such document")
 
-// DocumentToken is a document's whole-document token and the number of its newest version, as GET
-// /api/v1/issues/{key}/artifacts/{slug}/text answers them (ArtifactToken). The token is what an
-// upload names to replace the document it read (UploadArtifactOver). Version is 0 where Dispatch
-// names none.
+// DocumentToken is a document's whole-document token, the number of its newest version and its
+// count of deletes, as GET /api/v1/issues/{key}/artifacts/{slug}/text answers them
+// (ArtifactToken). The token is what an upload names to replace the document it read, and the
+// count is the one the upload's content was made at (UploadArtifactOver): Dispatch refuses an
+// upload made at a count below the document's, as it is after a delete and a restore. Version is
+// 0 where Dispatch names none; DeleteCount is nil where Dispatch names none, as a Dispatch from
+// before the count answers, and an upload then names none.
 type DocumentToken struct {
-	Token   string
-	Version int
+	Token       string
+	Version     int
+	DeleteCount *int64
 }
 
 // StaleDocument is Dispatch's 409 PRECONDITION_FAILED to an upload that named a token of a version

@@ -29,7 +29,7 @@ type inFlightBoard struct {
 	during func()
 }
 
-func (d *inFlightBoard) UploadArtifactOver(ctx context.Context, key, name, content, token string) (string, error) {
+func (d *inFlightBoard) UploadArtifactOver(ctx context.Context, key, name, content string, over dispatch.DocumentToken) (string, error) {
 	if during := d.during; during != nil {
 		d.during = nil
 		done := make(chan struct{})
@@ -39,7 +39,7 @@ func (d *inFlightBoard) UploadArtifactOver(ctx context.Context, key, name, conte
 		}()
 		<-done
 	}
-	return d.closeWaitBoard.UploadArtifactOver(ctx, key, name, content, token)
+	return d.closeWaitBoard.UploadArtifactOver(ctx, key, name, content, over)
 }
 
 // The tester's third proof of #5825's withdrawal fix, through the real workflow and the real

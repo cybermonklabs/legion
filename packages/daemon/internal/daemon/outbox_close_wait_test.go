@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -33,7 +34,10 @@ import (
 // the token and an upload answer in place of all that. filedAs, where set, is the slug an upload
 // answers in place of close-wait.md's, as Dispatch answers a document it filed under another.
 // onUpload, where set, runs after each version the board writes, as a change of the record made
-// while that upload ran.
+// while that upload ran. deletes is the document's count of deletes, as a delete and a restore
+// leave it: a token read answers it, and an upload that names a lower count, or none, which
+// Dispatch reads as 0, is refused 409 DOCUMENT_DELETED_SINCE_READ, as Dispatch refuses a write made
+// at a count a delete moved past.
 type closeWaitBoard struct {
 	*outboxDispatch
 	mu             sync.Mutex
@@ -45,12 +49,13 @@ type closeWaitBoard struct {
 	uploadErr      error
 	filedAs        string
 	onUpload       func()
+	deletes        int64
 }
 
-// closeWaitUpload is one upload of close-wait.md: the token it named, "" for none, and the
-// markdown it carried.
+// closeWaitUpload is one upload of close-wait.md: the token it named, "" for none, the count of
+// deletes it named, "" for none, and the markdown it carried.
 type closeWaitUpload struct {
-	token, content string
+	token, deleteCount, content string
 }
 
 // closeWaitToken is the whole-document token of version n of the board's document.
@@ -69,7 +74,8 @@ func (d *closeWaitBoard) ArtifactToken(_ context.Context, key, slug string) (dis
 		return dispatch.DocumentToken{}, fmt.Errorf("%w: %w", dispatch.ErrDocumentNotFound,
 			&dispatch.Error{Status: http.StatusNotFound, Code: dispatch.ArtifactNotFound, Message: `document "close-wait-md" not found by slug`})
 	}
-	read := dispatch.DocumentToken{Token: closeWaitToken(len(d.versions)), Version: len(d.versions)}
+	deletes := d.deletes
+	read := dispatch.DocumentToken{Token: closeWaitToken(len(d.versions)), Version: len(d.versions), DeleteCount: &deletes}
 	if d.editsAfterRead > 0 {
 		d.editsAfterRead--
 		d.versions = append(d.versions, "A person's edit.\n")
@@ -77,19 +83,26 @@ func (d *closeWaitBoard) ArtifactToken(_ context.Context, key, slug string) (dis
 	return read, nil
 }
 
-func (d *closeWaitBoard) UploadArtifactOver(_ context.Context, key, name, content, token string) (string, error) {
+func (d *closeWaitBoard) UploadArtifactOver(_ context.Context, key, name, content string, over dispatch.DocumentToken) (string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if name != record.CloseWaitDocumentName {
 		return "", fmt.Errorf("an upload of %s's document %s, want %s", key, name, record.CloseWaitDocumentName)
 	}
-	d.uploads = append(d.uploads, closeWaitUpload{token: token, content: content})
+	token, count := over.Token, ""
+	if over.DeleteCount != nil {
+		count = strconv.FormatInt(*over.DeleteCount, 10)
+	}
+	d.uploads = append(d.uploads, closeWaitUpload{token: token, deleteCount: count, content: content})
 	if d.uploadErr != nil {
 		return "", d.uploadErr
 	}
 	standing := ""
 	if len(d.versions) > 0 {
 		standing = closeWaitToken(len(d.versions))
+	}
+	if made := over.DeleteCount; standing != "" && (made == nil && d.deletes > 0 || made != nil && *made < d.deletes) {
+		return "", &dispatch.Error{Status: http.StatusConflict, Code: "DOCUMENT_DELETED_SINCE_READ", Message: "the document was deleted since this write's read"}
 	}
 	switch {
 	case token == "" && standing != "":
@@ -123,12 +136,13 @@ func waitingIssue(t *testing.T, since time.Time, wait record.StoredWait) record.
 
 // The close_wait_publish row writes close-wait.md over the token it read just before: its first
 // write names no token, since no document stands, and a later write names the token of the version
-// it read. It renders the wait the issue's row holds when the row runs, not the one it held when
-// the row was queued, so a row that stands while the wait changes writes the newest wait. A
-// person's edit between the read and the write is refused with the token that stands, and the row
-// writes once more over it, replacing the edit and logging that it did. No write replaces the
-// document unguarded. A permanent refusal and a closed issue's ISSUE_CLOSED finish the row, each
-// logged, and an outage fails it, so the row runs again.
+// it read and the count of deletes that read gave, so a write after the document was deleted and
+// restored is taken at the raised count. It renders the wait the issue's row holds when the row
+// runs, not the one it held when the row was queued, so a row that stands while the wait changes
+// writes the newest wait. A person's edit between the read and the write is refused with the token
+// that stands, and the row writes once more over it at the same count, replacing the edit and
+// logging that it did. No write replaces the document unguarded. A permanent refusal and a closed
+// issue's ISSUE_CLOSED finish the row, each logged, and an outage fails it, so the row runs again.
 func TestTheCloseWaitDocumentIsWrittenOverItsToken(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -170,16 +184,18 @@ func TestTheCloseWaitDocumentIsWrittenOverItsToken(t *testing.T) {
 	}
 
 	// The row is queued while the record holds the second wait, and the record holds the third
-	// when it runs.
+	// when it runs. The document was deleted and restored in between, which raised its count of
+	// deletes to 1.
 	putOutboxIssue(t, pool, records, waitingIssue(t, since, second))
 	queued := mustOutboxRow(t, "LEGION-208", record.CloseWaitPublish{Generation: 3}, time.Now())
 	queued.ID = 72
 	putOutboxIssue(t, pool, records, waitingIssue(t, since, third))
+	board.deletes = 1
 	if err := runner.execute(context.Background(), queued); err != nil {
 		t.Fatalf("the later write: %v", err)
 	}
-	if got, want := board.uploads[len(board.uploads)-1], (closeWaitUpload{token: closeWaitToken(1), content: render(third)}); got != want || board.unguarded != 0 {
-		t.Fatalf("the later write = %+v, with %d unguarded replacements; want the wait the record held when the row ran, over the token of version 1",
+	if got, want := board.uploads[len(board.uploads)-1], (closeWaitUpload{token: closeWaitToken(1), deleteCount: "1", content: render(third)}); got != want || board.unguarded != 0 {
+		t.Fatalf("the later write = %+v, with %d unguarded replacements; want the wait the record held when the row ran, over the token of version 1 at count 1",
 			got, board.unguarded)
 	}
 
@@ -187,8 +203,8 @@ func TestTheCloseWaitDocumentIsWrittenOverItsToken(t *testing.T) {
 	if err := run(); err != nil {
 		t.Fatalf("the write over a person's edit: %v", err)
 	}
-	if got, want := board.uploads[len(board.uploads)-2:], []closeWaitUpload{{token: closeWaitToken(2), content: render(third)},
-		{token: closeWaitToken(3), content: render(third)}}; !slices.Equal(got, want) {
+	if got, want := board.uploads[len(board.uploads)-2:], []closeWaitUpload{{token: closeWaitToken(2), deleteCount: "1", content: render(third)},
+		{token: closeWaitToken(3), deleteCount: "1", content: render(third)}}; !slices.Equal(got, want) {
 		t.Fatalf("the writes over a person's edit = %+v, want the token read refused, then the write over the token that stands", got)
 	}
 	if lines := loggedLines(t, logs.String(), closeWaitEditReplaced); len(lines) != 1 || lines[0]["issue"] != "LEGION-208" {

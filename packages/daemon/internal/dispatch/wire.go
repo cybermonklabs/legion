@@ -350,13 +350,14 @@ type markedStatusWrite struct {
 }
 
 // artifactUpload is the body of a document upload: its name, its markdown, the daemon's actor and,
-// where the upload replaces a version it read, the token of that version, all fields Dispatch's
-// JSON upload reads.
+// where the upload replaces a version it read, the token of that version and the count of deletes
+// that read gave, all fields Dispatch's JSON upload reads.
 type artifactUpload struct {
 	Name         string              `json:"name"`
 	Content      string              `json:"content"`
 	Actor        actor               `json:"actor"`
 	Precondition *uploadPrecondition `json:"precondition,omitempty"`
+	DeleteCount  *int64              `json:"delete_count,omitempty"`
 }
 
 // uploadPrecondition is the precondition of an upload that replaces a version it read: that

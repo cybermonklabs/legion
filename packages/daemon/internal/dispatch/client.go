@@ -757,14 +757,15 @@ func (c *HTTPClient) UploadArtifact(ctx context.Context, key, name, content stri
 }
 
 // ArtifactToken reads GET /api/v1/issues/{key}/artifacts/{slug}/text and answers the document's
-// whole-document token and the number of its newest version. The route also answers the
-// document's markdown, which is not kept. A 404 ARTIFACT_NOT_FOUND, an issue that holds no
-// document of that slug, is ErrDocumentNotFound wrapped around Dispatch's own refusal, so a
-// caller tells a document never written from a read that failed.
+// whole-document token, the number of its newest version and its count of deletes. The route also
+// answers the document's markdown, which is not kept. A 404 ARTIFACT_NOT_FOUND, an issue that
+// holds no document of that slug, is ErrDocumentNotFound wrapped around Dispatch's own refusal, so
+// a caller tells a document never written from a read that failed.
 func (c *HTTPClient) ArtifactToken(ctx context.Context, key, slug string) (DocumentToken, error) {
 	var response struct {
-		Token   string `json:"token"`
-		Version *int   `json:"version"`
+		Token       string `json:"token"`
+		Version     *int   `json:"version"`
+		DeleteCount *int64 `json:"delete_count"`
 	}
 	if err := c.request(ctx, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/artifacts/"+url.PathEscape(slug)+"/text", nil, &response); err != nil {
 		var refusal *Error
@@ -776,7 +777,7 @@ func (c *HTTPClient) ArtifactToken(ctx context.Context, key, slug string) (Docum
 	if response.Token == "" {
 		return DocumentToken{}, fmt.Errorf("read the token of Dispatch document %s of %s: the answer names no token", slug, key)
 	}
-	read := DocumentToken{Token: response.Token}
+	read := DocumentToken{Token: response.Token, DeleteCount: response.DeleteCount}
 	if response.Version != nil {
 		read.Version = *response.Version
 	}
@@ -785,15 +786,16 @@ func (c *HTTPClient) ArtifactToken(ctx context.Context, key, slug string) (Docum
 
 // UploadArtifactOver writes a markdown document on the issue through POST
 // /api/v1/issues/{key}/artifacts, as the daemon's own session, over the version whose
-// whole-document token it names (precondition.document), and returns the slug Dispatch filed it
-// under. An empty token names none, which is the first write of a document. A token the document
-// moved past is refused 409 PRECONDITION_FAILED, whose body names the token that stands
-// (current.document): that refusal is a *StaleDocument carrying it, so the caller can write again
-// over what stands now. Every other refusal is Dispatch's *Error, as every route's is.
-func (c *HTTPClient) UploadArtifactOver(ctx context.Context, key, name, content, token string) (string, error) {
-	upload := artifactUpload{Name: name, Content: content, Actor: c.actor(key)}
-	if token != "" {
-		upload.Precondition = &uploadPrecondition{Document: token}
+// whole-document token over names (precondition.document), at the count of deletes over names
+// (delete_count), and returns the slug Dispatch filed it under. An empty token names none, which is
+// the first write of a document. A token the document moved past is refused 409
+// PRECONDITION_FAILED, whose body names the token that stands (current.document): that refusal is
+// a *StaleDocument carrying it, so the caller can write again over what stands now. Every other
+// refusal is Dispatch's *Error, as every route's is.
+func (c *HTTPClient) UploadArtifactOver(ctx context.Context, key, name, content string, over DocumentToken) (string, error) {
+	upload := artifactUpload{Name: name, Content: content, Actor: c.actor(key), DeleteCount: over.DeleteCount}
+	if over.Token != "" {
+		upload.Precondition = &uploadPrecondition{Document: over.Token}
 	}
 	payload, err := c.call(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/artifacts", upload)
 	var refusal *Error

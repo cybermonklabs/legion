@@ -41,14 +41,15 @@ const closeWaitStaleAttempts = 5
 // (record.Store.ClearWaitShown), under the lock the workflow writes the wait under, keeping any
 // the wait gained while the row ran.
 //
-// Each write names the document's whole-document token, read just before (ArtifactToken), so it
-// replaces exactly the version it read. The first write names none, since no document stands. A
-// token the document moved past since the read, a person's edit say, is refused with the token
-// that stands (dispatch.StaleDocument). The row then writes once more over that token, so the
-// daemon's version replaces the edit, and logs that it did. A refusal Dispatch makes the same way
-// on every attempt (dispatch.PermanentRefusal), a closed issue's ISSUE_CLOSED among them, is logged
-// and finishes the row: the record keeps the wait, and `legion state` shows it. Every other
-// failure fails the run, and the row runs again on its backoff.
+// Each write names the document's whole-document token and count of deletes, read just before
+// (ArtifactToken), so it replaces exactly the version it read and Dispatch judges it at the count
+// that read gave. The first write names none, since no document stands. A token the document moved
+// past since the read, a person's edit say, is refused with the token that stands
+// (dispatch.StaleDocument). The row then writes once more over that token, at the same count, so
+// the daemon's version replaces the edit, and logs that it did. A refusal Dispatch makes the same
+// way on every attempt (dispatch.PermanentRefusal), a closed issue's ISSUE_CLOSED and a count a
+// delete moved past among them, is logged and finishes the row: the record keeps the wait, and
+// `legion state` shows it. Every other failure fails the run, and the row runs again on its backoff.
 func (r *outbox) closeWaitPublish(ctx context.Context, row record.OutboxRow, payload record.CloseWaitPublish) error {
 	if r.dispatch == nil {
 		return errors.New("close-wait.md executor has no Dispatch client")
@@ -73,20 +74,21 @@ func (r *outbox) closeWaitPublish(ctx context.Context, row record.OutboxRow, pay
 	if err := json.Unmarshal(issue.CloseWait, &shown); err != nil {
 		return fmt.Errorf("read the stored wait of %s: %w", row.Issue, err)
 	}
-	token := ""
+	var over dispatch.DocumentToken
 	read, err := r.dispatch.ArtifactToken(ctx, row.Issue, record.CloseWaitDocumentSlug)
 	switch {
 	case errors.Is(err, dispatch.ErrDocumentNotFound):
 	case err != nil:
 		return r.closeWaitFailed(row, fmt.Errorf("read the token of %s of %s: %w", record.CloseWaitDocumentName, row.Issue, err))
 	default:
-		token = read.Token
+		over = read
 	}
-	err = r.uploadCloseWait(ctx, row, content, token)
+	err = r.uploadCloseWait(ctx, row, content, over)
 	var stale *dispatch.StaleDocument
 	if errors.As(err, &stale) && stale.Current != "" {
-		r.log.Warn(closeWaitEditReplaced, "row", row.ID, "issue", row.Issue, "read", token, "standing", stale.Current)
-		err = r.uploadCloseWait(ctx, row, content, stale.Current)
+		r.log.Warn(closeWaitEditReplaced, "row", row.ID, "issue", row.Issue, "read", over.Token, "standing", stale.Current)
+		over.Token = stale.Current
+		err = r.uploadCloseWait(ctx, row, content, over)
 	}
 	if err != nil {
 		if cannotWriteCloseWait(row, err) {
@@ -110,11 +112,11 @@ func (r *outbox) closeWaitPublish(ctx context.Context, row record.OutboxRow, pay
 	return nil
 }
 
-// uploadCloseWait writes content as close-wait.md of the row's issue over the version token names
-// ("" for none). An upload Dispatch filed under another slug than close-wait.md's is an error
-// (closeWaitUnfiled), since every later write reads the token by that slug.
-func (r *outbox) uploadCloseWait(ctx context.Context, row record.OutboxRow, content, token string) error {
-	slug, err := r.dispatch.UploadArtifactOver(ctx, row.Issue, record.CloseWaitDocumentName, content, token)
+// uploadCloseWait writes content as close-wait.md of the row's issue over the version over names
+// (no token for none). An upload Dispatch filed under another slug than close-wait.md's is an
+// error (closeWaitUnfiled), since every later write reads the token by that slug.
+func (r *outbox) uploadCloseWait(ctx context.Context, row record.OutboxRow, content string, over dispatch.DocumentToken) error {
+	slug, err := r.dispatch.UploadArtifactOver(ctx, row.Issue, record.CloseWaitDocumentName, content, over)
 	if err != nil {
 		return fmt.Errorf("write %s of %s: %w", record.CloseWaitDocumentName, row.Issue, err)
 	}
