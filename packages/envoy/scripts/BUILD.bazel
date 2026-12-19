@@ -597,10 +597,10 @@ exports_files(
 # protocol's rows (consumernames), the listener durable's (cmd/listener), the Legion intake's
 # (internal/dispatch/legion) and the consumer remake's row (internal/topology), under the
 # 10-minute GO_TEST_TIMEOUT the target sets (env). Most of internal/bus's rows, and two of
-# consumernames', run on one copy, an R1 cluster and R3. On CI the whole run took 390 s, and
-# internal/bus, the longest package, took 225 s and started 165 s in, after the script prepared
-# and patched the hooked server, compiled and listed: its 10 minutes end at 765 s, inside the
-# target's 900-second deadline, so Go's timeout ends a hung package, with its dump, first.
+# consumernames', run on one copy, an R1 cluster and R3. Each package's timeout runs from that
+# package's own start, so for every package that starts within the first 300 s it ends inside the
+# target's 900-second deadline, and Go's timeout ends a hung package, with its dump, first; CI's
+# reading of when each starts is in .github/ci-notes/forced-order.md.
 # The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
 # refuse 2.10.29 (natsversion.Refusal), and cmd/listener's row also holds the hooked server where
 # a stream update has re-armed its purge of remembered duplicate ids and not stored the new window

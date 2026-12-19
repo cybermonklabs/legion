@@ -240,8 +240,17 @@ func TestForcedOrderStoresWaitsForAFollowerThatLoadsItsStoreLate(t *testing.T) {
 	if len(stores) != 3 {
 		t.Fatalf("Stores answered %d stores of %s, want 3: %+v", len(stores), consumer, stores)
 	}
+	// Stores must answer the late member's own store: the generation of a store.loaded event that
+	// member has already reported, read once now, after Stores returned.
+	loaded := servers.Hooks.Events(testnats.Point("store.loaded"), testnats.OnServer(late), testnats.Consumer(consumer))
+	if len(loaded) == 0 {
+		t.Fatalf("Stores returned, but the late member %q has reported no store of %s: %+v", late.Name(), consumer, stores)
+	}
 	for _, store := range stores {
 		if store.Server == late {
+			if store.Gen != loaded[len(loaded)-1].Gen {
+				t.Fatalf("Stores answered store %d of %s on the late member %q, which reported store %d", store.Gen, consumer, late.Name(), loaded[len(loaded)-1].Gen)
+			}
 			return
 		}
 	}
