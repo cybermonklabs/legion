@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -65,8 +64,8 @@ func (s *server) createHandoff(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	if human {
-		writeError(w, r, apicode.HandoffForbidden, "a handoff is written by an agent session under a bearer token, naming itself in actor")
+	if err := handoffCallerRefusal(human); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	phase := r.PathValue("phase")
@@ -83,48 +82,65 @@ func (s *server) createHandoff(w http.ResponseWriter, r *http.Request) {
 }
 
 // recordHandoffInput records input as the next version of phase on the issue the path's {key}
-// names, by the bearer caller optionalActor resolved as actor, once the route has held the caller
+// names, by the bearer caller optionalActor resolved as caller, once the route has held the caller
 // to a bearer, read the phase and read the body within the handoff's own limit: the work of POST
 // /api/v1/issues/{key}/handoffs/{phase} and POST /api/v2/issues/{key}/handoffs. It answers 201 the
 // handoff without its body, or the refusal.
-func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, actor model.Actor, phase string, input createHandoffInput) {
-	actor, err := bearerSessionActor(r, actor, input.Actor)
+func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, caller model.Actor, phase string, input createHandoffInput) {
+	actor, err := bearerSessionActor(r, caller, input.Actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	stepSession, err := s.handoffStepSession(r, actor, input.StepSession)
+	key := r.PathValue("key")
+	stepSession, err := handoffStepSession(caller, key, actor, input.StepSession)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if input.Body == nil {
-		writeError(w, r, apicode.HandoffInput, "body is required: the handoff, one JSON object")
+	text, err := handoffBodyText(input.Body)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The body is stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores is.
-	// Valid JSON holds a raw carriage return only as whitespace between its tokens, so the stored
-	// body is the same JSON value as the one sent; it is read so before the cap and the checks below.
-	text := pmdoc.LineFeeds(*input.Body)
-	body := []byte(text)
-	if length := len(body); length > contracts.DispatchHandoffBodyMax {
-		writeError(w, r, apicode.CapExceededTooLarge,
-			fmt.Sprintf("body is %d bytes over the %d-byte limit (%d/%d)", length-contracts.DispatchHandoffBodyMax, contracts.DispatchHandoffBodyMax, length, contracts.DispatchHandoffBodyMax))
-		return
-	}
-	// One valid JSON value whose first token opens an object is one JSON object. Valid JSON holds
-	// a raw control character only as whitespace between tokens, never a NUL, so a body that passes
-	// holds nothing a text column refuses.
-	if !json.Valid(body) || !bytes.HasPrefix(bytes.TrimLeft(body, " \t\r\n"), []byte("{")) {
-		writeError(w, r, apicode.HandoffInput, "body is not one JSON object: a handoff body is a JSON object")
-		return
-	}
-	handoff, err := s.recordHandoff(r.Context(), r.PathValue("key"), phase, text, actor, stepSession)
+	handoff, err := s.recordHandoff(r.Context(), key, phase, text, actor, stepSession)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusCreated, handoff)
+}
+
+// handoffCallerRefusal refuses a handoff from a person at a browser (human): only an agent session
+// writes one, under a bearer token, 403 HANDOFF_FORBIDDEN.
+func handoffCallerRefusal(human bool) error {
+	if human {
+		return errorf(apicode.HandoffForbidden, "a handoff is written by an agent session under a bearer token, naming itself in actor")
+	}
+	return nil
+}
+
+// handoffBodyText is a handoff's body as it is stored, or its refusal: no body, or one that is
+// not one JSON object, is 400 HANDOFF_INPUT, and one over the cap 413 REQUEST_TOO_LARGE.
+func handoffBodyText(body *string) (string, error) {
+	if body == nil {
+		return "", errorf(apicode.HandoffInput, "body is required: the handoff, one JSON object")
+	}
+	// The body is stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores is.
+	// Valid JSON holds a raw carriage return only as whitespace between its tokens, so the stored
+	// body is the same JSON value as the one sent; it is read so before the cap and the checks below.
+	text := pmdoc.LineFeeds(*body)
+	if length := len(text); length > contracts.DispatchHandoffBodyMax {
+		return "", errorf(apicode.CapExceededTooLarge, "body is %d bytes over the %d-byte limit (%d/%d)",
+			length-contracts.DispatchHandoffBodyMax, contracts.DispatchHandoffBodyMax, length, contracts.DispatchHandoffBodyMax)
+	}
+	// One valid JSON value whose first token opens an object is one JSON object. Valid JSON holds
+	// a raw control character only as whitespace between tokens, never a NUL, so a body that passes
+	// holds nothing a text column refuses.
+	if !json.Valid([]byte(text)) || !strings.HasPrefix(strings.TrimLeft(text, " \t\r\n"), "{") {
+		return "", errorf(apicode.HandoffInput, "body is not one JSON object: a handoff body is a JSON object")
+	}
+	return text, nil
 }
 
 // handoffStepSession is the session of the step a handoff reports, or nil where the body names
@@ -136,23 +152,23 @@ func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, acto
 //
 // Only that caller may name one, so the author must be proven: a broker token proved its session
 // (model.Actor.Proven), and that session is legion-daemon:<the issue's project> with legion-status
-// (isIssueDaemon). The shared token or a service-account token naming the daemon's session in the
-// body proves no session; the daemon of another project, which isIssueDaemon lets write the
-// issue's other records as itself, is not the issue's daemon; and every ordinary session is
-// neither. Each is refused 403 HANDOFF_FORBIDDEN, which names the writer the request records: the
-// session a broker token proved, or, for a credential that proves none, the session the body
-// gave. A step_session of blank text names no session and is 400 HANDOFF_INPUT. The stored text
-// is the session as sent: it names a session, as an actor's id does.
-func (s *server) handoffStepSession(r *http.Request, author model.Actor, supplied *string) (*string, error) {
+// (ownDaemonCaller, of caller, the actor optionalActor resolved). The shared token or a
+// service-account token naming the daemon's session in the body proves no session; the daemon of
+// another project, which isIssueDaemon lets write the issue's other records as itself, is not the
+// issue's daemon; and every ordinary session is neither. Each is refused 403 HANDOFF_FORBIDDEN,
+// which names the writer the request records: the session a broker token proved, or, for a
+// credential that proves none, the session the body gave. A step_session of blank text names no
+// session and is 400 HANDOFF_INPUT. The stored text is the session as sent: it names a session, as
+// an actor's id does.
+func handoffStepSession(caller model.Actor, key string, author model.Actor, supplied *string) (*string, error) {
 	if supplied == nil {
 		return nil, nil
 	}
-	key := r.PathValue("key")
-	daemon := model.Actor{Kind: "session", ID: legionDaemonSessionOf(key)}
-	if !author.Proven || author.ID != daemon.ID || !s.isIssueDaemon(r, daemon, key) {
+	daemon := legionDaemonSessionOf(key)
+	if !author.Proven || author.ID != daemon || !ownDaemonCaller(caller, daemon) {
 		return nil, errorf(apicode.HandoffForbidden,
 			"step_session is written by %s, the Legion daemon of the issue's own project, on its own broker token holding %s, naming the session of the step the handoff reports; this write records %s %s",
-			daemon.ID, model.ScopeLegionStatus, author.Kind, author.ID)
+			daemon, model.ScopeLegionStatus, author.Kind, author.ID)
 	}
 	if strings.TrimSpace(*supplied) == "" {
 		return nil, errorf(apicode.HandoffInput,
@@ -292,11 +308,17 @@ func (s *server) writeHandoff(w http.ResponseWriter, r *http.Request, missing, q
 	WriteJSON(w, http.StatusOK, read)
 }
 
-// writeHandoffPhaseError refuses a phase that is not a handoff phase with the rule, worded once in
-// contracts (HANDOFF_PHASE_RULE_WORDS) so the dispatch command and the server say the same thing.
+// writeHandoffPhaseError refuses a phase that is not a handoff phase (handoffPhaseError).
 func writeHandoffPhaseError(w http.ResponseWriter, r *http.Request, phase string) {
-	writeError(w, r, apicode.HandoffInput,
-		fmt.Sprintf("%q is not a handoff phase: %s", phase, contracts.HandoffPhaseRule))
+	err := handoffPhaseError(phase)
+	writeError(w, r, err.code, err.message)
+}
+
+// handoffPhaseError is the refusal of a phase that is not a handoff phase, with the rule, worded
+// once in contracts (HANDOFF_PHASE_RULE_WORDS) so the dispatch command and the server say the same
+// thing.
+func handoffPhaseError(phase string) *apiError {
+	return errorf(apicode.HandoffInput, "%q is not a handoff phase: %s", phase, contracts.HandoffPhaseRule)
 }
 
 // scanHandoff decodes one handoffColumns row; extra receives any columns selected after them. A

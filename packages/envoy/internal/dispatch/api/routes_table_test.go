@@ -677,6 +677,8 @@ func routeProbeBody(route apiRoute) string {
 		return `{"state":"approved"}`
 	case "POST /api/v1/messages/{id}/reply", "POST /api/v1/comments/{id}/reply":
 		return `{"actor":{"kind":"session","id":"s1"},"attempt":1,"body":"probe"}`
+	case "POST /api/v2/me/capability-checks":
+		return `{"command":"dispatch_issue_update","targets":{"issue":"NONE-1"},"policy":{"title":"probe"}}`
 	}
 	if probe, _, _, union := unionProbe(route, map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}}); union {
 		return probe

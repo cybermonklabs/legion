@@ -246,7 +246,7 @@ func (s *server) openAsk(
 	}
 	var askedOf *string
 	if input.AskedOf != nil {
-		canonical, err := s.allowedLogin(r.Context(), *input.AskedOf)
+		canonical, err := allowedLogin(r.Context(), s.deps.Store.Pool, *input.AskedOf)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return model.Ask{}, nil, nil, false
@@ -500,8 +500,8 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 // (editAskV2) each answer what it wrote in their own shape, the /api/v2 route reading its own on
 // the write's transaction (readBack). It writes a refusal itself and answers false.
 func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAskInput, readBack askReadBack) (model.Ask, bool) {
-	if input.Question == nil && input.Options == nil && input.Multiple == nil && input.Urgency == nil {
-		writeError(w, r, apicode.InvalidAsk, "ask edit requires at least one field")
+	if err := rewordInputRefusal(input); err != nil {
+		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
 	// A block ask's text is written into its document, where text reaches the parser with line
@@ -555,7 +555,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		if !held {
 			return model.Ask{}, false
 		}
-		if person, ok = actSessionFromBody(w, r, person, input.Actor); !ok {
+		if person, ok = s.actSessionFromBody(w, r, person, input.Actor); !ok {
 			return model.Ask{}, false
 		}
 		asThePerson = &person
@@ -599,27 +599,9 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	if ask.State != "open" {
-		writeError(w, r, apicode.AskNotOpen, "only open asks may be edited")
+	if actor, err = rewordRefusal(ask, actor, asThePerson); err != nil {
+		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
-	}
-	if ask.Kind == "approval" {
-		writeError(w, r, apicode.AskKindFixed, "an approval ask's question and options are fixed; revise its document, then, once the human has agreed to every point in it, hand the request back with `dispatch request-approval`")
-		return model.Ask{}, false
-	}
-	if actor.Kind == "session" && !ask.Author.SameAs(actor) {
-		// A session rewording its own ask is recorded as that session acting for its owner, as
-		// it always was, so nothing a session reads back of its own reword changes. Rewording
-		// somebody else's is the person's act, which needs the `person` scope: a credential of
-		// theirs that holds it is recorded as the person with the agent beside them, exactly as
-		// their browser's reword is recorded as them, and every other credential keeps the
-		// refusal.
-		if asThePerson == nil {
-			writeError(w, r, apicode.NotAuthor,
-				"only the asking session, or a credential holding the person scope, may edit an ask")
-			return model.Ask{}, false
-		}
-		actor = *asThePerson
 	}
 
 	wording := askWording{Question: input.Question, Options: input.Options, Multiple: input.Multiple}
@@ -649,6 +631,41 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	s.storeDisplayTrees(r.Context(), ask.ID, texttrees.AskWrittenTexts(
 		texttrees.AskWrittenTexts(nil, ask.Question, ask.Options), previous.Question, previous.Options)...)
 	return ask, true
+}
+
+// rewordInputRefusal is rewordAsk's refusal of a reword that names none of the fields it rewords.
+func rewordInputRefusal(input editAskInput) error {
+	if input.Question == nil && input.Options == nil && input.Multiple == nil && input.Urgency == nil {
+		return errorf(apicode.InvalidAsk, "ask edit requires at least one field")
+	}
+	return nil
+}
+
+// rewordRefusal is rewordAsk's refusal of a reword of ask, read under its owner's lock, by actor,
+// with asThePerson the person the credential acts for where it holds the person scope: an ask that
+// is not open, an approval request's fixed wording, and another writer's ask; else the actor the
+// reword is recorded as.
+func rewordRefusal(ask model.Ask, actor model.Actor, asThePerson *model.Actor) (model.Actor, error) {
+	if ask.State != "open" {
+		return model.Actor{}, errorf(apicode.AskNotOpen, "only open asks may be edited")
+	}
+	if ask.Kind == "approval" {
+		return model.Actor{}, errorf(apicode.AskKindFixed, "an approval ask's question and options are fixed; revise its document, then, once the human has agreed to every point in it, hand the request back with `dispatch request-approval`")
+	}
+	if actor.Kind == "session" && !ask.Author.SameAs(actor) {
+		// A session rewording its own ask is recorded as that session acting for its owner, as
+		// it always was, so nothing a session reads back of its own reword changes. Rewording
+		// somebody else's is the person's act, which needs the `person` scope: a credential of
+		// theirs that holds it is recorded as the person with the agent beside them, exactly as
+		// their browser's reword is recorded as them, and every other credential keeps the
+		// refusal.
+		if asThePerson == nil {
+			return model.Actor{}, errorf(apicode.NotAuthor,
+				"only the asking session, or a credential holding the person scope, may edit an ask")
+		}
+		return *asThePerson, nil
+	}
+	return actor, nil
 }
 
 // askWording is a rewording of an ask: the fields an edit names, nil for each it leaves as it
@@ -1539,15 +1556,16 @@ var (
 // server serves anything.) A transition reads the same row in a batch of its own reads
 // (readTransitionAsk). Beside the ask it reads, in the same statement, the document a write of
 // the ask would write (askDocument), whose refusal a caller that writes it answers (deletedError).
-func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string) (model.Ask, *askDocument, string, error) {
+// A capability check of such a write reads it on its read-only transaction, with no lock.
+func (s *server) readAskForTransition(ctx context.Context, q queryer, id string) (model.Ask, *askDocument, string, error) {
 	var block, approval askDocument
 	var scope *string
-	ask, err := scanAskRow(tx.QueryRow(ctx, askForTransitionSelect+askForTransitionFrom, id),
+	ask, err := scanAskRow(q.QueryRow(ctx, askForTransitionSelect+askForTransitionFrom, id),
 		append(askDocumentTargets(&block, &approval), &scope)...)
 	if err != nil {
 		return model.Ask{}, nil, "", err
 	}
-	if err := s.attachOpenedEventIDs(ctx, tx, []*model.Ask{&ask}); err != nil {
+	if err := s.attachOpenedEventIDs(ctx, q, []*model.Ask{&ask}); err != nil {
 		return model.Ask{}, nil, "", err
 	}
 	return ask, documentOfAsk(ask, &block, &approval), deref(scope), nil

@@ -21,27 +21,9 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 	if input == nil {
 		return nil, "", nil, nil
 	}
-	artifactRef := strings.TrimSpace(input.Artifact)
-	if artifactRef == "" {
-		return nil, "", nil, errorf(apicode.InvalidAnchor, "anchor artifact is required")
-	}
-	quotePath := input.Quote != nil && input.MarkID == nil
-	markPath := input.Quote == nil && input.MarkID != nil && input.Occurrence == nil
-	if !quotePath && !markPath {
-		return nil, "", nil, errorf(apicode.InvalidAnchor, "anchor must provide quote with optional occurrence or mark_id")
-	}
-	if input.Quote != nil && *input.Quote == "" {
-		return nil, "", nil, errorf(apicode.InvalidAnchor, "anchor quote must not be empty")
-	}
-	if input.MarkID != nil && strings.TrimSpace(*input.MarkID) == "" {
-		return nil, "", nil, errorf(apicode.InvalidAnchor, "anchor mark_id must not be empty")
-	}
-	artifact, err := s.loadAnchorArtifact(ctx, tx, owner, artifactRef)
+	artifact, err := s.anchorDocument(ctx, tx, owner, input)
 	if err != nil {
 		return nil, "", nil, err
-	}
-	if artifact.Kind != "doc" {
-		return nil, "", nil, errorf(apicode.NotDocument, "anchors require a document artifact")
 	}
 
 	anchor := model.Anchor{ArtifactID: artifact.ID}
@@ -94,21 +76,52 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 	return &anchor, artifact.Name, nil, nil
 }
 
+// anchorDocument is the document input, an anchor, targets, read on q with what resolveAnchor
+// refuses before any document work: an anchor that names no document, both or neither of a quote
+// and a mark, or an empty one, a document that is not one of owner's or that a delete marked
+// (loadAnchorArtifact), and a file. A capability check of a write that anchors calls it on its
+// read-only transaction.
+func (s *server) anchorDocument(ctx context.Context, q queryer, owner owner, input *model.AnchorInput) (model.Artifact, error) {
+	artifactRef := strings.TrimSpace(input.Artifact)
+	if artifactRef == "" {
+		return model.Artifact{}, errorf(apicode.InvalidAnchor, "anchor artifact is required")
+	}
+	quotePath := input.Quote != nil && input.MarkID == nil
+	markPath := input.Quote == nil && input.MarkID != nil && input.Occurrence == nil
+	if !quotePath && !markPath {
+		return model.Artifact{}, errorf(apicode.InvalidAnchor, "anchor must provide quote with optional occurrence or mark_id")
+	}
+	if input.Quote != nil && *input.Quote == "" {
+		return model.Artifact{}, errorf(apicode.InvalidAnchor, "anchor quote must not be empty")
+	}
+	if input.MarkID != nil && strings.TrimSpace(*input.MarkID) == "" {
+		return model.Artifact{}, errorf(apicode.InvalidAnchor, "anchor mark_id must not be empty")
+	}
+	artifact, err := s.loadAnchorArtifact(ctx, q, owner, artifactRef)
+	if err != nil {
+		return model.Artifact{}, err
+	}
+	if artifact.Kind != "doc" {
+		return model.Artifact{}, errorf(apicode.NotDocument, "anchors require a document artifact")
+	}
+	return artifact, nil
+}
+
 // loadAnchorArtifact reads the document an anchor targets, which must be one of owner's, and
 // refuses a document an earlier build's delete marked, 410 ARTIFACT_DELETED (artifactDeletedError):
-// the anchor writes its mark into the document. The caller holds owner's lock, which the removal
+// the anchor writes its mark into the document. The write holds owner's lock, which the removal
 // of the document takes too (removeArtifact), and no route of this build writes or clears a delete
 // mark, so the delete mark read here is the one the anchor's write would land beside; the read
 // takes no row lock, since no write changes the document's key, and the only other update an
 // artifact row takes, its event sequence, moves nothing read here.
-func (s *server) loadAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner, artifactRef string) (model.Artifact, error) {
-	return liveArtifact(s.readAnchorArtifact(ctx, tx, owner, artifactRef))
+func (s *server) loadAnchorArtifact(ctx context.Context, q queryer, owner owner, artifactRef string) (model.Artifact, error) {
+	return liveArtifact(s.readAnchorArtifact(ctx, q, owner, artifactRef))
 }
 
 // readAnchorArtifact is loadAnchorArtifact's read of the document, a deleted one among them.
-func (s *server) readAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner, artifactRef string) (model.Artifact, error) {
+func (s *server) readAnchorArtifact(ctx context.Context, q queryer, owner owner, artifactRef string) (model.Artifact, error) {
 	if owner.IssueKey != nil {
-		return docs.ScanArtifact(tx.QueryRow(ctx, `
+		return docs.ScanArtifact(q.QueryRow(ctx, `
 			select `+docs.ArtifactColumns+`
 			from artifacts`+docs.ArtifactDeletionJoin+`
 			where issue_key = $1 and (id::text = $2 or slug = $2)
@@ -117,7 +130,7 @@ func (s *server) readAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner,
 	if owner.ArtifactID == nil {
 		return model.Artifact{}, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
-	artifact, err := docs.ScanArtifact(tx.QueryRow(ctx, `
+	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+`
 		from artifacts`+docs.ArtifactDeletionJoin+`
 		where id = $1 and issue_key is null

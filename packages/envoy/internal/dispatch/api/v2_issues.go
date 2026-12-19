@@ -602,7 +602,7 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var keys []string
 	if query.Ref != nil {
-		named, err := s.issueRefKeys(r.Context(), *query.Ref)
+		named, err := issueRefKeys(r.Context(), s.deps.Store.Pool, *query.Ref)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1245,10 +1245,14 @@ func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Reques
 	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBases(project, key)...)
 }
 
+// resultHeldRead is the select exists of a check result by its id, which its routes' handlers and
+// a capability check read through heldV2.
+const resultHeldRead = `select exists (select 1 from check_results where id = $1)`
+
 // requireResultV2 answers whether the check result id names exists, and where it does not writes
 // 404 RESULT_NOT_FOUND (requireHeldV2).
 func (s *server) requireResultV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "check result", `select exists (select 1 from check_results where id = $1)`,
+	return s.requireHeldV2(w, r, id, "check result", resultHeldRead,
 		errorf(apicode.ResultNotFound, "no check result has the id %s", id))
 }
 
@@ -1274,18 +1278,12 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	// The reason is stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores
 	// is, read so before it is trimmed, as POST /api/v1/results/{id}/retract reads it.
 	body.Reason = strings.TrimSpace(pmdoc.LineFeeds(body.Reason))
-	if body.Reason == "" {
-		writeError(w, r, apicode.RetractionInput,
-			"reason says why the result is wrong, and the retraction keeps it for every later reader")
+	if err := retractionReasonRefusal(body.Reason); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	unchanged := func(standing model.CheckResultRetracted) bool {
-		// The standing reason is compared with line feeds alone too, as every reader of it reads
-		// it, so a reason an earlier write stored with its carriage returns is still the reason
-		// sent again.
-		present := body
-		present.Reason = pmdoc.LineFeeds(standing.Reason)
-		return putChangesNothing(body, present, setBy(actorIdentity(standing.Actor)), actorIdentity(actor))
+		return retractionChangesNothing(body, actor, standing)
 	}
 	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, unchanged); !ok {
 		return

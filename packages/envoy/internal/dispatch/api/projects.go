@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -142,56 +143,15 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	input.Key = strings.TrimSpace(input.Key)
 	input.Name = strings.TrimSpace(input.Name)
-	if !projectKeyPattern.MatchString(input.Key) {
-		writeError(w, r, apicode.InvalidProject, projectKeyProblem("key", input.Key))
+	if err := projectKeyRefusal(input.Key); err != nil {
+		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
 	}
-	if input.Name == "" {
-		writeError(w, r, apicode.InvalidProject, "project name is required")
+	if err := projectNameRefusal(input.Name); err != nil {
+		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
 	}
-	// Any bearer writes a name into the project list every dashboard reads, and no route renames a
-	// project, so a name is capped as an issue title is and shows a reader what it says.
-	if length := itemblocks.Units16(input.Name); length > contracts.ProjectNameMax {
-		capExceeded(w, r, "name", length, contracts.ProjectNameMax)
-		return createdProject{}, false
-	}
-	if problem := projectNameProblem(input.Name); problem != "" {
-		writeError(w, r, apicode.InvalidProject, problem)
-		return createdProject{}, false
-	}
-	// Every project names a person. The column refuses nothing
-	// (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql) because the
-	// chain that decides who an issue's question reaches ends here, so the default is resolved
-	// in two steps: the login the call names, then the person the creating credential acts for,
-	// which is actorPerson (issue_assignee.go), the step defaultAssignee opens with, read off
-	// the same actor.
-	//
-	// actingPerson is deliberately not called for it: it refuses a caller holding no `person`
-	// scope (server.go), and this route is scopeDeployment (its route file) — the deployment's
-	// own token creates projects, and that token holds no scope at all. Such a caller acts for
-	// nobody, so it must name the person itself, which is the refusal below. Whichever step
-	// answers, the login is held to somebody who has signed in, as PUT
-	// /api/v1/projects/{key}/default-assignee holds one: a typo never becomes a stored default,
-	// and neither does the owner a broker-issued token names, which the broker decides rather
-	// than the people table. A login the call names is quoted back in its refusal
-	// (allowedLogin); the person the credential acts for is not (allowedActingPerson), since that
-	// is the request's own identity rather than anything the caller typed.
-	named := strings.TrimSpace(input.DefaultAssignee)
-	person, acts := actorPerson(actor)
-	var projectDefault string
-	var err error
-	switch {
-	case named != "":
-		projectDefault, err = s.allowedLogin(r.Context(), named)
-	case acts && person != "":
-		projectDefault, err = s.allowedActingPerson(r.Context(), person)
-	default:
-		writeError(w, r, apicode.InvalidProject,
-			"default_assignee is required: this credential acts for no person, so the call must name "+
-				"the person a project's unowned work lands on")
-		return createdProject{}, false
-	}
+	projectDefault, err := projectDefaultAssigneeOf(r.Context(), s.deps.Store.Pool, actor, input.DefaultAssignee)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
@@ -202,6 +162,10 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		return createdProject{}, false
 	}
 	defer tx.Rollback(r.Context())
+	if err := heldProjectKeyRefusal(r.Context(), tx, input.Key); err != nil {
+		s.writeHandlerError(w, r, err)
+		return createdProject{}, false
+	}
 	var created createdProject
 	if err := tx.QueryRow(r.Context(), `
 		insert into projects (key, name, default_assignee) values ($1, $2, $3)
@@ -209,6 +173,8 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	`, input.Key, input.Name, projectDefault).Scan(
 		&created.Key, &created.Name, &created.GatedSteps, &created.DefaultRepo, &created.ProvenSessions,
 		&created.DefaultAssignee, &created.CreatedAt); err != nil {
+		// Each unique index's own branch answers a create that landed between the read of both
+		// keys above and this insert.
 		if isUniqueViolation(err) {
 			writeError(w, r, apicode.ProjectExists, "a project with this key already exists")
 			return createdProject{}, false
@@ -248,6 +214,82 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	s.publish(r.Context(), event)
 	return created, true
+}
+
+// projectKeyRefusal refuses a project key, trimmed, that is not a project key: 400 INVALID_PROJECT.
+func projectKeyRefusal(key string) error {
+	if !projectKeyPattern.MatchString(key) {
+		return errorf(apicode.InvalidProject, "%s", projectKeyProblem("key", key))
+	}
+	return nil
+}
+
+// projectNameRefusal refuses a project name, trimmed, that is empty, over the cap, or misleads its
+// reader (projectNameProblem).
+func projectNameRefusal(name string) error {
+	if name == "" {
+		return errorf(apicode.InvalidProject, "project name is required")
+	}
+	// Any bearer writes a name into the project list every dashboard reads, and no route renames a
+	// project, so a name is capped as an issue title is and shows a reader what it says.
+	if length := itemblocks.Units16(name); length > contracts.ProjectNameMax {
+		return capExceededError("name", length, contracts.ProjectNameMax)
+	}
+	if problem := projectNameProblem(name); problem != "" {
+		return errorf(apicode.InvalidProject, "%s", problem)
+	}
+	return nil
+}
+
+// projectDefaultAssigneeOf is the default assignee a project created by actor stores, read on q:
+// the login named, trimmed, else the person actor acts for, each held to somebody who has signed
+// in, or the refusal.
+//
+// Every project names a person. The column refuses nothing
+// (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql) because the chain
+// that decides who an issue's question reaches ends here, so the default is resolved in two steps:
+// the login the call names, then the person the creating credential acts for, which is
+// actorPerson (issue_assignee.go), the step defaultAssignee opens with, read off the same actor.
+//
+// actingPerson is deliberately not called for it: it refuses a caller holding no `person` scope
+// (server.go), and the create is scopeDeployment (its route file) - the deployment's own token
+// creates projects, and that token holds no scope at all. Such a caller acts for nobody, so it must
+// name the person itself, which is the refusal below. Whichever step answers, the login is held to
+// somebody who has signed in, as PUT /api/v1/projects/{key}/default-assignee holds one: a typo
+// never becomes a stored default, and neither does the owner a broker-issued token names, which the
+// broker decides rather than the people table. A login the call names is quoted back in its refusal
+// (allowedLogin); the person the credential acts for is not (allowedActingPerson), since that is the
+// request's own identity rather than anything the caller typed.
+func projectDefaultAssigneeOf(ctx context.Context, q queryer, actor model.Actor, named string) (string, error) {
+	named = strings.TrimSpace(named)
+	person, acts := actorPerson(actor)
+	switch {
+	case named != "":
+		return allowedLogin(ctx, q, named)
+	case acts && person != "":
+		return allowedActingPerson(ctx, q, person)
+	}
+	return "", errorf(apicode.InvalidProject,
+		"default_assignee is required: this credential acts for no person, so the call must name "+
+			"the person a project's unowned work lands on")
+}
+
+// heldProjectKeyRefusal refuses a project create of key, read on q, where a project holds it or a
+// delivery-rank setting is stored for it, which no project held: the two rows whose unique indexes
+// the create's inserts meet, 409 PROJECT_EXISTS.
+func heldProjectKeyRefusal(ctx context.Context, q queryer, key string) error {
+	var project, setting bool
+	if err := q.QueryRow(ctx, `select exists (select 1 from projects where key = $1),
+		exists (select 1 from `+deliveryrank.SettingTable+` where rank_setting.project_key = $1)`, key).Scan(&project, &setting); err != nil {
+		return fmt.Errorf("read whether the project key %s is held: %w", key, err)
+	}
+	switch {
+	case project:
+		return errorf(apicode.ProjectExists, "a project with this key already exists")
+	case setting:
+		return errorf(apicode.ProjectExists, "a delivery-rank setting is already stored for this key, which no project held")
+	}
+	return nil
 }
 
 // projectNameProblem refuses a project name that would mislead its reader: one holding a control

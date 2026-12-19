@@ -340,15 +340,22 @@ func decidePatchP0(ctx context.Context, q queryer, writer issueWriter, project, 
 	return decision, nil
 }
 
-// recheckPatchP0 waits for any concurrent publication or clear. READ COMMITTED rechecks the
-// session after the wait, and a match holds the binding until the patch commits.
-func recheckPatchP0(ctx context.Context, tx pgx.Tx, decision patchP0Decision, project, key, session string, write p0Write, move priorityMove) (string, error) {
+// controllerP0Lock is controllerP0Select under a share lock of the binding's row, the read a
+// PATCH rechecks the binding with in its write phase (recheckPatchP0).
+const controllerP0Lock = controllerP0Select + ` for share`
+
+// recheckPatchP0 rechecks, through read on q, the controller binding a PATCH relies on
+// (decidePatchP0). The write reads it with controllerP0Lock, which waits for any concurrent
+// publication or clear: READ COMMITTED rechecks the session after the wait, and a match holds the
+// binding until the patch commits. A capability check reads it with controllerP0Select, since its
+// read-only transaction may take no lock.
+func recheckPatchP0(ctx context.Context, q queryer, read string, decision patchP0Decision, project, key, session string, write p0Write, move priorityMove) (string, error) {
 	if decision == patchP0NoController {
 		return "", nil
 	}
-	role, err := queryControllerP0Role(ctx, tx, controllerP0Select+` for share`, project, session)
+	role, err := queryControllerP0Role(ctx, q, read, project, session)
 	if err != nil {
-		return "", fmt.Errorf("lock the controller of %s: %w", project, err)
+		return "", fmt.Errorf("recheck the controller of %s: %w", project, err)
 	}
 	if role == "" {
 		return "", patchP0Refusal(key, write, move, decision)
@@ -372,26 +379,22 @@ func patchP0Refusal(key string, write p0Write, move priorityMove, decision patch
 // refuseP0BeforeSettlement is the p0 checks of a PATCH that closes the issue key, asked before the
 // close settles the issue's documents (settleIssueBeforeClose), which writes document versions and
 // asks. decidePatchP0 checks the issue's own priority and what it inherits. Where the
-// credential does not hold p0, it reads what the close does to what key passes down on the pool,
-// with no lock held (readPriorityMove): key's own priority, its parent and the priority it
-// resolves to, and, for a close after which key resolves through a parent, that parent's. It
-// answers the 403 itself where either rule refuses, so such a close settles nothing. The checks
-// under the owner lock decide each write this read lets through: a close whose priorities move
-// between the two reads can settle the documents and is then refused there. An issue that is not
-// there is left to the lock step's own answer.
-func (s *server) refuseP0BeforeSettlement(ctx context.Context, writer issueWriter, key string, write p0Write) error {
+// credential does not hold p0, it reads what the close does to what key passes down on q, with no
+// lock held (readPriorityMove): key's own priority, its parent and the priority it resolves to,
+// and, for a close after which key resolves through a parent, that parent's. It answers the 403
+// itself where either rule refuses, so such a close settles nothing. The checks under the owner
+// lock decide each write this read lets through: a close whose priorities move between the two
+// reads can settle the documents and is then refused there. An issue that is not there is left to
+// the lock step's own answer.
+func refuseP0BeforeSettlement(ctx context.Context, q queryer, writer issueWriter, key string, write p0Write) error {
 	if writer.credential.Holds(model.ScopeP0) || (!isPriorityZero(write.priority) && !write.movesOrClears()) {
 		return nil
 	}
-	pool, err := s.readyPool()
-	if err != nil {
-		return err
-	}
-	move, err := readPriorityMove(ctx, pool, key, write)
+	move, err := readPriorityMove(ctx, q, key, write)
 	if err != nil || !move.found {
 		return err
 	}
-	_, err = decidePatchP0(ctx, pool, writer, move.project, key, write, move.own, move)
+	_, err = decidePatchP0(ctx, q, writer, move.project, key, write, move.own, move)
 	return err
 }
 

@@ -73,6 +73,9 @@ const (
 	//     which may span every project and whose record names none, and refuse a search whose
 	//     record names another caller than the one reporting the hit, `403 SEARCH_RECORD_NOT_YOURS`
 	//     (search_opened_hits.go).
+	//   - `POST /api/v2/me/capability-checks` writes nothing and judges only the caller's own
+	//     credential, and each step it judges runs that step's own project and session checks
+	//     (judgeStep).
 	scopeSession writeScope = "session"
 	// scopeDeployment is a write that belongs to the deployment rather than to any project: a
 	// credential that names one project may not create another or change a deployment-wide

@@ -61,8 +61,8 @@ func (s *server) putAskAskedOf(w http.ResponseWriter, r *http.Request) {
 // (editAskV2) reads its own answer on the write's transaction (readBack) and is answered the zero
 // ask. It writes a refusal itself and answers false.
 func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.Actor, askID, named string, readBack askReadBack) (model.Ask, bool) {
-	if named == "" {
-		writeError(w, r, apicode.InvalidAsk, "asked_of must be a person's email")
+	if err := askedOfRefusal(named); err != nil {
+		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
 	// Who the ask is handed to, canonicalised and held to having signed in
@@ -71,7 +71,7 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 	// (poolguard.ErrNestedAcquire), so it cannot run under the transaction below - the reason
 	// rewordAsk resolves its acting person before it begins. A caller naming nobody who has
 	// signed in is therefore told so before the ask is read.
-	askedOf, err := s.allowedLogin(r.Context(), named)
+	askedOf, err := allowedLogin(r.Context(), s.deps.Store.Pool, named)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
@@ -101,8 +101,8 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	if ask.State != "open" {
-		writeError(w, r, apicode.AskNotOpen, "only open asks may be handed to another person")
+	if err := handOnRefusal(ask); err != nil {
+		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
 	// Whom the ask waited on before this write, read under the owner's lock through the
@@ -188,4 +188,21 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 	}
 	s.publish(r.Context(), event)
 	return answer, true
+}
+
+// askedOfRefusal is handAskOn's refusal of a hand-on that names nobody.
+func askedOfRefusal(named string) error {
+	if named == "" {
+		return errorf(apicode.InvalidAsk, "asked_of must be a person's email")
+	}
+	return nil
+}
+
+// handOnRefusal is handAskOn's refusal of a hand-on of ask, read under its owner's lock, that is
+// not open.
+func handOnRefusal(ask model.Ask) error {
+	if ask.State != "open" {
+		return errorf(apicode.AskNotOpen, "only open asks may be handed to another person")
+	}
+	return nil
 }

@@ -142,7 +142,8 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
 	// Only what the operator reads changes for a request its own client closed: its line says
 	// 499 and no ERROR line calls it a server fault (accesslog.ClosedByClient).
-	closed := accesslog.ClosedByClient(w, err)
+	// A caller that answers a failure itself as its own logs it there (errorAnswer.callerLogs).
+	unlogged := accesslog.ClosedByClient(w, err) || callerLogsFailure(w)
 	// A refusal of the form of The Spec carries every finding beside its words, so it is written
 	// whole, at 409 SPEC_FORM (spec_form.go), under the name and the status r's version answers it
 	// with.
@@ -167,7 +168,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		}
 		writeError(w, r, apiErr.code, apiErr.message)
 		// A 500 the handler named is a server fault like any other, so the operator's log shows it.
-		if name, status, _ := codePair(requestAPIVersion(r), apiErr.code); status == http.StatusInternalServerError && !closed {
+		if name, status, _ := codePair(requestAPIVersion(r), apiErr.code); status == http.StatusInternalServerError && !unlogged {
 			s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err, "code", name)
 		}
 		return
@@ -177,6 +178,29 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if errors.As(err, &conflict) {
 		code, status := refusalPair(r, apicode.ParentStatusConflict)
 		WriteJSON(w, status, conflict.body(code))
+		return
+	}
+	// A claim its holder keeps carries the claim itself beside its words (claimConflict).
+	var claimed *claimConflict
+	if errors.As(err, &claimed) {
+		code, status := refusalPair(r, apicode.IssueClaimed)
+		WriteJSON(w, status, issueClaimedError{Claim: &claimed.claim, Code: code, Error: claimed.Error()})
+		return
+	}
+	// An unforced create that nearly copies an open issue names the candidates
+	// (nearCopyRefusal, issue_create.go).
+	var duplicate *possibleDuplicateError
+	if errors.As(err, &duplicate) {
+		code, status := refusalPair(r, apicode.PossibleDuplicate)
+		WriteJSON(w, status, duplicate.body(code))
+		return
+	}
+	// A file's or a picture's upload naming a token its newest version does not carry names that
+	// version's token and number (fileBaseRefusal, artifacts.go).
+	var fileBase *fileBaseMismatch
+	if errors.As(err, &fileBase) {
+		body, status := fileUploadPreconditionBody(r, fileBase.kind, fileBase.name, fileBase.named, fileBase.standing)
+		WriteJSON(w, status, body)
 		return
 	}
 	// A request refused for a deleted document names who deleted it and when
@@ -196,6 +220,12 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if errors.As(err, &open) {
 		code, status := refusalPair(r, apicode.ForeignChildOpen)
 		WriteJSON(w, status, open.body(code))
+		return
+	}
+	// An id written as a prefix two items or more carry lists them (writeAmbiguousID).
+	var ambiguousID *refs.ErrPrefixAmbiguous
+	if errors.As(err, &ambiguousID) {
+		writeAmbiguousID(w, r, ambiguousID)
 		return
 	}
 	documentCode, documentError := documentErrorCode(err)
@@ -425,7 +455,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	writeError(w, r, apicode.InternalError, "internal server error")
-	if !closed {
+	if !unlogged {
 		s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err)
 	}
 }
@@ -453,7 +483,6 @@ func init() {
 	for _, writer := range []any{
 		(*server).writeHandlerError,
 		(*server).writeAuthenticationError,
-		(*server).writeClaimError,
 		(*server).writeEnvoyError,
 		(*server).writeIDPrefixError,
 		(*server).writeSessionGroupError,
@@ -513,12 +542,21 @@ func refusalWords[T error](err, sentinel error) (string, bool) {
 // it with the entries of the steps that committed (writeStatusChangeRefusal). outer is the writer
 // of the request it answers for, where there is one: Unwrap hands it to the walk of
 // accesslog.MarkClosedByClient, so a request its client closed is logged 499 with no ERROR line
-// through this writer too.
+// through this writer too. callerLogs marks an answer whose failure its caller answers and logs as
+// its own, so writeHandlerError writes no ERROR line of it (handlerRefusalOf for a capability
+// check's step).
 type errorAnswer struct {
-	outer  http.ResponseWriter
-	header http.Header
-	status int
-	body   bytes.Buffer
+	outer      http.ResponseWriter
+	header     http.Header
+	status     int
+	body       bytes.Buffer
+	callerLogs bool
+}
+
+// callerLogsFailure is whether w is an errorAnswer whose caller logs the failure it answers.
+func callerLogsFailure(w http.ResponseWriter) bool {
+	answer, ok := w.(*errorAnswer)
+	return ok && answer.callerLogs
 }
 
 func (a *errorAnswer) Header() http.Header         { return a.header }

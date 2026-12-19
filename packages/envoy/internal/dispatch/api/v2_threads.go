@@ -308,19 +308,15 @@ type createHandoffV2Input struct {
 	StepSession *string      `json:"step_session"`
 }
 
-// requireHeldV2 answers whether the object a /api/v2 path names by the uuid id exists, and where
-// it does not writes missing, its 404 with the code of the object the path names
-// (dispatch://INFRA-4071/spec R7), whole, as writeHandlerError writes a refusal. exists is the select
-// exists that finds it, over $1, the id, and more after it; what names the object in the error of a
-// read that fails. An id that is no uuid names no object and is not read. The prefix layer has
-// already read an id written short into the whole one it names (resolveIDPrefixes).
+// requireHeldV2 answers whether the object a /api/v2 path names by the uuid id exists (heldV2), and
+// where it does not writes missing, its 404 with the code of the object the path names
+// (dispatch://INFRA-4071/spec R7), whole, as writeHandlerError writes a refusal. The prefix layer
+// has already read an id written short into the whole one it names (resolveIDPrefixes).
 func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error, more ...any) bool {
-	held := false
-	if _, err := uuid.Parse(id); err == nil {
-		if err := s.deps.Store.Pool.QueryRow(r.Context(), exists, append([]any{id}, more...)...).Scan(&held); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("read whether the %s exists: %w", what, err))
-			return false
-		}
+	held, err := heldV2(r.Context(), s.deps.Store.Pool, id, what, exists, more...)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
 	}
 	if !held {
 		s.writeHandlerError(w, r, missing)
@@ -328,30 +324,62 @@ func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what,
 	return held
 }
 
+// heldV2 is whether the object id names exists, read on q: exists is the select exists that finds
+// it, over $1, the id, and more after it; what names the object in the error of a read that fails.
+// An id that is no uuid names no object and is not read. A route's handler asks it through
+// requireHeldV2, and a capability check's read of the step's targets on its own transaction
+// (readStepTargets).
+func heldV2(ctx context.Context, q queryer, id, what, exists string, more ...any) (bool, error) {
+	held := false
+	if _, err := uuid.Parse(id); err == nil {
+		if err := q.QueryRow(ctx, exists, append([]any{id}, more...)...).Scan(&held); err != nil {
+			return false, fmt.Errorf("read whether the %s exists: %w", what, err)
+		}
+	}
+	return held, nil
+}
+
+// The select exists of a comment and of a message by its id, which their routes' handlers and a
+// capability check read through heldV2.
+const (
+	commentHeldRead = `select exists (select 1 from comments where id = $1)`
+	messageHeldRead = `select exists (select 1 from messages where id = $1)`
+)
+
 // requireCommentV2 answers whether the comment id names exists, and where it does not writes 404
 // COMMENT_NOT_FOUND (requireHeldV2).
 func (s *server) requireCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "comment", `select exists (select 1 from comments where id = $1)`,
+	return s.requireHeldV2(w, r, id, "comment", commentHeldRead,
 		errorf(apicode.CommentNotFound, "no comment has the id %s", id))
 }
 
 // requireMessageV2 answers whether the message id names exists, and where it does not writes 404
 // MESSAGE_NOT_FOUND (requireHeldV2).
 func (s *server) requireMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "message", `select exists (select 1 from messages where id = $1)`,
+	return s.requireHeldV2(w, r, id, "message", messageHeldRead,
 		errorf(apicode.MessageNotFound, "no message has the id %s", id))
 }
 
 // requireBearerCaller answers whether the request carries a bearer credential, and where it does
-// not writes refusal, the 403 a route only an agent's session may call answers a person's cookie.
-// The caller has already been held to a credential that resolves (requireAuthenticated), so a
-// request with none at all is answered 401 NO_IDENTITY before this.
-func requireBearerCaller(w http.ResponseWriter, r *http.Request, refusal apicode.Code, message string) bool {
-	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
-		writeError(w, r, refusal, message)
+// not writes bearerCallerRefusal's refusal. The caller has already been held to a credential that
+// resolves (requireAuthenticated), so a request with none at all is answered 401 NO_IDENTITY before
+// this.
+func (s *server) requireBearerCaller(w http.ResponseWriter, r *http.Request, refusal apicode.Code, message string) bool {
+	if err := bearerCallerRefusal(strings.TrimSpace(r.Header.Get("Authorization")) != "", refusal, message); err != nil {
+		s.writeHandlerError(w, r, err)
 		return false
 	}
 	return true
+}
+
+// bearerCallerRefusal is refusal with message, the 403 a route only an agent's session may call
+// answers a person's cookie, for a request that carries no bearer credential (bearer), and nil for
+// one that does.
+func bearerCallerRefusal(bearer bool, refusal apicode.Code, message string) error {
+	if bearer {
+		return nil
+	}
+	return errorf(refusal, "%s", message)
 }
 
 // getCommentV2 answers GET /api/v2/comments/{id}: the comment and its replies, as GET
@@ -509,7 +537,7 @@ func (s *server) createCommentDeliveryV2(w http.ResponseWriter, r *http.Request)
 // whatever comment the path names.
 func (s *server) replyCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) ||
-		!requireBearerCaller(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token") ||
+		!s.requireBearerCaller(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token") ||
 		!s.requireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
@@ -546,13 +574,9 @@ func commentStateSetter(comment model.Comment) putSetter {
 
 // putCommentStateV2 answers PUT /api/v2/comments/{id}/state: each state's arm runs its /api/v1
 // route's work - the reopen (reopenCommentAs), the resolve, the accept or the reject
-// (commentActionAs) - once the no-op rule of dispatch://INFRA-4071/spec R8 has found the body is a
-// change. A body equal to the comment's present state from the caller who set it answers the
-// comment and writes nothing (putChangesNothing), an accept's answer with lost null, since nothing
-// was applied that could have lost text. A suggestion accepted or rejected is a thread resolved by
-// whoever decided it, so {state: resolved} on it is that equal body from them, and from anyone
-// else 409 ALREADY_ACTIONED, as an accept or a reject of it is: a resolve would record somebody
-// else as the one who decided it.
+// (commentActionAs) - once commentStateChange has found the body is a change. A body that
+// changes nothing answers the comment and writes nothing, an accept's answer with lost null, since
+// nothing was applied that could have lost text.
 func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -563,25 +587,14 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var actor model.Actor
 	var ok bool
-	var unchanged func(current string, setter putSetter) bool
-	var state string
+	var sent commentStateInput
 	switch body := v2BodyArm(r).(type) {
 	case resolveCommentStateInput:
-		state = body.State
+		sent = commentStateInput(body)
 		actor, ok = s.requireActor(w, r, body.Actor)
-		unchanged = func(current string, setter putSetter) bool {
-			present := body
-			present.State = current
-			return putChangesNothing(body, present, setter, actorIdentity(actor))
-		}
 	case commentStateInput:
-		state = body.State
+		sent = body
 		actor, ok = s.correctionActor(w, r, body.Actor)
-		unchanged = func(current string, setter putSetter) bool {
-			present := body
-			present.State = current
-			return putChangesNothing(body, present, setter, actorIdentity(actor))
-		}
 	default:
 		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the state body was decoded as %T, which no state of a comment is", r.URL.Path, body))
 		return
@@ -594,25 +607,21 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	current := commentStateOf(comment)
-	decided := current == "accepted" || current == "rejected"
-	if state == "resolved" && decided {
-		current = "resolved"
+	unchanged, err := commentStateChange(comment, sent, actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
-	if unchanged(current, commentStateSetter(comment)) {
+	if unchanged {
 		shaped := newShapedComment(comment, wantsDisplayTrees(r))
-		if state == "accepted" {
+		if sent.State == "accepted" {
 			WriteJSON(w, http.StatusOK, acceptedComment{shapedComment: shaped})
 			return
 		}
 		WriteJSON(w, http.StatusOK, shaped)
 		return
 	}
-	if state == "resolved" && decided {
-		writeError(w, r, apicode.AlreadyActioned, "suggestion has already been actioned")
-		return
-	}
-	switch state {
+	switch sent.State {
 	case "open":
 		s.reopenCommentAs(w, r, actor)
 	case "resolved":
@@ -622,8 +631,33 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	case "rejected":
 		s.commentActionAs(w, r, actor, "reject")
 	default:
-		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the decoder took the state %q, which no arm of a comment's state is", r.URL.Path, state))
+		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the decoder took the state %q, which no arm of a comment's state is", r.URL.Path, sent.State))
 	}
+}
+
+// commentStateChange is what PUT /api/v2/comments/{id}/state makes of a body sent by actor on
+// comment as it stands, which a capability check of the write decides too, before any rule after
+// it: unchanged for a body equal to the comment's present state from the caller who set it, the
+// no-op rule of dispatch://INFRA-4071/spec R8 (putChangesNothing against commentStateSetter). A
+// suggestion accepted or rejected is a thread resolved by whoever decided it, so {state: resolved}
+// on it is that equal body from them, and from anyone else 409 ALREADY_ACTIONED, as an accept or a
+// reject of it is: a resolve would record somebody else as the one who decided it. Every other
+// body is a change.
+func commentStateChange(comment model.Comment, sent commentStateInput, actor model.Actor) (unchanged bool, err error) {
+	current := commentStateOf(comment)
+	decided := current == "accepted" || current == "rejected"
+	if sent.State == "resolved" && decided {
+		current = "resolved"
+	}
+	present := sent
+	present.State = current
+	if putChangesNothing(sent, present, commentStateSetter(comment), actorIdentity(actor)) {
+		return true, nil
+	}
+	if sent.State == "resolved" && decided {
+		return false, errorf(apicode.AlreadyActioned, "suggestion has already been actioned")
+	}
+	return false, nil
 }
 
 // issueCommentsV2ETag is commentListETag for one page of an issue's /api/v2 comment list: the
@@ -817,7 +851,7 @@ func (s *server) createMessageDeliveryV2(w http.ResponseWriter, r *http.Request)
 // the same session answers the attempt and writes nothing (putChangesNothing).
 func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) ||
-		!requireBearerCaller(w, r, apicode.AcceptForbidden, "accept requires an agent bearer token") {
+		!s.requireBearerCaller(w, r, apicode.AcceptForbidden, "accept requires an agent bearer token") {
 		return
 	}
 	id := r.PathValue("id")
@@ -881,7 +915,7 @@ func (s *server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messa
 // The caller is held to a bearer credential before the message is read, as /api/v1 holds it.
 func (s *server) replyMessageV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) ||
-		!requireBearerCaller(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token") ||
+		!s.requireBearerCaller(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token") ||
 		!s.requireMessageV2(w, r, r.PathValue("id")) {
 		return
 	}
@@ -1130,8 +1164,8 @@ func (s *server) createIssueHandoffV2(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	if human {
-		writeError(w, r, apicode.HandoffForbidden, "a handoff is written by an agent session under a bearer token, naming itself in actor")
+	if err := handoffCallerRefusal(human); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if !s.requireIssueV2(w, r, r.PathValue("key")) {

@@ -59,11 +59,17 @@ func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.writeHandlerError(w, r, restoreRefusal(artifact))
+}
+
+// restoreRefusal is the refusal every restore of artifact answers (restoreArtifact): a file, an
+// image and a file of an agent's conversation 400 ARTIFACT_KIND_MISMATCH
+// (deletedNotDocumentRefusal), and a document 409 RESTORE_NOT_AVAILABLE (restoreNotAvailable).
+func restoreRefusal(artifact model.Artifact) error {
 	if refusal := deletedNotDocumentRefusal(artifact); refusal != nil {
-		s.writeHandlerError(w, r, refusal)
-		return
+		return refusal
 	}
-	s.writeHandlerError(w, r, restoreNotAvailable(artifact))
+	return restoreNotAvailable(artifact)
 }
 
 // beginRemovalWrite is beginArtifactWrite without the closed issue's refusal and without the
@@ -409,13 +415,13 @@ func artifactRowIsUntouched(artifact model.Artifact) error {
 // nothing and nothing names it: the versions, the unsettled edits, what points at the document and
 // what links to it. The tests of the row alone ran before this one (artifactRowIsUntouched).
 //
-// Each test is read inside tx, the removal's own transaction, and under the document's room lock,
-// which removeArtifact takes before it calls this. The versions and the unsettled edits
-// are what need that lock: a room's own writer takes no owner lock, so the issue's owner lock this
-// transaction holds does not order it. The writers of a comment, an ask, a review, an approval
-// request and a check result do take the issue's owner lock, so one that arrives meanwhile waits
-// behind this transaction, reads the document again and is refused.
-func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact) error {
+// Each test is read on q: the removal's own transaction, under the document's room lock, which
+// removeArtifact takes before it calls this, or a capability check's read-only transaction. The
+// versions and the unsettled edits are what need that lock: a room's own writer takes no owner
+// lock, so the issue's owner lock the removal holds does not order it. The writers of a comment, an
+// ask, a review, an approval request and a check result do take the issue's owner lock, so one
+// that arrives meanwhile waits behind the removal, reads the document again and is refused.
+func artifactIsUntouched(ctx context.Context, q queryer, artifact model.Artifact) error {
 	// The versions, read in one row: how many there are, whether the version the document was made
 	// at holds text, and whether any later version does. A document made by typing a title holds
 	// version 1 and nothing in it; one made with content holds that content at version 1; one
@@ -424,7 +430,7 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	var versions int
 	var madeWithContent, writtenSince bool
 	var settledThrough int64
-	if err := tx.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		select count(*)::int,
 		       coalesce(bool_or(v.number = 1 and coalesce(octet_length(v.markdown), 0) > 0), false),
 		       coalesce(bool_or(v.number <> 1 and coalesce(octet_length(v.markdown), 0) > 0), false),
@@ -456,7 +462,7 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	// reason: a settlement pass that writes nothing may leave a row in each, and both cascade with
 	// the artifact row.
 	var unsettled bool
-	if err := tx.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		select exists(select 1 from doc_updates where artifact_id = $1 and version > $2)
 	`, artifact.ID, settledThrough).Scan(&unsettled); err != nil {
 		return fmt.Errorf("read the unsettled edits of %s: %w", artifact.ID, err)
@@ -472,7 +478,7 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	var points struct {
 		comment, ask, approval, review, result, read bool
 	}
-	if err := tx.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		select exists(select 1 from comments c
 		              where c.artifact_id = $1 or c.anchor->>'artifact_id' = $2),
 		       exists(select 1 from asks k where k.kind <> 'approval'
@@ -505,7 +511,7 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	// What cites the document, read by package refs, which owns the three tables a link is stored
 	// in and the shape of each (refs.DocumentIsCited): a mention of the document in anybody's text,
 	// or of a block of it, is work the removal would leave pointing at nothing.
-	cited, err := refs.DocumentIsCited(ctx, tx, artifact.ID, artifact.RefKey)
+	cited, err := refs.DocumentIsCited(ctx, q, artifact.ID, artifact.RefKey)
 	if err != nil {
 		return err
 	}

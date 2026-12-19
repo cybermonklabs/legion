@@ -1006,10 +1006,9 @@ func (d *v2Decoder) readBody(r *http.Request) (*http.Request, error) {
 }
 
 // readJSON reads a JSON body, an object or a union of objects, once, into a buffer bounded by the
-// row's BodyLimit; decodes it into the type it declares, or into the arm its discriminating member
-// picks; and puts the bytes back as r.Body for the layers behind it. A member the type does not
-// declare is ignored and logged (logUndeclaredMembers), as decodeJSON does. A string the body holds
-// that carries U+0000 is refused, as decodeJSON refuses it, unless the row's body is TextChecked.
+// row's BodyLimit; decodes it (decodeV2Body); and puts the bytes back as r.Body for the layers
+// behind it. A member the type does not declare is ignored and logged (logUndeclaredMembers), as
+// decodeJSON does.
 func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 	body := d.route.Body
 	if body.Optional && r.ContentLength == 0 {
@@ -1023,33 +1022,76 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 	if err != nil {
 		return err
 	}
-	if body.Optional && len(data) == 0 {
-		decoded.body = reflect.Zero(reflect.TypeOf(body.Type)).Interface()
-		return nil
-	}
-	typ, err := d.armOf(r, data)
+	read, err := decodeV2Body(&d.route, r, data)
 	if err != nil {
 		return err
 	}
+	if read.raw != nil {
+		logUndeclaredMembers(r, read.body, data)
+		r.Body = io.NopCloser(bytes.NewReader(data))
+	}
+	decoded.body, decoded.members, decoded.raw = read.body, read.members, read.raw
+	return nil
+}
+
+// decodeV2Body decodes a JSON body's bytes into the type route's row declares, or into the arm its
+// discriminating member picks (armOf), and answers what the decoder read of them: what readJSON
+// reads of a request's body once it holds its bytes, and what a capability check reads of the body
+// of the call it judges (judgeStep). An optional body sent empty is its type's zero value. A body
+// past the row's BodyLimit is the row's 413, and a string it holds that carries U+0000 is refused,
+// as decodeJSON refuses it, unless the row's body is TextChecked. A refusal of one member of the
+// body names that member (bodyInputRefusal).
+func decodeV2Body(route *apiRoute, path pathValues, data []byte) (*v2Request, error) {
+	body := route.Body
+	decoded := &v2Request{bodyRead: true}
+	if body.Optional && len(data) == 0 {
+		decoded.body = reflect.Zero(reflect.TypeOf(body.Type)).Interface()
+		return decoded, nil
+	}
+	limit := route.BodyLimit
+	if limit.TooLarge == nil {
+		limit = route.bodyLimit()
+	}
+	if int64(len(data)) > limit.Bytes {
+		return nil, limit.TooLarge
+	}
+	typ, err := armOf(route, path, data)
+	if err != nil {
+		return nil, err
+	}
 	value := reflect.New(typ)
-	r.Body = io.NopCloser(bytes.NewReader(data))
-	read := readJSONBody
-	if body.TextChecked {
-		read = readJSONBodyAllowingNUL
+	read, err := decodeJSONValue(bytes.NewReader(data), value.Interface(), limit.TooLarge)
+	if err == nil && !body.TextChecked {
+		if refusal := unstorableJSON("", read); refusal != nil {
+			err = refusal
+		}
 	}
-	if _, err := read(r, value.Interface(), d.route.BodyLimit.Bytes, d.route.BodyLimit.TooLarge); err != nil {
-		return err
+	if err != nil {
+		var mistyped *json.UnmarshalTypeError
+		if errors.As(json.Unmarshal(data, reflect.New(typ).Interface()), &mistyped) && mistyped.Field != "" {
+			member, _, _ := strings.Cut(mistyped.Field, ".")
+			return nil, &bodyInputRefusal{input: member, refusal: err}
+		}
+		return nil, err
 	}
-	logUndeclaredMembers(r, value.Interface(), data)
-	r.Body = io.NopCloser(bytes.NewReader(data))
 	var members map[string]json.RawMessage
 	if json.Unmarshal(data, &members) == nil {
 		decoded.members = members
 	}
 	decoded.raw = data
 	decoded.body = value.Elem().Interface()
-	return nil
+	return decoded, nil
 }
+
+// bodyInputRefusal is the decoder's refusal of one member of a JSON body, input, which
+// writeHandlerError answers as the refusal it carries.
+type bodyInputRefusal struct {
+	input   string
+	refusal error
+}
+
+func (e *bodyInputRefusal) Error() string { return e.refusal.Error() }
+func (e *bodyInputRefusal) Unwrap() error { return e.refusal }
 
 // armOf is the type a JSON body is decoded into: the row's Body.Type, or on a union the arm its
 // discriminating member names. A union keyed by `state` reads the body's `state` member, and an
@@ -1057,9 +1099,9 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 // `kind` reads the path's {kind} where the pattern holds one (PATCH /api/v2/me/marks/{kind}/{id})
 // and the body's `kind` member otherwise, and an unknown kind is 400 INVALID_KIND naming the
 // kinds. The member is matched as encoding/json matches it, so the arm decoded is the one the
-// member names however a caller cases it.
-func (d *v2Decoder) armOf(r *http.Request, data []byte) (reflect.Type, error) {
-	body := d.route.Body
+// member names however a caller cases it. Either refusal names its member (bodyInputRefusal).
+func armOf(route *apiRoute, path pathValues, data []byte) (reflect.Type, error) {
+	body := route.Body
 	if body.Kind != bodyStateUnion && body.Kind != bodyKindUnion {
 		return reflect.TypeOf(body.Type), nil
 	}
@@ -1072,11 +1114,11 @@ func (d *v2Decoder) armOf(r *http.Request, data []byte) (reflect.Type, error) {
 			State *string `json:"state"`
 		}
 		if json.Unmarshal(data, &head) != nil || head.State == nil || body.Arms[*head.State] == nil {
-			return nil, errorf(apicode.StateInvalid, "state must be one of %s", strings.Join(arms, ", "))
+			return nil, &bodyInputRefusal{input: "state", refusal: errorf(apicode.StateInvalid, "state must be one of %s", strings.Join(arms, ", "))}
 		}
 		return reflect.TypeOf(body.Arms[*head.State]), nil
 	}
-	kind, named := r.PathValue("kind"), patternNames(d.route.Pattern, "kind")
+	kind, named := path.PathValue("kind"), patternNames(route.Pattern, "kind")
 	if !named {
 		var head struct {
 			Kind *string `json:"kind"`
@@ -1086,7 +1128,7 @@ func (d *v2Decoder) armOf(r *http.Request, data []byte) (reflect.Type, error) {
 		}
 	}
 	if body.Arms[kind] == nil {
-		return nil, errorf(apicode.InvalidKind, "kind must be one of %s", strings.Join(arms, ", "))
+		return nil, &bodyInputRefusal{input: "kind", refusal: errorf(apicode.InvalidKind, "kind must be one of %s", strings.Join(arms, ", "))}
 	}
 	return reflect.TypeOf(body.Arms[kind]), nil
 }

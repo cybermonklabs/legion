@@ -103,7 +103,6 @@ package api
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -160,11 +159,14 @@ func (s *server) callerSession(r *http.Request) (string, bool) {
 	return actor.ID, true
 }
 
-// projectResolver answers the project a request's addressed object belongs to, and whether that
-// project is private, read in one statement. An empty project with no error means the address
-// resolved to no project: an object that belongs to none, a target that does not exist, or an id
-// Postgres will not read as a uuid.
-type projectResolver func(ctx context.Context, q queryer, r *http.Request) (project string, private bool, err error)
+// projectResolver answers the project of the object a path addresses, and whether that project is
+// private, read on q in one statement. An empty project with no error means the address resolved
+// to no project: an object that belongs to none, a target that does not exist, or an id Postgres
+// will not read as a uuid, which a resolver that reads an id by uuid sends no statement
+// (postgresUUID), so the check of a capability's read-only transaction never fails a statement on
+// one. A write passes its request's path values (*http.Request), and a capability check its
+// planned step's.
+type projectResolver func(ctx context.Context, q queryer, path pathValues) (project string, private bool, err error)
 
 // resolverOf is the resolver of the object a route's path names (routeRow.ProjectOf), and whether
 // it names one at all. Every row the table classes scopeProject names one; undecidableWrites
@@ -237,8 +239,8 @@ func addresses(pattern, prefix string) bool {
 
 // projectOfIssue reads the project of the issue the path names and that project's visibility
 // (issueProject).
-func (s *server) projectOfIssue(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
-	return issueProject(ctx, q, r.PathValue("key"))
+func (s *server) projectOfIssue(ctx context.Context, q queryer, path pathValues) (string, bool, error) {
+	return issueProject(ctx, q, path.PathValue("key"))
 }
 
 // issueProject reads the project of the issue key and whether that project is private, in one
@@ -266,13 +268,13 @@ func issueProject(ctx context.Context, q queryer, key string) (project string, p
 // itself: a project's own key is the project it belongs to, and a key no project has resolves
 // to none. It reads the key and the visibility alone rather than going through loadProject, whose
 // 404 this would only have to undo.
-func (s *server) projectOfProject(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
-	return scanProjectKey(q.QueryRow(ctx, `select key, visibility = 'private' from public.projects where key = $1`, r.PathValue("key")))
+func (s *server) projectOfProject(ctx context.Context, q queryer, path pathValues) (string, bool, error) {
+	return scanProjectKey(q.QueryRow(ctx, `select key, visibility = 'private' from public.projects where key = $1`, path.PathValue("key")))
 }
 
 // projectOfArtifact reads the project of the artifact the path's {id} names (artifactProject).
-func (s *server) projectOfArtifact(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
-	return artifactProject(ctx, q, r.PathValue("id"))
+func (s *server) projectOfArtifact(ctx context.Context, q queryer, path pathValues) (string, bool, error) {
+	return artifactProject(ctx, q, path.PathValue("id"))
 }
 
 // artifactProject reads the project_key every artifact carries (docs.ArtifactColumns), which is
@@ -327,47 +329,59 @@ func postgresUUID(value string) (string, bool) {
 
 // projectOfMarkedDocument reads the project of the document a mark's path names
 // (artifactProject), and resolves a mark of any other kind to no project.
-func (s *server) projectOfMarkedDocument(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
-	if r.PathValue("kind") != "document" {
+func (s *server) projectOfMarkedDocument(ctx context.Context, q queryer, path pathValues) (string, bool, error) {
+	if path.PathValue("kind") != "document" {
 		return "", false, nil
 	}
-	return artifactProject(ctx, q, r.PathValue("id"))
+	return artifactProject(ctx, q, path.PathValue("id"))
 }
 
 // projectOfAsk resolves an ask's owner project and visibility through askedOfPersonJoins. An ask
 // belongs to an issue or a document, and takes that owner's project.
-func (s *server) projectOfAsk(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
+func (s *server) projectOfAsk(ctx context.Context, q queryer, path pathValues) (string, bool, error) {
+	id, ok := postgresUUID(path.PathValue("id"))
+	if !ok {
+		return "", false, nil
+	}
 	return scanProjectKey(q.QueryRow(ctx, `
 		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
 		from asks a`+askedOfPersonJoins+`
 		where a.id = $1
-	`, r.PathValue("id")))
+	`, id))
 }
 
 // projectOfComment is one hop to the comment's issue or document, since the comments table holds
 // no project of its own (store/migrations/0001_init.up.sql, 0009_project_artifacts.up.sql).
-func (s *server) projectOfComment(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
+func (s *server) projectOfComment(ctx context.Context, q queryer, path pathValues) (string, bool, error) {
+	id, ok := postgresUUID(path.PathValue("id"))
+	if !ok {
+		return "", false, nil
+	}
 	return scanProjectKey(q.QueryRow(ctx, `
 		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
 		from comments c
 		left join issues i on i.key = c.issue_key
 		left join artifacts ar on ar.id = c.artifact_id`+ownerProjectJoin+`
 		where c.id = $1
-	`, r.PathValue("id")))
+	`, id))
 }
 
 // projectOfMessage is the same one hop for a message, which hangs from an issue or from nothing
 // at all: a direct message between a person and a session belongs to no project, so it resolves
 // to none here, and the two routes a session answers its own delivery on are classed
 // scopeSession rather than this.
-func (s *server) projectOfMessage(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
+func (s *server) projectOfMessage(ctx context.Context, q queryer, path pathValues) (string, bool, error) {
+	id, ok := postgresUUID(path.PathValue("id"))
+	if !ok {
+		return "", false, nil
+	}
 	return scanProjectKey(q.QueryRow(ctx, `
 		select coalesce(i.project_key, ''), coalesce(p.visibility = 'private', false)
 		from messages m
 		left join issues i on i.key = m.issue_key
 		left join projects p on p.key = i.project_key
 		where m.id = $1
-	`, r.PathValue("id")))
+	`, id))
 }
 
 // projectOfCheckResult is one hop to the project of the issue the result was recorded on,
@@ -377,14 +391,18 @@ func (s *server) projectOfMessage(ctx context.Context, q queryer, r *http.Reques
 // The two issues can be of different projects, since an issue's parent may be of another
 // project, so a retraction asks access.CredentialCovers about a check of another project itself
 // (retractCheckResult), as the record route does (readResultRequest).
-func (s *server) projectOfCheckResult(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
+func (s *server) projectOfCheckResult(ctx context.Context, q queryer, path pathValues) (string, bool, error) {
+	id, ok := postgresUUID(path.PathValue("id"))
+	if !ok {
+		return "", false, nil
+	}
 	return scanProjectKey(q.QueryRow(ctx, `
 		select coalesce(i.project_key, ''), coalesce(p.visibility = 'private', false)
 		from check_results c
 		left join issues i on i.key = c.issue_key
 		left join projects p on p.key = i.project_key
 		where c.id = $1
-	`, r.PathValue("id")))
+	`, id))
 }
 
 // checkIssueProject reads the project of a check's issue, checkIssue, and whether that project is
@@ -448,109 +466,116 @@ func unaddressed(err error) bool {
 // withinProjectScope runs the project check in front of one mutating route's handler. The row's
 // class is decided once here, at mount, as withinSessionScope decides its own: a class this
 // check does not cover returns the handler unchanged, so no route it leaves alone pays for it.
-//
 // For a caller whose credential names no project, a covered route costs one header read and
-// calls the handler. For one that names a project, the check resolves the target's project and
-// that project's visibility. A target of a project that access.CredentialCovers covers reaches
-// the handler, whichever project the credential names. A results token's credential is read as
-// restricted there, so its one project narrows every project it reaches: it writes the results of
-// that project alone. A target that resolves to no project or to nothing is refused, so the check
-// fails closed, and an object of a private project that the credential does not name gets that
-// same refusal.
-// A write whose path names a document by its id is held to its caller's own projects too, as the
-// file comment says.
+// calls the handler; for one that names a project, projectScopeRefusal decides.
 func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	switch route.Scope {
-	case scopeProject:
-		resolve, addressed := s.resolverOf(route.ProjectOf)
-		second := s.secondProjectResolverFor(route)
-		namesDocumentByID := readsDocumentByID(route, documentPathOf(route))
-		if !addressed {
-			// Nothing mounts such a row: undecidableWrites names it and register refuses the
-			// table holding it. A project-scoped caller is refused it here all the same, so
-			// what stands between that caller and a write nothing judged is this check rather
-			// than a panic somewhere else.
-			return func(w http.ResponseWriter, r *http.Request) {
-				covers, scoped := s.callerProject(r)
-				if !scoped {
-					handler(w, r)
-					return
-				}
-				s.writeHandlerError(w, r, outsideProjectScopeError(covers))
-			}
-		}
-		return func(w http.ResponseWriter, r *http.Request) {
-			covers, scoped := s.callerProject(r)
-			if !scoped {
-				handler(w, r)
-				return
-			}
-			// A results token's one project narrows every project it reaches, private or not, as a
-			// restricted member's list does (access.CredentialCovers): the broker minted it for one
-			// CI run of one project, and that run writes the results of its own project alone
-			// (routeDecl.ResultsScope, spec_results.go). A named token's list narrows the private
-			// projects alone, as the file comment says.
-			credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnlyRequest(r)}
-			belongsTo, private, err := resolve(r.Context(), s.deps.Store.Pool, r)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			// An object that belongs to no project, a row that is not there, or an id Postgres
-			// will not read: refusing these is what makes the check fail closed. An object of a
-			// private project that the credential does not name gets the same answer, so the
-			// caller cannot tell it from an id nobody holds. The check does not hide which ids
-			// exist, and it does not claim to (the file comment).
-			if belongsTo == "" || !access.CredentialCovers(credential, belongsTo, private) {
-				s.writeHandlerError(w, r, outsideProjectScopeError(covers))
-				return
-			}
-			if namesDocumentByID && private {
-				// The file comment's one write held to what its caller reads. The document check
-				// behind reads the projects this reads (withRequestViewer).
-				caller, _ := s.brokerCredentialActor(r)
-				r = requestWithViewer(r, caller)
-				viewer, err := s.requestViewer(r.Context())
-				if err != nil {
-					s.writeHandlerError(w, r, err)
-					return
-				}
-				if !viewerReads(viewer, belongsTo) {
-					s.writeHandlerError(w, r, outsideProjectScopeError(covers))
-					return
-				}
-			}
-			if second != nil {
-				checkProject, checkPrivate, err := second(r.Context(), s.deps.Store.Pool, r)
-				if err != nil {
-					s.writeHandlerError(w, r, err)
-					return
-				}
-				if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) {
-					s.writeHandlerError(w, r, outsideProjectScopeError(covers))
-					return
-				}
-			}
-			handler(w, r)
-		}
-	case scopeDeployment:
-		return func(w http.ResponseWriter, r *http.Request) {
-			covers, scoped := s.callerProject(r)
-			if !scoped {
-				handler(w, r)
-				return
-			}
-			writeError(w, r, apicode.ProjectScopeDeployment, fmt.Sprintf(
-				"this request's credential names project %s, and %s %s belongs to the deployment rather than to a project",
-				covers, route.Method, route.Pattern))
-		}
-	default:
+	if route.Scope != scopeProject && route.Scope != scopeDeployment {
 		// A write that belongs to the calling session (scopeSession, held to its own session by
 		// withinSessionScope), the issue create and the going request, whose project each
 		// handler reads from the body (scopeProjectInBody), and a row that writes nothing at
 		// all (scopeNoWrite).
 		return handler
 	}
+	// The closure holds this copy rather than the parameter, which, held, would be moved to the
+	// heap on every call.
+	mounted := route
+	return func(w http.ResponseWriter, r *http.Request) {
+		covers, scoped := s.callerProject(r)
+		if !scoped {
+			handler(w, r)
+			return
+		}
+		// The document check behind reads the projects this reads (withRequestViewer).
+		viewer := func(context.Context) (model.Viewer, error) {
+			caller, _ := s.brokerCredentialActor(r)
+			r = requestWithViewer(r, caller)
+			return s.requestViewer(r.Context())
+		}
+		if err := s.projectScopeRefusal(r.Context(), s.deps.Store.Pool, covers, resultsOnlyRequest(r), viewer, &mounted, r); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		handler(w, r)
+	}
+}
+
+// projectScopeRefusal is the project check of a write to route at path by a caller whose
+// credential names the one project callerProject, read on q, and nil for a caller whose
+// credential names none and for a route of a class the check does not cover. It resolves the
+// target's project and that project's visibility. A target of a project that
+// access.CredentialCovers covers passes, whichever project the credential names; a results
+// token's credential (resultsOnly) is read as restricted there, so its one project narrows every
+// project it reaches: it writes the results of that project alone. A target that resolves to no
+// project or to nothing is refused, so the check fails closed, and an object of a private project
+// that the credential does not name gets that same refusal. A write whose path names a document
+// by its id is held to its caller's own projects too, as the file comment says, the one place it
+// asks viewer for them. A deployment's write is refused such a caller by name.
+func (s *server) projectScopeRefusal(
+	ctx context.Context,
+	q queryer,
+	callerProject string,
+	resultsOnly bool,
+	viewer func(context.Context) (model.Viewer, error),
+	route *apiRoute,
+	path pathValues,
+) error {
+	if callerProject == "" {
+		return nil
+	}
+	switch route.Scope {
+	case scopeProject:
+	case scopeDeployment:
+		return errorf(apicode.ProjectScopeDeployment,
+			"this request's credential names project %s, and %s %s belongs to the deployment rather than to a project",
+			callerProject, route.Method, route.Pattern)
+	default:
+		return nil
+	}
+	resolve, addressed := s.resolverOf(route.ProjectOf)
+	if !addressed {
+		// Nothing mounts such a row: undecidableWrites names it and register refuses the table
+		// holding it. A project-scoped caller is refused it here all the same, so what stands
+		// between that caller and a write nothing judged is this check rather than a panic
+		// somewhere else.
+		return outsideProjectScopeError(callerProject)
+	}
+	// A results token's one project narrows every project it reaches, private or not, as a
+	// restricted member's list does (access.CredentialCovers): the broker minted it for one CI run
+	// of one project, and that run writes the results of its own project alone
+	// (routeDecl.ResultsScope, spec_results.go). A named token's list narrows the private projects
+	// alone, as the file comment says.
+	credential := access.Credential{Listed: []string{callerProject}, Restricted: resultsOnly}
+	belongsTo, private, err := resolve(ctx, q, path)
+	if err != nil {
+		return err
+	}
+	// An object that belongs to no project, a row that is not there, or an id Postgres will not
+	// read: refusing these is what makes the check fail closed. An object of a private project
+	// that the credential does not name gets the same answer, so the caller cannot tell it from an
+	// id nobody holds. The check does not hide which ids exist, and it does not claim to (the file
+	// comment).
+	if belongsTo == "" || !access.CredentialCovers(credential, belongsTo, private) {
+		return outsideProjectScopeError(callerProject)
+	}
+	if private && readsDocumentByID(*route, documentPathOf(*route)) {
+		reads, err := viewer(ctx)
+		if err != nil {
+			return err
+		}
+		if !viewerReads(reads, belongsTo) {
+			return outsideProjectScopeError(callerProject)
+		}
+	}
+	if second := s.secondProjectResolverFor(*route); second != nil {
+		checkProject, checkPrivate, err := second(ctx, q, path)
+		if err != nil {
+			return err
+		}
+		if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) {
+			return outsideProjectScopeError(callerProject)
+		}
+	}
+	return nil
 }
 
 // outsideProjectScopeError is the refusal of a write whose target resolves to no project or to
@@ -588,10 +613,10 @@ func outsideProjectScopeError(covers string) *apiError {
 // Every other row returns the handler unchanged, so no route it does not cover pays for it. A
 // /api/v2 row whose path names a session for one kind of object alone, or whose body names
 // several, is held by gateV2Authorities (sessionAddressing) to the session the credential proved,
-// and there the row's OAuth scopes exempt nothing (refusesSessionOtherThanProved): the agent
-// marks of PATCH /api/v2/me/marks/{kind}/{id} and PATCH /api/v2/me/marks need the person scope,
-// and a broker token of one session that holds it is still refused 403 SESSION_SCOPE for another
-// session's agent mark (c-authority of dispatch://INFRA-4071).
+// and there the row's OAuth scopes exempt nothing (otherSessionRefusal): the agent marks of PATCH
+// /api/v2/me/marks/{kind}/{id} and PATCH /api/v2/me/marks need the person scope, and a broker
+// token of one session that holds it is still refused 403 SESSION_SCOPE for another session's
+// agent mark (c-authority of dispatch://INFRA-4071). The decision is sessionScopeRefusal's.
 func (s *server) withinSessionScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	if !addressesOneSession(route) {
 		return handler
@@ -600,40 +625,42 @@ func (s *server) withinSessionScope(route apiRoute, handler http.HandlerFunc) ht
 	// heap on every call, for the routes returned unwrapped above too.
 	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.refusesAnotherSession(w, r, mounted, r.PathValue(mounted.SessionPath)) {
+		proved, _ := s.callerSession(r)
+		if err := sessionScopeRefusal(proved, &mounted, r); err != nil {
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		handler(w, r)
 	}
 }
 
-// refusesAnotherSession holds one session a route's write goes into, addressed, to the rule
-// withinSessionScope's comment gives: on a row that declares no OAuth scopes it refuses as
-// refusesSessionOtherThanProved does, and on a row that declares any it writes nothing and
-// reports false.
-func (s *server) refusesAnotherSession(w http.ResponseWriter, r *http.Request, route apiRoute, addressed string) bool {
-	return len(route.OAuthScopes) == 0 && s.refusesSessionOtherThanProved(w, r, route, addressed)
+// sessionScopeRefusal holds the session route's path names to the rule withinSessionScope's
+// comment gives, for a caller whose credential proved provedSession, "" where it proved none: on a
+// row that addresses one session and declares no OAuth scopes it refuses as otherSessionRefusal
+// does, and on every other row it refuses nothing.
+func sessionScopeRefusal(provedSession string, route *apiRoute, path pathValues) error {
+	if !addressesOneSession(*route) || len(route.OAuthScopes) > 0 {
+		return nil
+	}
+	return otherSessionRefusal(provedSession, route, path.PathValue(route.SessionPath))
 }
 
-// refusesSessionOtherThanProved holds one session a route's write goes into, addressed, to the
-// session the caller's credential proved, whatever OAuth scopes the row declares: it answers 403
-// SESSION_SCOPE and reports true when the credential proved a session other than addressed, and
-// otherwise writes nothing and reports false. The refusal names the route and addressed, which the
-// request itself names, and not the session the credential proved, which only the token carries:
-// it points the caller at GET /api/v1/whoami, which names that session, as the
-// ACTOR_SESSION_MISMATCH refusals do (bearerSessionActor). A credential that proves no session
-// (callerSession) is held to none. gateV2Authorities holds each session a /api/v2 body names to
-// it (sessionAddressing), and refusesAnotherSession holds a path's session to it on a row that
-// declares no OAuth scopes.
-func (s *server) refusesSessionOtherThanProved(w http.ResponseWriter, r *http.Request, route apiRoute, addressed string) bool {
-	proved, provedOne := s.callerSession(r)
-	if !provedOne || addressed == proved {
-		return false
+// otherSessionRefusal holds one session a route's write goes into, addressed, to the session the
+// caller's credential proved, provedSession, whatever OAuth scopes the row declares: 403
+// SESSION_SCOPE where the credential proved a session other than addressed, and nil otherwise. The
+// refusal names the route and addressed, which the request itself names, and not the session the
+// credential proved, which only the token carries: it points the caller at GET /api/v1/whoami,
+// which names that session, as the ACTOR_SESSION_MISMATCH refusals do (bearerSessionActor). A
+// credential that proves no session (callerSession) is held to none. authorityRefusal holds each
+// session a /api/v2 body names to it (sessionAddressing), and sessionScopeRefusal holds a path's
+// session to it on a row that declares no OAuth scopes.
+func otherSessionRefusal(provedSession string, route *apiRoute, addressed string) error {
+	if provedSession == "" || addressed == provedSession {
+		return nil
 	}
-	writeError(w, r, apicode.SessionScope, fmt.Sprintf(
+	return errorf(apicode.SessionScope,
 		"this request's credential acts for a session of its own. %s %s writes into session %s. GET /api/v1/whoami names the credential's session",
-		route.Method, route.Pattern, addressed))
-	return true
+		route.Method, route.Pattern, addressed)
 }
 
 // addressesOneSession answers whether route is a write to the rows of the one session its path
@@ -669,49 +696,58 @@ func addressesOneSession(route apiRoute) bool {
 // The test is on the project scope the broker answered, one of writingServiceScopes and nothing
 // else, so a scope this check does not know is refused as a machine's is.
 //
-// A read-only token may name a service and no person too, an account entry's narrowed to
-// reading among them. The limited-token gate refuses it with 403 READ_ONLY_TOKEN before this
-// check on writes other than a caller-introspection POST (refuseLimitedToken). On such a
-// POST the token can reach the write layers, and signInRequired returns false for it:
-// signing a person in does not change what a read-only credential can do.
+// A caller-introspection route (routeRow.CallerIntrospection) is passed through: POST
+// /api/v2/me/capability-checks writes nothing and judges the caller's own credential, so every
+// credential class gets its answer, and the check judges this rule for each step it plans
+// (judgeStep runs signInRefusal). A read-only token may name a service and no person too, an
+// account entry's narrowed to reading among them; the limited-token gate refuses it with 403
+// READ_ONLY_TOKEN before this check on every write but a caller-introspection POST
+// (refuseLimitedToken), which this check passes through.
 //
 // Every other credential is unaffected: a cookie, a personal token, a service-account token, the
 // shared token and a broker token that does name a person each reach the handler as before, at
 // the cost of the one header read brokerCredentialActor makes.
 //
-// The decision is signInRequired's, which whoami and getMeV2 answer as sign_in_required, so a
-// client reads it from Dispatch rather than guessing it from the shape of who it is.
-func (s *server) writeNeedsASignedInPerson(handler http.HandlerFunc) http.HandlerFunc {
+// The decision is signInRefusal's, which whoami and getMeV2 answer as sign_in_required
+// (signInRequired), so a client reads it from Dispatch rather than guessing it from the shape of
+// who it is.
+func (s *server) writeNeedsASignedInPerson(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	if route.CallerIntrospection {
+		return handler
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		service, required := s.signInRequired(r)
-		if !required {
-			handler(w, r)
+		if err := signInRefusal(s.brokerCredentialActor(r)); err != nil {
+			s.writeHandlerError(w, r, err)
 			return
 		}
-		writeError(w, r, apicode.SignInRequired, fmt.Sprintf(
-			"this request's credential acts for service %s and no person, so there is nobody to "+
-				"record this write under; run `agent-secrets login` on this machine and try again",
-			service))
+		handler(w, r)
 	}
 }
 
-// signInRequired is the decision writeNeedsASignedInPerson refuses a write on and both whoami
-// and getMeV2 answer: whether r presents a broker-issued token that resolved, may write,
-// and names a service and no person, and whose project scope is not one under which such a token
-// writes as its service (writesAsItsService), which is a machine nobody has signed in on, and the
-// service that token names. Every other caller answers false: a credential that is no broker
+// signInRequired is whether signInRefusal refuses r's caller every write, which whoami and
+// getMeV2 answer as sign_in_required.
+func (s *server) signInRequired(r *http.Request) bool {
+	return signInRefusal(s.brokerCredentialActor(r)) != nil
+}
+
+// signInRefusal is the decision writeNeedsASignedInPerson refuses a write on: 403
+// SIGN_IN_REQUIRED, naming the service, for actor, the caller of a broker-issued token that
+// resolved (broker), that may write and names a service and no person, and whose project scope is
+// not one under which such a token writes as its service (writesAsItsService), which is a machine
+// nobody has signed in on. Every other caller is refused nothing: a credential that is no broker
 // token, one that did not resolve (its refusal is written further in), one that names a person, a
 // job's token and an account entry's token naming no person, whose writes are recorded under
-// their service, and a read-only token, whatever it names. The limited-token gate answers
-// 403 READ_ONLY_TOKEN before the write layers on any write except a caller-introspection POST,
-// where a read-only token can reach those layers and this function returns false. Whoami lists
-// read among the token's scopes rather than telling it a person must sign in.
-func (s *server) signInRequired(r *http.Request) (string, bool) {
-	actor, resolved := s.brokerCredentialActor(r)
-	if !resolved || actor.Owner != nil || actor.Service == nil || writesAsItsService(actor.Credential) || (actor.Credential != nil && actor.Credential.ReadOnly) {
-		return "", false
+// their service, and a read-only token, whatever it names: the limited-token gate refuses such a
+// token every write before this rule is asked, and whoami lists read among its scopes rather than
+// telling it a person must sign in.
+func signInRefusal(actor model.Actor, broker bool) error {
+	if !broker || actor.Owner != nil || actor.Service == nil || writesAsItsService(actor.Credential) || (actor.Credential != nil && actor.Credential.ReadOnly) {
+		return nil
 	}
-	return *actor.Service, true
+	return errorf(apicode.SignInRequired,
+		"this request's credential acts for service %s and no person, so there is nobody to "+
+			"record this write under; run `agent-secrets login` on this machine and try again",
+		*actor.Service)
 }
 
 // writingServiceScopes holds the project scopes under which a broker-issued token that names a

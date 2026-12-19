@@ -114,8 +114,9 @@ func oidcDiscoveryRetry(boot bootConfig) []oidc.LazyOption {
 // It serves a read-only token (ciphertoken.Options.ServesReadOnly): one that holds read, which
 // the broker mints from a read entry or narrows when a trade asks for read. Dispatch is the one
 // service that asks for it, because its route table classes the GET rows such a token may call
-// (the read class its declaration states, internal/dispatch/api). Other routes answer it
-// 403 READ_ONLY_TOKEN before anything of the route runs, unless marked for caller introspection.
+// (the read class its declaration states, internal/dispatch/api). Other routes, and a read of the
+// class whose declaration sets Read.RefuseReadOnly, answer it 403 READ_ONLY_TOKEN before anything
+// of the route runs, unless marked for caller introspection.
 // It serves a results token (ciphertoken.Options.ServesResults) for the same reason: the scope
 // results alone, which the broker mints from a result entry for one CI run, reaches the routes
 // whose declaration states ResultsScope and the caller-introspection routes; elsewhere it gets
@@ -145,8 +146,9 @@ func brokerTokenVerifier(boot bootConfig, database *store.Store, serverURL strin
 		Address: auth.ForwardedAddress,
 		// The read class, the results list, the approve list and their gate are Dispatch's own
 		// (internal/dispatch/api). The gate admits all three token classes on caller-introspection
-		// routes. Elsewhere a read-only token reaches the reads of its class, a results token
-		// the routes its list names and an approve-only token the routes the approve list names.
+		// routes. Elsewhere a read-only token reaches the reads of its class but those that set
+		// Read.RefuseReadOnly, a results token the routes its list names and an approve-only token
+		// the routes the approve list names.
 		ServesReadOnly:    true,
 		ServesResults:     true,
 		ServesApproveOnly: true,

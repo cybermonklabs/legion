@@ -14,7 +14,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -22,9 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -44,12 +41,9 @@ type editMessageInput struct {
 // lockedMessageForCorrection is the prologue both corrections take. It reads the message, takes
 // its issue's owner lock without refusing a closed issue (lockIssue) — a wrong post nobody can
 // correct after the issue closes is the defect these two routes exist for — reads the row again
-// in a statement after that lock, and applies the refusals in the order every write of this
-// change takes them: the author first, so a caller that is not the author learns nothing else
-// about the post; then the kind, since only a message on an issue is edited or deleted; then a
-// post already deleted, since a delete is final. verb names the write in the author's refusal,
-// and past names it in the kind's: "edit" and "edited", "delete" and "deleted". One word with a
-// "d" after it reads as "editd".
+// in a statement after that lock, and applies messageCorrectionRefusal's refusals. verb names the
+// write in the author's refusal, and past names it in the kind's: "edit" and "edited", "delete"
+// and "deleted". One word with a "d" after it reads as "editd".
 //
 // It takes no row lock, as lockedComment takes none: a row lock would give the transaction a
 // transaction id to hold through everything its read phase does, and every writer of an issue
@@ -84,22 +78,28 @@ func (s *server) lockedMessageForCorrection(
 			return model.Message{}, time.Time{}, false
 		}
 	}
-	// The author is compared as a writer and not field by field, as the comment edit compares:
-	// a person's actor carries the credential that acted beside them (model.ActorAct).
-	if !message.Author.SameAs(actor) {
-		refuseNotTheAuthor(w, r, "message", verb, message.Author, actor)
-		return model.Message{}, time.Time{}, false
-	}
-	if message.IssueKey == nil {
-		writeError(w, r, apicode.NotAnIssueMessage,
-			"only a message on an issue is "+past+": this one belongs to a conversation")
-		return model.Message{}, time.Time{}, false
-	}
-	if message.DeletedAt != nil {
-		s.writeHandlerError(w, r, deletedPostError(refs.ItemMessage))
+	if err := messageCorrectionRefusal(message, actor, verb, past); err != nil {
+		s.writeHandlerError(w, r, err)
 		return model.Message{}, time.Time{}, false
 	}
 	return message, now.UTC(), true
+}
+
+// messageCorrectionRefusal is the refusal of a correction of message by actor, in the order every
+// write of the corrections takes them: the author first, so a caller that is not the author learns
+// nothing else about the post (notTheAuthorRefusal), compared as a writer and not field by field,
+// since a person's actor carries the credential that acted beside them (model.ActorAct); then the
+// kind, since only a message on an issue is edited or deleted, 409 NOT_AN_ISSUE_MESSAGE; then a
+// post already deleted, since a delete is final (withdrawnMessageRefusal). verb and past name the
+// write as lockedMessageForCorrection's do.
+func messageCorrectionRefusal(message model.Message, actor model.Actor, verb, past string) error {
+	if err := notTheAuthorRefusal("message", verb, message.Author, actor); err != nil {
+		return err
+	}
+	if message.IssueKey == nil {
+		return errorf(apicode.NotAnIssueMessage, "only a message on an issue is %s: this one belongs to a conversation", past)
+	}
+	return withdrawnMessageRefusal(message.DeletedAt != nil)
 }
 
 // editMessage answers PATCH /api/v1/messages/{id}: the edit editMessageAs makes, by the caller
@@ -130,15 +130,12 @@ func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 	// An edit stores line feeds alone, as a message's creation does (validateCreateMessage) and as
 	// the comment edit does: a body that holds a carriage return draws differently in every reader
 	// of the stored text, the message.edited event and its deliveries among them.
-	input.Body = pmdoc.LineFeeds(input.Body)
-	if strings.TrimSpace(input.Body) == "" {
-		writeError(w, r, apicode.InvalidMessage, "message body is required")
-		return
-	}
-	if err := blockBoundError(itemblocks.Check("body", input.Body)); err != nil {
+	body, err := messageBody(input.Body, apicode.InvalidMessage)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	input.Body = body
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)

@@ -203,13 +203,7 @@ func writeReasoningNodes(ctx context.Context, tx pgx.Tx, write reasoningWrite) (
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseGoneParents(ctx, tx, write.nodes); err != nil {
-		return nil, err
-	}
-	if err := refuseDeletedDocumentParents(ctx, tx, write.nodes); err != nil {
-		return nil, err
-	}
-	if err := refuseGoneFarEnds(ctx, tx, write.issue, write.farEnds); err != nil {
+	if err := reasoningWriteRefusal(ctx, tx, write); err != nil {
 		return nil, err
 	}
 
@@ -276,6 +270,19 @@ func writeReasoningNodes(ctx context.Context, tx pgx.Tx, write reasoningWrite) (
 	return written, nil
 }
 
+// reasoningWriteRefusal is the refusal of write's nodes the write reads under the issue's owner
+// lock, on q: a parent gone (refuseGoneParents), one on a deleted document
+// (refuseDeletedDocumentParents), and a far end gone (refuseGoneFarEnds).
+func reasoningWriteRefusal(ctx context.Context, q queryer, write reasoningWrite) error {
+	if err := refuseGoneParents(ctx, q, write.nodes); err != nil {
+		return err
+	}
+	if err := refuseDeletedDocumentParents(ctx, q, write.nodes); err != nil {
+		return err
+	}
+	return refuseGoneFarEnds(ctx, q, write.issue, write.farEnds)
+}
+
 // refuseGoneParents is the 409 NODE_GONE of a write of nodes one of whose parents the store holds
 // gone, or stale (storedGone), read once the issue's owner lock is held: the node a lens is invoked
 // on, the lens a finding or a risk is written under, the issue a constraint stands under
@@ -284,7 +291,7 @@ func writeReasoningNodes(ctx context.Context, tx pgx.Tx, write reasoningWrite) (
 // version's index pass, whose owner is its issue - so this read sees what that write committed, and
 // nothing of the request is stored under a gone node or a stale one. A parent the request writes
 // itself, a finding's lens written in the same request, is none of these.
-func refuseGoneParents(ctx context.Context, tx pgx.Tx, nodes []reasoningNode) error {
+func refuseGoneParents(ctx context.Context, q queryer, nodes []reasoningNode) error {
 	read := make(map[storedEnd]bool, len(nodes)*2)
 	for _, node := range nodes {
 		read[storedEnd{kind: node.kind, id: node.id}] = true
@@ -295,7 +302,7 @@ func refuseGoneParents(ctx context.Context, tx pgx.Tx, nodes []reasoningNode) er
 			continue
 		}
 		read[parent] = true
-		if err := refuseGoneNode(ctx, tx, parent); err != nil {
+		if err := refuseGoneNode(ctx, q, parent); err != nil {
 			return err
 		}
 	}
@@ -325,7 +332,7 @@ var deletedStandingDocumentQuery = `select stood.slug, stood.name, mark.deleted_
 // one that stands when the write commits, and what stood on the document before the mark stays as
 // it was. A parent the request writes itself, a finding's lens written in the same request, is none
 // of these.
-func refuseDeletedDocumentParents(ctx context.Context, tx pgx.Tx, nodes []reasoningNode) error {
+func refuseDeletedDocumentParents(ctx context.Context, q queryer, nodes []reasoningNode) error {
 	read := make(map[storedEnd]bool, len(nodes)*2)
 	for _, node := range nodes {
 		read[storedEnd{kind: node.kind, id: node.id}] = true
@@ -336,7 +343,7 @@ func refuseDeletedDocumentParents(ctx context.Context, tx pgx.Tx, nodes []reason
 			continue
 		}
 		read[parent] = true
-		if err := refuseDeletedStandingDocument(ctx, tx, parent); err != nil {
+		if err := refuseDeletedStandingDocument(ctx, q, parent); err != nil {
 			return err
 		}
 	}
@@ -349,11 +356,11 @@ func refuseDeletedDocumentParents(ctx context.Context, tx pgx.Tx, nodes []reason
 // risk or any node whose part_of walk ends at the document or at one of its blocks, whenever it
 // was written; nil where the node stands on no document or on a live one. No route of this build
 // writes or clears the mark, so the mark read is the one that stands when the write commits.
-func refuseDeletedStandingDocument(ctx context.Context, tx pgx.Tx, end storedEnd) error {
+func refuseDeletedStandingDocument(ctx context.Context, q queryer, end storedEnd) error {
 	var document model.Artifact
 	var deletedAt *time.Time
 	var deletedBy []byte
-	err := tx.QueryRow(ctx, deletedStandingDocumentQuery, end.kind, end.id).
+	err := q.QueryRow(ctx, deletedStandingDocumentQuery, end.kind, end.id).
 		Scan(&document.Slug, &document.Name, &deletedAt, &deletedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -371,8 +378,8 @@ func refuseDeletedStandingDocument(ctx context.Context, tx pgx.Tx, end storedEnd
 // is at gone or the node is stale (storedGone), naming it as goneEndError does; nil where the row
 // is at any other state and the node is not stale, or the store holds no row of it, which every
 // read answers live.
-func refuseGoneNode(ctx context.Context, tx pgx.Tx, end storedEnd) error {
-	gone, err := storedGone(ctx, tx, end)
+func refuseGoneNode(ctx context.Context, q queryer, end storedEnd) error {
+	gone, err := storedGone(ctx, q, end)
 	if err != nil || !gone {
 		return err
 	}
@@ -399,9 +406,9 @@ func goneEndError(end storedEnd) error {
 // that write committed. A gone far end answers what the route answers for one it found gone, the
 // 404 of an address nobody holds under the issue (nodeNotFound), and nothing of the request is
 // stored.
-func refuseGoneFarEnds(ctx context.Context, tx pgx.Tx, issue string, ends []namedEnd) error {
+func refuseGoneFarEnds(ctx context.Context, q queryer, issue string, ends []namedEnd) error {
 	for _, end := range ends {
-		gone, err := storedGone(ctx, tx, end.stored())
+		gone, err := storedGone(ctx, q, end.stored())
 		if err != nil {
 			return err
 		}
@@ -420,9 +427,9 @@ var storedGoneQuery = `select ` + refs.GoneOrStaleRow(`held`) + `
 
 // storedGone is whether the store holds the node it keys as end at gone, or stale
 // (storedGoneQuery), false where it holds no row of it.
-func storedGone(ctx context.Context, tx pgx.Tx, end storedEnd) (bool, error) {
+func storedGone(ctx context.Context, q queryer, end storedEnd) (bool, error) {
 	var gone bool
-	err := tx.QueryRow(ctx, storedGoneQuery, end.kind, end.id).Scan(&gone)
+	err := q.QueryRow(ctx, storedGoneQuery, end.kind, end.id).Scan(&gone)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

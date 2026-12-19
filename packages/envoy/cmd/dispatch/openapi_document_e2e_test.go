@@ -83,7 +83,9 @@ func startOpenAPILive(t *testing.T, binary string, settings map[string]string, h
 	database := storetest.Open(t)
 	without := []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"}
 	if !hooks {
-		without = append(without, "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY")
+		// The shared helper adds DISPATCH_TEST_POOL_BUDGET for a sized test server, a setting the
+		// boot refuses without DISPATCH_TEST_HOOKS=1.
+		without = append(without, "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY")
 	}
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		Binary: binary, Env: settings, Without: without,
@@ -737,7 +739,7 @@ func compareOpenAPILiveRefusals(t *testing.T, client *http.Client, head, base *d
 		if !found || !strings.Contains(list, "/api/v1/") || (credential.refusal == "APPROVE_ONLY_TOKEN" && !strings.Contains(list, "/api/v2/")) {
 			t.Fatalf("base %s did not name the %s route list: %q", baseAnswer.request, credential.refusal, before.Error)
 		}
-		want := list + " and the caller-introspection routes (GET /api/v2/openapi): nothing ran"
+		want := list + " and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/openapi): nothing ran"
 		if got := openAPILiveJSON[refusal](t, answer).Error; got != want || got != message {
 			t.Errorf("%s: refusal message = %q, want the shared message %q", answer.request, got, want)
 		}

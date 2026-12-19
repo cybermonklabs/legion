@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Dispatch serves `POST /api/v2/me/capability-checks`, which tells a credential whether it may make
+  one command's call: the server derives the call's steps from the going catalogue's bindings,
+  resolves each target as the write does, and runs each step's checks with the predicates the
+  write calls, in one read-only transaction, writing nothing. It answers `allowed`, `denied` with
+  the call's refusal code, or `at-call` with its reason, for each step, and the command's decision.
+  Every credential class gets an answer, read-only and other limited tokens included; the route
+  takes no `Idempotency-Key`. The read-only refusal (`403 READ_ONLY_TOKEN`) now names the reads
+  that refuse a read-only token and the caller-introspection routes, one text on every route that
+  gives it, and the results-only and approve-only refusals name the new route too.
+time: 2026-12-19T04:00:00Z
+custom:
+    Issue: INFRA-7640

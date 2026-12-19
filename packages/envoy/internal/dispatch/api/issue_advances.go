@@ -143,9 +143,9 @@ func writeIssueAdvances(
 // requireIssueForAdvances refuses a relation whose issue does not exist. prioritystore holds no
 // issue row, so this is the caller's refusal: a tuple out of a key no issue carries would
 // address nothing and be answered by no read.
-func requireIssueForAdvances(ctx context.Context, tx pgx.Tx, issue string) error {
+func requireIssueForAdvances(ctx context.Context, q queryer, issue string) error {
 	var exists bool
-	err := tx.QueryRow(ctx, `select true from issues where key = $1`, issue).Scan(&exists)
+	err := q.QueryRow(ctx, `select true from issues where key = $1`, issue).Scan(&exists)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errorf(apicode.AdvancesInput, "advances issue %s not found", issue)
 	}
@@ -154,8 +154,8 @@ func requireIssueForAdvances(ctx context.Context, tx pgx.Tx, issue string) error
 
 // requireLivePriority refuses an id no priority row names and a priority whose state is gone,
 // the two refusals prioritystore.Advance leaves to its caller.
-func requireLivePriority(ctx context.Context, tx pgx.Tx, id string) error {
-	node, held, err := prioritystore.Read(ctx, tx, id)
+func requireLivePriority(ctx context.Context, q queryer, id string) error {
+	node, held, err := prioritystore.Read(ctx, q, id)
 	if err != nil {
 		return err
 	}

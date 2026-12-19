@@ -860,7 +860,8 @@ func rewriteWording(rewrite reviewer.Text) askWording {
 }
 
 // handlerRefusal is how a route would answer a handler's error: its status, and the code and the
-// message it is refused with, under /api/v1's names (handlerRefusalOf).
+// message it is refused with, under the names of the version the request it answers names
+// (handlerRefusalOf).
 type handlerRefusal struct {
 	status        int
 	code, message string
@@ -868,15 +869,19 @@ type handlerRefusal struct {
 
 // handlerRefusalOf is how a route answers err, as writeHandlerError writes it: the one decision
 // every route's answer is written from, read here by a caller that needs the status and the words
-// a route would answer an error with, without answering it (a Rewrite's run, askRewriteRefusal).
-// It writes the answer into an errorAnswer and reads it back, under /api/v1, as a caller with no
-// request is answered; the message is the same in both versions.
-func (s *server) handlerRefusalOf(err error) handlerRefusal {
-	answer := &errorAnswer{header: http.Header{}, status: http.StatusOK}
-	s.writeHandlerError(answer, nil, err)
+// a route would answer an error with, without answering it (a Rewrite's run, askRewriteRefusal; a
+// capability check's step, judgeStep). It writes the answer into an errorAnswer and reads it back,
+// under the version r's mount names, and under /api/v1 for a nil r, as a caller with no request is
+// answered; the message is the same in both versions. A capability check answers a failure as its
+// own route's and logs it then, so for a request this writes no log line of one; a Rewrite's run,
+// which passes none, keeps the line writeHandlerError writes.
+func (s *server) handlerRefusalOf(r *http.Request, err error) handlerRefusal {
+	answer := &errorAnswer{header: http.Header{}, status: http.StatusOK, callerLogs: r != nil}
+	s.writeHandlerError(answer, r, err)
 	var body errorBody
 	if decodeErr := json.Unmarshal(answer.body.Bytes(), &body); decodeErr != nil {
-		return handlerRefusal{status: http.StatusInternalServerError, code: apicode.InternalError.V1Name(), message: err.Error()}
+		code, _ := refusalPair(r, apicode.InternalError)
+		return handlerRefusal{status: http.StatusInternalServerError, code: code, message: err.Error()}
 	}
 	return handlerRefusal{status: answer.status, code: body.Code, message: body.Error}
 }
@@ -903,7 +908,7 @@ func (s *server) askRewriteRefusal(err error) string {
 	case errors.As(err, &invalid):
 		return "the decision block cannot hold the rewrite: " + invalid.Error()
 	}
-	if refusal := s.handlerRefusalOf(err); refusal.status < http.StatusInternalServerError {
+	if refusal := s.handlerRefusalOf(nil, err); refusal.status < http.StatusInternalServerError {
 		return refusal.message
 	}
 	return ""

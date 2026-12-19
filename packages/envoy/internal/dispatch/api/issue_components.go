@@ -90,9 +90,8 @@ func parseIssueComponents(raw json.RawMessage) (*componentsInput, bool, error) {
 	return nil, true, errorf(apicode.ComponentsInput, "components.mode must be inherit, explicit, or none")
 }
 
-// writeIssueComponents replaces the issue's own attachment row inside tx. For mode explicit
-// every id must be a component of the issue's project that is not external; the 400 names each
-// id that is unknown (never imported, or retired by a re-import) and each that is external.
+// writeIssueComponents replaces the issue's own attachment row inside tx, once
+// componentsInputRefusal has refused none of input's ids.
 //
 // Mode inherit deletes the row, whose members go with it (on delete cascade). Modes explicit and
 // none write the row as one statement: it clears the old members and upserts the row on its key,
@@ -105,40 +104,8 @@ func parseIssueComponents(raw json.RawMessage) (*componentsInput, bool, error) {
 // recompute it under the lock every write of the projections takes
 // (TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree).
 func writeIssueComponents(ctx context.Context, tx pgx.Tx, key, project string, input componentsInput) error {
-	if input.Mode == "explicit" {
-		rows, err := tx.Query(ctx, `select id, external from components where project_key = $1 and id = any($2)`, project, input.IDs)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		present := make(map[string]bool, len(input.IDs))
-		for rows.Next() {
-			var id string
-			var external bool
-			if err := rows.Scan(&id, &external); err != nil {
-				return err
-			}
-			present[id] = external
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		var unknown, external []string
-		for _, id := range input.IDs {
-			isExternal, ok := present[id]
-			switch {
-			case !ok:
-				unknown = append(unknown, id)
-			case isExternal:
-				external = append(external, id)
-			}
-		}
-		if len(unknown) > 0 {
-			return errorf(apicode.ComponentsInput, "%s has no component %s in its current architecture model", project, strings.Join(unknown, ", "))
-		}
-		if len(external) > 0 {
-			return errorf(apicode.ComponentsInput, "external components cannot be attached: %s", strings.Join(external, ", "))
-		}
+	if err := componentsInputRefusal(ctx, tx, project, input); err != nil {
+		return err
 	}
 	if input.Mode == "inherit" {
 		_, err := tx.Exec(ctx, `delete from issue_components where issue_key = $1`, key)
@@ -163,6 +130,50 @@ func writeIssueComponents(ctx context.Context, tx pgx.Tx, key, project string, i
 		`, key, project, input.IDs); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// componentsInputRefusal is the 400 COMPONENTS_INPUT of an explicit attachment, read on q: every
+// id must be a component of project, the issue's, that is not external, and the refusal names each
+// id that is unknown (never imported, or retired by a re-import) and each that is external. An
+// attachment of another mode is refused nothing here.
+func componentsInputRefusal(ctx context.Context, q queryer, project string, input componentsInput) error {
+	if input.Mode != "explicit" {
+		return nil
+	}
+	rows, err := q.Query(ctx, `select id, external from components where project_key = $1 and id = any($2)`, project, input.IDs)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	present := make(map[string]bool, len(input.IDs))
+	for rows.Next() {
+		var id string
+		var external bool
+		if err := rows.Scan(&id, &external); err != nil {
+			return err
+		}
+		present[id] = external
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	var unknown, external []string
+	for _, id := range input.IDs {
+		isExternal, ok := present[id]
+		switch {
+		case !ok:
+			unknown = append(unknown, id)
+		case isExternal:
+			external = append(external, id)
+		}
+	}
+	if len(unknown) > 0 {
+		return errorf(apicode.ComponentsInput, "%s has no component %s in its current architecture model", project, strings.Join(unknown, ", "))
+	}
+	if len(external) > 0 {
+		return errorf(apicode.ComponentsInput, "external components cannot be attached: %s", strings.Join(external, ", "))
 	}
 	return nil
 }

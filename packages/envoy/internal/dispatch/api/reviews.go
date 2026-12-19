@@ -485,7 +485,7 @@ func (s *server) recordArtifactReview(w http.ResponseWriter, r *http.Request, ve
 	if !ok {
 		return
 	}
-	actor, ok = actSessionFromBody(w, r, actor, input.Actor)
+	actor, ok = s.actSessionFromBody(w, r, actor, input.Actor)
 	if !ok {
 		return
 	}
@@ -663,7 +663,7 @@ func (s *server) queueApprovalReviews(
 	reason *string,
 	askID *string,
 ) (*model.ArtifactReview, []*model.Event, error) {
-	documents, err := s.deps.SpecForm.approvalDocuments(ctx, tx, request, document, state)
+	documents, err := s.deps.SpecForm.approvalDocuments(ctx, tx, request, document, state, lockedSpecTerms)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -749,16 +749,10 @@ func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input approvalRequestInput, readBack askReadBack) (
 	status int, answer approvalRequestResponse, answered bool,
 ) {
-	// A summary is trimmed and must hold text, so "" below means the request named none. It
-	// becomes part of the request's question, which every reader is shown as the tree the server
-	// reads it into, so it is read with line feeds alone (pmdoc.LineFeeds), as a comment's body is.
-	var summary string
-	if input.Summary != nil {
-		summary = strings.TrimSpace(pmdoc.LineFeeds(*input.Summary))
-		if summary == "" {
-			writeError(w, r, apicode.SummaryInput, "summary is blank; say what the human is approving, or omit it")
-			return
-		}
+	summary, err := approvalSummaryOf(input.Summary)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -794,8 +788,8 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if artifact.Kind != "doc" {
-		writeError(w, r, apicode.NotDocument, "only documents can be approved")
+	if err := approvedDocumentRefusal(artifact); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// A closed owner takes no approval of any kind, a plan review included (createArtifactPlanReview),
@@ -806,41 +800,12 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if documentPlays(artifact, model.ArtifactRolePlan) {
-		writeError(w, r, apicode.PlanApprovedByReview, fmt.Sprintf(
-			"a plan is approved by its plan review, not by a person: record it with dispatch plan-approve (POST %s/artifacts/{id}/plan-reviews)",
-			versionPrefix(requestAPIVersion(r))))
-		return
-	}
-	// include_verification asks the human to approve the issue's spec and its Verification
-	// document in one card, so it is refused on any other document: on the Verification
-	// document itself it would name that document twice, and the one answer would write two
-	// reviews and two artifact.approved events on it.
-	if input.IncludeVerification && !isSpecDocument(artifact) {
-		writeError(w, r, apicode.NotSpecDocument,
-			"include_verification asks for the issue's spec and its Verification document together, and this document is not the issue's spec: request approval of it alone")
-		return
-	}
-	version, err := settledVersionNumber(r.Context(), tx, artifact.ID)
+	documents, err := s.approvalRequestDocuments(r.Context(), tx, artifact, input.IncludeVerification, requestAPIVersion(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if version == 0 {
-		writeError(w, r, apicode.NoVersion, "the document has no settled version to approve yet")
-		return
-	}
-	documents := []model.AskApprovalDocument{
-		{ArtifactID: artifact.ID, Name: artifact.Name, Version: version, RequestedVersion: version},
-	}
-	if input.IncludeVerification {
-		verification, err := s.verificationDocumentFor(r.Context(), tx, *artifact.IssueKey)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		documents = append(documents, verification)
-	}
+	version := documents[0].Version
 	// A supplied summary is validated even when this request opens no row.
 	question, err := approvalQuestion(documents, summary)
 	if err != nil {
@@ -904,7 +869,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	if open != nil {
 		judged = renewedApprovalDocuments(open.Approval.Documents, documents)
 	}
-	form, err := s.deps.SpecForm.refuseSpecForm(r.Context(), tx, judged, specform.ActRequest)
+	form, err := s.deps.SpecForm.refuseSpecForm(r.Context(), tx, judged, specform.ActRequest, unlockedSpecTerms)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -990,6 +955,68 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		Coverage:       coverage,
 		CoverageUnread: coverageUnread,
 		SpecForm:       form.summary(artifact.ID)}, true
+}
+
+// approvalSummaryOf is the summary of an approval request whose body sends sent: "" for a request
+// that names none, and otherwise the text trimmed and read with line feeds alone (pmdoc.LineFeeds),
+// as a comment's body is, since it becomes part of the request's question, which every reader is
+// shown as the tree the server reads it into. A summary that holds no text is 400 SUMMARY_INPUT.
+func approvalSummaryOf(sent *string) (string, error) {
+	if sent == nil {
+		return "", nil
+	}
+	summary := strings.TrimSpace(pmdoc.LineFeeds(*sent))
+	if summary == "" {
+		return "", errorf(apicode.SummaryInput, "summary is blank; say what the human is approving, or omit it")
+	}
+	return summary, nil
+}
+
+// approvedDocumentRefusal is requestApproval's refusal of artifact, the artifact its path names,
+// where it is no document: 400 NOT_DOCUMENT.
+func approvedDocumentRefusal(artifact model.Artifact) error {
+	if artifact.Kind != "doc" {
+		return errorf(apicode.NotDocument, "only documents can be approved")
+	}
+	return nil
+}
+
+// approvalRequestDocuments is each document an approval request of artifact names, at its settled
+// version, read on q (requestApproval): artifact, and the issue's Verification document beside it
+// where includeVerification asks for it (verificationDocumentFor). A plan is refused 409
+// PLAN_APPROVED_BY_REVIEW, naming its plan review's route in version, and a document with no
+// settled version 409 NO_VERSION. include_verification asks the human to approve the issue's spec
+// and its Verification document in one card, so it is refused 409 NOT_SPEC_DOCUMENT on any other
+// document: on the Verification document itself it would name that document twice, and the one
+// answer would write two reviews and two artifact.approved events on it.
+func (s *server) approvalRequestDocuments(ctx context.Context, q queryer, artifact model.Artifact, includeVerification bool, version apiVersion) ([]model.AskApprovalDocument, error) {
+	if documentPlays(artifact, model.ArtifactRolePlan) {
+		return nil, errorf(apicode.PlanApprovedByReview,
+			"a plan is approved by its plan review, not by a person: record it with dispatch plan-approve (POST %s/artifacts/{id}/plan-reviews)",
+			versionPrefix(version))
+	}
+	if includeVerification && !isSpecDocument(artifact) {
+		return nil, errorf(apicode.NotSpecDocument,
+			"include_verification asks for the issue's spec and its Verification document together, and this document is not the issue's spec: request approval of it alone")
+	}
+	settled, err := settledVersionNumber(ctx, q, artifact.ID)
+	if err != nil {
+		return nil, err
+	}
+	if settled == 0 {
+		return nil, errorf(apicode.NoVersion, "the document has no settled version to approve yet")
+	}
+	documents := []model.AskApprovalDocument{
+		{ArtifactID: artifact.ID, Name: artifact.Name, Version: settled, RequestedVersion: settled},
+	}
+	if includeVerification {
+		verification, err := s.verificationDocumentFor(ctx, q, *artifact.IssueKey)
+		if err != nil {
+			return nil, err
+		}
+		documents = append(documents, verification)
+	}
+	return documents, nil
 }
 
 // approvalAfterRequest is the document's approval as this request's writes leave it: the approval
@@ -1176,34 +1203,14 @@ func (s *server) renewApprovalAsk(
 	now time.Time,
 	scope string,
 ) ([]*model.Event, error) {
-	openSummary, err := docs.ApprovalAskSummary(*open)
-	if err != nil {
-		return nil, err
-	}
-	// Read with line feeds alone, as requestApproval reads the request's summary: a question
-	// written before the route read summaries that way may hold a CR LF or a lone carriage return,
-	// and the same summary sent again over it is still a retry.
-	openSummary = pmdoc.LineFeeds(openSummary)
-	if summary == "" {
-		summary = openSummary
-	}
-	renewed := renewedApprovalDocuments(open.Approval.Documents, documents)
-	changed := summary != openSummary || len(renewed) != len(open.Approval.Documents)
-	// Every version write moves the open request to its version (docs.MoveApprovalAsk) under the
-	// owner lock this request holds, so the turn read here is the one every read reports.
-	waitingOn, err := askWaitingOn(ctx, tx, open.ID)
+	renewal, err := readApprovalRenewal(ctx, tx, open, documents, summary)
 	if err != nil {
 		return nil, err
 	}
 	var appended []*model.Event
-	switch {
-	case waitingOn == "human" && changed:
-		return nil, errorf(apicode.ApprovalWaitsOnHuman,
-			"the approval request already waits on the human, asking %q, and a different summary or another document would rewrite the card they are reading, so nothing was changed; raise what changed with the human first, in the request's thread or as an ask block in the document, and once they have agreed to every point in it and a reply or a new version leaves the request waiting on you, hand it back with the new summary",
-			open.Question)
-	case waitingOn == "agent":
-		if changed {
-			if err := docs.RewriteApprovalAsk(ctx, tx, s.deps.Events, open, actor, renewed, summary, s.deps.Origins); err != nil {
+	if renewal.waitingOn == "agent" {
+		if renewal.changed {
+			if err := docs.RewriteApprovalAsk(ctx, tx, s.deps.Events, open, actor, renewal.documents, renewal.summary, s.deps.Origins); err != nil {
 				return nil, err
 			}
 		}
@@ -1288,6 +1295,49 @@ func renewedApprovalDocuments(open, requested []model.AskApprovalDocument) []mod
 		}
 	}
 	return renewed
+}
+
+// approvalRenewal is what renewApprovalAsk renews an open request by, read before it writes: the
+// summary the request keeps, the documents it names once renewed, whether either changes the
+// request, and whom the request waits on.
+type approvalRenewal struct {
+	summary   string
+	documents []model.AskApprovalDocument
+	changed   bool
+	waitingOn string
+}
+
+// readApprovalRenewal reads on q how a request naming documents, with summary ("" for none),
+// renews open, the approval request already open over them: renewApprovalAsk under the owner's
+// lock, a capability check on its transaction. A request that would change one already waiting on
+// the human is refused 409 APPROVAL_WAITS_ON_HUMAN, since rewording it would rewrite the card the
+// human is reading, with no turn of theirs.
+func readApprovalRenewal(ctx context.Context, q queryer, open *model.Ask, documents []model.AskApprovalDocument, summary string) (approvalRenewal, error) {
+	openSummary, err := docs.ApprovalAskSummary(*open)
+	if err != nil {
+		return approvalRenewal{}, err
+	}
+	// Read with line feeds alone, as requestApproval reads the request's summary: a question
+	// written before the route read summaries that way may hold a CR LF or a lone carriage return,
+	// and the same summary sent again over it is still a retry.
+	openSummary = pmdoc.LineFeeds(openSummary)
+	if summary == "" {
+		summary = openSummary
+	}
+	renewed := renewedApprovalDocuments(open.Approval.Documents, documents)
+	// Every version write moves the open request to its version (docs.MoveApprovalAsk) under the
+	// owner lock the request holds, so the turn read here is the one every read reports.
+	waitingOn, err := askWaitingOn(ctx, q, open.ID)
+	if err != nil {
+		return approvalRenewal{}, err
+	}
+	changed := summary != openSummary || len(renewed) != len(open.Approval.Documents)
+	if waitingOn == "human" && changed {
+		return approvalRenewal{}, errorf(apicode.ApprovalWaitsOnHuman,
+			"the approval request already waits on the human, asking %q, and a different summary or another document would rewrite the card they are reading, so nothing was changed; raise what changed with the human first, in the request's thread or as an ask block in the document, and once they have agreed to every point in it and a reply or a new version leaves the request waiting on you, hand it back with the new summary",
+			open.Question)
+	}
+	return approvalRenewal{summary: summary, documents: renewed, changed: changed, waitingOn: waitingOn}, nil
 }
 
 // handBackApprovalAsk queues the return of the open approval request to the human at every
@@ -1433,41 +1483,16 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if !documentPlays(artifact, model.ArtifactRolePlan) {
-		writeError(w, r, apicode.NotPlanDocument,
-			"only an issue's plan document (plan.md) is approved by a plan review")
-		return
-	}
-	// A file or an image stored under the plan's slug reads as the plan to documentPlays, which
-	// asks the slug of a row with no role, but it is no document: its versions hold no text a
-	// plan review read, and the coverage read finds no plan task in it. A Markdown upload under
-	// its name makes it the plan (storeArtifact).
-	if artifact.Kind != "doc" {
-		stored := "a file"
-		if artifact.Kind == "image" {
-			stored = "an image"
-		}
-		writeError(w, r, apicode.NotPlanDocument, fmt.Sprintf(
-			"%s (%s) is %s, not a document: a plan review approves a version of a document; upload its Markdown under %s to make it one",
-			artifact.Name, artifact.Slug, stored, artifact.Name))
+	if err := planReviewDocumentRefusal(artifact); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := s.requireOpenOwner(r.Context(), tx, ownerForArtifact(artifact)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	latest, err := settledVersionNumber(r.Context(), tx, artifact.ID)
-	if err != nil {
+	if err := planReviewVersionRefusal(r.Context(), tx, artifact.ID, input.Version); err != nil {
 		s.writeHandlerError(w, r, err)
-		return
-	}
-	if latest == 0 {
-		writeError(w, r, apicode.NoVersion, "the document has no settled version to review yet")
-		return
-	}
-	if input.Version < 1 || input.Version > latest {
-		writeError(w, r, apicode.InvalidReview,
-			fmt.Sprintf("version must name a settled version of the plan, between 1 and %d", latest))
 		return
 	}
 	var review model.ArtifactReview
@@ -1487,4 +1512,43 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 	}
 	s.publish(r.Context(), *reviewEvent)
 	WriteJSON(w, http.StatusCreated, review)
+}
+
+// planReviewDocumentRefusal is recordPlanReview's refusal of artifact, the artifact its path
+// names, where it is no plan a review approves: 409 NOT_PLAN_DOCUMENT for an artifact that plays no
+// plan role, and for a file or an image stored under the plan's slug. Such a file reads as the plan
+// to documentPlays, which asks the slug of a row with no role, but it is no document: its versions
+// hold no text a plan review read, and the coverage read finds no plan task in it. A Markdown
+// upload under its name makes it the plan (storeArtifact).
+func planReviewDocumentRefusal(artifact model.Artifact) error {
+	if !documentPlays(artifact, model.ArtifactRolePlan) {
+		return errorf(apicode.NotPlanDocument, "only an issue's plan document (plan.md) is approved by a plan review")
+	}
+	if artifact.Kind != "doc" {
+		stored := "a file"
+		if artifact.Kind == "image" {
+			stored = "an image"
+		}
+		return errorf(apicode.NotPlanDocument,
+			"%s (%s) is %s, not a document: a plan review approves a version of a document; upload its Markdown under %s to make it one",
+			artifact.Name, artifact.Slug, stored, artifact.Name)
+	}
+	return nil
+}
+
+// planReviewVersionRefusal is recordPlanReview's refusal of a review of version of the plan
+// artifactID names, read on q: 409 NO_VERSION where the plan has no settled version, and 400
+// INVALID_REVIEW for a version that is none of its settled versions.
+func planReviewVersionRefusal(ctx context.Context, q queryer, artifactID string, version int) error {
+	latest, err := settledVersionNumber(ctx, q, artifactID)
+	if err != nil {
+		return err
+	}
+	if latest == 0 {
+		return errorf(apicode.NoVersion, "the document has no settled version to review yet")
+	}
+	if version < 1 || version > latest {
+		return errorf(apicode.InvalidReview, "version must name a settled version of the plan, between 1 and %d", latest)
+	}
+	return nil
 }

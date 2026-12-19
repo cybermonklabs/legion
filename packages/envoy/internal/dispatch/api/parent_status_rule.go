@@ -290,7 +290,7 @@ type plannedIssue struct {
 // numbers. The rule judges every pair, an issue that caller, the one project the request's
 // credential names (empty where it names none), cannot see included. The answer leaves out each
 // such issue (seenConflictIssues).
-func parentStatusConflictOf(ctx context.Context, q pgx.Tx, plan issueWritePlan, caller string) (*parentStatusConflict, error) {
+func parentStatusConflictOf(ctx context.Context, q queryer, plan issueWritePlan, caller string) (*parentStatusConflict, error) {
 	var judged []issueWriteStep
 	var parentsOfChildren []string
 	for _, step := range plan.steps {
@@ -414,8 +414,8 @@ func seenBy[T any](caller string, items []T, projectOf func(T) (string, bool)) [
 // commit, so this read, the statement after the update, sees the child. caller is the one project
 // the request's credential names, empty for one that names none: the answer leaves out each child
 // that caller cannot see (seenConflictIssues).
-func openChildrenOfAClose(ctx context.Context, tx pgx.Tx, key, caller string) (*parentStatusConflict, error) {
-	rows, err := tx.Query(ctx, `
+func openChildrenOfAClose(ctx context.Context, q queryer, key, caller string) (*parentStatusConflict, error) {
+	rows, err := q.Query(ctx, `
 		select i.key, i.title, i.status, i.project_key, p.visibility = 'private'
 		from issues i
 		join projects p on p.key = i.project_key

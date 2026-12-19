@@ -157,7 +157,7 @@ func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 	if !human && actor.Credential != nil && actor.Credential.ProjectScope != "" {
 		me.ProjectScope = new(actor.Credential.ProjectScope)
 	}
-	_, me.SignInRequired = s.signInRequired(r)
+	me.SignInRequired = s.signInRequired(r)
 	WriteJSON(w, http.StatusOK, me)
 }
 
@@ -353,8 +353,8 @@ type (
 
 // sessionsAddressed is the session an agent mark's write goes into: the path's {id}, which is a
 // session for this kind (sessionAddressing).
-func (agentMarkV2Input) sessionsAddressed(r *http.Request) []string {
-	return []string{r.PathValue("id")}
+func (agentMarkV2Input) sessionsAddressed(path pathValues) []string {
+	return []string{path.PathValue("id")}
 }
 
 // marksPatchV2Input is PATCH /api/v2/me/marks's body: the named items, or the Inbox's narrowing
@@ -365,8 +365,8 @@ func (agentMarkV2Input) sessionsAddressed(r *http.Request) []string {
 // the person scope, so a broker token that lacks it is refused by the route's own gate
 // (gateRouteScopes) before any session rule; one that holds it marks, through the path or the
 // items, its own session's agent conversation and is refused 403 SESSION_SCOPE for any other's,
-// though the row declares OAuth scopes (refusesSessionOtherThanProved, which exempts no such row
-// as refusesAnotherSession does). A credential that proves no session
+// though the row declares OAuth scopes (otherSessionRefusal, which exempts no such row as
+// sessionScopeRefusal does). A credential that proves no session
 // marks the person's agent conversation with any session. The filter form names
 // no session, and sessionsAddressed names only the items, so a filter of kind agent
 // (`{"filter": {"kind": ["agent"]}, "set": {...}}`, patchMarksByFilter) marks the agent replies of
@@ -380,7 +380,7 @@ type marksPatchV2Input struct {
 
 // sessionsAddressed is the session of each agent item: the item's id, which a broker token's
 // session is held to as an agent mark's path is (sessionAddressing).
-func (body marksPatchV2Input) sessionsAddressed(*http.Request) []string {
+func (body marksPatchV2Input) sessionsAddressed(pathValues) []string {
 	var sessions []string
 	for _, item := range body.Items {
 		if item.Kind == "agent" {
@@ -1132,7 +1132,7 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 	switch input := write.arm.(type) {
 	case issueMarkV2Input:
 		dismissals.issues = append(dismissals.issues, write.id)
-		acting, ok := actSessionFromBody(w, r, actor, input.Actor)
+		acting, ok := s.actSessionFromBody(w, r, actor, input.Actor)
 		if !ok {
 			return nil, false
 		}

@@ -56,8 +56,9 @@ func agentOwnerKey(session string) string {
 
 // requestSessionID is the path's session_id, held to the rule every reference to an agent's
 // artifact is (text.IsSessionID), so every owner an upload accepts is one a reference can name.
-func requestSessionID(r *http.Request) (string, error) {
-	session := r.PathValue("session_id")
+// A request's path and a capability check's planned step (judgeAgentUpload) both name it.
+func requestSessionID(path pathValues) (string, error) {
+	session := path.PathValue("session_id")
 	if !text.IsSessionID(session) {
 		return "", errorf(apicode.InvalidSessionID,
 			"session_id %q is not a session id: it must be non-empty and hold no /, ?, #, whitespace, control character or <>\"'`[]|", session)

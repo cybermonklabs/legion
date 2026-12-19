@@ -20,9 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -1276,36 +1274,24 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	if !ok {
 		return
 	}
-	if actor.Kind != "session" || input.Attempt < 1 || (input.Body == nil) == (input.Error == nil) {
-		writeError(w, r, apicode.ReplyForbidden, "reply requires one body or error for a delivery attempt")
+	if err := deliveryReplyRefusal(actor, input.Attempt, input.Body != nil, input.Error != nil); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if input.Body != nil {
-		body := pmdoc.LineFeeds(*input.Body)
-		input.Body = &body
-		if strings.TrimSpace(*input.Body) == "" {
-			writeError(w, r, apicode.MessageInput, "message body is required")
-			return
-		}
 		// A reply is stored as a message of its own, so it takes the message route's bound.
-		if err := blockBoundError(itemblocks.Check("body", *input.Body)); err != nil {
+		body, err := messageBody(*input.Body, apicode.MessageInput)
+		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		input.Body = &body
 	}
 	// The error the session met is stored on its attempt with line feeds alone (pmdoc.LineFeeds),
 	// as every text a write stores is.
 	input.Error = lineFeedsOf(input.Error)
-	if input.InReplyToBlock != nil && input.Body == nil {
-		writeError(w, r, apicode.InvalidMessage, "in_reply_to_block names the block a reply's body answers; an error report has none")
-		return
-	}
-	if err := replyQuoteRefusal(apicode.InvalidMessage, "in_reply_to_block", input.InReplyToBlock, input.Quote, input.Occurrence); err != nil {
+	if err := replyInputRefusal(input, input.Body != nil); err != nil {
 		s.writeHandlerError(w, r, err)
-		return
-	}
-	if input.CommandOutcome != nil && !input.CommandOutcome.Terminal() {
-		writeError(w, r, apicode.InvalidMessage, "command_outcome must be one of ran, refused, not_sent")
 		return
 	}
 
@@ -1361,9 +1347,9 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	// (messages.go) - and the row this route judges and answers from is the one read again
 	// under that lock. A message with no issue takes no lock and needs none: a delete refuses
 	// one (NOT_AN_ISSUE_MESSAGE), so its deleted_at is never set.
-	message, err := s.loadMessage(r.Context(), tx, "", r.PathValue("id"))
+	message, err := s.deliveredMessage(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
-		writeError(w, r, apicode.MessageNotFound, "message not found")
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if message.IssueKey != nil {
@@ -1378,8 +1364,8 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	// A reply adds text under the post, which a deleted one no longer holds. The session keeps
 	// its attempt: a reply it cannot post is this refusal, not a lost delivery.
-	if message.DeletedAt != nil {
-		s.writeHandlerError(w, r, deletedPostError(refs.ItemMessage))
+	if err := withdrawnMessageRefusal(message.DeletedAt != nil); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// This reply - its own body, and the block it names - is read and planned here, before the
@@ -1403,19 +1389,9 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 	}
-	// The attempt is a number message_deliveries keeps in an integer column, so one past that
-	// column (fitsIntegerColumn) is a delivery no message has, answered as the read below answers
-	// one, before any query is made with it.
-	if !fitsIntegerColumn(input.Attempt) {
-		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
-		return
-	}
-	attempt, err := scanMessageDelivery(tx.QueryRow(r.Context(), `
-		select `+messageDeliveryColumns+`
-		from message_deliveries where message_id = $1 and attempt = $2 for update
-	`, message.ID, input.Attempt))
+	attempt, err := deliveryAttemptOf(r.Context(), tx, deliveryAttemptSelect+" for update", message.ID, input.Attempt)
 	if err != nil {
-		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if kept.takes(messageTarget(message.Target), attempt.SessionID, attempt.State, actor.ID) {
@@ -1437,18 +1413,12 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			attempt = pinned
 		}
 	}
-	// The session the attempt names answers it, and so does the session that holds the role the
-	// message went to now, while it is live, and a session that replaced the one the attempt
-	// names: a different session that took the role, or that replaced the session, is handed what
-	// that session had not read (lookUpRoleHolderReply).
-	if attempt.SessionID != actor.ID && !roleReply.allows(messageTarget(message.Target)) {
-		writeError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
+	if err := replierRefusal(attempt, actor, roleReply, messageTarget(message.Target)); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	// Acceptance proves the message was the person's own direct message to this session.
-	// Unlike the reply itself, its command outcome cannot come from a replacement session.
-	if input.CommandOutcome != nil && (!model.IsCommandLine(message.Body) || attempt.AcceptedAt == nil || attempt.SessionID != actor.ID) {
-		writeError(w, r, apicode.ReplyForbidden, "command_outcome requires the original session of an accepted direct command Send or Aside")
+	if err := commandOutcomeRefusal(input.CommandOutcome != nil, message, attempt, actor); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// Each outcome is a response, its status, and the event it appended, if any; they share one
@@ -1458,9 +1428,8 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	var events []model.Event
 	switch {
 	case attempt.ReplyID != nil:
-		if followUp && input.InReplyToBlock != nil {
-			writeError(w, r, apicode.InvalidMessage,
-				"a follow-up is filed under the session's first reply, so it names no block of message "+message.ID)
+		if err := followUpBlockRefusal(followUp, input.InReplyToBlock, message.ID); err != nil {
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		answer, err := s.loadMessage(r.Context(), tx, messageIssueKey(message), *attempt.ReplyID)
@@ -1468,9 +1437,8 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if input.CommandOutcome != nil && followUp && input.Body != nil &&
-			(answer.Author.Kind != "session" || answer.Author.ID != actor.ID) {
-			writeError(w, r, apicode.ReplyForbidden, "a command outcome follow-up requires a first reply by the original session")
+		if err := commandOutcomeFollowUpRefusal(input.CommandOutcome != nil && followUp && input.Body != nil, answer, actor); err != nil {
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		read, posted, err := s.replyAfterAnswer(r.Context(), tx, answer, actor, input.Body != nil && followUp, plan, wantsDisplayTrees(r))
@@ -1567,6 +1535,108 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	WriteJSON(w, status, response)
 }
 
+// deliveryReplyRefusal is answerMessageDelivery's refusal of a reply whose actor is no session,
+// whose attempt is below 1, or that carries both or neither of a body (body) and an error
+// (failure): 403 REPLY_FORBIDDEN.
+func deliveryReplyRefusal(actor model.Actor, attempt int, body, failure bool) error {
+	if actor.Kind != "session" || attempt < 1 || body == failure {
+		return errorf(apicode.ReplyForbidden, "reply requires one body or error for a delivery attempt")
+	}
+	return nil
+}
+
+// replyInputRefusal is the refusal of a delivery reply's own members, read before anything is: a
+// block named by a reply that carries no body (body), a quote replyQuoteRefusal refuses, and a
+// command outcome that is not terminal.
+func replyInputRefusal(input messageReplyInput, body bool) error {
+	if input.InReplyToBlock != nil && !body {
+		return errorf(apicode.InvalidMessage, "in_reply_to_block names the block a reply's body answers; an error report has none")
+	}
+	if err := replyQuoteRefusal(apicode.InvalidMessage, "in_reply_to_block", input.InReplyToBlock, input.Quote, input.Occurrence); err != nil {
+		return err
+	}
+	if input.CommandOutcome != nil && !input.CommandOutcome.Terminal() {
+		return errorf(apicode.InvalidMessage, "command_outcome must be one of ran, refused, not_sent")
+	}
+	return nil
+}
+
+// deliveredMessage is the message id names, read on q for a reply to one of its delivery
+// attempts, or 404 MESSAGE_NOT_FOUND where the read finds none or fails.
+func (s *server) deliveredMessage(ctx context.Context, q queryer, id string) (model.Message, error) {
+	message, err := s.loadMessage(ctx, q, "", id)
+	if err != nil {
+		return model.Message{}, errorf(apicode.MessageNotFound, "message not found")
+	}
+	return message, nil
+}
+
+// deliveryAttemptSelect reads one delivery attempt of the message $1 by its number, $2. A reply
+// appends " for update", the lock it holds through its write, and a capability check reads the
+// attempt as it stands.
+const deliveryAttemptSelect = `select ` + messageDeliveryColumns + ` from message_deliveries where message_id = $1 and attempt = $2`
+
+// deliveryAttemptOf is attempt of the message messageID, read on q through statement
+// (deliveryAttemptSelect), or 404 MESSAGE_NOT_FOUND where the message has no such attempt: a
+// number past message_deliveries.attempt's integer column (fitsIntegerColumn) names none and is
+// answered so before any query is made with it, and a read that finds none or fails is answered so
+// too.
+func deliveryAttemptOf(ctx context.Context, q queryer, statement, messageID string, attempt int) (model.MessageDelivery, error) {
+	missing := errorf(apicode.MessageNotFound, "message delivery not found")
+	if !fitsIntegerColumn(attempt) {
+		return model.MessageDelivery{}, missing
+	}
+	read, err := scanMessageDelivery(q.QueryRow(ctx, statement, messageID, attempt))
+	if err != nil {
+		return model.MessageDelivery{}, missing
+	}
+	return read, nil
+}
+
+// replierRefusal is the refusal of a reply from actor to attempt of a message routed to route,
+// where actor is not the session the attempt names: the session that holds the route's role now,
+// while it is live, and a session that replaced the one the attempt names answer it too, since the
+// listener hands either what that session had not read, and roleReply says whether the listener
+// named actor so (lookUpRoleHolderReply). 403 REPLY_FORBIDDEN.
+func replierRefusal(attempt model.MessageDelivery, actor model.Actor, roleReply roleHolderReply, route string) error {
+	if attempt.SessionID != actor.ID && !roleReply.allows(route) {
+		return errorf(apicode.ReplyForbidden, replyForbiddenSession)
+	}
+	return nil
+}
+
+// commandOutcomeRefusal is the refusal of a reply carrying a command outcome (outcome) from other
+// than the original session of an accepted direct command Send or Aside of message, attempt
+// naming its delivery: acceptance proves the message was the person's own direct message to this
+// session, and unlike the reply itself, its command outcome cannot come from a replacement
+// session. 403 REPLY_FORBIDDEN.
+func commandOutcomeRefusal(outcome bool, message model.Message, attempt model.MessageDelivery, actor model.Actor) error {
+	if outcome && (!model.IsCommandLine(message.Body) || attempt.AcceptedAt == nil || attempt.SessionID != actor.ID) {
+		return errorf(apicode.ReplyForbidden, "command_outcome requires the original session of an accepted direct command Send or Aside")
+	}
+	return nil
+}
+
+// followUpBlockRefusal is the refusal of a follow-up (followUp) on an answered attempt of the
+// message messageID that names block, a block of it: a follow-up is filed under the session's
+// first reply. 400 INVALID_MESSAGE.
+func followUpBlockRefusal(followUp bool, block *string, messageID string) error {
+	if followUp && block != nil {
+		return errorf(apicode.InvalidMessage, "a follow-up is filed under the session's first reply, so it names no block of message %s", messageID)
+	}
+	return nil
+}
+
+// commandOutcomeFollowUpRefusal is the refusal of a follow-up carrying a body and a command
+// outcome (outcome) under answer, the attempt's first reply, which actor did not write: 403
+// REPLY_FORBIDDEN.
+func commandOutcomeFollowUpRefusal(outcome bool, answer model.Message, actor model.Actor) error {
+	if outcome && (answer.Author.Kind != "session" || answer.Author.ID != actor.ID) {
+		return errorf(apicode.ReplyForbidden, "a command outcome follow-up requires a first reply by the original session")
+	}
+	return nil
+}
+
 // keptMessageReplier is who may answer attempt of a targeted message when that attempt is one
 // Dispatch kept for a role (keptRoleAttempt), and nobody otherwise. It reads the attempt through
 // the pool and then the listener, before the reply's transaction opens; the transaction judges the
@@ -1621,8 +1691,8 @@ func (s *server) replyAfterAnswer(
 	//
 	// The answer was read under its issue's lock (answerMessageDelivery), so no delete commits behind
 	// it; an answer in a conversation with no issue is never deleted at all.
-	if answer.DeletedAt != nil {
-		return replyRead{}, nil, deletedPostError(refs.ItemMessage)
+	if err := withdrawnMessageRefusal(answer.DeletedAt != nil); err != nil {
+		return replyRead{}, nil, err
 	}
 	posted, err := scanMessage(tx.QueryRow(ctx, `
 		select `+messageColumns+`

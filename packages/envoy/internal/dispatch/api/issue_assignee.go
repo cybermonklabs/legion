@@ -14,12 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// parseIssueAssignee decodes the tri-state `assignee` field of an issue write. Absent →
-// (nil, false): leave it alone. JSON null → (nil, true): clear it, which only an update does; a
-// create reads null as naming nobody, as it reads an absent field, and fills the default unless
-// unassigned is true. A string → its canonical email, which must name a person who has signed in
-// (400 ASSIGNEE_NOT_ALLOWED otherwise). Anything else → 400 INVALID_ISSUE.
-func (s *server) parseIssueAssignee(ctx context.Context, raw json.RawMessage) (assignee *string, provided bool, err error) {
+// parseIssueAssignee decodes the tri-state `assignee` field of an issue write, reading the people
+// on q. Absent → (nil, false): leave it alone. JSON null → (nil, true): clear it, which only an
+// update does; a create reads null as naming nobody, as it reads an absent field, and fills the
+// default unless unassigned is true. A string → its canonical email, which must name a person who
+// has signed in (400 ASSIGNEE_NOT_ALLOWED otherwise). Anything else → 400 INVALID_ISSUE.
+func parseIssueAssignee(ctx context.Context, q queryer, raw json.RawMessage) (assignee *string, provided bool, err error) {
 	if len(raw) == 0 {
 		return nil, false, nil
 	}
@@ -30,18 +30,18 @@ func (s *server) parseIssueAssignee(ctx context.Context, raw json.RawMessage) (a
 	if err := json.Unmarshal(raw, &login); err != nil {
 		return nil, true, errorf(apicode.InvalidIssue, "assignee must be a person's email or null")
 	}
-	canonical, err := s.allowedLogin(ctx, login)
+	canonical, err := allowedLogin(ctx, q, login)
 	if err != nil {
 		return nil, true, err
 	}
 	return &canonical, true, nil
 }
 
-// allowedLogin canonicalises login, a login the caller named, and checks that it names a person
-// who has signed in. Its refusal quotes login back to the caller, whose own input it is.
-func (s *server) allowedLogin(ctx context.Context, login string) (string, error) {
+// allowedLogin canonicalises login, a login the caller named, and checks on q that it names a
+// person who has signed in. Its refusal quotes login back to the caller, whose own input it is.
+func allowedLogin(ctx context.Context, q queryer, login string) (string, error) {
 	canonical := model.CanonicalLogin(login)
-	known, err := s.signedIn(ctx, canonical)
+	known, err := signedIn(ctx, q, canonical)
 	if err != nil {
 		return "", err
 	}
@@ -54,8 +54,8 @@ func (s *server) allowedLogin(ctx context.Context, login string) (string, error)
 // allowedActingPerson is allowedLogin for person, the canonical login the request's credential
 // acts for (actorPerson) rather than one the caller typed. Its refusal names no login: the value
 // is the request's own identity, not the caller's input.
-func (s *server) allowedActingPerson(ctx context.Context, person string) (string, error) {
-	known, err := s.signedIn(ctx, person)
+func allowedActingPerson(ctx context.Context, q queryer, person string) (string, error) {
+	known, err := signedIn(ctx, q, person)
 	if err != nil {
 		return "", err
 	}
@@ -65,14 +65,14 @@ func (s *server) allowedActingPerson(ctx context.Context, person string) (string
 	return person, nil
 }
 
-// signedIn reports whether canonical, a canonical login, names a person who has signed in; a blank
-// one names nobody. Its error names no login.
-func (s *server) signedIn(ctx context.Context, canonical string) (bool, error) {
+// signedIn reports whether canonical, a canonical login, names a person who has signed in, read on
+// q; a blank one names nobody. Its error names no login.
+func signedIn(ctx context.Context, q queryer, canonical string) (bool, error) {
 	if canonical == "" {
 		return false, nil
 	}
 	var known bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select exists(select 1 from people where email = $1)`, canonical).Scan(&known); err != nil {
+	if err := q.QueryRow(ctx, `select exists(select 1 from people where email = $1)`, canonical).Scan(&known); err != nil {
 		return false, fmt.Errorf("read whether a person has signed in: %w", err)
 	}
 	return known, nil
@@ -309,7 +309,7 @@ func (s *server) whoami(w http.ResponseWriter, r *http.Request) {
 	if credential := actor.Credential; credential != nil && !credential.Cut.IsZero() {
 		cut = new(cutText(credential.Cut))
 	}
-	_, signInRequired := s.signInRequired(r)
+	signInRequired := s.signInRequired(r)
 	WriteJSON(w, http.StatusOK, whoamiAgent{
 		Cut:            cut,
 		Kind:           "agent",

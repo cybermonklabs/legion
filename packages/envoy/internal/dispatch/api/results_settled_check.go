@@ -30,7 +30,24 @@ import (
 // does not name, so resolveCheck leaves out each such check before it counts the matches (seenBy):
 // a private check alone is 400 UNKNOWN_CHECK, the answer of a check that does not exist, and a
 // 409 CHECK_AMBIGUOUS names no issue that the caller does not see.
+//
+// The check's attributes are read out of the live document once the block index names one check
+// (checkBlockAttributes); resolveCheckRows is the rest, which a capability check reads on its
+// transaction.
 func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, value string) (resolvedCheck, error) {
+	check, err := s.resolveCheckRows(ctx, q, issueKey, caller, value)
+	if err != nil {
+		return resolvedCheck{}, err
+	}
+	if check.Attributes, err = s.checkBlockAttributes(ctx, check.ArtifactID, check.BlockID); err != nil {
+		return resolvedCheck{}, err
+	}
+	return check, nil
+}
+
+// resolveCheckRows is resolveCheck's reading of the block index and the documents' rows: the one
+// check value names for caller, with no attributes, or its refusal.
+func (s *server) resolveCheckRows(ctx context.Context, q queryer, issueKey, caller, value string) (resolvedCheck, error) {
 	ancestors, err := refs.IssueAncestors(ctx, q, issueKey)
 	if err != nil {
 		return resolvedCheck{}, err
@@ -107,11 +124,7 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 			"check %s is a check of the Verification document of %s: name one with its reference, %s",
 			blockID, strings.Join(issues, " and "), strings.Join(references, " or "))
 	}
-	check := found[0].check
-	if check.Attributes, err = s.checkBlockAttributes(ctx, check.ArtifactID, check.BlockID); err != nil {
-		return resolvedCheck{}, err
-	}
-	return check, nil
+	return found[0].check, nil
 }
 
 // checkBlocksOf is checkBlocksIn with each block's reference and issue filled in (addressChecks),

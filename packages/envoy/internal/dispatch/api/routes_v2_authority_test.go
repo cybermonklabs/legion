@@ -179,7 +179,7 @@ func TestV2DeclaredAuthority(t *testing.T) {
 		// The rows need the person scope, which a session's token scoped to one project does not
 		// hold, so the project-scoped token is refused naming person whichever session it marks,
 		// its own among them. A token held to no one project holds person, and is held to the
-		// session it proved though the rows declare OAuth scopes (refusesSessionOtherThanProved):
+		// session it proved though the rows declare OAuth scopes (otherSessionRefusal):
 		// it marks its own session's agent conversation and is refused another session's.
 		caller := newBrokerCaller(t)
 		const scoped, unscoped = "a-broker-token-for-one-project", "a-broker-token-for-no-one-project"

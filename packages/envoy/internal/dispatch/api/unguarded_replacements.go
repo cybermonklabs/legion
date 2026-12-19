@@ -43,7 +43,7 @@ func (s *server) noteUnguardedReplacement(artifact model.Artifact) {
 }
 
 // A file's or a picture's upload over one that already exists names the token of the version it
-// replaces in the same way, and Dispatch checks it under the owner's lock (refuseFileBase). One
+// replaces in the same way, and Dispatch checks it under the owner's lock (fileBaseRefusal). One
 // naming none is taken unchecked too, since no deployed client but this build's `dispatch` names
 // one (the dashboard's upload does not), and each one stored is counted here, apart from the
 // documents', so the same later refusal can cover files once every client sends a token: this

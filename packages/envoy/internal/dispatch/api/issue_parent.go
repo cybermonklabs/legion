@@ -443,11 +443,11 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, named 
 // names none: a parent of a private project that the credential does not name answers as a parent
 // that does not exist (parentNotFound). This read under the locks is the final check of a parent
 // that lockIssueDependencyWrite asked about before its locks.
-func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent string) error {
+func validateIssueParent(ctx context.Context, q queryer, key, caller, parent string) error {
 	if parent == key {
 		return errorf(apicode.ParentInput, "an issue cannot be its own parent")
 	}
-	parentProject, parentPrivate, err := issueProject(ctx, tx, parent)
+	parentProject, parentPrivate, err := issueProject(ctx, q, parent)
 	if err != nil {
 		return err
 	}
@@ -457,7 +457,7 @@ func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent str
 	// parent and the issues above it, parent first: the server's one ancestor walk
 	// (refs.IssueAncestors) with parent itself at its head, since a parent key already stands
 	// above would make a cycle, as parent being key would.
-	above, err := refs.IssueAncestors(ctx, tx, parent)
+	above, err := refs.IssueAncestors(ctx, q, parent)
 	if err != nil {
 		return err
 	}
@@ -468,7 +468,7 @@ func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent str
 			return errorf(apicode.ParentCycle, "would create a cycle: %s", path)
 		}
 	}
-	return refuseParentTooDeep(ctx, tx, key, parent)
+	return refuseParentTooDeep(ctx, q, key, parent)
 }
 
 // refuseParentTooDeep refuses a parent link that would put an issue, or the deepest issue under
@@ -480,9 +480,9 @@ func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent str
 // deployment-wide one among them orders every such write whatever projects it names, so two
 // writes cannot each pass alone and together pass the cap. Both walks stop one link past the
 // cap, so a chain that loops or is already too deep ends them.
-func refuseParentTooDeep(ctx context.Context, tx pgx.Tx, child, parent string) error {
+func refuseParentTooDeep(ctx context.Context, q queryer, child, parent string) error {
 	var above, below int
-	if err := tx.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		with recursive up as (
 			select parent_key, 1 as depth from issues where key = $1
 			union all
@@ -575,8 +575,8 @@ func (e openForeignChildrenError) body(code string) foreignChildOpenError {
 // The caller holds the deployment dependency lock (lockIssueDependencyWrite), which every create
 // with a parent and every reparent takes, so no child is filed under key, or moved under it,
 // between this read and the status the write sets.
-func refuseOpenForeignChildren(ctx context.Context, tx pgx.Tx, key, project, caller string) error {
-	rows, err := tx.Query(ctx, `
+func refuseOpenForeignChildren(ctx context.Context, q queryer, key, project, caller string) error {
+	rows, err := q.Query(ctx, `
 		select i.key, i.project_key, i.status, p.visibility = 'private'
 		from issues i
 		join projects p on p.key = i.project_key
@@ -673,13 +673,13 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller strin
 // the one project the request's credential names, does not cover (issueWaitsInput.notFound). A
 // caller that names no project covers every project. The reads run under the dependency locks,
 // and are the final check of each target.
-func refuseBlockedByTargets(ctx context.Context, tx pgx.Tx, issue, project, caller string, waits issueWaitsInput) error {
+func refuseBlockedByTargets(ctx context.Context, q queryer, issue, project, caller string, waits issueWaitsInput) error {
 	targets := waits.targets
 	if slices.Contains(targets, issue) {
 		return waits.selfRefused(issue)
 	}
 	for _, target := range targets {
-		targetProject, targetPrivate, err := issueProject(ctx, tx, target)
+		targetProject, targetPrivate, err := issueProject(ctx, q, target)
 		if err != nil {
 			return err
 		}
@@ -697,12 +697,12 @@ func refuseBlockedByTargets(ctx context.Context, tx pgx.Tx, issue, project, call
 // assertBlockersLeaveNoWaitPath refuses links from issue to targets that would make issue wait on
 // itself: issue's start waits on each target's done, so a target's done must not reach issue's
 // start (assertNoWaitPath).
-func assertBlockersLeaveNoWaitPath(ctx context.Context, tx pgx.Tx, issue string, targets []string) error {
+func assertBlockersLeaveNoWaitPath(ctx context.Context, q queryer, issue string, targets []string) error {
 	from := make([]waitNode, len(targets))
 	for index, target := range targets {
 		from[index] = waitNode{key: target, done: true}
 	}
-	return assertNoWaitPath(ctx, tx, from, waitNode{key: issue})
+	return assertNoWaitPath(ctx, q, from, waitNode{key: issue})
 }
 
 // issueNeedsChange is what a write of needs_add and needs_remove did to an issue's blocked-by
@@ -777,7 +777,7 @@ func writeNeedsChange(ctx context.Context, tx pgx.Tx, issue, project, caller str
 
 // assertNoWaitPath refuses a wait whose head reaches its tail, stopping at parentDepthCap.
 // The caller serializes blocker and parent changes, so traversal needs only plain reads.
-func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []waitNode, goal waitNode) error {
+func assertNoWaitPath(ctx context.Context, q queryer, from []waitNode, goal waitNode) error {
 	seen := map[waitNode]bool{}
 	frontier := from
 	for depth := 0; len(frontier) > 0; depth++ {
@@ -805,7 +805,7 @@ func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []waitNode, goal wait
 				}
 			}
 		}
-		rows, err := tx.Query(ctx, `
+		rows, err := q.Query(ctx, `
 			select parent_key, false from issues where key = any($1) and parent_key is not null
 			union
 			select target_key, true from issue_links where issue_key = any($1) and kind = 'blocked_by'

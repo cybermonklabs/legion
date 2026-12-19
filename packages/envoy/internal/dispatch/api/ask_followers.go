@@ -140,9 +140,9 @@ func followerPathSession(w http.ResponseWriter, r *http.Request) (string, bool) 
 // askFollowerActor is whom a follower write by a credential that is no person at a browser is
 // recorded as, from the actor it resolved to and the session its body names: the addressed session
 // itself, or a person holding the person scope acting on another session, or nobody, which it
-// refuses itself and answers false. person is whether the credential holds the person scope. The
-// follower routes of an ask and of a comment thread take it through followerActor, and /api/v2's
-// ask follower routes call it themselves (changeAskFollowerV2).
+// refuses itself (followerRefusal) and answers false. person is whether the credential holds the
+// person scope. The follower routes of an ask and of a comment thread take it through
+// followerActor, and /api/v2's ask follower routes call it themselves (changeAskFollowerV2).
 func (s *server) askFollowerActor(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, person bool, sessionID string, named *model.Actor,
 ) (model.Actor, bool) {
@@ -164,18 +164,36 @@ func (s *server) askFollowerActor(
 		if !ok {
 			return model.Actor{}, false
 		}
-		return actSessionFromBody(w, r, acting, named)
+		return s.actSessionFromBody(w, r, acting, named)
 	default:
-		// The body still has to name a session, so a bearer that names none is told that first,
-		// as it always was (400 ACTOR_KIND).
-		if sessionErr != nil {
-			s.writeHandlerError(w, r, sessionErr)
-			return model.Actor{}, false
-		}
-		writeError(w, r, apicode.FollowerForbidden,
-			"a session may follow or unfollow only itself; acting for another session needs the person scope")
+		s.writeHandlerError(w, r, followerRefusal(asTheSession, sessionErr, sessionID))
 		return model.Actor{}, false
 	}
+}
+
+// followerRefusal is askFollowerActor's refusal of a follower write addressed to sessionID by a
+// credential that holds no person scope, from the session it acts as (asTheSession) or the
+// refusal of the one its body names (sessionErr, sessionActorOf's): that refusal first, since the
+// body still has to name a session, so a bearer that names none is told that, as it always was
+// (400 ACTOR_KIND); then 403 FOLLOWER_FORBIDDEN for acting as another session; and nil for the
+// addressed session itself.
+func followerRefusal(asTheSession model.Actor, sessionErr error, sessionID string) error {
+	switch {
+	case sessionErr != nil:
+		return sessionErr
+	case asTheSession.ID != sessionID:
+		return errorf(apicode.FollowerForbidden, "a session may follow or unfollow only itself; acting for another session needs the person scope")
+	}
+	return nil
+}
+
+// unfollowRefusal is the refusal of an unfollow of a session that did not follow the ask, followed
+// saying whether it did: 404 FOLLOWER_NOT_FOUND, and nil for one that did.
+func unfollowRefusal(followed bool) error {
+	if followed {
+		return nil
+	}
+	return errorf(apicode.FollowerNotFound, "session does not follow this ask")
 }
 
 // writeAskFollower puts sessionID on the ask askID's followers, or with follow false takes it off,
@@ -225,11 +243,13 @@ func (s *server) writeAskFollower(
 		s.writeHandlerError(w, r, err)
 		return false
 	}
-	if !changed {
-		if !follow {
-			writeError(w, r, apicode.FollowerNotFound, "session does not follow this ask")
+	if !follow {
+		if err := unfollowRefusal(changed); err != nil {
+			s.writeHandlerError(w, r, err)
 			return false
 		}
+	}
+	if !changed {
 		return s.readFollowerBack(w, r, tx, readBack)
 	}
 	// The change's node facts wait for the event that records it: the two are one batch, the

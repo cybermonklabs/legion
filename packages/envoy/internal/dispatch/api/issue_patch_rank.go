@@ -28,11 +28,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if move == nil {
 		return s.writeIssueAttempt(ctx, call)
 	}
-	for _, neighbour := range []*string{move.After, move.Before} {
-		if neighbour != nil {
-			*neighbour = strings.TrimSpace(*neighbour)
-		}
-	}
+	trimRankNeighbours(move)
 	if move.After != nil || move.Before != nil {
 		caller := call.writer.actor
 		caller.Credential = call.writer.credential
@@ -65,40 +61,45 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 }
 
+// trimRankNeighbours trims the space around each neighbour move names, as a move reads them.
+func trimRankNeighbours(move *rankInput) {
+	for _, neighbour := range []*string{move.After, move.Before} {
+		if neighbour != nil {
+			*neighbour = strings.TrimSpace(*neighbour)
+		}
+	}
+}
+
 // probeEqualMove is the rollout refusal (boardrank.ProbeOlderRelease) of a move that closes the
 // issue: a move between equal neighbours while a live process of an earlier release serves
-// answers 409 RANK_CONTENDED. Such an attempt runs it first, on a plan read outside its
+// answers 409 RANK_CONTENDED. Such an attempt runs it first, on a plan read on q outside its
 // transaction, before the close's settlement commits anything, so a refused close has written
 // nothing. Every other attempt plans once, in its transaction (planBoardMove). A plan this read
 // cannot make leaves its answer to the attempt's own plan. A write that moves nothing reads nothing.
-func (s *server) probeEqualMove(ctx context.Context, call issueWriteCall) error {
+func probeEqualMove(ctx context.Context, q queryer, call issueWriteCall) error {
 	move := call.fields.Rank
 	if move == nil {
 		return nil
 	}
-	pool, err := s.readyPool()
-	if err != nil {
-		return err
-	}
-	plan, err := boardrank.PlanMove(ctx, pool, call.rankVisibility, call.key, move.After, move.Before)
+	plan, err := boardrank.PlanMove(ctx, q, call.rankVisibility, call.key, move.After, move.Before)
 	if err != nil || !plan.Equal {
 		return nil
 	}
-	return refuseBoardRank(boardrank.ProbeOlderRelease(ctx, pool))
+	return refuseBoardRank(boardrank.ProbeOlderRelease(ctx, q))
 }
 
-// planBoardMove is the first step of a move in the attempt's transaction, before any lock: where
-// the issue lands (boardrank.PlanMove), with its refusals, and for a move between equal neighbours
-// the rollout refusal, since this plan, not the earlier read of a close (probeEqualMove), picks
-// the equal path. A write that moves nothing plans nothing (the zero Plan).
-func planBoardMove(ctx context.Context, tx pgx.Tx, call issueWriteCall) (boardrank.Plan, error) {
+// planBoardMove is the first step of a move, read on q before any lock: where the issue lands
+// (boardrank.PlanMove), with its refusals, and for a move between equal neighbours the rollout
+// refusal, since this plan, not the earlier read of a close (probeEqualMove), picks the equal
+// path. A write that moves nothing plans nothing (the zero Plan).
+func planBoardMove(ctx context.Context, q queryer, call issueWriteCall) (boardrank.Plan, error) {
 	move := call.fields.Rank
 	if move == nil {
 		return boardrank.Plan{}, nil
 	}
-	plan, err := boardrank.PlanMove(ctx, tx, call.rankVisibility, call.key, move.After, move.Before)
+	plan, err := boardrank.PlanMove(ctx, q, call.rankVisibility, call.key, move.After, move.Before)
 	if err == nil && plan.Equal {
-		err = boardrank.ProbeOlderRelease(ctx, tx)
+		err = boardrank.ProbeOlderRelease(ctx, q)
 	}
 	return plan, refuseBoardRank(err)
 }

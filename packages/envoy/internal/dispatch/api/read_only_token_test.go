@@ -1,9 +1,10 @@
 // read_only_token_test.go holds Dispatch to its read class: a read-only token — one the secrets
 // broker minted from a read entry, or narrowed to reading because its trade asked for read, or a
 // personal token a person minted holding read — reaches the routes whose declarations class them
-// as reads (routeDecl.Read) and the caller-introspection routes. Every other row of the table and
-// GET /ws/live answer it 403 READ_ONLY_TOKEN before the route checks scopes, sign-in or
-// Idempotency-Key, and before it runs the handler. A token that carries a cut is answered as of
+// as reads (routeDecl.Read) but those whose class sets Read.RefuseReadOnly, and the
+// caller-introspection routes. Every other row of the table, those reads, and GET /ws/live answer
+// it 403 READ_ONLY_TOKEN before the route checks scopes, sign-in or Idempotency-Key, and before
+// it runs the handler. A token that carries a cut is answered as of
 // its cut on the routes of kind answers and named by GET /api/v1/whoami and GET /api/v2/me.
 // Caller-introspection routes answer with no cut, and the reads of several records leave each
 // member's own route to answer the token; every other read and GET /ws/live answer it
@@ -77,10 +78,11 @@ func (token readOnlyWalkToken) probe(t *testing.T, caller *brokerCaller, route a
 	return request
 }
 
-// theReadOnlyRefusal is the message of every 403 READ_ONLY_TOKEN: one fixed text that names no
-// route, written out here rather than read from the server, so a refusal that drifted from it
+// theReadOnlyRefusal is the message of every 403 READ_ONLY_TOKEN: one text on every route that
+// gives it, naming the reads that refuse the token and the caller-introspection routes the server
+// mounts, written out here rather than read from the server, so a refusal that drifted from it
 // fails.
-const theReadOnlyRefusal = "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads: nothing ran"
+const theReadOnlyRefusal = "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/openapi): nothing ran"
 
 var readWalkScopeCode = apicode.OAuthScopeRequired.Name()
 
