@@ -957,7 +957,7 @@ func TestAForwardHeldByItsHoldersResolutionIsAWaitNotAFailure(t *testing.T) {
 	rig.silent(t, contracts.LegacyAgentSubject(holder))
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 	deps, registry := rig.countingDeps(t)
-	logs := &storetest.LockedLog{}
+	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 
 	holding(t, deps).scan(context.Background(), unfenced{})
@@ -2100,7 +2100,7 @@ func TestAForwardToALiveHolderWaitsForThatHoldersOwnMention(t *testing.T) {
 // comment's own copy has.
 func TestAWaitingRoleForwardHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 	ctx := poolguard.WithTransactionTracking(context.Background())
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	const role = "routed-to-the-issues-claimant"
@@ -2785,7 +2785,7 @@ func TestAFallbackCopyForwardedToALiveHolderWaitsForThatHoldersOwnMention(t *tes
 // logged failure naming why the holder was not reached, and that destination counted under its
 // holder alone. before and after bracket the pass, as every reading of a row's back-off brackets
 // the pass that wrote it.
-func heldPendingCopy(t *testing.T, rig *roleRig, registry *metrics.Registry, logged *lockedBuffer,
+func heldPendingCopy(t *testing.T, rig *roleRig, registry *metrics.Registry, logged *logtest.Buffer,
 	commentID, destination, why string, before, after time.Time,
 ) {
 	t.Helper()
@@ -2831,7 +2831,7 @@ func TestAFallbackCopyWhoseRoleHolderIsNotReachedStaysPendingUnderItsHolder(t *t
 
 	t.Run("the holder has not heartbeated", func(t *testing.T) {
 		ctx := poolguard.WithTransactionTracking(context.Background())
-		var logged lockedBuffer
+		var logged logtest.Buffer
 		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 		rig := newRoleRig(t)
 		const holder = "ses_stale_fallback"
@@ -2853,7 +2853,7 @@ func TestAFallbackCopyWhoseRoleHolderIsNotReachedStaysPendingUnderItsHolder(t *t
 
 	t.Run("the role's claim could not be read", func(t *testing.T) {
 		ctx := poolguard.WithTransactionTracking(context.Background())
-		var logged lockedBuffer
+		var logged logtest.Buffer
 		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 		rig := newRoleRig(t)
 		const holder = "ses_unread_claim"

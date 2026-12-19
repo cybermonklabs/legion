@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -55,7 +57,7 @@ func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T
 	t.Cleanup(counted.Close)
 
 	js, stream := testJetStream(t)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec := consumerSpec(logs)
 	// A failure here prints a count, and a count alone cannot tell a late progress report from a
 	// nak: each makes the message due again at the server. The cleanup below prints what

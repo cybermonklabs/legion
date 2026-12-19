@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testnatscallout"
 	"github.com/sjawhar/envoy/testnkeys"
 
@@ -54,7 +55,7 @@ func TestABootWhoseConsumerOpenFailsDoesNotNameTheRefusedEarlierDelete(t *testin
 	if err != nil {
 		t.Fatalf("chooseNATSConnection of the service token: %v", err)
 	}
-	w := grantWorkflow(t, &syncBuffer{})
+	w := grantWorkflow(t, &logtest.Buffer{})
 
 	boot, cancel := context.WithTimeout(t.Context(), bootTimeout)
 	defer cancel()

@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testport"
 
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
@@ -187,7 +188,7 @@ const failedLoginMsg = "agent-secrets: the token login failed; retrying"
 // and answers the one line that login logged, without its timestamp.
 func failedLoginLine(t *testing.T, brokerURL string, httpClient *http.Client) string {
 	t.Helper()
-	logged := &lockedLog{}
+	logged := &logtest.Buffer{}
 	client := &Client{
 		URL: brokerURL, HTTP: httpClient, TokenFile: tokenFile(t, "token"),
 		Log: slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{ReplaceAttr: withoutTime})),
@@ -244,7 +245,7 @@ func outageLoginLine(t *testing.T, outage keySetAnswer, wait time.Duration) stri
 		defer mu.Unlock()
 		return slices.Clone(logins)
 	}
-	logged := &lockedLog{}
+	logged := &logtest.Buffer{}
 	client := &Client{
 		URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "token"),
 		Log:   slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{ReplaceAttr: withoutTime})),

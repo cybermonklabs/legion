@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/envoy/testport"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -188,7 +189,7 @@ github_apps:
 	cmd.Dir = home
 	cmd.Env = env
 	cmd.ExtraFiles = []*os.File{fd}
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	cmd.Stdout = logs
 	if p.daemonLog != nil {
 		cmd.Stdout = io.MultiWriter(logs, p.daemonLog)

@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -413,7 +415,7 @@ func TestALauncherReadNamesAndTakesOnlyThePodItRead(t *testing.T) {
 
 	t.Run("clean_then_another_pod", func(t *testing.T) {
 		rig, _ := noRoleRig(t, false)
-		var logs syncBuffer
+		var logs logtest.Buffer
 		rig.runner.log = jsonLogger(&logs)
 		watch := &commitWatch{outboxTrees: rig.st}
 		rig.runner.trees = watch

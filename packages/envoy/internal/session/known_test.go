@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testnkeys"
 )
 
@@ -464,7 +465,7 @@ func knownOverGrant(t *testing.T, first, longest time.Duration, extra ...KnownSe
 	}
 	bustest.Fixture(conn)
 	t.Cleanup(conn.Close)
-	logs := &lockedWriter{}
+	logs := &logtest.Buffer{}
 	options := append([]KnownSessionsOption{
 		WithKnownSessionReplicas(1),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
@@ -754,7 +755,7 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 
 	// The grant goes away, as it is away on every listener started before it is applied.
 	grant.Grant(t, "nothing.this.store.uses")
-	logs := &lockedWriter{}
+	logs := &logtest.Buffer{}
 	logged := logs.String
 	known, err := OpenKnownSessions(t.Context(), conn,
 		WithKnownSessionReplicas(1),

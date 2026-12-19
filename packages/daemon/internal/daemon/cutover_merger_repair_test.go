@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -518,7 +519,7 @@ type cutoverRig struct {
 	// daemon is the running boot, and logs is its log alone, so each boot's records are read
 	// apart.
 	daemon *daemon
-	logs   *syncBuffer
+	logs   *logtest.Buffer
 	// a, g, e, d, op, b, n, c, te and s are the ten issues of the doc comment, A, G, E, D, O, B,
 	// N, C, T and S (te, since t names the test), and child is d's open child.
 	a, g, e, d, op, b, n, c, te, s cutoverIssue
@@ -934,7 +935,7 @@ func (r *cutoverRig) startOrOweMark(t *testing.T) bool {
 // its records are in that log by then. A failed test prints the end of the log of each boot.
 func (r *cutoverRig) boot(t *testing.T) {
 	t.Helper()
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	r.logs = logs
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -1379,7 +1380,7 @@ func (r *cutoverRig) github(t *testing.T) string {
 }
 
 // cutoverLogged is every record of a boot's log whose message starts with prefix, oldest first.
-func cutoverLogged(t *testing.T, logs *syncBuffer, prefix string) []map[string]any {
+func cutoverLogged(t *testing.T, logs *logtest.Buffer, prefix string) []map[string]any {
 	t.Helper()
 	return slices.DeleteFunc(loggedLines(t, logs.String(), prefix), func(entry map[string]any) bool {
 		msg, _ := entry["msg"].(string)

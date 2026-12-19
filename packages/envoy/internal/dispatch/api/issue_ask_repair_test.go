@@ -264,9 +264,9 @@ func repairNow(t *testing.T, f repairFixture) IssueAskRepair {
 }
 
 // captureLogs records what the default logger writes until the test ends.
-func captureLogs(t *testing.T) *storetest.LockedLog {
+func captureLogs(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	logs := &storetest.LockedLog{}
+	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	return logs
 }

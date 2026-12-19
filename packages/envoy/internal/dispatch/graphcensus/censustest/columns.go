@@ -1,9 +1,9 @@
 // Package censustest holds the columns of each table that projects the node and tuple store that
 // the store states (ProjectedColumns). Graphcensus's
-// TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds holds the list to the census, so a
-// column the census compares cannot be left out of it. It is an ordinary package rather than a
-// _test.go file because Go cannot share test-only code across packages, and it imports nothing
-// of graphcensus, so graphcensus's own tests can import it.
+// TestEveryColumnTheCensusComparesIsOneTheStoreStates holds the list to the census, so a column
+// the census compares cannot be left out of it. It is an ordinary package rather than a _test.go
+// file because Go cannot share test-only code across packages, and it imports nothing of
+// graphcensus, so graphcensus's own tests can import it.
 package censustest
 
 // ProjectedColumns are the columns of each projected table that the store states, each with
@@ -23,7 +23,7 @@ package censustest
 // those writers build tuples from values and name no column a test could read. The census reads
 // the same columns to hold each projection against the store (the row sides of graphcensus's
 // projections), and every column of a projected table it reads must stand here (graphcensus's
-// TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds), so a column the census compares
+// TestEveryColumnTheCensusComparesIsOneTheStoreStates), so a column the census compares
 // cannot be left out of this list.
 var ProjectedColumns = map[string]map[string]string{
 	"comments": {

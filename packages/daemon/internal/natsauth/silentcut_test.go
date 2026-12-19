@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testnkeys"
 
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
@@ -42,7 +43,7 @@ func TestAHubThatStopsAnsweringIsNoticedWithinSeconds(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var out lockedBuffer
+			var out logtest.Buffer
 			conn, err := tc.connect(t, fakeServer(t, ""),
 				natsauth.LogEvents(slog.New(slog.NewTextHandler(&out, nil))), natsauth.ReconnectForever())
 			if err != nil {

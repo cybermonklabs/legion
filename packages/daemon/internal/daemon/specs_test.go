@@ -756,7 +756,7 @@ func TestTheControllersLaunchRunsOnTheHarnessItsRoleResolvesTo(t *testing.T) {
 }
 
 // A repository that cannot be read refuses the launch, naming the issue.
-func TestAWorkerLaunchIsOnItsIssuesRecordedRepository(t *testing.T) {
+func TestAWorkerLaunchWhoseRepositoryCannotBeReadIsRefused(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {

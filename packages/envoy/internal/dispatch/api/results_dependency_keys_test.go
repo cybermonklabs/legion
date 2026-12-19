@@ -216,14 +216,14 @@ func rowOf(route string, r *http.Request) (string, string) {
 	return "", route + " " + r.URL.Path
 }
 
-// TestEveryGitHubRouteOfTheResultsReadHasAKeyRow is a writer's full read of the fixture
+// TestAResultsReadAsksAColdGrantOnce is a writer's full read of the fixture
 // newKeyedFixture builds, with the installation's grant cold. The grant is asked only where the
 // grant cache is cold while the repository's installation is still cached and its token has
 // lapsed: the stand-in mints tokens that lapse at once, and the test lets the grant go cold by a
 // mint GitHub refuses for another repository, which forgets that repository and the grant alone
 // (githubapp.Client.token), before the read. That read asks the grant once, however many tokens
 // it mints.
-func TestEveryGitHubRouteOfTheResultsReadHasAKeyRow(t *testing.T) {
+func TestAResultsReadAsksAColdGrantOnce(t *testing.T) {
 	t.Parallel()
 	fixture := newKeyedFixture(t, true)
 	fixture.coldGrant(t)

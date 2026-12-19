@@ -1259,7 +1259,7 @@ func TestARunningLifecycleRowLogsEachRowHeldBehindItOnceItHasWaitedLong(t *testi
 		{name: "a row a pause held, due an hour before the running row began", due: time.Hour},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var logged syncBuffer
+			var logged logtest.Buffer
 			tree := startLaneTree(t, slog.New(slog.NewJSONHandler(&logged, nil)))
 			tree.holdArchitectStart(t)
 			implementer := tree.start(t, claim.RoleImplementer)

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testport"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -119,7 +120,7 @@ type startsRig struct {
 	sup     *supervisor
 	rt      *fake.Runtime
 	trees   *store.Store
-	logs    *syncBuffer
+	logs    *logtest.Buffer
 	clock   time.Time
 }
 
@@ -129,7 +130,7 @@ func newStartsRig(t *testing.T, steps []record.DesignStep, gate *record.DesignGa
 	records := record.NewStore()
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	r := &startsRig{t: t, ctx: context.Background(), pool: pool, records: records, client: &startsDispatch{}, sup: sup, rt: rt,
-		trees: outboxTreeStore(t, pool, startsRoot), logs: &syncBuffer{}, clock: time.Now().UTC()}
+		trees: outboxTreeStore(t, pool, startsRoot), logs: &logtest.Buffer{}, clock: time.Now().UTC()}
 	r.client.answers(startsStanding())
 	r.runner = &outbox{log: jsonLogger(r.logs), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, dispatch: r.client,
 		trees: r.trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), gatedSteps: steps, notices: &holderPublisher{},

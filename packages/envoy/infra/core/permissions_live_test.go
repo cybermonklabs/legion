@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testnkeys"
 )
 
@@ -586,7 +587,7 @@ type healthReading struct {
 	status int
 	body   string
 	err    error
-	output *cmdtest.LockedBuffer
+	output *logtest.Buffer
 }
 
 func (r healthReading) String() string {
@@ -620,7 +621,7 @@ func requireHealthy(t *testing.T, process *cmdtest.Process, port int, healthy fu
 // after the wait's last read.
 func requireFailedExitNeverHealthy(t *testing.T, process *cmdtest.Process, port int) {
 	t.Helper()
-	testwait.Until(t, "the listener to exit without answering healthy on /healthz", func() (*cmdtest.LockedBuffer, bool) {
+	testwait.Until(t, "the listener to exit without answering healthy on /healthz", func() (*logtest.Buffer, bool) {
 		select {
 		case <-process.Exited:
 			return process.Output, true

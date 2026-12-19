@@ -24,6 +24,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testtmp"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -288,7 +289,7 @@ type controllerSandboxRig struct {
 	legion string
 	agent  []string
 	// logs is the daemon's log and its runtime's, every boot's.
-	logs *syncBuffer
+	logs *logtest.Buffer
 	d    *daemon
 	// apiSocket and streamSocket are the rig's descriptors of the listening sockets on cfg's port
 	// and worker_stream_port, held from the rig's start until the test ends; every boot serves on
@@ -360,7 +361,7 @@ func newControllerSandboxRig(t *testing.T, first controllerSandboxSetting) *cont
 	// longest of those is a die file of a generation number at its widest.
 	tools := testtmp.Dir(t, "die-18446744073709551615")
 	r := &controllerSandboxRig{t: t, cfg: cfg, token: token, name: sandbox.SandboxName(token), project: project,
-		kube: kube, legion: controllerSandboxLegionTool(t, tools), agent: idleRigAgentTool(t, tools), logs: &syncBuffer{},
+		kube: kube, legion: controllerSandboxLegionTool(t, tools), agent: idleRigAgentTool(t, tools), logs: &logtest.Buffer{},
 		apiSocket: apiSocket, streamSocket: streamSocket}
 	r.pods = newControllerSandboxPods(t, kube, tools, cfg.DaemonURL, pool, k.SessionStore.Database,
 		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {

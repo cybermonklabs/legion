@@ -8,6 +8,8 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -150,7 +152,7 @@ func TestRankProjectFiltersKeepAnIssueOnlyDurablesPosition(t *testing.T) {
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
 	ctx := testwait.Context(t)
-	spec := consumerSpec(&lockedBuffer{})
+	spec := consumerSpec(&logtest.Buffer{})
 	name := dispatchConsumerName(spec.Project)
 	old, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
 		Durable: name, FilterSubject: "notifications.dispatch.issue.>",

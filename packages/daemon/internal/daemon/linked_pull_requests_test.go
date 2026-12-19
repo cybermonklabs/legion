@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -284,7 +285,7 @@ type linkedRig struct {
 	pool     *store.Pool
 	github   *linkedGitHub
 	dispatch *linkDetails
-	logs     *syncBuffer
+	logs     *logtest.Buffer
 	clock    *heldClock
 	mu       sync.Mutex
 	heard    [][]ghrepo.Repository
@@ -294,7 +295,7 @@ type linkedRig struct {
 // configuration each of tune changes in turn.
 func newLinkedRig(t *testing.T, pool *store.Pool, github *linkedGitHub, tune ...func(*workflow.Config)) *linkedRig {
 	t.Helper()
-	rig := &linkedRig{pool: pool, github: github, dispatch: newLinkDetails(t), logs: &syncBuffer{}, clock: microClock()}
+	rig := &linkedRig{pool: pool, github: github, dispatch: newLinkDetails(t), logs: &logtest.Buffer{}, clock: microClock()}
 	log := slog.New(slog.NewJSONHandler(rig.logs, nil))
 	repos := newRepositories("CAPTURE", ghrepo.Renames{})
 	w := &workflowRuntime{

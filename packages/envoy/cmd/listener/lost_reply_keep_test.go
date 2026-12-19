@@ -9,11 +9,11 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // A keep whose acknowledgement the connection's drop lost, the copy itself stored, answers that
@@ -39,7 +39,7 @@ func TestAKeepWhoseAckTheDropLostAnswersTheStoredCopyAsKept(t *testing.T) {
 	t.Cleanup(client.Close)
 	const role = "lost-keep-role"
 	subject := bus.KeptRoleSubject(role)
-	cfg := listenerDeliveryHandlerConfig{client: client, logger: logging.NewWithWriter("test", &cmdtest.LockedBuffer{}), now: time.Now}
+	cfg := listenerDeliveryHandlerConfig{client: client, logger: logging.NewWithWriter("test", &logtest.Buffer{}), now: time.Now}
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "lost-keep-00")
 
 	held := hold.Hold(subject)

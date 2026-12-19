@@ -25,9 +25,6 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// syncWriter is a stderr a renew loop running on its own goroutine writes and a test reads.
-type syncWriter = logtest.Buffer
-
 // renewStart is where the fake clock of each renewLoop test stands until the test moves it.
 var renewStart = time.Date(2026, time.December, 3, 9, 0, 0, 0, time.UTC)
 
@@ -407,7 +404,7 @@ func TestRenewNeverSendsABlankLaterToken(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	result := make(chan int, 1)
-	var stderr syncWriter
+	var stderr logtest.Buffer
 	go func() {
 		result <- renewLoop(ctx, client, signer, enrollmentID, tokenFile, leasetime.Production(), &stderr, fake)
 	}()
@@ -503,7 +500,7 @@ func TestRenewTestSecondRefusedInOrdinaryBuildAndScalesBackoff(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		result := make(chan int, 1)
-		var stderr syncWriter
+		var stderr logtest.Buffer
 		go func() {
 			result <- renewLoop(ctx, client, signer, enrollmentID, "", leasetime.Production().Scale(unit), &stderr, fake)
 		}()

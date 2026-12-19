@@ -1189,12 +1189,9 @@ func TestWorkspaceInitReportsAnUnavailableProvisioningToken(t *testing.T) {
 type initProcess struct {
 	cmd    *exec.Cmd
 	lines  chan string
-	stderr lockedBuffer
+	stderr logtest.Buffer
 	waited bool
 }
-
-// lockedBuffer is a process's stderr, readable while the process still writes it.
-type lockedBuffer = logtest.Buffer
 
 // start runs workspace-init for issue as a separate process whose jj invocations carry tag, in
 // its own process group so a test can kill it with whatever it spawned.

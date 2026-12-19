@@ -132,6 +132,30 @@ var (
 	reusing = pool{mode: "transaction", lifetime: 3600, size: 1}
 )
 
+// modeFailure is what is wrong with the pool dsn names as a stand-in for the session database's
+// pool, "" for nothing: a client sets search_path in one statement and reads it in the next, and
+// in transaction mode with server_lifetime 0 the next statement gets a server session of its own,
+// with the default, where session mode, or a server connection kept, reads the change.
+func modeFailure(ctx context.Context, dsn string) string {
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		return fmt.Sprintf("the client cannot connect: %v", err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	if _, err := conn.Exec(ctx, "SET search_path = pg_catalog"); err != nil {
+		return fmt.Sprintf("the client cannot set search_path: %v", err)
+	}
+	var path string
+	if err := conn.QueryRow(ctx, readSearchPath).Scan(&path); err != nil {
+		return fmt.Sprintf("the client cannot read search_path: %v", err)
+	}
+	if path == "pg_catalog" {
+		return "the next statement read the search_path the one before it set, so the pool kept the server session from one " +
+			"transaction to the next: it is not in transaction mode with server_lifetime 0"
+	}
+	return ""
+}
+
 // leaveSetting has a client of the reusing pool dsn names leave search_path = public on the server
 // session, outside any transaction, as an unpinned client of the same login can, and answers what
 // is wrong with the leg, "" for nothing: a second client must get the same server backend and read
@@ -396,8 +420,9 @@ func awaitConnection(t *testing.T, docker, name, what, address string) {
 // TestNoStatementRunsOutsideTheHelper holds every statement to that helper, so this read covers
 // each. It runs through two pools: fresh, with server_lifetime 0, the strictest stand-in; and
 // reusing, which keeps one server connection, after a client of the same login left search_path =
-// public on its session. leaveSetting verifies that the reusing pool hands the first client's
-// server session, with its setting, to the second.
+// public on its session. modeFailure verifies that the fresh pool is in transaction mode with
+// server_lifetime 0, so it is the pool its leg says it is, and leaveSetting verifies that the
+// reusing pool hands the first client's server session, with its setting, to the second.
 //
 // The test starts the pools itself with docker (poolInFrontOf). A pod has no docker, so in a pod the
 // test skips, saying so, and its pooled legs run in CI, in ompsessions_test on a test-x86_64 leg of
@@ -414,6 +439,9 @@ func TestEveryPoolPinsItsSearchPath(t *testing.T) {
 	ctx := context.Background()
 	throughFresh, throughReusing := poolInFrontOf(t, docker, direct, fresh), poolInFrontOf(t, docker, direct, reusing)
 
+	if failure := modeFailure(ctx, throughFresh); failure != "" {
+		t.Fatalf("the fresh pool: %s", failure)
+	}
 	if failure := leaveSetting(ctx, throughReusing); failure != "" {
 		t.Fatalf("the reusing pool: %s", failure)
 	}

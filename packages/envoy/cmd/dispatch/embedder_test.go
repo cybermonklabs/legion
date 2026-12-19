@@ -183,9 +183,9 @@ func TestResolveBootConfigRefusesEveryEmbedderShapeItCannotUse(t *testing.T) {
 	}
 }
 
-// A deployment that sets nothing new boots Bedrock exactly as before: with no AWS region, meaning
-// search is off with the warning it always logged, never a refusal; with one, the Bedrock client.
-func TestNewEmbedderBuildsBedrockWhenNothingNewIsSet(t *testing.T) {
+// A deployment that sets nothing new has meaning search off while no AWS region is set, with a
+// warning and never a refusal, and once one is set newEmbedder builds an embedder and logs nothing.
+func TestNewEmbedderWithNothingNewSetFollowsTheAWSRegion(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault); and it sets
 	// environment variables for the whole process.
 	boot := resolveWith(t, nil)
@@ -216,8 +216,8 @@ func TestNewEmbedderBuildsBedrockWhenNothingNewIsSet(t *testing.T) {
 	}
 }
 
-// Either Azure credential builds the Azure client, named by the endpoint's host and the
-// deployment, and logs one line naming the place and the identity, never the key.
+// Either Azure credential builds the Azure client, with two thirds of the quota for background
+// work, and logs one line naming the place and the credential, never the key.
 func TestNewEmbedderBuildsAzureFromEitherCredential(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	for credential, env := range map[string]map[string]string{

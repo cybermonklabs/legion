@@ -5,7 +5,6 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 
 - A test that captures a log takes `Buffer` from `packages/envoy/logtest`, shared by both Go modules beside the default-logger swap and `Lines`, the logged lines holding a substring.
   `Reset` clears its current text and unfinished line; `Stream` keeps its complete-line history since creation.
-  `packages/envoy/internal/cmdtest`'s `LockedBuffer` and `storetest`'s `LockedLog` are both aliases of it, so either name reaches the same body.
   It is a mutex around a byte sink and nothing else: a type that needs a reader of its own embeds it and keeps that reader, and a writer that is no log sink — an `http.ResponseWriter`, a TCP relay, a writer that gates what it passes on — keeps its own body.
 
 - A bounded wait is the module's `internal/testwait`.

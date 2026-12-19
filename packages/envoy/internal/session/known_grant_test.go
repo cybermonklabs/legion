@@ -59,7 +59,7 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 		t.Fatalf("the open while NATS reconnects failed with %v, want bus.ErrReconnecting", err)
 	}
 
-	logs := &lockedWriter{}
+	logs := &logtest.Buffer{}
 	known, err := OpenKnownSessions(t.Context(), client.Conn,
 		WithKnownSessionReplicas(1),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
@@ -90,7 +90,7 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	}
 	bustest.Fixture(conn)
 	t.Cleanup(conn.Close)
-	logs := &lockedWriter{}
+	logs := &logtest.Buffer{}
 	logged := logs.String
 
 	started := time.Now()
@@ -142,7 +142,7 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	grant.Grant(t, knownBucketGrant()...)
 
 	// The reading is the store's log, so a give-up prints what the store said of its bucket.
-	testwait.Until(t, "the store to open its bucket by an attempt of its own once the grant arrived, with no restart", func() (*lockedWriter, bool) {
+	testwait.Until(t, "the store to open its bucket by an attempt of its own once the grant arrived, with no restart", func() (*logtest.Buffer, bool) {
 		return logs, known.Opened()
 	})
 	// Opened is the watcher's first pass delivered, and the line is written by the goroutine that

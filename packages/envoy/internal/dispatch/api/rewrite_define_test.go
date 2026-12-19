@@ -594,7 +594,7 @@ func (rig *rewriteRig) runRow(id string) rewriteRun {
 
 // awaitRunRecord waits for the run record (modelrun.Log) of the Rewrite run run among the lines
 // logged holds, which a run writes once, when it ends, and answers it.
-func awaitRunRecord(t *testing.T, logged *logBuffer, run string) map[string]string {
+func awaitRunRecord(t *testing.T, logged *logtest.Buffer, run string) map[string]string {
 	t.Helper()
 	var found map[string]string
 	pollUntil(t, 30*time.Second, "the run record of rewrite run "+run, func() bool {
@@ -2982,7 +2982,7 @@ var runRecordPattern = regexp.MustCompile(`(\w+)=("(?:[^"\\]|\\.)*"|\S*)`)
 
 // runRecords are the run records (modelrun.Log) of aid among the lines logged holds, each as its
 // key=value pairs, quoted values unquoted.
-func runRecords(t *testing.T, logged *logBuffer, aid string) []map[string]string {
+func runRecords(t *testing.T, logged *logtest.Buffer, aid string) []map[string]string {
 	t.Helper()
 	var records []map[string]string
 	for line := range strings.Lines(logged.String()) {

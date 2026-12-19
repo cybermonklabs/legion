@@ -3974,7 +3974,7 @@ type listenerDeliveryHarness struct {
 	handler      natsgo.MsgHandler
 	coreHandler  natsgo.MsgHandler
 	// logs captures every listener log line the harness's delivery handlers write.
-	logs *cmdtest.LockedBuffer
+	logs *logtest.Buffer
 	// config is the handler configuration the harness built; a test copies it,
 	// overrides one seam (forwardRole), and builds its own handler from the copy.
 	config listenerDeliveryHandlerConfig
@@ -4044,7 +4044,7 @@ func newListenerDeliveryHarnessAt(t *testing.T, client *bus.Client, now func() t
 	t.Cleanup(dedupeCache.Stop)
 	t.Cleanup(attemptCache.Stop)
 	met := metrics.New()
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("listener log:\n%s", logs.String())
@@ -5279,7 +5279,7 @@ func TestRunSelfHealthMonitor_LeavesAMissingRoleBucketToTheOperator(t *testing.T
 
 	missing := &missingBuckets{}
 	caches := listenerCaches(registry, nil, nil, missing)[:2]
-	logger := logging.NewWithWriter("test", &cmdtest.LockedBuffer{})
+	logger := logging.NewWithWriter("test", &logtest.Buffer{})
 	var rebuilds, probes atomic.Int32
 	var last atomic.Pointer[error]
 	clk := clocktest.New(time.Now())

@@ -2874,12 +2874,10 @@ func assertInterestMissing(t *testing.T, reg *Registry, sessionID string) {
 // it writes: Open takes the logger through WithLogger, and a registry built without Open
 // (coldRegistry) in its log field, which WithLogger fills and Registry.logger reads. The test reads
 // the buffer, and the process's default logger stays as it was, so the test runs beside the others.
-func ownLogs() (*lockedBuffer, *slog.Logger) {
-	logs := &lockedBuffer{}
+func ownLogs() (*logtest.Buffer, *slog.Logger) {
+	logs := &logtest.Buffer{}
 	return logs, slog.New(slog.NewTextHandler(logs, nil))
 }
-
-type lockedBuffer = logtest.Buffer
 
 // A soft claim's write over no claim is conditional, and the claim that beat it to the key was
 // this very process's own concurrent claim: the role is held by the process that asked for it, so

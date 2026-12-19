@@ -14,6 +14,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -116,7 +118,7 @@ func TestABuildWritesTheSlotOfAClaimWhoseRoleNamesNoAppAsOneNoClaimRunsIn(t *tes
 	first, second := "first", "second"
 	tokens := generationTokens{refusingOwnerTokens: refusingOwnerTokens{refuse: new(atomic.Bool)}}
 	tokens.lease.Store(&first)
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	g := newRig(t, nil,
 		withOptions(func(o *Options) {
 			o.RoleApps.Deployed = appauth.DeploymentApps{"critic": appauth.Review}
@@ -333,7 +335,7 @@ func TestALauncherOfADroppedRoleCanReconnectAndStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	loc := g.spawn(testSpec(t, token, checker, testTree))
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	restarted := secondRuntime(t, g, func(o *Options) {
 		*o = g.opts
 		o.RoleApps.Deployed = appauth.DeploymentApps{"critic": appauth.Review}
@@ -680,7 +682,7 @@ func TestTheRefreshPassesOverADroppedRolesClaimAndRefreshesAPlanAgentsClaim(t *t
 		}
 	}
 
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	restarted := secondRuntime(t, g, func(o *Options) {
 		*o = g.opts
 		o.RoleApps.Deployed = appauth.DeploymentApps{"critic": appauth.Review}

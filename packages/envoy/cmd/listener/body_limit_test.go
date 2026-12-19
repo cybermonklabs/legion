@@ -19,13 +19,13 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The limits the listener reads a request body to: the one every /v1 route reads to (apiBodyLimit),
@@ -46,7 +46,7 @@ type bodyLimitRig struct {
 	v1           *http.ServeMux
 	webhooks     http.Handler
 	webhookPaths []string
-	logs         *cmdtest.LockedBuffer
+	logs         *logtest.Buffer
 	requestID    int
 }
 
@@ -70,7 +70,7 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 		t.Fatalf("open the CI store: %v", err)
 	}
 	t.Cleanup(ciStore.StopWatch)
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	v1 := http.NewServeMux()
 	consumers := setupSessionConsumers(t, client)
 	consumers.clock = fake

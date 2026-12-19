@@ -25,6 +25,7 @@ import (
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testport"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -445,7 +446,7 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 	name := SandboxName(workerToken)
 	labels := claimLabels(claim.RoleTester)
 	// logged is the configuration edits make, with the runtime logging at info and above to log.
-	logged := func(log *logBuffer, edits ...func(*Options)) func(*Options) {
+	logged := func(log *logtest.Buffer, edits ...func(*Options)) func(*Options) {
 		return func(o *Options) {
 			for _, edit := range edits {
 				edit(o)
@@ -466,7 +467,7 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 	// and otherwise no template and an ephemeral disk of the pod's own. The new Sandbox names oldPod
 	// as displaced, and the one line the replacement logged names the issue, the old Sandbox, its
 	// claim and reason.
-	remade := func(t *testing.T, g *rig, next runtime.Locator, old types.UID, oldPod string, kept bool, log *logBuffer, reason sandboxReplacement) {
+	remade := func(t *testing.T, g *rig, next runtime.Locator, old types.UID, oldPod string, kept bool, log *logtest.Buffer, reason sandboxReplacement) {
 		t.Helper()
 		if made := sandboxRemakes(g, name); !slices.Equal(made, []string{"delete", "create"}) {
 			t.Fatalf("the launch wrote %v of the issue's Sandbox, want it deleted and then created", made)
@@ -520,7 +521,7 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 	}
 
 	t.Run("a: the round took the pod, and the launch now keeps a volume", func(t *testing.T) {
-		log := &logBuffer{}
+		log := &logtest.Buffer{}
 		g := newRig(t, nil, withOptions(sandboxBlock(SandboxMicroVM)))
 		loc := g.spawn(workerSpec(t))
 		s := g.sandbox(name)
@@ -534,7 +535,7 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 	})
 
 	t.Run("b: the round took the pod, and the launch now keeps none", func(t *testing.T) {
-		log := &logBuffer{}
+		log := &logtest.Buffer{}
 		g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)))
 		loc := g.spawn(workerSpec(t))
 		s := g.sandbox(name)
@@ -568,7 +569,7 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 		},
 	} {
 		t.Run(row, func(t *testing.T) {
-			log := &logBuffer{}
+			log := &logtest.Buffer{}
 			g := newRig(t, []k8sruntime.Object{
 				tc.template(t, sandboxObject(t, name, "uid-sandbox-other", modeRunning, labels)),
 				podObject(name, "uid-pod-old", "uid-sandbox-other", labels, runningStatus()),
@@ -612,7 +613,7 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 	}
 
 	t.Run("e: a live pod of the other disk shape, replaced for a moved address", func(t *testing.T) {
-		log := &logBuffer{}
+		log := &logtest.Buffer{}
 		g := newRig(t, nil, withOptions(sandboxBlock(SandboxMicroVM)))
 		loc := g.spawn(workerSpec(t))
 		old := g.sandbox(name).UID

@@ -22,19 +22,16 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// lockedBuffer is a log sink a handler's goroutines may write while the test reads it.
-type lockedBuffer = logtest.Buffer
-
 // capture sends the default logger's lines to a buffer for the test's lifetime.
-func capture(t *testing.T) *lockedBuffer {
+func capture(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	logged := &lockedBuffer{}
+	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
 	return logged
 }
 
 // line is the one access-log line logged holds.
-func line(t *testing.T, logged *lockedBuffer) string {
+func line(t *testing.T, logged *logtest.Buffer) string {
 	t.Helper()
 	lines := accesslogtest.Lines(logged.String())
 	if len(lines) != 1 {
@@ -222,7 +219,7 @@ func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
 		{"a dependency's failure", errors.New("the store answered 500"), false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			logged := &lockedBuffer{}
+			logged := &logtest.Buffer{}
 			logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
 			ended, closeClient := context.WithCancel(context.Background())
 			closeClient()

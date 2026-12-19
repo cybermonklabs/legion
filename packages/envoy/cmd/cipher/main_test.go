@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testtmp"
 )
 
@@ -1218,7 +1219,7 @@ func TestReleasedValuesReachTheChildAsTheBrokerSentThem(t *testing.T) {
 // err, the error its Wait returned, set before exited closes.
 type call struct {
 	cmd            *exec.Cmd
-	stdout, stderr *cmdtest.LockedBuffer
+	stdout, stderr *logtest.Buffer
 	exited         chan struct{}
 	err            error
 }
@@ -1227,7 +1228,7 @@ type call struct {
 // it is still running, taking that exit through the shared wait (testwait.Receive).
 func startCall(t *testing.T, cmd *exec.Cmd) *call {
 	t.Helper()
-	c := &call{cmd: cmd, stdout: &cmdtest.LockedBuffer{}, stderr: &cmdtest.LockedBuffer{}, exited: make(chan struct{})}
+	c := &call{cmd: cmd, stdout: &logtest.Buffer{}, stderr: &logtest.Buffer{}, exited: make(chan struct{})}
 	cmd.Stdout, cmd.Stderr = c.stdout, c.stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start %s: %v", cmd.Path, err)

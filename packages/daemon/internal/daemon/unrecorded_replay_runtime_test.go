@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -233,7 +234,7 @@ func TestRuntimeABootLeavesOutAPullRequestAKeptReviewHoldsBack(t *testing.T) {
 // pool, with the daemon's clock under the test's control (set) and the consumers' log (log).
 type boundRig struct {
 	consumers *intake.Consumers
-	log       syncBuffer
+	log       logtest.Buffer
 	mu        sync.Mutex
 	now       time.Time
 }

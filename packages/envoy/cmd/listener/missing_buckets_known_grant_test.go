@@ -15,11 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testnkeys"
 )
 
@@ -60,7 +60,7 @@ func TestTheMonitorLeavesTheKnownSessionBucketToAStoreThatCannotReadIt(t *testin
 		t.Fatalf("read the monitor connection's id: %v", err)
 	}
 	refused := func() int { return refusedKnownReads(grant, cid) }
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	logger := logging.NewWithWriter("test-machine", logs)
 	copied := listenerCopiedBuckets(false)
 	missing := &missingBuckets{}
@@ -145,7 +145,7 @@ func TestAStartGoesOnAtOnceOverAKnownSessionBucketTheServerRefuses(t *testing.T)
 	grant.Grant(t, grantBeforeKnownSessions()...)
 	missing := &missingBuckets{}
 	began := time.Now()
-	if err := awaitCopiedBuckets(context.Background(), logging.NewWithWriter("test-machine", &cmdtest.LockedBuffer{}), js, copied, missing); err != nil {
+	if err := awaitCopiedBuckets(context.Background(), logging.NewWithWriter("test-machine", &logtest.Buffer{}), js, copied, missing); err != nil {
 		t.Fatalf("the wait: %v", err)
 	}
 	within := 2 * time.Second
@@ -231,7 +231,7 @@ func TestAStartIsNotHeldByASlowKnownSessionRead(t *testing.T) {
 	missing := &missingBuckets{}
 	done := make(chan error, 1)
 	go func() {
-		done <- awaitCopiedBuckets(context.Background(), logging.NewWithWriter("test-machine", &cmdtest.LockedBuffer{}), js, listenerCopiedBuckets(false), missing)
+		done <- awaitCopiedBuckets(context.Background(), logging.NewWithWriter("test-machine", &logtest.Buffer{}), js, listenerCopiedBuckets(false), missing)
 	}()
 	within := 3*slowRead + 2*bucketWaitInterval
 	select {
@@ -281,7 +281,7 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	// The keeper ticks on a fake of its own, which no other timer shares, so the wait for its next
 	// tick's arm returns only once the pass the last move fired has ended.
 	keeps := clocktest.New(start)
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	logger := logging.NewWithWriter("test-machine", logs)
 	client, err := bus.ConnectOwningStream([]string{server.URL()},
 		bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithReplicas(3),
@@ -470,7 +470,7 @@ func TestAStartWaitsThroughARequiredBucketGrantBackoff(t *testing.T) {
 	grant := testnats.StartNkeyGranted(t, public, ">")
 	start := time.Now()
 	fake := clocktest.New(start)
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	logger := logging.NewWithWriter("test-machine", logs)
 	client, err := bus.Connect([]string{grant.URL}, bus.WithEnvironment(testnats.SeedOnly(seed)),
 		bus.WithLogger(logger.Slog()), bus.WithReconnectErrClock(fake.Now))

@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -99,7 +101,7 @@ func TestARetriedTeardownOfAPodNoClaimOwnsRecordsWhatTheReleaseDid(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newIdleRig(t)
-			var logs syncBuffer
+			var logs logtest.Buffer
 			rig.runner.log = jsonLogger(&logs)
 			gone := func() {
 				rig.rt.mu.Lock()
@@ -233,7 +235,7 @@ func TestATeardownRetriedAfterItsRecordRecordsTheReleaseOnce(t *testing.T) {
 	} {
 		t.Run(release.name, func(t *testing.T) {
 			rig := newIdleRig(t)
-			var logs syncBuffer
+			var logs logtest.Buffer
 			rig.runner.log = jsonLogger(&logs)
 			faults := &clearFaults{outboxTrees: rig.st}
 			rig.runner.trees = faults

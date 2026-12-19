@@ -46,6 +46,7 @@ import (
 	"time"
 
 	publicgithubtest "github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -292,7 +293,7 @@ func (w *archWorld) startIssuer(client, secret, callback string) string {
 	writeProofFile(t, file, secret)
 	command := exec.Command(binary, "--code-flow", client+"="+file+"="+callback, "--sign-in-as", archPersonEmail, "--sign-in-group", archPersonGroup)
 	command.Dir, command.Env = dir, []string{"HOME=" + dir, "PATH=" + os.Getenv("PATH")}
-	output := &syncBuffer{}
+	output := &logtest.Buffer{}
 	command.Stdout, command.Stderr = output, output
 	if err := command.Start(); err != nil {
 		t.Fatalf("start dev-oidc-issuer: %v", err)

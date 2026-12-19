@@ -27,6 +27,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
@@ -685,7 +687,7 @@ func TestProbeImagePassesAnOhMyPiThatTakesSessionIDOrNoExchangeAudience(t *testi
 		{"an older image's OK line, with neither mark, and no exchange audience", withOptions(func(*Options) {}), lineBeforeTheOmpMarks, "", ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			logged := &lockedLog{}
+			logged := &logtest.Buffer{}
 			g := newProbeRig(t, nil, testCase.option, withOptions(func(o *Options) { o.Log = slogTo(logged) }))
 			g.succeeds(testCase.log + "\n")
 
@@ -759,7 +761,7 @@ func TestProbeImageRequiresResumeInCWDForAnOhMyPiDeployment(t *testing.T) {
 		{"no --resume-in-cwd and no requirement", resumeLine("omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagAbsent), bootprobe.OmpFlagAbsent, false},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			logged := &lockedLog{}
+			logged := &logtest.Buffer{}
 			g := newProbeRig(t, nil, withOptions(func(o *Options) { o.Log = slogTo(logged) }))
 			g.succeeds(testCase.log + "\n")
 			probe := probeOptionsToDeadline(t)
@@ -1114,7 +1116,7 @@ func TestProbeImageRetriesAPodTheKubeletFailed(t *testing.T) {
 func TestProbeImageRunsAnotherAttemptAfterAProbeThatExits75(t *testing.T) {
 	t.Parallel()
 	const noVerdict = "capability browser: not checked"
-	logged := &lockedLog{}
+	logged := &logtest.Buffer{}
 	g := newProbeRig(t, nil, withOptions(func(o *Options) { o.Log = slogTo(logged) }))
 	var pods atomic.Int32
 	g.finishes(func(p *corev1.Pod) {
@@ -1783,7 +1785,7 @@ func TestProbeImageRefusesAClaimThatIsNotThere(t *testing.T) {
 		{"the claim not bound yet, past the boot timeout", "0/1 nodes are available: pod has unbound immediate PersistentVolumeClaims. not found", testOptions().BootTimeout + time.Second, false},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			logged := &lockedLog{}
+			logged := &logtest.Buffer{}
 			g := newProbeRig(t, nil, withOptions(func(o *Options) {
 				o.Log = slogTo(logged)
 				o.Pod.Volumes = []corev1.Volume{team}
@@ -1984,7 +1986,7 @@ func TestProbeImageWaitsOnAProbePodThePoolCannotPlace(t *testing.T) {
 	// Not parallel: its within-the-boot-timeout row's 300 ms attempts must read the pod's phase before
 	// they run out, and other tests' load could delay that read past them.
 	t.Run("unschedulable past the boot timeout, then placed", func(t *testing.T) {
-		logged := &lockedLog{}
+		logged := &logtest.Buffer{}
 		g := newProbeRig(t, nil, withOptions(func(o *Options) { o.Log = slogTo(logged) }), withTestBootTimeout())
 		g.with(func() { g.log = okLine(3) + "\n" })
 		var pods atomic.Int32
@@ -2026,7 +2028,7 @@ func TestProbeImageWaitsOnAProbePodThePoolCannotPlace(t *testing.T) {
 	})
 
 	t.Run("unschedulable within the boot timeout waits to the budget", func(t *testing.T) {
-		logged := &lockedLog{}
+		logged := &logtest.Buffer{}
 		g := newProbeRig(t, nil, withOptions(func(o *Options) { o.Log = slogTo(logged) }), withTestBootTimeout())
 		g.finishes(unschedulable(testOptions().BootTimeout / 2))
 		p := probeOptions(t)
@@ -2075,7 +2077,7 @@ func TestProbeImagesCapacityStopNeedsTheBudgetToOutliveTheBootTimeout(t *testing
 	}
 
 	t.Run("a budget that outlives the boot timeout ends the attempt waiting on capacity", func(t *testing.T) {
-		logged := &lockedLog{}
+		logged := &logtest.Buffer{}
 		g := newProbeRig(t, nil, withOptions(func(o *Options) { o.Log = slogTo(logged); o.BootTimeout = bootTimeout }))
 		g.with(func() { g.log = okLine(3) + "\n" })
 		var pods atomic.Int32
@@ -2107,7 +2109,7 @@ func TestProbeImagesCapacityStopNeedsTheBudgetToOutliveTheBootTimeout(t *testing
 	})
 
 	t.Run("a budget below the boot timeout never sees the capacity wait", func(t *testing.T) {
-		logged := &lockedLog{}
+		logged := &logtest.Buffer{}
 		g := newProbeRig(t, nil, withOptions(func(o *Options) { o.Log = slogTo(logged); o.BootTimeout = bootTimeout }))
 		g.finishes(unschedulable(0))
 		// The pod ages out exactly as above, but the one attempt's budget has run out by then.

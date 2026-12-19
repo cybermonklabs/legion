@@ -32,6 +32,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -194,7 +195,7 @@ func randomSuffix(t *testing.T) string {
 
 // The daemon's worker stream listener resolves port 0 itself at bind time and ends up serving a
 // real, dialable address.
-func TestThePortsHandedToADaemonCannotBeTakenBeforeItBinds(t *testing.T) {
+func TestTheWorkerStreamServesTheDialablePortItBound(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
 	cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
@@ -489,7 +490,7 @@ func TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword(t *testing.T) {
 	cfg.PostgresDSN = secretDSN("127.0.0.1:1")
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.storeOpenRetry = &bootprobe.Retry{Initial: time.Millisecond, Max: time.Millisecond, Attempts: storeOpenRetry.Attempts}
-	var logs syncBuffer
+	var logs logtest.Buffer
 
 	refused := make(chan error, 1)
 	go func() {
@@ -598,7 +599,7 @@ func TestRunOpensItsStoreOnTheThirdAttemptAfterTwoResets(t *testing.T) {
 		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("the outage proxy's DSN does not parse")
 	}
-	var logs syncBuffer
+	var logs logtest.Buffer
 	startDaemonLogging(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}), slog.New(slog.NewJSONHandler(&logs, nil)))
 
 	waits := storeOpenWaits(t, logs.String())
@@ -634,7 +635,7 @@ func TestRunExitsAtOnceWhenPostgresRefusesThePassword(t *testing.T) {
 	address, connections := refusingPostgres(t, "28P01", `password authentication failed for user "legion"`)
 	cfg := testConfig(t)
 	cfg.PostgresDSN = secretDSN(address)
-	var logs syncBuffer
+	var logs logtest.Buffer
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	refused := make(chan error, 1)
@@ -678,7 +679,7 @@ func TestRunStopsAtOnceWhileItWaitsToOpenItsStore(t *testing.T) {
 	// The store the start would have recorded its boot in, which boots reads.
 	recorded := cfg
 	cfg.PostgresDSN = secretDSN("127.0.0.1:1")
-	var logs syncBuffer
+	var logs logtest.Buffer
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
@@ -970,7 +971,7 @@ func TestRunServesTheSocketItIsHandedAndLogsItsAddress(t *testing.T) {
 	// a daemon that bound it rather than serve the socket would be refused, and never answer.
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.listen = handed(inherited)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 
 	startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 
@@ -1473,7 +1474,7 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	if o.owedRest == 0 {
 		o.owedRest = testOwedPassRest
 	}
-	kept := &syncBuffer{}
+	kept := &logtest.Buffer{}
 	log = slog.New(slog.NewMultiHandler(log.Handler(), slog.NewJSONHandler(kept, nil)))
 	// Registered before the stop, so it runs after it.
 	t.Cleanup(func() {
@@ -2172,7 +2173,7 @@ func TestABootOverARecordWhoseInstallationReadFailsAnswersItsState(t *testing.T)
 	t.Parallel()
 	failure := errors.New("read whether the implement App is installed on acme/widgets failed (403)")
 	tokens := &workflowTokenRecorder{failing: map[string]error{"implement acme/widgets": failure}}
-	var logged syncBuffer
+	var logged logtest.Buffer
 	_, _, entry := bootOverALiveTree(t, "acme/widgets", tokens, repositoriesGitHub(t), slog.New(slog.NewJSONHandler(&logged, nil)))
 	want := "the implement App's installation on acme/widgets could not be read: " + failure.Error()
 	if entry.Apps != nil || entry.ReadError != want {
@@ -2201,7 +2202,7 @@ func TestABootOverARecordOnAMissingRepositoryServes(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 	}})
-	var logged syncBuffer
+	var logged logtest.Buffer
 	root, d, entry := bootOverALiveTree(t, "acme/gone", &workflowTokenRecorder{}, missing, slog.New(slog.NewJSONHandler(&logged, nil)))
 	if entry.Apps == nil || !entry.Apps.Implement || !entry.Apps.Review || !strings.HasPrefix(entry.ReadError, "the name and default branch of acme/gone could not be read: ") ||
 		!strings.Contains(entry.ReadError, "404") {
@@ -2244,7 +2245,7 @@ func TestNoBootWarningNamesTheTrailerSettingOrARename(t *testing.T) {
 	project.CommitIssueTrailerRepos = []ghrepo.Repository{ghrepo.MustParse("orbit/gadgets")}
 	cfg.Projects[cfg.Project] = project
 	cfg.RepositoryRenames = transferredLegion
-	var logged syncBuffer
+	var logged logtest.Buffer
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logged, nil)))
@@ -2279,7 +2280,7 @@ func TestABootWithNoLiveRecordSaysItServesNoRepository(t *testing.T) {
 	t.Parallel()
 	t.Run("no live record", func(t *testing.T) {
 		cfg := workflowConfig(t, workflowNATS(t))
-		var logged syncBuffer
+		var logged logtest.Buffer
 		o := fakeRuntime(fake.NewRuntime(), &built{})
 		o.workflowTokens = &workflowTokenRecorder{}
 		startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logged, nil)))
@@ -2293,7 +2294,7 @@ func TestABootWithNoLiveRecordSaysItServesNoRepository(t *testing.T) {
 	})
 
 	t.Run("one live record", func(t *testing.T) {
-		var logged syncBuffer
+		var logged logtest.Buffer
 		bootOverALiveTree(t, "acme/widgets", &workflowTokenRecorder{}, repositoriesGitHub(t), slog.New(slog.NewJSONHandler(&logged, nil)))
 		if lines := loggedLines(t, logged.String(), servesNoRepositoryLine); len(lines) != 0 {
 			t.Fatalf("lines saying %q = %v, want none: a live record names acme/widgets", servesNoRepositoryLine, lines)
@@ -2307,7 +2308,7 @@ func TestWorkflowBootLogsItsDependencyOrder(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
 	tokens := &workflowTokenRecorder{}
-	var logged syncBuffer
+	var logged logtest.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logged, nil))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)

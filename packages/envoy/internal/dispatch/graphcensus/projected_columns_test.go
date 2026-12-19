@@ -37,7 +37,7 @@ var unaliasedTableWords = []string{
 	"left", "limit", "natural", "offset", "on", "order", "right", "union", "using", "where", "window",
 }
 
-// TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds holds censustest.ProjectedColumns,
+// TestEveryColumnTheCensusComparesIsOneTheStoreStates holds censustest.ProjectedColumns,
 // the list of the columns the store states, to the census. A kind's row side is read through its
 // rows, the names it binds (projection.names) and its past-bound count, and those statements are
 // the census's only reads of the tables that project the store, so every column of a projected
@@ -45,7 +45,7 @@ var unaliasedTableWords = []string{
 // states, which the list must name for that table. It fails too on a projected table the census
 // reads no column of, since a reading that finds nothing proves nothing. It reads the census's
 // statements as text, and no database.
-func TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds(t *testing.T) {
+func TestEveryColumnTheCensusComparesIsOneTheStoreStates(t *testing.T) {
 	// compared is each column the census reads, by its table, with the kinds whose row sides read it.
 	compared := map[string]map[string][]string{}
 	statements := 0

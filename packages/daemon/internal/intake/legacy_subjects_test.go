@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -109,7 +111,7 @@ func TestTheDispatchDurableReadsBothFormsAndRefusesANameInNeither(t *testing.T) 
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec := consumerSpec(logs)
 	var elapsed atomic.Int64
 	opened := time.Date(2026, 11, 16, 3, 0, 0, 0, time.UTC)
@@ -183,7 +185,7 @@ func TestTheSecondCopyOfAnAppliedIssueEventTakesNoFactTurnOrLock(t *testing.T) {
 	createWrites(t, raw)
 	pool := store.NewPool(raw)
 	js, stream := testJetStream(t)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec := consumerSpec(logs)
 	// A hang guard, not the subject: a copy delivered again while it is handled is prepared
 	// again, which would miscount the row, so the window is what is left of the test binary's
@@ -263,7 +265,7 @@ func TestTheSecondCopyOfAnAppliedIssueEventTakesNoFactTurnOrLock(t *testing.T) {
 }
 
 // requireLogLine fails the test unless one line of logs holds every one of terms.
-func requireLogLine(t *testing.T, logs *lockedBuffer, terms ...string) {
+func requireLogLine(t *testing.T, logs *logtest.Buffer, terms ...string) {
 	t.Helper()
 	if logLine(logs.String(), terms...) == "" {
 		t.Fatalf("no log line holds %q:\n%s", terms, logs)

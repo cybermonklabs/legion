@@ -24,8 +24,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // TestMachineLoginPrintsItsCodeAgainstASlowBroker runs `machine login` in process through a real
@@ -83,7 +83,7 @@ func TestMachineLoginPrintsItsCodeAgainstASlowBroker(t *testing.T) {
 	start := time.Now()
 	calls := clocktest.New(start)
 	h := serveLoginHelper(t, broker.URL, "ada@example.com", deviceInterval, nil, func(srv *helper.Server) { srv.Clock = calls })
-	var stdout, stderr cmdtest.LockedBuffer
+	var stdout, stderr logtest.Buffer
 	var exit int
 	// done closes once cmdMachineLogin returns, and stays nil until the command starts. Cleanups
 	// run last first, so on a failure before the row lets the login settle, the gate opens, then the

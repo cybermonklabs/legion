@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // A message from a registered session names the machine and directory of the registration this
@@ -208,7 +209,7 @@ func TestASenderStampLogsAtWarnTheReadThroughThatDidNotAnswer(t *testing.T) {
 		titleFailed        = "ses_stamp_warn_title_read_failed"
 		title              = "the sender's title"
 	)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	rig := openStampRig(t, setupPublishTestClient(t), store.WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
 	registry, sessions := rig.registry, rig.sessions
 

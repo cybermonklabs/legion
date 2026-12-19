@@ -68,6 +68,7 @@ import (
 	"time"
 
 	publicgithubtest "github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -274,7 +275,7 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig 
 func (r *tasksRig) boot() {
 	r.t.Helper()
 	if r.logs == nil {
-		r.logs, r.readClock = &syncBuffer{}, newSwitchClock(supervise.RealClock{})
+		r.logs, r.readClock = &logtest.Buffer{}, newSwitchClock(supervise.RealClock{})
 	}
 	if r.pod == nil {
 		r.pod = &tasksPod{Runtime: fake.NewRuntime(), rig: r, pods: map[string]string{}, copies: map[string]podCopy{}}

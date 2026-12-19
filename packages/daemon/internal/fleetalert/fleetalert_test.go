@@ -175,7 +175,7 @@ func TestTheWriterKnowsEachCaseOfR6(t *testing.T) {
 	}
 }
 
-func TestASentenceThatNamesABoundSaysItFromTheBoundsConstant(t *testing.T) {
+func TestASentenceThatNamesABoundSaysTheBoundItIsGiven(t *testing.T) {
 	for _, row := range []struct {
 		c          Case
 		sentence   func(time.Duration) string

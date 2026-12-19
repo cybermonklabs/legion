@@ -10,6 +10,9 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -45,7 +48,7 @@ func settleLine(t *testing.T, cfg config.Config, project, name string, rows []co
 		}
 	}
 	rt := fake.NewRuntime()
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), slog.New(slog.NewJSONHandler(logs, nil)))
 	for _, line := range loggedLines(t, logs.String(), "recorded by claims that do not hold it") {
 		if line["name"] == name {

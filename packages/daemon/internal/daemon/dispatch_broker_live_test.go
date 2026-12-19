@@ -79,6 +79,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/envoy/testtmp"
 
@@ -739,7 +740,7 @@ type rigClients struct {
 	t      *testing.T
 	stdin  io.WriteCloser
 	lines  chan string
-	stderr *syncBuffer
+	stderr *logtest.Buffer
 	next   int
 }
 
@@ -798,7 +799,7 @@ func (r *dispatchBrokerRig) startClients(role *rigRole, env []string) *rigClient
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &rigClients{t: t, stdin: stdin, lines: make(chan string, 16), stderr: &syncBuffer{}}
+	c := &rigClients{t: t, stdin: stdin, lines: make(chan string, 16), stderr: &logtest.Buffer{}}
 	command.Stderr = c.stderr
 	if err := command.Start(); err != nil {
 		t.Fatalf("start the clients' driver: %v", err)

@@ -421,7 +421,7 @@ func TestCredentialRouteWithAnUnreadableAccountTokenNamesDispatchsOwnCredential(
 	const pasted = "madeUpAccountToken0123456789abcdef"
 	missing := filepath.Join(t.TempDir(), pasted)
 	handler := newCredentialTestHandlerReading(t, rig.server.URL, missing)
-	logs := &storetest.LockedLog{}
+	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/credential-grants?approver=me", nil, "alice")

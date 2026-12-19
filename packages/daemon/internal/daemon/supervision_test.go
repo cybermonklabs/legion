@@ -810,7 +810,7 @@ func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
 	writePrompt(t, cfg, token)
 	letRelease := refuseRelease(t, cfg, token)
 	rt := fake.NewRuntime()
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	o := fakeRuntime(rt, &built{})
 	o.orphanSweep = 20 * time.Millisecond
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))

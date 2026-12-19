@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// syncBuffer is a log sink a daemon writes while the test reads it.
-type syncBuffer = logtest.Buffer
-
 // notRegisteredLine is what the daemon logs, at most once per worker boot timeout, while no live
 // controller holds the project's controller record. It is the whole line under `controller:
 // operator` and the leading phrase of the line under `controller: daemon`, so one log query on it
@@ -110,7 +107,7 @@ func TestTheDaemonSaysWhenNoControllerIsRegistered(t *testing.T) {
 			if tc.register {
 				registerProjectControllerAs(t, cfg.PostgresDSN, project, session)
 			}
-			logs := &syncBuffer{}
+			logs := &logtest.Buffer{}
 			o := fakeRuntime(fake.NewRuntime(), &built{})
 			o.orphanSweep = 20 * time.Millisecond
 			d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
@@ -196,7 +193,7 @@ func TestTheDaemonSaysWhenItsOwnControllerIsNotRegistered(t *testing.T) {
 			if tc.recorded {
 				registerProjectControllerAs(t, cfg.PostgresDSN, project, session)
 			}
-			logs := &syncBuffer{}
+			logs := &logtest.Buffer{}
 			rt := fake.NewRuntime()
 			var record built
 			o := fakeRuntime(rt, &record)
@@ -286,7 +283,7 @@ func TestTheDaemonSaysItsControllerIsNotRegisteredWhileItsLaunchHangs(t *testing
 	stalled := stalledLaunches{Runtime: fake.NewRuntime(), started: &atomic.Bool{}, release: make(chan struct{})}
 	o := fakeRuntime(stalled, &built{})
 	o.orphanSweep = 20 * time.Millisecond
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 	// Registered after the daemon's own cleanup, so it runs first and the launch returns before the
 	// daemon is stopped.

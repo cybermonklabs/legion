@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testnatscallout"
 
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
@@ -51,7 +52,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		ctx := context.Background()
 		pool := migratedPool(t)
 		js, stream := testJetStream(t)
-		logs := &lockedBuffer{}
+		logs := &logtest.Buffer{}
 		spec := consumerSpec(logs)
 		spec.Project = "ACME"
 		const earlier = "legion-go-ACME-dispatch-server"
@@ -112,7 +113,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		ctx := context.Background()
 		pool := migratedPool(t)
 		js, stream := testJetStream(t)
-		spec := consumerSpec(&lockedBuffer{})
+		spec := consumerSpec(&logtest.Buffer{})
 		spec.Project = "ACME"
 		earlier := previousConsumerNames(spec.Project)
 		current := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), WakeConsumerName(spec.Project)}
@@ -136,7 +137,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 
 	t.Run("under a grant that holds no consumer delete the start goes on and logs the refused delete", func(t *testing.T) {
 		ctx := context.Background()
-		logs := &lockedBuffer{}
+		logs := &logtest.Buffer{}
 		spec := consumerSpec(logs)
 		spec.Project = "ACME"
 		earlier := previousConsumerNames(spec.Project)
@@ -176,7 +177,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 	})
 
 	t.Run("a start whose context is cancelled while the refused delete waits logs no warn line", func(t *testing.T) {
-		logs := &lockedBuffer{}
+		logs := &logtest.Buffer{}
 		spec := consumerSpec(logs)
 		spec.Project = "ACME"
 		earlier := previousConsumerNames(spec.Project)
@@ -221,7 +222,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 	})
 
 	t.Run("a start whose deadline falls while the refused delete waits logs the warn line and starts", func(t *testing.T) {
-		logs := &lockedBuffer{}
+		logs := &logtest.Buffer{}
 		spec := consumerSpec(logs)
 		spec.Project = "ACME"
 		earlier := previousConsumerNames(spec.Project)

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // A stream position read back from the store, whose creation time PostgreSQL keeps to the
@@ -61,7 +63,7 @@ func TestTheKeptFactsBoundFollowsTheStreamsMaxAge(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			spec, err := normalizedSpec(consumerSpec(&lockedBuffer{}))
+			spec, err := normalizedSpec(consumerSpec(&logtest.Buffer{}))
 			if err != nil {
 				t.Fatal(err)
 			}

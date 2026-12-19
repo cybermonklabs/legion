@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -103,7 +104,7 @@ type checkWakeRig struct {
 	rt          *fake.Runtime
 	records     record.Store
 	pool        *store.Pool
-	logs        *syncBuffer
+	logs        *logtest.Buffer
 	// built is what the daemon handed the fake runtime: the worker stream a pane's shim dials.
 	built *built
 }
@@ -130,7 +131,7 @@ func newCheckWakeRig(t *testing.T) *checkWakeRig {
 	until := time.Now().Add(time.Hour)
 	opened := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
 	rig := &checkWakeRig{cfg: cfg, root: root, implementer: implementer, github: newCheckWakeGitHub(t),
-		rt: fake.NewRuntime(), built: &built{}, records: record.NewStore(), pool: pool, logs: &syncBuffer{}}
+		rt: fake.NewRuntime(), built: &built{}, records: record.NewStore(), pool: pool, logs: &logtest.Buffer{}}
 
 	ctx := context.Background()
 	st, err := store.Open(ctx, cfg.PostgresDSN)

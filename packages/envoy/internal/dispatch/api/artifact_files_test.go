@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // clientClosingFileStore is a file store whose Put and Get close the request's client while they
@@ -53,7 +54,7 @@ func (s *clientClosingFileStore) closed(ctx context.Context) error {
 // reading 499, the one debug line of a request its client closed and no level=ERROR line, and
 // unless response is the answer the route gives a store that failed, 502 FILE_STORE_UNAVAILABLE,
 // which a client still reading takes for the failure it is.
-func requireClosedByClient(t *testing.T, logged *logBuffer, response *httptest.ResponseRecorder, method, route string) {
+func requireClosedByClient(t *testing.T, logged *logtest.Buffer, response *httptest.ResponseRecorder, method, route string) {
 	t.Helper()
 	lines := routeLines(t, logged, method, route)
 	if len(lines) != 1 || !strings.Contains(lines[0], fmt.Sprintf(" status=%d ", accesslog.StatusClientClosed)) {

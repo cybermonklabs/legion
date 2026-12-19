@@ -360,7 +360,7 @@ func TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery(t
 	record := &built{}
 	o := fakeRuntime(fake.NewRuntime(), record)
 	o.workflowTokens, o.githubAPI = tokens, repositoriesGitHub(t)
-	var logged syncBuffer
+	var logged logtest.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logged, nil))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -790,7 +790,7 @@ func TestTheDaemonWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
 			cfg.Runtime.Kubernetes.Pod.Volumes = append(cfg.Runtime.Kubernetes.Pod.Volumes,
 				corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
 		}
-		var logged syncBuffer
+		var logged logtest.Buffer
 		_, err := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), overrides{environ: []string{}})
 		return logged.String(), err
 	}
@@ -952,7 +952,7 @@ func TestNewSecretsLoginLogsInWithTheDaemonsToken(t *testing.T) {
 	cfg.Runtime.Kubernetes.AgentSecrets = &config.AgentSecretsConfig{
 		URL: server.URL, TokenFile: tokenFile, Audience: "agent-secrets", TokenExpirySeconds: 3600,
 	}
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	enroller, _, client := newSecretsLogin(cfg, slog.New(slog.NewJSONHandler(&logged, nil)))
 	if enroller == nil || client == nil {
 		t.Fatal("want an enroller and a client")
@@ -1022,9 +1022,6 @@ func TestTheBrokerEnrollerSendsTheClaim(t *testing.T) {
 		t.Fatalf("the broker was sent %v, want one enrollment stating claim %s beside its session and slot", enrolled, claim)
 	}
 }
-
-// lockedBuffer is a log a test reads while a goroutine writes it.
-type lockedBuffer = logtest.Buffer
 
 // ProbeBudget is the image probe's attempt budget: slow_command_timeout_seconds, or
 // worker_boot_timeout_seconds plus probeBudgetMargin when that is larger — derived true only then

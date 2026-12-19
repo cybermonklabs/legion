@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const (
@@ -41,7 +42,7 @@ type handoffRig struct {
 	sessions *session.SessionRegistry
 	agents   *legionagents.Store
 	handoff  *legionHandoff
-	logs     *lockedBuffer
+	logs     *logtest.Buffer
 }
 
 // newHandoffRig builds a handoffRig. liveWindow is how long a registration counts as live, so a
@@ -76,7 +77,7 @@ func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	logger := logging.NewWithWriter("handoff-test", logs)
 	wrapped := newLegionAgentRegistry(agents)
 	handoff := &legionHandoff{client: client, registry: registry, sessions: sessions, agents: wrapped, logger: logger}

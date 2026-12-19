@@ -345,12 +345,12 @@ func TestAnswerAgainListsEveryRecordOfTheQuestion(t *testing.T) {
 	}
 }
 
-// TestTheListOfRecordsSpeaksOfTheThreeToolsThatRecord reads the list of an earlier run's records in
+// TestTheListOfRecordsOpensWithItsSentence reads the list of an earlier run's records in
 // the prompt of a run that finishes a turn and in that of a run whose session does not show the
 // question: each opens the list with its sentence (recordedCallsIntro) and the record's call line,
 // and the run whose session does not show the question gives its records before the question. A
 // question with no record of an earlier run gets no list and no such sentence.
-func TestTheListOfRecordsSpeaksOfTheThreeToolsThatRecord(t *testing.T) {
+func TestTheListOfRecordsOpensWithItsSentence(t *testing.T) {
 	ran, viewed := 0, "PR #7 is open."
 	earlier := []store.AnswerToolCall{{Seq: 1, Tool: store.ToolGH, Args: []string{"pr", "view", "7"}, Result: &viewed, Exit: &ran}}
 	req := Request{Question: Question{ID: "q-1", Text: "Is it open?", Asker: "Sami", Where: "INFRA-9"}, Again: true, Earlier: earlier}

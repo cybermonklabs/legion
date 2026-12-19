@@ -208,7 +208,7 @@ func TestClusteredNatsHubUsersHoldTheBucketRaise(t *testing.T) {
 }
 
 // With no streamMaxBytes, the file store follows an explicit volume.
-func TestClusteredNatsHubSizingDefaults(t *testing.T) {
+func TestClusteredNatsHubFileStoreFollowsAnExplicitVolume(t *testing.T) {
 	t.Parallel()
 	for disk, store := range map[int]int{2: 1, 11: 9, 19: 17, 20: 18, 100: 90} {
 		args := clusteredArgs()

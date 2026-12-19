@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The not-found rule of INFRA-9065's consumer-lag judge (scripts/e2e/consumer-lag-judge.sh) reads
@@ -23,7 +25,7 @@ func TestConsumerLagJudgeNamesWhatNATSNoLongerHas(t *testing.T) {
 	}
 	ctx := context.Background()
 	js, stream := testJetStream(t)
-	spec := consumerSpec(&lockedBuffer{})
+	spec := consumerSpec(&logtest.Buffer{})
 	consumers, err := OpenConsumers(ctx, js, countedFixturePool(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)

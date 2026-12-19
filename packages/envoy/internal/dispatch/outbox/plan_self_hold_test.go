@@ -38,7 +38,7 @@ import (
 // (by.event != event, planChains).
 func TestAWaitingCopyHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 	ctx := poolguard.WithTransactionTracking(context.Background())
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	const role = "routed-to-the-session-that-wrote-the-thread-root"

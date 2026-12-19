@@ -18,7 +18,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -129,7 +128,7 @@ func TestSettingValuesRefuseAVariableTheTableDoesNotList(t *testing.T) {
 	envGetter(map[string]string{"DISPATCH_NOT_A_SETTING": "x"}).get("DISPATCH_NOT_A_SETTING")
 }
 
-func TestTheCloseSettingIsOffUnlessOn(t *testing.T) {
+func TestBootRefusesACloseSettingSetToAnythingButOn(t *testing.T) {
 	t.Parallel()
 	const name = "DISPATCH_CLOSE_PULL_REQUESTS"
 	for _, row := range []struct {
@@ -268,7 +267,7 @@ func rumTestOriginReachesOnlyTheForward(t *testing.T) {
 
 func assertRUMDisabled(t *testing.T, env settingValues, values map[string]string, missing []string, unsupported string) {
 	t.Helper()
-	var logged cmdtest.LockedBuffer
+	var logged logtest.Buffer
 	restore := logtest.Swap(t, slog.NewJSONHandler(&logged, nil))
 	boot, err := resolveBootConfig(env)
 	restore()
@@ -953,7 +952,7 @@ func answersSharedToken(response *httptest.ResponseRecorder) bool {
 // load balancer's address and never a token.
 func sharedAgentTokenListReachesTheAPI(t *testing.T) {
 	// The server's request goroutines write the log while the test reads it.
-	var logged cmdtest.LockedBuffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
 	previousTokenLines := func() []map[string]any {
 		t.Helper()

@@ -307,9 +307,6 @@ var podEnrollment = PodEnrollment{
 	Thumbprint: "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs", PodToken: "eyJhbGciOiJSUzI1NiJ9.e30.sig", Session: "ses_implementer",
 }
 
-// lockedLog is a log a test reads while the login loop writes it.
-type lockedLog = logtest.Buffer
-
 // keySetAnswersFile is the secrets broker's own answers to a token check that reached no verdict
 // because the key set of the token's issuer could not be read, from this package's directory,
 // where go test runs its tests: envoy's internal/cipher/api writes it from the broker's real HTTP
@@ -610,7 +607,7 @@ func TestTheLoginLoopRenewsHalfwayToExpiry(t *testing.T) {
 	broker.lifetime = 200 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	logged := &lockedLog{}
+	logged := &logtest.Buffer{}
 	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "token"), Log: slog.New(slog.NewTextHandler(logged, nil))}
 	if err := c.Start(ctx); err != nil {
 		t.Fatal(err)
@@ -639,7 +636,7 @@ func TestAFailedLoginIsRetriedAfterItsWait(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	logged := &lockedLog{}
+	logged := &logtest.Buffer{}
 	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "token"), Log: slog.New(slog.NewTextHandler(logged, nil))}
 	if err := c.Start(ctx); err == nil {
 		t.Fatal("the first login succeeded, want the refusal")

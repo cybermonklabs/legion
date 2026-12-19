@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/envoy/testskip"
 	"github.com/sjawhar/envoy/testtmp"
@@ -54,7 +55,7 @@ type pgDiskRig struct {
 	superuser string
 	bin       string // the real server bin directory the script would pick
 	link      string // the script's link on PATH, which every process of a run of the script names
-	log       *lockedBuffer
+	log       *logtest.Buffer
 }
 
 // newPGDiskRig serves the test's own cluster with the script's `ensure`, as the launcher's first
@@ -93,7 +94,7 @@ func newPGDiskRig(t *testing.T) *pgDiskRig {
 		superuser: strings.TrimSpace(string(superuser)),
 		bin:       pgDiskServerBin(t),
 		link:      link,
-		log:       &lockedBuffer{},
+		log:       &logtest.Buffer{},
 	}
 	r.dir = testPGDir(r.cfg.RolesDir)
 	r.dsn = r.databaseDSN("legion_test")
@@ -375,7 +376,7 @@ func TestPGDiskAResetWhoseListIsCutByItsTimeLimitStillResetsAndSaysTheListFailed
 	if err != nil {
 		t.Fatal(err)
 	}
-	holderLog := &lockedBuffer{}
+	holderLog := &logtest.Buffer{}
 	holder.Stderr = holderLog
 	release := pgDiskHolder(t, holder)
 	defer release()
@@ -671,7 +672,7 @@ func (r *pgDiskRig) foreignHolder(t *testing.T) (pid int, release func()) {
 		t.Fatal(err)
 	}
 	holder := exec.Command("unshare", "-Urm", "sh", "-c", `mount -t tmpfs tmpfs "$1" && cd "$1" && exec sleep 600`, "_", data)
-	holderLog := &lockedBuffer{}
+	holderLog := &logtest.Buffer{}
 	holder.Stdout, holder.Stderr = holderLog, holderLog
 	release = pgDiskHolder(t, holder)
 	proc := fmt.Sprintf("/proc/%d", holder.Process.Pid)
@@ -960,7 +961,7 @@ func TestPGDiskTheLoopChecksTheDiskAtOnceAndAtEveryTick(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(aside, "base"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	ctx, cancel := context.WithCancel(context.Background())
 	// The ticker goroutine is waited for before the cleanups above restore the interval and the
 	// disk's reader, so no read of either outlives this test.
@@ -991,7 +992,7 @@ func TestPGDiskACheckThatCannotReadTheDiskLogsAndEnsures(t *testing.T) {
 	if err := makeTestPGLog(rolesDir); err != nil {
 		t.Fatal(err)
 	}
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	unread := func(string) (uint64, uint64, error) { return 0, 0, syscall.EIO }
 	checkTestPGDisk(context.Background(), Config{RolesDir: rolesDir, TestPostgres: true, TestPostgresDisk: true}, &roleLog{stdout: log, stderr: log}, &pidGuard{}, unread, testPGResetBound)
 	if got := callLines(calls); !slices.Equal(got, []string{"ensure unset unset unset\n"}) {

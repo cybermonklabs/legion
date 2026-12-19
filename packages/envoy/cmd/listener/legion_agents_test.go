@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // legionListener is a listener's /v1 mux over a session registry and the Legion agent registry on
@@ -554,7 +555,7 @@ func TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt(t *tes
 	l := newLegionListener(t, setupPublishTestClient(t))
 	store := l.deps.legionAgents.store()
 	var opens atomic.Int32
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	testwait.Bubble(t, func(t testing.TB) {
 		// The retry runs on the bubble's clock. The open stub uses the store already
 		// opened by the fixture, so the retry does not need real network I/O.
@@ -634,7 +635,7 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 		started := make(chan struct{})
 		var opens atomic.Int32
 		var openedOn atomic.Pointer[natsgo.Conn]
-		logs := &lockedBuffer{}
+		logs := &logtest.Buffer{}
 		registry = startLegionAgentRegistry(l.deps.client.Conn, logging.NewWithWriter("test", logs), func(_ context.Context, conn *natsgo.Conn) (*legionagents.Store, error) {
 			switch opens.Add(1) {
 			case 1:
@@ -693,7 +694,7 @@ func TestClosingALegionAgentRegistryDoesNotWaitForAnOpenUnderWay(t *testing.T) {
 		inOpen := make(chan struct{})
 		release := make(chan struct{})
 		unblock := sync.OnceFunc(func() { close(release) })
-		registry := startLegionAgentRegistry(nil, logging.NewWithWriter("test", &lockedBuffer{}), func(context.Context, *natsgo.Conn) (*legionagents.Store, error) {
+		registry := startLegionAgentRegistry(nil, logging.NewWithWriter("test", &logtest.Buffer{}), func(context.Context, *natsgo.Conn) (*legionagents.Store, error) {
 			if opens.Add(1) == 2 {
 				close(inOpen)
 				<-release

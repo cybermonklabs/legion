@@ -12,6 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -66,7 +68,7 @@ type replayRig struct {
 	t                  *testing.T
 	pool               *store.Pool
 	w                  *workflowRuntime
-	log                syncBuffer
+	log                logtest.Buffer
 	reads, writerReads atomic.Int64
 	mu                 sync.Mutex
 	applied            []string

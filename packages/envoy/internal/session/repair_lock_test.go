@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testnkeys"
 )
 
@@ -63,7 +64,7 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 				t.Cleanup(conn.Close)
 				known, err := OpenKnownSessions(t.Context(), conn,
 					WithKnownSessionReplicas(1),
-					WithKnownSessionLogger(slog.New(slog.NewTextHandler(&lockedWriter{}, nil))),
+					WithKnownSessionLogger(slog.New(slog.NewTextHandler(&logtest.Buffer{}, nil))),
 					// The retry the open arms waits an hour, so only the Rewatch's wake moves it.
 					withKnownSessionRetry(time.Hour, time.Hour))
 				if err != nil {

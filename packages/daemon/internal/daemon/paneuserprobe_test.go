@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testnkeys"
 	"github.com/sjawhar/envoy/testtmp"
 
@@ -707,7 +708,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 			checkCfg, checkPanes := probedStandInPaneUser(checkCfg, account, helper, tc.proc)
 			o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 			o.paneUser = panes
-			var logged syncBuffer
+			var logged logtest.Buffer
 
 			checking := make(chan struct{})
 			var warnings []string
@@ -980,7 +981,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		helper.answerWith(paneusertest.StandInStopping(t, account, paneusertest.Stops(mustJSON(t, clean))).Switch)
 		cfg, panes := probedStandInPaneUser(cfg, account, helper)
 		o := bootEnviron(cfg, overrides{getenv: getenv, paneUser: panes})
-		var logged syncBuffer
+		var logged logtest.Buffer
 
 		p, booted := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o)
 		if booted != nil {
@@ -1119,7 +1120,7 @@ func TestABootWithNoPaneUserLogsThatPanesShareTheDaemonsKeys(t *testing.T) {
 			if tc.paneUser != (paneuser.Account{}) {
 				cfg, o.paneUser = standInPaneUser(cfg, tc.paneUser, &paneUserSwitch{})
 			}
-			var logged syncBuffer
+			var logged logtest.Buffer
 			if _, err := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o); err != nil {
 				t.Fatalf("prepare: %v", err)
 			}

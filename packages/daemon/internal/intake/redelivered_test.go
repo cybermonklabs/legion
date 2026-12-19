@@ -107,7 +107,7 @@ func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 	testbuild.ProvisionFixtureBuckets(t, natsURL)
 	listener := startListener(t, binaries.listener, natsURL)
 
-	logs := &warnings{}
+	logs := &logtest.Buffer{}
 	log := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	repository := ghrepo.MustParse(redeliveredRepo)
 	records := record.NewStore()
@@ -350,11 +350,8 @@ func builtEnvoyBinaries(t *testing.T) envoyBinaries {
 // listenerProcess is Envoy's listener binary serving on a loopback port the kernel chose.
 type listenerProcess struct {
 	port   int
-	output *processOutput
+	output *logtest.Buffer
 }
-
-// processOutput keeps everything a process writes to its stdout and stderr.
-type processOutput = logtest.Buffer
 
 // line is the listener's first output line holding text, or "" when none does.
 func (l *listenerProcess) line(t *testing.T, text string) string {
@@ -396,7 +393,7 @@ func startListener(t *testing.T, binary, natsURL string) *listenerProcess {
 		"ENVOY_REVIEWER_APP_ID=1",
 	}
 	cmd.ExtraFiles = []*os.File{socket}
-	output := &processOutput{}
+	output := &logtest.Buffer{}
 	cmd.Stdout, cmd.Stderr = output, output
 	err = cmd.Start()
 	_ = socket.Close()

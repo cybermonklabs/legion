@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // pgErrorCode is the SQLSTATE of the PostgreSQL error err wraps, or "" where it wraps none.
@@ -410,7 +411,7 @@ type lifetimeRig struct {
 	facts   postgresFacts
 	service *Service
 	test    *taskProgressTest
-	logs    *storetest.LockedLog
+	logs    *logtest.Buffer
 
 	mu      sync.Mutex
 	records []*taskProgressTransaction

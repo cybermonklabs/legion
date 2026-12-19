@@ -253,7 +253,7 @@ func heldGauges(t *testing.T, registry *metrics.Registry) string {
 // Not parallel: it swaps the default logger (logtest.SetDefault).
 func TestAHeldFallbackCopyIsCountedAndReportedOnce(t *testing.T) {
 	ctx := poolguard.WithTransactionTracking(context.Background())
-	logs := &storetest.LockedLog{}
+	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	database := storetest.Open(t)
 	broker := events.NewBroker()

@@ -46,7 +46,7 @@ func TestTheLaunchersMetadataExchangeRecordsATLSHandshakeTimeout(t *testing.T) {
 	tokenFile := filepath.Join(dir, WorkloadIdentityTokenFile)
 	writeSubjectToken(t, tokenFile, subject)
 	host := tlstimeouttest.Silent(t)
-	logged := &lockedBuffer{}
+	logged := &logtest.Buffer{}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	server := newMetadataServer(ctx, MetadataConfig{

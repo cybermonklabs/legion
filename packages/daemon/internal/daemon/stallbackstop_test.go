@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -408,7 +410,7 @@ func TestTheStallBackstopLogsAFailedPlanReadOnlyWhileTheDaemonRuns(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newBackstopRig(t)
 			rig.s.cfg.WorkerStallBackstops["prober"] = 0
-			logs := &syncBuffer{}
+			logs := &logtest.Buffer{}
 			rig.s.log = jsonLogger(logs)
 			ctx, stop := context.WithCancel(context.Background())
 			defer stop()

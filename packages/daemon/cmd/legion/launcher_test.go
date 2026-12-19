@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// syncBuffer is a bytes.Buffer the launcher writes from its role goroutines while a test reads it.
-type syncBuffer = logtest.Buffer
-
 // An issue pod's one container runs `legion launcher --roles-dir <dir> --role <r>…`, the command
 // the daemon's pod builder renders: one connection per role, each with the token in that role's
 // own directory, the pod's uid from POD_UID as the single-role launcher always took it, and a
@@ -54,7 +51,7 @@ func TestTheLauncherCommandServesEveryRoleOfARolesDirectory(t *testing.T) {
 	}
 	t.Setenv("POD_UID", "pod-7")
 	ctx, cancel := context.WithCancel(context.Background())
-	var stdout, stderr syncBuffer
+	var stdout, stderr logtest.Buffer
 	exited := make(chan int, 1)
 	go func() {
 		exited <- run(ctx, []string{
@@ -545,7 +542,7 @@ func TestTheLauncherCommandWritesNoURLCredentials(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			var stdout, stderr syncBuffer
+			var stdout, stderr logtest.Buffer
 			exited := make(chan int, 1)
 			go func() {
 				exited <- run(ctx, append([]string{"legion", "launcher", "--sandbox", "s", "--pod-uid", "p", "--stop-grace", "2s"}, tc.args...), &stdout, &stderr)
@@ -595,7 +592,7 @@ func TestTheLauncherCommandWritesNoPartOfAUserinfoCutBeforeItsAt(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	var stdout, stderr syncBuffer
+	var stdout, stderr logtest.Buffer
 	exited := make(chan int, 1)
 	go func() {
 		exited <- run(ctx, []string{"legion", "launcher", "--sandbox", "s", "--pod-uid", "p", "--stop-grace", "2s",

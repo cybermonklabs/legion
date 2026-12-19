@@ -101,7 +101,7 @@ var holderSubject = contracts.LegacyAgentSubject(roleHolder)
 //
 // Not parallel: it swaps the default logger (logtest.SetDefault).
 func TestRunRetriesARoleForwardNATSDenies(t *testing.T) {
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "notifications.role.>", "_INBOX.>", "$JS.API.>")
@@ -299,7 +299,7 @@ func TestRunForwardsAGrantedRoleRoute(t *testing.T) {
 // the outbox records no destination, does not mark the event published, counts the attempt and
 // the denied destination, and logs the subject and the violation.
 func TestRunRetriesAnIssueTopicNATSDenies(t *testing.T) {
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	// The grant withholds the Dispatch notification subjects and keeps what the run needs:
@@ -411,7 +411,7 @@ func TestRunRetriesAnIssueTopicNATSDenies(t *testing.T) {
 // destination counted twice. The scan takes no further batch under a hold past its deadline, as
 // it never has, so it ends there.
 func TestRunCountsEveryDeniedJetStreamDestinationOfOneEvent(t *testing.T) {
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	// Both chain heads are withheld: the legacy issue subject and the session route.
@@ -537,7 +537,7 @@ func (w passingWindow) PublishAsync(item contracts.Envelope) <-chan error {
 // denial is held where that shape is reachable, on the bus itself:
 // internal/bus's TestAWindowAnswersEachDeniedSendOfOneSubjectItsOwnDenial.
 func TestRunCountsADeniedSubjectOncePerRefusedMessage(t *testing.T) {
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	client, _, _ := grantedNATS(t, "notifications.role.>", "_INBOX.>", "$JS.API.>")
