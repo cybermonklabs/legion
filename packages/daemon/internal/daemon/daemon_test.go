@@ -1836,6 +1836,22 @@ func (d *daemon) claim(token claim.Token) api.OperatorClaim {
 	return listedClaim(d.t, list.Claims, token)
 }
 
+// claimHeldIn is whether the daemon holds a claim in the stored state want, read from served, the
+// claim as the operator's view serves it, and from stored, the state the store holds. The view
+// serves a word, not the stored state: a claim stored in want is served want's word
+// (api.ClaimWordOf) and is in a turn exactly when want is working (api.InTurn). One word stands for
+// more than one stored state (starting for launching, shim_connected and registered; running for
+// ready and idle out of a turn), so a check whose subject is the exact state passes stored, which
+// reads the store (storedClaimState) and must answer want as well; a check that needs only the word
+// and the turn passes nil. The machine publishes a claim before the write that keeps it, so a check
+// that reads both passes once the store holds want too.
+func claimHeldIn(served api.OperatorClaim, want supervise.ClaimState, stored func() supervise.ClaimState) bool {
+	if served.State != string(api.ClaimWordOf(want)) || served.InTurn != api.InTurn(want) {
+		return false
+	}
+	return stored == nil || stored() == want
+}
+
 func TestTheClaimHelperReadsOneTokenAndTheInventoryStillReadsAll(t *testing.T) {
 	t.Parallel()
 	const token claim.Token = "legion-legion-legion-3-reviewer"
