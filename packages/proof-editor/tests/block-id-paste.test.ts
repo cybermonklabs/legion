@@ -1049,18 +1049,23 @@ describe("a cut's paste and the edits between", () => {
       expect(blocks(view.state.doc)).toEqual([...BLOCKS, ["callout", "Mine."]]);
       expect(holdersOf(view.state.doc, "k")).toEqual([]);
     });
-    await withEditor("| H1 | H2 |\n| --- | --- |\n| A1 | A2 |\n| B1 | B2 |\n", ({ view, press }) => {
-      const before = ["A1", "A2"].map((text) => cellIds(view, text).paragraph);
-      selectCells(view, cellHolding(view.state.doc, "A1"), cellHolding(view.state.doc, "A2"));
-      const cut = cutSelection(view);
-      press("Mod-z");
-      selectCells(view, cellHolding(view.state.doc, "A1"), cellHolding(view.state.doc, "A2"));
-      withHTMLElementGlobal(() => pasteEvent(view, cut));
+    await withEditor(
+      "| H1 | H2 |\n| --- | --- |\n| A1 | A2 |\n| B1 | B2 |\n",
+      ({ view, press }) => {
+        const before = ["A1", "A2"].map((text) => cellIds(view, text).paragraph);
+        selectCells(view, cellHolding(view.state.doc, "A1"), cellHolding(view.state.doc, "A2"));
+        const cut = cutSelection(view);
+        press("Mod-z");
+        selectCells(view, cellHolding(view.state.doc, "A1"), cellHolding(view.state.doc, "A2"));
+        withHTMLElementGlobal(() => pasteEvent(view, cut));
 
-      expect(view.state.doc.firstChild?.textContent).toBe("H1H2A1A2B1B2");
-      const after = ["A1", "A2"].map((text) => cellIds(view, text).paragraph);
-      after.forEach((id, index) => expect(id).not.toBe(before[index]));
-    });
+        expect(view.state.doc.firstChild?.textContent).toBe("H1H2A1A2B1B2");
+        const after = ["A1", "A2"].map((text) => cellIds(view, text).paragraph);
+        for (const [index, id] of after.entries()) {
+          expect(id).not.toBe(before[index]);
+        }
+      }
+    );
   });
 
   test("a drag that moves a block keeps its id", async () => {
