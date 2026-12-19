@@ -264,6 +264,49 @@ test("the painter tags every text holder of a body the parse worker formats as i
   }
 });
 
+// The open's watch credits a reply that a body's formatting moves into view only from an
+// intersection record with no mutation after it (`shownAsRecorded`): a frame between the formatted
+// content and the flag's removal would make the record the removal follows.
+test("a body the parse worker formats takes off its pending flag in the task that puts its formatted content in", async () => {
+  const worker = installFakeParseWorker();
+  const view = render(
+    <Selected>
+      <MarkdownBody markdown={PARSED_IN_THE_WORKER} taskComments={WHOLE_TEXT} />
+    </Selected>
+  );
+  try {
+    const body = bodyOf(view.container);
+    expect(body).toHaveAttribute("data-markdown-pending");
+    // One batch for each task that changed the body: an observer's records are handed over at the
+    // microtask checkpoint after the task that made them.
+    const batches: { swapped: boolean; flagged: boolean }[] = [];
+    const observer = new MutationObserver((records) =>
+      batches.push({
+        flagged: records.some(
+          (record) => record.target === body && record.attributeName === "data-markdown-pending"
+        ),
+        swapped: records.some((record) => record.target === body && record.type === "childList"),
+      })
+    );
+    observer.observe(body, {
+      attributeFilter: ["data-markdown-pending"],
+      attributes: true,
+      childList: true,
+    });
+    await act(async () => {
+      await worker.answer(0);
+    });
+    await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
+    observer.disconnect();
+    expect(body.querySelector("table"), "cannot decide: the body was not formatted").not.toBeNull();
+    expect(batches.filter(({ swapped, flagged }) => swapped || flagged)).toEqual([
+      { flagged: true, swapped: true },
+    ]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a body's literal fallback goes into a tagged element of its own, which a reselection builds again", async () => {
   quietConsoleError();
   const draw = (generation: string) => (
