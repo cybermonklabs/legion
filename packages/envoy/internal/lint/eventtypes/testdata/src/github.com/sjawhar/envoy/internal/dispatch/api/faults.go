@@ -117,3 +117,21 @@ func (k kind) event(reset bool) model.Event {
 func received() model.Event {
 	return kind("planted.recv").event(false)
 }
+
+// A range over a receiver the body assigns, whose value the rule does not follow.
+type kindList []string
+
+func (k kindList) events() []model.Event {
+	if len(k) == 0 {
+		k = kindList{"issue.closed"}
+	}
+	var events []model.Event
+	for _, t := range k {
+		events = append(events, model.Event{Type: t})
+	}
+	return events
+}
+
+func rangedReceiver() []model.Event {
+	return kindList{"planted.recvrange"}.events()
+}

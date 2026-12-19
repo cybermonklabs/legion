@@ -101,12 +101,11 @@ type tracer struct {
 	results map[*types.Func][]located
 	// asValues are the functions the files use other than by calling them.
 	asValues map[*types.Func]bool
-	// literalParams are the parameters of every function literal, whose calls the rule does not
-	// follow: a value that reaches one is a fault, even where the literal's body also stores in it.
-	literalParams map[*types.Var]bool
-	// receivers are the receivers of the functions the files declare, whose value the rule does
-	// not follow: a value that reaches one is a fault, even where the body also stores in it.
-	receivers map[*types.Var]bool
+	// opaque are the variables whose value the rule does not follow, each with the fault a value
+	// that reaches one is: the parameters of every function literal, whose calls it does not
+	// follow, and the receivers of the functions the files declare. A value that reaches one is a
+	// fault even where the body also stores in it.
+	opaque map[*types.Var]string
 	// following are the variables and functions being followed, which a cycle reaches again.
 	following map[types.Object]bool
 
@@ -138,8 +137,7 @@ func newTracer(pass *analysis.Pass, files []*ast.File) *tracer {
 		interfaceCalls: map[string][]placedCall{},
 		results:        map[*types.Func][]located{},
 		asValues:       map[*types.Func]bool{},
-		literalParams:  map[*types.Var]bool{},
-		receivers:      map[*types.Var]bool{},
+		opaque:         map[*types.Var]string{},
 		following:      map[types.Object]bool{},
 		sinkParams:     map[*types.Func]map[int]token.Pos{},
 		sinkVars:       map[*types.Var]token.Pos{},
@@ -169,7 +167,7 @@ func (tr *tracer) declare(file *ast.File) {
 		}
 		tr.declared[fn] = true
 		if receiver := fn.Signature().Recv(); receiver != nil {
-			tr.receivers[receiver] = true
+			tr.opaque[receiver] = "a receiver, whose value the rule does not follow"
 		}
 		signature := fn.Signature()
 		params := signature.Params()
@@ -230,7 +228,7 @@ func (tr *tracer) index(file *ast.File) {
 			for _, field := range n.Type.Params.List {
 				for _, name := range field.Names {
 					if param, ok := tr.info.Defs[name].(*types.Var); ok {
-						tr.literalParams[param] = true
+						tr.opaque[param] = "a parameter of a function literal, whose calls the rule does not follow"
 					}
 				}
 			}
@@ -589,12 +587,8 @@ func (tr *tracer) followObject(object types.Object, at token.Pos, into *traced) 
 		return false
 	}
 	variable := named.Origin()
-	if tr.literalParams[variable] {
-		into.fault(at, "a parameter of a function literal, whose calls the rule does not follow")
-		return true
-	}
-	if tr.receivers[variable] {
-		into.fault(at, "a receiver, whose value the rule does not follow")
+	if why, ok := tr.opaque[variable]; ok {
+		into.fault(at, why)
 		return true
 	}
 	if isEventType(variable) {
@@ -748,7 +742,7 @@ func (tr *tracer) followElements(ranged ast.Expr, into *traced) {
 		}
 		variable = variable.Origin()
 		stored := tr.writes[variable]
-		if _, isParam := tr.params[variable]; isParam || tr.literalParams[variable] || len(stored) == 0 ||
+		if _, isParam := tr.params[variable]; isParam || tr.opaque[variable] != "" || len(stored) == 0 ||
 			variable.IsField() || variable.Pkg() != tr.pass.Pkg ||
 			// Another package may store in an exported package-level variable.
 			variable.Exported() && variable.Parent() == variable.Pkg().Scope() ||
