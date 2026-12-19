@@ -1625,6 +1625,32 @@ describe("a tool call as the thread hands it to its renderers", () => {
     expect(artifactOf(both, "a10-call")).toMatchObject({ output: "hello", status: "completed" });
   });
 
+  // A page's copy of a result carries the transcript's seq, so the result its publisher sends
+  // again once the call's work ends wins over it; a viewer that holds no such call keeps the
+  // result under the call's id, and nothing draws it.
+  test("a live result sent again for a call held only from a page replaces the page's result, and draws nothing where no page held the call", () => {
+    const result = (seq: number, fields: Record<string, unknown>) =>
+      ({
+        kind: "tool-result",
+        result: { at: 50, isError: false, toolCallId: "a10-call", toolName: "read", ...fields },
+        seq,
+        v: 1,
+      }) as Extract<AgentStreamFrame, { kind: "tool-result" }>;
+    const page = mergeHistory(EMPTY_CONVERSATION, [
+      call(1, "a10", 10, { status: "in_progress" }),
+      result(1, { output: "started", status: "in_progress" }),
+    ]);
+    expect(artifactOf(page, "a10-call")).toMatchObject({ status: "in_progress" });
+    const sent = result(900, { endedAt: 5000, output: "started", status: "completed" });
+    expect(artifactOf(applyRenderableFrame(page, sent), "a10-call")).toMatchObject({
+      endedAt: 5000,
+      status: "completed",
+    });
+    const unheld = applyRenderableFrame(EMPTY_CONVERSATION, sent);
+    expect(artifactOf(unheld, "a10-call")).toBeUndefined();
+    expect(toThreadMessages(unheld)).toEqual([]);
+  });
+
   // The publisher writes a placeholder line into a result's output for each image of the result,
   // for viewers older than its `images`; one past the cap is counted, not listed.
   test("a result's output drops one image placeholder for each image the result lists, and keeps every other line", () => {
