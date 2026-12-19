@@ -209,6 +209,20 @@ theorem optKq_gate_bind {ti : Nat} {k : Bool × Stepping → Option Stepping} (h
   PassedNoMerge.opt_bind (J := fun p : Bool × Stepping => KeepsPQ a p.2 ex)
     (PassedNoMerge.opt_some (KeepsPQ.engineMergeAttested (ti := ti) h)) hk
 
+/-- `engineMoveOn`'s move past the task's line, from the tasks `L` of a stepping the walk reaches: the task done or
+verifying, its wait ended; no task it writes runs. -/
+theorem KeepsPQ.moveDone {L : List Task} {ti : Nat} (h : KeepsPQ a { x with s.tasks := L } ex) :
+    KeepsPQ a (Workflow.arrived { x with s.tasks := putTask L ti
+      ({ L.getD ti default with state := doneState { x.s with tasks := L } (L.getD ti default), wait := "" }) }) ex :=
+  KeepsPQ.arrived (KeepsPQ.put (X := { x with s.tasks := L }) h rfl rfl rfl
+    (TaskPN.doneStateOf (h.pn.task ti) rfl rfl) fun _ _ => nmd_state (C5Reach.doneState_ne _ _))
+
+/-- `engineMoveOn`'s move to the task's next place, entered (`KeepsPQ.engineEnter`). -/
+theorem KeepsPQ.moveNext {L : List Task} {ti : Nat} (h : KeepsPQ a { x with s.tasks := L } ex) :
+    KeepsPQ a (Workflow.engineEnter (Workflow.arrived { x with s.tasks := putTask L ti
+      ({ L.getD ti default with «at» := (L.getD ti default).«at» + 1, wait := "" }) }) ti) ex :=
+  KeepsPQ.engineEnter (x := { x with s.tasks := L }) h (TaskPN.congr (h.pn.task ti) rfl rfl) rfl
+
 set_option maxHeartbeats 2000000 in
 /-- The engine's move on: its head recorded, its gate, and the move past its line (`doneState`) or to its next place,
 entered (`KeepsPQ.engineEnter`). -/
@@ -224,7 +238,10 @@ theorem KeepsPQ.engineMoveOn {ti : Nat} {row : Row} (h : KeepsPQ a x ex) :
     | refine optKq_gate_bind ?_ fun _ _ => ?_
     | split)
   all_goals (try dsimp only [ForInStep.value, KeepsPQO])
-  all_goals (repeat' kq_step)
+  all_goals first
+    | (apply KeepsPQ.moveDone; repeat' kq_step)
+    | (apply KeepsPQ.moveNext; repeat' kq_step)
+    | (repeat' kq_step)
 
 theorem KeepsPQ.engineReturnAttested {ti : Nat} {row : Row} (h : KeepsPQ a x ex) :
     PassedNoMerge.Opt (KeepsPQO a ex) (Workflow.engineReturnAttested x ti row) := by
@@ -367,9 +384,9 @@ theorem reviewHandler_mergerKept (s : State) (at_ : Core.Time) (v : ReviewFact) 
          case r => role_ne
          case h =>
            repeat' kq_step
-           all_goals first | exact h0 | exact KeepsPN.refl _ hN | role_ne)
+           all_goals first | exact h0 | exact KeepsPN.refl _ hN | role_ne | (apply KeepsPQ.pn; exact h0))
       | (repeat' kq_step
-         all_goals first | exact h0 | exact KeepsPN.refl _ hN)
+         all_goals first | exact h0 | exact KeepsPN.refl _ hN | (apply KeepsPQ.pn; repeat' kq_step))
   obtain ⟨E, t, hX⟩ := hR
   exact mergerKept_of_keeps hX
 
