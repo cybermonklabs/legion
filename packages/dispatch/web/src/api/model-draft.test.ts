@@ -1,6 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { act, renderHook, waitFor } from "@testing-library/react";
 
+import { afterFrameAndTasks } from "../__tests__/frames";
 import { api } from "./client";
 import { streamDraft, useModelDraft } from "./model-draft";
 
@@ -167,11 +168,9 @@ test("the end frame tells the caller the run ended and keeps the draft until the
     await waitFor(() => expect(hook.result.current).toEqual({ body: "Ship" }));
     act(() => reads[0]?.give("event: end\ndata: {}\n\n"));
     await waitFor(() => expect(ends).toEqual(["/api/v1/asks/a/rewrite/stream"]));
-    // Nothing signals that the draft stays, so the test gives the hook's promise chain a turn, in
-    // which a draft the end frame dropped would go, before it reads the draft.
-    const turn = Promise.withResolvers<void>();
-    setTimeout(turn.resolve, 0);
-    await act(() => turn.promise);
+    // Nothing signals that the draft stays, so the test gives the hook's promise chain a frame and
+    // two turns, in which a draft the end frame dropped would go, before it reads the draft.
+    await afterFrameAndTasks();
     expect(hook.result.current).toEqual({ body: "Ship" });
     await act(async () => read.resolve());
     await waitFor(() => expect(hook.result.current).toBeUndefined());

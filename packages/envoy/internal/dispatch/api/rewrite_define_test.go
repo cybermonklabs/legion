@@ -2047,7 +2047,8 @@ func TestADefinitionKeepsTheAgentsAnswerWithNoMessageAndNoEvent(t *testing.T) {
 
 // A call's record keeps how long its tries waited for the pacer and how long their model runs took,
 // in whole milliseconds, and the run's record sums the queue time of every call the run made and
-// takes its first piece from the first call that got one.
+// takes its first piece from the first call that got one. A run whose model sent no piece still
+// measured both, so its record holds two zeros, not two absent values.
 func TestACallsRecordKeepsItsQueueAndModelTimes(t *testing.T) {
 	t.Parallel()
 	started := time.Date(2026, time.December, 17, 9, 0, 0, 0, time.UTC)
@@ -2074,11 +2075,15 @@ func TestACallsRecordKeepsItsQueueAndModelTimes(t *testing.T) {
 		}
 	}
 	record := (&server{}).modelAidRecord("rewrite", "run-1", started, calls)
-	if record.Queued != calls[0].Queued+calls[1].Queued {
-		t.Errorf("the run record's queue time is %s, want the calls' %s", record.Queued, calls[0].Queued+calls[1].Queued)
+	if record.Queued == nil || *record.Queued != calls[0].Queued+calls[1].Queued {
+		t.Errorf("the run record's queue time is %v, want the calls' %s", record.Queued, calls[0].Queued+calls[1].Queued)
 	}
-	if record.FirstPiece != 1_700*time.Millisecond {
-		t.Errorf("the run record's first piece is %s, want the first call's 1.7s", record.FirstPiece)
+	if record.FirstPiece == nil || *record.FirstPiece != 1_700*time.Millisecond {
+		t.Errorf("the run record's first piece is %v, want the first call's 1.7s", record.FirstPiece)
+	}
+	empty := (&server{}).modelAidRecord("define", "run-2", started, nil)
+	if empty.Queued == nil || *empty.Queued != 0 || empty.FirstPiece == nil || *empty.FirstPiece != 0 {
+		t.Errorf("a run with no call has the queue time %v and first piece %v, want both measured as zero", empty.Queued, empty.FirstPiece)
 	}
 }
 

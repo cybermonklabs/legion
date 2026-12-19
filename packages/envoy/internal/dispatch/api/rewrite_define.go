@@ -59,21 +59,23 @@ func (s *server) sideQuestionSession(ctx context.Context, writer string) bool {
 
 // modelAidRecord is the run record (modelrun.Record) of the run run of aid, which began at
 // started: it names the build this process serves, the queue time and tokens its model calls took
-// and when the model's first piece of reply came; the caller sets its outcome and the times of
-// what it stored.
+// and when the model's first piece of reply came, zero where none came, since this run measured
+// both; the caller sets its outcome and the times of what it stored.
 func (s *server) modelAidRecord(aid, run string, started time.Time, calls []reviewer.Call) modelrun.Record {
 	record := modelrun.Record{Aid: aid, Run: run, Build: s.deps.BuildCommit, Started: started}
+	var queued, firstPiece time.Duration
 	for _, call := range calls {
-		record.Queued += call.Queued
+		queued += call.Queued
 		record.InputTokens += call.Usage.Input
 		record.OutputTokens += call.Usage.Output
 		record.CacheWriteTokens += call.Usage.CacheWrite
 		record.CacheReadTokens += call.Usage.CacheRead
 		// The first call that got a piece is the one the person waited on; a later call of the
 		// same run, a refine, comes once the page already shows the words.
-		if record.FirstPiece == 0 && call.FirstPiece.After(started) {
-			record.FirstPiece = call.FirstPiece.Sub(started)
+		if firstPiece == 0 && call.FirstPiece.After(started) {
+			firstPiece = call.FirstPiece.Sub(started)
 		}
 	}
+	record.Queued, record.FirstPiece = &queued, &firstPiece
 	return record
 }
