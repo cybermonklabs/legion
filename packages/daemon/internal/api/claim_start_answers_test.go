@@ -189,16 +189,17 @@ func TestAPlainRetryWhoseStartWaitsForASlotNamesTheWait(t *testing.T) {
 }
 
 // R1: the controller's own plain retry, through the agent door, of a failed tester whose issue
-// holds no slot answers 202 with the claim's state still failed and the wait named in
-// phaseNotRestarted; where the issue holds its slot it names none, and a caller below the new
-// contract is served the answer without the key.
+// holds no slot answers 202 with the claim's word still failed to start (the caller states this
+// daemon's contract, at or above the claim-words entry) and the wait named in phaseNotRestarted;
+// where the issue holds its slot it names none, and a caller below the new contract is served the
+// answer without the key.
 func TestTheControllersRetryWhoseStartWaitsForASlotNamesTheWait(t *testing.T) {
 	t.Run("the issue holds no slot", func(t *testing.T) {
 		h, _ := freshSessionWorkflow(t)
 		token := failedWorkerInPhase(t, h, claim.RoleTester, phase.Testing)
 
 		wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/retry", "LEGION-209", claim.RoleTester),
-			http.StatusAccepted, AgentActionResponse{State: "failed", PhaseNotRestarted: string(token) + " stays failed, and the start of its phase testing " +
+			http.StatusAccepted, AgentActionResponse{State: string(ClaimFailedToStart), PhaseNotRestarted: string(token) + " stays failed, and the start of its phase testing " +
 				"waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state"})
 	})
 	t.Run("the issue holds its slot", func(t *testing.T) {
@@ -553,8 +554,8 @@ func startEnded(h *harness, token claim.Token) supervise.Claim {
 	return m.Claim()
 }
 
-// operatorLaunching is the claim an operator route answered, held to the claim written launching
-// at a generation above before.
+// operatorLaunching is the claim an operator route answered, held to the claim written launching,
+// which the operator's view serves as starting (ClaimWordOf), at a generation above before.
 func operatorLaunching(t *testing.T, recorder *httptest.ResponseRecorder, before uint64) OperatorClaim {
 	t.Helper()
 	if recorder.Code != http.StatusAccepted {
@@ -564,8 +565,8 @@ func operatorLaunching(t *testing.T, recorder *httptest.ResponseRecorder, before
 	if err := json.Unmarshal(recorder.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode %s: %v", recorder.Body, err)
 	}
-	if got.State != string(supervise.StateLaunching) || got.Generation <= before {
-		t.Fatalf("the answer is %s at generation %d, want launching above generation %d", got.State, got.Generation, before)
+	if got.State != string(ClaimStarting) || got.InTurn || got.Generation <= before {
+		t.Fatalf("the answer is %s (in a turn %t) at generation %d, want starting, in no turn, above generation %d", got.State, got.InTurn, got.Generation, before)
 	}
 	return got
 }
@@ -691,8 +692,8 @@ func TestAStartThatFailsAfterTheAnswerReachesTheClaimsState(t *testing.T) {
 		if c.Token != token {
 			continue
 		}
-		if c.State != string(supervise.StateFailed) || !strings.Contains(c.LastStartFailure, "the runtime refused the start") || c.Failure == nil {
-			t.Fatalf("the list shows %s with start failure %q and failure %+v, want it failed by the start's refusal", c.State, c.LastStartFailure, c.Failure)
+		if c.State != string(ClaimFailedToStart) || !strings.Contains(c.LastStartFailure, "the runtime refused the start") || c.Failure == nil {
+			t.Fatalf("the list shows %s with start failure %q and failure %+v, want it failed to start by the start's refusal", c.State, c.LastStartFailure, c.Failure)
 		}
 		return
 	}

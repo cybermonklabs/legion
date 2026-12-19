@@ -16,11 +16,15 @@ import (
 // `phaseNotRestarted` came with the claim start entry, and a plugin below that entry is served the
 // body without it (shapeAnswer).
 type AgentActionResponse struct {
-	// State is the claim's state after the request: queued after a stop, its session ended;
-	// launching after a retry the claim's own machine ran; and still failed or queued after a retry
-	// of a phase worker, whose start the issue's phase queued and runs once that start comes (the
-	// 202 answer, retryStart).
+	// State is the claim's word after the request (ClaimWordOf): queued after a stop, its session
+	// ended; starting after a retry the claim's own machine ran; and still failed to start or
+	// queued after a retry of a phase worker, whose start the issue's phase queued and runs once
+	// that start comes (the 202 answer, retryStart). A caller below the claim-words entry is served
+	// the stored state instead (shapeAnswer), which is why the answer keeps it beside the word.
 	State string `json:"state"`
+	// stored is the state the claim is stored in, which only a caller below the claim-words entry
+	// is served.
+	stored supervise.ClaimState
 	// PhaseNotRestarted is what the controller's retry did that the state cannot say, and absent
 	// everywhere else: the retry of a failed or queued phase worker whose phase's start the
 	// workflow queued behind its issue's admission slot, which the issue does not hold, so the
@@ -130,11 +134,16 @@ func (s *server) refuseClaimInATurn(w http.ResponseWriter, r *http.Request, toke
 // actions' row of the table names (AnswerAgentAction), and logs what the caller did to which agent,
 // as the caller named it.
 func (s *server) answerAgentAction(w http.ResponseWriter, r *http.Request, target claimTarget, did string, status int, notRestarted string) {
-	view := target.machine.View().Claim
-	answer := AgentActionResponse{State: string(view.State), PhaseNotRestarted: notRestarted}
+	answer := agentActionAnswer(target.machine.View().Claim, notRestarted)
 	s.log.Info("api: "+callerName(target.by)+" "+did+" an agent", "claim", target.token, "issue", target.issue, "role", target.role,
 		"state", answer.State, "status", status, "phaseNotRestarted", notRestarted)
 	s.writeAnswer(w, r, AnswerAgentAction, status, answer)
+}
+
+// agentActionAnswer is the agent actions' answer of c, the claim as its machine holds it after the
+// caller's action, with the retry's sentence where it has one (notRestarted).
+func agentActionAnswer(c supervise.Claim, notRestarted string) AgentActionResponse {
+	return AgentActionResponse{State: string(ClaimWordOf(c.State)), stored: c.State, PhaseNotRestarted: notRestarted}
 }
 
 // removedSuspensionRoute answers a released caller's call of a route that suspended, resumed or

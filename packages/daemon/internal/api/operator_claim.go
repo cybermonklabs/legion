@@ -29,14 +29,18 @@ import (
 // key below is no field of the claim record and stands on the answer of the one route that
 // writes it rather than on every claim: PhaseNotRestarted.
 type OperatorClaim struct {
-	Token       claim.Token `json:"token"`
-	Tree        string      `json:"tree"`
-	Issue       string      `json:"issue"`
-	Role        claim.Role  `json:"role"`
-	Generation  uint64      `json:"generation"`
-	State       string      `json:"state"`
-	Session     string      `json:"session"`
-	SessionFile string      `json:"sessionFile"`
+	Token      claim.Token `json:"token"`
+	Tree       string      `json:"tree"`
+	Issue      string      `json:"issue"`
+	Role       claim.Role  `json:"role"`
+	Generation uint64      `json:"generation"`
+	// State is the claim's word (ClaimWordOf) and InTurn whether its agent is in a turn (InTurn),
+	// as a claim view serves them from the claim-words entry on. No contract shapes this answer
+	// (writeUnparsedAnswer): the `legion` command reads it, built from the daemon's own commit.
+	State       string `json:"state"`
+	InTurn      bool   `json:"inTurn"`
+	Session     string `json:"session"`
+	SessionFile string `json:"sessionFile"`
 	// PhaseNotRestarted is what the request did to the claim that the claim itself does not
 	// record, which only the retry sets (retryClaim). Both of its forms name a start that waits
 	// for its issue's admission slot (slotWait). The retry with `--fresh-session` also names
@@ -268,7 +272,8 @@ func operatorView(c supervise.Claim, step supervise.StepRecord) OperatorClaim {
 		Issue:              c.Issue,
 		Role:               c.Role,
 		Generation:         c.Generation,
-		State:              string(c.State),
+		State:              string(ClaimWordOf(c.State)),
+		InTurn:             InTurn(c.State),
 		Session:            c.Session,
 		SessionFile:        c.SessionFile,
 		Locator:            c.Locator,

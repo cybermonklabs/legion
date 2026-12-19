@@ -7,6 +7,7 @@
       "role": "architect",
       "generation": 0,
       "state": "queued",
+      "inTurn": false,
       "session": "",
       "sessionFile": "",
       "budgets": {
@@ -24,7 +25,8 @@
       "issue": "LEGION-209",
       "role": "implementer",
       "generation": 2,
-      "state": "working",
+      "state": "running",
+      "inTurn": true,
       "session": "ses_implementer_209",
       "sessionFile": "/srv/legion/state/home/.omp/agent/sessions/ses_implementer_209.jsonl",
       "locator": {

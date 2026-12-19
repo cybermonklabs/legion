@@ -62,9 +62,12 @@ func TestTheOperatorClaimViewWithholdsTheLookID(t *testing.T) {
 		})
 	}
 
+	// Each claim below holds the look's task it was given and is idle on it, as a stored claim is in
+	// one of the states a claim can be in (the view serves its word, ClaimWordOf).
 	t.Run("a task that gives the look id twice", func(t *testing.T) {
 		task := "Look id: `" + hiddenLookID + "`. Report with look_id `" + hiddenLookID + "`."
-		view := operatorView(supervise.Claim{Token: "legion-legion-legion-209-tester", Pending: &supervise.Delivery{ID: "outbox:look-1", Task: task, LookID: hiddenLookID}},
+		view := operatorView(supervise.Claim{Token: "legion-legion-legion-209-tester", State: supervise.StateIdle,
+			Pending: &supervise.Delivery{ID: "outbox:look-1", Task: task, LookID: hiddenLookID}},
 			supervise.StepRecord{})
 		encoded, err := json.Marshal(view)
 		if err != nil {
@@ -89,8 +92,9 @@ func TestTheOperatorClaimViewWithholdsTheLookID(t *testing.T) {
 			line := func(id string) string {
 				return "Production check of LEGION-209: child.\n" + intake.LookIDLine(id) + "\nReport the look."
 			}
-			view := operatorView(supervise.Claim{Token: "legion-legion-legion-209-tester", Pending: &supervise.Delivery{ID: "outbox:look-2",
-				Task: line(hiddenLookID), CheckLook: supervise.CheckLook{Look: 2}, LookID: tc.lookID}}, supervise.StepRecord{})
+			view := operatorView(supervise.Claim{Token: "legion-legion-legion-209-tester", State: supervise.StateIdle,
+				Pending: &supervise.Delivery{ID: "outbox:look-2", Task: line(hiddenLookID), CheckLook: supervise.CheckLook{Look: 2},
+					LookID: tc.lookID}}, supervise.StepRecord{})
 			encoded, err := json.Marshal(view)
 			if err != nil {
 				t.Fatalf("encode the view: %v", err)

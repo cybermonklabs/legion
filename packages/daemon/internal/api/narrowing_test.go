@@ -638,8 +638,9 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 
 	// Every narrowing says what it dropped, not only the mark's own: a caller below every row of
 	// stateNarrowings is served one line per row that finds something of its own, each naming its
-	// own keys, and two more for the value strips that took childrenIssue's `holdReason` and the
-	// `caches` source off the repository-cache-room row; a caller
+	// own keys, and three more for the value strips that took childrenIssue's `holdReason` and the
+	// `caches` source off the repository-cache-room row and served each claim view's stored state in
+	// place of its claim word; a caller
 	// at quietTimeContract is served the line of every row above it, the line of the value strip
 	// that took LEGION-213's `kind`, the `waiting_on_issue` the first caller's body no longer
 	// carries, since a band below it has taken `kind` already, the lines of the strips of
@@ -664,8 +665,8 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 		// Below assignmentsContract the plan's band finds no assignment left, and below
 		// slotsReadingContract workingHolderTimesContract's band, of the plan band's kind, finds no
 		// reading left, so neither writes one (narrowingsExpected).
-		if want := narrowingsExpected(narrowingState(t), supervise.PodUpdateContract-1); len(want) != len(stateNarrowings())-2+2 {
-			t.Fatalf("a caller below every row expects %d lines, want the %d rows but the plan's and the working holders' oldest's, the hold reason's and the caches source's: %v",
+		if want := narrowingsExpected(narrowingState(t), supervise.PodUpdateContract-1); len(want) != len(stateNarrowings())-2+3 {
+			t.Fatalf("a caller below every row expects %d lines, want the %d rows but the plan's and the working holders' oldest's, the hold reason's, the caches source's and the claim word's: %v",
 				len(want), len(stateNarrowings())-2, want)
 		}
 		namedBy := map[string]int{}
@@ -707,8 +708,8 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 		// workingHolderTimesContract's band finds no reading left, so a caller at
 		// slotsReadingContract, which states it as every plugin from shapedAnswersContract on does,
 		// is the one that band's line reaches. It is held to its lines as the three are, outside
-		// their loop: no value strip stands above that contract, so its last line is a band's and
-		// the loop's check of a value strip's line does not apply to it.
+		// their loop, which holds the line of a pod's value strip to the pod's lowest contract: this
+		// caller states its contract and is in no pod's reckoning.
 		readingCaller := entryNumber(slotsReadingContract)
 		readingState := narrowingState(t)
 		_, readingNarrowings := stateNarrowedStating(t, readingState, statePodAddr+":41000", podClaims(0), readingCaller)
@@ -721,7 +722,7 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 				t.Errorf("no caller was told the row of contract %d dropped %q", narrowing.contract, narrowing.dropped)
 			}
 		}
-		for _, value := range []string{droppedLineKind, droppedCapabilitySource, droppedHoldReason, droppedHeldWord} {
+		for _, value := range []string{droppedLineKind, droppedCapabilitySource, droppedHoldReason, droppedHeldWord, droppedClaimWord} {
 			if !told[value] {
 				t.Errorf("no caller was told the value strip dropped %q", value)
 			}

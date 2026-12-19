@@ -1476,7 +1476,8 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 }
 
 // ClaimView is one role claim as the record holds it: the session its agent registered as, where
-// it is in its life (`supervise.ClaimState`), its locator, and the capability report its session
+// it is in its life (State, one of the claim words; InTurn, whether its agent is in a turn), its
+// locator, and the capability report its session
 // sent on a `claims/ready` of its own while it ran (LEGION-663, INFRA-927). The locator is the
 // runtime's own nested shape —
 // `{"runtime":"tmux","claim":…,"incarnation":…,"tmux":{"window":…,"pane":…}}` or the `sandbox`
@@ -1484,13 +1485,23 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 // incarnation lives there and in the capability report's `incarnation`, which is the reporting
 // process's: a reader compares it with `locator.incarnation` to tell the running process's report
 // from a predecessor's. A socket path never appears in the view. A claim with no process (queued,
-// failed) has no locator; a claim whose session has not reported, or whose
+// failed to start) has no locator; a claim whose session has not reported, or whose
 // role never reports (the controller), has no capabilities. A claim whose agent has stepped —
 // begun a turn, or made a call the daemon's stream saw — carries that step too (StepView), and a
 // claim the daemon holds a failure record for carries why it failed (ClaimFailureView).
 type ClaimView struct {
-	Session      string                `json:"session"`
-	State        string                `json:"state"`
+	Session string `json:"session"`
+	// State is the claim's word (ClaimWordOf): queued, starting, running or failed to start. A
+	// caller below the claim-words entry is served the stored state the word was read from
+	// instead (withStoredClaimStates), which is why the view keeps that state beside it (stored).
+	State string `json:"state"`
+	// InTurn is whether the claim's agent is in a turn, true exactly while the stored state is
+	// working: the one fact of the stored state the word `running` does not say. It is absent for a
+	// caller below the claim-words entry (withoutInTurn), which reads the stored state itself.
+	InTurn *bool `json:"inTurn,omitempty"`
+	// stored is the state the claim is stored in (supervise.ClaimState), which no reader at or
+	// above the claim-words entry is served and every reader below it is.
+	stored       supervise.ClaimState
 	Locator      *runtime.Locator      `json:"locator,omitempty"`
 	Capabilities *CapabilityReportView `json:"capabilities,omitempty"`
 	// ServingGeneration is the issue generation of the last confirmed delivery this claim
@@ -1697,7 +1708,9 @@ func PendingTaskViewOf(d *supervise.Delivery) *PendingTaskView {
 func ClaimViewOf(c supervise.Claim) ClaimView {
 	return ClaimView{
 		Session:           c.Session,
-		State:             string(c.State),
+		State:             string(ClaimWordOf(c.State)),
+		InTurn:            new(InTurn(c.State)),
+		stored:            c.State,
 		Locator:           c.Locator,
 		ServingGeneration: c.ServingGeneration,
 		PluginContract:    c.PluginContract,
@@ -1730,6 +1743,45 @@ func ClaimViewOf(c supervise.Claim) ClaimView {
 		LeakCheckCause: c.LeakCheckCause,
 	}
 }
+
+// ClaimWord is a claim's state as a reader at or above the claim-words entry reads it: one of
+// four words of a session's start and run (dispatch://SAMI-1, amendment v10 R42), which the claim
+// view, the observed view, the state lane, the operator's claim view and the agent actions' answer
+// serve in place of the state the claim is stored in.
+type ClaimWord string
+
+// The four claim words. A claim is queued when no session of it runs, starting while a launch of
+// it has not reached its agent's ready, running from that ready on, and failed to start when it
+// failed, its cause beside it (the claim view's `failure`, `lastStartFailure`, `lastDeathCause`).
+const (
+	ClaimQueued        ClaimWord = "queued"
+	ClaimStarting      ClaimWord = "starting"
+	ClaimRunning       ClaimWord = "running"
+	ClaimFailedToStart ClaimWord = "failed to start"
+)
+
+// ClaimWordOf is the word of a claim stored in state. A state no case names is a state the
+// supervise package added without its word, which no reader admits, so it panics rather than
+// serve it (TestEveryClaimSurfaceServesTheClaimWordsFromTheEntryAndTheStoredStateBelowIt reads
+// every state that package declares).
+func ClaimWordOf(state supervise.ClaimState) ClaimWord {
+	switch state {
+	case supervise.StateQueued:
+		return ClaimQueued
+	case supervise.StateLaunching, supervise.StateShimConnected, supervise.StateRegistered:
+		return ClaimStarting
+	case supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
+		return ClaimRunning
+	case supervise.StateFailed:
+		return ClaimFailedToStart
+	default:
+		panic(fmt.Sprintf("api: the claim state %q has no claim word", state))
+	}
+}
+
+// InTurn is whether a claim stored in state is in a turn: its agent's turn, or a compaction, is
+// under way (supervise.StateWorking). It is the `inTurn` the claim views serve beside the word.
+func InTurn(state supervise.ClaimState) bool { return state == supervise.StateWorking }
 
 // WithRegistration lays watch, a machine's armed registration deadline, over v, the view of the
 // stored claim c, only when the watch names c and the incarnation c's locator records, which is
@@ -2618,9 +2670,15 @@ type ObservedSlot struct {
 }
 
 // ObservedClaim is a claim as the observed view shows it: the state of the full view's claim
-// (ClaimView.State) and nothing else.
+// (ClaimView.State) and whether it is in a turn (ClaimView.InTurn), and nothing else.
 type ObservedClaim struct {
-	State string `json:"state"`
+	State  string `json:"state"`
+	InTurn *bool  `json:"inTurn,omitempty"`
+}
+
+// observedClaimOf is view as the observed view shows a claim.
+func observedClaimOf(view ClaimView) ObservedClaim {
+	return ObservedClaim{State: view.State, InTurn: view.InTurn}
 }
 
 // ObservedWorker is one entry of an observed issue's `workers`: the claim of the full view's entry
@@ -2646,12 +2704,12 @@ func observedOf(state State) ObservedState {
 			view.Slot = &ObservedSlot{Index: issue.Slot.Index}
 		}
 		if issue.Architect != nil {
-			view.Architect = &ObservedClaim{State: issue.Architect.State}
+			view.Architect = new(observedClaimOf(*issue.Architect))
 		}
 		if len(issue.Workers) > 0 {
 			view.Workers = make(map[claim.Role]ObservedWorker, len(issue.Workers))
 			for role, worker := range issue.Workers {
-				view.Workers[role] = ObservedWorker{Claim: ObservedClaim{State: worker.Claim.State}}
+				view.Workers[role] = ObservedWorker{Claim: observedClaimOf(worker.Claim)}
 			}
 		}
 		observed.Issues[key] = view

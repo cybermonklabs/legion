@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // An operator's spawn of the implementer into its issue's pod while the runtime refuses the
@@ -63,8 +62,8 @@ func TestAnOperatorsSpawnIntoAPodThatCarriesNoExchangeIdentityKeepsItsTask(t *te
 	}
 	var answered OperatorClaim
 	decodeInto(t, recorder, &answered)
-	if answered.State != string(supervise.StateLaunching) || answered.Pending == nil || answered.Pending.Task != task {
-		t.Fatalf("the spawn answered the %s %s holding %+v, want it launching and holding the spawn's task", role, answered.State, answered.Pending)
+	if answered.State != string(ClaimStarting) || answered.Pending == nil || answered.Pending.Task != task {
+		t.Fatalf("the spawn answered the %s %s holding %+v, want it starting (written launching) and holding the spawn's task", role, answered.State, answered.Pending)
 	}
 	token := answered.Token
 	m, ok := h.supervisor.Machine(token)
@@ -144,8 +143,8 @@ func TestAnOperatorsSpawnIntoAPodBuiltBeforeItsRoleWaitsAndKeepsItsTask(t *testi
 	}
 	var answered OperatorClaim
 	decodeInto(t, recorder, &answered)
-	if answered.State != string(supervise.StateLaunching) || answered.Pending == nil || answered.Pending.Task != task {
-		t.Fatalf("the spawn answered the %s %s holding %+v, want it launching and holding the spawn's task", role, answered.State, answered.Pending)
+	if answered.State != string(ClaimStarting) || answered.Pending == nil || answered.Pending.Task != task {
+		t.Fatalf("the spawn answered the %s %s holding %+v, want it starting (written launching) and holding the spawn's task", role, answered.State, answered.Pending)
 	}
 	token := answered.Token
 	m, ok := h.supervisor.Machine(token)

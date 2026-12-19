@@ -132,8 +132,16 @@ export const LEGION_PHASES = [...LEGION_WORKFLOW_PHASES, "unrecorded"] as const;
 
 export type LegionPhase = (typeof LEGION_PHASES)[number];
 
+/** Every value a claim's `state` takes. From the daemon API's claim-words entry
+ * (`contract_20261218142500_claim-words.go`) the daemon serves a reader at or above it one of the
+ * four claim words: `queued`, `starting`, `running` or `failed to start`, with `inTurn` beside the
+ * word on each claim view. A reader below the entry is served the state the claim is stored in, one
+ * of the others, and each stays here because a value, once a contract admits it, stays admitted. */
 export const LEGION_CLAIM_STATES = [
   "queued",
+  "starting",
+  "running",
+  "failed to start",
   "launch_uncertain",
   "launching",
   "shim_connected",
@@ -326,12 +334,16 @@ const legionWaitView = z.object({
 });
 
 /** `api.ClaimView` — `session` is empty until the claim's agent registers one, `locator` is
- * absent while no process runs (queued, suspended, failed, retired), `capabilities` is absent
- * until a session of the claim reports on `claims/ready` (the controller's never does), and
- * `failure` is absent for a claim the daemon holds no cause and sentence for. */
+ * absent while no process runs (queued, failed to start), `capabilities` is absent until a session
+ * of the claim reports on `claims/ready` (the controller's never does), and `failure` is absent for
+ * a claim the daemon holds no cause and sentence for. `state` is one of the claim words, and
+ * `inTurn` whether the claim's agent is in a turn, true only for a `running` claim whose turn or
+ * compaction is under way; a daemon serves a reader below its claim-words entry the stored state
+ * and no `inTurn` (`LEGION_CLAIM_STATES`). */
 const legionClaimView = z.object({
   session: z.string().optional(),
   state: z.enum(LEGION_CLAIM_STATES),
+  inTurn: z.boolean().optional(),
   locator: legionLocator.optional(),
   capabilities: legionCapabilityReportView.optional(),
   /** The run of the last confirmed delivery this claim retired — the run it goes on working
@@ -2198,10 +2210,11 @@ export const LegionStateResponse = z.object({
 export type LegionState = z.output<typeof LegionStateResponse>;
 export type LegionIssue = LegionState["issues"][string];
 
-/** A claim as the observed view shows it: the `state` of the full state's claim view
- * (`legionClaimView`), and nothing else. */
+/** A claim as the observed view shows it: the `state` and the `inTurn` of the full state's claim
+ * view (`legionClaimView`), and nothing else. */
 const legionObservedClaim = z.object({
   state: z.enum(LEGION_CLAIM_STATES),
+  inTurn: z.boolean().optional(),
 });
 
 /** `api.ObservedIssue` — one issue of the observed view: the members of the full state's issue
@@ -2210,7 +2223,7 @@ const legionObservedClaim = z.object({
  * on an issue the workflow does not record, `slot` where the issue holds no slot, `waitingOn`
  * outside `awaiting_person`, `architect` where the issue shows no architect, and `workers` where
  * the full state's `workers` is empty. Its `slot` carries the index alone and each claim its state
- * alone. */
+ * and whether it is in a turn alone. */
 const legionObservedIssue = z.object({
   key: nonEmptyString,
   phase: z.enum(LEGION_PHASES),
@@ -2248,21 +2261,31 @@ export const LegionObservedStateResponse = z.object({
 export type LegionObservedState = z.output<typeof LegionObservedStateResponse>;
 
 /** The fields a state event's change names (the `state_change` outbox payload of
- * `packages/daemon/internal/record/outbox_dispatch.go`), each one Dispatch observes of an issue:
- * its phase, its tree, its admission slot, what it waits on from a person, one role's claim, and
- * the role of its running step at `step` or held from it (`stepRole`, a role the deployment
- * defines). */
-const LEGION_STATE_FIELDS = ["phase", "tree", "slot", "waitingOn", "claim", "stepRole"] as const;
+ * `packages/daemon/internal/record/outbox_dispatch.go`, as the daemon's lane serves it at its own
+ * contract, api's `StateChangesAt`), each one Dispatch observes of an issue: its phase, its tree,
+ * its admission slot, what it waits on from a person, one role's claim, whether that claim is in a
+ * turn (`inTurn`, from the claim-words entry), and the role of its running step at `step` or held
+ * from it (`stepRole`, a role the deployment defines). */
+const LEGION_STATE_FIELDS = [
+  "phase",
+  "tree",
+  "slot",
+  "waitingOn",
+  "claim",
+  "inTurn",
+  "stepRole",
+] as const;
 
 /** Each field's value as the state route serves it at that issue (`legionIssue`): the phase, the
- * key of the tree's root, the slot's index, the `waitingOn` view, the claim's state, and the
- * running step's role. */
+ * key of the tree's root, the slot's index, the `waitingOn` view, the claim's word, whether the
+ * claim is in a turn, and the running step's role. */
 const legionStateFieldValues = {
   phase: z.enum(LEGION_PHASES),
   tree: issueKey,
   slot: z.number().int().nonnegative(),
   waitingOn: legionWaitingOn,
   claim: z.enum(LEGION_CLAIM_STATES),
+  inTurn: z.boolean(),
   stepRole: stepRole,
 } satisfies Record<(typeof LEGION_STATE_FIELDS)[number], z.ZodType>;
 
@@ -2276,13 +2299,20 @@ const legionStateValue = z
     legionStateFieldValues.slot,
     legionStateFieldValues.waitingOn,
     legionStateFieldValues.claim,
+    legionStateFieldValues.inTurn,
     legionStateFieldValues.stepRole,
   ])
   .nullable();
 
-/** One field a write moved, from `old` to `new`, each a value of that field. A `claim` change
- * names the claim's role, one of Legion's six or a role of the deployment (`stepRole`'s grammar),
- * and a change of any other field names none. */
+/** The fields whose change names the role of the claim it is of. */
+const CLAIM_STATE_FIELDS: Partial<Record<(typeof LEGION_STATE_FIELDS)[number], true>> = {
+  claim: true,
+  inTurn: true,
+};
+
+/** One field a write moved, from `old` to `new`, each a value of that field. A `claim` or an
+ * `inTurn` change names the claim's role, one of Legion's six or a role of the deployment
+ * (`stepRole`'s grammar), and a change of any other field names none. */
 const legionStateChange = z
   .object({
     field: z.enum(LEGION_STATE_FIELDS),
@@ -2291,11 +2321,12 @@ const legionStateChange = z
     new: legionStateValue,
   })
   .superRefine((change, ctx) => {
-    if ((change.role !== undefined) !== (change.field === "claim")) {
+    if ((change.role !== undefined) !== (CLAIM_STATE_FIELDS[change.field] === true)) {
       ctx.addIssue({
         code: "custom",
         path: ["role"],
-        message: "a claim change names its role, and a change of any other field names none",
+        message:
+          "a claim or an inTurn change names its role, and a change of any other field names none",
       });
     }
     for (const side of ["old", "new"] as const) {
@@ -2315,9 +2346,11 @@ const legionStateChange = z
 const legionStateSeq = z.number().int().positive();
 
 /** One state event, one row of the project's state lane with the sequence its commit took: a
- * `change` names an issue and each field of it that one write moved; an `admission` is the
- * judged admission block (`legionAdmission`, including `p0Holders` and without `p0Bound`, which
- * the state route reads separately) after a pass that changed it; a `boot` is the
+ * `change` names an issue and each field of it that one write moved, which is none where the write
+ * moved only what its reader does not see (a claim's stored state inside one word that leaves
+ * `inTurn` as it was, ready to idle: the event keeps its sequence with `changes: []`); an
+ * `admission` is the judged admission block (`legionAdmission`, including `p0Holders` and without
+ * `p0Bound`, which the state route reads separately) after a pass that changed it; a `boot` is the
  * first event of a daemon's run, the settings the state route serves (`legionSettings`) and
  * `schemaVersion`, the highest migration version the daemon's store records once that boot's
  * migrations ran. A reader compares it with the version its starting point holds (the state
@@ -2328,7 +2361,7 @@ const legionStateEvent = z.discriminatedUnion("kind", [
     seq: legionStateSeq,
     kind: z.literal("change"),
     issue: issueKey,
-    changes: z.array(legionStateChange).min(1),
+    changes: z.array(legionStateChange),
   }),
   z.object({ seq: legionStateSeq, kind: z.literal("admission"), admission: legionAdmission }),
   z.object({
@@ -2789,18 +2822,20 @@ const legionDeliveryView = z.object({
 /** `api.AgentActionResponse`, what two of the controller's four actions on an agent (stop, retry,
  * compact and fresh session of one agent, named by its issue and role) answer: stop and retry
  * (`POST /legion/v1/agents/stop|retry`, each taking `LegionClaimRequest`, the agent-actions
- * contract): the claim's `state` after the request — `retired` after a stop; `launching` after a
- * retry the claim's machine ran; and still `failed` or `retired` after a retry of a phase worker
- * whose start its issue's phase queued. The `legion` tool hands the answer to its agent whole,
- * which is no read, so the reader takes every field as optional (`LEGION_ANSWER_READS`), `state`
- * among them, though the daemon always writes it. The state enumeration is the entry's enumerated
- * row (`enumeratedRows` of `contracts/20261125182642_agent-actions.json`), whole at the
- * agent-actions contract. `phaseNotRestarted` (the claim-start entry, dispatch://INFRA-5649) is
- * what the controller's `retry` did that the state cannot say: the retry of a failed or retired
- * phase worker whose phase's start waits for its issue's admission slot, which the issue does not
- * hold, so the claim stays `failed` or `retired` until the slot comes; the sentence names the
- * issue, and the issues it waits on where there are any. It is absent on every other answer, and a
- * caller below that entry is served the answer without it. */
+ * contract): the claim's word after the request — `queued` after a stop; `starting` after a
+ * retry the claim's machine ran; and still `failed to start` or `queued` after a retry of a phase
+ * worker whose start its issue's phase queued. A caller below the claim-words entry is served the
+ * state the claim is stored in instead (`LEGION_CLAIM_STATES`). The `legion` tool hands the answer
+ * to its agent whole, which is no read, so the reader takes every field as optional
+ * (`LEGION_ANSWER_READS`), `state` among them, though the daemon always writes it. The state
+ * enumeration is the agent-actions entry's enumerated row (`enumeratedRows` of
+ * `contracts/20261125182642_agent-actions.json`) with the claim-words entry's words
+ * (`contracts/20261218142500_claim-words.json`). `phaseNotRestarted` (the claim-start entry,
+ * dispatch://INFRA-5649) is what the controller's `retry` did that the state cannot say: the retry
+ * of a phase worker that failed to start or is queued, whose phase's start waits for its issue's
+ * admission slot, which the issue does not hold, so the claim stays as it is until the slot comes;
+ * the sentence names the issue, and the issues it waits on where there are any. It is absent on
+ * every other answer, and a caller below that entry is served the answer without it. */
 export const LegionAgentActionResponse = z.object({
   state: z.enum(LEGION_CLAIM_STATES).optional(),
   phaseNotRestarted: z.string().optional(),
@@ -2895,10 +2930,11 @@ export const LegionPodReleaseRecordsResponse = legionPodReleaseRecords;
 
 /** `api.OperatorClaim`, the body of the operator routes that act on one claim (`POST
  * /legion/v1/operator/claims`, `…/{token}/deliver|stop|retry|close`):
- * the claim as its supervisor holds it, but its hashes. `phaseNotRestarted` appears only in a
- * `retry` that asked for a fresh session. The Go CLI reads this
- * answer and the plugin's client parses it nowhere, so a field the daemon always writes stays
- * required here and the read-set census never reaches it.
+ * the claim as its supervisor holds it, but its hashes, its `state` one of the four claim words and
+ * `inTurn` whether its agent is in a turn, as a claim view serves them from the claim-words entry
+ * on. `phaseNotRestarted` appears only in a `retry` that asked for a fresh session. The Go CLI
+ * reads this answer and the plugin's client parses it nowhere, so a field the daemon always writes
+ * stays required here and the read-set census never reaches it.
  */
 export const LegionOperatorClaimResponse = z.object({
   token: nonEmptyString,
@@ -2907,6 +2943,7 @@ export const LegionOperatorClaimResponse = z.object({
   role: stepRole,
   generation: z.number().int().nonnegative(),
   state: z.enum(LEGION_CLAIM_STATES),
+  inTurn: z.boolean(),
   session: z.string(),
   sessionFile: z.string(),
   /** What the request did to the claim that the claim itself does not record, on a `retry` that
