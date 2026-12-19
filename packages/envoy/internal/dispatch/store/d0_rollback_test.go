@@ -10,8 +10,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // d0RollbackVersions are the migrations whose triggers add to the commits of other writes, newest
@@ -36,65 +34,6 @@ var (
 		"task_progress_owe",
 	}
 )
-
-// psqlRun is one way psql runs a file given with -f once a statement of the file fails.
-type psqlRun struct {
-	// name is the command an operator types for it.
-	name string
-	// stops is whether psql stops at the failed statement, as -v ON_ERROR_STOP=1 makes it, rather
-	// than go on to the next statement, as it does by default.
-	stops bool
-}
-
-var (
-	psqlGoesOn = psqlRun{name: "psql -f", stops: false}
-	psqlStops  = psqlRun{name: "psql -v ON_ERROR_STOP=1 -f", stops: true}
-	// psqlRuns are both: a rollback script must leave the same database whichever one an operator
-	// types.
-	psqlRuns = []psqlRun{psqlGoesOn, psqlStops}
-)
-
-// runDownScript runs migrations/<name>.down.sql on store's database as run runs it, and answers the
-// error of the first statement that failed. Like psql, it sends each statement alone, split at each
-// semicolon outside quotes and comments (pgmigrate.Statements), on a session of its own that opens
-// no transaction, so only the script's own begin and commit put its statements in one transaction.
-// Sending the whole file in one Exec would hide that: pgx sends a text with no arguments as one
-// simple query, and PostgreSQL runs a simple query of several statements as one implicit
-// transaction, whether the script has begin and commit or not. When the run ends inside the
-// script's transaction, as psqlStops's run does when a statement after begin fails, psql's session
-// ends and the server rolls that transaction back; the helper sends the rollback itself before it
-// closes the session, so the next session that locks the script's tables does not wait for the
-// closing one.
-func runDownScript(t *testing.T, store *Store, name string, run psqlRun) error {
-	t.Helper()
-	ctx := context.Background()
-	text, err := migrationFiles.ReadFile("migrations/" + name + ".down.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatalf("connect to run %s.down.sql: %v", name, err)
-	}
-	defer func() { _ = conn.Close(ctx) }()
-	var first error
-	for _, statement := range pgmigrate.Statements(string(text)) {
-		if _, err := conn.Exec(ctx, statement); err != nil {
-			if first == nil {
-				first = fmt.Errorf("%s: %w", statement, err)
-			}
-			if run.stops {
-				break
-			}
-		}
-	}
-	if conn.PgConn().TxStatus() != 'I' {
-		if _, err := conn.Exec(ctx, "rollback"); err != nil {
-			t.Fatalf("roll back the transaction %s.down.sql left open: %v", name, err)
-		}
-	}
-	return first
-}
 
 // presentD0Objects is which of d0Triggers and of d0Functions the database holds, sorted.
 func presentD0Objects(t *testing.T, store *Store) (triggers, functions []string) {
