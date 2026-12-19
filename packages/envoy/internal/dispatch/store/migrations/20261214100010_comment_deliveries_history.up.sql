@@ -13,11 +13,13 @@
 --   issue_key, artifact_id  the event's owner, the comment's issue or document, which a receipt is
 --       read under (ownedBy).
 --   comment_id  the comment the event names: a receipt's comment_id, the comment whose mention it
---       settles, or a creating event's id, the reply it creates; null where that is no uuid, which
---       names no comment, as the payload's text named none.
+--       settles, or a creating event's id, the reply it creates; null where it is not a uuid in
+--       lower-case hyphenated form, as 20261214100110's trigger reads it.
 --   target, attempt, delivery, session_id, state, error, reply_id, duplicate  a receipt's members,
---       as its payload holds them, null where a member is absent or no value of its type; null on
---       a creating event, whose payload the shadow reads nothing of.
+--       as its payload holds them, null where a member is absent or no value of its type, and
+--       attempt null too where its text is no integer in plain form (a '+', a leading zero or
+--       '-0'); null on a creating event, whose payload the shadow reads only the id of
+--       (comment_id).
 --
 -- The index serves each read of one comment's rows, an attempt's receipts and a reply's creating
 -- event, by the comment's id in event order.

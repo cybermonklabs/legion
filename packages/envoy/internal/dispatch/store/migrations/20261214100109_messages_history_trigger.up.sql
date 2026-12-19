@@ -12,10 +12,11 @@
 -- message's, which no issue owns, among them (api/messages.go). It reads `is not true`, as every
 -- history guard does, so a null leaves the event out as the fill's `where` does.
 --
--- At the insert the message's row holds the body the event left, because each route writes the
--- row before its event in one batch (store.RunWrite), and the post's newest post_body_history row is
--- the one an edit or a delete wrote before its event in the same batch
--- (api/message_corrections.go, api/post_history.go): the trigger copies both.
+-- At the insert the message's row holds the body the event left, because each route writes the row
+-- before its event in the event's transaction, in a store.RunWrite batch or, for a broadcast's copy
+-- (api/broadcasts.go), by a statement of its own, and the post's newest post_body_history row is
+-- the one an edit or a delete wrote before its event in the same batch (api/message_corrections.go,
+-- api/post_history.go): the trigger copies both.
 --
 -- A payload value that is no value of its column's type is stored as null and never raises, so no
 -- payload refuses the writer's event: each cast is of a case that answers the text only where

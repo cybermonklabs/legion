@@ -11,9 +11,10 @@
 --       id the shadow orders by.
 --   issue_key  the event's owner: the message's issue, or null for a direct message, whose events
 --       no issue owns.
---   message_id  the payload's id, the message the event carries; null where that is no uuid, which
---       names no message, as the payload's text named none.
---   edited_at  the payload's edited_at, null where it is absent or no time.
+--   message_id  the payload's id, the message the event carries; null where it is not a uuid in
+--       lower-case hyphenated form, as 20261214100109's trigger reads it.
+--   edited_at  the payload's edited_at, null where it is absent, no time, or a time that a cast
+--       resolves when it runs (now, today, tomorrow, yesterday).
 --   body_truncated  the payload's body_truncated: its body is the first part of the message's.
 --   payload_body  the payload's body, which the shadow answers for an edit made before
 --       post_body_history began.

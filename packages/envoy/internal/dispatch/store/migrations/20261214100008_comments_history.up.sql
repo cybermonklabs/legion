@@ -10,11 +10,12 @@
 --       now(), the clock of every cut) and type. event_seq is the event's own seq, kept beside the
 --       id the shadow orders by.
 --   issue_key, artifact_id  the event's owner, the comment's issue or document.
---   comment_id  the payload's id, the comment the event carries; null where that is no uuid, which
---       names no comment, as the payload's text named none.
+--   comment_id  the payload's id, the comment the event carries; null where it is not a uuid in
+--       lower-case hyphenated form, as 20261214100108's trigger reads it.
 --   anchor, resolved, suggestion, resolved_by, resolved_at, edited_at  the payload's members the
 --       shadow answers, as the payload holds them, null where a member is absent or no value of
---       its type.
+--       its type, or, for resolved_at and edited_at, a time that a cast resolves when it runs (now,
+--       today, tomorrow, yesterday).
 --   body_truncated  the payload's body_truncated: its body is the first part of the comment's.
 --   payload_body  the payload's body, which the shadow answers for an edit made before
 --       post_body_history began.

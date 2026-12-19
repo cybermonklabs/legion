@@ -10,8 +10,10 @@
 --       shadow reads: a direct message's receipt is an event of no owner, seq 0.
 --   issue_key, artifact_id, project_key  the event's owner as the event names it.
 --   message_id, attempt, delivery, session_id, state, error, duplicate  the receipt's members, as
---       its payload holds them, null where a member is absent or no value of its type, which
---       names no attempt, as the payload's text named none.
+--       its payload holds them, null where a member is absent or no value of its type, message_id
+--       null too where it is not a uuid in lower-case hyphenated form, and attempt where its text
+--       is no integer in plain form (a '+', a leading zero or '-0'), as 20261214100111's trigger
+--       reads them.
 --
 -- The index serves each read of one message's receipts, by its id in event order.
 --

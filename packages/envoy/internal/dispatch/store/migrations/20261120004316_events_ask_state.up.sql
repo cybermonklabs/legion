@@ -7,14 +7,15 @@
 --
 -- Why it exists. Until the asks history fill is done, a read at a cut reads each ask from its
 -- newest event at or before the cut whose payload is the whole ask, by event id (asof's
--- asksPayloadShadow). The inbox and the
--- open asks at a cut do this read for every ask of every project. On a copy of production's event
--- log (813,034 events, 2026-11-19), the read of the state of every ask at a cut took 2,382 ms with
--- the indexes that production had, and 1,534 ms with this index. The index holds only the events
--- of those types, keyed by the ask's id in the payload and in id order for each ask. So the read
--- finds the newest of them at the cut with no sort. The index includes created_at, which the read
--- compares with the cut. On the copy it was 1.7 MB. events_ask_payload_id (0030) has the same
--- first key, but its predicate names four of these seven types, so it cannot serve this read.
+-- asksPayloadShadow). The inbox and the open asks at a cut do this read for every ask of every
+-- project. On a copy of production's event log (813,034 events, 2026-11-19), the read of the state
+-- of every ask at a cut took 2,382 ms with the indexes that production had, and 1,534 ms with this
+-- index. The index holds only the events of those types, keyed by the ask's id in the payload and
+-- in id order for each ask, so the read fetches each ask's few state events from it and sorts them
+-- (asof's ownEvents says why the order does not stop the scan). The index includes created_at,
+-- which the read compares with the cut. On the copy it was 1.7 MB. events_ask_payload_id (0030) has
+-- the same first key, but its predicate names four of these seven types, so it cannot serve this
+-- read.
 -- It also serves reads built on asof.AskEventsAtCut: ask edits and answers (api.askEventsSource),
 -- opening event ids (events.openedEventIDsQuery), a copied ask's history
 -- (docs.copiedAskHistoryStatement) and a session's answers (sessionanswers.cutAnswerEvents).
@@ -33,9 +34,10 @@
 -- asof.TestEachEventIndexNamesTheTypesItsShadowReads reads this file and compares the two lists,
 -- and asof.TestTheShadowsUseTheirIndexes reads the plan.
 --
--- Why `created_at is not null`. Every read of this index compares created_at with a cut (the asks
--- shadow's `created_at <= cut`, asof.AsksWordingUnknownStatement's `created_at > $2`), which
--- implies it, since the comparison is strict. A present read of an ask's events names no time, so
+-- Why `created_at is not null`. Every read of this index tests created_at > '-infinity' in the
+-- subquery that reads it (asof's ownEvents), a test every event passes that proves the predicate to
+-- the planner, since the comparison is strict; a comparison with the cut outside that subquery does
+-- not reach the index. A present read of an ask's events names no time, so
 -- it cannot take this index, and its plan stays the plan it had before this index. With the type
 -- list alone, three present reads (the edits and answers of an issue's asks and of one ask, and an
 -- agent's answers) read an ask's events through this index in place of events_ask_payload_id, the

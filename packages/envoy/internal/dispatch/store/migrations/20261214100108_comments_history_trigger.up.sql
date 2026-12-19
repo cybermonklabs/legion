@@ -12,10 +12,13 @@
 -- document (api/owner.go). It reads `is not true`, as every history guard does, so a null leaves
 -- the event out as the fill's `where` does.
 --
--- At the insert the comment's row holds the body the event left, because each route queues the
--- row's write before its event and the ledger sends them in that order (docs/ledger.go), and the
--- post's newest post_body_history row is the one an edit or a delete wrote before its event in the
--- same batch (api/comment_actions.go, api/post_history.go): the trigger copies both.
+-- At the insert the comment's row holds the body the event left, because each route writes the row
+-- before its event in the event's transaction: it queues the row's write before the event on the
+-- ledger, which sends them in that order (docs/ledger.go), or, as the reply that answers a delivery
+-- does (api/comment_delivery.go), writes the row in a store.RunWrite batch before it appends the
+-- event. And the post's newest post_body_history row is the one an edit or a delete wrote before
+-- its event in the same batch (api/comment_actions.go, api/post_history.go): the trigger copies
+-- both.
 --
 -- A payload value that is no value of its column's type is stored as null and never raises, so no
 -- payload refuses the writer's event: each cast is of a case that answers the text only where

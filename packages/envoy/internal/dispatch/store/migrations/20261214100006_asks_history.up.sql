@@ -12,8 +12,9 @@
 --       text, as the shadow compares it, because no write checks that a payload's id is a uuid.
 --   question .. asked_of_at  the ask as an ask state event's payload left it, each member as the
 --       shadow reads it, before the defaults the shadow lays over a member an older payload lacks;
---       a member whose text its column's type cannot read is null. Null for a reply's creating
---       event, whose payload the shadow reads only the id of.
+--       a member whose text its column's type cannot read, or a time that a cast resolves when it
+--       runs (now, today, tomorrow, yesterday), is null. Null for a reply's creating event, whose
+--       payload the shadow reads only the id of.
 --
 -- The indexes serve the shadow's two reads, as events_ask_state and events_comment_state served
 -- them: an ask's newest state event at the cut and its newest hand-back, and the first creating

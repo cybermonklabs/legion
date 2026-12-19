@@ -39,6 +39,8 @@
 -- `... lost its connection in a range, which runs again` (WARN), `... failed a range, which
 -- runs again at half its width` (WARN) and `... cannot write an event, so it stays owed and
 -- the next fill runs` (ERROR).
+-- If a statement outside a range's write fails, the fills log `dispatch: the history fills failed
+-- outside a range's write; they run again` (ERROR) and run again 30 s later.
 --
 -- A rollback to the release before leaves the history, its trigger and this progress row in
 -- place: that release reads no history, its writes still fire the trigger, and a fill the
