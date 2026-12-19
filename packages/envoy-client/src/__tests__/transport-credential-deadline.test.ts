@@ -412,13 +412,18 @@ test("a conditional role claim whose trade outlasts a round's share sends nothin
 test("a conditional role claim against a broker that never answers holds its rounds while more than 12 s is left, then claims without the credential", async () => {
   // The claim's 30 s budget is read on `performance.now`, which the row moves 5 s ahead at each
   // held round, so the rounds reach the last-word round in a few real seconds. Each round's share
-  // is ended as it arms.
+  // is ended as it arms, once the one trade is out (its first round's credential still being made
+  // would end with no trade under way, which is no trade still unanswered).
   const share = holdDeadlines(shareOf(LISTENER_CALL_TIMEOUT_MS));
   const realNow = performance.now.bind(performance);
   let skew = 0;
   const clock = spyOn(performance, "now").mockImplementation(() => realNow() + skew);
   try {
-    const broker = brokerAt(() => new Promise<Response>(() => {}));
+    let trades = 0;
+    const broker = brokerAt(() => {
+      trades += 1;
+      return new Promise<Response>(() => {});
+    });
     const claimed: (string | null)[] = [];
     const leftAtArm: number[] = [];
     let started = 0;
@@ -454,8 +459,8 @@ test("a conditional role claim against a broker that never answers holds its rou
     let ended = 0;
     for (;;) {
       await until(
-        "the next round's share armed, or the claim sent or over",
-        () => share.held.length > ended || claimed.length > 0 || over
+        "the next round's share armed with the trade under way, or the claim sent or over",
+        () => (trades > 0 && share.held.length > ended) || claimed.length > 0 || over
       );
       if (claimed.length > 0 || over) break;
       leftAtArm.push(30_000 - (performance.now() - started));
