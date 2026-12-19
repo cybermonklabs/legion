@@ -56,8 +56,10 @@ func declared(root string) []string {
 // from an embedded struct and checked; a request whose body is a member of an embedded struct a
 // json tag names; the arms of a state union that carry no body; a keyed route with no request
 // type; a member named body in Go and something else in JSON; a body that is no string; a route
-// its declaration exempts; a GET; a row of the INFRA-979 tree; and a route api's own test file
-// declares. The census's three seen routes hold.
+// its declaration exempts; a keyed route its declaration exempts whose request carries no body
+// string, which the rule does not judge; a row of both versions that states an exemption and is
+// keyed at /api/v2 alone, whose unkeyed /api/v1 mount is no stale exemption; a GET; a row of the
+// INFRA-979 tree; and a route api's own test file declares. The census's three seen routes hold.
 //
 // The request types here: none at all (the pin), no body (the ask's state), the comment write, the
 // comment edit (a pointer), the broadcast (promoted from an embedded struct), a body under tag

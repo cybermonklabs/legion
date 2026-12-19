@@ -116,5 +116,11 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/projects/{key}/rank", Handler: s.postRank, NoRequestKey: true, Body: requestBody{Kind: bodyJSON, Type: commentInput{}}}
 })
 
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/exempt-reasons", Handler: (*server).postExemptReason, Shape: routeShape{Request: reasonInput{}}, DecisionBlockExempt: "a reason is left alone"})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPut, Pattern: "/exempt-marks/{id}", Handler: s.putExemptMark, Body: requestBody{Kind: bodyJSON, Type: commentInput{}}, DecisionBlockExempt: "an exempt mark"}
+})
+
 // askExemption is why the ask route leaves an ask block in its body unrefused.
 const askExemption = "asks are left alone"
