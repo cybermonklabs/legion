@@ -1174,8 +1174,10 @@ func TestAReleaseWaitIsHeldOnlyWhileItsRepositoryIsUnread(t *testing.T) {
 // had taken its set, or committed, and no pass ever read it or told its architect.
 //
 // The call is held at recoveringMu by holding it here, as the pass's own lock is held while it
-// takes its set. The pause only lets the call reach that lock: with the entries read under it,
-// there is nothing the call does before it, so the answer does not depend on the pause.
+// takes its set. The test goes on once the call has begun (calling): the call reads the entries
+// only under that lock, so it reads them as the writes below leave them whether it reaches the
+// lock before those writes or after the unlock, and the answer does not depend on when it gets
+// there.
 func TestAReleaseWaitInFlightAcrossAnAnswerIsRefusedRatherThanStranded(t *testing.T) {
 	t.Parallel()
 	const repo, tree, filed, inFlight = "zeta/tools", "LEGION-1", "LEGION-2", "LEGION-3"
@@ -1186,12 +1188,15 @@ func TestAReleaseWaitInFlightAcrossAnAnswerIsRefusedRatherThanStranded(t *testin
 	}
 
 	w.recoveringMu.Lock()
-	answered := make(chan bool, 1)
-	go func() { answered <- w.awaitRecovery(repo, tree, inFlight, tree) }()
-	time.Sleep(100 * time.Millisecond)
-	// While the call waits: a preparation records zeta/tools on GitHub's answer and moves it to
-	// the repositories to recover (readAnswered, which takes this lock, so it is written here),
-	// and the recovery's pass takes its set and its waits under the same lock
+	answered, calling := make(chan bool, 1), make(chan struct{})
+	go func() {
+		close(calling)
+		answered <- w.awaitRecovery(repo, tree, inFlight, tree)
+	}()
+	testwait.Receive(t, "the release wait's call begun", calling)
+	// While the call is in flight: a preparation records zeta/tools on GitHub's answer and moves
+	// it to the repositories to recover (readAnswered, which takes this lock, so it is written
+	// here), and the recovery's pass takes its set and its waits under the same lock
 	// (recoverRepositories).
 	w.repositories.fill(ghrepo.MustParse(repo))
 	delete(w.unread, repo)
