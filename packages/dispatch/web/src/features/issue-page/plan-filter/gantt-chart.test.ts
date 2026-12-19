@@ -2131,3 +2131,47 @@ test("on a closed issue, a task with a record of its own and no start says it en
     ]);
   }
 });
+
+// Spec v57 R7: a task's actual end is its merge record's end or the issue's close, never a step
+// record's end. On an open issue, task s, whose own step record ended at 17:30 with no start - it
+// passed, or it stopped with no task started after it - has not ended: it says no "Ended", plans
+// from now as a row with no start does, and u plans after it.
+test("on an open issue, a task whose own step record has an end and no start stays open and plans from now", () => {
+  for (const result of ["passed", "stopped"] as const) {
+    expect(drawing(sThenU([record("s", "step", null, clock("17:30"), result)]))).toEqual({
+      "Task s.": { end: t("20:00"), planned: [t("19:00"), t("20:00")] },
+      "Task u.": { end: t("20:30"), planned: [t("20:00"), t("20:30")] },
+    });
+  }
+});
+
+// R6 and R7 on a closed issue: a replacement ends the replaced `default` at its stopped record,
+// before the issue's close, whether or not its start landed. Legion's run stopped at 17:30, t1
+// started at 17:40, and the issue closed at 18:00. (A passed merge before the close: "one whose
+// last record is a merge that passed" and "a finished task with its own end and no start…".)
+test("on a closed issue, a replaced default ends at its stopped record, not at the close", () => {
+  for (const started of [clock("17:00"), null]) {
+    const rows = planTaskRows({
+      blocks: blocks({ t1: 30 }),
+      issue: theIssue(clock("18:00")),
+      steps: steps(
+        {
+          needs: null,
+          steps: [record("default", "step", started, clock("17:30"), "stopped")],
+          task: "default",
+        },
+        { needs: [], steps: [record("t1", "step", clock("17:40"), null, "")], task: "t1" }
+      ),
+      tasks: [task("t1")],
+    });
+    expect(rows.map((row) => [row.key, row.start, row.end, row.closed])).toEqual([
+      [taskId("t1"), Date.parse(clock("17:40")), Date.parse(clock("18:00")), undefined],
+      [
+        "default",
+        started === null ? undefined : Date.parse(started),
+        Date.parse(clock("17:30")),
+        undefined,
+      ],
+    ]);
+  }
+});

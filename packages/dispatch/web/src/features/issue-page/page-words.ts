@@ -508,8 +508,8 @@ export const PLAN_WORDS = joinWords("PLAN_WORDS", {
   /** Before the instant the issue closed, in the track of a task that never ran: neither it nor
    *  the default that carries it has a record. */
   not_run: "Not run; the issue closed",
-  /** In the track of a task with an estimate, carried by a default that has ended, which has no
-   *  record of its own and no planned start: the chart draws no bar and writes no time for it. */
+  /** In the track of a task with an estimate, no record of its own and no planned start, that is
+   *  ended with no end (`GanttReason`'s last case): the chart draws no bar and writes no time. */
   no_time: "No time recorded for this task",
   /** The line that marks now on the chart's axis. */
   now: "Now",

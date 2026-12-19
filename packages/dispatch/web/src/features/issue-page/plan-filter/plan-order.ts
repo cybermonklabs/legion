@@ -232,11 +232,11 @@ export interface GanttSpan {
   readonly to: number;
 }
 
-/** Why a row draws no planned bar, in the order `planChart` tests: an unknown dependency end; its
- *  own end with no start, at that end; a task that never ran on a closed issue, at the close; no
+/** Why a row draws no planned bar, in the order `planChart` tests: an unknown dependency end; a
+ *  task that never ran on a closed issue, at the close; its own end with no start, at that end; no
  *  estimate; else, for a row that is ended with no end and no planned start - a task with an
- *  estimate, carried by a default that has ended, with no record of its own - no time recorded
- *  for it. */
+ *  estimate and no record of its own, carried by a default that has ended or on an issue closed
+ *  while its steps read stands refused - no time recorded for it. */
 export type GanttReason =
   | { readonly kind: "waits"; readonly key: string }
   | { readonly kind: "no-start"; readonly end: number }

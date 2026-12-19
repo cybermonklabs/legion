@@ -137,8 +137,9 @@ function mergedAt(task: StepTask): string | null {
 /**
  * The earliest record starts the task. Its merge (`mergedAt`) or a replacement (`replacedAt`)
  * ends it, and else the issue's close, once it has a record: one whose start never landed ends
- * there too, with no start. Only a task with no record of its own never ran: on a closed issue it
- * carries the close instead.
+ * there too, with no start. A step record's own end never ends it (spec R7): on an open issue,
+ * with no merge and no replacement, it is open. Only a task with no record of its own never ran:
+ * on a closed issue it carries the close instead.
  */
 function actualTimes(
   task: StepTask,
