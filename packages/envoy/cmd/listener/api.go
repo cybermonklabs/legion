@@ -394,10 +394,10 @@ const grantGuardPrefix = "envoy: the role grant guard refused the claim because 
 //
 // A message the stream already held whose stored copy could not be read (errStoredCopyUnread) is
 // answered ahead of the denial and the bus-unavailable answers, a 503 with Retry-After under
-// storedCopyUnreadablePrefix, whatever the read met: its error names a read's cause in its text
-// and wraps none of it, so a read the server denied is not the publish's 403, and the stored
-// message is not lost to a refusal no retry gets past. The body carries the reason once, after the
-// prefix, without the sentinel's own words. A read that met a NATS reconnect is this 503 too, and
+// storedCopyUnreadablePrefix, whatever the wrapped read error was: this case precedes a denial,
+// so a read the server denied is not the publish's 403, and the stored message is not lost to a
+// refusal no retry gets past. The body carries the reason once, after the prefix, without the
+// sentinel's own words. A read that met a NATS reconnect is this 503 too, and
 // not the bus-unavailable one: its reason says `bus: NATS is reconnecting`, as the read's own
 // error does (bus.Client.NextStoredMessage). A late role forward that cannot be confirmed
 // (errLateFrameUnsettled) gets the same response under lateFrameUnsettledPrefix and always
@@ -1625,8 +1625,8 @@ func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 // the source that publisher alone writes under and the publisher the route's refusals name. The
 // Legion daemon trusts an event on Dispatch's lane as Dispatch's, and it applies a merge and a
 // deciding review from an event on GitHub's lane; a reader of the CI lane (contracts.CITopicPrefix)
-// takes each workflow_job there as GitHub's body; Envoy's clients show an envelope of source
-// dispatch as Dispatch's delivery and one of source github as GitHub's event
+// takes each workflow_job and workflow_run there as GitHub's body; Envoy's clients show an
+// envelope of source dispatch as Dispatch's delivery and one of source github as GitHub's event
 // (packages/envoy-client's delivery.ts and dispatch-subscribe.ts). The publish deny of every
 // other user's grant refuses a direct publish on each lane (packages/envoy/natsgrant,
 // dispatchLane, githubLane and ciLane), and no grant reads an envelope's source. No grant can
