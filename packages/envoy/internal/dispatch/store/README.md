@@ -13,7 +13,10 @@ one that needs another's effect is written after that one has merged.
 `max(version)`, the `schema_version` `/healthz` reports, is the highest version applied, not proof that every version below it is applied, which is why the auto-deployer's rollback guard compares the whole set of recorded versions.
 
 `TestTheAddedAndMergedMigrationsAgreeInBothOrders` (`apply_order_test.go`) holds each pull request to the order rule above in CI.
-It reads the base the run's tree lands onto (`DISPATCH_MIGRATION_BASE` where set, else the change base `LEGION_BASE_SHA` that CI's test legs pass and hold in their checkout, `.github/scripts/with-legion-base.sh`) and the head (`DISPATCH_MIGRATION_HEAD` where set, else the checkout's `HEAD`), logs both commits, and pairs each migration the head adds with each migration of the base above it.
+It reads the base the run's tree lands onto, the migrations of the change base `LEGION_BASE_SHA` that CI's test legs pass (`.github/scripts/with-legion-base.sh`), which the repository `@dispatch_migrations_base` holds as bytes (`bazel/change_base.bzl`), and the head, the migrations the test binary embeds; it logs each set's file count and digest, and pairs each migration the head adds with each migration of the base above it.
+Its key holds the two sets of migrations and no commit, so a new base with the same migrations leaves its result cached.
+`DISPATCH_MIGRATION_BASE` and `DISPATCH_MIGRATION_HEAD` are for a person's run by hand: each, only where it is set, names a commit whose migrations the test reads with git in place of the base's or the head's.
+CI never sets them, and the Bazel target inherits neither.
 Where a pair exists, it seeds every table of a database migrated through the migrations both orders share (`seedEveryTable`), applies the base's set and then the tree's to two clones of it, the order of a deployed database, and the tree's set in version order to a third, the order of a fresh one, and compares the schemas (`pg_dump --schema-only`) and the rows of every table.
 A column whose values differ between the two clones of the deployed order, as one a migration fills with `now()` does, is compared only on whether each value is null, and the test logs it.
 `schema_migrations` is compared on each version, name and checksum; in each clone, each `applied_checksum` must be the checksum of the file that clone applied.
@@ -44,14 +47,15 @@ A pull request that leaves a table empty must add its entry to `applyOrderSeedVa
 The entry identifies the constraint, trigger or unsupported column type it handles.
 
 An unmarked migration and its version record commit in one transaction.
-A file whose first line is exactly `-- pgmigrate:non-transactional` must hold one statement: one non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, or one `DROP INDEX CONCURRENTLY IF EXISTS` of one index with `RESTRICT`, the default.
+A file whose first line is exactly `-- pgmigrate:non-transactional` must hold one statement: one `CREATE INDEX CONCURRENTLY IF NOT EXISTS` or `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS`, or one `DROP INDEX CONCURRENTLY IF EXISTS` of one index with `RESTRICT`, the default.
 It runs outside a transaction under the same migration key's session-level advisory lock through its separate version insert.
 At apply time the runner reads the statement with this repository's scanner of Postgres's SQL (`pgmigrate.scanConcurrentIndex`), not with libpg_query, whose WebAssembly module costs about 1.7 s of CPU and 220 MiB of heap to compile in a process.
-For a build the scanner reads its head, index name and table; a drop runs as written and needs no name fields.
+For a build the scanner reads its head, index name and table, and whether it is unique; a drop runs as written and needs no name fields.
 `pgmigrate.Load` reads the whole statement with libpg_query in the store's tests, and tests hold the two readings equal on every marked migration of the set and on crafted builds and drops.
 An unmarked migration waits at most half a second for each lock (`MigrationLockTimeout`, the `Timeout` the runner gives its `pgmigrate.Locking`), its first lock two seconds (`pgmigrate.FirstLockTimeout`), and a marked one at most five minutes (`pgmigrate.IndexBuildLockTimeout`); both modes share the lock diagnostics.
 Every wait for that key polls `pg_try_advisory_lock` with nothing open between two tries, because a blocking wait deadlocks with the concurrent index build that holds the key.
 For a build, the concurrent mode drops an INVALID index of the migration's own name on its own table and builds it again, refuses an index of that name on another table with an explicit `DROP INDEX CONCURRENTLY` recovery command, and refuses a relation of that name that is no index by name, to be renamed or removed, instead of recording a skipped, incomplete build as success.
+For a unique build it also refuses a valid index of that name on its own table that is not unique, with the same recovery command, since `IF NOT EXISTS` would skip over it and leave the table with no unique index of that name.
 A drop needs neither step: its `IF EXISTS` makes a repeat drop nothing, and the next attempt finishes a drop that failed after Postgres had marked the index INVALID.
 A plain `drop index` takes ACCESS EXCLUSIVE on the table, and every new read of the table queues behind its wait for that lock; the concurrent drop takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on, so a drop of an index on a table every request reads is written this way (`20261207080201_drop_issues_in_flight.up.sql`).
 
@@ -92,11 +96,16 @@ Past the bound, a baseline schema replaces a prefix of the set only when each de
 
 **An index on a large table can be built concurrently.**
 The concurrent mode avoids holding off the table's ordinary writes during a build.
-Use a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, non-unique and named, in the shape `20261102233630_embeddings_window_owner.up.sql` uses.
+Use a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, named, in the shape `20261102233630_embeddings_window_owner.up.sql` uses.
 `20261116172615_graph_nodes_proposed_index` builds a partial index of the nodes at `proposed`, and `20261122230407_graph_nodes_interaction_live_index` builds a partial index of the interaction nodes of source `going_requests` that are not gone, which the sweep reads for runs past the hour whose row is gone.
 `20261217112820_issues_rank_order` and `20261217112821_issues_project_rank_order` build the indexes of the one board order, `(rank, created_at, key collate "C")` and the same after `project_key`, which a page of `order=rank` or `sort=rank` reads in order instead of sorting every issue.
 Each has a `.down.sql`, the `DROP INDEX CONCURRENTLY` an operator runs by hand outside a transaction; nothing depends on any of these indexes, so rolling back past one is an image rollback alone.
-The loader refuses a UNIQUE build in the concurrent mode.
+
+**A unique index on a large table is built concurrently too.**
+`CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS`, in a migration of its own with the same first line, takes `SHARE UPDATE EXCLUSIVE` on the table, which no ordinary read or write waits on, where a build inside a transaction takes `SHARE` and holds off every write for the whole build.
+Beyond what any build can fail on, a unique build checks the rows against its key: where two rows share a key, Postgres fails the build with a unique violation (SQLSTATE 23505, `could not create unique index` where the rows were there before the build), the runner's error adds the key from Postgres's detail, the migration's version is not recorded, and the boot fails.
+The failed build leaves an INVALID index of the migration's name, which no read uses and which the next attempt drops before it builds again, so each later boot fails the same way until the rows no longer share the key.
+Postgres can go on refusing a write that repeats a key through that INVALID index (the `CREATE INDEX` documentation, "Building Indexes Concurrently"), so such a migration ships a `.down.sql` that drops its index with `DROP INDEX CONCURRENTLY IF EXISTS`, and when a release that failed so is rolled back, an operator runs it.
 
 **A migration must leave the release before it able to read and write the schema.**
 A Dispatch release rolls, so the old build and the new build run against this schema at once, and nothing at boot refuses a schema newer than the binary knows.
@@ -105,7 +114,7 @@ the expanding migration adds, with a default or a backfill, and the release that
 No migration is an exception:
 a change that cannot be written that way is split into releases that can, so no release stops every server process.
 The node and tuple store's migrations of lenses and runs of the command bar expand alone:
-`20261123174710_lens_catalogue` and `20261123174720_lens_catalogue_further_kinds` write type nodes and catalogue nodes with their tuples, `20261122230406_interaction_source` writes the interaction type's `source` attribute node with its tuples the same way, `20261116081010_block_pointer_targets_present` and `20261117042519_block_moved_to_lens` restate a function that answers every call the release before makes as it did, and `20261126050002_graph_edges_asks_and_store_class` and `20261126050007_graph_edges_store_class_last`, the view's last restatement, restate `graph_edges` with every arm the release before reads.
+`20261123174710_lens_catalogue` and `20261123174720_lens_catalogue_further_kinds` write type nodes and catalogue nodes with their tuples, `20261122230406_interaction_source` writes the interaction type's `source` attribute node with its tuples the same way, `20261116081010_block_pointer_targets_present` and `20261117042519_block_moved_to_lens` restate a function that answers every call the release before makes as it did, and `20261126050002_graph_edges_asks_and_store_class`, `20261126050007_graph_edges_store_class_last` and `20261218043224_graph_edges_block_ref_probe_by_source`, the view's last restatement, restate `graph_edges` with every arm the release before reads, the last answering every row the one before it answered.
 No migration writes a run's node: `envoy-dispatch backfill-graph-store` does that work in batches while the service runs.
 So `envoy-dispatch backfill-graph-store` writes the interaction node and `frame` values of each run recorded before this release, row by row, once the roll that brings it is done.
 During a roll the release before records a run with no node, appends its frames with no `frame` value and no lock on the node, and deletes a run's rows an hour old, leaving its node live.

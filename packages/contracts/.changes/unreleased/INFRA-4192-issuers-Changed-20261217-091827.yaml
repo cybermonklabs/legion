@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The description of `GET /api/v2/access/projects/{key}/repositories` in the Dispatch v2 OpenAPI
+  document says its one reader is a verified service-account token whose subject and issuer an
+  entry of `DISPATCH_PROJECT_REPOSITORY_READERS` names, so a service account of a listed name in
+  another trusted cluster is not one.
+time: 2026-12-17T09:18:27Z
+custom:
+  Issue: INFRA-4192

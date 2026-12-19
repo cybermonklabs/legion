@@ -305,8 +305,13 @@ a person, which looks each second. A grant is lost, and a request cancelled, if 
 before the lease lapses. A grant with no end lasts while the sign-in is in use. The renewer
 itself registers no enrollment: a command that finds the enrollment ended registers the next
 one, as before, and keeps that one renewed. Each renewer writes to `renewer.log` in the renewal
-directory why it stopped, each renewal that failed and each trade that failed; one stopped by
-SIGTERM or SIGINT writes no line.
+directory why it stopped, each renewal that failed, each trade that failed, and a record of itself
+it could not write; one stopped by SIGTERM or SIGINT writes no line. While it runs, each renewer
+also names itself by its pid in the renewal directory's `renewers`, and removes that file as it
+exits, so the sign-in's renewers are read from that directory rather than from every process on
+the machine. A renewer killed outright leaves its file, which names a renewer no longer running,
+and whose pid the kernel can later give to another process: read `/proc/<pid>/cmdline` before you
+act on a pid from that directory.
 
 ### When no broker is serving
 

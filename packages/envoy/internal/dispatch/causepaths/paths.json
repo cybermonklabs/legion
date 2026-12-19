@@ -518,7 +518,10 @@
         "delivery.WindowReconcile.markUnread",
         "delivery.WindowReconcile.answerApprovalCheckAsks",
         "delivery.WindowReconcile.markApprovalsUnread",
-        "delivery.WindowReconcile.markReviewsUnread"
+        "delivery.WindowReconcile.markReviewsUnread",
+        "delivery.WindowReconcile.markHeadApart",
+        "delivery.WindowReconcile.answerState",
+        "delivery.WindowReconcile.keepChecksFailure"
       ]
     },
     {
@@ -528,7 +531,7 @@
       "wait": "window-checks-row",
       "kinds": [],
       "statements": ["\\b(?:from|into|update)\\s+pull_request_window_checks\\b"],
-      "frames": ["delivery.recordWindowObservation", "delivery.WindowReconcile.readChecks"]
+      "frames": ["delivery.recordWindowObservation", "delivery.WindowReconcile.readChecks", "delivery.WindowReconcile.keepChecksFailure"]
     },
     {
       "id": "window-group-row",
@@ -576,8 +579,26 @@
         "mergebotstore.Store.RetireStagingHalf",
         "mergebotstore.Store.ConsumeStagingHalf",
         "mergebotstore.Store.RecordStagingRefsDeleted",
+        "mergebotstore.Store.IntendMerge",
+        "mergebotstore.Store.FailLanding",
+        "mergebotstore.Store.RecordLandingDeparture",
+        "mergebotstore.Store.FinishLanding",
+        "mergebotstore.Store.DiscardStaging",
+        "mergebotstore.Store.SettleStageEraHalves",
         "api.MergeBotTeller.Tell"
       ]
+    },
+    {
+      "id": "merge-bot-journal-row",
+      "title": "a merge bot landing's journal row or a person order's journal row (merge_bot_merges, merge_bot_person_order_journal: a statement of its own, or the locked read of updateMerge's transaction, at the base; the head's writes are tries, a busy row waited for in tries that roll back)",
+      "role": "moved-wait",
+      "wait": "merge-bot-journal-row",
+      "kinds": [],
+      "statements": [
+        "\\b(?:into|update)\\s+merge_bot_(?:merges|person_order_journal)\\b",
+        "\\bfrom\\s+merge_bot_merges\\b[\\s\\S]*?\\bfor\\s+update\\b"
+      ],
+      "frames": ["mergebotstore.Store.tryMergeWrite", "mergebotstore.Store.updateMerge", "mergebotstore.Store.RecordPersonOrder"]
     },
     {
       "id": "merge-bot-tell-row",
@@ -602,27 +623,6 @@
         "\\binsert\\s+into\\s+merge_bot_staging_claims\\b"
       ],
       "frames": ["mergebotstore.Store.ClaimStagingStep", "mergebotstore.Store.saveHalfCursor"]
-    },
-    {
-      "id": "merge-bot-tree-claim-lock",
-      "title": "a merge bot repository's tree claim row and its key (mergebotstore.treeClaimKey, held before the tree claim's transaction; the claim row a try)",
-      "role": "moved-wait",
-      "wait": "merge-bot-tree-claim",
-      "kinds": [],
-      "statements": [
-        "\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*hashtext\\s*\\(\\s*'merge_bot_tree_claims:'",
-        "\\binsert\\s+into\\s+merge_bot_tree_claims\\b"
-      ],
-      "frames": ["mergebotstore.Store.ClaimTreeStep"]
-    },
-    {
-      "id": "merge-bot-tree-check-row",
-      "title": "a merge bot tree check's row or key (merge_bot_tree_checks: a statement of its own at the base; the head's write a try, a busy row waited for in tries that roll back)",
-      "role": "moved-wait",
-      "wait": "merge-bot-tree-check-row",
-      "kinds": [],
-      "statements": ["\\b(?:into|update)\\s+merge_bot_tree_checks\\b"],
-      "frames": ["mergebotstore.Store.StartTreeCheck", "mergebotstore.Store.AdvanceTreeCheck", "mergebotstore.Store.RecordTreeReconciled"]
     },
     {
       "id": "window-attempt-row",
@@ -1067,7 +1067,10 @@
       "delivery.RecordDeploy",
       "delivery.RecordMergedHeadCI",
       "delivery.WindowReconcile.answerApprovalCheckAsks",
+      "delivery.WindowReconcile.answerState",
+      "delivery.WindowReconcile.keepChecksFailure",
       "delivery.WindowReconcile.markApprovalsUnread",
+      "delivery.WindowReconcile.markHeadApart",
       "delivery.WindowReconcile.markReviewsUnread",
       "delivery.WindowReconcile.markUnread",
       "delivery.WindowReconcile.parkHolding",
@@ -1106,18 +1109,17 @@
       "graphcensus.beginHeldBatch",
       "graphcensus.holding.Begin",
       "legion.beginObservations",
-      "mergebotstore.Store.AdvanceTreeCheck",
       "mergebotstore.Store.ClaimOutcomeStep",
       "mergebotstore.Store.ClaimStagingStep",
-      "mergebotstore.Store.ClaimTreeStep",
       "mergebotstore.Store.RecordGroup",
       "mergebotstore.Store.RecordOutcomes",
+      "mergebotstore.Store.RecordPersonOrder",
       "mergebotstore.Store.RecordRunCause",
-      "mergebotstore.Store.RecordTreeReconciled",
       "mergebotstore.Store.RetireStagingHalf",
-      "mergebotstore.Store.StartTreeCheck",
       "mergebotstore.Store.runStaging",
       "mergebotstore.Store.saveHalfCursor",
+      "mergebotstore.Store.tryMergeWrite",
+      "mergebotstore.Store.updateMerge",
       "mergewindow.reserveCheckWrite",
       "outbox.inHolderTransactionOnce",
       "outbox.mentionComment.settleAbandonedOnce",
@@ -1143,7 +1145,8 @@
       "store.GitHubConnections.writeRefresh",
       "store.GitHubConnections.refreshStands",
       "store.GitHubConnections.endRefresh",
-      "store.GitHubConnections.releaseRefresh"
+      "store.GitHubConnections.releaseRefresh",
+      "store.fillVersionCountsBatch"
     ]
   }
 }

@@ -36,43 +36,53 @@ func TestWindowRowWritesWaitForAHeldRowOutsideTheirTransactions(t *testing.T) {
 	t.Parallel()
 	repo := windowRepo{full: "acme/widgets", owner: "acme", name: "widgets"}
 	for _, site := range []struct {
-		name, hold, under, writes string
-		call                      func(ctx context.Context, r *WindowReconcile) error
+		name, hold, under, writes, seed string
+		call                            func(ctx context.Context, r *WindowReconcile) error
 	}{
-		{"event", heldFactsRow, "pull_request_window_facts", "pull_request_reviews", func(ctx context.Context, r *WindowReconcile) error {
+		{"event", heldFactsRow, "pull_request_window_facts", "pull_request_reviews", "", func(ctx context.Context, r *WindowReconcile) error {
 			_, err := writeWindowFacts(ctx, r.pool, "acme/widgets", 7, "head-7", false, func(tx pgx.Tx) (bool, error) {
 				return true, writeWindowReview(ctx, tx, PullRequestReview{Repo: "acme/widgets", Number: 7, Reviewer: "alice",
 					ReviewID: 1, State: "APPROVED", CommitSHA: "head-7", SubmittedAt: time.Now()}, false)
 			})
 			return err
 		}},
-		{"observation", heldChecksRow, "pull_request_window_checks", "pull_request_window_facts", func(ctx context.Context, r *WindowReconcile) error {
+		{"observation", heldChecksRow, "pull_request_window_checks", "pull_request_window_facts", "", func(ctx context.Context, r *WindowReconcile) error {
 			_, err := recordWindowObservation(ctx, r.pool, "acme/widgets", 7, "head-7", cistore.Summary{}, func(tx pgx.Tx) error {
 				_, err := tx.Exec(ctx, `update pull_request_window_facts set updated_at = updated_at where repo = 'acme/widgets' and number = 7`)
 				return err
 			})
 			return err
 		}},
-		{"pull read", heldFactsRow, "pull_request_window_facts", "pull_request_window_facts", func(ctx context.Context, r *WindowReconcile) error {
+		{"pull read", heldFactsRow, "pull_request_window_facts", "pull_request_window_facts", "", func(ctx context.Context, r *WindowReconcile) error {
 			_, err := r.writePull(ctx, repo, windowGitHubPull{Number: 7, Head: "head-7", BaseRef: "main"}, true, time.Now(), nil, false)
 			return err
 		}},
-		{"mark", heldFactsRow, "pull_request_window_facts", "pull_request_window_facts", func(ctx context.Context, r *WindowReconcile) error {
-			return r.markUnread(ctx, repo, 7, time.Now(), mergewindow.UnreadState)
+		{"mark", heldFactsRow, "pull_request_window_facts", "pull_request_window_facts", "", func(ctx context.Context, r *WindowReconcile) error {
+			_, err := r.markUnread(ctx, repo, 7, time.Now(), "GitHub answered no pull request", mergewindow.UnreadState)
+			return err
 		}},
-		{"reviews unread", heldFactsRow, "pull_request_window_facts", "pull_request_window_facts", func(ctx context.Context, r *WindowReconcile) error {
-			return r.markReviewsUnread(ctx, repo, 7)
+		{"reviews unread", heldFactsRow, "pull_request_window_facts", "pull_request_window_facts", "", func(ctx context.Context, r *WindowReconcile) error {
+			return r.markReviewsUnread(ctx, repo, &windowPassCost{}, "the read of its reviews failed", 7)
 		}},
-		{"approval check asks", heldFactsRow, "pull_request_window_facts", "pull_request_window_facts", func(ctx context.Context, r *WindowReconcile) error {
-			return r.answerApprovalCheckAsks(ctx, "acme/widgets", windowApprovalCheckAsks{numbers: []int{7}, at: []time.Time{approvalCheckAskedAt}})
+		{"approval check asks", heldFactsRow, "pull_request_window_facts", "pull_request_window_facts", "", func(ctx context.Context, r *WindowReconcile) error {
+			return r.answerApprovalCheckAsks(ctx, "acme/widgets", windowApprovalCheckAsks{numbers: []int{7}, at: []time.Time{approvalCheckAskedAt}}, &windowPassCost{})
 		}},
-		{"approvals unread", heldFactsRow, "pull_request_window_facts", "pull_request_window_facts", func(ctx context.Context, r *WindowReconcile) error {
+		{"approvals unread", heldFactsRow, "pull_request_window_facts", "pull_request_window_facts", "", func(ctx context.Context, r *WindowReconcile) error {
 			if _, err := r.pool.Exec(ctx, `insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at, write_access)
 				values ('acme/widgets', 7, 'bob', 2, 'APPROVED', 'head-7', now(), false) on conflict do nothing`); err != nil {
 				return err
 			}
-			return r.markApprovalsUnread(ctx, "acme/widgets")
+			return r.markApprovalsUnread(ctx, &windowPassCost{}, "the refresh stopped before it read them", "acme/widgets")
 		}},
+		{"head apart", heldFactsRow, "pull_request_window_facts", "pull_request_window_facts", "", func(ctx context.Context, r *WindowReconcile) error {
+			_, err := r.markHeadApart(ctx, repo, windowGitHubPull{Number: 7, Head: "head-7"}, time.Now(), "the read of its head row failed: refused")
+			return err
+		}},
+		{"state answered", heldFactsRow, "pull_request_window_facts", "pull_request_window_facts",
+			`update pull_request_window_facts set unread = array['` + mergewindow.UnreadState + `'] where repo = 'acme/widgets' and number = 7`,
+			func(ctx context.Context, r *WindowReconcile) error {
+				return r.answerState(ctx, repo, 7)
+			}},
 	} {
 		t.Run(site.name, func(t *testing.T) {
 			t.Parallel()
@@ -80,6 +90,11 @@ func TestWindowRowWritesWaitForAHeldRowOutsideTheirTransactions(t *testing.T) {
 			if _, err := r.pool.Exec(t.Context(), `update pull_request_window_facts set approval_check_asked_at = $1
 				where repo = 'acme/widgets' and number = 7`, approvalCheckAskedAt); err != nil {
 				t.Fatal(err)
+			}
+			if site.seed != "" {
+				if _, err := r.pool.Exec(t.Context(), site.seed); err != nil {
+					t.Fatal(err)
+				}
 			}
 			lock := storetest.HeldWaitLock{
 				Take: func(ctx context.Context, tx pgx.Tx) error {
