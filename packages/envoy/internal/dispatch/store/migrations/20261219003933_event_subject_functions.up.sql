@@ -28,7 +28,8 @@
 --   tie it waited on; a placement and a tie take the same lock exclusive before they write their row
 --   (dispatch_lock_session_key, 20261219002211 and 20261219002212), so one that waited on an insert
 --   re-keys the committed row. Taking it before the document's `for key share` keeps one order of
---   the two locks for every writer.
+--   the two locks for every writer; the Go writers that lock a file's row before any trigger runs
+--   (events.lockEventOwner, store's owner row locks) take the shared lock before that row too.
 -- - dispatch_keys_from_event writes owner and parties only where its argument is 'owner':
 --   project_access_changes holds a column named owner already, the project owner's login.
 -- - dispatch_session_subject_of_event(type, payload) is the session an event of no owner is the

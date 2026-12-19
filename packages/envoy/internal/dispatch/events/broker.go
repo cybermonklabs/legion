@@ -471,6 +471,14 @@ func eventOwnerLock(e model.Event) (store.Owner, bool) {
 // among them. The two stay two statements: the row's read takes its snapshot once the lock is
 // granted.
 //
+// An unlinked artifact's event first takes, through dispatch_share_session_key, the shared
+// advisory lock on the session of a conversation file, from an unlocked read of the row (a
+// conversation file's session_id never changes and it never gains a project_key). The event's key
+// trigger takes that lock too (dispatch_lock_event_session), and a session's placement or tie takes
+// it exclusive before it re-keys the file's row: taken after the row lock, a placement that took
+// the exclusive lock between the two would wait on the row while this transaction's key trigger
+// waited on the lock, a deadlock. Taken first, the placement waits for this transaction to end.
+//
 // Every branch also takes the transaction's id (pg_current_xact_id, scanned and discarded) in a
 // statement queued before the insert draws an event id: the writer invariant Append documents.
 // Inside a savepoint pg_current_xact_id assigns and returns the top-level transaction's id, which
@@ -499,6 +507,10 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 		row = `select key, pg_current_xact_id() from projects where key = $1 for no key update`
 	}
 	store.QueueLockOwner(batch, owner)
+	if owner.Kind == store.OwnerArtifact {
+		batch.Queue("share the session key of the unlinked artifact for event",
+			`select public.dispatch_share_session_key(project_key, session_id) from artifacts where id = $1 and issue_key is null`, owner.Key)
+	}
 	batch.Queue("", row, owner.Key).QueryRow(func(row pgx.Row) error {
 		if err := row.Scan(&e.Project, nil); err != nil {
 			return fmt.Errorf("lock %s for event: %w", what, err)
