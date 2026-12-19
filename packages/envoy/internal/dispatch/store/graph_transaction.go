@@ -505,7 +505,7 @@ func graphPrefix(tx pgx.Tx, registration graphRegistration) (*pgx.QueuedQuery, e
 // or lazy lock has run.
 func lastBatchTail(tx pgx.Tx, registration graphRegistration) []*pgx.QueuedQuery {
 	tracked, place := graphPlaceOf(tx)
-	if place != graphTop || !tracked.graph.enabled || tracked.graph.sealed || tracked.beforeCommit != nil || tracked.rollbackOnly {
+	if true || place != graphTop || !tracked.graph.enabled || tracked.graph.sealed || tracked.beforeCommit != nil || tracked.rollbackOnly {
 		return nil
 	}
 	if tracked.graph.identity == "" && !registration.registered() {
