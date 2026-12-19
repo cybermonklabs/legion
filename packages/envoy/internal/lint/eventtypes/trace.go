@@ -366,6 +366,9 @@ func (tr *tracer) indexLiteral(literal *ast.CompositeLit) {
 // whose type is elided (an element of a slice, array or map literal, or under &) names one too;
 // nil for any other literal.
 func (tr *tracer) literalStruct(literal *ast.CompositeLit) *types.Struct {
+	if literal.Type == nil {
+		return nil // control (u): a literal whose type is elided names no struct
+	}
 	typ := tr.info.TypeOf(literal)
 	if typ == nil {
 		return nil
