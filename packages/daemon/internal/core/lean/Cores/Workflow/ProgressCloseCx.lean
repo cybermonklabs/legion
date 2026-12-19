@@ -190,7 +190,9 @@ head read, while its own test's evidence attests it at `h0`. The close changes n
 implements, and `returnLacking` does not return it (its read stands and lacks nothing). Facts the copy's contract
 accepts reach it only through acts wider than the Go (`ProgressSelfCovered.lean`'s routes); the invariant that
 excludes it is that each passed implementing task holds its own current pass at each attesting place
-(`SelfCovered`). -/
+(`SelfCovered`), proved over every engine write on `infra-6532/progress` (05e22ad4:
+`ProgressSelfCoveredStep10.runFacts_selfCovered`, with `KeptAll.frame` in `ProgressKeptAll.lean`), to be ported to
+#10082 after the cutover. -/
 theorem cx_ownAttestationStale : CloseCx selfStale 300 OwnAttestationStale := by
   refine closeCx_static selfStale_close (by inv_dec (fun _ => 0)) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) ?_

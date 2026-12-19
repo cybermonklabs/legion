@@ -49,7 +49,9 @@ theorem selfFail_close : closeFact step selfFail 300 [] [] = selfFail := by deci
 its read standing, while its own test's evidence is a fail of `a` at `h1`. The close changes nothing
 (`selfFail_close`): `finishAttested` skips `a` (its own attestation is not covered), `rejoinAttester` returns at once
 for a task that implements, and `returnLacking` does not return it. The invariant that excludes it is `SelfCovered`
-(`ProgressSelfCovered.lean`). -/
+(`ProgressSelfCovered.lean`), proved over every engine write on `infra-6532/progress` (05e22ad4:
+`ProgressSelfCoveredStep10.runFacts_selfCovered`, with `KeptAll.frame` in `ProgressKeptAll.lean`), to be ported to
+#10082 after the cutover. -/
 theorem cx_selfFail :
     CloseCx selfFail 300 FailedAtHead ∧ ¬ OwnAttestationStale (closeFact step selfFail 300 [] []) := by
   refine ⟨closeCx_static selfFail_close (by inv_dec (fun _ => 0)) (by decide +kernel) (by decide +kernel)

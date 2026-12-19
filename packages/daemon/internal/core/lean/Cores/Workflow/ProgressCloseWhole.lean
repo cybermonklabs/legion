@@ -768,10 +768,10 @@ theorem closeProgress_step : CloseProgressKept step := by
     -- (`infra-6532/main-gate`). Reached by: `Workflow.Progress.Stalls.mainGate_stalls`
     sorry
   by_cases h12 : OwnAttestationStale (closeFact step s «at» mid post)
-  · -- GAP: SelfCovered. Closed by: the self-cover invariant proved over the review writes
+  · -- GAP: SelfCovered. Closed by: the self-cover invariant over every engine write, proved on infra-6532/progress (05e22ad4: ProgressSelfCoveredStep10.runFacts_selfCovered, with KeptAll.frame in ProgressKeptAll.lean), ported to #10082 after the cutover
     sorry
   by_cases h13 : FailedAtHead (closeFact step s «at» mid post)
-  · -- GAP: SelfCovered. Closed by: the self-cover invariant proved over the review writes
+  · -- GAP: SelfCovered. Closed by: the self-cover invariant over every engine write, proved on infra-6532/progress (05e22ad4: ProgressSelfCoveredStep10.runFacts_selfCovered, with KeptAll.frame in ProgressKeptAll.lean), ported to #10082 after the cutover
     sorry
   exact close_progress reaches s «at» mid post hs hX hS hM hK hfix
     ⟨fun t ht h => h1 ⟨t, ht, h⟩, fun t ht h => h2 ⟨t, ht, h⟩, h3, h4, h5, h6, h7, h8, h9,

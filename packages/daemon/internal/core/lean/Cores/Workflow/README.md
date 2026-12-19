@@ -181,7 +181,7 @@ three guarantee theorems are not in the entry's registered theorems (the gate's 
 | same | `WorkNotStanding` | Review handler… / the review handler as an engine write | `Stalls.workNotStanding_stalls` |
 | same | `¬ HeadsRecorded` | Review handler (HANDOFF_HEAD_REQUIRED) / same | `Stalls.headsUnrecorded_stalls` |
 | same | `MainGateWaits` | mainGate stall… / mainGate's workflow half | `Stalls.mainGate_stalls` |
-| same | `OwnAttestationStale`, `FailedAtHead` (two branches) | GAP: `SelfCovered` across the review writes / the self-cover invariant | — |
+| same | `OwnAttestationStale`, `FailedAtHead` (two branches) | GAP: `SelfCovered` across the review writes / the self-cover invariant | `infra-6532/progress` 05e22ad4 (`runFacts_selfCovered`, `KeptAll.frame`), after the cutover |
 | ProgressWrites `writeKeeps` (readmit) | `Writes.ReadmitStalls`: a carried running task idle at a step that carries nothing in the new generation (the re-admission ends every wait for an agent; such a task stands at no merge, `NoMergeWaits`) | p-guarantee-reach PR-9 / re-admission as a core event | `Stalls.readmit_stalls`, `Stalls.readmit_agent_stalls` |
 | ProgressWrites `writeKeeps`, ProgressPassHead `write_passReadHead`, ProgressHolds `write_keeps_unheld` | `EngineWrite.reviewWrite` | Review handler… / the review handler as an engine write | `Stalls.reviewWrite_stalls` |
 | same three | `EngineWrite.unlisted` | GAP: engine writes no constructor models (engine-writes-1f57.md G1-G31, W1-W5) / the complete EngineWrite | — |

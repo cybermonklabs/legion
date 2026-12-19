@@ -156,14 +156,18 @@ def StaleOwnEvidence (s : State) : Prop :=
 implements, each input its attestation reads passed at a recorded head (`InputsHeaded`), whose own evidence for one of
 them is stale (`EvidenceStale`). Its coverage needs a current pass, which only its attesting step run again writes, and
 #10082's settle never runs it again: `rejoinAttester` returns at once for a task that implements. The invariant
-`SelfCovered` (`ProgressSelfCovered.lean`) excludes it once proved over the review writes. -/
+`SelfCovered` (`ProgressSelfCovered.lean`) excludes it once proved over every engine write, as it is on
+`infra-6532/progress` (05e22ad4: `ProgressSelfCoveredStep10.runFacts_selfCovered`, with `KeptAll.frame` in
+`ProgressKeptAll.lean`), ported to #10082 after the cutover. -/
 def OwnAttestationStale (s : State) : Prop :=
   ∃ t ∈ s.tasks, OpenAttesting s t ∧ InputsHeaded s t ∧ implements t = true ∧ AtAttestedInput s t (EvidenceStale s t)
 
 /-- **GAP: `SelfCovered` (an attester that implements failed the input's current work).** An open attesting task that
 implements, each input its attestation reads passed at a recorded head (`InputsHeaded`), whose own evidence for one of
 them is a verdict other than a pass at that input's current passed head (`FailAtHead`). As `OwnAttestationStale`:
-nothing runs its attesting step again. The invariant `SelfCovered` excludes it once proved over the review writes. -/
+nothing runs its attesting step again. The invariant `SelfCovered` excludes it once proved over every engine write, as
+it is on `infra-6532/progress` (05e22ad4: `ProgressSelfCoveredStep10.runFacts_selfCovered`, with `KeptAll.frame` in
+`ProgressKeptAll.lean`), ported to #10082 after the cutover. -/
 def FailedAtHead (s : State) : Prop :=
   ∃ t ∈ s.tasks, OpenAttesting s t ∧ InputsHeaded s t ∧ implements t = true ∧ AtAttestedInput s t (FailAtHead s t)
 
