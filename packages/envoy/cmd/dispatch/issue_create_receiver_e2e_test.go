@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/procgroup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -40,7 +41,10 @@ const receiverMigration = "20261211035406"
 // alone populates agent_tokens through its API; no store helper migrates this database first.
 func TestIssueCreateReceiverLive(t *testing.T) {
 	// Not parallel: the invalid-setting case holds startup to an explicit wall-clock bound.
-	for _, setting := range []string{storetest.DatabaseURLEnv, cipherstoretest.DatabaseURLEnv, "ISSUE_CREATE_EVIDENCE_DIR"} {
+	if _, set, _ := testdb.Server(); !set {
+		t.Fatalf("%s is required; a skipped run is not a receiver proof", testdb.DatabaseURLEnv)
+	}
+	for _, setting := range []string{cipherstoretest.DatabaseURLEnv, "ISSUE_CREATE_EVIDENCE_DIR"} {
 		if os.Getenv(setting) == "" {
 			t.Fatalf("%s is required; a skipped run is not a receiver proof", setting)
 		}

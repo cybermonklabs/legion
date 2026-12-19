@@ -430,9 +430,10 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // dropUnreadRows deletes the rows of key that wait to run and whose read nothing will use, reading
 // the issue as the leave left it: each read of its checks where nothing reads them
 // (ChecksReadUsed), and each read of an ancestor's approval request no step waits on
-// (dropUnwaitedBasisSeeds). Only a row no live lease holds is deleted (record.Store.OutboxWaiting),
-// since a deleted row's call already on the wire would go on, and its lane would log the row as one
-// another lane finished: such a row ends at its own run, whose executor asks the same question.
+// (dropUnwaitedBasisSeeds). Only a row no runner has claimed since its last attempt is deleted
+// (record.Store.OutboxWaiting), since a claimed row's call may already be on the wire, its lease
+// live or lapsed, and its lane would log the row as one another lane finished: a claimed row ends
+// at its own run, whose executor asks the same question.
 func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {

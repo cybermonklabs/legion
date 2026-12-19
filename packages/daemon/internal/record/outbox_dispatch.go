@@ -330,8 +330,9 @@ func CheckAnswers(answers []ModelCalls) (steprecord.AnswersFault, int) {
 // the generation from its last issue snapshot before the first Dispatch call, after any merge
 // metadata completion, and keeps it throughout that read. No reader of this release uses the
 // payload's Generation. The field stays because the outbox decodes a payload strictly and refuses
-// an unknown field, so a row an older daemon queued must still decode, and an older daemon tags
-// its read with it. One waiting row stands for an issue at a time.
+// an unknown field, so a row an older daemon queued must still decode. Only legion-v26.106.0 to
+// v27.5.3 read it, to tag their read (#8856 ended that), and each of them takes the project hold,
+// so none runs beside this release. One waiting row stands for an issue at a time.
 type CloseRead struct {
 	Generation uint64 `json:"generation"`
 }
