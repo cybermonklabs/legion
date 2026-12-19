@@ -232,15 +232,25 @@ test("every reader keeps a list-bearing requirement, check, plan task and readin
     }
   });
 
-  await test.step("search finds a late nested word and names its block", async () => {
+  // The stack runs no embedder, so the meaning hit that names the block is the api row's
+  // (TestSearchFindsALateWordOfANestedListInATypedBlock); the keyword hit names the spec and marks
+  // the word, which only a read of the whole nested list finds.
+  await test.step("search finds a late nested word in the spec", async () => {
     for (const block of [...requirements, ...readings].filter((one) => one.id.includes("nested"))) {
       const late = block.late.at(-1) ?? "";
       await expect
-        .poll(async () => JSON.stringify(await search(late)), {
-          message: `search for ${late} names ${block.id}`,
-          timeout: 60_000,
-        })
-        .toContain(block.id);
+        .poll(
+          async () =>
+            ((await search(late)).results ?? []).some(
+              (hit) =>
+                hit.kind === "document" &&
+                hit.id === specId &&
+                (hit.snippet ?? "").includes("<mark>") &&
+                (hit.snippet ?? "").replace(/<\/?mark>/g, "").includes(late)
+            ),
+          { message: `search for ${late} marks it in the spec`, timeout: 60_000 }
+        )
+        .toBe(true);
     }
   });
 
