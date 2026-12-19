@@ -61,6 +61,18 @@ func DiagExplain(ctx context.Context, tx pgx.Tx, who model.Actor, query Referenc
 	if err != nil {
 		return "", err
 	}
+	gate, gateArgs, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue, counted: query.counted(), viewer: &query.Viewer, diagBarrier: true, diagGateBarrier: true})
+	if err != nil {
+		return "", err
+	}
+	plain, plainArgs, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue, diagCountOnly: true})
+	if err != nil {
+		return "", err
+	}
+	plainGate, plainGateArgs, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue, diagCountOnly: true, diagGateBarrier: true})
+	if err != nil {
+		return "", err
+	}
 	noViewer, noViewerArgs, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue, counted: query.counted()})
 	if err != nil {
 		return "", err
@@ -74,9 +86,12 @@ func DiagExplain(ctx context.Context, tx pgx.Tx, who model.Actor, query Referenc
 		{"check-inner", check, dropMode(checkArgs)},
 		{"count", count, dropMode(countArgs)},
 		{"count-separate", separate, dropMode(separateArgs)},
-		{"count-literal", literal, dropMode(literalArgs)},
 		{"count-barrier", barrier, dropMode(barrierArgs)},
+		{"count-literal", literal, dropMode(literalArgs)},
 		{"count-barrier-literal", barrierLiteral, dropMode(barrierLiteralArgs)},
+		{"count-gate-barrier", gate, dropMode(gateArgs)},
+		{"count-plain", plain, dropMode(plainArgs)},
+		{"count-plain-gate-barrier", plainGate, dropMode(plainGateArgs)},
 		{"count-noviewer", noViewer, dropMode(noViewerArgs)},
 	}
 	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {

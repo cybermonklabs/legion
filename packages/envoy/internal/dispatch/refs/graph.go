@@ -76,6 +76,10 @@ type Query struct {
 	diagSeparate bool
 	// diagBarrier (scratch) ends the arms with offset 0, so the count's tests stay above them.
 	diagBarrier bool
+	// diagGateBarrier (scratch) reads graph_edges in a sub-select with offset 0, so gatedEnd stays above its arms.
+	diagGateBarrier bool
+	// diagCountOnly (scratch) counts the rows with no test of its own.
+	diagCountOnly bool
 }
 
 // inEdgeKey names one edge of a read by the columns its row answers it by, beside its time: its
@@ -705,6 +709,10 @@ func edgeRowsStatement(who model.Actor, query Query) (string, []any, error) {
 		}
 		arms = `select g.kind, g.from_kind, ` + from + `, g.created_at, g.source_seq, null::text
 			from graph_edges g where g.to_kind = ` + kind + ` and g.to_id = (select ` + id + `::text) and ` + own
+		if query.diagGateBarrier {
+			arms = `select g.kind, g.from_kind, ` + from + `, g.created_at, g.source_seq, null::text
+			from (select * from graph_edges g0 where g0.to_kind = ` + kind + ` and g0.to_id = (select ` + id + `::text) offset 0) g where ` + own
+		}
 		switch {
 		case document:
 			arms += `
@@ -756,7 +764,7 @@ func edgeRowsStatement(who model.Actor, query Query) (string, []any, error) {
 		return "", nil, fmt.Errorf("reference direction %q must be in or out", query.Direction)
 	}
 	columns := `kind, other_kind, other_id, created_at, source_seq, at_block`
-	if query.counted != nil {
+	if query.counted != nil || query.diagCountOnly {
 		columns = `count(*)`
 	}
 	var sql strings.Builder
@@ -843,7 +851,7 @@ func edgeRowsStatement(who model.Actor, query Query) (string, []any, error) {
 		// a batch of 32 runs in 1.2 ms beside about 6.5 ms of planning.
 		args = append([]any{pgx.QueryExecModeDescribeExec}, args...)
 	}
-	if query.counted == nil {
+	if query.counted == nil && !query.diagCountOnly {
 		sql.WriteString(" order by created_at desc, kind, other_kind, other_id, at_block")
 	}
 	return sql.String(), args, nil
