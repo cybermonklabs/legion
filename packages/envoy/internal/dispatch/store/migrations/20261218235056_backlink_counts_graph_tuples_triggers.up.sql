@@ -16,14 +16,14 @@
 set local lock_timeout = '500ms';
 
 create trigger backlink_mark_graph_tuples_insert after insert on public.graph_tuples
-  for each row when (new.to_kind in ('ask', 'ask_block') or (new.kind = 'attribute_of' and new.to_kind = 'supertag'))
+  for each row when ((new.to_kind in ('ask', 'ask_block') and new.kind not in ('in_document', 'part_of', 'replies_to')) or (new.kind = 'attribute_of' and new.to_kind = 'supertag'))
   execute function public.backlink_mark_graph_tuples();
 create trigger backlink_mark_graph_tuples_update after update on public.graph_tuples
-  for each row when ((old.to_kind in ('ask', 'ask_block') or (old.kind = 'attribute_of' and old.to_kind = 'supertag') or new.to_kind in ('ask', 'ask_block') or (new.kind = 'attribute_of' and new.to_kind = 'supertag'))
+  for each row when (((old.to_kind in ('ask', 'ask_block') and old.kind not in ('in_document', 'part_of', 'replies_to')) or (old.kind = 'attribute_of' and old.to_kind = 'supertag') or (new.to_kind in ('ask', 'ask_block') and new.kind not in ('in_document', 'part_of', 'replies_to')) or (new.kind = 'attribute_of' and new.to_kind = 'supertag'))
     and (old.seq is distinct from new.seq or old.from_kind is distinct from new.from_kind or old.from_id is distinct from new.from_id or old.kind is distinct from new.kind or old.to_kind is distinct from new.to_kind or old.to_id is distinct from new.to_id or old.asserted is distinct from new.asserted))
   execute function public.backlink_mark_graph_tuples();
 create trigger backlink_mark_graph_tuples_delete after delete on public.graph_tuples
-  for each row when (old.to_kind in ('ask', 'ask_block') or (old.kind = 'attribute_of' and old.to_kind = 'supertag'))
+  for each row when ((old.to_kind in ('ask', 'ask_block') and old.kind not in ('in_document', 'part_of', 'replies_to')) or (old.kind = 'attribute_of' and old.to_kind = 'supertag'))
   execute function public.backlink_mark_graph_tuples();
 create trigger backlink_mark_graph_tuples_truncate before truncate on public.graph_tuples
   for each statement execute function public.backlink_mark_truncate();

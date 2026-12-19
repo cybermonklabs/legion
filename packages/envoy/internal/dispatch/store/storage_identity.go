@@ -29,7 +29,7 @@ import (
 // through the search path that resolves the statement's own table names: a '...'::regclass
 // literal is resolved when a statement is prepared, and a statement a connection keeps would go
 // on naming a table a restore dropped. The comment lists (api's commentListStorageSQL) and the
-// kept backlink counts (refs' keptCountStorageSQL) are each one.
+// kept backlink counts (refs' keptCountStorage) are each one.
 type StorageIdentity struct {
 	Tables    []string
 	Triggers  []StorageTrigger

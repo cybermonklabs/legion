@@ -32,34 +32,39 @@
 --     attribute_of tuple, which block_pointer_targets reads). The worker turns each into marks of
 --     the asks it reaches in its own snapshot, after the write has committed, and deletes it in
 --     the same transaction; a lookup inside the writer's transaction would miss a link another
---     transaction commits at the same moment. Until then a read treats it as a mark of every ask.
+--     transaction commits at the same moment. Until then a read expands it in the read's own
+--     snapshot the same way (refs' keptPendingReach) and treats the asks it reaches as marked; an
+--     everything, or more pending rows than a read expands, it treats as a mark of every ask.
 --   - backlink_count_epochs, one row: the worker raises it when it takes an everything, and the
 --     storage identity reads it, so every count stored before is another storage's.
 --
 -- A read answers an ask's stored count where its row's definition is the read's build's, its
 -- storage is the storage identity in the read's snapshot, and the snapshot holds no mark of the ask
--- and no pending row. The storage identity (refs' keptCountStorage, store.StorageIdentity) hashes
--- the oid and file node of the twelve relations and of these four tables, every column of the
--- twelve, the oid and xmin of each marking trigger and guard in mode A with its function and of
--- the functions the triggers call, the definition of the three functions the count calls, and the
--- epoch; it is empty while a trigger is missing or in another mode, or one of the twelve has a
--- child table. The worker stores nothing while the triggers' and the functions' definitions are
--- not the build's own (refs' keptCountManifest), so a trigger replaced by one that misses a write
--- is never counted under. The worker counts an ask under REPEATABLE READ and deletes the marks
--- its snapshot holds; two workers that count one ask from two snapshots both write its row, and a
--- count whose snapshot is older than the other's commit fails with 40001, so a count never
--- replaces one counted later and the marks it did not see stay. The worker never deletes a row
--- of backlink_counts, whose row is what two such counts meet on.
+-- and no pending row that reaches it. The storage identity (refs' keptCountStorage,
+-- store.StorageIdentity) hashes the oid and file node of the twelve relations and of these four
+-- tables, every column of the twelve, the oid and xmin of each marking trigger and guard in mode A
+-- with its function and of the functions the triggers call, the definition of the three functions
+-- the count calls, the check ask_blocks_node_names_its_ask, and the epoch; it is empty while a
+-- trigger is missing or in another mode, or one of the twelve has a child table. The worker stores
+-- nothing while the triggers' and the functions' definitions are not the build's own (refs'
+-- keptCountManifest), so a trigger replaced by one that misses a write is never counted under. The
+-- worker counts an ask under REPEATABLE READ and deletes the marks its snapshot holds; two workers
+-- that count one ask from two snapshots both write its row, and a count whose snapshot is older
+-- than the other's commit fails with 40001, so a count never replaces one counted later and the
+-- marks it did not see stay. The worker never deletes a row of backlink_counts, whose row is what
+-- two such counts meet on.
 --
 -- A count is exact only while every write since it left its mark, so these four tables change
--- only through the worker: the guards below refuse a delete or an update of a mark, a pending
--- row or a count, and any write of the epoch but a rise, unless the transaction set
--- dispatch.backlink_counts_worker to on, as the worker does. Anyone may add a mark, and a count of
--- an ask that holds none: the worker never deletes a count, so a count copied in from a dump of
--- the same storage meets the row of its ask, and one of another storage is never read. A TRUNCATE
--- of any of them, or a restore with --clean, gives the table another relfilenode or oid; a
--- data-only restore with --disable-triggers leaves the guards and the marking triggers in mode O;
--- either changes the storage identity.
+-- only through the worker: the guards below refuse a delete, an update or a TRUNCATE of a mark,
+-- a pending row or a count, and any write of the epoch but a rise, unless the transaction set
+-- dispatch.backlink_counts_worker to on, as the worker does. A TRUNCATE gives the table another
+-- relfilenode, which a worker reads as the table stands: one whose snapshot is older would store
+-- a count under the new identity, and the truncated mark of a write it did not see would be gone.
+-- Anyone may add a mark, and a count of an ask that holds none: the worker never deletes a count,
+-- so a count copied in from a dump of the same storage meets the row of its ask, and one of
+-- another storage is never read. A restore with --clean gives each table another oid; a data-only
+-- restore with --disable-triggers leaves the guards and the marking triggers in mode O; either
+-- changes the storage identity.
 --
 -- The marks' and the pending rows' vacuum settings are search_coverage_deltas'
 -- (20261124011834): the worker deletes each as soon as it counts it, so the dead rows grow while
@@ -122,13 +127,13 @@ begin
   end if;
   return null;
 end $$;
-create trigger backlink_marks_guard before update or delete on public.backlink_marks
+create trigger backlink_marks_guard before update or delete or truncate on public.backlink_marks
   for each statement execute function public.backlink_counts_guard();
-create trigger backlink_pending_guard before update or delete on public.backlink_pending
+create trigger backlink_pending_guard before update or delete or truncate on public.backlink_pending
   for each statement execute function public.backlink_counts_guard();
-create trigger backlink_counts_guard before update or delete on public.backlink_counts
+create trigger backlink_counts_guard before update or delete or truncate on public.backlink_counts
   for each statement execute function public.backlink_counts_guard();
-create trigger backlink_count_epochs_guard before insert or update or delete on public.backlink_count_epochs
+create trigger backlink_count_epochs_guard before insert or update or delete or truncate on public.backlink_count_epochs
   for each statement execute function public.backlink_counts_guard();
 
 -- The epoch only rises, so a count stored under an earlier one never matches again.
@@ -334,7 +339,8 @@ begin
   return null;
 end $$;
 
--- refs: the asks its changed rows name, by from_kind, from_id, to_kind, to_id, kind.
+-- refs: the asks its changed rows name, by from_kind, from_id, to_kind, to_id, kind, but for a
+-- row of a kind the count leaves out ('part_of', 'replies_to').
 create function public.backlink_mark_refs() returns trigger language plpgsql as $$
 declare
   kinds text[];
@@ -344,19 +350,19 @@ begin
     select pg_catalog.array_agg(c.to_kind), pg_catalog.array_agg(c.to_id) into kinds, ids
     from (select distinct c.to_kind, c.to_id from (
       select r.from_kind, r.from_id, r.to_kind, r.to_id, r.kind from new_rows r
-    ) c where c.to_kind in ('ask', 'ask_block')) c;
+    ) c where c.to_kind in ('ask', 'ask_block') and c.kind not in ('part_of', 'replies_to')) c;
   elsif tg_op = 'DELETE' then
     select pg_catalog.array_agg(c.to_kind), pg_catalog.array_agg(c.to_id) into kinds, ids
     from (select distinct c.to_kind, c.to_id from (
       select r.from_kind, r.from_id, r.to_kind, r.to_id, r.kind from old_rows r
-    ) c where c.to_kind in ('ask', 'ask_block')) c;
+    ) c where c.to_kind in ('ask', 'ask_block') and c.kind not in ('part_of', 'replies_to')) c;
   else
     select pg_catalog.array_agg(c.to_kind), pg_catalog.array_agg(c.to_id) into kinds, ids
     from (select distinct c.to_kind, c.to_id from (
       (select r.from_kind, r.from_id, r.to_kind, r.to_id, r.kind from old_rows r except all select r.from_kind, r.from_id, r.to_kind, r.to_id, r.kind from new_rows r)
       union all
       (select r.from_kind, r.from_id, r.to_kind, r.to_id, r.kind from new_rows r except all select r.from_kind, r.from_id, r.to_kind, r.to_id, r.kind from old_rows r)
-    ) c where c.to_kind in ('ask', 'ask_block')) c;
+    ) c where c.to_kind in ('ask', 'ask_block') and c.kind not in ('part_of', 'replies_to')) c;
   end if;
   perform public.backlink_mark_links(kinds, ids);
   return null;
@@ -524,15 +530,16 @@ begin
   return null;
 end $$;
 
--- graph_tuples, for each row its triggers' WHEN lets through: a tuple to an ask or a part of one,
--- and an attribute_of tuple, which block_pointer_targets reads, which marks everything.
+-- graph_tuples, for each row its triggers' WHEN lets through: a tuple of a kind the count reads to
+-- an ask or a part of one, and an attribute_of tuple, which block_pointer_targets reads, which
+-- marks everything.
 create function public.backlink_mark_graph_tuples() returns trigger language plpgsql as $$
 begin
   if tg_op <> 'INSERT' then
     if old.kind = 'attribute_of' and old.to_kind = 'supertag' then
       perform public.backlink_mark_pending('everything', array['']);
     end if;
-    if old.to_kind in ('ask', 'ask_block') then
+    if old.to_kind in ('ask', 'ask_block') and old.kind not in ('in_document', 'part_of', 'replies_to') then
       perform public.backlink_mark_links(array[old.to_kind], array[old.to_id]);
     end if;
   end if;
@@ -540,7 +547,7 @@ begin
     if new.kind = 'attribute_of' and new.to_kind = 'supertag' then
       perform public.backlink_mark_pending('everything', array['']);
     end if;
-    if new.to_kind in ('ask', 'ask_block') then
+    if new.to_kind in ('ask', 'ask_block') and new.kind not in ('in_document', 'part_of', 'replies_to') then
       perform public.backlink_mark_links(array[new.to_kind], array[new.to_id]);
     end if;
   end if;

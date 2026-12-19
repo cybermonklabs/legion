@@ -25,7 +25,7 @@ import (
 // fails on the ask's row (40001), so it never replaces a newer count, and the marks it did not see
 // stay for the next unit. After each unit it waits as long as the unit took, so it holds at most
 // half of one connection, as the comment lists' warm-up does. It stores nothing while the storage
-// identity is empty.
+// identity is empty or the triggers are not this build's, and says so once.
 type KeptCounts struct {
 	Pool *store.Pool
 	// Clock is the clock its waits run on; nil is clock.Real().
@@ -40,6 +40,7 @@ type KeptCounts struct {
 	manifest  string
 	fill      []string
 	fillAfter time.Time
+	warned    bool
 }
 
 const (
@@ -134,6 +135,10 @@ func (w *KeptCounts) Pass(ctx context.Context) (worked bool, err error) {
 				return true, nil
 			}
 			if errors.Is(err, errUnstored) {
+				if !w.warned {
+					w.warned = true
+					slog.Warn("dispatch: the kept backlink counts' worker stores no count", "error", err)
+				}
 				return false, nil
 			}
 			return false, err
@@ -289,7 +294,14 @@ func (w *KeptCounts) fillNext(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	rows, err := tx.Query(ctx, `select a from unnest($1::text[]) a where pg_try_advisory_xact_lock(hashtext('backlink_counts'), hashtext(a))`, batch)
+	// Another process can have filled an ask of the batch since the list was read.
+	rows, err := tx.Query(ctx, `
+		select a from unnest($1::text[]) a
+		where not exists (
+			select 1 from backlink_counts c
+			where c.target_kind = 'ask' and c.target_id = a and c.storage = `+keptCountStorage+`
+				and (c.definition = $2 or c.counted_at > now() - $3::interval))
+		and pg_try_advisory_xact_lock(hashtext('backlink_counts'), hashtext(a))`, batch, keptAskCountDefinition(), keptCountRoll.String())
 	if err != nil {
 		return false, fmt.Errorf("take the asks to fill: %w", err)
 	}
@@ -426,49 +438,60 @@ var keptCountKeysSQL = func() string {
 		order by 1`
 }()
 
-// keptCountExpandSQL marks each ask the pending rows ($1 kinds, $2 keys) reach in the snapshot it
-// runs in, after their writes committed: a graph node by every link whose source it is, a block
-// row of an item by its links, a document block by its tuples and as a link's own target, an
-// artifact by its links, and a link to a part by the part's ask.
-var keptCountExpandSQL = func() string {
+// keptPendingReach is the common table expressions that name, as pending_reached (ask), each ask
+// the pending rows taken selects (kind, key) reach in the snapshot of the statement they are part
+// of: a graph node by every link whose source it is, a block row of an item by its links, a
+// document block by its tuples, by each tuple whose target it is and by each block_refs row whose
+// target it is and whose types block_ref_listed reads, an artifact by its links, and a link to a
+// part by the part's ask. The worker marks what they name (keptCountExpandSQL), and a read takes
+// an ask they name for marked (keptAskCountStatement), so the two reach the same asks.
+func keptPendingReach(taken string) string {
 	linked := []string{
-		`select r.to_kind, r.to_id from node n join refs r on r.from_kind = n.kind and r.from_id = n.id`,
-		`select r.to_kind, r.to_id from node n join refs r on n.kind = 'block' and r.from_kind = 'lens_block' and r.from_id = n.id`,
-		`select r.to_kind, r.to_id from node n join artifacts a on n.kind = 'artifact' and a.ref_key = n.id
+		`select r.to_kind, r.to_id from pending_node n join refs r on r.from_kind = n.kind and r.from_id = n.id`,
+		`select r.to_kind, r.to_id from pending_node n join refs r on n.kind = 'block' and r.from_kind = 'lens_block' and r.from_id = n.id`,
+		`select r.to_kind, r.to_id from pending_node n join artifacts a on n.kind = 'artifact' and a.ref_key = n.id
 			join refs r on r.from_kind = 'artifact' and r.from_id = a.id::text`,
-		`select b.to_kind, b.to_id from node n join block_refs b on n.kind = 'block' and b.from_node = n.id`,
-		`select g.to_kind, g.to_id from node n join graph_tuples g on n.kind = 'block' and g.from_kind = 'block' and g.from_id = n.id`,
-		`select 'ask_block', t.key from taken t where t.kind = 'ask_block_target'`,
-		`select g.to_kind, g.to_id from taken t join graph_tuples g on t.kind = 'document_block' and g.from_kind = 'block' and g.from_id = t.key`,
-		`select 'ask', t.key from taken t where t.kind = 'document_block'`,
-		`select 'ask_block', t.key from taken t where t.kind = 'document_block'`,
-		`select r.to_kind, r.to_id from taken t join refs r on t.kind = 'artifact' and r.from_kind = 'artifact' and r.from_id = t.key`,
+		`select b.to_kind, b.to_id from pending_node n join block_refs b on n.kind = 'block' and b.from_node = n.id`,
+		`select g.to_kind, g.to_id from pending_node n join graph_tuples g on n.kind = 'block' and g.from_kind = 'block' and g.from_id = n.id`,
+		`select 'ask_block', t.key from pending_taken t where t.kind = 'ask_block_target'`,
+		`select g.to_kind, g.to_id from pending_taken t join graph_tuples g on t.kind = 'document_block' and g.from_kind = 'block' and g.from_id = t.key`,
+		`select g.to_kind, g.to_id from pending_taken t join graph_tuples g on t.kind = 'document_block'
+			and g.to_kind in ('ask', 'ask_block') and g.to_id = t.key`,
+		`select b.to_kind, b.to_id from pending_taken t join block_refs b on t.kind = 'document_block'
+			and b.to_kind in ('ask', 'ask_block') and b.to_id = t.key and b.to_types is not null`,
+		`select r.to_kind, r.to_id from pending_taken t join refs r on t.kind = 'artifact' and r.from_kind = 'artifact' and r.from_id = t.key`,
 	}
 	for _, kind := range itemKinds {
 		tables, _ := kind.tables()
 		block := kind.BlockKind()
 		linked = append(linked,
-			`select r.to_kind, r.to_id from node n join `+tables.refs+` r on n.kind = '`+block+`' and r.from_node = n.id`,
-			`select r.to_kind, r.to_id from item i join `+tables.refs+` r on i.kind = '`+block+`_row'
+			`select r.to_kind, r.to_id from pending_node n join `+tables.refs+` r on n.kind = '`+block+`' and r.from_node = n.id`,
+			`select r.to_kind, r.to_id from pending_item i join `+tables.refs+` r on i.kind = '`+block+`_row'
 				and r.`+tables.item+` = i.item::uuid and r.block_id = i.block`,
 		)
 	}
-	return `
-		with taken (kind, key) as (
-			select * from unnest($1::text[], $2::text[])
-		), node (kind, id) as (
-			select split_part(t.key, ':', 1), substr(t.key, strpos(t.key, ':') + 1) from taken t where t.kind = 'graph_node'
-		), item (kind, item, block) as (
-			select t.kind, split_part(t.key, '/', 1), substr(t.key, strpos(t.key, '/') + 1) from taken t where t.kind like '%_block_row'
-		), linked (to_kind, to_id) as (
+	return `pending_taken (kind, key) as (
+			` + taken + `
+		), pending_node (kind, id) as (
+			select split_part(t.key, ':', 1), substr(t.key, strpos(t.key, ':') + 1) from pending_taken t where t.kind = 'graph_node'
+		), pending_item (kind, item, block) as (
+			select t.kind, split_part(t.key, '/', 1), substr(t.key, strpos(t.key, '/') + 1) from pending_taken t where t.kind like '%_block_row'
+		), pending_linked (to_kind, to_id) as (
 			` + strings.Join(linked, "\n\t\t\tunion all\n\t\t\t") + `
-		)
+		), pending_reached (ask) as materialized (
+			select distinct named.ask from (
+				select case when l.to_kind = 'ask' then l.to_id else backlink_ask_of_part(l.to_id) end as ask
+				from pending_linked l where l.to_kind in ('ask', 'ask_block')
+				union all
+				select p.ask_id::text from pending_linked l join ask_blocks p on p.node_id = l.to_id where l.to_kind = 'ask_block'
+			) named
+			where named.ask is not null
+		)`
+}
+
+// keptCountExpandSQL marks each ask the pending rows ($1 kinds, $2 keys) reach in the snapshot it
+// runs in, after their writes committed (keptPendingReach).
+var keptCountExpandSQL = `
+		with ` + keptPendingReach(`select * from unnest($1::text[], $2::text[])`) + `
 		insert into backlink_marks (target_kind, target_id)
-		select distinct 'ask', named.ask from (
-			select case when l.to_kind = 'ask' then l.to_id else backlink_ask_of_part(l.to_id) end as ask
-			from linked l where l.to_kind in ('ask', 'ask_block')
-			union all
-			select p.ask_id::text from linked l join ask_blocks p on p.node_id = l.to_id where l.to_kind = 'ask_block'
-		) named
-		where named.ask is not null`
-}()
+		select 'ask', r.ask from pending_reached r`

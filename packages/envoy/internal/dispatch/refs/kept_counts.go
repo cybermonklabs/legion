@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -66,9 +67,11 @@ var keptCountCalled = []string{"block_pointer_targets(text, text)", "block_ref_l
 // the counted relations and the count's own tables, every marking trigger and guard in mode A with
 // its function, the functions above, and the epoch the worker raises for everything. Beside them
 // it hashes every column of the counted relations by its xmin, so a column renamed or added in
-// the place of another, which rewrites no table, gives another identity; and it is empty while a
-// counted relation has a child table, whose rows a read of its parent counts and its parent's
-// triggers do not mark.
+// the place of another, which rewrites no table, gives another identity; the check that each part
+// row's node id names its own ask (ask_blocks_node_names_its_ask), without which a part's mark
+// could go to another ask than the one its node id credits; and it is empty while a counted
+// relation has a child table, whose rows a read of its parent counts and its parent's triggers do
+// not mark.
 var keptCountStorage = func() string {
 	relations := make([]string, len(keptCountedRelations))
 	for i, relation := range keptCountedRelations {
@@ -85,6 +88,8 @@ var keptCountStorage = func() string {
 			`select concat_ws(' ', 'columns', string_agg(concat_ws(':', a.attrelid, a.attnum, a.attname, a.atttypid, a.xmin), ',' order by a.attrelid, a.attnum))
 			from pg_attribute a where a.attrelid = any(` + counted + `) and a.attnum > 0`,
 			`select 'no child tables' where not exists (select 1 from pg_inherits i where i.inhparent = any(` + counted + `))`,
+			`select concat_ws(' ', 'constraint', c.oid, c.xmin) from pg_constraint c
+			where c.conrelid = to_regclass('ask_blocks') and c.conname = 'ask_blocks_node_names_its_ask'`,
 		},
 	}.SQL()
 }()
@@ -95,7 +100,7 @@ var keptCountStorage = func() string {
 // replaced by one that misses a write, then counted under, would leave the counts it stores exact
 // under its own identity and stale after that write. TestTheKeptCountsManifestIsTheMigrations
 // holds it to a database the build migrated.
-const keptCountManifest = "28c1636da1cb126d00f49f299f4d635b"
+const keptCountManifest = "d33c275ed30e826f5f70335425e78457"
 
 // keptCountManifestSQL hashes what keptCountManifest names, in the database.
 var keptCountManifestSQL = func() string {
@@ -161,14 +166,29 @@ func keptReaderCount(row string) string {
 // keptAskCountStatement is the one statement every reader of the ask's count sends: the stored
 // count of each asked ask whose row is exact in the statement's snapshot - counted under this
 // build's definition and under the storage identity the statement reads, with no mark of that ask
-// and no pending row - and the live count (backlinkCountStatement) of every other. The live
-// statement runs only where an asked ask has no exact row: for one ask, behind a one-time filter on
-// the stored row, so its plan is the read's own as before; for several, behind one on any ask
-// without one, keeping the rows of those asks alone. ctx names a test's rewrite of the live
-// statement, as it does for every count (WithCountStatement).
+// and no pending row that reaches it - and the live count (backlinkCountStatement) of every other.
+// The statement expands the pending rows itself, as the worker will (keptPendingReach), so a
+// pending row makes live only the reads of the asks it reaches; with more than
+// keptPendingReadLimit pending rows, or a pending row of everything, every read is live. The live
+// statement runs only where an asked ask has no exact row: for one ask, behind a one-time filter
+// on the stored row, so its plan is the read's own as before; for several, over the asks with no
+// exact row alone (missing), behind a one-time filter on any. ctx names a test's rewrite of the
+// live statement, as it does for every count (WithCountStatement).
 func keptAskCountStatement(ctx context.Context, who model.Actor, ids []string) (string, []any, error) {
 	return keptAskCountStatementWith(ctx, who, ids, keptChecks{})
 }
+
+// keptPendingReadLimit is the most pending rows a read expands itself, as many as one unit of the
+// worker expands (keptCountFillList): a new document of many blocks leaves a pending row for each,
+// and its expansion still costs a read less than the live count. Past it the read counts live.
+const keptPendingReadLimit = keptCountFillList
+
+// keptPendingRead is the read's own expansion of the pending rows: pending_rows, at most one past
+// the limit, and the asks they reach, pending_reached, while they are within it.
+var keptPendingRead = `pending_rows as materialized (
+		select p.kind, p.key from backlink_pending p limit ` + strconv.Itoa(keptPendingReadLimit+1) + `
+	), ` + keptPendingReach(`select p.kind, p.key from pending_rows p
+			where (select count(*) from pending_rows) <= `+strconv.Itoa(keptPendingReadLimit))
 
 // keptChecks names a check of a stored count to leave out of the read. Every read of Dispatch
 // makes all four (the zero value); a test leaves one out to show the case it alone catches.
@@ -182,11 +202,17 @@ func keptAskCountStatementWith(ctx context.Context, who model.Actor, ids []strin
 	if err != nil {
 		return "", nil, err
 	}
-	keyed, gate := `c.target_id = $1`, `not exists (select 1 from stored)`
+	keyed, missing, gate := `c.target_id = $1`, ``, `not exists (select 1 from stored)`
 	if len(ids) > 1 {
 		keyed = `c.target_id = any($1)`
+		missing = `, missing as materialized (
+		select coalesce(array_agg(asked.id), '{}') as ids from unnest($1::text[]) asked (id)
+		where not exists (select 1 from stored s where s.id = asked.id)
+	)`
+		// Every arm of the several asks' statement keys on its addresses as `= any($1)`.
+		live = strings.ReplaceAll(live, `any($1)`, `any((select missing.ids from missing)::text[])`)
 		gate = `not exists (select 1 from stored s where s.id = live.to_id)
-			and exists (select 1 from unnest($1::text[]) asked (id) where not exists (select 1 from stored s where s.id = asked.id))`
+			and cardinality((select missing.ids from missing)) > 0`
 	}
 	checks := []string{`c.target_kind = 'ask'`, keyed}
 	if !skip.noDefinitionCheck {
@@ -199,13 +225,15 @@ func keptAskCountStatementWith(ctx context.Context, who model.Actor, ids []strin
 		checks = append(checks, `not exists (select 1 from backlink_marks m where m.target_kind = 'ask' and m.target_id = c.target_id)`)
 	}
 	if !skip.noPendingCheck {
-		checks = append(checks, `not exists (select 1 from backlink_pending)`)
+		checks = append(checks, `(select count(*) from pending_rows) <= `+strconv.Itoa(keptPendingReadLimit),
+			`not exists (select 1 from pending_rows p where p.kind = 'everything')`,
+			`not exists (select 1 from pending_reached r where r.ask = c.target_id)`)
 	}
-	return `with stored as materialized (
+	return `with ` + keptPendingRead + `, stored as materialized (
 		select c.target_id as id, ` + keptReaderCount("c") + ` as count
 		from backlink_counts c
 		where ` + strings.Join(checks, "\n\t\t\tand ") + `
-	)
+	)` + missing + `
 	select s.id, s.count::int from stored s where s.count <> 0
 	union all
 	select live.to_id, live.count from (` + live + `) live (to_id, count)
