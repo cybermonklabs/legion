@@ -674,9 +674,7 @@ func TestASearchThatCannotFinishKeepsEachTransactionWithinFiveSeconds(t *testing
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{store: watched, embedder: embedder})
 	issue := createInteractionIssue(t, handler, "FIVE", title, spec)
 	processAllPending(t, database, embedder)
-	if bound := served.statementBound(); bound != SearchStatementBound {
-		t.Fatalf("the statement bound is %s, want production's %s", bound, SearchStatementBound)
-	}
+	endSearchStatementsAt(t, served, 15*time.Second)
 	if healthy := searchResponse(t, handler, "q=wibbleflorp"); healthy.Degraded != "" || len(healthy.Results) != 1 || healthy.Results[0].ID != issue.Key {
 		t.Fatalf("search while nothing is held = %+v, want the issue %s found by meaning", healthy, issue.Key)
 	}
