@@ -8,6 +8,8 @@
 #     the leg numbers the manifest gives accepted and one it does not hold refused by name;
 #   - the registry range: a merge group's, a dispatch of main's and the merge bot's group route on
 #     its two refs is the merged range, and every other run's the head;
+#   - BASELINE_SHA, the base the Dispatch API comparison reads: the selected base, never the
+#     caller's, and unset on a no-base run;
 #   - a valid empty part passes and runs no Bazel command, and an empty part whose validation left
 #     no record fails, so a validated empty part is told apart from missing selection evidence;
 #   - a missing, malformed or incomplete manifest, a manifest of another run or another head, or
@@ -142,8 +144,8 @@ lost_flags="--experimental_remote_cache_eviction_retries=0"
 
 # The stand-in Bazel. It logs each call's arguments to $STUB_LOG, one line each, and after a test
 # command the fuzz and property variables, LEGION_BASE_SHA, GITHUB_EVENT_NAME and CI_COMPARISON_KIND of its environment
-# on one line, its two image variables on the next, LEGION_ENVOY_STACK_BIN on a third and
-# LEGION_TEST_OMP on a fourth, and answers:
+# on one line, its two image variables on the next, LEGION_ENVOY_STACK_BIN on a third,
+# LEGION_TEST_OMP on a fourth, the registry range on a fifth and BASELINE_SHA on a sixth, and answers:
 #   test  copies $STUB_ORDINARY_BEP or $STUB_FRESH_BEP, chosen by the directory of
 #         --build_event_json_file, to that file when set, and exits $STUB_ORDINARY_EXIT or
 #         $STUB_FRESH_EXIT (0 by default); with no BEP file, an image build of prepare's, it exits
@@ -256,6 +258,7 @@ case "$command" in
     printf 'omp LEGION_TEST_OMP=%s\n' "${LEGION_TEST_OMP-unset}" >> "$STUB_LOG"
     printf 'registry REGISTRY_MODE=%s REGISTRY_HEAD_SHA=%s REGISTRY_BASE_SHA=%s\n' \
       "${REGISTRY_MODE-unset}" "${REGISTRY_HEAD_SHA-unset}" "${REGISTRY_BASE_SHA-unset}" >> "$STUB_LOG"
+    printf 'baseline BASELINE_SHA=%s\n' "${BASELINE_SHA-unset}" >> "$STUB_LOG"
     case "$bep" in
       */ordinary/bep.json) source=${STUB_ORDINARY_BEP:-} status=${STUB_ORDINARY_EXIT:-0} ;;
       */fresh/bep.json) source=${STUB_FRESH_BEP:-} status=${STUB_FRESH_EXIT:-0} ;;
@@ -727,6 +730,21 @@ leg ordinary test-arm64 1
 unset REGISTRY_BASE_SHA
 check "a no-base run does not inherit a stale registry base" \
   "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=unset")"
+
+new_case "the Dispatch API comparison's BASELINE_SHA is the selected base, and a no-base run has none"
+select_leg test-arm64 1 '["//packages/envoy/internal/dispatch/api:api_basebuild_test"]'
+leg service test-arm64 1
+export BASELINE_SHA=stale
+leg ordinary test-arm64 1
+check "a pull request's comparison reads the selected base, not the caller's BASELINE_SHA" \
+  "$(has "$calls" "baseline BASELINE_SHA=$base_sha")"
+actions=false
+printf 'CI_COMPARISON_KIND=none\n' > "$temp/ci-targets/base.txt"
+rm -f "$temp/bazel.log"
+leg ordinary test-arm64 1
+unset BASELINE_SHA
+check "a no-base run does not inherit a stale BASELINE_SHA" \
+  "$(has "$calls" "baseline BASELINE_SHA=unset")"
 
 new_case "with a base, Bazel's client environment holds no CI_COMPARISON_KIND, though the caller's had one"
 select_leg test-arm64 1 '["//:pass_test"]'

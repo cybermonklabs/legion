@@ -17,9 +17,11 @@
 #                          that takes none;
 #   base.txt               the change base targets computed, one commit id, which the script
 #                          exports as LEGION_BASE_SHA to every Bazel command, so the tests that
-#                          read history take it through env_inherit; or, from a run outside
-#                          GitHub Actions, edited-migrations-base.sh's no-base fact
-#                          CI_COMPARISON_KIND=none, which it exports in place of LEGION_BASE_SHA.
+#                          read history take it through env_inherit, and also as BASELINE_SHA,
+#                          the commit the Dispatch API comparison reads (testbaseline.Commit,
+#                          //packages/envoy/internal/dispatch/api:api_basebuild_test); or, from a
+#                          run outside GitHub Actions, edited-migrations-base.sh's no-base fact
+#                          CI_COMPARISON_KIND=none, which it exports in place of both.
 #                          With a base it exports no CI_COMPARISON_KIND, and in Actions it refuses
 #                          the fact, since a run of ci.yaml always has its base. GITHUB_EVENT_NAME,
 #                          which the runner sets in every step, reaches the tests the same way.
@@ -369,7 +371,7 @@ validate_selection() {
     unset CI_COMPARISON_KIND
     export LEGION_BASE_SHA=$base
   fi
-  unset REGISTRY_BASE_SHA
+  unset REGISTRY_BASE_SHA BASELINE_SHA
   export REGISTRY_MODE=head REGISTRY_HEAD_SHA="$GITHUB_SHA"
   # A merge group checks each commit of its merged range, and so does a dispatch of main and the
   # merge bot's group route (a staging or a merge group's final tree, which merge members as a
@@ -381,7 +383,7 @@ validate_selection() {
     export REGISTRY_MODE=merged-range
   fi
   if [ -n "${LEGION_BASE_SHA:-}" ]; then
-    export REGISTRY_BASE_SHA="$LEGION_BASE_SHA"
+    export REGISTRY_BASE_SHA="$LEGION_BASE_SHA" BASELINE_SHA="$LEGION_BASE_SHA"
   fi
   export LEGION_BROWSER_IDENTITY_FILE="$RUNNER_TEMP/run-identity.env"
 }

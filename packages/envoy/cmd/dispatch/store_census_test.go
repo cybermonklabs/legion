@@ -1,7 +1,7 @@
 //go:build basebuild
 
-// The basebuild tag holds per-change tools, not standing tests, with one exception: CI runs
-// TestNoReadReachesTheDecisionsDocument (document_gone_test.go) as
+// The basebuild tests of this package are per-change tools, not standing tests, with one
+// exception: CI runs TestNoReadReachesTheDecisionsDocument (document_gone_test.go) as
 // //packages/envoy/cmd/dispatch:dispatch_basebuild_test, against a base release pinned by its
 // commit (BASE_COMMIT of packages/envoy/scripts/dispatch-build-pins.txt).
 // Each tool is run at a child's head against a base its Verification document names, never on
@@ -25,8 +25,9 @@
 //
 //	git rev-parse "$(git log --first-parent --diff-filter=A -1 --format=%H <fork point> -- ':/packages/envoy/internal/dispatch/store/migrations/*.up.sql')^"
 //
-// They carry a build tag of their own, and no CI job runs them: each is run on the pod, one at a
-// time and by name, as
+// They carry a build tag of their own, and no CI job runs them (CI runs internal/dispatch/api's
+// basebuild tests, //packages/envoy/internal/dispatch/api:api_basebuild_test, not these tools):
+// each is run on the pod, one at a time and by name, as
 //
 //	BASELINE_SHA=<that base> go test -tags basebuild ./cmd/dispatch/ -run '^TestTheStoreCensusReadsZeroDifferences$' -count=1 -v
 
