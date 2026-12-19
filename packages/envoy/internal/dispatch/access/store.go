@@ -967,6 +967,32 @@ func roomForAGroup(ctx context.Context, tx pgx.Tx, owner string) error {
 	return nil
 }
 
+// censusControlWriter is control (g) of the code rule eventtypes, on the controls branch only: a
+// writer no call reaches, which the rule must report as a value it cannot follow.
+func censusControlWriter(eventType string) model.Event { return model.Event{Type: eventType} }
+
+// plantedInner, plantedOuter and plantedEmitter are control (f) of the code rule eventtypes, on the
+// controls branch only: a writer reached only through an interface call of a method an embedding
+// type promotes, with a type no contract lists, which the rule must report.
+type plantedInner struct{}
+
+func (plantedInner) emit(t string) model.Event { return model.Event{Type: t} }
+
+type plantedOuter struct{ plantedInner }
+
+func (plantedOuter) other() {}
+
+type plantedEmitter interface {
+	emit(t string) model.Event
+	other()
+}
+
+// PlantedPromotedEvent calls control (f)'s writer through plantedEmitter alone.
+func PlantedPromotedEvent() model.Event {
+	var emitter plantedEmitter = plantedOuter{}
+	return emitter.emit("planted.promoted")
+}
+
 func groupChangeEvent(name, change string, by model.Actor) model.Event {
 	return model.Event{
 		Type: "access_group.changed", Actor: by.Recorded(),
