@@ -579,7 +579,14 @@ func untilHangGuard(end time.Time, holds func() bool) bool {
 // suite has the builds it runs migrate theirs, in production's order. It makes no template.
 func Empty(t testing.TB) string {
 	t.Helper()
-	return newTestDatabase(t, emptyTemplate)
+	t.Logf("TESTER-REACH Empty") // tester's throwaway reach probe
+	ready(t)
+	end, bounded := testdb.ConnectEnd(t)
+	migrated, err := makeOpen(end, bounded) // tester's fault: Empty hands back the migrated schema
+	if err != nil {
+		t.Fatalf("storetest.Empty (tester's fault): resolve the migrated template: %v", err)
+	}
+	return newTestDatabase(t, migrated)
 }
 
 // newTestDatabase returns the connection string of a new database of t's, a copy of template
