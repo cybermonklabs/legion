@@ -44,11 +44,11 @@ func (p *heldRoutePublisher) count() int {
 	return len(p.published)
 }
 
-// postHeldRun posts, through the listener's real webhook route on s, the completed check run 5000
-// named name of owner/repo at sha that names no pull request, on the head branch branch of a
-// repository whose default branch is main, as GitHub Actions sends one: a run on main is a
+// postHeldRun posts within ctx, through the listener's real webhook route on s, the completed check
+// run 5000 named name of owner/repo at sha that names no pull request, on the head branch branch of
+// a repository whose default branch is main, as GitHub Actions sends one: a run on main is a
 // finished job of the default branch, which the route publishes. It answers the route's status.
-func postHeldRun(t *testing.T, s *Store, publisher webhook.Publisher, owner, repo, sha, name, branch string) int {
+func postHeldRun(ctx context.Context, t *testing.T, s *Store, publisher webhook.Publisher, owner, repo, sha, name, branch string) int {
 	t.Helper()
 	const secret = "s"
 	body, err := json.Marshal(map[string]any{
@@ -70,7 +70,7 @@ func postHeldRun(t *testing.T, s *Store, publisher webhook.Publisher, owner, rep
 	}
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(body)
-	req := httptest.NewRequest(http.MethodPost, "/webhook/github", strings.NewReader(string(body)))
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/webhook/github", strings.NewReader(string(body)))
 	req.Header.Set("X-GitHub-Delivery", "d-held-"+strconv.FormatInt(time.Now().UnixNano(), 36))
 	req.Header.Set("X-GitHub-Event", "check_run")
 	req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
@@ -112,7 +112,11 @@ func TestRecordHeldRefusesUntilTheCopyHasReadTheBucket(t *testing.T) {
 	if !errors.Is(err, kvwatch.ErrRefilling) || len(heads) != 0 {
 		t.Fatalf("RecordHeld before the copy's first read answered %+v, %v, want no head and kvwatch.ErrRefilling", heads, err)
 	}
-	if status := postHeldRun(t, s, &heldRoutePublisher{}, h.owner, h.repo, h.sha, "lint", "feature/x"); status < 300 {
+	// The store's test clock does not end RecordWait, so the route's request is bounded as the
+	// direct call is; without a bound the route waits out its own 75 s answer deadline.
+	route, cancelRoute := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancelRoute()
+	if status := postHeldRun(route, t, s, &heldRoutePublisher{}, h.owner, h.repo, h.sha, "lint", "feature/x"); status < 300 {
 		t.Fatalf("the webhook answered %d to a held delivery before the copy's first read, want it refused for a redelivery", status)
 	}
 	if st := getState(t, s, h.owner, h.repo, h.number, h.sha); st.Generation != before.Generation || len(st.Checks) != len(before.Checks) {
@@ -162,7 +166,7 @@ func TestRecordHeldGoesOnPastARecordPastItsBounds(t *testing.T) {
 	}
 
 	publisher := &heldRoutePublisher{}
-	if status := postHeldRun(t, s, publisher, full.owner, full.repo, full.sha, name(901), "main"); status != http.StatusOK || publisher.count() == 0 {
+	if status := postHeldRun(t.Context(), t, s, publisher, full.owner, full.repo, full.sha, name(901), "main"); status != http.StatusOK || publisher.count() == 0 {
 		t.Fatalf("a finished job of the default branch at the commit of a full record answered %d and published %d envelopes, want 200 and its job envelope", status, publisher.count())
 	}
 }
