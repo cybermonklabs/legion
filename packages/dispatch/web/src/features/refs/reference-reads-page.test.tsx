@@ -517,7 +517,7 @@ const Q2_BODIES = {
 test("a question map whose read failed is read again on a window focus through the page's reads and links its #id", async () => {
   await warmMarkdownRenderer();
   const client = appClient();
-  const source: TextSource = { id: "c-1", issue: "CORE-1", kind: "comment" };
+  const source: TextSource = { document: undefined, id: "c-1", issue: "CORE-1", kind: "comment" };
   const mapKey = ["references", "questions", "comment", "c-1"];
   const reads = refuseFirstRead(COMMENT_MAP_READ, Q2_BODIES);
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions");
@@ -649,7 +649,7 @@ const LATE_READ = `/api/v1/comments/${LATE_COMMENT}`;
 test("a read made while a text's question map is out waits, and goes in one request with the ask the map names", async () => {
   await warmMarkdownRenderer();
   const client = appClient();
-  const source: TextSource = { id: "c-1", issue: "CORE-1", kind: "comment" };
+  const source: TextSource = { document: undefined, id: "c-1", issue: "CORE-1", kind: "comment" };
   const bodies: { readonly [read: string]: unknown } = {
     ...Q2_BODIES,
     [LATE_READ]: {
@@ -901,7 +901,7 @@ test("pinned spec block links share the page's opening reads and retry only a fa
  * the two issue summaries above (CORE-3 renamed) and the late comment.
  */
 function renderWhileMapIsOut(client: QueryClient) {
-  const source: TextSource = { id: "c-1", issue: "CORE-1", kind: "comment" };
+  const source: TextSource = { document: undefined, id: "c-1", issue: "CORE-1", kind: "comment" };
   const bodies: { readonly [read: string]: unknown } = {
     ...Q2_BODIES,
     [HELD_ISSUE_SUMMARY_READ]: bareIssueSummary("CORE-3", "The work, renamed"),
