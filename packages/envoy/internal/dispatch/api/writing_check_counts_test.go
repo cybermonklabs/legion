@@ -318,7 +318,10 @@ func TestTheWritingCheckCountsBoundEveryCountStatement(t *testing.T) {
 }
 
 // A count that Postgres ends at its statement bound answers 503 WRITING_CHECK_COUNTS_TIMEOUT, not
-// a 500 and not an empty count; the same read answers once nothing holds its tables.
+// a 500 and not an empty count; the same read answers once nothing holds its tables. The short
+// 200 ms bound is the timed-out reads' alone: the read after the lock is gone runs under the
+// server's own bound (store.WritingCheckCountsStatementTimeout), since it checks that counts answer
+// again, not how fast a loaded machine answers them.
 func TestTheWritingCheckCountsAnswerTheirTimeoutWhenACountRunsPastItsBound(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -341,6 +344,7 @@ func TestTheWritingCheckCountsAnswerTheirTimeoutWhenACountRunsPastItsBound(t *te
 	if err := locked.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	served.writingCheckCountsBound = 0
 	if answer := agentRequest(t, handler, http.MethodGet, "/api/v2/writing-check/counts", nil, "agent-token"); answer.Code != http.StatusOK {
 		t.Errorf("counts once the lock is gone: %d %s", answer.Code, answer.Body.String())
 	}
