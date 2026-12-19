@@ -250,77 +250,77 @@ func qualificationLabel(s readingSummary) string {
 	return ""
 }
 
-// commentRows is how many rows of a table, and how many items of a list (at any depth), the
+// commentRows is how many row lines of a table run, and how many item lines of a list run, the
 // comment carries; the attached report holds them all. Dispatch reads a body that weighs more than
 // 65,536 elements as no markdown and cuts it at its blank lines into "(text)" blocks, each held to
 // 32,000 units, which made it refuse a seven-day reading's whole report as one comment: "body block
 // 34 (text) is 184711 characters over the 32000-character block limit (216711/32000)". It weighed
-// that report at 91,393 elements, 76,870 of them in its table of 1,670 rows. Cut to 100 rows, that
-// report's comment is 77,411 units, weighs 12,390 elements by Dispatch's own count, and its longest
+// that report at 91,393 elements, 76,870 of them in its table of 1,670 rows. Cut to 100 lines, that
+// report's comment is 77,789 units, weighs 12,401 elements by Dispatch's own count, and its longest
 // block is 15,877 units.
 const commentRows = 100
 
 // postIssueKey is what an issue key --post-issue names looks like.
 var postIssueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9][0-9]*$`)
 
-// cutBlock is report[from:end], which Dispatch reads as block, as the comment carries it: whole,
-// or, for a table or a list of more than commentRows rows or items as Dispatch counts them, cut at
-// the line where its first row or item past them starts, then a line that says how many it shows of
-// how many Dispatch reads in it and links the report at ref. Either keeps the report's lines as
-// they are, less the blank ones that end the block, so a cut keeps no part of a line, and where
-// items share a line it shows fewer than commentRows.
-func cutBlock(report string, from, end int, block dispatchbody.Block, ref string) []string {
-	what := ""
-	switch block.Type {
-	case "table":
-		what = "table shows the first %d of its %d rows"
-	case "bullet_list", "ordered_list":
-		what = "list shows the first %d of its %d items"
-	}
-	if what == "" || len(block.Items) <= commentRows {
-		return []string{untilLastLine(report[from:end])}
-	}
-	cut := block.Items[commentRows]
-	shown := 0
-	for _, at := range block.Items {
-		if at < cut {
-			shown++
+// itemLine is a line of a list run: ASCII spaces, then `- `, `* `, or ASCII digits and `. `. With
+// a table run's lines, which start with `|`, these are the shapes the reading's printers write a
+// table row and a list item in, one a line: version 23's tables and lists, and the concurrent CI
+// changes. The comment reads them as lines and not as Markdown, which Dispatch alone decides on,
+// so each total it gives is a count of the report's own lines, whatever the text in them.
+var itemLine = regexp.MustCompile(`^ *(- |\* |[0-9]+\. )`)
+
+// runEnd is where the run of lines that starts at lines[start] ends: the first line after it that
+// is not of its kind, table (a line that starts with `|`) or list (itemLine). table says which kind
+// it is; end is start for a line of neither kind.
+func runEnd(lines []string, start int) (end int, table bool) {
+	table = strings.HasPrefix(lines[start], "|")
+	for end = start; end < len(lines); end++ {
+		if table && !strings.HasPrefix(lines[end], "|") || !table && !itemLine.MatchString(lines[end]) {
+			break
 		}
 	}
-	return []string{untilLastLine(report[from:cut]),
-		fmt.Sprintf("This "+what+"; the report holds them all: %s.", shown, len(block.Items), ref)}
-}
-
-// untilLastLine is s less the blank lines that end it, its last line that is not blank kept whole.
-func untilLastLine(s string) string {
-	t := strings.TrimRight(s, " \t\r\n")
-	if end := strings.IndexAny(s[len(t):], "\r\n"); end >= 0 {
-		return s[:len(t)+end]
-	}
-	return s
+	return end, table
 }
 
 // buildComment is the comment that stands for a reading's report on the consumer's issue: a line
-// that links the whole report at ref, then the report's blocks as Dispatch's parse reads them
-// (dispatchbody.Blocks), each table and list longer than commentRows cut by cutBlock.
-func buildComment(report []string, ref string) (string, error) {
-	whole := strings.Join(report, "\n")
-	blocks, err := dispatchbody.Blocks(whole)
-	if err != nil {
-		return "", fmt.Errorf("Dispatch's parse of the report: %w; nothing is posted", err)
-	}
-	parts := []string{"The whole report, as `ci-test-results reading-report` wrote it: " + ref + ". Each table and list cut below says how many rows the report holds."}
-	for i, block := range blocks {
-		from, end := block.From, len(whole)
-		if i == 0 {
-			from = 0
+// that links the whole report at ref, a blank line, then the report's own lines, each as it stands.
+// A table run of more than commentRows row lines (the lines after its first two) keeps its first
+// two lines and its first commentRows row lines, and a list run of more than commentRows item lines
+// its first commentRows; under each cut run, after a blank line, a line says how many lines the
+// report holds and links it, with a blank line after it where the report's next line is not empty.
+// The lines are the report's as its file holds them (an entry that holds a line feed is two), so a
+// total is the count the file shows.
+func buildComment(report []string, ref string) string {
+	lines := strings.Split(strings.Join(report, "\n"), "\n")
+	most := strconv.Itoa(commentRows)
+	comment := []string{"The whole report, as `ci-test-results reading-report` wrote it: " + ref + ". A table run of more than " + most +
+		" row lines keeps its first two lines and " + most + " row lines, and a list run of more than " + most + " item lines keeps its first " + most +
+		"; the line under a cut run says how many the report holds. A table run is consecutive lines that start with `|` at column 0, " +
+		"its row lines those after its first two; a list run is consecutive item lines, lines that start, after spaces, with `- `, `* ` or digits and `. `.", ""}
+	for start := 0; start < len(lines); {
+		end, table := runEnd(lines, start)
+		if end == start {
+			comment = append(comment, lines[start])
+			start++
+			continue
 		}
-		if i+1 < len(blocks) {
-			end = blocks[i+1].From
+		keep, note := end-start, ""
+		if rows := end - start - 2; table && rows > commentRows {
+			keep, note = 2+commentRows, fmt.Sprintf("This table run shows the first %d of its %d row lines; the report holds them all: %s.", commentRows, rows, ref)
+		} else if items := end - start; !table && items > commentRows {
+			keep, note = commentRows, fmt.Sprintf("This list run shows the first %d of its %d item lines; the report holds them all: %s.", commentRows, items, ref)
 		}
-		parts = append(parts, cutBlock(whole, from, end, block, ref)...)
+		comment = append(comment, lines[start:start+keep]...)
+		if note != "" {
+			comment = append(comment, "", note)
+			if end < len(lines) && lines[end] != "" {
+				comment = append(comment, "")
+			}
+		}
+		start = end
 	}
-	return strings.Join(parts, "\n\n") + "\n", nil
+	return strings.Join(comment, "\n") + "\n"
 }
 
 // acceptComment refuses body with Dispatch's own refusal of it (dispatchbody.Check), which names
@@ -334,10 +334,7 @@ func acceptComment(body string) error {
 
 // readingComment is buildComment's comment, once acceptComment accepts it.
 func readingComment(report []string, ref string) (string, error) {
-	body, err := buildComment(report, ref)
-	if err != nil {
-		return "", err
-	}
+	body := buildComment(report, ref)
 	if err := acceptComment(body); err != nil {
 		return "", err
 	}
@@ -419,7 +416,7 @@ func writeReport(output string, report []byte) error {
 }
 
 // postReading attaches the report to the issue as the file name and posts the comment that links
-// it, once that comment passes checkComment. A file the issue already holds under name with the
+// it, once that comment passes acceptComment. A file the issue already holds under name with the
 // report's text is the one an earlier run attached, and is linked as it stands, so a run that
 // stopped after its upload can run again; one that holds other text refuses the post. Dispatch
 // names a new upload in its answer, whose slug differs from the expected one only where that one

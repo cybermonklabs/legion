@@ -7,13 +7,11 @@
 // The answer is the server's own. Check splits the body with the splitter behind every Dispatch
 // route that takes one (internal/dispatch/itemblocks) and returns its refusal unchanged, so a
 // caller refuses exactly what Dispatch refuses rather than approximating it with a reader of its
-// own. Blocks reads a body's blocks, and the rows and items they hold, with Dispatch's own parse
-// (internal/dispatch/pmdoc), so a caller that cuts a text too large for one write cuts it where
-// Dispatch reads its blocks and items to stand. NulInJSON is the walk Dispatch's input layer reads
-// every JSON request body with for a U+0000, so a caller that stores a body's strings in
-// PostgreSQL finds the string Dispatch would refuse, by the same reading. That splitter, that parse
-// and that walk are internal packages, unreachable from another module; this package is the one
-// public door onto them, which is why it exists at all.
+// own. NulInJSON is the walk Dispatch's input layer reads every JSON request body with for a
+// U+0000, so a caller that stores a body's strings in PostgreSQL finds
+// the string Dispatch would refuse, by the same reading. That splitter and that walk are internal
+// packages, unreachable from another module; this package is the one public door onto them, which
+// is why it exists at all.
 package dispatchbody
 
 import (
@@ -58,59 +56,6 @@ func Check(body string) error {
 func IsDecisionBlock(err error) bool {
 	var decision *itemblocks.DecisionBlock
 	return errors.As(err, &decision)
-}
-
-// Block is one top-level block of a body as Blocks answers it. Type is its node type. From and To
-// are where it stands in the body as itemblocks.Split cuts a body it parses: from the start of the
-// line it starts on to the start of the next block's line, less the spaces, tabs and line endings
-// that end it. Items is the start of the line of each row of a table and of each item of a list
-// the block holds, at any depth, in the body's order; a table's header row is no row here.
-type Block struct {
-	Type     string
-	From, To int
-	Items    []int
-}
-
-// Blocks answers body's top-level blocks as Dispatch's parse reads them (pmdoc.ItemStarts), with no
-// bound on the elements body makes, for a caller that must cut a text too large for one write and
-// cut it where Dispatch reads it, not where a reader of its own would: at a block's start, and
-// within a table or a list at a row's or an item's line. The parse is the server's own, its block
-// parsers included, so a list whose first item is empty stays one list over the items under it,
-// and a typed block or a footnote definition stays one block across its empty lines, as Dispatch
-// reads them. Blocks refuses a body the parse refuses, and one whose block starts it cannot place,
-// for which itemblocks.Split cuts at blank lines instead.
-func Blocks(body string) ([]Block, error) {
-	// The parse answers one empty paragraph for a body of only whitespace, which holds none of the
-	// body; Split answers no block for it.
-	if strings.TrimSpace(body) == "" {
-		return nil, nil
-	}
-	read, err := pmdoc.ItemStarts(body)
-	if err != nil {
-		return nil, err
-	}
-	blocks := make([]Block, len(read))
-	for i, block := range read {
-		if block.Start < 0 || block.Start > len(body) {
-			return nil, errors.New("the parse places no start for one of the body's blocks")
-		}
-		from := strings.LastIndexAny(body[:block.Start], "\r\n") + 1
-		if i > 0 && from <= blocks[i-1].From {
-			return nil, errors.New("the parse places two of the body's blocks on one line")
-		}
-		blocks[i] = Block{Type: block.Type, From: from, Items: block.Items}
-	}
-	for i := range blocks {
-		end := len(body)
-		if i+1 < len(blocks) {
-			end = blocks[i+1].From
-		}
-		blocks[i].To = blocks[i].From + len(strings.TrimRight(body[blocks[i].From:end], " \t\r\n"))
-		if blocks[i].To == blocks[i].From {
-			return nil, errors.New("the parse reads a block that holds no text")
-		}
-	}
-	return blocks, nil
 }
 
 // BlockUnits is the longest one block of a body may be, in UTF-16 code units as Dispatch counts

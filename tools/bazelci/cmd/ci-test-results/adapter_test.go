@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,7 +22,7 @@ import (
 // reading's may hold. Dispatch weighed the densest block of that reading's report, its table, at
 // 76,870 elements over 216,711 units, 0.355 elements a unit: at that weight 90,000 units weigh
 // 31,950 elements, under half of the 65,536 within which Dispatch reads a body as markdown. It
-// counted the comment of the real report at 77,411 units and 12,390 elements.
+// counted the comment of the real report at 77,789 units and 12,401 elements.
 const commentUnitsCeiling = 90000
 
 // dispatchStandIn records each call's arguments, one a line and an empty line after the call,
@@ -202,7 +203,7 @@ func sevenDayReport() []string {
 	return report
 }
 
-var commentNote = regexp.MustCompile(`^This (table|list) shows the first ([0-9]+) of its ([0-9]+) (rows|items); the report holds them all: (\S+)\.$`)
+var commentNote = regexp.MustCompile(`^This (table|list) run shows the first ([0-9]+) of its ([0-9]+) (row|item) lines; the report holds them all: (\S+)\.$`)
 
 // countRows counts the lines of text that open with each of prefixes.
 func countRows(text string, prefixes ...string) map[string]int {
@@ -261,22 +262,37 @@ func TestReadingReportAttachesTheReportThenPostsACommentThatFits(t *testing.T) {
 			kept = append(kept, l)
 		}
 	}
-	if len(kept) == 0 || kept[0] != "The whole report, as `ci-test-results reading-report` wrote it: "+postedRef+". Each table and list cut below says how many rows the report holds." {
+	if len(kept) == 0 || !strings.HasPrefix(kept[0], "The whole report, as `ci-test-results reading-report` wrote it: "+postedRef+". ") {
 		t.Fatalf("the comment opens %q, want the line that links the report", kept[:min(1, len(kept))])
 	}
-	// The comment is the report's own lines, less the rows it cuts, so no number in it differs.
-	rest := strings.Split(string(artifact), "\n")
-	for _, l := range kept[1:] {
-		if l == "" {
+	// Less its first line, the blank line under it, and each note with the blank line before it,
+	// the comment is the report's own lines, each as it stands, but the rows past each run's first
+	// 100, so no number in it differs and no line moved.
+	var rest []string
+	lines := strings.Split(strings.TrimSuffix(p.body, "\n"), "\n")[2:]
+	for i := 0; i < len(lines); i++ {
+		if i+1 < len(lines) && lines[i] == "" && commentNote.MatchString(lines[i+1]) {
+			i++
 			continue
 		}
-		for len(rest) > 0 && rest[0] != l {
-			rest = rest[1:]
+		rest = append(rest, lines[i])
+	}
+	var uncut []string
+	seen := map[string]int{}
+	for _, l := range strings.Split(strings.TrimSuffix(string(artifact), "\n"), "\n") {
+		cut := false
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(l, prefix) {
+				seen[prefix]++
+				cut = seen[prefix] > commentRows
+			}
 		}
-		if len(rest) == 0 {
-			t.Fatalf("the comment's line %q is not the report's next", l)
+		if !cut {
+			uncut = append(uncut, l)
 		}
-		rest = rest[1:]
+	}
+	if !slices.Equal(rest, uncut) {
+		t.Errorf("the comment's own lines are not the report's less its cut rows: %d lines, want %d", len(rest), len(uncut))
 	}
 	commented := countRows(strings.Join(kept, "\n"), prefixes["table"], prefixes["UNKNOWN"], prefixes["concurrent"])
 	order := []string{"table", "UNKNOWN", "concurrent"}
@@ -307,6 +323,11 @@ func TestReadingReportDecidesEachCommentAsDispatchDoes(t *testing.T) {
 	for range 16400 {
 		headings = append(headings, "", "# h")
 	}
+	fencedItems := []string{"# Report", "", "```"}
+	for range commentRows + 1 {
+		fencedItems = append(fencedItems, "- x")
+	}
+	fencedItems = append(fencedItems, "```")
 	for _, c := range []struct {
 		name    string
 		report  []string
@@ -326,13 +347,17 @@ func TestReadingReportDecidesEachCommentAsDispatchDoes(t *testing.T) {
 		// 34,010 units stands as two pieces under the bound, and Dispatch takes the comment.
 		{"a fence of 34,010 units among 16,400 headings", headings, false},
 		{"more blocks than Dispatch takes", paragraphs, true},
+		// A job name the printer writes unescaped puts a third cell in a row of two, which Dispatch's
+		// parse refuses; Dispatch then stores the comment as text, and takes it.
+		{"a job name holding a pipe", []string{"# Report", "", "| Run | Job |", "| --- | --- |", "| 1 | `build | test` |"}, false},
+		{"a block of HTML", []string{"# Report", "", "<div>", "x", "</div>"}, false},
+		// Item lines in a fence are a run all the same: the cut is the report's lines', and
+		// Dispatch decides the comment it makes.
+		{"101 item lines in a fence", fencedItems, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := postReport(t, postCase{report: c.report})
-			body, err := buildComment(p.lines, postedRef)
-			if err != nil {
-				t.Fatal(err)
-			}
+			body := buildComment(p.lines, postedRef)
 			dispatch := dispatchbody.Check(body)
 			if (dispatch != nil) != c.refused {
 				t.Fatalf("Dispatch decides the comment with %v, want refused %t", dispatch, c.refused)
@@ -361,10 +386,10 @@ func TestAcceptCommentTakesWhatDispatchTakes(t *testing.T) {
 	}
 }
 
-// A list whose first item is empty is one list to Dispatch over the ordered list under it, so the
-// comment keeps one list, cut to its first 100 items, and names the items the report's one list
-// holds: 151 for 150 children, 101 for 100.
-func TestReadingReportCutsAListWithAnEmptyFirstItemAsOneList(t *testing.T) {
+// The report's own lines decide a run, whatever Dispatch reads in them: a list whose first item is
+// empty (`-`) is no item line, so the 150 lines under it are a run of 150, cut to 100, and the 100
+// lines under it a run of 100, left whole.
+func TestReadingReportCutsTheLinesUnderAnEmptyFirstItem(t *testing.T) {
 	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
 	for _, children := range []int{150, 100} {
 		t.Run(fmt.Sprintf("%d children", children), func(t *testing.T) {
@@ -376,34 +401,19 @@ func TestReadingReportCutsAListWithAnEmptyFirstItemAsOneList(t *testing.T) {
 			if p.status != 0 || p.err != nil {
 				t.Fatalf("status %d, error %v", p.status, p.err)
 			}
-			// Each list Dispatch reads in body, as the number of items it reads in each.
-			lists := func(body string) []int {
-				blocks, err := dispatchbody.Blocks(body)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var items []int
-				for _, block := range blocks {
-					if block.Type == "bullet_list" || block.Type == "ordered_list" {
-						items = append(items, len(block.Items))
-					}
-				}
-				return items
+			kept := "\n-\n" + strings.Join(report[3:3+min(children, commentRows)], "\n") + "\n"
+			if children > commentRows {
+				kept += fmt.Sprintf("\nThis list run shows the first %d of its %d item lines; the report holds them all: %s.\n", commentRows, children, postedRef)
 			}
-			// The report's own concurrent changes are a second list, after this one.
-			inReport, inComment := lists(string(p.report)), lists(p.body)
-			if fmt.Sprint(inReport) != fmt.Sprint([]int{children + 1, concurrents}) || fmt.Sprint(inComment) != fmt.Sprint([]int{commentRows, commentRows}) {
-				t.Fatalf("lists of %v items in the report and %v in the comment, want [%d %d] cut to [%d %d]", inReport, inComment, children+1, concurrents, commentRows, commentRows)
-			}
-			note := fmt.Sprintf("\n  1. child %d\n\nThis list shows the first %d of its %d items; the report holds them all: %s.\n", commentRows-2, commentRows, children+1, postedRef)
-			if !strings.Contains(p.body, note) {
-				t.Errorf("the comment holds %q, want its list's last kept item and the note %q", p.body, note)
+			if !strings.Contains(p.body, kept+"\n## Concurrent CI changes\n") {
+				t.Errorf("the comment holds %q, want the empty item, its first lines and any note %q", p.body, kept)
 			}
 		})
 	}
 }
 
-// A list whose items stand two columns in is a list, and the cap counts its items at every depth.
+// A list whose items stand two columns in is a list run, and every item line of it counts, nested
+// ones too.
 func TestReadingReportCutsAnIndentedList(t *testing.T) {
 	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
 	report := []string{"## Runs", "", "  - parent"}
@@ -414,9 +424,54 @@ func TestReadingReportCutsAnIndentedList(t *testing.T) {
 	if p.status != 0 || p.err != nil {
 		t.Fatalf("status %d, error %v", p.status, p.err)
 	}
-	note := "This list shows the first 100 of its 151 items; the report holds them all: " + postedRef + "."
+	note := "This list run shows the first 100 of its 151 item lines; the report holds them all: " + postedRef + "."
 	if !strings.Contains(p.body, "\n  - parent\n") || !strings.Contains(p.body, "\n    - child 99\n\n"+note+"\n") || strings.Contains(p.body, "child 100\n") {
 		t.Errorf("the comment holds %q, want the parent, its first 99 children and %q", p.body, note)
+	}
+}
+
+// A table that stands inside a list item is indented, so its lines are no table run and no list
+// run: the one item and the table under it stay whole, and no note counts the table's rows as the
+// list's.
+func TestReadingReportLeavesATableInAListWhole(t *testing.T) {
+	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
+	report := []string{"# Report", "", "- parent", "", "  | a | b |", "  | --- | --- |"}
+	for i := range 150 {
+		report = append(report, fmt.Sprintf("  | %d | x |", i))
+	}
+	p := postReport(t, postCase{report: report})
+	if p.status != 0 || p.err != nil {
+		t.Fatalf("status %d, error %v", p.status, p.err)
+	}
+	if !strings.Contains(p.body, "\n"+strings.Join(report, "\n")+"\n") {
+		t.Errorf("the comment does not hold the item and its table whole")
+	}
+	var notes []string
+	for _, l := range strings.Split(p.body, "\n") {
+		if commentNote.MatchString(l) {
+			notes = append(notes, l)
+		}
+	}
+	if want := fmt.Sprintf("This list run shows the first 100 of its %d item lines; the report holds them all: %s.", concurrents, postedRef); len(notes) != 1 || notes[0] != want {
+		t.Errorf("the comment's notes %q, want only the concurrent changes' %q", notes, want)
+	}
+}
+
+// A run is the report's lines as its file holds them: an entry that holds a line feed is two item
+// lines, `- - x` is one, a line indented by a tab ends a run, and a pipe run of two lines has no
+// row lines to cut.
+func TestBuildCommentCountsTheReportsOwnLines(t *testing.T) {
+	t.Parallel()
+	report := []string{"## Runs", "", "- - x"}
+	for range 49 {
+		report = append(report, "- a\n- b")
+	}
+	report = append(report, "- c", "- d", "\t- tabbed", "", "| a |", "| b |")
+	body := buildComment(report, postedRef)
+	lines := strings.Split(strings.Join(report, "\n"), "\n")
+	want := strings.Join(lines[2:102], "\n") + "\n\nThis list run shows the first 100 of its 101 item lines; the report holds them all: " + postedRef + ".\n\n\t- tabbed\n\n| a |\n| b |\n"
+	if !strings.HasSuffix(body, "\n\n## Runs\n\n"+want) {
+		t.Errorf("the comment ends %q, want %q", body[max(0, len(body)-len(want)-20):], want)
 	}
 }
 
