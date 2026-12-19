@@ -624,11 +624,11 @@ func recordedSession(recorded dispatch.Handoff, session string) string {
 
 // reportInvalid is the 400 HANDOFF_REPORT_INVALID refusal of report, a report the daemon writes as
 // a handoff record, that is not one JSON object, or holds more than dispatch.DispatchHandoffBodyMax
-// bytes once each CR LF and lone CR is a line feed, as Dispatch stores and caps a handoff body; nil
-// where Dispatch takes it. It is written before anything is read or recorded, so the same
-// completion, corrected, is taken.
+// bytes as Dispatch stores and caps a handoff body (dispatch.StoredHandoffBody); nil where
+// Dispatch takes it. It is written before anything is read or recorded, so the same completion,
+// corrected, is taken.
 func reportInvalid(report string) *intake.Refusal {
-	stored := strings.ReplaceAll(strings.ReplaceAll(report, "\r\n", "\n"), "\r", "\n")
+	stored := dispatch.StoredHandoffBody(report)
 	if length := len(stored); length > dispatch.DispatchHandoffBodyMax {
 		return &intake.Refusal{Status: http.StatusBadRequest, Code: "HANDOFF_REPORT_INVALID", Message: fmt.Sprintf(
 			"the report is %d bytes, over the %d-byte limit of a handoff: shorten it and complete again; nothing was recorded", length, dispatch.DispatchHandoffBodyMax)}
