@@ -133,11 +133,11 @@ The manifest the seed writes holds the case's keys, the fake's seed, and what a 
 "Equal to the oracle" means the two answers are equal as JSON after this normalization, applied to both (`normalizeAnswer` in `results-many-heads-answers.ts`):
 every UUID wherever it stands in a string becomes `<id:n>`, numbered in the order a walk of the answer with sorted keys meets them;
 every RFC 3339 time becomes `<time>`;
-every URL's query parameters are sorted, so a read an error names (`GET http://…/check-runs?filter=all&per_page=100&page=1`) is the same read whatever order its client wrote them in;
+every URL's query parameters are sorted, before the ids are numbered, so a read an error names (`GET http://…/check-runs?filter=all&per_page=100&page=1`) is the same read whatever order its client wrote them in; a query runs to white space, a quote or the end of the text, less a `)`, `,`, `.`, `:` or `;` that ends the sentence around it, and a `:` inside a value stays in it;
 and object keys are sorted.
 Nothing else changes: an answer, a reason, a commit, a pull request's number, a count and the order of every array compare as they are.
 The mapping of each id is kept beside each oracle's normalized answer.
-The printed text is compared the same way, line by line, with a printed date and time and an age (`12 minutes ago`) replaced too (`normalizeText`).
+The printed text is compared the same way, query sort included, line by line, with a printed date and time and an age (`12 minutes ago`) replaced too (`normalizeText`).
 A cell held to another cell's read (cells 2, 3 and 4) writes each difference to its `diff.txt`, path by path; cells 5d, 5e, 5f, 5h and 6 name theirs in the cell's problems alone.
 
 Beside the oracle, each healthy default read is held to the manifest itself (`defaultAnswerProblems`):

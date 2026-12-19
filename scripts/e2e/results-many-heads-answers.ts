@@ -46,9 +46,20 @@ const printedTimePattern =
 /** An age a client may print beside a time: `12 minutes ago`, `3h ago`. */
 const agePattern =
   /\b\d+(?:\.\d+)?\s?(?:ms|s|m|h|d|w|secs?|seconds?|mins?|minutes?|hours?|days?|weeks?|months?|years?)\s+ago\b/g;
-/** A URL with a query, up to the first character no query of a read here holds (white space, a
- *  quote or the `:` an error puts after the URL): the address, then its `&`-joined parameters. */
-const urlQueryPattern = /(https?:\/\/[^\s?"']+)\?([^\s"':]+)/g;
+/** A URL with a query: the address, then its `&`-joined parameters up to white space, a quote or the
+ *  end of the text, less the `)`, `,`, `.`, `:` or `;` that ends the sentence around it, as the `:`
+ *  an error puts after the URL it names. A `:` inside a value, as in a time, stays in the query. */
+const urlQueryPattern = /(https?:\/\/[^\s?"']+)\?([^\s"']+?)(?=[),.:;]*(?:[\s"']|$))/g;
+
+/** `text` with each URL's query parameters sorted, so one read is the same read whatever order its
+ *  client wrote them in. It runs before the ids are numbered, so an id in a query takes the same
+ *  number in either order. */
+function sortQueries(text: string): string {
+  return text.replace(
+    urlQueryPattern,
+    (_, url: string, query: string) => `${url}?${query.split("&").sort().join("&")}`
+  );
+}
 
 /** One normalized value with what the normalization replaced: each id to the name it took, in the
  *  order the walk met them, and how many times it replaced. */
@@ -81,23 +92,20 @@ function normalizeString(
   });
 }
 
-/** An answer with its generated ids and times replaced, each URL's query parameters sorted and its
- *  object keys sorted, so two answers of one state are equal as JSON text. A string field holding a
- *  UUID anywhere (a result's id, a document's id, a reference that carries one) takes `<id:n>`; one
- *  holding a time (`created_at`, a basis's `learned_at.at`, a retraction's time) takes `<time>`. A
- *  read an error names (`GET http://…/check-runs?filter=all&per_page=100&page=1`) is the same read
- *  whatever order its client wrote the parameters in. Nothing else changes: an answer, a reason, a
- *  commit, a pull request's number, an array's order and a count all compare as they are. */
+/** An answer with its generated ids and times replaced, each URL's query parameters sorted
+ *  (sortQueries) and its object keys sorted, so two answers of one state are equal as JSON text. A
+ *  string field holding a UUID anywhere (a result's id, a document's id, a reference that carries
+ *  one) takes `<id:n>`; one holding a time (`created_at`, a basis's `learned_at.at`, a retraction's
+ *  time) takes `<time>`. A read an error names (`GET http://…/check-runs?filter=all&per_page=100&page=1`)
+ *  is the same read whatever order its client wrote the parameters in. Nothing else changes: an
+ *  answer, a reason, a commit, a pull request's number, an array's order and a count all compare as
+ *  they are. */
 export function normalizeAnswer(answer: JsonValue): Normalized<JsonValue> {
   const ids = new Map<string, string>();
   const count = { times: 0 };
   const walk = (value: JsonValue): JsonValue => {
-    if (typeof value === "string") {
-      return normalizeString(value, ids, count, [isoTimePattern]).replace(
-        urlQueryPattern,
-        (_, url: string, query: string) => `${url}?${query.split("&").sort().join("&")}`
-      );
-    }
+    if (typeof value === "string")
+      return normalizeString(sortQueries(value), ids, count, [isoTimePattern]);
     if (Array.isArray(value)) return value.map(walk);
     if (!isObject(value)) return value;
     const sorted: JsonObject = {};
@@ -108,12 +116,16 @@ export function normalizeAnswer(answer: JsonValue): Normalized<JsonValue> {
   return { ids: Object.fromEntries(ids), times: count.times, value };
 }
 
-/** What a client printed, with each UUID, each time and each age replaced as `normalizeAnswer`
- *  replaces them, so the text of two reads of one state compares equal. */
+/** What a client printed, with each URL's query sorted and each UUID, each time and each age
+ *  replaced as `normalizeAnswer` does, so the text of two reads of one state compares equal. */
 export function normalizeText(text: string): Normalized<string> {
   const ids = new Map<string, string>();
   const count = { times: 0 };
-  const value = normalizeString(text, ids, count, [isoTimePattern, printedTimePattern, agePattern]);
+  const value = normalizeString(sortQueries(text), ids, count, [
+    isoTimePattern,
+    printedTimePattern,
+    agePattern,
+  ]);
   return { ids: Object.fromEntries(ids), times: count.times, value };
 }
 
