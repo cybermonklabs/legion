@@ -52,7 +52,8 @@
 #   `<path>\t<mode> <uid>:<gid>` for each path of the shipped listing whose mode or owner the
 #   listing gives otherwise, sorted;
 # - compares (2) effects.mtree and the files it names, and (3) modes.tsv, with <committed>'s,
-#   naming each path that differs and both of its values.
+#   naming each path that differs and both of its values, and for a modes.tsv path the value the
+#   shipped listing gives it, which the layer keeps where modes.tsv has no line for it.
 # It also fails, naming the path, where the install removed a base path or a shipped one, or left a
 # path no layer can carry (a socket, a device), or any ssl-cert-snakeoil path: a layer adds paths
 # and cannot remove one, and the image carries no private key.
@@ -186,21 +187,29 @@ normalize() {
   rm -f "$n_root/var/cache/ldconfig/aux-cache"
 }
 
-# compare_keyed <what> <committed> <here>: each line of two files keyed by its first field, split
-# by <tab> or a space as the file's kind has it; prints a difference line for each key whose lines
-# differ.
+# compare_keyed <what> <committed> <here> [<shipped values>]: each line of two files keyed by its
+# first field, split by <tab> or a space as the file's kind has it; prints a difference line for
+# each key whose lines differ, ending, with <shipped values> (`<path>\t<value>` lines), in the value
+# that file gives the key or the word that it gives none.
 compare_keyed() {
-  LC_ALL=C awk -v what="$1" -v committed="$2" '
+  LC_ALL=C awk -v what="$1" -v committed="$2" -v shipped="${4:-}" '
     function key(line) { return what == "modes.tsv" ? substr(line, 1, index(line "\t", "\t") - 1) : substr(line, 1, index(line " ", " ") - 1) }
     function rest(line) { return substr(line, length(key(line)) + 2) }
-    BEGIN { while ((getline line < committed) > 0) if (line != "#mtree" && line != "") old[key(line)] = rest(line) }
+    function ship(k) {
+      if (shipped == "") return ""
+      return k in data ? "; :debs_shipped gives it \"" data[k] "\"" : "; :debs_shipped holds no " k
+    }
+    BEGIN {
+      while ((getline line < committed) > 0) if (line != "#mtree" && line != "") old[key(line)] = rest(line)
+      if (shipped != "") while ((getline line < shipped) > 0) { i = index(line, "\t"); data[substr(line, 1, i - 1)] = substr(line, i + 1) }
+    }
     $0 != "#mtree" && $0 != "" {
       k = key($0)
-      if (!(k in old)) print what ": " k " is \"" rest($0) "\" here and has no committed line"
-      else if (old[k] != rest($0)) print what ": " k " is \"" rest($0) "\" here and \"" old[k] "\" in the committed file"
+      if (!(k in old)) print what ": " k " is \"" rest($0) "\" here and has no committed line" ship(k)
+      else if (old[k] != rest($0)) print what ": " k " is \"" rest($0) "\" here and \"" old[k] "\" in the committed file" ship(k)
       delete old[k]
     }
-    END { for (k in old) print what ": " k " has no line here and is \"" old[k] "\" in the committed file" }
+    END { for (k in old) print what ": " k " has no line here and is \"" old[k] "\" in the committed file" ship(k) }
   ' "$3" | LC_ALL=C sort
 }
 
@@ -222,6 +231,7 @@ tree() {
 
   normalize "$t_root"
   entries "$t_shipped" "$scratch/shipped"
+  awk -F '\t' '{ print $1 "\t" $3 " " $4 ":" $5 }' "$scratch/shipped" > "$scratch/shipped-values"
   entries "$t_listing" "$scratch/listed"
   cut -f 1 "$scratch/shipped" > "$scratch/data-paths"
   state "$t_root" "$t_listing" "$scratch/data-paths" > "$scratch/after"
@@ -277,7 +287,11 @@ tree() {
     else
       : > "$scratch/committed-$t_name"
     fi
-    compare_keyed "$t_name" "$scratch/committed-$t_name" "$t_out/$t_name" >> "$scratch/problems"
+    if [ "$t_name" = modes.tsv ]; then
+      compare_keyed "$t_name" "$scratch/committed-$t_name" "$t_out/$t_name" "$scratch/shipped-values" >> "$scratch/problems"
+    else
+      compare_keyed "$t_name" "$scratch/committed-$t_name" "$t_out/$t_name" >> "$scratch/problems"
+    fi
   done
   names "$t_committed" > "$scratch/committed-names"
   names "$t_out" > "$scratch/out-names"

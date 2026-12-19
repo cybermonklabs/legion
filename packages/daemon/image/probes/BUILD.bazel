@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "all_files")
-load("//bazel/sh:defs.bzl", "built_image_tag")
+load("//bazel/sh:defs.bzl", "built_image_tag", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # The probe runner: each container test of the worker image is a requires-docker
@@ -40,6 +40,18 @@ tool_harness_test(
     target_compatible_with = [
         "@platforms//os:linux",
         "@platforms//cpu:x86_64",
+    ],
+)
+
+# postinst-parity.sh's normalizing and tree-writing half, over roots its harness builds at run
+# time (postinst-parity.test.sh says why and names each case). It takes no placement tag, so pull
+# requests run it: it starts no container and builds nothing.
+harness_test(
+    name = "postinst_parity_harness_test",
+    src = "postinst-parity.test.sh",
+    data = [
+        "postinst-parity.sh",
+        "//.github/scripts:test-lib.sh",
     ],
 )
 
