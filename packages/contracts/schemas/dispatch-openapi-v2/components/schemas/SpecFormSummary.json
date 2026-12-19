@@ -1,0 +1,36 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "root": {
+      "type": "string"
+    },
+    "terms": {
+      "type": "integer"
+    },
+    "texts": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "unread": {
+      "items": {
+        "$ref": "#/components/schemas/SpecFormUnread"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "root",
+    "texts",
+    "terms",
+    "unread"
+  ],
+  "type": "object"
+}

@@ -3,7 +3,7 @@
   "properties": {
     "items": {
       "items": {
-        "$ref": "#/components/schemas/IssueSummary"
+        "$ref": "#/components/schemas/CommentV2"
       },
       "type": [
         "array",

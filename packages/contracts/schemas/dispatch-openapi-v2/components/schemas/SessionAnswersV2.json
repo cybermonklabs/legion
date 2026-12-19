@@ -7,7 +7,7 @@
     },
     "items": {
       "items": {
-        "$ref": "#/components/schemas/SessionAnswer"
+        "$ref": "#/components/schemas/SessionAnswerV2"
       },
       "type": [
         "array",

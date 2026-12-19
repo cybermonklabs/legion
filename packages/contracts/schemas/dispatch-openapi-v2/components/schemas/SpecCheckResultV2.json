@@ -1,0 +1,36 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attestation": {
+      "$ref": "#/components/schemas/SpecCheckAttestation"
+    },
+    "check": {
+      "type": "string"
+    },
+    "commit": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "seq": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "id",
+    "seq",
+    "commit",
+    "check",
+    "kind",
+    "attestation"
+  ],
+  "type": "object"
+}

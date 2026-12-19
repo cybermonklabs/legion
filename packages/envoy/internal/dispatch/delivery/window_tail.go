@@ -10,8 +10,9 @@ import (
 
 // WindowTail is the one removal of the tail of a repository's merge queue that comes when a queue
 // cap first applies to it (mergewindow.TailRemovals), as ReadWindowTail reads it: what the plan
-// was made from and when, and the entries it lists. `envoy-dispatch merge-window-tail` prints it
-// and GET /api/v1/merge-window/repos/{owner}/{name}/tail answers it.
+// was made from and when, and the entries it lists. `envoy-dispatch merge-window-tail` prints it,
+// and GET /api/v1/merge-window/repos/{owner}/{name}/tail and its /api/v2 successor GET
+// /api/v2/repositories/{owner}/{repo}/merge-window-tail answer it.
 type WindowTail struct {
 	// Repo is the repository, owner/name in lower case.
 	Repo string `json:"repo"`

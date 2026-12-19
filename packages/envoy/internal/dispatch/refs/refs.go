@@ -1031,11 +1031,12 @@ func Outgoing(ctx context.Context, q store.Queryer, who model.Actor, artifactID 
 }
 
 // outgoingTargetColumns are the columns Outgoing and OutgoingRows both read of each mention, over
-// outgoingFrom: its target, and the artifact it resolves to, every column null where it resolves
-// to none. outgoingTarget scans them.
+// outgoingFrom: its target, and the artifact it resolves to, with whether that document is retired
+// (model.Artifact.Retired), every column null where it resolves to none. outgoingTarget scans them.
 const outgoingTargetColumns = `e.to_kind, e.to_id,
 		       a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, coalesce(a.ref_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), coalesce(a.kind, ''), coalesce(a.is_primary, false),
-		       coalesce(a.created_by, '{}'::jsonb), coalesce(a.created_at, timestamptz 'epoch')`
+		       coalesce(a.created_by, '{}'::jsonb), coalesce(a.created_at, timestamptz 'epoch'),
+		       exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
 
 // outgoingFrom is the FROM clause Outgoing and OutgoingRows share: each mention (graph_edges e),
 // a block target's row (document_blocks d), and the artifact a mention resolves to (artifacts a),
@@ -1068,6 +1069,7 @@ func (o *outgoingTarget) destinations() []any {
 		&o.artifact.Primary,
 		&o.createdBy,
 		&o.artifact.CreatedAt,
+		&o.artifact.Retired,
 	}
 }
 

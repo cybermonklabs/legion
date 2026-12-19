@@ -115,7 +115,7 @@ func TestTheCheckRowsAgreeWithValidSpecCheckResultInput(t *testing.T) {
 	t.Parallel()
 	holdStringCheckRows(t, storetest.Open(t), "spec_check_results_verdict_check", "verdict", func(verdict string) bool {
 		input := specCheckResultInput{Check: "done", Commit: headCommit, Verdict: verdict}
-		return validSpecCheckResultInput(input, []byte(`{}`)) == nil
+		return validSpecCheckResultInput(input) == nil
 	}, "pass", "fail", "could_not_run", "", "Pass", "skipped")
 }
 

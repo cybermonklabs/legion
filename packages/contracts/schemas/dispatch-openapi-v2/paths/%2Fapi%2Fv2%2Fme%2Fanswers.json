@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The caller's own answers and replies on asks across issues and project documents, newest first: each item is an answer (an ask.answered event's answer, and whether it is still the ask's current one) or a reply, with the ask's question, state, owner and deep link. Needs the person scope. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}.",
+    "description": "The caller's own answers and replies on asks across issues and project documents, newest first: each item is an answer (an ask.answered event's answer, and whether it is still the ask's current one) or a reply, with the ask's question, state, owner and deep link. Needs the person scope. limit 1 to 200 (default 50) and offset. Each item retains the answer or reply values, current flag, display trees, and optional project and whole-tree root. Restoring an answered block adds no answer event. Order is recorded time descending, then global event id and reply id descending, with nulls last. project is repeatable and matches any named project, including standalone project documents. No project is selected by default. root selects an issue and every descendant, including their documents. The returned root is the root of the whole issue tree, even when the filter starts at an intermediate issue. A standalone project document has no issue-tree root. Unknown projects, roots and token names match no rows. through_token=true selects a recorded act, and false selects no recorded act. token_name independently matches the exact recorded token name, including a token named true or false. from and to are RFC 3339 bounds on the recorded write time, inclusive below and exclusive above. Nanosecond bounds preserve the requested interval over stored microsecond instants. A malformed or repeated bound, or from after to, is 400 INVALID_QUERY. Equal bounds select no rows. All filters combine before counting and paging. The response is {items, total, limit, offset}, with an exact filtered total even beyond the end. limit is 1 to 200, default 50, and offset is non-negative.",
     "operationId": "getApiV2MeAnswers",
     "parameters": [
       {
@@ -20,6 +20,53 @@
           "default": 0,
           "minimum": 0,
           "type": "integer"
+        }
+      },
+      {
+        "name": "project",
+        "in": "query",
+        "schema": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      {
+        "name": "root",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "through_token",
+        "in": "query",
+        "schema": {
+          "type": "boolean"
+        }
+      },
+      {
+        "name": "token_name",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "from",
+        "in": "query",
+        "schema": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      {
+        "name": "to",
+        "in": "query",
+        "schema": {
+          "format": "date-time",
+          "type": "string"
         }
       },
       {
@@ -108,6 +155,9 @@
       "SIGNIN_UNAVAILABLE": 503,
       "TOKEN_REVOKED": 401,
       "UNAUTHORIZED": 401
-    }
+    },
+    "x-time-fields": [
+      "at"
+    ]
   }
 }

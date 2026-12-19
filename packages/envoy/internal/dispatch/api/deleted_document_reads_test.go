@@ -390,6 +390,7 @@ var deletedRoutes = map[string]deletedRoute{
 	"GET /api/v2/artifacts/{id}/versions/{number}":           byID("v2", "/versions/1", nil),
 	"GET /api/v2/artifacts/{id}/subscribers":                 byID("v2", "/subscribers", nil),
 	"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}": byID("v2", "/subscribers/ses-walk-0123456789", nil),
+	"GET /api/v2/artifacts/{id}/spec-form":                   byID("v2", "/spec-form", nil),
 
 	"GET /api/v1/issues/{key}/artifacts/{slug}":                   bySlug(deletedIssueDocument, "", nil),
 	"GET /api/v1/issues/{key}/artifacts/{slug}/blocks":            bySlug(deletedIssueDocument, "/blocks", nil),

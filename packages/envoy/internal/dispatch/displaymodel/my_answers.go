@@ -21,10 +21,11 @@ type MyAnswerReply struct {
 	DeletedBy *model.Actor `json:"deleted_by,omitempty"`
 }
 
-// MyAnswerItem is one answer or reply written by the caller, newest first, as both versions of
-// the answers read carry it: the whole of a GET /api/v2/me/answers item, whose schema keeps the
-// name MyAnswerRow (api's schemaNames). GET /api/v1/me/answers carries it inside MyAnswerRow,
-// beside the properties /api/v1 alone carries.
+// MyAnswerItem is one answer or reply written by the caller, newest first, with the issue context
+// of its ask, as both versions of the answers read carry it: the whole of a GET /api/v2/me/answers
+// item, whose schema keeps the name MyAnswerRow (api's schemaNames). Project and Root are absent
+// for a standalone project document, which has no issue tree. GET /api/v1/me/answers carries it
+// inside MyAnswerRow, beside the answer marks /api/v1 alone carries.
 type MyAnswerItem struct {
 	Kind     string    `json:"kind"`
 	At       time.Time `json:"at"`
@@ -41,14 +42,14 @@ type MyAnswerItem struct {
 	Answer       *AskAnswerWithTree `json:"answer,omitempty"`
 	Current      bool               `json:"current"`
 	Reply        *MyAnswerReply     `json:"reply,omitempty"`
+	Project      string             `json:"project,omitempty"`
+	Root         string             `json:"root,omitempty"`
 }
 
-// MyAnswerRow is the v1 history row: the frozen shared item, optional issue context and the
-// answer marks the Inbox's Done view reads. V2 carries MyAnswerItem alone.
+// MyAnswerRow is the v1 history row: the shared item and the answer marks the Inbox's Done view
+// reads. V2 carries MyAnswerItem alone.
 type MyAnswerRow struct {
 	MyAnswerItem
-	Project string `json:"project,omitempty"`
-	Root    string `json:"root,omitempty"`
 	// EventID identifies the earliest ask.answered event that records this answer. An agree
 	// mark names that exact answer by its event. Absent on a reply row.
 	EventID *int64 `json:"event_id,omitempty"`

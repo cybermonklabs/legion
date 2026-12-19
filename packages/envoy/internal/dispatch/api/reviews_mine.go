@@ -22,7 +22,12 @@ func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	response, err := s.readMyReviews(r, caller, limit, offset)
+	filters, err := parseHistoryFilters(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	response, err := s.readMyReviews(r, caller, limit, offset, filters)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -38,12 +43,8 @@ func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 // created_at) are ambiguous beside the joined artifacts and events, created_at here
 // is the time of the review's event where it has one, and docs.ScanReview scans no
 // joined column.
-func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offset int) (model.MyReviewsResponse, error) {
+func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters) (model.MyReviewsResponse, error) {
 	response := model.MyReviewsResponse{Rows: []model.MyReviewRow{}, Limit: limit, Offset: offset}
-	filters, err := parseHistoryFilters(r)
-	if err != nil {
-		return response, err
-	}
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
 	where := filters.where(&args, "ar.project_key", "ar.issue_key", "review.actor->'act'", "coalesce(e.created_at, review.created_at)")
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `

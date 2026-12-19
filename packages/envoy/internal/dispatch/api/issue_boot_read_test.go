@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -168,19 +167,34 @@ func TestTheBootReadAnswersWhatTheFullReadAnswers(t *testing.T) {
 	})
 
 	t.Run("read-only token carrying a cut", func(t *testing.T) {
+		// GET /api/v2/issues/{key} answers at a read-only token's cut (INFRA-6278), so the boot read
+		// answers what the full read answers at the cut: the same status, and every member but
+		// artifacts the same, or the same refusal.
 		caller := newBrokerCaller(t)
 		cut := asof.CutAt(time.Now().Add(-time.Minute).UTC())
 		const cutToken = "boot-read-cut-token"
 		sayCutToken(t, rig, caller, cutToken, cut)
 		bootResp := rig.serve(caller.presenting(t, http.MethodGet, issueRowReadPath(child.Key), cutToken, nil))
 		fullResp := rig.serve(caller.presenting(t, http.MethodGet, "/api/v2/issues/"+child.Key, cutToken, nil))
-		bootCode := gateRefusalOf(bootResp).Code
-		fullCode := gateRefusalOf(fullResp).Code
-		if bootResp.Code != http.StatusForbidden || bootResp.Code != fullResp.Code ||
-			bootCode != contracts.DispatchAsOfTokenNotServed || bootCode != fullCode {
-			t.Errorf("cut token: boot=%d %s (%s), full=%d %s (%s); want matching 403 %s",
-				bootResp.Code, bootCode, bootResp.Body.String(),
-				fullResp.Code, fullCode, fullResp.Body.String(), contracts.DispatchAsOfTokenNotServed)
+		if bootResp.Code != fullResp.Code {
+			t.Fatalf("cut token: boot=%d (%s), full=%d (%s); want the same status",
+				bootResp.Code, bootResp.Body.String(), fullResp.Code, fullResp.Body.String())
+		}
+		if bootResp.Code == http.StatusOK {
+			boot := decodeBody[map[string]json.RawMessage](t, bootResp)
+			full := decodeBody[map[string]json.RawMessage](t, fullResp)
+			delete(full, "artifacts")
+			if !maps.EqualFunc(boot, full, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) }) {
+				t.Errorf("cut token: boot=%s, full=%s; want every member but artifacts the same",
+					bootResp.Body.String(), fullResp.Body.String())
+			}
+			return
+		}
+		bootCode, _ := refusalOf(t, bootResp)
+		fullCode, _ := refusalOf(t, fullResp)
+		if bootCode == "" || bootCode != fullCode {
+			t.Errorf("cut token: boot=%d %s (%s), full=%d %s (%s); want the same refusal",
+				bootResp.Code, bootCode, bootResp.Body.String(), fullResp.Code, fullCode, fullResp.Body.String())
 		}
 	})
 

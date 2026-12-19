@@ -16,6 +16,8 @@ var _ = declareSettingGroup(settingGroup{
 				"meaning statement ends can hold both database connections at once. A broad keyword can match many " +
 				"rows. In one past production measurement, the keyword statement for `merge window` took 3.7 s. " +
 				"The request log sets `search_fallback` to `keyword` when the keyword read decides the " +
-				"response. It sets `keyword-cancelled` when Dispatch discards that read."},
+				"response, and to `keyword-cancelled` when Dispatch discards that read. A v2 search of several " +
+				"projects or with `to` uses `keyword-several`, `keyword-until` or `keyword-several-until` " +
+				"for its fallback, matching the statement that reads it."},
 	},
 })

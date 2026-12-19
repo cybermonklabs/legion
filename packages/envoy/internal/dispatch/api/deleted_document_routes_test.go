@@ -89,6 +89,7 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	"GET /api/v2/artifacts/{id}/versions/{number}":           answer410,
 	"GET /api/v2/artifacts/{id}/subscribers":                 answer410,
 	"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}": answer410,
+	"GET /api/v2/artifacts/{id}/spec-form":                   answer410,
 
 	// A document by its slug or its filename, which /api/v1 alone serves.
 	"GET /api/v1/issues/{key}/artifacts/{slug}":                     answer410,

@@ -41,8 +41,8 @@ var schemaNames = map[reflect.Type]string{
 	// what the TypeScript OpenAskOwner says. This one carries the issue's assignee besides, so the
 	// two are not one schema.
 	reflect.TypeOf(openAskOwner{}): "OpenAskItemOwner",
-	// Both documents keep the published names. The v1 row adds optional history context and
-	// answer marks; the closed v2 item and page reflect only the frozen shared fields.
+	// Both documents keep the published names. The v1 row adds the answer marks; the closed v2
+	// item and page reflect only the shared fields, the project and whole-tree root among them.
 	reflect.TypeOf(displaymodel.MyAnswerItem{}):       "MyAnswerRow",
 	reflect.TypeOf(page[displaymodel.MyAnswerItem]{}): "PageOfMyAnswerRow",
 

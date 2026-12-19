@@ -29,6 +29,9 @@
     "coverage_unread": {
       "type": "boolean"
     },
+    "spec_form": {
+      "$ref": "#/components/schemas/SpecFormSummary"
+    },
     "version": {
       "type": "integer"
     },

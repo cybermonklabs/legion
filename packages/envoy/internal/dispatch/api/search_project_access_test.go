@@ -224,7 +224,19 @@ func (f projectAccessFixture) search(t *testing.T, target, login string) project
 	var results []displaymodel.SearchResult
 	if strings.HasPrefix(target, "/api/v2/") {
 		page := decodeBody[searchResultsV2](t, response)
-		results, answer.total, answer.reachable, answer.degraded = page.Items, page.Total, page.Reachable, page.Degraded
+		// A /api/v2 hit carries its link and snippet as members of its own (searchResultV2), which
+		// the decode fills in place of the embedded result's.
+		for _, item := range page.Items {
+			result := item.SearchResult
+			if item.Href != nil {
+				result.Href = *item.Href
+			}
+			if item.Snippet != nil {
+				result.Snippet = *item.Snippet
+			}
+			results = append(results, result)
+		}
+		answer.total, answer.reachable, answer.degraded = page.Total, page.Reachable, page.Degraded
 	} else {
 		found := decodeBody[displaymodel.SearchResponse](t, response)
 		results, answer.total, answer.reachable, answer.degraded = found.Results, found.Total, found.Reachable, found.Degraded

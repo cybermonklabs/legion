@@ -52,7 +52,7 @@
     },
     "deliveries": {
       "items": {
-        "$ref": "#/components/schemas/MessageDelivery"
+        "$ref": "#/components/schemas/MessageDeliveryV2"
       },
       "type": [
         "array",
@@ -83,7 +83,7 @@
     },
     "replies": {
       "items": {
-        "$ref": "#/components/schemas/MessageWithTrees"
+        "$ref": "#/components/schemas/MessageV2"
       },
       "type": [
         "array",
@@ -93,7 +93,7 @@
     "reply_block": {
       "anyOf": [
         {
-          "$ref": "#/components/schemas/ReplyBlockWithTrees"
+          "$ref": "#/components/schemas/ReplyBlockV2"
         },
         {
           "type": "null"
@@ -111,7 +111,6 @@
     "id",
     "issue_key",
     "author",
-    "body",
     "target",
     "in_reply_to",
     "broadcast_id",

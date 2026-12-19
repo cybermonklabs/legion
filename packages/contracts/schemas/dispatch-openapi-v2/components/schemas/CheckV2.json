@@ -38,10 +38,7 @@
       "items": {
         "$ref": "#/components/schemas/CheckBasis"
       },
-      "type": [
-        "array",
-        "null"
-      ]
+      "type": "array"
     },
     "issue_key": {
       "type": "string"
@@ -123,11 +120,7 @@
     "surface",
     "run",
     "negative_control",
-    "version",
-    "sha256",
-    "results",
-    "compared_with",
-    "pass_stands"
+    "results"
   ],
   "type": "object"
 }

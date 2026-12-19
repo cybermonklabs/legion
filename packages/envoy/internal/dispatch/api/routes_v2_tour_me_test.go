@@ -121,6 +121,10 @@ func meTourSteps() []tourStep {
 			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{As: alice} },
 		},
 		{
+			Method: http.MethodGet, Pattern: "/me/reviews", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{As: alice} },
+		},
+		{
 			Method: http.MethodGet, Pattern: "/me/marks", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				tour.pinIssue(t)

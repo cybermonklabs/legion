@@ -3,7 +3,7 @@
   "properties": {
     "items": {
       "items": {
-        "$ref": "#/components/schemas/CommentWithTrees"
+        "$ref": "#/components/schemas/SpecSource"
       },
       "type": [
         "array",

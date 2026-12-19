@@ -43,7 +43,7 @@ func (s *server) openRestoredRequests(requests []string) {
 	docs.WriteRestoredAsks(requests)
 }
 
-func (s *server) getArtifactSpecForm() error { return s.specFormOf() }
+func (s *server) readSpecForm() error { return s.specFormOf() }
 
 func (s *server) refuseSpecForm() error { return s.specFormOf() }
 

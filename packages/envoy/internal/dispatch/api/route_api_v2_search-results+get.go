@@ -2,15 +2,36 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/search-results", Auth: authAny, Versions: onlyV2,
-		Read:        declaredRead("GET /api/v1/search/results"),
-		Description: searchResultsV2Description,
-		Handler:     s.searchResultsV2,
-		Resource:    "search-results", Kind: kindCollection,
+		Read: answersAtACut(declaredRead("GET /api/v1/search/results"), asOfSearchV2AtACut, "project twice", "to"),
+		Description: searchResultsV2Description + " " +
+			routeDescriptionNumbers.Sprintf("q is measured after trimming, with a maximum of %d UTF-16 code units "+
+				"because it travels in the URL. A query containing only stop words succeeds with an empty items "+
+				"page. Present-time hits carry snippets with <mark> highlights and dashboard href links. "+
+				"An ask hit's ask member records its search-time state. Open gives {state: \"open\"}. "+
+				"Answered gives {state: \"answered\", answer}, with the latest answer. Resolved gives "+
+				"{state: \"resolved\", resolution, answer?}, omitting answer if nobody answered. Its excerpt "+
+				"comes from indexed text. "+searchBlockIDText+" reachable draws from each leg's best candidates "+
+				"per kind. search_id identifies the search record used to report an opened hit. Older builds can "+
+				"omit it. At a cut, the following timing bounds replace the regular statement bound. ",
+				contracts.SearchQueryMax) +
+			searchTimingDescription() +
+			"For present-time searches, DISPATCH_SEARCH_HEDGE_AFTER can start the keyword query beside the " +
+			"meaning query. The web app and CLI do not automatically retry a 503 SEARCH_TIMEOUT, and the web app " +
+			"does not repeat a search merely because degraded says meaning_timeout. " +
+			routeDescriptionNumbers.Sprintf("The web app waits the Retry-After of a 503 SEARCH_BUSY before retrying; "+
+				"the CLI searches once and tells the agent to continue without it. Keyword-only searches take no "+
+				"meaning slot. Related-item checks use at most %d of the %d meaning slots. ",
+				meaningSearchLimit-1, meaningSearchLimit) +
+			"If full indexed text would exceed PostgreSQL's search-vector size limit, the keyword index uses its opening part.",
+		Handler:  s.searchResultsV2,
+		Resource: "search-results", Kind: kindCollection,
 		TimeFields: []string{"written_at"}, CrossProject: true,
 		Query: searchResultsV2Query{},
 		Shape: routeShape{
@@ -21,6 +42,7 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 		List: listBounds{Default: searchDefaultLimit, Max: searchMaxLimit},
 		Refusals: listRefusals(queryProjectMalformedRefusal, numberProjectMalformedRefusal, issueStatusInvalidRefusal,
-			searchAuthorInvalidRefusal, valuePastBoundRefusal, searchTimedOutRefusal, searchBusyRefusal, searchItemsNotFilledRefusal),
+			searchAuthorInvalidRefusal, valuePastBoundRefusal, searchTimedOutRefusal, searchPastTheFillRefusal,
+			searchBusyRefusal, searchItemsNotFilledRefusal),
 	}
 })

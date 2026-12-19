@@ -20,8 +20,8 @@ const (
 
 // rankListingTexts are one order's texts: the four shapes of each source of the present
 // (listingTexts), the same shapes with the route_status filter in SQL (routed: its argument after
-// the page's limit and offset, routeStatusPredicate), and /api/v1's unpaged and paged texts at a
-// cut.
+// the page's limit and offset, routeStatusPredicate), and the unpaged and paged texts at a cut,
+// which both versions read in the order they read now.
 type rankListingTexts struct {
 	present, routed   listingTexts
 	atCut, pagedAtCut string
@@ -108,9 +108,7 @@ func rankListingTextsOf(v2 bool, arm, order string, indexed bool) rankListingTex
 	if indexed {
 		texts.routed = listingTexts{walk: shapes(listingWalk, true), stored: shapes(listingStored, true), resolved: shapes(listingResolved, true)}
 	}
-	if !v2 {
-		texts.atCut, texts.pagedAtCut = build(false, false, false, listingAtCut), build(false, true, false, listingAtCut)
-	}
+	texts.atCut, texts.pagedAtCut = build(false, false, false, listingAtCut), build(false, true, false, listingAtCut)
 	return texts
 }
 
@@ -162,9 +160,9 @@ func indexedPageTerms(filters, pageFilters, pinnedJoin, order string, parameter 
 	return terms, "(select count(*) from issues i" + pinnedJoin + "\n\t\t" + filters + ") as total, listed.in_page,\n\t       " + columns
 }
 
-// query is the text a listing sends from source: at a cut, /api/v1's text for one (a pinned
-// listing at a cut is refused before it reads), and otherwise the shape pinned and paged pick of
-// the source of the present.
+// query is the text a listing sends from source: at a cut, its text for one (a pinned listing at
+// a cut is refused before it reads), and otherwise the shape pinned and paged pick of the source of
+// the present.
 func (texts rankListingTexts) query(pinned, paged bool, source issueListingSource) string {
 	if source == listingAtCut {
 		if paged {

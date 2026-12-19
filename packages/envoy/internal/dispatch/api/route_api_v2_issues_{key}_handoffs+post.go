@@ -30,7 +30,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"CHECK_STATES_UNSETTLED, the refusal of a release whose test handoff waits for them. No handoff stores "+
 			"or answers check_states_serial. Answers 201 "+
 			"and appends handoff.recorded, "+
-			"which never carries the body. 404 ISSUE_NOT_FOUND.", contracts.HandoffPhasePattern, contracts.DispatchHandoffBodyMax),
+			"which never carries the body. The phase's next version is assigned under the issue-owner lock. "+
+			"The handoff and one handoff.recorded event commit in the same transaction. "+
+			"The quiet event carries {handoff_id, phase, version} and notifies nobody. An over-limit refusal names the body limit. "+
+			"Repeating the request with the same Idempotency-Key replays its original 201 without creating another version. "+
+			"404 ISSUE_NOT_FOUND.", contracts.HandoffPhasePattern, contracts.DispatchHandoffBodyMax),
 		Handler:  s.createIssueHandoffV2,
 		Resource: "handoffs", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: createHandoffV2Input{}},

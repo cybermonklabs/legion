@@ -46,6 +46,12 @@ func newPage[T any](items []T, total int, query pageQuery) page[T] {
 	return page[T]{Items: items, Total: total, Limit: query.Limit, Offset: query.Offset}
 }
 
+// mapPage is from with its items converted, items being from's items each as the answer's type
+// writes it: the total, the limit and the offset are from's.
+func mapPage[T, U any](from page[T], items []U) page[U] {
+	return page[U]{Items: items, Total: from.Total, Limit: from.Limit, Offset: from.Offset}
+}
+
 // pageOf is the page query asks for of items, a list held whole in memory, such as the route
 // index. A query whose Limit is 0 - a catalogue read whole, whose row's List is Whole, that named
 // no limit - is answered every item from its offset, at the limit of the whole list.

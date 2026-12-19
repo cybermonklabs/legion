@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "cells": {
+      "items": {
+        "$ref": "#/components/schemas/BlockTableCellV2"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "index": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "index",
+    "cells"
+  ],
+  "type": "object"
+}

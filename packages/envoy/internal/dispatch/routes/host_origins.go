@@ -30,10 +30,11 @@ type hostOrigins struct {
 	canonical string
 	// served and former are the served and the former addresses.
 	served, former []tableOrigin
-	// origins is what GET /auth/whoami and GET /api/v1/whoami (api.Deps.WhoamiOrigins) name as the
-	// server's origins at every Host, so the dispatch command reads the list the page reads: the
-	// canonical origin, each served and each former address, in that order; nil where neither list
-	// is set, so the answer of a server at one address is what it always was.
+	// origins is what GET /auth/whoami, GET /api/v1/whoami and GET /api/v2/me
+	// (api.Deps.WhoamiOrigins) name as the server's origins at every Host, so the dispatch command
+	// reads the list the page reads: the canonical origin, each served and each former address, in
+	// that order; nil where neither list is set, so the answer of a server at one address is what it
+	// always was.
 	origins []string
 }
 

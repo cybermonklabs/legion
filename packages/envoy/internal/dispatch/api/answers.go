@@ -74,7 +74,7 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 // readMyAnswers reads limit of the caller's answers and replies from offset, newest first, with
 // the display trees of their texts where the request asks for them (Dispatch-Trees): the page GET
 // /api/v1/me/answers answers and GET /api/v2/me/answers answers in the envelope. Total is the count
-// of the whole list as the page's rows carry it, so a page past the end carries none.
+// of the whole selection as the page's rows carry it. The v2 adapter recovers it for an empty page.
 //
 // An answer row carries the id of the ask.answered event it reads (event_id), which an agree mark
 // names the answer by, and, where that event's act names a personal token, the token it was made

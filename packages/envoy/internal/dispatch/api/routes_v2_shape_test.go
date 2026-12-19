@@ -104,8 +104,10 @@ func isWildcardSegment(segment string) bool { return strings.HasPrefix(segment, 
 
 func lastHyphenWord(segment string) string { return segment[strings.LastIndex(segment, "-")+1:] }
 
+// isPluralWord says whether word is a plural: a regular plural in -s that is no -ss, or one of the
+// irregular plurals a route names.
 func isPluralWord(word string) bool {
-	return strings.HasSuffix(word, "s") && !strings.HasSuffix(word, "ss")
+	return word == "people" || strings.HasSuffix(word, "s") && !strings.HasSuffix(word, "ss")
 }
 
 // queryFieldsOf is the keys route's query declares, by key.
@@ -307,10 +309,13 @@ func shapeRules() []shapeRule {
 				name := route.Method + " " + shapePath(route)
 				segments := shapeSegments(route)
 				project, filtered := queryFieldsOf(route)["project"]
+				// Caller history stays in the fixed me namespace rather than becoming
+				// a general cross-project collection of answers or document reviews.
 				switch {
 				case filtered && !route.CrossProject:
 					faults = append(faults, "filters by project, and is no read across projects (CrossProject)")
-				case route.CrossProject && (route.Method != http.MethodGet || len(segments) != 1):
+				case route.CrossProject && (route.Method != http.MethodGet ||
+					(len(segments) != 1 && name != "GET /me/answers" && name != "GET /me/reviews")):
 					faults = append(faults, "reads across projects at a path that is no top-level collection")
 				case route.CrossProject && (!filtered || project.kind != queryList || project.hasFallback):
 					faults = append(faults, "reads across projects with no repeatable project filter free of a default")

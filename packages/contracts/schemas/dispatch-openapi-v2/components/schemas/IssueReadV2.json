@@ -68,7 +68,7 @@
       "type": "integer"
     },
     "components": {
-      "$ref": "#/components/schemas/IssueComponents"
+      "$ref": "#/components/schemas/ComponentsV2"
     },
     "components_reason_tree": {
       "additionalProperties": true,

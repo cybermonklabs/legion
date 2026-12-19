@@ -66,6 +66,10 @@ type routeTour struct {
 	keys atomic.Int32
 }
 
+// tourWindowRepo is the repository the tour's merge window serves, with no queue cap, so its tail
+// read answers a plan that lists nothing (GET /api/v2/repositories/{owner}/{repo}/merge-window-tail).
+const tourWindowRepo = "tour/window"
+
 // newRouteTour builds the tour's server: the package's own test server (newRegisteredTestServer)
 // on a database of its own, its test hooks in, with the listener, GitHub, the secrets broker, the
 // broker that decides a broker-issued token, Rewrite and Define's model and the store of the
@@ -104,6 +108,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		dashboardAssets:          holdingSourceMap(tourSourceMap),
 		identity:                 principals,
+		mergeWindowRepos:         []string{tourWindowRepo},
 		ciStamps:                 stampedCIStamps{},
 	})
 	// The database exists once the server does, and no request has been sent yet.
