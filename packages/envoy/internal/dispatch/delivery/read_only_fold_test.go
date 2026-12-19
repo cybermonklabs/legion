@@ -285,10 +285,14 @@ type packageFunction struct {
 
 // parsePackageSource parses the non-test files go build selects for the package in the test's
 // own directory. It reads every file's types before any function or value, so declare finds the
-// struct type of a literal whichever file declares it.
+// struct type of a literal whichever file declares it. The directory is under no GOROOT or GOPATH,
+// so the listing looks under neither: build.Default would stat the root the test's GOROOT setting
+// names, the host's own Go installation, to rule it out.
 func parsePackageSource(t *testing.T) *packageSource {
 	t.Helper()
-	listed, err := build.ImportDir(".", 0)
+	ctxt := build.Default
+	ctxt.GOROOT, ctxt.GOPATH = "", ""
+	listed, err := ctxt.ImportDir(".", 0)
 	if err != nil {
 		t.Fatalf("list the package's files: %v", err)
 	}
