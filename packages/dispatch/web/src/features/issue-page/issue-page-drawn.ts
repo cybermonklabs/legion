@@ -1,4 +1,4 @@
-import { useLayoutEffect } from "react";
+import { useInsertionEffect } from "react";
 
 /** The attribute the document element carries while the new issue page is drawn, which the rules
  *  of `styles.css` that reach past the page's own element read: the page's typeface on the whole
@@ -8,20 +8,14 @@ import { useLayoutEffect } from "react";
  *  search the whole document for the page again. */
 export const ISSUE_PAGE_DRAWN_ATTRIBUTE = "data-issue-page-drawn";
 
-/** How many new issue pages are mounted, so a page that unmounts in the commit that mounts another
- *  leaves the attribute on. */
-let drawnPages = 0;
-
-/** Marks the document element while the calling page is mounted: from the commit that mounts it,
- *  so its rules hold from the first paint, to the commit that unmounts the last such page. */
+/** Marks the document element while the calling page is mounted. An insertion effect, so the mark
+ *  stands before the layout effects of the page's own descendants measure under the rules it turns
+ *  on, the writing box's first fit among them. */
 export function useIssuePageDrawn(): void {
-  useLayoutEffect(() => {
-    const root = document.documentElement;
-    drawnPages += 1;
-    root.setAttribute(ISSUE_PAGE_DRAWN_ATTRIBUTE, "");
+  useInsertionEffect(() => {
+    document.documentElement.setAttribute(ISSUE_PAGE_DRAWN_ATTRIBUTE, "");
     return () => {
-      drawnPages -= 1;
-      if (drawnPages === 0) root.removeAttribute(ISSUE_PAGE_DRAWN_ATTRIBUTE);
+      document.documentElement.removeAttribute(ISSUE_PAGE_DRAWN_ATTRIBUTE);
     };
   }, []);
 }
