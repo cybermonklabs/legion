@@ -8,13 +8,22 @@ body: |-
   key=value`), which Cloud Logging kept as `textPayload` at the stream's severity, `ERROR`. The
   `github_rate_reading`, `github_rate_conflict` and `github_native_cost_receipt` lines and the CI
   reconcile's lines, JSON already, now carry `message` and `severity` where they carried `msg` and
-  `level`. `redeliver-webhooks` writes its sweep's log lines to stderr as JSON, where they were text
-  on stdout; its usage, refusals, failures, table and summary stay text on stdout, as does all other
+  `level`. An attribute that was named `message` is renamed, since `message` is now the line's
+  own: it is `message_id` on `dispatch: broadcast delivery`, `dispatch: resume an owed delivery`
+  and `dispatch: read the answer to a side question`, and `sdk_message` on `dispatch: aws sdk`.
+  `redeliver-webhooks` writes its sweep's log lines to stderr as JSON, where they were text on
+  stdout; its usage, refusals, failures, table and summary stay text on stdout, as does all other
   text a subcommand writes for the person who runs it. A reader of the text form (a log query on
   `textPayload`, a log-based metric or alert, a `grep` for `msg="…"`) must read the JSON form, and
   read both while the log store holds lines of earlier builds or a rollback may write text again,
   with each filter term in both forms, such as `(textPayload:"msg=\"dispatch: request\"" OR
   jsonPayload.message="dispatch: request")`.
+
+  `aws:Dispatch` counts each of its two log alarms' lines in both forms: beside the text filters
+  `<N>-stream-subject-dropped-filter` and `<N>-nested-pool-acquire-filter` it registers
+  `<N>-stream-subject-dropped-json-filter` and `<N>-nested-pool-acquire-json-filter`, CloudWatch
+  JSON filters on the line's `severity` and `message`, each counting into its text filter's metric
+  (`StreamSubjectsDropped`, `NestedPoolAcquire`). An apply of this release creates the two filters.
 
   One blank rule holds for every file setting: each `File` row, in its `_FILE` form and its bare
   form, and each setting whose name ends in `_FILE`. Any of them set to nothing but whitespace now
@@ -34,8 +43,12 @@ body: |-
   trimmed and an empty value unset. A sign (`+5`), a point, an exponent, a hexadecimal prefix or any
   other character that is not a digit refuses startup, `NAME="<value>" (expected …)`. The same rule
   reads the numbers inside `DISPATCH_MERGE_WINDOW_QUEUE_CAPS`, `DISPATCH_MERGE_BOT_GROUP_SIZES` and
-  `DISPATCH_MODEL_DEPLOYMENT_QUOTAS`, and `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID`.
-  `DISPATCH_REVIEWER_APP_ID` alone logs a warning for such a value and matches no App.
+  `DISPATCH_MODEL_DEPLOYMENT_QUOTAS`. `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID` is an integer setting
+  of its own, from 1 to 2147483647, and any other value refuses startup in that one form, where the
+  refusal named both approval check settings. `DISPATCH_REVIEWER_APP_ID` alone logs a warning for
+  such a value and matches no App. `DISPATCH_APP_ID` is read, by the same rule, only where
+  `DISPATCH_APP_CLIENT_ID` is set, as before: where `app.json` names the App, a value left in
+  `DISPATCH_APP_ID` is not read and refuses no start.
 
   A fault of `envoy.json` is still refused naming its key as the file writes it, and several
   unrecognized keys of one section are now listed in the file's order. Its invalid-JSON error names

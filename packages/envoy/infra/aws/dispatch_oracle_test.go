@@ -605,8 +605,9 @@ func componentOracle(t *testing.T) map[string]oracleRegistration {
 // The component given the inputs the deployment's Dispatch stack sets registers what that stack
 // registers today, every child with its inputs and its options, apart from what the component
 // changes on purpose and the README's "Moving an existing deployment onto it" names: the bootstrap
-// task's command, the bootstrap's triggers, <name>-roll-on-new-login, and the census the component
-// deletes (censusChildren).
+// task's command, the bootstrap's triggers, <name>-roll-on-new-login, the two JSON log filters
+// (<name>-stream-subject-dropped-json-filter, <name>-nested-pool-acquire-json-filter), and the
+// census the component deletes (censusChildren).
 func TestDispatchReproducesTheOracle(t *testing.T) {
 	want := componentOracle(t)
 	m := newDispatchMocks(t, "oracle/dispatch.values.json")

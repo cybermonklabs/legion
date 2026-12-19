@@ -921,10 +921,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 			status = http.StatusInternalServerError
 		}
 	}
-	// The four timings and github_calls come right after bytes and before every field a line may
-	// leave out, on every line: a production look reads user_agent, status, elapsed_ms and bytes as
-	// one run of adjacent fields (packages/dispatch/e2e/acceptance/priorities-production.sh), so
-	// nothing goes between them.
+	// Every line carries the fields up to github_calls, in this order, and the ones a line may leave
+	// out come after them. accesslogtest.Timings reads status through roster_wait_ms as one run of
+	// the text line a test's own handler writes, so nothing goes between them.
 	attrs := []any{
 		"method", Clip(r.Method),
 		"route", rec.route,
