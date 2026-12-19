@@ -12,14 +12,16 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// rawOf is msg as the stream holds it, as ApplyBatch takes it.
+// rawOf is msg as the stream holds it, as ApplyBatch takes it: its Nats-Msg-Id is its
+// source_event_id, as bus.Client.PublishCI publishes it.
 func rawOf(t *testing.T, msg Message) Raw {
 	t.Helper()
 	data, err := json.Marshal(msg.Envelope)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Raw{Subject: msg.Subject, Data: data, StreamEpoch: msg.StreamEpoch, StreamSeq: msg.StreamSeq, PublishedAt: msg.PublishedAt}
+	return Raw{Subject: msg.Subject, Header: map[string][]string{"Nats-Msg-Id": {msg.Envelope.SourceEventID}}, Data: data,
+		StreamEpoch: msg.StreamEpoch, StreamSeq: msg.StreamSeq, PublishedAt: msg.PublishedAt}
 }
 
 // Two batches that apply the same two check runs in opposite orders, in two transactions at once,

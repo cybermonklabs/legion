@@ -101,11 +101,11 @@ func TestThePositionNeverMovesBack(t *testing.T) {
 func TestARepeatedDeliveryBeyondTheDuplicateWindowChangesNothing(t *testing.T) {
 	t.Parallel()
 	calls := &recordingCI{}
-	r := newCIRig(t, writingRegistry(calls, nil), ciRigOptions{})
+	r := newCIRig(t, writingRegistry(calls, nil), ciRigOptions{duplicates: time.Second})
 	r.rowsTable()
 	item := ciEnvelope(ciTestKind, "delivery-once", `{}`)
 	r.publish(item)
-	copySeq := r.publishWithID(item, "delivery-once-after-the-window")
+	copySeq := r.republish(item)
 	r.start()
 	r.awaitAckFloor(copySeq)
 	if rows := r.rows(); len(rows) != 1 || calls.count() != 1 {
@@ -385,7 +385,7 @@ func (r *ciRig) readRun(id int64) storedRun {
 // unresolved_at to the copy's publish time. Mutant: no claim (the copy moves unresolved_at; fails).
 func TestARepeatedRepairAnswerIsAppliedOnce(t *testing.T) {
 	t.Parallel()
-	r := newCIRig(t, cievents.Default(), ciRigOptions{})
+	r := newCIRig(t, cievents.Default(), ciRigOptions{duplicates: time.Second})
 	first := r.publishDelivery(contracts.GithubCheckRun, "delivery-run", checkRunBody(901, "success"))
 	answer := runRepair(901, "success", time.Now().UTC(), r.streamEpoch(), first)
 	r.publish(answer)
@@ -396,7 +396,7 @@ func TestARepeatedRepairAnswerIsAppliedOnce(t *testing.T) {
 	if !before.unresolved || before.unresolvedAt == nil {
 		t.Fatalf("after a differing delivery newer than the answer the run is unresolved %t at %v, want unresolved", before.unresolved, before.unresolvedAt)
 	}
-	second := r.publishWithID(answer, answer.SourceEventID+"-after-the-window")
+	second := r.republish(answer)
 	r.awaitAckFloor(second)
 	if after := r.readRun(901); after.unresolvedAt == nil || !after.unresolvedAt.Equal(*before.unresolvedAt) ||
 		after.streamSeq != before.streamSeq || after.delivery != before.delivery {

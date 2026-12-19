@@ -12,9 +12,10 @@ body: |-
   acknowledged unread. A message under a subject outside `dispatch-ci`'s filters, a JetStream API
   answer (a direct get's `Nats-Stream`, `Nats-Sequence`, `Nats-Subject` or `Nats-Time-Stamp`
   header, a status-only answer, which the stream stores with no body, or a body whose `type` begins
-  `io.nats.jetstream.api.v1.`), and a message whose dedupe key is applied already, as a stored
-  lane message a pull request copies back onto the lane is, are acknowledged and refused, never
-  applied or parked.
+  `io.nats.jetstream.api.v1.`), an envelope whose `Nats-Msg-Id` is not its `source_event_id` (as a
+  direct get with `no_hdr` stores one), and a message whose dedupe key is applied already, as a
+  stored lane message a pull request copies back onto the lane is, are acknowledged and refused,
+  never applied or parked.
   Every stored stream sequence is kept with the stream's epoch, its created time in microseconds.
   At each bind and after each fetch, never on a timer, the intake checks the stream for messages
   that left it before Dispatch committed them whole (applied, or parked with their payload), one

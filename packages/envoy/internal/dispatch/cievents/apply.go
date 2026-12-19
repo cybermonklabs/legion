@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -59,17 +60,20 @@ const (
 	HandBackLater
 )
 
-// The reasons a message on the lane is refused (D6, plans v11.4 and v11.6): acknowledged, never
-// applied and never parked. Any NATS user with a JetStream API request can name a lane subject as its
-// reply and so put the server's answer on the lane: under a subject dispatch-ci's filters do not name
-// (RefusedSubject); a direct get's answer, which carries the server's headers whatever body it holds
-// (RefusedDirectGet); another API answer, such as a STREAM.MSG.GET wrapper, whose top-level type names
-// the API (RefusedAPIResponse); and a stored lane message a pull request copied back onto the lane
-// under a newer stream sequence, whose dedupe key is applied already (RefusedDuplicate).
+// The reasons a message on the lane is refused (D6, plans v11.4, v11.6 and v11.10): acknowledged,
+// never applied and never parked. Any NATS user with a JetStream API request can name a lane subject
+// as its reply and so put the server's answer on the lane: under a subject dispatch-ci's filters do
+// not name (RefusedSubject); a direct get's answer, which carries the server's headers whatever body
+// it holds (RefusedDirectGet); another API answer, such as a STREAM.MSG.GET wrapper, whose top-level
+// type names the API, or a status-only answer, stored with no body (RefusedAPIResponse); an envelope
+// whose Nats-Msg-Id is absent or is not its source_event_id, as a direct get with no_hdr stores one
+// (RefusedMsgID); and a stored lane message a pull request copied back onto the lane under a newer
+// stream sequence, whose dedupe key is applied already (RefusedDuplicate).
 const (
 	RefusedSubject     = "subject"
 	RefusedDirectGet   = "direct_get"
 	RefusedAPIResponse = "api_response"
+	RefusedMsgID       = "msg_id"
 	RefusedDuplicate   = "duplicate"
 )
 
@@ -131,6 +135,54 @@ func refusal(raw Raw) *Refusal {
 	return nil
 }
 
+// messageIDRefusal is raw's Refusal where its Nats-Msg-Id header is absent, or is neither its
+// envelope's source_event_id nor that id's republish form (republishOf): every CI-lane producer
+// publishes through bus.Client.PublishCI, which sets the header to that id, and W1-A5 republishes a
+// delivery whose first copy a planted duplicate took under <id>.republish.<seq>, while a JetStream
+// answer that copies an envelope onto the lane carries none (a direct get with no_hdr) or another.
+// It is checked once the envelope decodes, before any claim; a replay message's id is its own,
+// replay:<kind>:<stream_epoch>:<stream_seq>. The dedupe key stays the envelope's, so a delivery and
+// its republish apply once together.
+func messageIDRefusal(raw Raw) *Refusal {
+	var stored struct {
+		SourceEventID string `json:"source_event_id"`
+	}
+	_ = json.Unmarshal(raw.Data, &stored)
+	id := ""
+	for name, values := range raw.Header {
+		if strings.EqualFold(name, "Nats-Msg-Id") && len(values) > 0 {
+			id = values[0]
+		}
+	}
+	if id != "" && id == stored.SourceEventID {
+		return nil
+	}
+	if of, ok := republishOf(id); ok && of == stored.SourceEventID {
+		return nil
+	}
+	return &Refusal{Reason: RefusedMsgID, Err: fmt.Errorf("its Nats-Msg-Id %q is not its source_event_id %q", id, stored.SourceEventID)}
+}
+
+// republishSuffix joins a delivery's id to the sequence of its republish: <id>.republish.<seq>.
+const republishSuffix = ".republish."
+
+// republishOf is the id a republish message id names: msgID is <id>.republish.<seq>, id non-empty
+// and seq a positive decimal integer written as strconv writes it, with nothing after it. It is the
+// inverse of W1-A5's contracts.CIRepublishMsgID, which this build does not have yet; that function
+// replaces this one once it lands.
+func republishOf(msgID string) (string, bool) {
+	at := strings.LastIndex(msgID, republishSuffix)
+	if at <= 0 {
+		return "", false
+	}
+	seq := msgID[at+len(republishSuffix):]
+	n, err := strconv.ParseUint(seq, 10, 64)
+	if err != nil || n == 0 || strconv.FormatUint(n, 10) != seq {
+		return "", false
+	}
+	return msgID[:at], true
+}
+
 // errApplied is the error of a RefusedDuplicate refusal.
 var errApplied = errors.New("its dedupe key is applied already")
 
@@ -157,6 +209,18 @@ func alreadyApplied(ctx context.Context, tx pgx.Tx, id string, handlers []Handle
 	return claimed == len(effects), err
 }
 
+// missingMessageID is raw's Refusal where its Nats-Msg-Id header is absent or empty (check 3 of D6's
+// six, plan v11.10): checked before the body decodes, so a header-less copy of a lane message, as a
+// direct get with no_hdr stores one, never reaches the decoder whatever its body.
+func missingMessageID(raw Raw) *Refusal {
+	for name, values := range raw.Header {
+		if strings.EqualFold(name, "Nats-Msg-Id") && len(values) > 0 && values[0] != "" {
+			return nil
+		}
+	}
+	return &Refusal{Reason: RefusedMsgID, Err: errors.New("it carries no Nats-Msg-Id")}
+}
+
 // Result is what applying one message did: the kind it was applied or parked under, what the
 // intake does with it after the commit, the reason it was parked or refused ("" where it was not)
 // with the error that parked, refused or handed it back, whether it was a replay message
@@ -172,14 +236,21 @@ type Result struct {
 }
 
 // Decode reads raw as the message its handlers apply (Message). A message under a subject outside
-// dispatch-ci's filters, or that is a JetStream API answer (a direct get's headers, or a top-level
-// type that names the API), is refused (a *Refusal); applyOne then refuses a message whose dedupe
-// key is applied already. The kind is the subject's last token, or a repair's payload kind. A
+// dispatch-ci's filters, or that is a JetStream API answer (a direct get's headers, a status-only
+// answer, or a top-level type that names the API), is refused (a *Refusal); for a live message
+// applyOne also refuses one with no Nats-Msg-Id before its body decodes, and after it decodes one
+// whose Nats-Msg-Id is not its source_event_id or a republish of it, and one whose dedupe key is
+// applied already. The kind is the subject's last token, or a repair's payload kind. A
 // replay message (contracts.RepairReplay) is decoded as the delivery it stands for: its original
 // delivery's id as its claim, its parked message's pair and publish time, its original body as the
 // envelope's payload, and Replayed true. A message whose envelope or repair payload does not decode,
 // or that names no message id, is an error, which parks it as undecodable.
-func Decode(raw Raw) (Message, error) {
+func Decode(raw Raw) (Message, error) { return decodeLane(raw, false) }
+
+// decodeLane is Decode; live, for a message fetched from the lane, also refuses one with no
+// Nats-Msg-Id before its body decodes (missingMessageID). A parked row, which Decode reads for the
+// replay, keeps no headers.
+func decodeLane(raw Raw, live bool) (Message, error) {
 	msg := Message{
 		Subject: raw.Subject, Kind: subjectKind(raw.Subject), StreamEpoch: raw.StreamEpoch, StreamSeq: raw.StreamSeq,
 		PublishedAt: raw.PublishedAt, CanHold: raw.CanHold,
@@ -189,6 +260,11 @@ func Decode(raw Raw) (Message, error) {
 	}
 	if refused := refusal(raw); refused != nil {
 		return msg, refused
+	}
+	if live {
+		if refused := missingMessageID(raw); refused != nil {
+			return msg, refused
+		}
 	}
 	if err := json.Unmarshal(raw.Data, &msg.Envelope); err != nil {
 		return msg, fmt.Errorf("cievents: decode the envelope: %w", err)
@@ -275,7 +351,7 @@ func ApplyAlone(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw) (Re
 
 // applyOne applies raw under a savepoint of tx; parkAny parks it poison on any error of its apply.
 func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw, parkAny bool) (Result, error) {
-	msg, err := Decode(raw)
+	msg, err := decodeLane(raw, true)
 	var refusal *Refusal
 	if errors.As(err, &refusal) {
 		return Result{Kind: msg.Kind, Refused: refusal.Reason, Err: refusal}, nil
@@ -283,6 +359,9 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw, parkA
 	if err != nil {
 		result := Result{Kind: msg.Kind, Parked: ParkedUndecodable, Err: err}
 		return result, parkOn(ctx, tx, msg, raw.Data, ParkedUndecodable, err)
+	}
+	if refused := messageIDRefusal(raw); refused != nil {
+		return Result{Kind: msg.Kind, Refused: refused.Reason, Err: refused}, nil
 	}
 	result := Result{Kind: msg.Kind, Replay: msg.Replayed}
 	handlers := registry.Handlers(msg.Kind)

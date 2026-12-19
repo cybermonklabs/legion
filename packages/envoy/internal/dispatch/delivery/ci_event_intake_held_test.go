@@ -338,7 +338,7 @@ func TestAHeldClaimStaysPendingUntilItsAck(t *testing.T) {
 			})
 			return cievents.Held
 		}))
-	r = newCIRig(t, registry, ciRigOptions{ackWait: 2 * time.Second})
+	r = newCIRig(t, registry, ciRigOptions{ackWait: 2 * time.Second, duplicates: time.Second})
 	r.rowsTable()
 	r.tuning.stopBudget = 200 * time.Millisecond
 	seq := r.publishDelivery(ciTestKind, "cut-off", `{}`)
@@ -359,7 +359,7 @@ func TestAHeldClaimStaysPendingUntilItsAck(t *testing.T) {
 			"want started twice, completed once, one row, none pending and no duplicate", starts.Load(), completions.Load(),
 			len(r.rows()), pending, r.refusedDuplicates())
 	}
-	copied := r.publishWithID(ciEnvelope(ciTestKind, "cut-off", `{}`), "cut-off-copy")
+	copied := r.republish(ciEnvelope(ciTestKind, "cut-off", `{}`))
 	r.awaitAckFloor(copied)
 	if starts.Load() != 2 || r.refusedDuplicates() != 1 {
 		t.Errorf("after the Ack a copy started the work (%d starts in all) and was refused %d times as a duplicate; want no start and one",

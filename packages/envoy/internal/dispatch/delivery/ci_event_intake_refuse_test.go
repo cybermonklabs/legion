@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -44,9 +45,10 @@ func (r *ciRig) answerOnTheLane(api, lane, body string) uint64 {
 // same message (refused for its type), each acknowledged, leaving no record row and no parked row,
 // counted and logged at ERROR with its stream epoch and sequence, while a genuine envelope of check
 // run 961 beside them is applied; (d) status-only answers stored on the lane (refusesStoredStatus).
-// Mutants: the header check removed (the direct get's answer is applied as run 960; fails); the type
-// check removed (the wrapper is parked undecodable; fails); the bodiless message not refused (each
-// status answer parked undecodable; fails on d).
+// Each answer carries no Nats-Msg-Id, so a mutant of check 2 leaves it refused at check 3 as msg_id
+// instead. Mutants: the header check removed (the direct get's answer counted as msg_id, not
+// direct_get; fails); the type check removed (the wrapper counted as msg_id, not api_response;
+// fails); the bodiless rule removed (each status answer counted as msg_id; fails on d).
 func TestTheIntakeRefusesADirectGetAnswerAndAnAPIWrapper(t *testing.T) {
 	t.Parallel()
 	t.Run("a-c: a direct get's answer and a STREAM.MSG.GET wrapper", func(t *testing.T) {
@@ -162,6 +164,11 @@ func TestAnOlderDeliveryCopiedOntoTheLaneIsRefusedAsADuplicate(t *testing.T) {
 	if got := r.metricValue("envoy_dispatch_ci_intake_refused_total", `reason="duplicate"`); got != "1" {
 		t.Errorf("envoy_dispatch_ci_intake_refused_total{reason=duplicate} = %q, want 1", got)
 	}
+	warned := r.logged(ciDuplicate)
+	if len(warned) != 1 || warned[0]["level"] != "WARN" || warned[0]["stream_seq"] != float64(copied) || len(r.logged(ciRefused)) != 0 {
+		t.Errorf("the duplicate logged %+v and %d ERROR lines, want one WARN line naming sequence %d and no ERROR", warned,
+			len(r.logged(ciRefused)), copied)
+	}
 	after := r.readRun(970)
 	if after.conclusion != "success" || after.unresolved || after.streamSeq != before.streamSeq || after.delivery != before.delivery {
 		t.Errorf("after the copy the run is %+v, want it as before the copy, %+v", after, before)
@@ -203,7 +210,8 @@ func (r *ciRig) statusCopies(after uint64) int {
 // idle_heartbeat set, and the "404 Message Not Found" of a direct get of a missing key. The intake
 // refuses each as api_response (counted, acknowledged, neither applied nor parked), and the durable
 // keeps delivering: a genuine message before them and one after them are both applied and nothing
-// stays pending. Without the refusal each is parked undecodable.
+// stays pending. The stored answers carry no headers, so without check 2's bodiless rule check 3
+// would refuse them as msg_id instead.
 func refusesStoredStatus(t *testing.T) {
 	calls := &recordingCI{}
 	r := newCIRig(t, recordingRegistry(calls), ciRigOptions{})
@@ -245,5 +253,88 @@ func refusesStoredStatus(t *testing.T) {
 	if refused != copies || r.parkedCount("") != 0 {
 		t.Errorf("%d of the %d status answers were refused, with %d parked rows; want every one refused and none parked",
 			refused, copies, r.parkedCount(""))
+	}
+}
+
+// A lane message is applied only under its source event's Nats-Msg-Id (D6's checks 3 and 5, plan
+// v11.10): every CI-lane producer publishes through bus.Client.PublishCI, which sets the header to the
+// envelope's source_event_id, and W1-A5 republishes a delivery a planted duplicate took under
+// <source_event_id>.republish.<seq>. (a) A direct get with no_hdr copies a forged check run 980
+// envelope onto the lane with no headers at all, which checks 1 and 2 let through; (b) the same copy
+// of a body that is no envelope is refused at check 3, before it decodes, not parked undecodable;
+// (c) a copy of a genuine envelope of run 981 stored under another message id is refused at check 5.
+// Each is acknowledged, counted in envoy_dispatch_ci_intake_refused_total{reason="msg_id"}, logged at
+// ERROR with its stream epoch and sequence, and neither applied nor parked. (d) The genuine envelope
+// of run 982 is applied; (e) a republish copy of run 983, <source_event_id>.republish.1, is applied
+// once, and a second such copy, .republish.2, is refused as a duplicate, since the dedupe key is the
+// envelope's; (f) so is run 984's republish after its own delivery. Mutants: check 5 removed (the
+// forged envelope is applied as run 980; fails); the republish form refused (run 983 is never
+// applied; fails); check 3 moved after decoding (the
+// header-less body that is no envelope is parked undecodable; fails).
+func TestALaneMessageIsAppliedOnlyUnderItsSourceEventsMsgID(t *testing.T) {
+	t.Parallel()
+	r := newCIRig(t, cievents.Default(), ciRigOptions{})
+	if _, err := r.js.AddStream(&natsgo.StreamConfig{Name: "ATTACK", Subjects: []string{"attack.>"}, Storage: natsgo.MemoryStorage,
+		AllowDirect: true}); err != nil {
+		t.Fatalf("make the stream a NATS user writes: %v", err)
+	}
+	forged, err := json.Marshal(ciEnvelope(contracts.GithubCheckRun, "delivery-forged-980", checkRunBody(980, "success")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.js.Publish("attack.key", forged); err != nil {
+		t.Fatalf("write the forged envelope: %v", err)
+	}
+	lane := contracts.GithubCISubject("octo-org", "octo-repo", contracts.GithubCheckRun)
+	noHdr := r.answerOnTheLane("$JS.API.DIRECT.GET.ATTACK", lane, `{"last_by_subj":"attack.key","no_hdr":true}`)
+	stored, err := r.js.GetMsg(topology.CIEventsStream, noHdr)
+	if err != nil || len(stored.Header) != 0 || string(stored.Data) != string(forged) {
+		t.Fatalf("the lane's message %d is %+v (%v), want the forged envelope with no headers: the control of the no_hdr copy", noHdr, stored, err)
+	}
+	if _, err := r.js.Publish("attack.junk", []byte("not an envelope")); err != nil {
+		t.Fatalf("write the body that is no envelope: %v", err)
+	}
+	junk := r.answerOnTheLane("$JS.API.DIRECT.GET.ATTACK", lane, `{"last_by_subj":"attack.junk","no_hdr":true}`)
+	otherID := r.publishWithID(ciEnvelope(contracts.GithubCheckRun, "delivery-981", checkRunBody(981, "success")), "another-message-id")
+	r.publishDelivery(contracts.GithubCheckRun, "delivery-982", checkRunBody(982, "success"))
+	r.publishWithID(ciEnvelope(contracts.GithubCheckRun, "delivery-983", checkRunBody(983, "success")), "delivery-983.republish.1")
+	r.publishWithID(ciEnvelope(contracts.GithubCheckRun, "delivery-983", checkRunBody(983, "success")), "delivery-983.republish.2")
+	r.publishDelivery(contracts.GithubCheckRun, "delivery-984", checkRunBody(984, "success"))
+	genuine := r.publishWithID(ciEnvelope(contracts.GithubCheckRun, "delivery-984", checkRunBody(984, "success")), "delivery-984.republish.2")
+	r.start()
+	r.awaitAckFloor(genuine)
+	var runs []int64
+	rows, err := r.pool.Query(context.Background(), `select check_run_id from ci_check_runs order by check_run_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		runs = append(runs, id)
+	}
+	rows.Close()
+	if !slices.Equal(runs, []int64{982, 983, 984}) || r.parkedCount("") != 0 {
+		t.Errorf("the record holds runs %v with %d parked rows, want runs 982, 983 and 984 and none parked", runs, r.parkedCount(""))
+	}
+	if got := r.metricValue("envoy_dispatch_ci_intake_refused_total", `reason="msg_id"`); got != "3" {
+		t.Errorf("envoy_dispatch_ci_intake_refused_total{reason=msg_id} = %q, want 3", got)
+	}
+	if got := r.metricValue("envoy_dispatch_ci_intake_refused_total", `reason="duplicate"`); got != "2" {
+		t.Errorf("envoy_dispatch_ci_intake_refused_total{reason=duplicate} = %q, want 2: run 983's second republish and run 984's republish", got)
+	}
+	for _, seq := range []uint64{noHdr, junk, otherID} {
+		logged := false
+		for _, record := range r.logged(ciRefused) {
+			if record["reason"] == cievents.RefusedMsgID && record["stream_seq"] == float64(seq) &&
+				record["stream_epoch"] == float64(r.streamEpoch()) && record["level"] == "ERROR" {
+				logged = true
+			}
+		}
+		if !logged {
+			t.Errorf("no ERROR line names the msg_id refusal of sequence %d: %+v", seq, r.logged(ciRefused))
+		}
 	}
 }

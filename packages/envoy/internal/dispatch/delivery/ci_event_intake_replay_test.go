@@ -252,7 +252,7 @@ func TestAReplayedRowThatNeedsAHoldIsPublishedAgainAndAppliedOnce(t *testing.T) 
 		})
 		return cievents.Held
 	}))
-	r := newCIRig(t, registry, ciRigOptions{})
+	r := newCIRig(t, registry, ciRigOptions{duplicates: time.Second})
 	r.rowsTable()
 	epoch := r.streamEpoch()
 	failPublish := func() error { return errors.New("the injected publish failure") }
@@ -287,7 +287,7 @@ func TestAReplayedRowThatNeedsAHoldIsPublishedAgainAndAppliedOnce(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	last := r.publishWithID(again, replayID+"-after-the-window")
+	last := r.republish(again)
 	r.awaitAckFloor(last)
 	var replays []rigRow
 	for _, row := range r.rows() {

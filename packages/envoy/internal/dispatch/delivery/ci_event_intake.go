@@ -489,22 +489,27 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 	return results, tx.Commit(ctx)
 }
 
-// ciRefused is the ERROR line of a message the intake refused for its subject or as a JetStream API
-// answer.
+// ciRefused is the ERROR line of a message the intake refused for its subject, as a JetStream API
+// answer, or for its message id.
 const ciRefused = "dispatch ci intake: refused a JetStream API answer on the CI lane"
 
+// ciDuplicate is the WARN line of a message the intake refused because its dedupe key is applied.
+const ciDuplicate = "dispatch ci intake: refused a copy of a message already applied"
+
 // settle acts on one committed message's outcome: an acknowledgement, a hold's start, or a hand-back
-// with the RetryLater delay; and counts it. A refused message is acknowledged and counted, and, but
-// for a duplicate, logged at ERROR with its stream epoch and sequence: a duplicate is also what a
-// GitHub redelivery past the stream's duplicate window and a lost acknowledgement leave, so it is
-// counted alone.
+// with the RetryLater delay; and counts it. A refused message is acknowledged, counted and logged
+// with its stream epoch and sequence: at ERROR, but a duplicate at WARN, since a GitHub redelivery
+// past the stream's duplicate window and a lost acknowledgement also leave one (D6).
 func (c *CIIntake) settle(msg bus.CIMessage, result cievents.Result, epoch int64) {
 	if result.Parked != "" {
 		c.metrics.parked.Inc([2]string{"kind", result.Kind}, [2]string{"reason", result.Parked})
 	}
 	if result.Refused != "" {
 		c.metrics.refused.Inc([2]string{"reason", result.Refused})
-		if result.Refused != cievents.RefusedDuplicate {
+		if result.Refused == cievents.RefusedDuplicate {
+			c.tuning.log.Warn(ciDuplicate, "reason", result.Refused, "stream_epoch", epoch, "stream_seq", msg.StreamSeq,
+				"subject", msg.Subject)
+		} else {
 			c.tuning.log.Error(ciRefused, "reason", result.Refused, "stream_epoch", epoch, "stream_seq", msg.StreamSeq,
 				"subject", msg.Subject, "error", result.Err)
 		}

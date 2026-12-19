@@ -447,8 +447,8 @@ func (r *ciRig) insertParked(kind string, item contracts.Envelope, epoch int64, 
 	}
 }
 
-// publishWithID stores item on the stream under msgID, a message id other than its own: a copy sent
-// again beyond the stream's duplicate window, which the stream stores again.
+// publishWithID stores item on the stream under msgID, a message id other than its source_event_id:
+// a copy no CI-lane producer makes, since bus.Client.PublishCI sets the id to source_event_id.
 func (r *ciRig) publishWithID(item contracts.Envelope, msgID string) uint64 {
 	r.t.Helper()
 	data, err := json.Marshal(item)
@@ -460,6 +460,18 @@ func (r *ciRig) publishWithID(item contracts.Envelope, msgID string) uint64 {
 		r.t.Fatalf("publish %s under %s: %v", item.Topic, msgID, err)
 	}
 	return ack.Sequence
+}
+
+// republish stores item on the stream again under its own message id once the stream's duplicate
+// window (options.duplicates, which a test that republishes sets short) has passed, as the stream
+// stores a GitHub redelivery the listener publishes again later.
+func (r *ciRig) republish(item contracts.Envelope) uint64 {
+	r.t.Helper()
+	if r.options.duplicates == 0 {
+		r.t.Fatal("republish waits out the stream's duplicate window, so the rig needs a short duplicates option")
+	}
+	testwait.Span(r.t, r.options.duplicates+500*time.Millisecond, "the stream's duplicate window to pass")
+	return r.publish(item)
 }
 
 // gapRows reads ci_event_gaps in key order.

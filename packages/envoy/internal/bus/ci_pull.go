@@ -116,12 +116,11 @@ const ciPullMargin = time.Second
 // acknowledged through its own methods. A pull the server refused answers ErrCIPullRefused with
 // whatever came before it, which the caller still has to settle.
 //
-// A status-only message (a Status header and no body) is the pull's own status only when it has no
-// reply subject: the server delivers every stored message with its $JS.ACK reply. A status-only
-// JetStream answer someone sent to a lane subject is stored with no body; nats-server v2.15.4 strips
-// its status line on ingest (stream.go processInboundJetStreamMsg, removeHeaderStatusIfPresent), and
-// the reply check keeps one that a server stored with its status line from passing for the pull's
-// own. Either way it is returned as a message, for the intake to refuse.
+// A status-only message (a Status header and no body) is the pull's own status. A status-only
+// JetStream answer someone sent to a lane subject is a stored message, not a status: nats-server
+// v2.15.4 strips its status line on ingest (stream.go processInboundJetStreamMsg,
+// removeHeaderStatusIfPresent), so it arrives with no body and no Status header, and is returned as
+// a message, for the intake to refuse.
 func (c *Client) FetchCI(ctx context.Context, durable string, max int, wait time.Duration) ([]CIMessage, error) {
 	conn := c.ConnectedConn()
 	if conn == nil {
@@ -155,7 +154,7 @@ func (c *Client) FetchCI(ctx context.Context, durable string, max int, wait time
 			}
 			return messages, err
 		}
-		if status := msg.Header.Get("Status"); status != "" && len(msg.Data) == 0 && msg.Reply == "" {
+		if status := msg.Header.Get("Status"); status != "" && len(msg.Data) == 0 {
 			switch status {
 			case "100":
 				continue
