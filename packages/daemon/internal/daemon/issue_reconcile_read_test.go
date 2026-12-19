@@ -704,10 +704,11 @@ func unrecordedRoot(t *testing.T, rig *issueReconcileRig) {
 
 // A person moves an unrecorded root handed to Legion to todo and back to backlog, and the intake
 // gives up both events. The give-up's read finds the issue unrecorded, and a replay of the todo's
-// give-up then records nothing: before an admission event of an unrecorded issue applies, the
-// daemon reads Dispatch's row of the issue now and prepares that in its place (prepareIssueOn), so
-// the replay applies the backlog Dispatch shows, not the todo the event carried. The control
-// replays the todo with no backlog after it, which records the root, so the check can fail.
+// give-up then applies and records nothing: before an admission event of an unrecorded issue
+// applies, the daemon reads Dispatch's row of the issue now and prepares that in its place
+// (prepareIssueOn), so the replay applies the backlog Dispatch shows, not the todo the event
+// carried. The control replays the todo with no backlog after it, which records the root, so the
+// check can fail.
 func TestAReplayOfAnUnrecordedRootsTodoAfterItsBacklogRecordsNothing(t *testing.T) {
 	t.Parallel()
 	todo := func(summary *dispatch.IssueSummary) { summary.Status = "todo" }
@@ -733,7 +734,7 @@ func TestAReplayOfAnUnrecordedRootsTodoAfterItsBacklogRecordsNothing(t *testing.
 		t.Fatalf("%s after the give-up's read = %+v, want it unrecorded: Dispatch shows it in backlog", reconcileUnrecorded, got)
 	}
 
-	answer := rig.replayOf(t, given, true)
+	answer := rig.replay(t, given)
 	if got := readIssue(t, rig.w.pool, reconcileUnrecorded); got != nil {
 		t.Fatalf("%s after the replay of its todo's give-up (answered %+v) = %+v, want it unrecorded: Dispatch shows it in backlog",
 			reconcileUnrecorded, answer, got)
