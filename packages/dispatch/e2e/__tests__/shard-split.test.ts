@@ -5,18 +5,18 @@
  *  row to exactly one shard (`legRowFaults`, e2e/leg-rows.ts), and check that each shard holds
  *  exactly the rows the placement assigns it. The first catches a reporter that drops or
  *  doubles a row; the second distinguishes this split from Playwright's own count split.
- *  The real config's placement is computed here from the units the reporter places its rows in
- *  (`unitsOf`, e2e/shard-reporter.ts), which `fixtures/unit-keys.reporter.ts` writes from each
- *  selection's whole listing and which must hold each listed row once. Each row of the real
- *  config is a unit of its own but the rows of a block that calls `seedOncePerBlock`
- *  (e2e/block-seed.ts), which runs in `default` mode and is one unit; the fixture config holds
- *  every shape the reporter keeps together, and its test holds `groupOf`'s rules to them. The
- *  units key each row as the reporter does (`rowOf`, which `preprocess` places every row as) and
- *  the listing by its titles, so a second fixture config holds the two keys against each other
- *  in shapes where they could differ: a `describe` with no title (each of
+ *  The real config's placement is computed here from the units `preprocess` places its rows in,
+ *  which its whole listing writes through `fixtures/units.reporter.ts` (`placementUnits`,
+ *  e2e/shard-reporter.ts): most rows are a unit of their own, and the rows of each of
+ *  e2e/task-form.e2e.ts's four `default` describes are one, as are the rows of each block that
+ *  calls `seedOncePerBlock` (e2e/block-seed.ts), which runs in `default` mode. The fixture config
+ *  holds the shapes of rows the reporter must keep together against independent expectations.
+ *  The listing keys each row by its title, and the reporter by its own (`rowOf`,
+ *  e2e/shard-reporter.ts, which `preprocess` places every row as), so a second fixture config
+ *  holds the two keys against each other in a `describe` with no title (each of
  *  e2e/accessibility.e2e.ts's blocks is one), one inside it, and a title that holds a newline. Its
- *  reporter writes each row as `rowOf` builds it, so the keys held there are the ones `preprocess`
- *  places by.
+ *  reporter writes each row as `rowOf` builds it, so the keys held there are the ones
+ *  `preprocess` places by.
  *
  *  The listings of a selection run one after the other, and the two selections side by side, so
  *  the file holds at most two at once: a listing of the full config is a `node` of about 300 to
@@ -275,40 +275,38 @@ test("a project another names as a dependency or teardown is a setup project, an
 const rowKey = (row: Pick<Row, "project" | "file" | "title">) =>
   `${row.project} › ${row.file} › ${row.title}`;
 
-/** One selection of `config` listed whole, with the units the reporter places it in
- *  (`fixtures/unit-keys.reporter.ts`), and then each of its legs through the reporter, one
- *  listing after another. */
+/** One selection of `config` listed whole, with the units `preprocess` would place its rows in
+ *  (`fixtures/units.reporter.ts`), and then each of its legs through the reporter, one listing
+ *  after another. */
 async function listedLegs(config: string, selection: readonly string[]) {
-  const output = mkdtempSync(join(tmpdir(), "unit-keys-"));
-  let units: Unit[];
-  let whole: Listing;
+  const output = mkdtempSync(join(tmpdir(), "shard-units-"));
   try {
-    const keys = join(output, "units.json");
-    whole = await listing(import.meta.url, config, { UNIT_KEYS_OUTPUT: keys }, selection, [
-      "./e2e/__tests__/fixtures/unit-keys.reporter.ts",
+    const unitsFile = join(output, "units.json");
+    const whole = await listing(import.meta.url, config, { UNITS_OUTPUT: unitsFile }, selection, [
+      "./e2e/__tests__/fixtures/units.reporter.ts",
     ]);
-    units = JSON.parse(readFileSync(keys, "utf8")) as Unit[];
+    const units = JSON.parse(readFileSync(unitsFile, "utf8")) as Unit[];
+    const sharded: Listing[] = [];
+    for (let leg = 1; leg <= legs; leg += 1) {
+      sharded.push(
+        await listing(
+          import.meta.url,
+          config,
+          {},
+          [...selection, `--shard=${leg}/${legs}`],
+          ["./e2e/shard-reporter.ts"]
+        )
+      );
+    }
+    return { sharded, units, whole };
   } finally {
     rmSync(output, { force: true, recursive: true });
   }
-  const sharded: Listing[] = [];
-  for (let leg = 1; leg <= legs; leg += 1) {
-    sharded.push(
-      await listing(
-        import.meta.url,
-        config,
-        {},
-        [...selection, `--shard=${leg}/${legs}`],
-        ["./e2e/shard-reporter.ts"]
-      )
-    );
-  }
-  return { sharded, units, whole };
 }
 
-/** Each leg's rows as listed, and by `rowKey`, sorted; the faults of the legs against the whole
- *  listing, which a partition of it has none of; and the units the reporter places it in. */
-function legsOf(listed: { sharded: readonly Listing[]; units: readonly Unit[]; whole: Listing }) {
+/** Each leg's rows as listed, and by `rowKey`, sorted; and the faults of the legs against the
+ *  whole listing, which a partition of it has none of. */
+function legsOf(listed: { sharded: readonly Listing[]; whole: Listing }) {
   const whole = rowsOfListing(listed.whole);
   const selection = whole.map(rowKey);
   const legRows = listed.sharded.map((leg) => rowsOfListing(leg));
@@ -316,7 +314,7 @@ function legsOf(listed: { sharded: readonly Listing[]; units: readonly Unit[]; w
   const faults = legRowFaults(
     perLeg.map((ran, index) => ({ leg: `shard-${index + 1}`, ran, selection }))
   );
-  return { faults, legRows, perLeg, units: listed.units, whole };
+  return { faults, legRows, perLeg, whole };
 }
 
 /** Both selections start here, before any test, and run side by side; the fixture tests list
@@ -336,11 +334,14 @@ for (const [name, listed] of Object.entries(selections)) {
   test(
     `the ${legs} legs of ${name} hold each of its rows once, each leg the rows the placement gives it`,
     async () => {
-      const { faults, perLeg, units, whole } = legsOf(await listed);
+      const { units } = await listed;
+      const { faults, perLeg, whole } = legsOf(await listed);
       expect(whole.length).toBeGreaterThan(0);
       // Every row on exactly one leg, the faults naming each row that is not.
       expect(faults, `the ${legs} legs of ${name} against its whole listing`).toEqual([]);
-      // The units the reporter places by hold each listed row once.
+      // The units hold every row of the listing once: most are a row of their own, and the rows
+      // of a `describe` Playwright runs in order in one worker are one (`groupOf`,
+      // e2e/shard-reporter.ts), whose shapes the fixture config below holds.
       expect(
         units.flatMap((unit) => unit.rows.map(rowKey)).sort(),
         `the units of ${name} against its whole listing`
@@ -460,14 +461,15 @@ test(
         ["./e2e/__tests__/fixtures/row-keys.reporter.ts"]
       );
       const listedRows = rowsOfListing(listed);
-      // The listing keeps a `describe` with no title as a suite titled "", as a merged report does
-      // (`rowTimes`, e2e/tools/shard-weights.ts), so a row inside one starts with the separator.
+      // A `describe` with no title is no part of a row's title, in the listing as in a merged
+      // report (`rowTimes`, e2e/tools/shard-weights.ts), so a row inside one keeps the title it
+      // would have outside it.
       expect(listedRows.map((row) => row.title)).toEqual([
         "a top-level row",
         "a row of\ntwo lines",
         `a titled describe${titleSeparator}a row in a titled describe`,
-        `${titleSeparator}a row in an untitled describe`,
-        `${titleSeparator}a titled describe in an untitled one${titleSeparator}a row two describes down`,
+        "a row in an untitled describe",
+        `a titled describe in an untitled one${titleSeparator}a row two describes down`,
       ]);
       const reported = JSON.parse(readFileSync(keys, "utf8")) as Pick<
         Row,
