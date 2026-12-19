@@ -3,7 +3,8 @@ body: |-
   Dispatch's server writes each request's access line as one JSON object with a `severity`
   (`logging.NewCloudHandler`), so Cloud Logging stores it as a structured entry at INFO rather than
   at ERROR. A writer of its own puts the line on stderr off the request's path: a log pipe that
-  blocks delays no request, and `envoy_dispatch_access_lines_total` counts each line written,
+  blocks holds no request on its access line, while the server's other lines on stderr are still
+  written synchronously, and `envoy_dispatch_access_lines_total` counts each line written,
   dropped, failed or abandoned at shutdown, each outcome served at 0 from the first scrape. Every
   reader of the line in this repository takes the JSON form and the text form.
   `/metrics` gains the series a ten-times load needs: each SQL statement's time by the module and

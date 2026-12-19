@@ -283,7 +283,8 @@ func (state *startupState) serve() {
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	// The access line is encoded on its request's goroutine and written to stderr by a writer of
 	// its own (accesslog.Lines), installed before the server serves, so a log pipe that stops
-	// taking lines delays no request: a line the queue has no room for is dropped and counted.
+	// taking lines holds no request on its access line: a line the queue has no room for is
+	// dropped and counted. The server's other lines on stderr are still written synchronously.
 	// serveUntilStopped closes it in its last step, before the final metrics lines; the defers
 	// close it again on any other way out, which returns at once where that step has run.
 	accessLines := accesslog.NewLines(os.Stderr, met, accessLineCap, accessByteCap)

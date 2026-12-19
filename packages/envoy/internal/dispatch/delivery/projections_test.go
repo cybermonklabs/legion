@@ -150,6 +150,10 @@ func TestEveryWebhookProjectionWriteIsTimed(t *testing.T) {
 	edited["action"] = "edited"
 	outside := maps.Clone(merged)
 	outside["number"], outside["url"] = "44", "https://github.com/acme/widgets/pull/44"
+	approval := map[string]string{
+		"kind": "review", "action": "submitted", "repo": "acme/widgets", "number": "7", "head_sha": "d7", "author": "alice",
+		"review_id": "12", "state": "approved", "commit_id": "d7", "submitted_at": "2026-01-01T00:00:00Z",
+	}
 
 	wantAdded := func(name string, envelope *contracts.Envelope, stored bool, want map[projectionSample]float64) {
 		t.Helper()
@@ -199,11 +203,11 @@ func TestEveryWebhookProjectionWriteIsTimed(t *testing.T) {
 		}, map[projectionSample]float64{{"push", projectionClosedHeadsUnread}: 1}},
 		// The window takes acme/widgets from here on: a pull request of it is a window fact too,
 		// which the rows above leave out so each names its own writes. An approving review is a
-		// window fact and a row of the window's journal, each its own commit.
-		{"a review", func() { intake.windowRepos = []string{"acme/widgets"} }, true, map[string]string{
-			"kind": "review", "action": "submitted", "repo": "acme/widgets", "number": "7", "head_sha": "d7", "author": "alice",
-			"review_id": "12", "state": "approved", "commit_id": "d7", "submitted_at": "2026-01-01T00:00:00Z",
-		}, map[projectionSample]float64{{"review", projectionWindowFacts}: 1, {"review", projectionWindowEvents}: 1}},
+		// window fact and a row of the window's journal, each its own commit. The same review
+		// delivered again stamps the facts again, and the journal, which holds its row, writes none.
+		{"a review", func() { intake.windowRepos = []string{"acme/widgets"} }, true, approval,
+			map[projectionSample]float64{{"review", projectionWindowFacts}: 1, {"review", projectionWindowEvents}: 1}},
+		{"the same review again", nil, true, approval, map[projectionSample]float64{{"review", projectionWindowFacts}: 1}},
 		{"a review of a repository the window does not take", nil, true, map[string]string{
 			"kind": "review", "action": "submitted", "repo": "other/repo", "number": "7", "head_sha": "d7", "author": "alice",
 			"review_id": "13", "state": "approved", "commit_id": "d7", "submitted_at": "2026-01-01T00:00:00Z",

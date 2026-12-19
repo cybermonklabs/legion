@@ -324,7 +324,8 @@
 // or none. resource is the budget GitHub's X-RateLimit-Resource named (core, graphql, search or
 // any other), or none where the answer named none or there was no answer. caller is the caller
 // kind the rate reading's own counts use. status_class is 2xx, 3xx, 4xx, 5xx, or error for a call
-// that got no answer.
+// that got no answer. The GitHub calls by installation that GitHub charges are sum by
+// (installation) (envoy_dispatch_github_requests_total{status_class!="error"}).
 //
 // envoy_dispatch_github_request_seconds{resource, caller} is the seconds from each call to its
 // answer's headers or its error, in buckets up to 20 s, githubapp.RequestTimeout, the client's own
@@ -382,14 +383,16 @@
 // type="issue.created".
 //
 // envoy_dispatch_outbox_send_seconds{destination} is the time from an event's commit to the
-// bus's answer to each send of it, by destination (owner_topic, session, role_forward,
-// role_kept); its _count is the outbox's sends by destination. A send whose commit stamp has not
-// come within 60 s is observed in +Inf. envoy_dispatch_outbox_events_published_total counts each
+// bus's answer to each send of it that reached its destination, by destination (owner_topic,
+// session, role_forward, role_kept); a send that failed is not observed, so its _count is the
+// outbox's sends that reached each destination. A send whose commit stamp has not come within
+// 60 s is observed in +Inf. envoy_dispatch_outbox_events_published_total counts each
 // event the outbox closed, once, at the statement that set its published_at.
 //
 // envoy_dispatch_webhook_projection_seconds{event, projection} is the time from the listener's
 // store of a GitHub webhook in its stream to the commit of each write the delivery intake made of
-// it that committed something: event is the envelope's kind, projection the write
+// it that committed something: event is the envelope's kind (pr, workflow, push, review, checks or
+// merge_group, and other for any other kind), projection the write
 // (delivery.WebhookProjectionMetric).
 //
 // envoy_dispatch_room_round_trip_seconds{outcome} is the server's part of an editor's round trip
@@ -414,9 +417,6 @@
 // written, dropped (the queue was full or closed), failed (the output's write failed) and
 // abandoned (still queued, or in a write that had not returned, when the shutdown's bound ran
 // out).
-//
-// The GitHub calls by installation that GitHub charges are sum by (installation)
-// (envoy_dispatch_github_requests_total{status_class!="error"}).
 //
 // The process serves metrics before the dashboard router. Anyone who can reach the HTTP port can
 // read them.

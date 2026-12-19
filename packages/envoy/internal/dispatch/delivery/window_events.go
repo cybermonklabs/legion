@@ -80,8 +80,7 @@ type windowEvent struct {
 //     the bot's and the window's own, where the settlement's head is the open pull request's head
 //     the window's facts hold (check_run, windowCheckRunEvents).
 //
-// A row the journal holds is not written again (writeWindowEvent). Each row it stores commits on
-// its own, and is one sample of the webhook's projection time (window_events).
+// A row the journal holds is not written again (writeWindowEvent).
 func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp.Client, ci CIRecords, repos []string, p map[string]string, fields map[string]json.RawMessage, formerBase string) error {
 	repo, ok := windowRepoOf(repos, p["repo"])
 	if !ok {
@@ -103,12 +102,8 @@ func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp
 		journal, err = windowMainPush(ctx, pool, e)
 	}
 	for _, event := range journal {
-		wrote, writeErr := writeWindowEvent(ctx, pool, repo, event)
-		if writeErr != nil {
+		if writeErr := writeWindowEvent(ctx, pool, repo, event); writeErr != nil {
 			return errors.Join(err, writeErr)
-		}
-		if wrote {
-			projectionCommitted(ctx, projectionWindowEvents, time.Now())
 		}
 	}
 	return err
@@ -372,8 +367,9 @@ func windowRunsCompleted(ctx context.Context, ci CIRecords, repo, number, head s
 // only where no row of its identity (kind, pull request, head and source_id) is held. So is a
 // check run whatever its time: each settlement of a head names its latest runs again, and a run
 // journalled at the time written, while its record could not be read, is no second event once a
-// later settlement reads its completed_at. It answers whether it stored the row.
-func writeWindowEvent(ctx context.Context, pool *store.Pool, repo string, event windowEvent) (bool, error) {
+// later settlement reads its completed_at. Each row it stores commits on its own, and is one sample
+// of the webhook's projection time (window_events).
+func writeWindowEvent(ctx context.Context, pool *store.Pool, repo string, event windowEvent) error {
 	tag, err := pool.Exec(ctx, `
 		with stamp as materialized (select clock_timestamp() as at)
 		insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
@@ -383,5 +379,9 @@ func writeWindowEvent(ctx context.Context, pool *store.Pool, repo string, event 
 			where e.repo = $1 and e.source = 'github' and e.kind = $4 and e.number = $2 and e.head = $3 and e.source_id = $5))
 		on conflict do nothing`,
 		repo, event.number, event.head, event.kind, event.id, event.at, event.at == nil || event.kind == "check_run")
-	return tag.RowsAffected() > 0, err
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	projectionCommitted(ctx, projectionWindowEvents, time.Now())
+	return nil
 }
