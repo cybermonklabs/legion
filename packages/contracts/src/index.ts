@@ -29,6 +29,7 @@ export * from "./envoy-native-records";
 export * from "./envoy-native-subjects";
 export * from "./envoy-session";
 export * from "./github-addresses";
+export * from "./github-payload.generated";
 export * from "./github-repository-names";
 export * from "./going";
 export * from "./legion-handoff";
