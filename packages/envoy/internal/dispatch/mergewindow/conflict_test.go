@@ -139,8 +139,9 @@ func TestConflictWorkerMatchesTheScript(t *testing.T) {
 }
 
 // TestForwardMergeOnly reads both carry rules from the HTTP worker. ForwardMergeOnly accepts
-// only clean base merges with their clean trees. BaseMergesOnly also accepts conflict resolutions,
-// in either parent order, but not ordinary edits, edited clean merges or octopus merges.
+// only clean base merges with their clean trees. BaseMergesOnly accepts every two-parent base
+// merge, in either parent order, whatever tree it records: a conflict resolution and a merge that
+// adds an edit too, but not ordinary edits or octopus merges.
 // Each successful answer also lists its conflict merges, including when an ordinary commit
 // prevents carry or From is not an ancestor of To. Repeating a range reuses each merge's verdict.
 // Asked at the head of a stacked layer's lower layer, a merge of that layer is judged as a merge
@@ -188,7 +189,7 @@ func TestForwardMergeOnly(t *testing.T) {
 	// hold the resolution; and, with the base as the first parent, a clean merge of main and a
 	// merge of main that resolved a conflict.
 	wantMerges := [][]string{{}, {}, {}, {}, {}, {resolved}, {edited}, {octopus}, {resolved}, {resolved}, {resolved}, {}, {resolvedBaseFirst}}
-	wantBase := []bool{true, false, false, false, false, true, false, false, false, false, false, true, true}
+	wantBase := []bool{true, false, false, false, false, true, true, false, false, false, false, true, true}
 	if len(r.Answers) != len(pairs) {
 		t.Fatalf("got %d answers, want %d", len(r.Answers), len(pairs))
 	}

@@ -23,8 +23,9 @@ import (
 )
 
 // TestApprovalCarry reads real Git proofs through the HTTP worker. Only base merges carry a
-// standing review to a new head, including conflict resolutions and either parent order.
-// Every required check still has to pass at that head.
+// standing review to a new head, in either parent order and whatever tree each records: a clean
+// merge, a conflict resolution, or a merge that adds an edit. An ordinary commit and a merge of
+// three parents carry none. Every required check still has to pass at that head.
 func TestApprovalCarry(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -55,7 +56,7 @@ func TestApprovalCarry(t *testing.T) {
 		{"approval of a resolution carries", suffix, resolved, "", true},
 		{"approval at the resolution", resolved, resolved, "", true},
 		{"ordinary edit", ordinary, apart, "", false},
-		{"edited clean merge", edited, apart, "", false},
+		{"merge of main with an edit carries", edited, apart, "", true},
 		{"octopus merge", octopus, apart, "", false},
 		{"nonancestor approval", clean, same, "", false},
 		{"clean merge with running required check", clean, apart, "running", false},

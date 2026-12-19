@@ -32,8 +32,9 @@ func queuedAndRead(pr PullRequest) bool {
 //
 // In review mode a reviews fact that was not read then answers Unread. An approval counts only
 // with a ready Approval.Proof: the evaluator proves that every commit since it merges the base,
-// including merges that resolved conflicts. The pull request is ready since the earliest of
-// those standing approvals that a record dates (Approval.At).
+// whatever tree each such merge records, a conflict's resolution or another edit included. The
+// pull request is ready since the earliest of those standing approvals that a record dates
+// (Approval.At).
 //
 // In check mode approval is only the approval check's run by its App at Head, concluded success
 // (PullRequest.ApprovalCheck), and the pull request is ready since that run completed. Reviews

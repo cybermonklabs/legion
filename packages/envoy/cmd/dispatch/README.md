@@ -848,14 +848,14 @@ Its checks then count as in review mode, but for the approval check itself, whic
 A pull request in the merge queue stays ready by its place there in both modes.
 
 The conflict worker returns both `forward_merge_only` and `base_merges_only` for each approval-to-head range.
-The former still accepts only clean base merges with their clean trees; the latter also accepts conflict-resolving base merges.
+The former still accepts only clean base merges with their clean trees; the latter accepts every two-parent base merge whatever tree it records: a clean merge, a conflict resolution, or a merge that adds another edit.
 The window carries an approval when either field is true, so a worker built before `base_merges_only` was added still proves clean carry during a rolling release.
 The worker's `conflict_merges` list keeps its existing meaning, but review-mode carry no longer reads it.
 An unanswered pair leaves only the approvals that need it unread; an approval at the head needs no worker proof.
 
 A base merge is a merge of the pull request's own base branch.
 For a layer of a stack, that branch is the head branch of the one open pull request of the repository below it, and the evaluator asks the conflict worker about the layer's merges at that pull request's head.
-So a merge of the lower layer into the layer carries an approval whether it merges cleanly or resolves a conflict, and its line says `approved at <sha7>, carried across merges of <its base branch>`.
+So a merge of the lower layer into the layer carries an approval whatever tree it records, and its line says `approved at <sha7>, carried across merges of <its base branch>`.
 Where no open pull request has that head branch, the head of the base is not known, and an approval that needs the merges since an earlier commit is not ready: the verdict says `not ready: the head of base branch <ref> is not known` until the pull request is retargeted or such a pull request opens.
 An approval at the head needs no such read and still counts.
 

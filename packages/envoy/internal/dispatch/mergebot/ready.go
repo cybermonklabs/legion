@@ -92,7 +92,8 @@ type Readiness struct {
 //     no success (the strict-success output of delivery.windowCheckResults).
 //   - Its issue's acceptance and before_merge results were read (LeftOutFactIssueResults). Every
 //     applicable acceptance:owner step passed at this head or one whose suffix is proved to
-//     contain only clean base merges (LeftOutIssueAcceptanceNotPassed otherwise).
+//     contain only merges of the base, whatever tree each records
+//     (LeftOutIssueAcceptanceNotPassed otherwise).
 //     No plan or no such step requires none.
 //     The before_merge checks pass at this head (LeftOutIssueResultsNotPassed).
 func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, defaultBranch, repo string, approval mergewindow.ApprovalCheck) Readiness {

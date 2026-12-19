@@ -8,6 +8,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -115,6 +118,57 @@ func TestTheMergeBotCarriesAcceptanceAcrossOnlyAMergeOfTheBase(t *testing.T) {
 	h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, mergewindowtest.Repo)
 	r.base = base
 	requireAcceptanceReadiness(t, r, head, true)
+}
+
+// TestTheMergeBotCarriesAcceptanceAcrossAMergeOfTheBaseWhateverItRecords carries the owner's
+// acceptance at the accepted head, p11, to a two-parent merge of the base into it whose tree no
+// clean re-merge of its parents writes: one that resolves a conflict at s5, which p11 and the base
+// both edit, and one that adds a file neither parent has. The worker lists each such merge as a
+// conflict merge and does not answer it forward-merge-only.
+func TestTheMergeBotCarriesAcceptanceAcrossAMergeOfTheBaseWhateverItRecords(t *testing.T) {
+	t.Parallel()
+	// s.txt as testdata/origin.sh writes it, with line 5 replaced: p11 sets it to "s5 priority".
+	s5 := func(line string) string { return "s1\ns2\ns3\ns4\n" + line + "\ns6\ns7\ns8\ns9\n" }
+	for _, row := range []struct {
+		name string
+		// base is what the base's new commit writes over main. The merge writes merged over the
+		// accepted head or, with overClean, over the clean merge of the base into it.
+		base, merged map[string]string
+		overClean    bool
+	}{
+		{"a merge that resolves a conflict", map[string]string{"s.txt": s5("s5 base")}, map[string]string{"s.txt": s5("s5 base and priority")}, false},
+		{"a merge that adds a file neither parent has", map[string]string{"base.txt": "a base change\n"}, map[string]string{"edit.txt": "an edit the merge adds\n"}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, h := newAcceptanceGateRig(t, true)
+			accepted := h.Origin.SHA("p11")
+			passOwnerAcceptance(t, r, accepted)
+			work := h.Origin.Clone(t)
+			base := h.Origin.Commit(t, work, h.Origin.SHA("main"), "advance the base", row.base)
+			h.Origin.Git(t, work, "checkout", "--quiet", "--detach", accepted)
+			if row.overClean {
+				h.Origin.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", base)
+			}
+			for name, content := range row.merged {
+				if err := os.WriteFile(filepath.Join(work, name), []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.Origin.Git(t, work, "add", "-A")
+			head := h.Origin.Git(t, work, "commit-tree", "-m", "merge the base", "-p", accepted, "-p", base, h.Origin.Git(t, work, "write-tree"))
+			h.Origin.Push(t, work, head)
+			proof, err := h.Evaluator.Worker.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: r.repo, Base: base,
+				Pairs: []conflicts.ForwardMergePair{{From: accepted, To: head}}})
+			if err != nil || len(proof.Answers) != 1 || proof.Answers[0].ForwardMergeOnly || !slices.Equal(proof.Answers[0].ConflictMerges, []string{head}) {
+				t.Fatalf("the worker's answer for %s..%s: %+v, error %v; want %s listed as a conflict merge, not forward-merge-only", accepted, head, proof, err, head)
+			}
+			writeHead(t, r.served.deps.Store, mergewindowtest.Repo, 70, head, "open", r.issue)
+			h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, mergewindowtest.Repo)
+			r.base = base
+			requireAcceptanceReadiness(t, r, head, true)
+		})
+	}
 }
 
 func TestTheMergeBotDoesNotHoldAnIssueWithNoAcceptanceStep(t *testing.T) {

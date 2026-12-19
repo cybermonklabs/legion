@@ -901,7 +901,8 @@ func BaseHeads(s Snapshot) map[string]string {
 // carry obtains immutable Git proofs from the worker memo and clones the loader's approval slices
 // before applying derived Proof fields. It asks each pull request's pairs at the head of its own
 // base branch (BaseHeads), one call for each base, and asks nothing where the snapshot knows no
-// base head (proveBaseUnknown). A worker built before BaseMergesOnly was added still proves clean
+// base head (proveBaseUnknown). BaseMergesOnly carries an approval across merges of the base
+// whatever tree each records; a worker built before BaseMergesOnly was added still proves clean
 // carry through ForwardMergeOnly. With no base the worker is asked nothing and the pass is
 // complete, as before the first repository read.
 //
@@ -1009,7 +1010,8 @@ func (e *Evaluator) carry(workerCtx context.Context, end time.Time, repo, token 
 }
 
 // proveApprovals carries an approval at Head directly, or across a suffix consisting only of
-// base merges. ForwardMergeOnly preserves clean carry from a worker built before BaseMergesOnly.
+// base merges, whatever tree each records: a conflict's resolution or another edit carries too.
+// ForwardMergeOnly preserves clean carry from a worker built before BaseMergesOnly.
 func proveApprovals(p *PullRequest, answers map[conflicts.ForwardMergePair]conflicts.ForwardMergeAnswer) {
 	for i, a := range p.Approvals {
 		proof := Readiness{Ready: true}
