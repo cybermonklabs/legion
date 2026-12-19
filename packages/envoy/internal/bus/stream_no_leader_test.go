@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -70,15 +69,6 @@ func startMeetingNoLeader(t *testing.T, cluster *testnats.Cluster, forcing noLea
 	answering := testnats.Connect(t, cluster.Servers[member].URL())
 	t.Cleanup(answering.Close)
 	refused := make(chan struct{})
-	var subs []*nats.Subscription
-	var stop sync.Once
-	stopAnswering := func() {
-		stop.Do(func() {
-			for _, sub := range subs {
-				_ = sub.Unsubscribe()
-			}
-		})
-	}
 	read, err := answering.Subscribe("$JS.API.STREAM.INFO."+Stream, func(msg *nats.Msg) { _ = msg.Respond(forcing.read) })
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +85,6 @@ func startMeetingNoLeader(t *testing.T, cluster *testnats.Cluster, forcing noLea
 	if err != nil {
 		t.Fatal(err)
 	}
-	subs = []*nats.Subscription{read, refuse}
 	if err := answering.Flush(); err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +113,8 @@ func startMeetingNoLeader(t *testing.T, cluster *testnats.Cluster, forcing noLea
 		}
 		return "no send of it yet", false
 	})
-	stopAnswering()
+	_ = read.Unsubscribe()
+	_ = refuse.Unsubscribe()
 	if result.client != nil || result.err != nil {
 		select {
 		case <-refused:
@@ -154,7 +144,9 @@ func startMeetingNoLeader(t *testing.T, cluster *testnats.Cluster, forcing noLea
 }
 
 // startOnClusterAfterNoLeader is startOnCluster through a cluster whose leader answers only after
-// the start's create drew the answer that JetStream has none (startMeetingNoLeader, atCreate).
+// the start's create drew the answer that JetStream has none (startMeetingNoLeader, atCreate). A
+// row takes it in place of startOnCluster to put its start through that answer, as the forced run
+// of stream_replicas_test.go's raise row does, which this PR's body reports as its control.
 func startOnClusterAfterNoLeader(t *testing.T, cluster *testnats.Cluster, options ...ConnectOption) *Client {
 	t.Helper()
 	client, err := startMeetingNoLeader(t, cluster, atCreate, true, options...)

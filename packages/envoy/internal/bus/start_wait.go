@@ -189,36 +189,40 @@ func awaitApplied[T any](ctx context.Context, logger *slog.Logger, what, waiting
 
 func sentAgain[T any](ctx context.Context, logger *slog.Logger, request string, send func() (T, error)) (T, error) {
 	var last T
-	var lastErr, leaderless error
-	for sends := 1; ; sends++ {
+	var lastErr, noLeaderAnswer error
+	unansweredSends := 0
+	for {
 		answer, answered, err := Bounded(ctx, nil, send)
 		if !answered {
-			return last, unansweredUntil(sends-1, lastErr, leaderless, context.Cause(ctx))
+			return last, sentAgainEnded(unansweredSends, lastErr, noLeaderAnswer, context.Cause(ctx))
 		}
-		if noLeader(err) {
-			if leaderless == nil {
-				logger.Warn("envoy nats stream request answered that JetStream has no leader yet; sending it again",
-					slog.String("request", request), slog.String("error", err.Error()),
-					slog.String("retry_in", noLeaderInterval.String()))
+		interval := bucketAppliedInterval
+		switch {
+		case noLeader(err):
+			if noLeaderAnswer == nil {
+				warnNoLeader(logger, request, err)
 			}
-			sends--
-			leaderless = err
-			if ended := pause(ctx, noLeaderInterval); ended != nil {
-				return last, unansweredUntil(sends, lastErr, leaderless, ended)
-			}
-			continue
-		}
-		if !unanswered(err) {
+			noLeaderAnswer = err
+			interval = noLeaderInterval
+		case unanswered(err):
+			unansweredSends++
+			last, lastErr = answer, err
+			logger.Warn("envoy nats stream request unanswered; sending it again",
+				slog.String("request", request), slog.Int("sent", unansweredSends), slog.String("error", err.Error()))
+			awaitReconnect(ctx, readLimitOf(ctx).clock, err)
+		default:
 			return answer, err
 		}
-		last, lastErr = answer, err
-		logger.Warn("envoy nats stream request unanswered; sending it again",
-			slog.String("request", request), slog.Int("sent", sends), slog.String("error", err.Error()))
-		awaitReconnect(ctx, readLimitOf(ctx).clock, err)
-		if ended := pause(ctx, bucketAppliedInterval); ended != nil {
-			return last, unansweredUntil(sends, lastErr, leaderless, ended)
+		if ended := pause(ctx, interval); ended != nil {
+			return last, sentAgainEnded(unansweredSends, lastErr, noLeaderAnswer, ended)
 		}
 	}
+}
+
+func warnNoLeader(logger *slog.Logger, request string, err error) {
+	logger.Warn("envoy nats stream request answered that JetStream has no leader yet; sending it again",
+		slog.String("request", request), slog.String("error", err.Error()),
+		slog.String("retry_in", noLeaderInterval.String()))
 }
 
 func noLeader(err error) bool {
@@ -239,12 +243,12 @@ func awaitReconnect(ctx context.Context, clk clock.Clock, err error) {
 	Reconnected(waitCtx, err)
 }
 
-func unansweredUntil(sends int, last, leaderless, ended error) error {
+func sentAgainEnded(sends int, last, noLeaderAnswer, ended error) error {
 	switch {
-	case leaderless != nil && last == nil:
-		return fmt.Errorf("a send drew the answer that JetStream had no leader, and the wait then ended: %w: %w", leaderless, ended)
-	case leaderless != nil:
-		return fmt.Errorf("%d sends drew no answer and a send drew the answer that JetStream had no leader before the wait ended: %w: %w: %w", sends, last, leaderless, ended)
+	case noLeaderAnswer != nil && last == nil:
+		return fmt.Errorf("a send drew the answer that JetStream had no leader, and the wait then ended: %w: %w", noLeaderAnswer, ended)
+	case noLeaderAnswer != nil:
+		return fmt.Errorf("%d sends drew no answer and a send drew the answer that JetStream had no leader before the wait ended: %w: %w: %w", sends, last, noLeaderAnswer, ended)
 	case last == nil:
 		return fmt.Errorf("no send answered when the wait ended: %w", ended)
 	}

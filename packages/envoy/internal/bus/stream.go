@@ -1355,7 +1355,7 @@ type streamUpdate struct {
 func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.StreamInfo, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {
 	name := info.Config.Name
 	result := streamUpdate{from: info}
-	leaderless := false
+	noLeaderLogged := false
 	for overlaps := 0; ; {
 		update, write := change(result.from)
 		if !write {
@@ -1371,12 +1371,10 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 		case overlapRefused(err):
 			overlaps++
 		case noLeader(err):
-			if !leaderless {
-				logger.Warn("envoy nats stream request answered that JetStream has no leader yet; sending it again",
-					slog.String("request", name+" STREAM.UPDATE"), slog.String("error", err.Error()),
-					slog.String("retry_in", noLeaderInterval.String()))
+			if !noLeaderLogged {
+				warnNoLeader(logger, name+" STREAM.UPDATE", err)
 			}
-			leaderless = true
+			noLeaderLogged = true
 			interval = noLeaderInterval
 		case !unanswered(err):
 			return result, err
