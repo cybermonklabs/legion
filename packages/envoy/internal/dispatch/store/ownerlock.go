@@ -947,12 +947,13 @@ func waitForOwnerRow(ctx context.Context, conn *pgxpool.Conn, name string, row o
 			}
 			bound = min(bound, left)
 		}
-		tx, err := BeginTry(ctx, conn, name, RowTryBound, strconv.FormatInt(StatementTimeout(bound).Milliseconds(), 10))
-		if err == nil {
-			lock := &pgx.Batch{}
-			lock.Queue(row.statement, row.keys)
-			err = EndTry(ctx, tx, false, conn.SendBatch(ctx, lock).Close())
+		batch := &pgx.Batch{}
+		batch.Queue(RowTryBound, strconv.FormatInt(StatementTimeout(bound).Milliseconds(), 10))
+		if name != "" {
+			batch.Queue(sessionLockTryName, name)
 		}
+		batch.Queue(row.statement, row.keys)
+		err := conn.SendBatch(ctx, batch).Close()
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
