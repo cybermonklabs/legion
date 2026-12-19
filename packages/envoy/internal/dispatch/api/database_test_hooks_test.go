@@ -6,11 +6,13 @@ import (
 	"time"
 )
 
-// The forget hook drops what the process kept from the database by its ids and counts: the list
-// answers (here an issue's comments and its activity feed) and the comment lists. The browser
-// harness restores a block's seeded rows in place, under the same ids and counts, so without it a
-// row would be served what the server kept for the row before. The control is the read before the
-// hook, which is answered from the kept bytes, so the check after it can fail.
+// The forget hook's local action (hookForgetDatabase) drops what the process kept from the
+// database by its ids and counts: the list answers (here an issue's comments and its activity
+// feed) and the comment lists. The browser harness restores a block's seeded rows in place, under
+// the same ids and counts, so without it a row would be served what the server kept for the row
+// before. The control is the read before the hook, which is answered from the kept bytes, so the
+// check after it can fail. The fan-out to every process, and the pools it leaves alone, are
+// TestTheForgetHookReadsAgainOnBothProcessesAndKeepsTheirConnections (cmd/dispatch).
 func TestForgetDropsTheAnswersKeptFromTheDatabase(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
@@ -38,8 +40,8 @@ func TestForgetDropsTheAnswersKeptFromTheDatabase(t *testing.T) {
 		t.Fatal("before the hook, the comment lists kept no list, so their forgetting shows nothing")
 	}
 
-	if answer := dispatchRequest(t, handler, http.MethodPost, "/api/v1/database/_test/forget", nil, "alice"); answer.Code != http.StatusOK {
-		t.Fatalf("POST /api/v1/database/_test/forget answered %d %s, want 200", answer.Code, answer.Body)
+	if status, body := served.runTestHook(t.Context(), testHookCall{Hook: hookForgetDatabase}); status != http.StatusOK {
+		t.Fatalf("the forget hook answered %d %s, want 200", status, body)
 	}
 
 	if kept := keptLists(); kept != 0 {
