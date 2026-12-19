@@ -14,13 +14,13 @@ const (
 
 // RegisterNotificationDropped registers on registry the process's one count of the messages its
 // readers of Dispatch's, GitHub's and the Legion state lane refused by the lane rule
-// (laneaccept.Notification), envoy_notification_dropped_total{reader,reason}, and answers it. A nil
+// (laneaccept.Notification), laneaccept.DroppedMetric{reader,reason}, and answers it. A nil
 // registry registers nothing and answers nil, which counts nothing (metrics.Counter.Add).
 func RegisterNotificationDropped(registry *metrics.Registry) *metrics.Counter {
 	if registry == nil {
 		return nil
 	}
-	return registry.NewCounter("envoy_notification_dropped_total",
+	return registry.NewCounter(laneaccept.DroppedMetric,
 		"Messages a reader of Dispatch's, GitHub's or the Legion state lane acknowledged without applying, since the lane's publisher did not publish them, by reader and reason")
 }
 

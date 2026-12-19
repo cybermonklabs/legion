@@ -49,6 +49,11 @@ const (
 	Subject Reason = "subject"
 )
 
+// DroppedMetric is the counter every Go reader of these lanes counts a refused message on, labelled
+// reader and reason (a Reason other than OK). Dispatch and the listener each register it once on
+// their process's registry.
+const DroppedMetric = "envoy_notification_dropped_total"
+
 // directGetHeaders are the headers nats-server adds to a direct get's answer and no publish of a
 // lane carries.
 var directGetHeaders = [...]string{"Nats-Stream", "Nats-Sequence", "Nats-Subject", "Nats-Time-Stamp"}
