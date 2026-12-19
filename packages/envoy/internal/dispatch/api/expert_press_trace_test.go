@@ -81,7 +81,11 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// is a BeforeCommit step) opens one graph transaction in its first graph batch (store's
 	// graphOpenStatement, no round trip of its own), and its commit path sends the tail after the
 	// mark as one batch: the head update, the flush and the seal, so the graph transaction adds
-	// four statements and one round trip to each (store's trackedTx.sendCommitTail).
+	// four statements and one round trip to each (store's trackedTx.sendCommitTail). The keyed send
+	// also settles its attempt in a transaction of its own (settleDeliveryAttempt), a graph
+	// transaction too, which its receipt batch opens; that transaction takes the request's mark as
+	// a BeforeCommit step as well, so its tail too goes after the mark as one batch: four
+	// statements and one round trip more.
 	// The ask GET reads its inbound count and its parts' ids in one batch, after the setting that
 	// takes the count's generic plan (attachAskReadFields).
 	// The comment list read once the writes changed it builds from the list its cold read kept: the
@@ -94,7 +98,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressKeptComments:      8,
 		"cookie-post-answer":         39,
 		"cookie-post-comment":        38,
-		expertPressSendName:          36,
+		expertPressSendName:          44,
 		expertPressBlockAnswer:       53,
 		expertPressBlockAnswerChange: 58,
 		expertPressAskReply:          40,
@@ -106,7 +110,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressKeptComments:      8,
 		"cookie-post-answer":         12,
 		"cookie-post-comment":        11,
-		expertPressSendName:          21,
+		expertPressSendName:          23,
 		expertPressBlockAnswer:       17,
 		expertPressBlockAnswerChange: 21,
 		expertPressAskReply:          12,
