@@ -328,9 +328,9 @@ test(
   rowLimit("short", "short")
 );
 
-// The `shims` group, run as "Check module rules" runs it (`bun run census:structure --group shims`
-// in `packages/dispatch`), over a repository each row writes and stages: the group reads the
-// tracked TypeScript files of the two packages, so a row can stage a file, or leave one
+// The `shims` group, run as the census_structure target runs it (`bun run census:structure
+// --group shims` in `packages/dispatch`), over a repository each row writes and stages: the group
+// reads the tracked TypeScript files of the two packages, so a row can stage a file, or leave one
 // untracked, between two runs.
 
 const git = hostTool("git");

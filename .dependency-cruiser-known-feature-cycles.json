@@ -1098,5 +1098,45 @@
     "from": "writes",
     "to": "threads",
     "owner": "INFRA-7732"
+  },
+  {
+    "from": "artifacts",
+    "to": "kept-edits",
+    "owner": "INFRA-7732"
+  },
+  {
+    "from": "delivery",
+    "to": "conversation",
+    "owner": "INFRA-7732"
+  },
+  {
+    "from": "doc",
+    "to": "kept-edits",
+    "owner": "INFRA-7732"
+  },
+  {
+    "from": "document",
+    "to": "kept-edits",
+    "owner": "INFRA-7732"
+  },
+  {
+    "from": "kept-edits",
+    "to": "refs",
+    "owner": "INFRA-7732"
+  },
+  {
+    "from": "kept-edits",
+    "to": "shell",
+    "owner": "INFRA-7732"
+  },
+  {
+    "from": "priorities",
+    "to": "conversation",
+    "owner": "INFRA-7732"
+  },
+  {
+    "from": "threads",
+    "to": "conversation",
+    "owner": "INFRA-7732"
   }
 ]

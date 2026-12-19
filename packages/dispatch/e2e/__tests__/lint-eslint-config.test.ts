@@ -1,5 +1,4 @@
-/** The scope of `packages/dispatch/eslint.config.js` and the runner `web/scripts/lint-eslint.ts`
- *  (INFRA-7727's R2).
+/** The scope of `packages/dispatch/eslint.config.js` and the runner `web/scripts/lint-eslint.ts`.
  *
  *  The configuration rows read the rules ESLint gives a file, as `eslint --print-config` prints
  *  them: a rule's level is a number array, `[2]` error and `[0]` off, and the complexity rule is
@@ -147,7 +146,7 @@ async function rulesOfEach(
  *  flat set at error, `exhaustive-deps` among them, but `rules-of-hooks`, which Biome holds, and
  *  `incompatible-library` off; the switch rule at error; and the complexity rule at 15. */
 async function webRules(): Promise<Record<string, unknown>> {
-  // Loaded here, not at the top of the file: the package is a devDependency INFRA-7727 adds, and a
+  // Loaded here, not at the top of the file: the package is a devDependency of this package, and a
   // missing one must fail the two rows that read it, not every row of the file at its load.
   const { default: reactHooks } = await import("eslint-plugin-react-hooks");
   const recommended = Object.keys(reactHooks.configs.flat.recommended.rules);

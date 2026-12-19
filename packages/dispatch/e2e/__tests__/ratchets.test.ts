@@ -1,4 +1,4 @@
-/** The `ratchets` command, `web/scripts/ratchets/ratchets.ts` (INFRA-7726's R5 and its D9), over
+/** The `ratchets` command, `web/scripts/ratchets/ratchets.ts`, over
  *  fixture repositories and fixture readers.
  *
  *  Each row makes a repository of its own (`ratchet-repository.ts`) whose base commit holds

@@ -1,5 +1,5 @@
 /**
- * INFRA-7727 (R4): the reader of `packages/dispatch/eslint-suppressions.json` for the `ratchets`
+ * The reader of `packages/dispatch/eslint-suppressions.json` for the `ratchets`
  * command (`../ratchets.ts`), which runs each file of this directory over a pull request's base
  * and head.
  *

@@ -1,5 +1,5 @@
 /**
- * INFRA-7727 (R2 and R4): the ESLint half of the package's `lint` script.
+ * The ESLint half of the package's `lint:code` script.
  *
  * `bun packages/dispatch/web/scripts/lint-eslint.ts [--root <dir>] [--suppress-all | --prune-suppressions]`
  * lints the tree at `<dir>`, this checkout's root by default. It starts the tree's ESLint at the

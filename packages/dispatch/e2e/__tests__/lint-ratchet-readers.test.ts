@@ -1,6 +1,6 @@
-/** INFRA-7727's two baselines and what reads them: the length file's generator,
- *  `web/scripts/biome-lengths.ts`, and the two readers it adds to the `ratchets` command,
- *  `web/scripts/ratchets/readers/biome-lengths.ts` and `eslint-suppressions.ts` (R4).
+/** The two lint baselines and what reads them: the length file's generator,
+ *  `web/scripts/biome-lengths.ts`, and the two readers of the `ratchets` command,
+ *  `web/scripts/ratchets/readers/biome-lengths.ts` and `eslint-suppressions.ts`.
  *
  *  A reader reads its file under the tree it is given. Each row writes that file into a tree of its
  *  own, which never is the working directory: this file runs in `packages/dispatch`, where the

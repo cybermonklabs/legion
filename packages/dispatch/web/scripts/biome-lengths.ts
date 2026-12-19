@@ -1,5 +1,5 @@
 /**
- * INFRA-7727 (R1 and R4): writes `packages/dispatch/biome-lengths.json`, the baseline of Biome's
+ * Writes `packages/dispatch/biome-lengths.json`, the baseline of Biome's
  * `style/noExcessiveLinesPerFile` over `packages/dispatch` and `packages/proof-editor`.
  *
  * `bun packages/dispatch/web/scripts/biome-lengths.ts [--root <dir>] [--caps-only]` writes the file

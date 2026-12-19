@@ -13,18 +13,6 @@
   },
   {
     "type": "dependency",
-    "from": "packages/dispatch/web/src/features/inbox/Inbox.tsx",
-    "to": "packages/dispatch/web/src/app-route-paths.ts",
-    "unresolvedTo": "../../app-route-paths",
-    "dependencyTypes": ["local", "import"],
-    "rule": {
-      "name": "app-shell-on-top",
-      "severity": "error"
-    },
-    "owner": "INFRA-7732"
-  },
-  {
-    "type": "dependency",
     "from": "packages/dispatch/web/src/features/refs/page-routes.ts",
     "to": "packages/dispatch/web/src/app-route-paths.ts",
     "unresolvedTo": "../../app-route-paths",
@@ -1127,12 +1115,34 @@
         "dependencyTypes": ["local", "type-only", "import"]
       },
       {
-        "name": "packages/proof-editor/src/markdown-writer-options.ts",
+        "name": "packages/proof-editor/src/hard-break-before-html.ts",
         "dependencyTypes": ["local", "import"]
-      },
+      }
+    ],
+    "owner": "INFRA-7732"
+  },
+  {
+    "type": "cycle",
+    "from": "packages/proof-editor/src/lib-headless.ts",
+    "to": "packages/proof-editor/src/hard-break-before-html.ts",
+    "unresolvedTo": "./hard-break-before-html.js",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "no-circular",
+      "severity": "error"
+    },
+    "cycle": [
       {
         "name": "packages/proof-editor/src/hard-break-before-html.ts",
         "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/proof-editor/src/remark-plugins.ts",
+        "dependencyTypes": ["local", "import"]
+      },
+      {
+        "name": "packages/proof-editor/src/lib-headless.ts",
+        "dependencyTypes": ["local", "type-only", "import"]
       }
     ],
     "owner": "INFRA-7732"
@@ -1188,6 +1198,30 @@
     "from": "packages/dispatch/web/src/api/corrected-post.ts",
     "to": "packages/dispatch/web/src/features/refs/post-marks.ts",
     "unresolvedTo": "../features/refs/post-marks",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7103"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/api/event-feed.ts",
+    "to": "packages/dispatch/web/src/features/refs/github-snippets.ts",
+    "unresolvedTo": "../features/refs/github-snippets",
+    "dependencyTypes": ["local", "import"],
+    "rule": {
+      "name": "shared-imports-no-feature",
+      "severity": "error"
+    },
+    "owner": "INFRA-7103"
+  },
+  {
+    "type": "dependency",
+    "from": "packages/dispatch/web/src/api/github-account.ts",
+    "to": "packages/dispatch/web/src/features/refs/github-snippets.ts",
+    "unresolvedTo": "../features/refs/github-snippets",
     "dependencyTypes": ["local", "import"],
     "rule": {
       "name": "shared-imports-no-feature",

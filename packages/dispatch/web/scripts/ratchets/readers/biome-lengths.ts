@@ -1,5 +1,5 @@
 /**
- * INFRA-7727 (R4): the reader of `packages/dispatch/biome-lengths.json` for the `ratchets` command
+ * The reader of `packages/dispatch/biome-lengths.json` for the `ratchets` command
  * (`../ratchets.ts`), which runs each file of this directory over a pull request's base and head.
  *
  * The file is the baseline `web/scripts/biome-lengths.ts` writes: the 400-line cap of every file

@@ -416,7 +416,7 @@ export function PageReadTogether({
 export function usePageReadsPending(pending: boolean): void {
   const together = useContext(PageReadsTogetherContext);
   useLayoutEffect(() => {
-    if (pending) return together?.pause();
+    return pending ? together?.pause() : undefined;
   }, [pending, together]);
 }
 

@@ -1,4 +1,4 @@
-/** The scope of the four Biome rules of INFRA-7727 (R1): `suspicious/noDeprecatedImports`,
+/** The scope of the package lint's four added Biome rules: `suspicious/noDeprecatedImports`,
  *  `correctness/noNestedComponentDefinitions` and `correctness/noUnusedFunctionParameters` at
  *  error over `packages/dispatch` and `packages/proof-editor`, and `style/noExcessiveLinesPerFile`
  *  at 400 lines for a production file and 1,000 for a test file, with a per-file ceiling from

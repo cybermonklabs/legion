@@ -1,7 +1,7 @@
 /**
- * The `ratchets` command (INFRA-7726's R5 and its D9, shared with INFRA-7727 by INFRA-7111's
- * decision): `bun run ratchets -- --base <ref>` in `packages/dispatch` holds each lint baseline of
- * the repository to what it holds at the commit `<ref>` names, so a baseline may only shrink.
+ * The `ratchets` command: `bun run ratchets -- --base <ref>` in `packages/dispatch` holds each lint
+ * baseline of the repository to what it holds at the commit `<ref>` names, so a baseline may only
+ * shrink.
  *
  * A reader is each `*.ts` file directly in `packages/dispatch/web/scripts/ratchets/readers/` of the
  * head, loaded by its path in name order, whose default export is a `RatchetReader`: a name, and
