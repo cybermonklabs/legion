@@ -197,8 +197,12 @@ func (s *server) getReferenceRowCountV2(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, referencedByIssueMissing(listing))
 		return
 	}
-	count, err := s.diagSplitCount(ctx, who, listing)
-	if err != nil {
+	var count int
+	if err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
+		var err error
+		count, err = refs.ReferencedByCount(ctx, tx, who, listing)
+		return err
+	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

@@ -47,6 +47,10 @@ func DiagExplain(ctx context.Context, tx pgx.Tx, who model.Actor, query Referenc
 	if err != nil {
 		return "", err
 	}
+	noViewer, noViewerArgs, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue, counted: query.counted()})
+	if err != nil {
+		return "", err
+	}
 	statements := []struct {
 		name string
 		sql  string
@@ -56,6 +60,8 @@ func DiagExplain(ctx context.Context, tx pgx.Tx, who model.Actor, query Referenc
 		{"check-outer", outer, dropMode(outerArgs)},
 		{"check-inner", check, dropMode(checkArgs)},
 		{"count", count, dropMode(countArgs)},
+		{"count-noviewer", noViewer, dropMode(noViewerArgs)},
+		{"count-parallel", "/*parallel*/" + count, dropMode(countArgs)},
 		{"count-block", strings.Replace(count, "where true", "where true and other_kind = 'block'", 1), dropMode(countArgs)},
 		{"count-comment-block", strings.Replace(count, "where true", "where true and other_kind = 'comment_block'", 1), dropMode(countArgs)},
 		{"count-rest", strings.Replace(count, "where true", "where true and other_kind not in ('block', 'comment_block')", 1), dropMode(countArgs)},
@@ -104,6 +110,14 @@ func diagExplainWith(ctx context.Context, tx pgx.Tx, statement string, args []an
 	defer sp.Rollback(context.WithoutCancel(ctx))
 	if _, err := sp.Exec(ctx, "set local plan_cache_mode = "+mode); err != nil {
 		return "", err
+	}
+	if strings.HasPrefix(statement, "/*parallel*/") {
+		for _, setting := range []string{"set local max_parallel_workers_per_gather = 4", "set local parallel_setup_cost = 0",
+			"set local parallel_tuple_cost = 0", "set local min_parallel_index_scan_size = 0", "set local min_parallel_table_scan_size = 0"} {
+			if _, err := sp.Exec(ctx, setting); err != nil {
+				return "", err
+			}
+		}
 	}
 	conn := sp.Conn()
 	name := "diag_explain_plan"
