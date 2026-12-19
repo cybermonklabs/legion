@@ -4,7 +4,7 @@
 `scored-job.sh` runs owner-walk, owner-cases, separate-pod, controller-p0, forward-only or forward-owner in a build Job.
 
 Every command of `rig.sh` runs on the Bun release the repository's `.bun-version` pins, and starts each Bun by that binary's path.
-Before any command starts anything, its top asks the first `bun` on `PATH` for its release and the binary it runs (`pinned_bun`, `scripts/e2e/lib/rig.sh`), and refuses another release, a `bun` that cannot run, with that run's own stderr, and a binary that is no absolute executable, each by name.
+Its top reads `rig-world.json` with `jq`, checks and makes the work directory and sources its libraries, and then, before the command starts anything, asks the first `bun` on `PATH` for its release and the binary it runs (`pinned_bun`, whose entry in [`scripts/e2e/docs/lib/rig.md`](../../../../scripts/e2e/docs/lib/rig.md#librigsh) names what it refuses).
 Put the pinned release first on `PATH`.
 
 Owner-walk's `capture-scored` records canonical plan tasks beside each document's versions in `captured.json`.
