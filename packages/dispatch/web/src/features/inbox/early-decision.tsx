@@ -40,7 +40,6 @@ import {
   samePlacedBlock,
 } from "../doc/ask-block-footer";
 import { askBlockFacts, servedAskOfBlock } from "../doc/typed-block-drawing";
-import { tagHolders } from "../refs/MarkdownBody";
 import { loadedEngine } from "../refs/markdown-engine";
 import type { DocumentOwner as ProjectDocument } from "../refs/routes";
 import { hasPendingAskThreadInvalidation } from "./ask-thread-freshness";
@@ -164,7 +163,6 @@ export function BlockContent({ node }: { node: ProseMirrorNode }): ReactNode {
       serializer: engine.serializer,
     });
     const blocks = [...(drawn.querySelector("[data-proof-block-content]")?.childNodes ?? [])];
-    for (const block of blocks) tagHolders(block, identifier);
     element.replaceChildren(...blocks);
   }, [identifier, node]);
   return (
