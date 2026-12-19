@@ -170,6 +170,37 @@ func TestAPassedTasksCloseEndsNoHold(t *testing.T) {
 	}
 }
 
+// The loader computes PassedHeadOnMain at the task's passed head (WF-OM1), so the end of a hold as
+// work on main, which writes the head on main as the passed head, keeps the fact only where that
+// head is the passed head it was computed at, as a pass at a new head does (the copy's applyOnMain).
+// Task a holds its completion at h2, and a person merged its passed head h0 to main outside its own
+// pull request. That pull request merged to main at h1 ends the hold at passed head h1, which the
+// loader never read, so the fact falls. The control: the pull request closed without merging ends
+// the hold at h0, the head on main the fact was computed at, where it stays.
+func TestAHoldEndedOnMainKeepsTheOnMainFactOnlyAtItsHead(t *testing.T) {
+	t.Parallel()
+	start := with(held(), func(s *State) { s.Tasks[0].PassedHead, s.Tasks[0].PassedHeadOnMain = "h0", true })
+	toMain := heldPullRequest("h1")
+	toMain.State = PullRequestMerged
+	closed := heldPullRequest("h1")
+	closed.State = PullRequestClosed
+	for _, c := range []struct {
+		name   string
+		pr     PullRequest
+		head   string
+		onMain bool
+	}{
+		{"merged to main at h1", toMain, "h1", false},
+		{"closed without merging", closed, "h0", true},
+	} {
+		got, _ := Step(start, pullRequestAt(300, c.pr, true, true))
+		if a := got.Tasks[0]; a.At != 3 || a.PassedHead != c.head || a.PassedHeadOnMain != c.onMain {
+			t.Errorf("%s, task a is at %d with passed head %q and PassedHeadOnMain %v; want it at 3, its passed head %s, PassedHeadOnMain %v",
+				c.name, a.At, a.PassedHead, a.PassedHeadOnMain, c.head, c.onMain)
+		}
+	}
+}
+
 // heldPullRequest is task a's pull request #42, open at head on the issue's own branch, whose
 // working copy is the issue's.
 func heldPullRequest(head string) PullRequest {
