@@ -13,6 +13,7 @@ go_library(
 
 go_test(
     name = "projectowners_test",
+    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
     srcs = [
         "main_test.go",
         "project_owners_test.go",
@@ -24,7 +25,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )

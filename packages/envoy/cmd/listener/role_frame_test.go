@@ -253,7 +253,7 @@ func TestTheRelaysFirstReadOfAFrameMakesNoAllocationForEachKey(t *testing.T) {
 		judge func(t *testing.T, data []byte)
 	}{
 		{"a frame that is no role message, which the relay sends", contracts.AgentTopicPrefix + "ses_many_keys", func(t *testing.T, data []byte) {
-			if taken, _ := relays.takeOverFrame(ctx, "ses_many_keys", bus.SessionMessage{Data: data}); taken {
+			if taken := relays.takeOverFrame(ctx, "ses_many_keys", bus.SessionMessage{Data: data}); taken.handled {
 				t.Fatal("the relay took a frame that is no role message")
 			}
 		}},
@@ -283,6 +283,8 @@ func TestACopiedRoleMessageCarriesEveryFieldAmongManyKeys(t *testing.T) {
 	t.Parallel()
 	expires, kept := int64(1795191372979), int64(1795191371999)
 	want := contracts.Envelope{
+		// A format above 1 waits for a newer reader, so the copy must keep it as written.
+		Format:            2,
 		EventID:           "evt-every-field",
 		Source:            "agent",
 		SourceEventID:     "src-every-field",
@@ -306,7 +308,7 @@ func TestACopiedRoleMessageCarriesEveryFieldAmongManyKeys(t *testing.T) {
 	}
 	fields := reflect.ValueOf(want)
 	for i := range fields.NumField() {
-		if fields.Field(i).IsZero() {
+		if fields.Field(i).IsZero() && fields.Field(i).Type().Size() != 0 {
 			t.Fatalf("the envelope's field %s is not set; set it, so the copy is held to carry it", fields.Type().Field(i).Name)
 		}
 	}

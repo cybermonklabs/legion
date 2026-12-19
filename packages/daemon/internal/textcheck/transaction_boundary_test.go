@@ -4,16 +4,17 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/importer"
 	"go/token"
 	"go/types"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
-	"golang.org/x/tools/go/packages"
+
+	"github.com/sjawhar/legion/daemon/internal/testtypes"
 )
 
 // The transaction boundary of the daemon: every transaction, every connection taken from a pool
@@ -104,17 +105,18 @@ var excludedPackages = map[string]string{
 	"internal/ompsessions": "one connection, and no second one to read an outcome on",
 }
 
-// linkedPackages lists the module's packages that the binary links: `go list -deps ./cmd/legion`,
-// run in dir, kept to the module's own import paths.
-func linkedPackages(dir string) ([]string, error) {
-	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", "./cmd/legion")
-	list.Dir = dir
-	out, err := list.Output()
+// legionPath is the import path of the legion binary, the guard's whole program.
+const legionPath = modulePath + "/cmd/legion"
+
+// linkedPackages lists the module's packages that the binary links: cmd/legion's dependencies
+// (testtypes.Dependencies), kept to the module's own import paths.
+func linkedPackages() ([]string, error) {
+	paths, err := testtypes.Dependencies(legionPath)
 	if err != nil {
-		return nil, fmt.Errorf("go list -deps ./cmd/legion: %w", err)
+		return nil, err
 	}
 	var own []string
-	for _, path := range strings.Fields(string(out)) {
+	for _, path := range paths {
 		if strings.HasPrefix(path, modulePath+"/") {
 			own = append(own, path)
 		}
@@ -122,38 +124,39 @@ func linkedPackages(dir string) ([]string, error) {
 	return own, nil
 }
 
+// loadLinked type-checks the packages from their source (testtypes.CheckPackages), against the
+// compiled types of everything else cmd/legion imports.
+func loadLinked(fset *token.FileSet, sources []testtypes.Source) ([]*testtypes.Package, error) {
+	compiled, err := testtypes.CompiledDependencies(legionPath)
+	if err != nil {
+		return nil, err
+	}
+	return testtypes.CheckPackages(fset, importer.ForCompiler(fset, "gc", compiled), sources)
+}
+
 // boundaryLines is the transaction-boundary guard over the module at dir. It reads
-// linkedPackages first, and on its own, then loads exactly those patterns and compares the two. It
-// returns the guard's result lines, or an error that starts with UNKNOWN when that list is empty
-// or the load falls short of it. It returns that error before it walks any call.
+// linkedPackages first, and on its own, then type-checks exactly those packages (loadLinked) and
+// compares the two. It returns the guard's result lines, or an error that starts with UNKNOWN
+// when that list is empty or the check falls short of it. It returns that error before it walks
+// any call.
 func boundaryLines(dir string) ([]string, error) {
-	expected, err := linkedPackages(dir)
+	expected, err := linkedPackages()
 	if err != nil {
 		return nil, fmt.Errorf("UNKNOWN: %w", err)
 	}
 	if len(expected) == 0 {
-		return nil, errors.New("UNKNOWN: go list named no package of the module")
+		return nil, errors.New("UNKNOWN: the dependencies of cmd/legion name no package of the module")
 	}
-	cfg := &packages.Config{
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
-		Dir:  dir,
+	sources := make([]testtypes.Source, 0, len(expected))
+	for _, path := range expected {
+		sources = append(sources, testtypes.Source{Path: path, Dir: filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(path, modulePath+"/")))})
 	}
-	loaded, err := packages.Load(cfg, expected...)
-	errored := 0
-	for _, pkg := range loaded {
-		if len(pkg.Errors) > 0 {
-			errored++
-		}
-	}
-	if err != nil || errored > 0 || len(loaded) < len(expected) {
-		summary := fmt.Sprintf("UNKNOWN: loaded %d of %d packages, %d with errors", len(loaded), len(expected), errored)
+	fset := token.NewFileSet()
+	loaded, err := loadLinked(fset, sources)
+	if err != nil || len(loaded) < len(expected) {
+		summary := fmt.Sprintf("UNKNOWN: loaded %d of %d packages", len(loaded), len(expected))
 		if err != nil {
 			summary += ": " + err.Error()
-		}
-		for _, pkg := range loaded {
-			for _, loadErr := range pkg.Errors {
-				summary += "\n  " + loadErr.Error()
-			}
 		}
 		return nil, errors.New(summary)
 	}
@@ -170,12 +173,12 @@ func boundaryLines(dir string) ([]string, error) {
 	calls := map[allowanceKey][]string{}
 	var lines []string
 	for _, pkg := range loaded {
-		within := strings.TrimPrefix(pkg.PkgPath, modulePath+"/")
+		within := strings.TrimPrefix(pkg.Types.Path(), modulePath+"/")
 		if _, excluded := excludedPackages[within]; excluded {
 			continue
 		}
-		for _, file := range pkg.Syntax {
-			path := relativePath(dir, pkg.Fset.Position(file.Pos()).Filename)
+		for _, file := range pkg.Files {
+			path := relativePath(dir, fset.Position(file.Pos()).Filename)
 			for _, decl := range file.Decls {
 				function := declName(decl)
 				direct := directCallNames(decl)
@@ -184,27 +187,27 @@ func boundaryLines(dir string) ([]string, error) {
 					var at token.Pos
 					switch node := node.(type) {
 					case *ast.Ident:
-						rule, at = openerRule(pkg.TypesInfo, node), node.Pos()
-						if rule == "" && !direct[node] && sessionLockName(pkg.TypesInfo, node) {
+						rule, at = openerRule(pkg.Info, node), node.Pos()
+						if rule == "" && !direct[node] && sessionLockName(pkg.Info, node) {
 							rule = "R3"
 						}
 					case *ast.SelectorExpr:
-						rule, at = checkedRule(pkg.TypesInfo, node, tx, typed), node.Pos()
+						rule, at = checkedRule(pkg.Info, node, tx, typed), node.Pos()
 					case *ast.CallExpr:
-						rule, at = sessionLockRule(pkg.TypesInfo, node, tx), node.Pos()
+						rule, at = sessionLockRule(pkg.Info, node, tx), node.Pos()
 					}
 					if rule == "" {
 						return true
 					}
 					key := allowanceKey{pkg: within, function: function, rule: rule}
 					calls[key] = append(calls[key], fmt.Sprintf("%s:%d %s in %s.%s", path,
-						pkg.Fset.Position(at).Line, rule, pkg.Name, function))
+						fset.Position(at).Line, rule, pkg.Types.Name(), function))
 					return true
 				})
 				key := allowanceKey{pkg: within, function: function, rule: "R4"}
-				for _, at := range mixedContexts(pkg.TypesInfo, decl, named) {
+				for _, at := range mixedContexts(pkg.Info, decl, named) {
 					calls[key] = append(calls[key], fmt.Sprintf("%s:%d R4 in %s.%s", path,
-						pkg.Fset.Position(at).Line, pkg.Name, function))
+						fset.Position(at).Line, pkg.Types.Name(), function))
 				}
 			}
 		}
@@ -235,7 +238,7 @@ type allowanceKey struct {
 
 // pgxTx is pgx's Tx interface, read from the type information of a loaded package that imports
 // pgx.
-func pgxTx(loaded []*packages.Package) (*types.Interface, error) {
+func pgxTx(loaded []*testtypes.Package) (*types.Interface, error) {
 	for _, pkg := range loaded {
 		for _, imported := range pkg.Types.Imports() {
 			if imported.Path() != pgxPath {
@@ -251,9 +254,9 @@ func pgxTx(loaded []*packages.Package) (*types.Interface, error) {
 
 // typedTx is platform/pg's Tx, the typed transaction: each statement it sends is inside the
 // boundary, as one a pgx.Tx sends is.
-func typedTx(loaded []*packages.Package) (*types.Interface, error) {
+func typedTx(loaded []*testtypes.Package) (*types.Interface, error) {
 	for _, pkg := range loaded {
-		if obj := pkg.Types.Scope().Lookup("Tx"); pkg.PkgPath == typedPath && obj != nil {
+		if obj := pkg.Types.Scope().Lookup("Tx"); pkg.Types.Path() == typedPath && obj != nil {
 			if tx, ok := obj.Type().Underlying().(*types.Interface); ok {
 				return tx, nil
 			}
@@ -341,10 +344,10 @@ func calledFunction(info *types.Info, call *ast.CallExpr) string {
 // namedBodies is every function or method of a transaction body's type that the loaded code names
 // as a value rather than calling it: a named function given where a body goes, as
 // store.ReadOnly(ctx, pool, "read claims", readClaims) gives readClaims.
-func namedBodies(loaded []*packages.Package) map[*types.Func]bool {
+func namedBodies(loaded []*testtypes.Package) map[*types.Func]bool {
 	named := map[*types.Func]bool{}
 	for _, pkg := range loaded {
-		for _, file := range pkg.Syntax {
+		for _, file := range pkg.Files {
 			called := map[*ast.Ident]bool{}
 			ast.Inspect(file, func(node ast.Node) bool {
 				switch node := node.(type) {
@@ -356,7 +359,7 @@ func namedBodies(loaded []*packages.Package) map[*types.Func]bool {
 						called[fun.Sel] = true
 					}
 				case *ast.Ident:
-					function, ok := pkg.TypesInfo.Uses[node].(*types.Func)
+					function, ok := pkg.Info.Uses[node].(*types.Func)
 					if ok && !called[node] && isBodyType(function.Type()) {
 						named[function] = true
 					}

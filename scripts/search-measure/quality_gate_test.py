@@ -18,7 +18,7 @@ from quality_run import MODES, write_saved_run
 from quality_run_test import SearchHandler, write_rows
 from quality_score_test import answer
 from quality_set import REFERENCE_SET_ISSUE
-from quality_set_test import ISSUE, ITEM, agent, context, data, header
+from quality_set_test import ISSUE, ITEM, agent, context, data, header, sourced
 from score_set import main
 
 CHANGE = "ACME-100"
@@ -40,9 +40,10 @@ class DispatchFixture:
                        f"/api/v1/issues/{ISSUE}/artifacts": [
                            {"kind": "file", "slug": f"set-v{n}-jsonl-gz", "versions": [{"number": 1}]}
                            for n in (1, 2, 3)]}
+        later = {2: lambda row: dict(row, context=context()), 3: sourced}
         for version in (1, 2, 3):
             self.routes[f"/api/v1/issues/{ISSUE}/artifacts/set-v{version}-jsonl-gz/versions/1"] = data(
-                *(dict(row, context=context()) if version > 1 else row for row in rows),
+                *(later[version](row) if version > 1 else row for row in rows),
                 meta=header(version, frozen=version != 3))
 
     def get(self, path):

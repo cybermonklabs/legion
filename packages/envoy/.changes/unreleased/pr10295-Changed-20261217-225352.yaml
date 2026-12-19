@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  The merge window's readiness, which the merge bot shares, holds the pull_request rules of the
+  base: no writer's request for changes standing, as many approvals proven at the head as
+  `required_approving_review_count` requires, by distinct reviewers, and, under
+  `require_code_owner_review`, an approval by an owner of each owned file the pull request
+  changes, by the base's CODEOWNERS file (a named user; for a file a team owns, GitHub's review
+  decision `APPROVED` at the head). The window's complete pass records the rules in
+  `merge_window_repositories` and, for such a repository, reads the CODEOWNERS file at the base's
+  head and each pull request's changed files, which the refresh that confirms an approval also
+  reads; each read of a pull request records its review decision (migration `20261219115016`). A
+  file or file list it cannot read, review rules not yet read, and `require_last_push_approval`,
+  `required_review_thread_resolution` or `required_reviewers` turned on leave readiness unread; a
+  failed required check answers first. The head checks also leave out `Legion merge order`, the
+  window's check by its other name.
+time: 2026-12-17T22:53:52Z
+custom:
+  Issue: pr10295

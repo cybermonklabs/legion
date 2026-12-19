@@ -333,7 +333,16 @@ func (r *layoutCaptureRun) seed(number int, configured bool) claim.Token {
 		Title: "Claude plugin layout capture", Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 		HandedOver: true, Rank: "U"}
 	if err := seedTransact(r.ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := recordtest.WriteIssue(ctx, tx, records, member); err != nil {
+		// Every issue stands at implementing, the step its implementer works: a ready worker is given
+		// its task only on an open step of its role (workflow's readyStepOf), and an issue at admitted,
+		// where WriteIssue records a new issue, has none. An issue the operator resumes (A, C) is seeded
+		// there with no plan; a configured one (B, D) is written, given its plan and seeded there once
+		// the plan's task runs at step 1, before the engine starts its implementer.
+		if !configured {
+			if _, err := seedIssueAt(ctx, tx, records, member, phase.Implementing); err != nil {
+				return err
+			}
+		} else if err := recordtest.WriteIssue(ctx, tx, records, member); err != nil {
 			return err
 		}
 		if err := (&liveProof{records: records}).admit(ctx, tx, issue); err != nil || !configured {
@@ -358,8 +367,12 @@ func (r *layoutCaptureRun) seed(number int, configured bool) claim.Token {
 			record.NameAgents(nil, nil, nil, rows)); err != nil {
 			return err
 		}
+		seeded, err := seedIssueAt(ctx, tx, records, member, phase.Implementing)
+		if err != nil {
+			return err
+		}
 		engine := workflow.New(records, engineConfig(r.cfg, "", nil), r.log)
-		return startRoles(ctx, tx, records, engine, member, []claim.Role{claim.RoleImplementer})
+		return startRoles(ctx, tx, records, engine, seeded, []claim.Role{claim.RoleImplementer})
 	}); err != nil {
 		r.t.Fatalf("record issue %s: %v", issue, err)
 	}

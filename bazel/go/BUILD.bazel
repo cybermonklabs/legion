@@ -1,5 +1,7 @@
+load("@rules_go//go:def.bzl", "nogo")
 load("//bazel/sh:defs.bzl", "harness_test")
 load(":sdk_command.bzl", "go_sdk_command")
+load(":vet.bzl", "VET_ANALYZERS", "go_vet_suite_test")
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
@@ -28,11 +30,29 @@ exports_files(
     ],
 )
 
-# The macros check-image-trigger-paths.test.sh's fixtures link, the file the check reads its
-# context trees from beside bazel/tree-aggregates.sh.
+# The macros whose CONTEXT_EXCLUDED check-image-trigger-paths.test.sh reads.
 exports_files(
     ["defs.bzl"],
     visibility = ["//.github/scripts:__pkg__"],
+)
+
+# go vet's analyzers as nogo, which MODULE.bazel's go_sdk.nogo runs on each compile of a package of
+# the modules vet.bzl names.
+nogo(
+    name = "vet",
+    visibility = ["//visibility:public"],
+    deps = ["@org_golang_x_tools//go/analysis/passes/" + name for name in VET_ANALYZERS],
+)
+
+go_vet_suite_test(
+    name = "vet_suite_test",
+    data = ["//:bazel_pins"],
+)
+
+# The program of each go_vet's tag-set check (vet.bzl), in the packages that declare one.
+exports_files(
+    ["vet-tag-sets.sh"],
+    visibility = ["//packages:__subpackages__"],
 )
 
 # The runner of the public test of a tagged or checked Go wrapper (defs.bzl), in every package
@@ -42,12 +62,34 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+# This repository's one Go module downloader (module_proxy.bzl), which dispatch_release_source
+# (packages/envoy/scripts/defs.bzl) runs over a release commit's tree as well.
+exports_files(
+    ["module-proxy.sh"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
+# module-proxy.sh's check of the module files around the download, with a stand-in go: in
+# workspace mode a changed go.mod, go.work or sums file refused, in released mode reported, and an
+# unchanged tree's pinned zip kept.
+harness_test(
+    name = "module_proxy_test",
+    size = "small",
+    src = "module-proxy.test.sh",
+    data = [
+        "module-proxy.sh",
+        "//bazel/tools:go-module-pinned.sh",
+    ],
+    tags = ["block-network"],
+)
+
 # wrapper.sh over a stand-in inner test, tagged-tests and checks: a tag's tests named before the
 # inner runs, a refusal, a check that passes and one that fails, an inner that fails, a check
 # that hangs past a deadline of 2 s under deadline.sh, a checked inner whose output after the
 # deadline's TERM is kept, and the seconds left of a deadline the inner reads as TEST_TIMEOUT.
 harness_test(
     name = "wrapper_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "wrapper.test.sh",
     data = [
         "wrapper.sh",
@@ -61,6 +103,7 @@ harness_test(
 # without GO_TEST_WRAP_TESTV=1 in and outside CI; and the calls it cannot judge.
 harness_test(
     name = "required_cases_check_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "required-cases-check.test.sh",
     data = ["required-cases-check.sh"],
 )

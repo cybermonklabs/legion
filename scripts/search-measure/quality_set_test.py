@@ -30,6 +30,8 @@ def header(version=1, frozen=True):
         meta["frozen_at"] = "2026-01-01T00:00:00Z"
     if version >= 2:
         meta.update(based_on={"version": 1}, note="Context added")
+    if version >= 3:
+        meta["judge_prompt_hash"] = "6288ad93f06f"
     return meta
 
 
@@ -68,3 +70,6 @@ def data(*rows, meta=None):
     return gzip.compress(json_lines({"meta": header() if meta is None else meta}, *rows))
 
 
+def sourced(row, asked_at="2026-12-01T10:00:00.250Z", source="transcript call session-one/call-one"):
+    """A row of set version 3 or later: version 2's row with its asking time and source."""
+    return {**row, "context": context(), "asked_at": asked_at, "source": source}

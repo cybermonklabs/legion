@@ -1078,7 +1078,7 @@ func TestTheInstallsRunOfTheCheckStartsThroughItsStarter(t *testing.T) {
 //
 // The fixtures under testdata/served-check-help/ were captured from the shared check's repository
 // at each tag a deployment pins (`leak-check-v15`, `leak-check-v21`, `leak-check-v33`,
-// `leak-check-v39` and `leak-check-v49`): `leak-check/public-leak-check.sh` and
+// `leak-check-v39`, `leak-check-v49` and `leak-check-v51`): `leak-check/public-leak-check.sh` and
 // `leak-check/public_leak_check.py` beside it were fetched at each tag with
 // `gh api "repos/<shared-check-repo>/contents/leak-check/<file>?ref=<tag>" -H "Accept: application/vnd.github.raw"`,
 // or exported with `git archive <tag> leak-check` (leak-check-v49), and run with
@@ -1087,7 +1087,9 @@ func TestTheInstallsRunOfTheCheckStartsThroughItsStarter(t *testing.T) {
 // each name, on one line, a machine of the check's owner and a script named after it, which this
 // public repository names nowhere: each fixture writes `example-devbox` for that machine's name in
 // both, and is otherwise the run's standard output byte for byte. leak-check-v49's launcher also
-// names `--build-bytecode-for -- DIR`, so its help is its own. leak-check-v40 has leak-check-v39's
+// names `--build-bytecode-for -- DIR`, so its help is its own. leak-check-v51's launcher names no
+// machine, and its header comments differ from leak-check-v49's, so its help is its own and its
+// fixture is the run's standard output byte for byte. leak-check-v40 has leak-check-v39's
 // public-leak-check.sh byte for byte, and its --help, run the same way, prints leak-check-v39's
 // standard output: the fixture of leak-check-v39 is also its help, so it has no row of its own.
 func TestTheServedChecksHelpIsReadFromItsStandardOutputAlone(t *testing.T) {
@@ -1096,7 +1098,7 @@ func TestTheServedChecksHelpIsReadFromItsStandardOutputAlone(t *testing.T) {
 		"* trace: starting public-leak-check.sh",
 		"> python3 -I public_leak_check.py --help",
 	)
-	for _, tag := range []string{"leak-check-v15", "leak-check-v21", "leak-check-v33", "leak-check-v39", "leak-check-v49"} {
+	for _, tag := range []string{"leak-check-v15", "leak-check-v21", "leak-check-v33", "leak-check-v39", "leak-check-v49", "leak-check-v51"} {
 		t.Run(tag+" on stdout with diagnostics on stderr", func(t *testing.T) {
 			usage, err := os.ReadFile(filepath.Join("testdata", "served-check-help", tag+".stdout"))
 			if err != nil {

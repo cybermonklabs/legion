@@ -3,6 +3,8 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { FakeNatsServer } from "./fake-nats-server"
 import { beforeTheGuard, collected, ROW_GUARD_MS, rowStarted } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -26,13 +28,19 @@ test("a hangup from the Claude process group deregisters the session before the 
   const broker = new FakeNatsServer()
   const calls: string[] = []
   const registered = Promise.withResolvers<void>()
+  // The stand-in listens at an address of its own, out of reach on Linux of a client of another
+  // test that still dials its port at 127.0.0.1, and refuses by name a POST body that is no JSON
+  // object before it records the request (`loopbackHost`, `readStandinBody`).
   const listener = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: async (request) => {
+      const read = await readStandinBody(request)
+      if (read.refusal !== undefined) return read.refusal
       const url = new URL(request.url)
       calls.push(`${request.method} ${url.pathname}`)
       if (request.method === "POST" && url.pathname === "/v1/interests/subscribe") {
-        const body = (await request.json()) as { session_id: string; topics: string[] }
+        const body = read.body as { session_id: string; topics: string[] }
         registered.resolve()
         return Response.json({
           session_id: body.session_id,
@@ -56,7 +64,7 @@ test("a hangup from the Claude process group deregisters the session before the 
       PATH: process.env["PATH"] ?? "",
       HOME: stateDirectory,
       ENVOY_NATS_URL: broker.url,
-      ENVOY_URL: `http://127.0.0.1:${listener.port}`,
+      ENVOY_URL: listener.url.origin,
       CLAUDE_CODE_SESSION_ID: "ses_hangup",
       CLAUDE_PLUGIN_DATA: stateDirectory,
       ...NO_TRANSPILER_CACHE,

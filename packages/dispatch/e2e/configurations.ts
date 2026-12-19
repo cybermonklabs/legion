@@ -213,9 +213,35 @@ export function duplicateRows<Row extends ListedRow>(
   return [...seen.values()].filter((duplicate) => duplicate.projects.length > 1);
 }
 
+/** A project of the stubbed layer: the engine it launches, the Playwright device it emulates
+ *  (`devices[device]` in e2e/playwright.config.ts), and the real-stack projects whose rows it
+ *  takes when a row moves to the stubbed layer, which are the projects of that engine and device.
+ *  `e2e/tools/row-diff.ts` refuses a move to a stub project that does not take the row's project,
+ *  so a moved row keeps its engine and its viewport. */
+export interface StubProject {
+  readonly device: "Desktop Chrome" | "Desktop Firefox" | "Desktop Safari" | "iPhone 13";
+  readonly engine: "chromium" | "firefox" | "webkit";
+  readonly takes: readonly string[];
+}
+
 /** The projects of the stubbed layer, which run a real browser against a recording of the API
- *  (`e2e/stub/`). The config and harness selection read this shared list. */
-export const stubProjectNames: readonly string[] = ["stub", "stub-phone", "stub-layout"];
+ *  (`e2e/stub/`). The config and harness selection read this shared table. `stub-webkit`,
+ *  `stub-webkit-iphone` and `stub-firefox` are the twins of `webkit`, `webkit-iphone` and
+ *  `firefox`; like the Chromium projects, each records and replays its own rows. */
+export const stubProjects: Readonly<Record<string, StubProject>> = {
+  stub: { device: "Desktop Chrome", engine: "chromium", takes: ["chromium"] },
+  "stub-phone": { device: "iPhone 13", engine: "chromium", takes: ["iphone"] },
+  "stub-layout": { device: "Desktop Chrome", engine: "chromium", takes: ["chromium"] },
+  "stub-webkit": { device: "Desktop Safari", engine: "webkit", takes: ["webkit"] },
+  "stub-webkit-iphone": { device: "iPhone 13", engine: "webkit", takes: ["webkit-iphone"] },
+  "stub-firefox": {
+    device: "Desktop Firefox",
+    engine: "firefox",
+    takes: ["firefox", "firefox-download-navigation"],
+  },
+};
+
+export const stubProjectNames: readonly string[] = Object.keys(stubProjects);
 
 /** The project that takes the ask card's 25 pictures (`ask-card-pictures.e2e.ts`,
  *  check e9277b51), and the variable the config writes for every worker where the command
@@ -349,6 +375,7 @@ export const clockSpecNames: readonly string[] = [
   "nested-directive",
   "priority-page-lab",
   "selection-in-view-cost",
+  "textarea-list-newline-timing",
 ];
 
 /** The files the wall-clock projects select, which is `chromium-alone`'s `testMatch` in
@@ -357,13 +384,13 @@ export const clockSpecNames: readonly string[] = [
  *  `clockSpecNames` rather than written a second time, so the two cannot drift apart. The
  *  `.e2e.ts` suffix is part of it, since `heavy-bodies.ts` and `heavy-bodies-page.ts` are
  *  modules those specs import and no project may select them as test files. */
-export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\\.ts`);
+export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\\.ts$`);
 
 /** View-switch measurements run on demand, never in the CI wall-clock lane. */
 export const viewAckTimingProjectNames: readonly string[] = ["chromium-view-ack-timing"];
 export const viewAckTimingSpecNames: readonly string[] = ["issue-page-view-ack"];
 export const viewAckTimingSpecPattern = new RegExp(
-  `(${viewAckTimingSpecNames.join("|")})\\.e2e\\.ts`
+  `(${viewAckTimingSpecNames.join("|")})\\.e2e\\.ts$`
 );
 const viewAckTimingStemPattern = new RegExp(`(?:${viewAckTimingSpecNames.join("|")})(?=\\.|:|$)`);
 
@@ -407,7 +434,7 @@ const busSpecNames: readonly string[] = ["answer-parties.bus"];
  *  row of such a file on a stack with no bus reads the fake listener's 409 and fails, so a default
  *  project that took one would fail it rather than skip it. */
 export const busSpecPattern = new RegExp(
-  `(${busSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts`
+  `(${busSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts$`
 );
 
 /** The complete nesting-layout specs, which `chromium-layout` alone runs, in the full lane's

@@ -6447,12 +6447,12 @@ func joinedReplaceText(service *Service, artifactID, markdown string, actor mode
 // joinedReplaceTextNaming is joinedReplaceText for a test that read the token itself: one
 // counting what a write reads, where this helper's own read would be one read more.
 func joinedReplaceTextNaming(service *Service, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error) {
-	var canonical string
+	var stored Stored
 	err := joinedWrite(service, func(ctx context.Context) (err error) {
-		canonical, err = service.ReplaceText(ctx, artifactID, markdown, actor, precondition)
+		stored, err = service.ReplaceText(ctx, artifactID, markdown, actor, precondition)
 		return err
 	})
-	return canonical, err
+	return stored.Markdown, err
 }
 
 // ownTextUpload is an upload of a document's own text with a line added, beside a browser's copy

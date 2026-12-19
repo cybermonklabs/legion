@@ -289,9 +289,10 @@ func fixtureCheckRuns(t *testing.T) map[uint64]map[string]any {
 // onto two pull requests at one commit with no time, completed in one and in progress in the
 // other, either way round and read in either order, is yes once; the two names of the listener's
 // rules fixture past 2,048 runes are found under the key the listener cut them to; a `ci_check`
-// padded with blanks is the run it names, and one of blanks alone is no check of CI's; and of two
+// padded with blanks is the run it names, and one of blanks alone is no check of CI's; of two
 // blocks that name one job, the one holding a recorded result is an ordinary check, decided by
-// that result, while the other is CI's.
+// that result, while the other is CI's; and a `ci_check` naming the merge bot's run or the merge
+// window's is an ordinary check, never proved by that run, beside a check of the same head that is.
 //
 // What the settle does with its marks in each case (the overflow settles them; a read that failed
 // deletes the marks it read and inserts a retry mark with failures 1, due 30 s on) is the
@@ -434,7 +435,15 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 				for _, id := range []uint64{130, 131} {
 					object := long[id]
 					object["head_sha"] = sha
-					observation, ok := contracts.GithubCIObservation("check_run", object, owner, repo, "50")
+					encoded, err := json.Marshal(object)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var run contracts.GithubCheckRun
+					if err := json.Unmarshal(encoded, &run); err != nil {
+						t.Fatalf("decode the fixture's run %d: %v", id, err)
+					}
+					observation, ok := contracts.GithubCIObservation(run, owner, repo, "50")
 					if !ok {
 						t.Fatalf("the fixture's run %d maps to no observation", id)
 					}
@@ -458,6 +467,19 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 			},
 			write: func(sha string) { r.webhook(owner, repo, 52, sha, "acme-unit", 520, "completed", "success", at) },
 			want:  map[string]ciStateWant{"k-recorded": {state: model.PassStandsNo, reason: model.PassSubjectReasonFail}, "k-sibling": yes}, settles: true},
+		row{name: "a ci_check naming the merge bot's run or the window's", prs: current(53),
+			checks: []displaymodel.CheckBlock{
+				stateCheckBlock("k3", "acme-unit"),
+				stateCheckBlock("k-bot", contracts.MergeBotCheck),
+				stateCheckBlock("k-window", contracts.MergeWindowCheck),
+			},
+			write: func(sha string) {
+				r.webhook(owner, repo, 53, sha, "acme-unit", 530, "completed", "success", at)
+				r.webhook(owner, repo, 53, sha, contracts.MergeBotCheck, 531, "completed", "success", at)
+				r.webhook(owner, repo, 53, sha, contracts.MergeWindowCheck, 532, "completed", "failure", at)
+			},
+			want: map[string]ciStateWant{"k3": yes, "k-bot": {state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult},
+				"k-window": {state: model.PassStandsNo, reason: model.PassSubjectReasonNoResult}}, settles: true},
 	)
 	// The reader of the row whose bus does not answer is bound on a connection closed before any
 	// row runs, so every read through it fails.
@@ -824,7 +846,7 @@ func (r *ciSettlementRig) runIntake(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	stop, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{r.ci.uri}, bus.WithName(name))
-	}, r.database.Pool, leases, r.served.deps.GitHub, r.served.deps.Events, nil, nil, r.served.deps.Attributor, nil, nil)
+	}, r.database.Pool, leases, r.served.deps.GitHub, r.served.deps.Events, nil, nil, r.served.deps.Attributor, nil, nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
@@ -1420,7 +1442,7 @@ func (r *ciRecordRig) settleRecord(owner, repo string, number int, sha string) {
 	if err != nil || !ok {
 		r.t.Fatalf("claim the settlement of %s/%s#%d = %t, %v; want it claimed", owner, repo, number, ok, err)
 	}
-	if marked, err := r.store.MarkSettled(key, claimed); err != nil || !marked {
+	if marked, err := r.store.MarkSettled(key, claimed, "", true); err != nil || !marked {
 		r.t.Fatalf("mark the settlement of %s/%s#%d = %t, %v; want it marked", owner, repo, number, marked, err)
 	}
 }
@@ -1904,7 +1926,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		for n := first; n < first+count; n++ {
 			sha := fmt.Sprintf("%040x", n)
 			before := rig.ci.revision("example-org", "refreshed", n, sha)
-			marked, err := rig.ci.store.MarkSettled(cistore.Key("example-org", "refreshed", strconv.Itoa(n), sha), claims[n])
+			marked, err := rig.ci.store.MarkSettled(cistore.Key("example-org", "refreshed", strconv.Itoa(n), sha), claims[n], "", true)
 			if err != nil || !marked {
 				t.Fatalf("mark the settlement of #%d = %t, %v; want it marked", n, marked, err)
 			}
@@ -2565,7 +2587,7 @@ func (r *ciSettlementRig) runWatchOnly(t *testing.T, url string) (clients func()
 			mu.Unlock()
 		}
 		return client, err
-	}, r.database.Pool, leases, nil, r.served.deps.Events, nil, nil, r.served.deps.Attributor, nil, nil)
+	}, r.database.Pool, leases, nil, r.served.deps.Events, nil, nil, r.served.deps.Attributor, nil, nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes with no GitHub App key: %v", err)

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -509,7 +510,7 @@ func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 		t.Fatalf("search after meaning timeout: degraded=%q results=%+v, want meaning_timeout and %s",
 			result.Degraded, result.Results, issue.Key)
 	}
-	if !strings.Contains(logged.String(), "SQLSTATE 57014") {
+	if !store.TextNamesSQLState(logged.String(), pgerrcode.QueryCanceled) {
 		t.Fatalf("search did not log the original PostgreSQL timeout: %s", logged.String())
 	}
 }
@@ -597,8 +598,8 @@ func TestASearchWhoseClientLeftIsNotATimeout(t *testing.T) {
 			"answered %d %s", answer.Code, answer.Body.String())
 	}
 	if answer.Code == http.StatusServiceUnavailable || strings.Contains(answer.Body.String(), "SEARCH_TIMEOUT") {
-		t.Fatalf("a search whose client had left when Postgres's 57014 came back answered %d %s, want no 503 "+
-			"SEARCH_TIMEOUT: nobody waited on the bound", answer.Code, answer.Body.String())
+		t.Fatalf("a search whose client had left when Postgres's %s came back answered %d %s, want no 503 "+
+			"SEARCH_TIMEOUT: nobody waited on the bound", pgerrcode.QueryCanceled, answer.Code, answer.Body.String())
 	}
 }
 
@@ -2114,8 +2115,9 @@ func TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinIts
 // statement while Postgres holds nothing of it. The keyword statement is held at its start
 // (statementTrace.holdStart) until message_blocks, which its page read names, is held
 // (holdKeywordStatements), and then waits on that lock, which is how the test sees in Postgres
-// that the hedge started it. The meaning answer is then let go. The bound is an hour, so no bound
-// ends either statement however long a loaded machine takes over these steps.
+// that the hedge started it. The meaning answer is then let go. The bound is an hour from before
+// the first search, so no bound ends either statement, the first search's or the keyword read its
+// hedge may leave running, however long a loaded machine takes over these steps.
 //
 // The control row is the same search on a server that leaves the losing keyword read running
 // (server.keepLosingKeywordRead): there the backend still waits on the lock once the search has
@@ -2132,8 +2134,9 @@ func TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsIts
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w := newHedgeWorld(t, 100*time.Millisecond)
-			w.served.keepLosingKeywordRead = row.keep
 			meaning, keyword := hedgeStatements()
+			endSearchStatementsAt(t, w.served, time.Hour)
+			logged := captureLog(t)
 			// The first search runs with the hedge off. On a loaded runner its meaning statement can
 			// run past the 100 ms hedge, and the control row leaves the keyword read that hedge starts
 			// running; that read's statement could then reach the start hold below in place of the
@@ -2141,11 +2144,24 @@ func TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsIts
 			// fallback (#10274's merge-group run 50303898259).
 			hedgeAfter := w.served.deps.SearchHedgeAfter
 			w.served.deps.SearchHedgeAfter = 0
+			// The first search can run past the hedge and so start a keyword read. That read is left
+			// running, and the test waits for the trace to show its keyword statement ended before it
+			// sets the holds below: a cancelled read can end before any statement of it is traced, and
+			// a keyword statement of it started after the holds would be the one they hold and read in
+			// place of the hedge's of the search under test. Past its keyword statement the read sends
+			// only its rollback, which neither hold catches.
+			w.served.keepLosingKeywordRead = true
+			healthyMark := len(w.trace.recorded())
 			healthy := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(t.Context(), "/api/v1/search", "q="+hedgeQuery))
 			requireSearchAnswered(t, healthy, "", w.issue)
 			w.served.deps.SearchHedgeAfter = hedgeAfter
-			endSearchStatementsAt(t, w.served, time.Hour)
-			logged := captureLog(t)
+			if searchFallbackOn(t, logged, 0) == searchFallbackKeywordCancelled {
+				testwait.Until(t, "the keyword statement of the read the first search's hedge started to end", func() ([]statementTraceEvent, bool) {
+					events := w.trace.recorded()[healthyMark:]
+					return events, statementTraceAt(events, keyword, true) >= 0
+				})
+			}
+			w.served.keepLosingKeywordRead = row.keep
 
 			answerHeld := w.trace.holdRollbackAfter(t, meaning)
 			startHeld := w.trace.holdStart(t, keyword)

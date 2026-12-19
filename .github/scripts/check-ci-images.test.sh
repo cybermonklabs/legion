@@ -53,7 +53,6 @@ fixture() {
     "$root/.github/pgvector-textsearch" "$root/.github/tar-build" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
     "$root/packages/daemon/docker" \
-    "$root/packages/daemon/internal/ompsessions" \
     "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
     "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
     "$root/scripts/e2e/lib" "$root/packages/dispatch/e2e" \
@@ -100,10 +99,13 @@ runs:
   using: composite
   steps:
     - shell: bash
-      run: |
-        image=$(sed -n "s/^const Image = \"\(.*\)\"$/\1/p" "$file")
-        docker pull "$image"
+      run: bash "$GITHUB_ACTION_PATH/pull.sh"
 YAML
+  cat > "$root/.github/actions/pull-test-images/pull.sh" <<'SH'
+#!/usr/bin/env bash
+image=$(sed -n "s/^const Image = \"\(.*\)\"$/\1/p" "$file")
+docker pull "$image"
+SH
   # A Dockerfile a `built:` row names. Every fixture holds it, because CI's reach names it
   # and the check fails on a reach file that is gone.
   cat > "$root/.github/docker/browser.Dockerfile" <<YAML
@@ -151,8 +153,7 @@ FROM $REGISTRY@$BUN_SLIM AS plugin
 RUN bun install
 YAML
   local go_file
-  for go_file in packages/daemon/internal/ompsessions/searchpath_test.go \
-    packages/envoy/internal/testnats/nats.go packages/envoy/internal/testpg/testpg.go \
+  for go_file in packages/envoy/internal/testnats/nats.go packages/envoy/internal/testpg/testpg.go \
     packages/envoy/internal/tests3/seaweedfs.go \
     tools/quality/internal/tools/shellcheck.go tools/quality/internal/tools/sqruff.go; do
     cat > "$root/$go_file" <<YAML
@@ -470,5 +471,19 @@ check "every line the proxy read in the clear is a CONNECT to ghcr.io:443" \
 check "no plain HEAD or GET reached the proxy" \
   "$(is "$(contains "$proxied" '^\(HEAD\|GET\) ')" false)"
 check "and no line names port 80" "$(is "$(contains "$proxied" ':80\([ /]\|$\)')" false)"
+
+echo "case: FROM scratch, the empty base, which pulls nothing"
+# Docker reserves the name scratch for an empty base: a stage FROM it fetches no image, so it is no
+# reference. merge-window.Dockerfile starts such a stage, which a build replaces with a named
+# context of the stage's name.
+root=$(fixture from-scratch)
+cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
+FROM scratch AS empty
+FROM $REGISTRY@$GOLANG AS build
+RUN go build ./...
+FROM build
+YAML
+run_check tree "$root"
+check "passes" "$(is "$status" 0)"
 
 summary "check-ci-images.sh"

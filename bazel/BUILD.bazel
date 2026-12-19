@@ -16,6 +16,34 @@ exports_files(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
+exports_files(
+    ["gazelle-diff.sh"],
+    visibility = ["//:__pkg__"],
+)
+
+# The rc files the root .bazelrc imports, one a concern, read by the selector's test of how a change
+# to one of them widens a pull request's selection.
+filegroup(
+    name = "rc",
+    srcs = glob(["rc/*.bazelrc"]),
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+# Job test-arm64: coverage-list.py's configuration reader over rc files alone
+# (coverage-list-rc.sh, which the harness sources).
+harness_test(
+    name = "coverage_list_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 74.3 s
+    src = "coverage-list.test.sh",
+    data = [
+        "bazel_patterns.py",
+        "coverage-list.py",
+        "coverage-list-rc.sh",
+        "//.github/scripts:leg_selection.py",
+        "//.github/scripts:test-lib.sh",
+    ],
+)
+
 # Job test-arm64: test-inventory.sh over a scratch checkout and a stand-in Bazel, which it calls
 # once, for one query of every rule with each select() flattened. The wrappers' inner tests (tag
 # ci-inner): a wrapper and its inner pass; an inner without manual, one tagged manual alone that a
@@ -33,6 +61,7 @@ exports_files(
 # holds the inputs through a filegroup and a rule's output passes.
 harness_test(
     name = "test_inventory_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 57.6 s
     src = "test-inventory.test.sh",
     data = [
         "bazel_patterns.py",
@@ -48,6 +77,7 @@ harness_test(
 # holds refused.
 harness_test(
     name = "change_base_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "change-base.test.sh",
     data = [
         "change-base.sh",

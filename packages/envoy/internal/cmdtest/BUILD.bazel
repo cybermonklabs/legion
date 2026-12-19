@@ -14,7 +14,7 @@ go_library(
     name = "cmdtest",
     srcs = [
         "cmdtest.go",
-        "constexpr.go",
+        "constvalue.go",
         "sweep_other.go",
         "sweep_unix.go",
     ],

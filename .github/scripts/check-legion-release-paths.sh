@@ -62,7 +62,8 @@
 #
 # Run from anywhere: .github/scripts/check-legion-release-paths.sh
 # CI runs it as the Bazel test //.github/scripts:check_legion_release_paths, in ci.yaml's test-arm64
-# job, which holds no release credential.
+# job, which holds no release credential, with the declared go in the tree of the target's declared
+# files made a git repository of one commit (bazel/tools/defs.bzl's go and source_tree_git tools).
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
