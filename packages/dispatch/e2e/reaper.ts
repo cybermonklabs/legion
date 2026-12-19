@@ -35,7 +35,7 @@ const commandBoundMs = 120_000;
 const needsBoundMs = 30_000;
 
 /** What `reap` signals, reads and runs with. `realCollaborators` are the machine's. */
-export interface Collaborators {
+interface Collaborators {
   /** `process.kill`: throws ESRCH for a process or group that has ended. */
   readonly kill: (pid: number, signal: NodeJS.Signals) => void;
   /** `procStat`: when the process with this number started and whether it has ended, or
@@ -52,7 +52,7 @@ export interface Collaborators {
 }
 
 /** What `reap` did, as its account says it. */
-export interface Reaped {
+interface Reaped {
   /** Process groups it sent SIGKILL to that still had a member. */
   readonly killed: number;
   /** Process groups it sent nothing, each with its reason in `notes`. */
@@ -92,7 +92,7 @@ function stillTheOne(machine: Collaborators, pid: number, start: string | undefi
  *  3. runs the commands of each entry, the entries last-added first, as a stack unwinds: a
  *     `pg_ctl stop` before the removal of the run's directory, which was added before any
  *     database in it. */
-export async function reap(
+async function reap(
   entries: readonly (readonly [string, Cleanup])[],
   machine: Collaborators
 ): Promise<Reaped> {
