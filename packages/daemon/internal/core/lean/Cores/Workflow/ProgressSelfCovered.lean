@@ -12,8 +12,9 @@ head (`taskOf`), a pass. The read head is `PassReadHead`'s (`ProgressPassHead.le
 
 What is proved here:
 
-* every engine write but the review handler's and the settle of a review round keeps `SelfCovered`, whatever the
-  write (`write_selfCovered`); the contract's distinct task ids are all it reads;
+* every engine write the copy models keeps `SelfCovered`, whatever the write (`write_selfCovered`, over
+  `ModelledWrite`: every constructor of `EngineWrite` but `reviewWrite` and `unlisted`, which admit any state on
+  #10082's copy); the contract's distinct task ids are all it reads;
 * `SelfCovered` is not kept by today's copy and contract: five routes, each from a state that keeps `Inv` and
   `SelfCovered`, by facts that meet `FactActs`, to a state that keeps `Inv`, fails `SelfCovered` and has an open task
   with no next move (`r1_route` … `r5_route`, kernel-checked). Each uses an act or a state the Go never makes, and the
@@ -21,16 +22,19 @@ What is proved here:
   breaks it (`rN_excluded`):
   - R1 (the re-admission route of `ProgressCloseCx.cx_ownAttestationStale`'s docstring) and R2 (an own pass of an entry
     above every run of its role): a report whose run is in no run row, or older than the task's own pass: `ReportFresh`.
+    On #10082's copy the route's task needs the read of its own head standing at its passed head (main's #9982
+    `readStands`), else `returnLacking` returns it as unreadable or its read is due.
   - R3 (an attesting planning step): `AttestingShape`.
   - R4 (the engine's move writes a new passed head): `EngineMoveFields`, the narrowing of `EngineWrite.engineMove` to
     what `record.MoveTask` writes. R4' (the same jump with every field kept) keeps that narrowing: no Go move jumps a
     task forward over a step, and `EngineMovePlace` is the place half of the narrowing that excludes it.
   - R5 (evidence not in key order): `EvidenceSorted`.
-* R6: the two review writes pass a task at its line's end as the core's report does (the engine's `transition`,
-  `engineMoveOn`, as the copy's `moveOn`), so they inherit the gap below. From a
-  state that keeps `Inv` and `SelfCovered`, the review handler approves the review of a task that implements, running
-  at its last step with no own pass at its test place behind it, and passes it (`r6_route`); so `write_selfCovered`
-  needs its premise that the write is neither of them (`round_write_breaks`). No contract excludes R6.
+* R6: #10082's engine review handler is the write `EngineWrite.reviewWrite`, which admits any state (its model is the
+  after-cutover pull request's, the classification's row "Review handler"). On b66fed97's model of it the handler's
+  approval of a task that implements, running at its last step with no own pass at its test place behind it, passes it
+  at its line's end as the core's report does (`engineMoveOn`, as the copy's `moveOn`); that state is a `reviewWrite`
+  here (`r6_route`), so `write_selfCovered` needs its premise that the write is one the copy models
+  (`round_write_breaks`). No contract excludes R6.
 
 What is not proved here: that every core event keeps `SelfCovered` under these contracts. `SelfCovered` alone is not
 inductive over the events: a task running past an attesting place carries no obligation, and passes later
@@ -44,6 +48,7 @@ namespace Workflow
 namespace Progress
 
 open Close.Cx
+open Stalls (implStep testStep reviewPlain no_move_all)
 
 /-- **The invariant.** Each task that implements and passed holds, at each attesting place of its line and for each
 input its step there reads, its own evidence as the coverage reads it: found, of the input's current passed head, a
@@ -179,20 +184,60 @@ theorem taskOf_self {l : List Task} (hN : (l.map (·.id)).Nodup) {j : Nat} (hj :
   subst h1 h2
   simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj]
 
-/-- The write is the engine's review handler's or its settle of a review round (`EngineWrite.reviewHandler`,
-`EngineWrite.roundSettle`), which pass a task at its line's end as the core's own round does (`engineMoveOn`). -/
-def RoundWrite (s s' : State) : Prop :=
-  (∃ («at» : Core.Time) (v : ReviewFact), s' = (Workflow.reviewHandler s «at» v).1) ∨
-    ∃ («at» : Core.Time) (task : String) (before : Round) (said : String) (answered : Bool),
-      s' = (roundSettle s «at» task before said answered).1
+/-- The engine writes the copy models (`Fact.lean`): every constructor of `EngineWrite` but `reviewWrite` (#10082's
+engine review handler, modelled by its after-cutover pull request) and `unlisted` (the writes no constructor models),
+each of which admits any state. Each is an engine write (`ModelledWrite.write`). -/
+inductive ModelledWrite : State → State → Prop
+  | readAnswer (s : State) (i : Nat) (inputs : List Input) (digest : String) : i < s.tasks.length →
+      Attesting (s.tasks.getD i default) → ReadDue s (s.tasks.getD i default) → ReadAnswerOK s i inputs →
+      ModelledWrite s (withTask s i (answeredTask s (s.tasks.getD i default) inputs digest))
+  | joinAnswer (s : State) (i : Nat) (head : String) (inputs : List Input) :
+      (s.tasks.getD i default).wait = WaitJoin →
+      ModelledWrite s
+        (withTask s i { (s.tasks.getD i default) with wait := "", joinedHead := head, joinedInputs := inputs })
+  | startRun (s : State) (r : OpenRun) : r.generation = s.generation →
+      (∀ t ∈ s.tasks, t.id = r.task → t.«at» = r.place →
+        t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true ∧
+          (phaseAt t = Merging → t.pullState = PullRequestMerged →
+            t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true)) →
+      ModelledWrite s { s with openRuns := s.openRuns ++ [r] }
+  | runEnd (s : State) (r : OpenRun) : r ∈ s.openRuns → RunOver s r →
+      ModelledWrite s { s with openRuns := s.openRuns.erase r }
+  | gitHub (s : State) (pr : PullRequest) (linked : List PullRequest) (rows : List Row) (tasks : List Task) :
+      GitHubWrite s pr rows tasks → ModelledWrite s { s with pullRequest := pr, linked, rows, tasks }
+  | snapshot (s : State) (ra : List AgentOccupant) : SnapshotOf s ra →
+      ModelledWrite s { s with runningAgents := ra }
+  | readmit (s s' : State) : Readmitted s s' → ModelledWrite s s'
+  | readmitFresh (s s' : State) : ReadmittedFresh s s' → ModelledWrite s s'
+  | ancestry (s : State) (tasks : List Task) : AncestryWrite s tasks → ModelledWrite s { s with tasks }
+  | engineMove (s : State) (i : Nat) (t : Task) : i < s.tasks.length →
+      t.id = (s.tasks.getD i default).id → t.line = (s.tasks.getD i default).line →
+      (isDone t = true ∧ t.wait = "" ∨ t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true) →
+      ModelledWrite s (withTask s i t)
+  | wanted (s : State) (out : Bool) : ModelledWrite s { s with outOfWorkflow := out }
 
-/-- **Every engine write but the two review writes keeps `SelfCovered`**, wherever the written state has distinct task
-ids (`Contract`): the writes but two keep what it reads (`selfCovered_congr`); a fresh re-admission leaves no task
-passed; the engine's move writes a task that is not passed (verifying, done or running), and keeps every other task,
-its id and its line. The review writes pass a task as the report's `moveOn` does (`engineMoveOn`), with whatever its
-evidence holds: `round_write_breaks`. -/
-theorem write_selfCovered {s s' : State} {Q R : List (String × Int64)} (hw : EngineWrite s s' Q R)
-    (hR : ¬ RoundWrite s s') (hN : (s'.tasks.map (·.id)).Nodup) (h : SelfCovered s) : SelfCovered s' := by
+/-- Each modelled write is an engine write. -/
+theorem ModelledWrite.write {s s' : State} (h : ModelledWrite s s') : ∃ Q R, EngineWrite s s' Q R := by
+  cases h with
+  | readAnswer i inputs digest h1 h2 h3 h4 => exact ⟨_, _, .readAnswer s i inputs digest h1 h2 h3 h4⟩
+  | joinAnswer i head inputs h1 => exact ⟨_, _, .joinAnswer s i head inputs h1⟩
+  | startRun r h1 h2 => exact ⟨_, _, .startRun s r h1 h2⟩
+  | runEnd r h1 h2 => exact ⟨_, _, .runEnd s r h1 h2⟩
+  | gitHub pr linked rows tasks h1 => exact ⟨_, _, .gitHub s pr linked rows tasks h1⟩
+  | snapshot ra h1 => exact ⟨_, _, .snapshot s ra h1⟩
+  | readmit s' h1 => exact ⟨_, _, .readmit s s' h1⟩
+  | readmitFresh s' h1 => exact ⟨_, _, .readmitFresh s s' h1⟩
+  | ancestry tasks h1 => exact ⟨_, _, .ancestry s tasks h1⟩
+  | engineMove i t h1 h2 h3 h4 => exact ⟨_, _, .engineMove s i t h1 h2 h3 h4⟩
+  | wanted out => exact ⟨_, _, .wanted s out⟩
+
+/-- **Every engine write the copy models keeps `SelfCovered`**, wherever the written state has distinct task ids
+(`Contract`): the writes but two keep what it reads (`selfCovered_congr`); a fresh re-admission leaves no task passed;
+the engine's move writes a task that is not passed (verifying, done or running), and keeps every other task, its id
+and its line. #10082's review handler (`reviewWrite`) and the unmodelled writes (`unlisted`) admit any state:
+`round_write_breaks`. -/
+theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tasks.map (·.id)).Nodup)
+    (h : SelfCovered s) : SelfCovered s' := by
   cases hw with
   | readAnswer i inputs => exact selfCovered_congr (s := s) rfl rfl (view_set (l := s.tasks) (i := i) rfl) h
   | joinAnswer i head inputs => exact selfCovered_congr (s := s) rfl rfl (view_set (l := s.tasks) (i := i) rfl) h
@@ -214,7 +259,7 @@ theorem write_selfCovered {s s' : State} {Q R : List (String × Int64)} (hw : En
     refine selfCovered_congr (s := s) (by rw [he]) (by rw [he]) ?_ h
     refine List.ext_getElem (by simp [hl]) fun j h1 h2 => ?_
     have hj : j < s.tasks.length := by simpa using h2
-    have := hk j hj
+    have := (hk j hj).1
     simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj,
       List.getElem?_eq_getElem (show j < s'.tasks.length by omega), Option.getD_some] at this
     rw [List.getElem_map, List.getElem_map, this]
@@ -284,9 +329,6 @@ theorem write_selfCovered {s s' : State} {Q R : List (String × Int64)} (hw : En
       show (evidenceOf s.evidence _ _ _).1.sourceHead = (taskOf (s.tasks.set i t) _).1.passedHead
       rw [ht1, h2, ht2]
   | wanted => exact h
-  | reviewHandler «at» v => exact absurd (Or.inl ⟨«at», v, rfl⟩) hR
-  | roundSettle «at» task before said answered =>
-    exact absurd (Or.inr ⟨«at», task, before, said, answered, rfl⟩) hR
 
 /-! ## The contracts the routes break, each kept by the Go (daemon-cutover 1f57adef, `packages/daemon/internal/`) -/
 
@@ -362,8 +404,8 @@ instance (s : State) (i : Nat) (t : Task) : Decidable (EngineMoveFields s i t) :
 step (`workflow/engine_acceptance.go:320`), the gate's opening (`workflow/engine_phase_start.go:436`), the start of a
 task its needs made ready, from place 0 to its first step (`workflow/tasks.go:96`), and the review's approval one
 place on from the reviewing step (`workflow/review.go:1775`), which in Go follows the engine's `approveAttestation`
-writing the task's own pass (`review.go:1767-1770`). The engine's review write (`EngineWrite.reviewHandler`,
-`EngineWrite.roundSettle`) writes that evidence with the move, so the review's approval is not an `engineMove`. -/
+writing the task's own pass (`review.go:1767-1770`). The engine's review write (`EngineWrite.reviewWrite` on #10082's
+copy) writes that evidence with the move, so the review's approval is not an `engineMove`. -/
 def EngineMovePlace (s : State) (i : Nat) (t : Task) : Prop :=
   t.state = TaskRunning → t.«at» ≤ (s.tasks.getD i default).«at» ∨
     t.«at» = (s.tasks.getD i default).«at» + 1 ∧
@@ -373,6 +415,8 @@ instance (s : State) (i : Nat) (t : Task) : Decidable (EngineMovePlace s i t) :=
   unfold EngineMovePlace; infer_instance
 
 namespace SelfCov
+
+instance (s s' : State) : Decidable (Readmitted s s') := by unfold Readmitted; infer_instance
 
 def rank (_ : String) : Nat := 0
 
@@ -387,11 +431,12 @@ def testerAt (gen entry : Int64) : Report :=
 
 /-! ### R1: the re-admission (a report whose run is in no run row) -/
 
-/-- `a` at its test step again at `h1`, its start owed, its earlier pass at `h0` (entry 1) on record. -/
+/-- `a` at its test step again at `h1`, its start owed, its earlier pass at `h0` (entry 1) on record; the read of its
+own head `h1` stands (it needs nothing). -/
 def r1Task : Task :=
   { (default : Task) with
     id := "a", line := [implStep, testStep], «at» := 2, state := TaskRunning, pass := 1, passedHead := "h1",
-    joinedHead := "h1", joinedInputs := [{ key := "head:a", head := "h1" }] }
+    joinedHead := "h1", joinedInputs := [{ key := "head:a", head := "h1" }], readComparedKnown := true }
 
 def r1Old : Attestation :=
   { (default : Attestation) with
@@ -435,7 +480,7 @@ theorem r1_route :
       FactActs step 300 [] r1Mid [] r1Acts1 ∧ Inv r1Out ∧ ¬ SelfCovered r1Out ∧
       ¬ Progressing (fun _ => True) r1Out := by
   refine ⟨by inv_dec rank, by decide +kernel, ?_, by inv_dec rank, ?_, by inv_dec rank, by decide +kernel, ?_⟩
-  · refine ⟨trivial, handOffs r1Readmitted, [], .readmit _ _ (by decide +kernel), by contract_dec rank,
+  · refine ⟨trivial, [], [], .readmit _ _ (by decide +kernel), by contract_dec rank,
       by decide +kernel, by decide +kernel, ?_⟩
     refine ⟨trivial, by decide +kernel, by decide +kernel, ?_⟩
     rw [r1_handOff_noop]
@@ -531,7 +576,7 @@ theorem r3_excluded : ¬ AttestingShape r3Pre := by decide +kernel
 def r4Task : Task :=
   { (default : Task) with
     id := "a", line := [implStep, testStep, lintStep], «at» := 1, state := TaskRunning, passedHead := "h0",
-    joinedHead := "h0", joinedInputs := [{ key := "head:a", head := "h0" }] }
+    joinedHead := "h0", joinedInputs := [{ key := "head:a", head := "h0" }], readComparedKnown := true }
 
 def r4Pre : State :=
   { (default : State) with
@@ -660,24 +705,19 @@ def r6Pre : State :=
     openRuns := [{ (default : OpenRun) with
       generation := 3, task := "a", place := 3, role := Reviewer, claim := "r", entry := 2 }] }
 
-/-- The reviewer's own approval of `a`'s pull request at `h1`, fresh, deciding, not refused. -/
-def r6Approval : ReviewFact :=
-  { task := "a", pull := 0, state := DecisionApproved, decides := true, head := "h1", body := "", byApp := true,
-    byReviewer := true, answered := true, earlierByTime := false, hasId := true, fresh := true, refusal := "",
-    refusalLasts := false, inRound := true, entryStands := true }
+/-- The state #10082's review handler leaves on b66fed97's model of it (`ReviewHandler.reviewHandler` at b66fed97,
+the reviewer's own approval of `a`'s pull request at `h1`): its review attests nothing, so the approval writes no
+evidence, and the engine's `transition` (`engineMoveOn`) passes `a` at its line's end and marks the issue moved. -/
+def r6Out : State := { r6Pre with tasks := [{ r6Task with state := TaskPassed }], movedAt := 300 }
 
-def r6Out : State := (Workflow.reviewHandler r6Pre 300 r6Approval).1
-
-/-- **R6**: from `r6Pre`, which keeps the invariant and `SelfCovered` (no task passed), the review handler takes the
-approval of `a`, loaded (running); its review attests nothing, so the approval writes no evidence, and the engine's
-`transition` (`engineMoveOn`) passes `a` at its line's end, holding no own pass at its test place. -/
+/-- **R6**: from `r6Pre`, which keeps the invariant and `SelfCovered` (no task passed), the review handler's write
+passes `a`, holding no own pass at its test place. On #10082's copy that write is `EngineWrite.reviewWrite`. -/
 theorem r6_route :
-    Inv r6Pre ∧ SelfCovered r6Pre ∧ EngineWrite r6Pre r6Out (handedOff r6Pre r6Out) [] ∧
+    Inv r6Pre ∧ SelfCovered r6Pre ∧ EngineWrite r6Pre r6Out [] [] ∧
       (r6Out.tasks.map (·.id)).Nodup ∧ (r6Out.tasks.getD 0 default).state = TaskPassed ∧ ¬ SelfCovered r6Out :=
-  ⟨by inv_dec rank, by decide +kernel, .reviewHandler _ _ _ (by decide +kernel), by decide +kernel,
-    by decide +kernel, by decide +kernel⟩
+  ⟨by inv_dec rank, by decide +kernel, .reviewWrite _ _, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
-/-- Without its premise that the write is no review write, `write_selfCovered` is false: R6. -/
+/-- Without its premise that the write is one the copy models, `write_selfCovered` is false: R6. -/
 theorem round_write_breaks :
     ¬ ∀ (s s' : State) (Q R : List (String × Int64)), EngineWrite s s' Q R → (s'.tasks.map (·.id)).Nodup →
       SelfCovered s → SelfCovered s' := by
