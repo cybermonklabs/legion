@@ -27,10 +27,10 @@ type CoreEvents interface {
 	// SettleStart has the core end issue's own runs that are over before a start of task's step at
 	// place (the engine's settleStart), the run of that place among them, in the fact's transaction.
 	// entry and role are the entry and role of the run the start runs again (startAgainAt), 0 and ""
-	// for a start of a new entry or none: the core keeps that run's owed task (LEGION, 2026-12-17T02:45Z).
+	// for a start of a new entry or none: the core keeps that run's owed task.
 	SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, entry int64, role string) error
 	// Start hands the core every start of task's step at place of issue the engine makes and the core
-	// did not owe, busy or free, with begun, the start whole: the core decides (INFRA-3570 S2), and
+	// did not owe, busy or free, with begun, the start whole: the core decides, and
 	// Start answers what it made of it. It owes the start at once where the step's agent is free,
 	// holds the one wait for that agent where it is busy, or answers nothing; the engine writes no
 	// wait of its own.
@@ -53,7 +53,7 @@ type CoreEvents interface {
 // OwedStartFinished tells the workflow core that the fact finished unrun start, an outbox row that
 // carried a start the core owed (record.OwedStart.OwedEffect): admission's repair of a held start
 // its issue moved past, or a stop for children. The core would otherwise owe that start for good
-// and answer a later start of the task at that place "already owed" (INFRA-3570 S2). A row that
+// and answer a later start of the task at that place "already owed". A row that
 // carries no owed effect tells it nothing.
 func (e *Engine) OwedStartFinished(ctx context.Context, tx pgx.Tx, start record.OwedStart) error {
 	if start.OwedEffect == 0 {

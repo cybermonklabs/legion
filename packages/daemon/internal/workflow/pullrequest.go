@@ -513,7 +513,7 @@ func (e *Engine) logOpenedBeside(ctx context.Context, tx pgx.Tx, pr record.PullR
 // fact (pullRequestEventKey), which is also the event's source time: the core moves the task on its
 // implementer's held completion where pr is that task's own pull request (ownOfTask) at that
 // completion's commit, and tells the architect of another head where tells. Another pull request on
-// the branch, and a linked pull request, move nothing (dispatch://INFRA-5910 decision 5).
+// the branch, and a linked pull request, move nothing.
 func (e *Engine) ownPullRequestReady(ctx context.Context, tx pgx.Tx, s TaskScope, kind string, pr record.PullRequest, tells bool, at time.Time) error {
 	own, err := e.ownOfTask(ctx, tx, s, pr)
 	if err != nil {
@@ -1051,7 +1051,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 			return intake.Result{}, err
 		}
 	}
-	// A merge holds no completion (LEGION 2026-12-18 16:29Z, INFRA-3570). The merge of the task's own
+	// A merge holds no completion. The merge of the task's own
 	// pull request, into any branch, while the task stands in implementing reaches the workflow core as
 	// its pull_request event (ownPullRequestReady): the implementer's completion held at the merged head
 	// applies, and one held at another head ends as the refusal it would have had at its own time, its
@@ -1680,7 +1680,7 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 		return intake.Result{}, err
 	}
 	issue := s.issue
-	// A close holds no completion (LEGION 2026-12-18 17:48Z, INFRA-3570; a reopen is a new pull
+	// A close holds no completion (a reopen is a new pull
 	// request). The close of the task's own pull request while the task stands in implementing reaches
 	// the workflow core as its pull_request event (ownPullRequestReady): the implementer's completion it
 	// held ends as the refusal it would have had at its own time, closed without merging, its
