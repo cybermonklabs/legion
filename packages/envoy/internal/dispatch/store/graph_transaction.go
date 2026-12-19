@@ -498,7 +498,9 @@ func EnableGraphTransaction(tx pgx.Tx, writer GraphWriter) error {
 // for the first graph batch of an enabled transaction, the lazy lock for each later one, and none
 // for a batch that registers nothing or a transaction that does not open. It refuses any batch
 // once the transaction is sealed, a registered graph batch on a foreign transaction, an enabled
-// graph batch in a savepoint, or a later batch that leaves the plan, before anything is sent.
+// graph batch in a savepoint, or a later batch that leaves the plan, before anything is sent;
+// under the registration check, it also refuses a registered graph batch in a transaction no
+// writer enabled (unregisteredGraphWrite).
 func graphPrefix(tx pgx.Tx, registration graphRegistration) (*pgx.QueuedQuery, error) {
 	tracked, place := graphPlaceOf(tx)
 	switch {
@@ -511,7 +513,7 @@ func graphPrefix(tx pgx.Tx, registration graphRegistration) (*pgx.QueuedQuery, e
 	case place == graphForeign:
 		return nil, ErrGraphForeignTransaction
 	case !tracked.graph.enabled:
-		return nil, nil
+		return nil, unregisteredGraphWrite(tracked)
 	case place == graphSavepoint:
 		return nil, ErrGraphWriteInSavepoint
 	case tracked.graph.identity == "":

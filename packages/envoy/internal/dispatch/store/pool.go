@@ -1306,7 +1306,7 @@ func beginTracked(ctx context.Context, options pgx.TxOptions, begin func(context
 	}
 	beforeCommit, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	rollbackOnly, _ := ctx.Value(rollbackOnlyKey{}).(bool)
-	tracked := &trackedTx{Tx: tx, beforeCommit: beforeCommit, rollbackOnly: rollbackOnly}
+	tracked := &trackedTx{Tx: tx, beforeCommit: beforeCommit, rollbackOnly: rollbackOnly, begunAt: graphRegistrationBegun(2)}
 	if holder != nil {
 		tracked.release = holder(ctx)
 	}
@@ -1386,6 +1386,9 @@ type trackedTx struct {
 	rollbackOnly bool
 	// savepoints numbers the savepoints this transaction opens (trackedTx.savepoint).
 	savepoints int
+	// begunAt is where the transaction was begun, recorded only while the registration check is on
+	// (RequireGraphTransactionsForTest).
+	begunAt []uintptr
 }
 
 // Commit takes the BeforeCommit step, then sends the commit tail of an opened graph transaction

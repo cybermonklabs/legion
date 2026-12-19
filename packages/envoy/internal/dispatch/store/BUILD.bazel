@@ -21,6 +21,7 @@ go_library(
         "github_snippets.go",
         "github_token_seal.go",
         "graph_protocol.go",
+        "graph_registration_check.go",
         "graph_transaction.go",
         "issue_resolved_fill.go",
         "issue_sessions_fill.go",

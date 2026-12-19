@@ -1272,11 +1272,13 @@ func MainEagerBuilt(m *testing.M, built ...Built) int { return RunEagerBuilt(m.R
 // template it made after run, each From among them, and never template1. With no built it is Run.
 func RunEagerBuilt(run func() int, built ...Built) int { return runPackage(run, nil, nil, built) }
 
-// runPackage is what Run, RunEager, RunEagerFrom and RunEagerBuilt do: before run, where a test
-// could ask for a database (eagerServer), the step makeEagerly takes; then run; then the drops of
-// the binary's own templates beside its databases', the wait for all of them under the teardown's
-// bound, and the listing of the server's templates.
+// runPackage is what Run, RunEager, RunEagerFrom and RunEagerBuilt do: it turns on the store's
+// check that every graph write runs in a graph transaction (store.RequireGraphTransactionsForTest);
+// before run, where a test could ask for a database (eagerServer), the step makeEagerly takes;
+// then run; then the drops of the binary's own templates beside its databases', the wait for all
+// of them under the teardown's bound, and the listing of the server's templates.
 func runPackage(run func() int, from []From, filled []Filled, built []Built) int {
+	store.RequireGraphTransactionsForTest()
 	shared.main = true
 	if raw, ok := eagerServer(); ok {
 		makeEagerly(raw, from, filled, built)

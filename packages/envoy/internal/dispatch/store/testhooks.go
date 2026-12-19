@@ -52,3 +52,11 @@ func WriteBatchStatementsForTest(batch *WriteBatch) []string {
 // keeps its own Deadline, and a Store Open returns keeps the zero value, production's. The field
 // has no lock, so the caller sets it before s runs anything that reads it.
 func (s *Store) SetLockingDeadlineForTest(d clock.Deadline) { s.locking.Deadline = d }
+
+// RequireGraphTransactionsForTest turns on, for the whole process, the check that every write
+// batch registering graph nodes or documents runs in a graph transaction (unregisteredGraphWrite):
+// a transaction begun outside test code that no writer enabled has such a batch refused with
+// ErrGraphWriteUnregistered, naming where it was begun and who wrote. storetest's Main and Run turn
+// it on for every package whose tests they run, so INFRA-8072 R1 holds of every writer a test
+// runs. No production code calls it.
+func RequireGraphTransactionsForTest() { requireGraphTransactions.Store(true) }
