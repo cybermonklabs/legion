@@ -2,7 +2,6 @@ package record
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -13,30 +12,35 @@ import (
 )
 
 // PendingMergeRead is a request for new work that waits for its merge read: the standing
-// merge_read row of its issue (MergeRead) with the row's outbox id.
+// merge_read row of its issue (MergeRead) with the row's outbox id. Unreadable is why this build
+// cannot read the row, and nil where it reads it; Read is then zero, and the row still stands.
 type PendingMergeRead struct {
-	ID   int64
-	Read MergeRead
+	ID         int64
+	Read       MergeRead
+	Unreadable *Unreadable
 }
 
 // PendingMergeRead is issue's standing merge_read row, locked until the transaction ends, and nil
-// where none stands. One stands for an issue at a time (QueueMergeRead).
+// where none stands. One stands for an issue at a time (QueueMergeRead). A row this build cannot
+// read stands all the same, with its verdict (PendingMergeRead.Unreadable), so no second row is
+// queued beside it.
 func (s *Postgres) PendingMergeRead(ctx context.Context, tx pgx.Tx, issue string) (*PendingMergeRead, error) {
-	var id int64
+	row := OutboxRow{Kind: OutboxKindMergeRead, Issue: issue}
 	var payload []byte
 	err := tx.QueryRow(ctx, `select id, payload from outbox where issue = $1 and kind = $2 order by id limit 1 for update`,
-		issue, string(OutboxKindMergeRead)).Scan(&id, &payload)
+		issue, string(OutboxKindMergeRead)).Scan(&row.ID, &payload)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read the merge read of %s: %w", issue, err)
 	}
-	var read MergeRead
-	if err := json.Unmarshal(payload, &read); err != nil {
-		return nil, fmt.Errorf("decode the merge read of %s: %w", issue, err)
+	row.Payload = payload
+	decoded, unreadable := DecodeOutboxPayload(row)
+	if unreadable != nil {
+		return &PendingMergeRead{ID: row.ID, Unreadable: unreadable}, nil
 	}
-	return &PendingMergeRead{ID: id, Read: read}, nil
+	return &PendingMergeRead{ID: row.ID, Read: decoded.(MergeRead)}, nil
 }
 
 // QueueMergeRead queues read as its issue's one merge_read row, due at now, where none stands, and
@@ -98,9 +102,10 @@ func (s *Postgres) CancelMergeRead(ctx context.Context, tx pgx.Tx, issue string)
 
 // UnreadMergeReads is each standing merge_read row of project whose read ended with no answering
 // candidate or stopped after its third failed attempt (MergeReadStateUnread, MergeReadStateStopped),
-// by issue.
+// by issue. A row this build cannot read is left out: its controller is told of no read it cannot
+// state, and the row stays as it stands.
 func (s *Postgres) UnreadMergeReads(ctx context.Context, tx pgx.Tx, project string) ([]PendingMergeRead, error) {
-	rows, err := tx.Query(ctx, `select id, payload from outbox where kind = $1 and project = $2
+	rows, err := tx.Query(ctx, `select id, issue, payload from outbox where kind = $1 and project = $2
 		and payload->'progress'->>'state' = any($3) order by issue, id`,
 		string(OutboxKindMergeRead), project, []string{MergeReadStateUnread, MergeReadStateStopped})
 	if err != nil {
@@ -109,15 +114,17 @@ func (s *Postgres) UnreadMergeReads(ctx context.Context, tx pgx.Tx, project stri
 	defer rows.Close()
 	var reads []PendingMergeRead
 	for rows.Next() {
-		var pending PendingMergeRead
+		row := OutboxRow{Kind: OutboxKindMergeRead}
 		var payload []byte
-		if err := rows.Scan(&pending.ID, &payload); err != nil {
+		if err := rows.Scan(&row.ID, &row.Issue, &payload); err != nil {
 			return nil, fmt.Errorf("read the unread merge reads of %s: %w", project, err)
 		}
-		if err := json.Unmarshal(payload, &pending.Read); err != nil {
-			return nil, fmt.Errorf("decode merge read row %d: %w", pending.ID, err)
+		row.Payload = payload
+		decoded, unreadable := DecodeOutboxPayload(row)
+		if unreadable != nil {
+			continue
 		}
-		reads = append(reads, pending)
+		reads = append(reads, PendingMergeRead{ID: row.ID, Read: decoded.(MergeRead)})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the unread merge reads of %s: %w", project, err)
