@@ -14,13 +14,20 @@ import (
 
 func freezeScenario(t *testing.T, which string) {
 	t.Helper()
+	freezeScenarioWith(t, which, false)
+}
+
+// freezeScenarioWith runs one case; checkpointBeforePass forces a CHECKPOINT into case a's window
+// between its tables and its pass (freezetest.Harness.CheckpointBeforePass).
+func freezeScenarioWith(t *testing.T, which string, checkpointBeforePass bool) {
+	t.Helper()
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
 	binary := cmdtest.Build(t, "envoy-dispatch")
 	if which == "g" {
 		dispatchSlots.reserve(t, 2)
 	}
-	h := freezetest.Harness{DB: database, Threshold: 10000,
+	h := freezetest.Harness{DB: database, Threshold: 10000, CheckpointBeforePass: checkpointBeforePass,
 		Start: func(label string, env map[string]string) (freezetest.Process, error) {
 			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Binary: binary, Env: env})
 			process.waitHealthy(t)
@@ -60,6 +67,13 @@ func TestHNSWFreezeSkipsIndexesAndNonHNSWHeaps(t *testing.T) {
 	// Not parallel: the fixture advances the server-wide xid counter; the inventory row's
 	// below-threshold fixture must not run beside that advance.
 	freezeScenario(t, "a")
+}
+
+func TestHNSWFreezeSkipsIndexesAndNonHNSWHeapsWhenACheckpointRunsBeforeThePass(t *testing.T) {
+	// Not parallel: the fixture advances the server-wide xid counter. A timed or WAL-triggered
+	// checkpoint, or another session's CHECKPOINT on the shared server, can run between case a's
+	// tables and its pass; the case judges the freeze whether or not one does.
+	freezeScenarioWith(t, "a", true)
 }
 
 func TestHNSWFreezeDiscoversATableCreatedAfterItsFirstPass(t *testing.T) {
