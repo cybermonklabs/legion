@@ -127,7 +127,12 @@ func newSeriesLabelSets(t *testing.T, scale labelScale) map[string]map[string]bo
 		}
 	}
 	_, natsURL := testnats.Start(t)
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL})
+	// Reads each second, so a first read of the sampler or of the sizes that fails is read again
+	// before awaitDatabaseReads gives up, not a minute or a day later.
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+		NATSURL: natsURL,
+		Env:     map[string]string{"DISPATCH_TEST_DB_SAMPLE_INTERVAL": "1s", "DISPATCH_TEST_DB_SIZE_INTERVAL": "1s"},
+	})
 	process.waitHealthy(t)
 	for p := range scale.projects {
 		project := labelsProject(p)
