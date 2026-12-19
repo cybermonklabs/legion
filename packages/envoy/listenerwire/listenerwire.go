@@ -773,8 +773,17 @@ type DeliveryAnswer struct {
 	// StreamID is the stream's identity: the one a relay frame carries and the plugin's resume
 	// point names.
 	StreamID string `json:"stream_id,omitempty"`
-	// Gap is true when this registration created the consumer at a start below the stream's first
-	// sequence: messages it would have delivered are gone.
+	// Gap is true when this registration created the consumer below the stream's first sequence
+	// (messages it would have delivered are gone), when the create clamped a start past the
+	// sequence after the stream's last to its first sequence, when the registration's resume
+	// point names StreamID with a seq above the stream's last sequence, or when that point names a
+	// non-empty stream_id other than StreamID. A resume point past the stream's end, or of another
+	// stream, is answered a gap wherever the consumer starts: created, lowered to the session's
+	// resume record, or found where it stands. The plugin tells its session each gap once: on a
+	// gap answered to a resume point of StreamID above ConsumerStart it lowers its point to
+	// ConsumerStart less one, so its next registration is not answered the same gap, and a gap
+	// answered to a point of another stream is the replacement it tells as a recreated stream
+	// (packages/envoy-client consumer-delivery.ts, answered).
 	Gap *bool `json:"gap,omitempty"`
 	// ConsumerStart is the stream sequence the session's consumer starts at, which the plugin
 	// keeps as the floor of its resume point: a session that has received nothing holds no point

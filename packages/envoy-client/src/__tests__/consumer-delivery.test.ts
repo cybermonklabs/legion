@@ -1664,6 +1664,8 @@ describe("gaps", () => {
     expect(gaps.map((notice) => notice.kind)).toEqual(["retention_gap"]);
   });
 
+  // The listener answers a resume point of another stream `gap: true`: that gap is the
+  // replacement, told as `stream_recreated` alone.
   test("an answer naming another stream than the resume point's is told once", () => {
     const { delivery, gaps } = setup();
     delivery.restore({ resume: { stream_id: "stream-old", seq: 90 }, follows: {} });
@@ -1674,7 +1676,9 @@ describe("gaps", () => {
       stream_id: STREAM,
       gap: false,
     } as const;
-    delivery.answered(consumer);
+    delivery.registration();
+    delivery.answered({ ...consumer, gap: true });
+    delivery.registration();
     delivery.answered(consumer);
 
     expect(gaps.map((notice) => notice.kind)).toEqual(["stream_recreated"]);
@@ -1715,7 +1719,7 @@ describe("gaps", () => {
       mode: "consumer",
       subject: deliverSubject(SESSION),
       stream_id: "stream-new",
-      gap: false,
+      gap: true,
     });
     delivery.receive(relay({ seq: 2, streamID: "stream-new" }));
 
@@ -1736,6 +1740,74 @@ describe("gaps", () => {
     });
 
     expect(gaps).toEqual([]);
+  });
+
+  // A restore, or a loss that keeps the stream's id, takes the stream's sequences back under the
+  // session's resume point, and the listener answers a point past the stream's end `gap: true` at
+  // every registration, wherever the consumer starts. The answer lowers the point to the
+  // consumer's floor, so the next heartbeat resumes inside the stream and the gap is told once.
+  test("a resume point past the stream's end is told once; the next resumes at the floor", () => {
+    const { delivery, gaps, persisted } = setup();
+    delivery.restore({ resume: { stream_id: STREAM, seq: 90 }, follows: {} });
+    const answer = {
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      consumer_start: 5,
+    } as const;
+
+    expect(delivery.registration().resume).toEqual({ stream_id: STREAM, seq: 90 });
+    delivery.answered({ ...answer, gap: true });
+    expect(delivery.registration().resume).toEqual({ stream_id: STREAM, seq: 4 });
+    delivery.answered({ ...answer, gap: false });
+
+    expect(gaps.map((notice) => notice.kind)).toEqual(["retention_gap"]);
+    expect(persisted.at(-1)?.resume).toEqual({ stream_id: STREAM, seq: 4 });
+  });
+
+  // A consumer the registration finds keeps its own start, and one that stands past the
+  // stream's end too is answered a gap again at the floor it gave: the same loss, told once.
+  test("a standing consumer past the stream's end tells the gap once over every heartbeat", () => {
+    const { delivery, gaps } = setup();
+    delivery.restore({ resume: { stream_id: STREAM, seq: 90 }, follows: {} });
+    const standing = {
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      gap: true,
+      consumer_start: 60,
+    } as const;
+
+    for (let heartbeat = 0; heartbeat < 3; heartbeat++) {
+      delivery.registration();
+      delivery.answered(standing);
+    }
+
+    expect(gaps.map((notice) => notice.kind)).toEqual(["retention_gap"]);
+    expect(delivery.resumePoint()).toEqual({ stream_id: STREAM, seq: 59 });
+  });
+
+  // An answer with no gap ends the loss the lowered floor named. A session that then takes no
+  // frame, stays away past the stream's age and loses its consumer is answered a gap again at the
+  // same floor: a new loss, told again.
+  test("a gap answered again after an answer with no gap is told again", () => {
+    const { delivery, gaps } = setup();
+    delivery.restore({ resume: { stream_id: STREAM, seq: 90 }, follows: {} });
+    const answer = {
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      consumer_start: 5,
+    } as const;
+
+    delivery.registration();
+    delivery.answered({ ...answer, gap: true });
+    delivery.registration();
+    delivery.answered({ ...answer, gap: false });
+    expect(delivery.registration().resume).toEqual({ stream_id: STREAM, seq: 4 });
+    delivery.answered({ ...answer, gap: true });
+
+    expect(gaps.map((notice) => notice.kind)).toEqual(["retention_gap", "retention_gap"]);
   });
 });
 
