@@ -304,8 +304,14 @@ func parseBase(api string) (*url.URL, error) {
 // getPage is GetPage, reading the page's items from the field of the object it answers when field
 // is not empty. It sends one GET, through pagedClient, which follows no redirect. A path that is
 // an absolute URL is a Next or Redirect an earlier page named, sent as it is; any other path is
-// under the REST base, asking a hundred items to a page. A path, a next page or a redirect on
+// under the REST base, asking pageSize items to a page. A path, a next page or a redirect on
 // another scheme or host than the REST base's is refused (onOrigin), the path before any request.
+//
+// A client with ETags keeps no answer of a last page that holds pageSize items, of an array
+// (pageItems) or of a field's list (fieldItems): such a page gains a next page when GitHub lists one
+// more item, with no change to its own body, so GitHub can answer it 304, whose kept answer names no
+// next page, and the item would go unread. The next read of it asks whole, and reads GitHub's Link
+// header as it stands then.
 func getPage[T any](ctx context.Context, c Client, base *url.URL, path, field string) (Page[T], error) {
 	target := path
 	if continuation, err := url.Parse(path); err == nil && continuation.IsAbs() {
@@ -317,13 +323,13 @@ func getPage[T any](ctx context.Context, c Client, base *url.URL, path, field st
 		if strings.Contains(path, "?") {
 			separator = "&"
 		}
-		target = c.API + path + separator + "per_page=100"
+		target = c.API + path + separator + "per_page=" + strconv.Itoa(pageSize)
 	}
-	var page []T
-	var object map[string]json.RawMessage
+	var page pageItems[T]
+	listed := fieldItems{field: field}
 	var into any = &page
 	if field != "" {
-		into = &object
+		into = &listed
 	}
 	_, next, redirect, _, err := c.exchange(ctx, pagedClient(), http.MethodGet, target, nil, into, restAccept)
 	if err != nil {
@@ -336,7 +342,7 @@ func getPage[T any](ctx context.Context, c Client, base *url.URL, path, field st
 		return Page[T]{Redirect: redirect}, nil
 	}
 	if field != "" {
-		list, ok := object[field]
+		list, ok := listed.object[field]
 		if !ok {
 			return Page[T]{}, fmt.Errorf("GitHub answered GET %s with no %q list", path, field)
 		}
@@ -348,6 +354,30 @@ func getPage[T any](ctx context.Context, c Client, base *url.URL, path, field st
 		return Page[T]{}, offOrigin(path, fmt.Sprintf("GitHub's next page %q", next), base)
 	}
 	return Page[T]{Items: page, Next: next}, nil
+}
+
+// pageSize is how many items getPage asks GitHub for on a page, the most GitHub lists on one.
+const pageSize = 100
+
+// pageItems is a page of an array as getPage reads it, and fullPage says whether it holds pageSize
+// items.
+type pageItems[T any] []T
+
+func (p *pageItems[T]) fullPage() bool { return len(*p) == pageSize }
+
+// fieldItems is a page of a list GitHub answers as field of a JSON object (GetListPages), as getPage
+// reads it: object is that object, and fullPage says whether its list holds pageSize items, so a
+// conditional read keeps no answer of such a page that names no next page (exchange).
+type fieldItems struct {
+	field  string
+	object map[string]json.RawMessage
+}
+
+func (p *fieldItems) UnmarshalJSON(body []byte) error { return json.Unmarshal(body, &p.object) }
+
+func (p *fieldItems) fullPage() bool {
+	var items []json.RawMessage
+	return json.Unmarshal(p.object[p.field], &items) == nil && len(items) == pageSize
 }
 
 // offOrigin is the refusal of what, a continuation, redirect or next page, that is not on base's
@@ -474,13 +504,20 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 		return 0, "", "", response.Header, c.refusal(method, request.URL, response, answer)
 	}
 	next = nextPage(response.Header.Get("Link"))
+	if into != nil && response.StatusCode != http.StatusNoContent {
+		if err := decode(answer, into); err != nil {
+			return response.StatusCode, next, "", response.Header, err
+		}
+	}
 	if conditional {
-		c.ETags.keep(cacheKey, response.Header.Get("ETag"), answer, next)
+		etag := response.Header.Get("ETag")
+		if page, ok := into.(interface{ fullPage() bool }); ok && next == "" && page.fullPage() {
+			// A full last page GitHub can extend with no change to its body (getPage): kept by none.
+			etag = ""
+		}
+		c.ETags.keep(cacheKey, etag, answer, next)
 	}
-	if into == nil || response.StatusCode == http.StatusNoContent {
-		return response.StatusCode, next, "", response.Header, nil
-	}
-	return response.StatusCode, next, "", response.Header, decode(answer, into)
+	return response.StatusCode, next, "", response.Header, nil
 }
 
 // redirectDrain is the most of a redirect's body exchange reads, and discards, before it closes

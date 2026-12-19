@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -86,8 +87,9 @@ func legionReview(id int64, state, commit, submitted, head string) string {
 
 // reviewsStandIn is GitHub's REST API for acme/widgets as the per-issue read reads it: pull
 // request 86 on base main, whose rulesets require pr-checks-result and whose branch protection
-// requires nothing, whose reviews are what reviews answers when asked (a JSON array), each read
-// counted in reads, and on which a-writer has write access and an-outsider read access.
+// requires nothing, whose reviews are what reviews answers when asked (a JSON array), under an ETag
+// of that answer, each read GitHub answers whole counted in reads and one whose If-None-Match names
+// that ETag answered 304, and on which a-writer has write access and an-outsider read access.
 func reviewsStandIn(t *testing.T, reviews func() string, reads *atomic.Int64) *httptest.Server {
 	t.Helper()
 	return reviewsStandInWith(t, reviews, reads, func() string { return "read" }, &atomic.Int64{})
@@ -102,8 +104,15 @@ func reviewsStandInWith(t *testing.T, reviews func() string, reads *atomic.Int64
 		case "/repos/acme/widgets/pulls/86":
 			w.Write([]byte(`{"number":86,"base":{"ref":"main"},"mergeable":true,"mergeable_state":"clean"}`))
 		case "/repos/acme/widgets/pulls/86/reviews":
+			listed := reviews()
+			etag := fmt.Sprintf(`"%x"`, sha256.Sum256([]byte(listed)))
+			w.Header().Set("ETag", etag)
+			if r.Header.Get("If-None-Match") == etag {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
 			reads.Add(1)
-			w.Write([]byte(reviews()))
+			w.Write([]byte(listed))
 		case "/repos/acme/widgets/rules/branches/main":
 			w.Write([]byte(`[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"pr-checks-result"}]}}]`))
 		case "/repos/acme/widgets/branches/main":
@@ -258,6 +267,48 @@ func TestAReviewWhoseWebhookNeverArrivedDecidesItsRoundOnTheRead(t *testing.T) {
 				t.Fatalf("the read read the pull request's reviews %d times, want once", got)
 			}
 		})
+	}
+}
+
+// The reviews read asks for each page on condition of GitHub's last answer for it: a list GitHub has
+// not changed since the runtime last read it is GitHub's 304, which spends none of the
+// installation's rate limit, and is judged as the list it stands for. Here the list holds the review
+// App's approval, which the first read leaves undecided while the reviewer's claim records no
+// session; once one is recorded, the next read is GitHub's 304 and its approval decides the round. A
+// list GitHub has changed since is read whole.
+func TestAReviewListGitHubHasNotChangedIsAnsweredFromItsLastRead(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
+	captureHeadAt(t, pool, captureHead)
+	comment := legionReview(5463503610, "COMMENTED", captureHead, "2026-10-08T22:15:40Z", captureHead)
+	approval := legionReview(5463503611, "APPROVED", captureHead, "2026-10-08T22:15:52Z", captureHead)
+	var listed atomic.Value
+	listed.Store("[" + comment + "," + approval + "]")
+	var whole atomic.Int64
+	api := reviewsStandIn(t, func() string { return listed.Load().(string) }, &whole).URL
+	w := reviewReadRuntime(pool, api)
+	w.etags = githubrest.NewETags(etagBytes)
+
+	readCapture(t, w)
+	if got, _ := capturePhase(t, pool); got != phase.Reviewing {
+		t.Fatalf("after a read while the reviewer's claim records no session the issue is in %s, want reviewing", got)
+	}
+	seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
+	readCapture(t, w)
+	if got := whole.Load(); got != 1 {
+		t.Fatalf("the reads before and after the reviewer's session was recorded, of a list GitHub did not change between them, were answered whole %d times, want once: the second is GitHub's 304", got)
+	}
+	if got, _ := capturePhase(t, pool); got != phase.Accepting {
+		t.Fatalf("after GitHub's 304 for a list holding the review App's approval the issue is in %s, want accepting: the 304 stands for that list", got)
+	}
+	if got, _ := reviewerDecision(t, pool); got != "approved" {
+		t.Fatalf("the round's recorded decision = %q, want approved", got)
+	}
+	listed.Store("[" + comment + "," + approval + "," + legionReview(5463503612, "COMMENTED", captureHead, "2026-10-08T22:16:10Z", captureHead) + "]")
+	readCapture(t, w)
+	if got := whole.Load(); got != 2 {
+		t.Fatalf("the read after GitHub listed a new review was answered whole %d times in all, want twice", got)
 	}
 }
 

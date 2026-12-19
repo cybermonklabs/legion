@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 )
@@ -36,18 +37,22 @@ const (
 )
 
 // roleFileGitHub is GitHub's REST API holding role files of repositories: GET
-// /repos/acme/widgets/git/ref/heads/<branch> answers the head commit heads names for the branch, or
-// 404 for a branch it holds none of; GET /repos/<owner>/<name>/contents/.legion/roles/<role>.md
-// answers files[path@ref] where it holds one, else files[path] at any ref, raw, or 404 for a path
-// it holds none of. refStatus and fileStatus stand in place of either answer while they are not
-// 200. GET /repos/acme/widgets answers the repository with defaultBranch. GET
-// /repos/acme/widgets/git/trees/<sha> answers trees[sha], or a tree holding nothing for a sha it
-// holds no tree of, and GET /repos/acme/widgets/git/blobs/<sha> answers blobs[sha] raw, or 404;
-// blobStatus stands in place of a blob's answer while it is not 200. It records every head read,
-// every contents read, with its ref and how it was asked, every tree read and every blob read.
-// duringHeadRead, where set, runs once, with mu held, as the next head read has its answer chosen
-// and before GitHub sends it. unserved counts, for each commit, the contents reads at it GitHub
-// still answers 404 for, as it may for a commit it has not stored yet.
+// /repos/acme/widgets/git/ref/heads/<branch> answers the head commit heads names for the branch,
+// under an ETag naming that commit, and 304 to a read whose If-None-Match names that ETag, as
+// GitHub answers a conditional read of a branch that has not moved, or 404 for a branch it holds
+// none of, and so does the same read of octo/widgets, a fork whose branches stand where
+// acme/widgets' do; GET /repos/<owner>/<name>/contents/.legion/roles/<role>.md answers
+// files[path@ref] where it holds one, else files[path] at any ref, raw, or 404 for a path it holds
+// none of, a read of the path holdFile names once its release lets it through. refStatus and
+// fileStatus stand in place of either answer while they are not 200. GET /repos/acme/widgets
+// answers the repository with defaultBranch. GET /repos/acme/widgets/git/trees/<sha> answers
+// trees[sha], or a tree holding nothing for a sha it holds no tree of, and GET
+// /repos/acme/widgets/git/blobs/<sha> answers blobs[sha] raw, or 404; blobStatus stands in place of
+// a blob's answer while it is not 200. It records the branch of every head read and the commit of
+// every head it answered whole, every contents read, with its ref and how it was asked, every tree
+// read and every blob read. duringHeadRead, where set, runs once, with mu held, as the next head
+// read has its answer chosen and before GitHub sends it. unserved counts, for each commit, the
+// contents reads at it GitHub still answers 404 for, as it may for a commit it has not stored yet.
 type roleFileGitHub struct {
 	url string
 
@@ -58,11 +63,13 @@ type roleFileGitHub struct {
 	refStatus, fileStatus int
 	blobStatus            int
 	defaultBranch         string
-	headReads             []string
+	headReads, wholeHeads []string
 	reads                 []roleFileRead
 	treeReads, blobReads  []string
 	duringHeadRead        func()
 	unserved              map[string]int
+	heldPath, heldRef     string
+	heldUntil             chan struct{}
 }
 
 // roleFileRead is one contents read roleFileGitHub answered: its path, its ref, its Accept and its
@@ -74,9 +81,10 @@ func newRoleFileGitHub(t *testing.T, files map[string]string) *roleFileGitHub {
 	g := &roleFileGitHub{files: files, refStatus: http.StatusOK, fileStatus: http.StatusOK, blobStatus: http.StatusOK, defaultBranch: "trunk",
 		heads: map[string]string{"trunk": trunkHead, "release/v7.1": releaseHead, "main": mainHead}}
 	const (
-		headsPath = "/repos/acme/widgets/git/ref/heads/"
-		treesPath = "/repos/acme/widgets/git/trees/"
-		blobsPath = "/repos/acme/widgets/git/blobs/"
+		headsPath     = "/repos/acme/widgets/git/ref/heads/"
+		forkHeadsPath = "/repos/octo/widgets/git/ref/heads/"
+		treesPath     = "/repos/acme/widgets/git/trees/"
+		blobsPath     = "/repos/acme/widgets/git/blobs/"
 	)
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
@@ -85,8 +93,8 @@ func newRoleFileGitHub(t *testing.T, files map[string]string) *roleFileGitHub {
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets":
 			_, _ = io.WriteString(w, `{"full_name":"acme/widgets","default_branch":"`+g.defaultBranch+`"}`)
 			return
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, headsPath):
-			branch := strings.TrimPrefix(r.URL.Path, headsPath)
+		case r.Method == http.MethodGet && (strings.HasPrefix(r.URL.Path, headsPath) || strings.HasPrefix(r.URL.Path, forkHeadsPath)):
+			_, branch, _ := strings.Cut(r.URL.Path, "/git/ref/heads/")
 			g.headReads = append(g.headReads, branch)
 			head, held := g.heads[branch]
 			if during := g.duringHeadRead; during != nil {
@@ -101,6 +109,12 @@ func newRoleFileGitHub(t *testing.T, files map[string]string) *roleFileGitHub {
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 			default:
+				w.Header().Set("ETag", `"`+head+`"`)
+				if r.Header.Get("If-None-Match") == `"`+head+`"` {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				g.wholeHeads = append(g.wholeHeads, head)
 				_, _ = io.WriteString(w, `{"ref":"refs/heads/`+branch+`","object":{"sha":"`+head+`","type":"commit"}}`)
 			}
 			return
@@ -134,6 +148,15 @@ func newRoleFileGitHub(t *testing.T, files map[string]string) *roleFileGitHub {
 		}
 		ref := r.URL.Query().Get("ref")
 		g.reads = append(g.reads, roleFileRead{path: r.URL.Path, ref: ref, accept: r.Header.Get("Accept"), authorization: r.Header.Get("Authorization")})
+		if r.URL.Path == g.heldPath && (g.heldRef == "" || ref == g.heldRef) {
+			held := g.heldUntil
+			g.mu.Unlock()
+			select {
+			case <-held:
+			case <-r.Context().Done():
+			}
+			g.mu.Lock()
+		}
 		if g.fileStatus != http.StatusOK {
 			w.WriteHeader(g.fileStatus)
 			_, _ = io.WriteString(w, `{"message":"Server Error"}`)
@@ -166,6 +189,28 @@ func (g *roleFileGitHub) answer(status int) {
 	g.refStatus, g.fileStatus = status, status
 }
 
+// holdFile has GitHub hold its answer to every contents read of path until release is called.
+func (g *roleFileGitHub) holdFile(path string) (release func()) {
+	return g.holdFileAt(path, "")
+}
+
+// holdFileAt has GitHub hold its answer to every contents read of path at ref, or at any ref where
+// ref is "", until release is called.
+func (g *roleFileGitHub) holdFileAt(path, ref string) (release func()) {
+	start, release := g.fileHold(path, ref)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	start()
+	return release
+}
+
+// fileHold is holdFileAt's hold, begun only by start, which runs with mu held, as a function run
+// during a head read does (whileReadingHead).
+func (g *roleFileGitHub) fileHold(path, ref string) (start, release func()) {
+	held := make(chan struct{})
+	return func() { g.heldPath, g.heldRef, g.heldUntil = path, ref, held }, sync.OnceFunc(func() { close(held) })
+}
+
 // answerFiles has GitHub answer status to every contents read that follows, and its head reads as
 // before.
 func (g *roleFileGitHub) answerFiles(status int) {
@@ -193,6 +238,13 @@ func (g *roleFileGitHub) branchReads() []string {
 	return append([]string(nil), g.headReads...)
 }
 
+// headsAnsweredWhole are the commits of every head read GitHub answered whole, not 304, in order.
+func (g *roleFileGitHub) headsAnsweredWhole() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.wholeHeads...)
+}
+
 // answerBlobs has GitHub answer status to every blob read that follows.
 func (g *roleFileGitHub) answerBlobs(status int) {
 	g.mu.Lock()
@@ -208,10 +260,12 @@ func (g *roleFileGitHub) treesAndBlobsRead() (trees, blobs []string) {
 }
 
 // newTestRoleFiles is a repositoryRoles over github for project ACME, whose default repository
-// Dispatch lists as defaultRepo answers, logging to logs.
+// Dispatch lists as defaultRepo answers, logging to logs, its reads of branches' heads conditional
+// on an ETags of its own.
 func newTestRoleFiles(github *roleFileGitHub, defaultRepo func(context.Context, string) (string, error), logs *bytes.Buffer) *repositoryRoles {
 	branches := newDefaultBranches(roleTokens{}, nil, github.url, time.Minute, time.Now)
-	return newRepositoryRoles(roleTokens{}, nil, github.url, branches, "ACME", defaultRepo, time.Now, slog.New(slog.NewTextHandler(logs, nil)))
+	return newRepositoryRoles(roleTokens{}, nil, github.url, branches, "ACME", defaultRepo, githubrest.NewETags(etagBytes), time.Now,
+		slog.New(slog.NewTextHandler(logs, nil)))
 }
 
 // roleLogLines is each line of logs at level (`INFO`, `WARN`), in the order it was logged.
@@ -319,6 +373,97 @@ func TestABranchMovedBetweenTwoLaunchesIsReadAtEachCommit(t *testing.T) {
 		t.Fatalf("the two launches read the file at %q, want each at the commit main stood at then: %q", refs, want)
 	}
 	assertRoleFileLines(t, roleLogLines(&logs, "INFO"), roleFileLine{role: claim.RoleImplementer, commit: mainHead}, roleFileLine{role: claim.RoleImplementer, commit: movedHead})
+}
+
+// Launches at one commit read each role's file of GitHub once, though no push to the branch has
+// been heard: each launch reads the branch's head, on condition of GitHub's last answer for it, so
+// GitHub answers it whole again only once the branch has moved, and a role whose copy was read at
+// the commit the head names, or answered missing there, asks GitHub for no file. Each role's file is
+// a read of its own. Once the branch moves, the launch after the move reads each role's file at the
+// new commit, a file the merge added among them. Each launch logs the commit it was given, and says
+// whether it read the file or carried its copy.
+func TestLaunchesAtOneCommitReadEachRoleFileOnceAndAMovedBranchReadsItAgain(t *testing.T) {
+	t.Parallel()
+	const (
+		implementer = "/repos/acme/widgets/contents/.legion/roles/implementer.md"
+		reviewer    = "/repos/acme/widgets/contents/.legion/roles/reviewer.md"
+	)
+	github := newRoleFileGitHub(t, map[string]string{
+		implementer + "@" + mainHead:  "Rules before the merge.\n",
+		implementer + "@" + movedHead: "Rules after the merge.\n",
+		reviewer + "@" + movedHead:    "Review what the merge added.\n",
+	})
+	var logs bytes.Buffer
+	files := newTestRoleFiles(github, nil, &logs)
+
+	for range 2 {
+		readsRoleFile(t, files, "main", claim.RoleImplementer, "Rules before the merge.\n")
+		readsRoleFile(t, files, "main", claim.RoleReviewer, "")
+	}
+	github.moveBranch("main", movedHead)
+	readsRoleFile(t, files, "main", claim.RoleImplementer, "Rules after the merge.\n")
+	readsRoleFile(t, files, "main", claim.RoleReviewer, "Review what the merge added.\n")
+
+	var asked []string
+	for _, read := range github.contentsReads() {
+		asked = append(asked, read.path+"@"+read.ref)
+	}
+	want := []string{implementer + "@" + mainHead, reviewer + "@" + mainHead, implementer + "@" + movedHead, reviewer + "@" + movedHead}
+	if !slices.Equal(asked, want) {
+		t.Fatalf("the launches asked GitHub for %q, want each role's file once at each commit main stood at: %q", asked, want)
+	}
+	if heads := len(github.branchReads()); heads != 6 {
+		t.Fatalf("the launches asked main's head %d times, want once each, no push having been heard", heads)
+	}
+	if whole, want := github.headsAnsweredWhole(), []string{mainHead, movedHead}; !slices.Equal(whole, want) {
+		t.Fatalf("GitHub answered the head of main whole at %q, want it answered whole only where it had moved, %q", whole, want)
+	}
+	lines := roleLogLines(&logs, "INFO")
+	implementer1, reviewer1 := roleFileLine{role: claim.RoleImplementer, commit: mainHead}, roleFileLine{role: claim.RoleReviewer, commit: mainHead}
+	implementer2, reviewer2 := roleFileLine{role: claim.RoleImplementer, commit: movedHead}, roleFileLine{role: claim.RoleReviewer, commit: movedHead}
+	assertRoleFileLines(t, lines, implementer1, reviewer1, implementer1, reviewer1, implementer2, reviewer2)
+	for i, carried := range []bool{false, false, true, true, false, false} {
+		if got := strings.Contains(lines[i], "carries the repository role file it holds"); got != carried {
+			t.Errorf("launch %d logged %q, want it to say it carried its copy: %t", i+1, lines[i], carried)
+		}
+	}
+}
+
+// A role file read at a commit is its repository's alone: a fork whose branch stands at the same
+// commit reads its own file, from its own repository with the read token for its own owner, and
+// each repository's file at that commit is asked of GitHub once, however many launches read it.
+func TestAForkAtTheSameCommitReadsItsOwnRoleFile(t *testing.T) {
+	t.Parallel()
+	const tester = "# Tester rules\n\nRun the slow suite.\n"
+	github := newRoleFileGitHub(t, map[string]string{
+		"/repos/acme/widgets/contents/.legion/roles/tester.md": tester,
+		"/repos/octo/widgets/contents/.legion/roles/tester.md": tester,
+	})
+	var logs bytes.Buffer
+	files := newTestRoleFiles(github, nil, &logs)
+	ctx := context.Background()
+	repos := []ghrepo.Repository{ghrepo.MustParse("acme/widgets"), ghrepo.MustParse("octo/widgets")}
+	var want []roleFileRead
+	for _, repo := range repos {
+		lease, err := roleTokens{}.ReadToken(ctx, appauth.Implement, repo.Owner(), []string{repo.Name()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, roleFileRead{path: "/repos/" + repo.String() + "/contents/.legion/roles/tester.md", ref: mainHead,
+			accept: "application/vnd.github.raw+json", authorization: "Bearer " + lease.Token})
+	}
+
+	for range 2 {
+		for _, repo := range repos {
+			if role, err := files.read(ctx, repo, "main", claim.RoleTester); err != nil || role.Text != tester {
+				t.Fatalf("read of %s's tester file = %q, %v; want the file's text", repo, role.Text, err)
+			}
+		}
+	}
+	if reads := github.contentsReads(); !slices.Equal(reads, want) {
+		t.Fatalf("GitHub answered the contents reads %+v, want one read of each repository's file at %s, the commit main stands at in both, with its own owner's read token: %+v",
+			reads, mainHead, want)
+	}
 }
 
 // A read that fails keeps the last good copy of that repository's file for that role, with the
@@ -466,9 +611,10 @@ func (g *roleFileGitHub) hold(trees, blobs map[string]string) {
 // of its files' blobs, so each skill's SKILL.md comes with the reference files it names, and a
 // script git holds executable stays so. Nothing outside those two directories is read. The role
 // file reaches `legion controller start` as GitHub holds it, front matter included, and the
-// controller's launch reads its mode. A blob read before is not read again. A read that fails is
-// answered from the last good copy, skills and all, and with none kept fails, naming the
-// repository and the role.
+// controller's launch reads its mode. A later read at that commit asks GitHub for neither the role
+// file nor any tree or blob, though no push to the branch has been heard, and is given the same
+// role file and skills. A blob read before is not read again. A read that fails is answered from
+// the last good copy, skills and all, and with none kept fails, naming the repository and the role.
 func TestTheControllerIsGivenItsDefaultRepositorysSkills(t *testing.T) {
 	t.Parallel()
 	const file = "---\nmode: replace\n---\n# Controller\n"
@@ -494,9 +640,10 @@ func TestTheControllerIsGivenItsDefaultRepositorysSkills(t *testing.T) {
 		"claude": `{"tree":[{"path":"skills","mode":"040000","type":"tree","sha":"claude-skills"}]}`,
 		"claude-skills": `{"tree":[{"path":"review/SKILL.md","mode":"100644","type":"blob","sha":"review-skill"},` +
 			`{"path":"review/references/checklist.md","mode":"100644","type":"blob","sha":"checklist"}]}`,
-		movedHead:          `{"tree":[{"path":".omp","mode":"040000","type":"tree","sha":"omp-moved"}]}`,
-		"omp-moved":        `{"tree":[{"path":"skills","mode":"040000","type":"tree","sha":"omp-skills-moved"}]}`,
-		"omp-skills-moved": `{"tree":[{"path":"filing/SKILL.md","mode":"100644","type":"blob","sha":"filing-skill-moved"}]}`,
+		movedHead:   `{"tree":[{"path":".omp","mode":"040000","type":"tree","sha":"omp-moved"}]}`,
+		"omp-moved": `{"tree":[{"path":"skills","mode":"040000","type":"tree","sha":"omp-skills-moved"}]}`,
+		"omp-skills-moved": `{"tree":[{"path":"filing/SKILL.md","mode":"100644","type":"blob","sha":"filing-skill-moved"},` +
+			`{"path":"filing/references/procedure.md","mode":"100644","type":"blob","sha":"procedure"}]}`,
 	}, blobs)
 	want := []api.RepositorySkillFile{
 		{Path: ".omp/skills/filing/SKILL.md", Content: []byte(blobs["filing-skill"])},
@@ -525,9 +672,15 @@ func TestTheControllerIsGivenItsDefaultRepositorysSkills(t *testing.T) {
 	if role, err := files.controller(ctx); err != nil || role != (prompts.RepositoryRole{Mode: prompts.Replace, Text: "# Controller\n"}) {
 		t.Fatalf("controller = %+v, %v; want the file's mode and its text after the front matter", role, err)
 	}
+	if read, err := files.controllerRepository(ctx); err != nil || read.Role != file || !reflect.DeepEqual(read.Skills, want) {
+		t.Fatalf("controllerRepository again at the same commit = %q, %+v, %v; want the file and the skills of the first read", read.Role, read.Skills, err)
+	}
 	if againTrees, again := github.treesAndBlobsRead(); len(againTrees) != len(trees) || len(again) != len(want) {
-		t.Fatalf("a second read at the same commit asked GitHub the trees %q and the blobs %q, want no tree or blob it read before asked again",
+		t.Fatalf("later reads at the same commit asked GitHub the trees %q and the blobs %q, want no tree or blob it read before asked again",
 			againTrees[len(trees):], again[len(want):])
+	}
+	if reads := github.contentsReads(); len(reads) != 1 || reads[0].ref != trunkHead {
+		t.Fatalf("three reads at %s, the commit trunk stood at, asked GitHub for controller.md %+v; want it asked once", trunkHead, reads)
 	}
 
 	github.moveBranch("trunk", movedHead)
@@ -540,5 +693,19 @@ func TestTheControllerIsGivenItsDefaultRepositorysSkills(t *testing.T) {
 	if _, err := fresh.controllerRepository(ctx); err == nil || !strings.Contains(err.Error(), "acme/widgets") ||
 		!strings.Contains(err.Error(), "controller") || !strings.Contains(err.Error(), "502") {
 		t.Fatalf("controllerRepository with no earlier copy while GitHub refuses a blob = %v, want a failure naming the repository, the role and GitHub's answer", err)
+	}
+
+	github.answerBlobs(http.StatusOK)
+	_, before := github.treesAndBlobsRead()
+	moved := []api.RepositorySkillFile{
+		{Path: ".omp/skills/filing/SKILL.md", Content: []byte(blobs["filing-skill-moved"])},
+		{Path: ".omp/skills/filing/references/procedure.md", Content: []byte(blobs["procedure"])},
+	}
+	if read, err := files.controllerRepository(ctx); err != nil || read.Role != file || !reflect.DeepEqual(read.Skills, moved) {
+		t.Fatalf("controllerRepository at %s once GitHub answers blobs again = %q, %+v, %v; want the file and %+v", movedHead, read.Role, read.Skills, err, moved)
+	}
+	if _, after := github.treesAndBlobsRead(); !slices.Equal(after[len(before):], []string{"filing-skill-moved"}) {
+		t.Fatalf("the read at %s asked GitHub for the blobs %q, want filing-skill-moved alone: procedure's blob is the one the copy at %s holds",
+			movedHead, after[len(before):], trunkHead)
 	}
 }

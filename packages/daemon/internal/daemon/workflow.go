@@ -465,9 +465,10 @@ type workflowRuntime struct {
 	gateMu       sync.Mutex
 	gates        map[string]*queryGate
 	graphQLShare float64
-	// etags is what the conditional reads of a pull request and of its base's rules keep
-	// (githubrest.ETags, readPullRequest, readBaseRules): GitHub answers an unchanged one 304, which
-	// costs the implement App's installation none of its rate limit.
+	// etags is what the conditional reads of a pull request, the pages of its reviews, its base's
+	// rules and the heads of the branches role files are read at keep (githubrest.ETags,
+	// readPullRequest, readReviews, readBaseRules, repositoryRoles.fetch): GitHub answers an
+	// unchanged one 304, which costs the implement App's installation none of its rate limit.
 	etags *githubrest.ETags
 	// appCalls are the start's App-call bounds the daemon was given (overrides.appCalls), nil for
 	// the production ones (callBounds): they bound the start's App calls and the runtime's reads
@@ -608,7 +609,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// A read of a default branch GitHub's rate limit refuses, answered from the branch held, is
 	// logged and read again once the limit has passed, wherever it is made.
 	w.defaultBranches.onHold = w.heldThroughLimit
-	w.roleFiles = newRepositoryRoles(tokens, repos, githubAPI, w.defaultBranches, cfg.Project, client.ProjectDefaultRepo, clock, log)
+	w.roleFiles = newRepositoryRoles(tokens, repos, githubAPI, w.defaultBranches, cfg.Project, client.ProjectDefaultRepo, w.etags, clock, log)
 	// The alert route is made before any GitHub call, so a deployment whose alert topic names no
 	// topic stops here, before the boot spends anything.
 	alerts, err := alertRouteFromEnvironment(ctx, log, cfg.Project)

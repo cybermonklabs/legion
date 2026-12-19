@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strconv"
@@ -1737,5 +1738,37 @@ func TestRateReadingRejectsConflictingWindows(t *testing.T) {
 				t.Errorf("the conflicting response changed the own counts: first %v, last %v", passes[0][0].CoreOwn, last.CoreOwn)
 			}
 		})
+	}
+}
+
+// The daemon's GitHub transport fails a request whose answer's headers do not come within its
+// wait, so a request GitHub stalls frees every launch and read waiting on it.
+func TestTheDaemonsGitHubTransportBoundsTheWaitForAnAnswer(t *testing.T) {
+	t.Parallel()
+	if githubAnswerWait <= 0 {
+		t.Fatalf("the daemon's GitHub transport waits %v for an answer's headers, want a bound", githubAnswerWait)
+	}
+	stalled := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-stalled:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(stalled) })
+	client := &http.Client{Transport: githubTransport(200 * time.Millisecond)}
+	answered := make(chan error, 1)
+	go func() {
+		response, err := client.Get(server.URL)
+		if err == nil {
+			response.Body.Close()
+		}
+		answered <- err
+	}()
+	err := testwait.ReceiveWithin(t, 10*time.Second, "the request GitHub stalls",
+		"the transport fails a request whose answer's headers do not come within its wait", answered)
+	if err == nil || !strings.Contains(err.Error(), "timeout awaiting response headers") {
+		t.Fatalf("a request whose answer never came answered %v, want net/http's timeout awaiting response headers", err)
 	}
 }
