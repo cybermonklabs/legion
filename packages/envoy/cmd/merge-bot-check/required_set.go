@@ -18,6 +18,7 @@ import (
 const (
 	cutoverRulesetID   int64 = 12331919
 	githubActionsAppID int64 = 15368
+	legionAppID        int64 = 5341240
 	ciWorkflowPath           = ".github/workflows/ci.yaml"
 )
 
@@ -25,8 +26,8 @@ var cutoverChecks = map[string]int64{
 	"ci-ok":               githubActionsAppID,
 	"pr-title":            githubActionsAppID,
 	"private-names":       githubActionsAppID,
-	"merge-bot":           queueWriterAppID,
-	"Legion verification": queueWriterAppID,
+	"merge-bot":           legionAppID,
+	"Legion verification": legionAppID,
 }
 
 func collectRequiredSet(ctx context.Context, c *apiClient, o options, r *requiredSetRecord) error {

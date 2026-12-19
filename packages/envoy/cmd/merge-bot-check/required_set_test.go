@@ -169,12 +169,12 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"bypass-admin-exempt", "cutover", withBypass(bypassActor{new(int64(5)), "RepositoryRole", "exempt"}), 1, `ruleset bypass actor RepositoryRole 5 in mode "exempt" is not`},
 		{"bypass-admin-no-id", "cutover", withBypass(bypassActor{nil, "RepositoryRole", "pull_request"}), 1, `ruleset bypass actor RepositoryRole with no id in mode "pull_request" is not`},
 		{"bypass-role-2", "cutover", withBypass(bypassActor{new(int64(2)), "RepositoryRole", "pull_request"}), 1, `ruleset bypass actor RepositoryRole 2 in mode "pull_request" is not`},
-		{"bypass-integration", "cutover", withBypass(bypassActor{new(queueWriterAppID), "Integration", "always"}), 1, `ruleset bypass actor Integration 5341240 in mode "always" is not`},
+		{"bypass-integration", "cutover", withBypass(bypassActor{new(legionAppID), "Integration", "always"}), 1, `ruleset bypass actor Integration 5341240 in mode "always" is not`},
 		{"bypass-team", "cutover", withBypass(bypassActor{new(int64(5)), "Team", "pull_request"}), 1, `ruleset bypass actor Team 5 in mode "pull_request" is not`},
 		{"bypass-deploy-key", "cutover", withBypass(bypassActor{nil, "DeployKey", "always"}), 1, `ruleset bypass actor DeployKey with no id in mode "always" is not`},
 		{"bypass-user", "cutover", withBypass(bypassActor{new(int64(5)), "User", "pull_request"}), 1, `ruleset bypass actor User 5 in mode "pull_request" is not`},
 		{"bypass-org-admin", "cutover", withBypass(bypassActor{new(int64(1)), "OrganizationAdmin", "pull_request"}), 1, `ruleset bypass actor OrganizationAdmin 1 in mode "pull_request" is not`},
-		{"bypass-mixed", "cutover", withBypass(bypassActor{new(int64(5)), "RepositoryRole", "pull_request"}, bypassActor{new(queueWriterAppID), "Integration", "always"}), 1, `ruleset bypass actor Integration 5341240 in mode "always" is not`},
+		{"bypass-mixed", "cutover", withBypass(bypassActor{new(int64(5)), "RepositoryRole", "pull_request"}, bypassActor{new(legionAppID), "Integration", "always"}), 1, `ruleset bypass actor Integration 5341240 in mode "always" is not`},
 		{"main-unread", "cutover", func(r *requiredSetRecord) { r.MainRules = nil }, 3, "holds no rules for main"},
 		{"main-no-rules", "cutover", func(r *requiredSetRecord) { r.MainRules = &[]branchRule{} }, 1, "main lacks required check pr-title"},
 		{"main-other-ruleset", "cutover", func(r *requiredSetRecord) {
@@ -198,10 +198,10 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"protection-disabled", "cutover", withProtection(`{"http_status":200,"enabled":false,"required_status_checks":{"contexts":["ci-ok"],"checks":[{"context":"ci-ok","app_id":15368}]}}`), 0, ""},
 		{"protection-no-required-checks", "cutover", withProtection(`{"http_status":200,"enabled":true}`), 0, ""},
 		{"lacks-ci-ok", "cutover", withoutCheck("ci-ok"), 1, "ruleset lacks required check ci-ok"},
-		{"ci-ok-other-app", "cutover", checkFrom("ci-ok", new(queueWriterAppID)), 1, "ruleset accepts ci-ok from App 5341240, not App 15368"},
+		{"ci-ok-other-app", "cutover", checkFrom("ci-ok", new(legionAppID)), 1, "ruleset accepts ci-ok from App 5341240, not App 15368"},
 		{"ci-ok-any-app", "cutover", checkFrom("ci-ok", nil), 1, "ruleset accepts ci-ok from any App, not only App 15368"},
 		{"lacks-private-names", "cutover", withoutCheck("private-names"), 1, "ruleset lacks required check private-names"},
-		{"private-names-other-app", "cutover", checkFrom("private-names", new(queueWriterAppID)), 1, "ruleset accepts private-names from App 5341240, not App 15368"},
+		{"private-names-other-app", "cutover", checkFrom("private-names", new(legionAppID)), 1, "ruleset accepts private-names from App 5341240, not App 15368"},
 		{"private-names-any-app", "cutover", checkFrom("private-names", nil), 1, "ruleset accepts private-names from any App, not only App 15368"},
 		{"ruleset-merge-queue", "cutover", func(r *requiredSetRecord) {
 			r.Ruleset.Rules = appendJSON(r.Ruleset.Rules, `{"type":"merge_queue","parameters":{"max_entries_to_build":5,"max_entries_to_merge":10,"grouping_strategy":"HEADGREEN","merge_method":"SQUASH","min_entries_to_merge":1,"min_entries_to_merge_wait_minutes":0,"check_response_timeout_minutes":180}}`)
@@ -230,12 +230,12 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"ruleset-no-approving-review-legion-verification", "cutover", func(r *requiredSetRecord) {
 			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.RequiredApprovingReviewCount = new(0)
 		}, 0, ""},
-		{"cutover-extra-other", "cutover", withCheck("unexpected-check", queueWriterAppID), 1, "unexpected-check"},
-		{"cutover-legion-verdict", "cutover", withCheck("legion-verdict", queueWriterAppID), 1, "legion-verdict"},
+		{"cutover-extra-other", "cutover", withCheck("unexpected-check", legionAppID), 1, "unexpected-check"},
+		{"cutover-legion-verdict", "cutover", withCheck("legion-verdict", legionAppID), 1, "legion-verdict"},
 		{"ci-no-merge-group", "cutover", withCI(ciWithoutMergeGroup), 1, ".github/workflows/ci.yaml has no merge_group trigger"},
 		{"lacks-pr-title", "cutover", withoutCheck("pr-title"), 1, "lacks required check pr-title"},
 		{"lacks-merge-bot", "cutover", withoutCheck("merge-bot"), 1, "lacks required check merge-bot"},
-		{"pr-title-other-app", "cutover", checkFrom("pr-title", new(queueWriterAppID)), 1, "pr-title from App 5341240"},
+		{"pr-title-other-app", "cutover", checkFrom("pr-title", new(legionAppID)), 1, "pr-title from App 5341240"},
 		{"merge-bot-other-app", "cutover", checkFrom("merge-bot", new(githubActionsAppID)), 1, "merge-bot from App 15368"},
 		{"merge-bot-any-app", "cutover", checkFrom("merge-bot", nil), 1, "merge-bot from any App"},
 		{"legion-verification-other-app", "cutover", checkFrom("Legion verification", new(githubActionsAppID)), 1, "Legion verification from App 15368"},
