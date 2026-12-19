@@ -1483,7 +1483,8 @@ those they open at run time with dlopen, of the host's fonts, compiled locales a
 of the Vulkan layer directories, so a runner image that changes any of them gives those targets
 other keys. The host files every program of the harness reads, the loader's cache and os-release
 among them, are keyed by `@dispatch_e2e_host` (`bazel/host_files.bzl`), which every browser target
-holds through `:e2e_shared_inputs`.
+holds through `:e2e_shared_inputs`, with every file of python3's standard library and the names
+Bun's resolver reads in each directory above the output base.
 
 The 4-minute budget: this step downloads browsers only, and Playwright makes up to
 five attempts, across its download hosts, inside it. Of the 339 s maximum above,

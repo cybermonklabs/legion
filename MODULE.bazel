@@ -671,6 +671,16 @@ host_files = use_repo_rule("//bazel:host_files.bzl", "host_files")
 
 host_files(
     name = "dispatch_e2e_host",
+    # Bun's resolver walks each directory from / down to the one a path is in, the output base's
+    # ancestors among them, and reads these names from each (dir_info_uncached in
+    # https://github.com/oven-sh/bun/blob/bun-v1.4.4/src/resolver/resolver.rs): a package.json or
+    # node_modules above the output base would change what a target's Bun resolves.
+    ancestor_names = [
+        "jsconfig.json",
+        "node_modules",
+        "package.json",
+        "tsconfig.json",
+    ],
     files = [
         "/etc/group",
         "/etc/host.conf",
@@ -682,6 +692,10 @@ host_files(
         "/usr/lib/os-release",
         "/usr/lib/ssl/openssl.cnf",
     ],
+    # python3's standard library, whose directories the import system lists to find a module, so
+    # their listings are read as well as the files the runner key holds: held-port.py's python3
+    # lists /usr/lib/python3.12 and four directories under it.
+    trees = ["/usr/lib/python3.12"],
 )
 
 # The source of each commit production Dispatch served that pi-legion's replay tests build a parser
