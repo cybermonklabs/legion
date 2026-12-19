@@ -500,11 +500,12 @@ func TestHeldUpkeepIsServed(t *testing.T) {
 	b.serves(t, "bob", bob)
 }
 
-// TestHeldRenewalLapses: the lease renewal of a session whose enrollment names a person Dispatch
-// holds is refused 403 MEMBERSHIP_HELD, so the session lapses at the end of its lease, as an agent
-// box's whose key writes under the person's session name does; bob's is renewed. While the gate
-// cannot decide anyone, Dispatch refusing the broker's own account, every renewal is served: an
-// outage of Dispatch ends no session. Control: before the hold ada's renewal is served.
+// TestHeldRenewalLapses: the lease renewal keeps the hold rule of every session route
+// (refuseHeldSession). A session whose enrollment names a person Dispatch holds is refused 403
+// MEMBERSHIP_HELD, so it lapses at the end of its lease, as an agent box's whose key writes under
+// the person's session name does; bob's is renewed. While the gate cannot decide anyone, Dispatch
+// refusing the broker's own account, bob's renewal is 503 HOLD_UNCHECKABLE, as his secret request
+// is (TestHeldSessionRouteIsRefused). Control: before the hold ada's renewal is served.
 func TestHeldRenewalLapses(t *testing.T) {
 	t.Parallel()
 	b := newHoldBroker(t)
@@ -528,7 +529,7 @@ func TestHeldRenewalLapses(t *testing.T) {
 		t.Fatalf("the broker's gate answered bob %+v, want hold.BrokerRefused: the rows below would prove nothing", v)
 	}
 	status, body = renew(bob, bobKey)
-	expectServed(t, "bob's renewal while Dispatch refuses the broker's account", status, body)
+	expectUncheckable(t, "bob's renewal while Dispatch refuses the broker's account", servedBob, status, body)
 }
 
 // TestHeldDeviceCodeRedemptionIsRefused: the device code of a machine login a held person

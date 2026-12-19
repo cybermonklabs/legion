@@ -1898,8 +1898,9 @@ that holder's name answers held at introspection, which the hub and the listener
 refuse the person's own tokens.
 The broker asks Dispatch about the holder only once the trade's key matches, so a trade without
 the key gets the plain refusal of a held name, whether or not Dispatch can be asked.
-The holder's enrollment renews only while Dispatch does not hold them: a held person's renewal is
-refused `403 MEMBERSHIP_HELD`, so the box's enrollment lapses at the end of its lease, and the key
+The holder's enrollment renews only while the hold serves them, as every session route of theirs
+is answered: a held person's renewal is refused `403 MEMBERSHIP_HELD`, and one the hold cannot
+decide `503 HOLD_UNCHECKABLE`, so the box's enrollment lapses at the end of its lease, and the key
 admits nothing after that.
 The rule changes no holder, and takes no name the configuration fixes; fixed names, account pairs
 and declared handovers keep the rules above.

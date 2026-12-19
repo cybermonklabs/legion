@@ -251,9 +251,10 @@ func sessionEndAuth(h func(*server, http.ResponseWriter, *http.Request, string))
 // renewAuth is session authentication for the one route that gives an ended enrollment a distinct
 // refusal. A skewed/malformed proof remains PROOF_INVALID; only proof.ErrNotLive is
 // ENROLLMENT_NOT_LIVE so the pod renewer can stop rather than retry an enrollment that cannot
-// recover. Its hold step (refuseHeldRenewal) refuses the renewal of an enrollment whose person
-// Dispatch holds, so that person's sessions lapse at the end of their lease, an agent box's among
-// them; while the gate cannot decide, it renews.
+// recover. Its hold step (refuseHeldRenewal) keeps the rule of every session route's: the renewal
+// of an enrollment whose person Dispatch holds is 403 MEMBERSHIP_HELD, so that person's sessions
+// lapse at the end of their lease, an agent box's among them, and 503 HOLD_UNCHECKABLE while the
+// gate cannot decide that person.
 func renewAuth(h func(*server, http.ResponseWriter, *http.Request, string)) routeHandler {
 	return routeHandler{auth: authRenewProof, hold: (*server).refuseHeldRenewal, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
 		h(s, w, r, who.enrollment)

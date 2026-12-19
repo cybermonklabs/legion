@@ -657,14 +657,16 @@ func (s *server) refuseHeldSession(w http.ResponseWriter, r *http.Request, enrol
 	return s.refuseHeld(w, r, operator)
 }
 
-// refuseHeldRenewal is renewAuth's hold step: the lease renewal of an enrollment whose operator
-// Dispatch holds is refused 403 MEMBERSHIP_HELD, so a held person's sessions lapse at the end of
-// their lease instead of being renewed. That includes an agent box's, whose key writes under the
-// person's session name (oauthstore.ExchangeClaim.Key). Every other answer of the gate, including
-// one that decides nothing, renews: a Dispatch outage must not end every session at its next
-// renewal, and what a session's enrollment admits is held to the hold where it is used (sessionAuth's
-// hold step, the token exchange, introspection). An enrollment gone since its proof verified is
-// refused as a proof that is not live, ENROLLMENT_NOT_LIVE, as the renewal route answers it.
+// refuseHeldRenewal is renewAuth's hold step: refuseHeld of the person the enrollment names as its
+// operator, the rule every session route's hold step keeps (refuseHeldSession). A held person's
+// renewal is refused 403 MEMBERSHIP_HELD, so their sessions lapse at the end of their lease instead
+// of being renewed, an agent box's among them, whose key writes under the person's session name
+// (oauthstore.ExchangeClaim.Key); while the gate cannot decide the person, the renewal is 503
+// HOLD_UNCHECKABLE, as the token exchange refuses that person's trade (oauth's heldRefusal) and
+// introspection that person's token (oauth's HoldAnswer) then. The gate serves a person on the
+// answer it kept while Dispatch cannot be asked, so that refuses only a person of whom it keeps no
+// answer it may serve. It differs from refuseHeldSession in one answer alone: an enrollment gone
+// since its proof verified is ENROLLMENT_NOT_LIVE, as the renewal route answers it.
 func (s *server) refuseHeldRenewal(w http.ResponseWriter, r *http.Request, who caller) bool {
 	if s.deps.Hold == nil {
 		return false
@@ -677,18 +679,8 @@ func (s *server) refuseHeldRenewal(w http.ResponseWriter, r *http.Request, who c
 	case err != nil:
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read the enrollment's operator", err)
 		return true
-	case operator == "":
-		return false
 	}
-	v := s.deps.Hold.Decide(r.Context(), operator)
-	if v.Kind != hold.Held {
-		if v.Kind != hold.Served {
-			slog.Warn("broker: whether Dispatch holds a person cannot be read, so their enrollment's lease is renewed", "person", operator, "error", v.Err)
-		}
-		return false
-	}
-	writeError(w, http.StatusForbidden, "MEMBERSHIP_HELD", v.Words())
-	return true
+	return s.refuseHeld(w, r, operator)
 }
 
 // refuseHeld asks the hold gate (Deps.Hold) whether Dispatch holds person, the operator a
