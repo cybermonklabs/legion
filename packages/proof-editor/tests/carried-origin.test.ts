@@ -3,10 +3,12 @@
  * the pending sync applies under its own origin (`../src/pending-sync.ts`, `admit`): what a page
  * of this tab, whose update the server refused, wrote and the server never took. A connection's
  * first writable admission takes them before the host builds its editor (`../src/transport.ts`
- * calls `onSynced` once the restore has settled), so no carry reads them there. A page whose
- * editor is built takes them only at a later writable admission, after a read-only one, such as
- * an issue closed and reopened. These rows are that page: its carry reads the recovery as a frame
- * of another writer, built by a page that had every edit of this page but those the rows name.
+ * calls `onSynced` once the restore has settled), so no carry reads them there; the text they
+ * bring stays under the refused connection's client id, which the carry built afterwards does not
+ * count as the page's own (the last rows). A page whose editor is built takes them only at a later
+ * writable admission, after a read-only one, such as an issue closed and reopened. The first rows
+ * are that page: its carry reads the recovery as a frame of another writer, built by a page that
+ * had every edit of this page but those the rows name.
  */
 
 import { afterEach, beforeAll, describe, expect, mock, spyOn, test } from "bun:test";
@@ -211,6 +213,37 @@ interface Reading {
   readonly tabFrameParks: boolean | undefined;
 }
 
+/** The server's document: `SEED`, written by client 100. */
+function seededServer(): Y.Doc {
+  const server = new Y.Doc();
+  server.clientID = 100;
+  prosemirrorToYXmlFragment(parse(SEED), server.getXmlFragment("prosemirror"));
+  return server;
+}
+
+/**
+ * `page` appends a paragraph, then writes its reconnect SyncStep2, which the server refuses from
+ * that paragraph on. On a store that cannot be read, the refusal keeps in this tab's memory the
+ * recovery of what else that SyncStep2 held.
+ */
+async function refuseAnUpdate(page: Page, server: Y.Doc): Promise<void> {
+  const refusedAt = Y.getState(page.doc.store, page.doc.clientID);
+  changeOf(page.doc, (doc) => {
+    const paragraph = new Y.XmlElement("paragraph");
+    paragraph.setAttribute("blockId", "the-refused-paragraph");
+    paragraph.insert(0, [new Y.XmlText("refused")]);
+    const fragment = doc.getXmlFragment("prosemirror");
+    fragment.insert(fragment.length, [paragraph]);
+  });
+  page.sync.socketOpened();
+  page.sync.frameWritten(
+    syncStep2Frame(Y.encodeStateAsUpdate(page.doc, Y.encodeStateVector(server)))
+  );
+  await page.sync.frameReceived(syncStatusFrame(false));
+  page.sync.refusalSeen(new Map([[page.doc.clientID, refusedAt]]));
+  await page.sync.refused();
+}
+
 /**
  * Bob, writable, types q at the end of xyz, puts a hard break after the x and deletes the y: the
  * page's own letter, its own break, and a delete its log holds. The refused page gets all of it,
@@ -220,9 +253,7 @@ interface Reading {
  * takes it, with his editor built: what his carry and its relay-race guard read of that frame.
  */
 async function recoveredOnABuiltPage(kind: Kind, unseen: boolean): Promise<Reading> {
-  const server = new Y.Doc();
-  server.clientID = 100;
-  prosemirrorToYXmlFragment(parse(SEED), server.getXmlFragment("prosemirror"));
+  const server = seededServer();
   const artifact = artifactId();
   const report = mock((..._args: unknown[]) => {});
   const quiet = spyOn(console, "error").mockImplementation(() => {});
@@ -286,21 +317,7 @@ async function recoveredOnABuiltPage(kind: Kind, unseen: boolean): Promise<Readi
           tabFrameParks = parksMore(parked, scratch);
           scratch.destroy();
         }
-        const refusedAt = Y.getState(refused.doc.store, REFUSED_CLIENT);
-        changeOf(refused.doc, (doc) => {
-          const paragraph = new Y.XmlElement("paragraph");
-          paragraph.setAttribute("blockId", "the-refused-paragraph");
-          paragraph.insert(0, [new Y.XmlText("refused")]);
-          const fragment = doc.getXmlFragment("prosemirror");
-          fragment.insert(fragment.length, [paragraph]);
-        });
-        refused.sync.socketOpened();
-        refused.sync.frameWritten(
-          syncStep2Frame(Y.encodeStateAsUpdate(refused.doc, Y.encodeStateVector(server)))
-        );
-        await refused.sync.frameReceived(syncStatusFrame(false));
-        refused.sync.refusalSeen(new Map([[REFUSED_CLIENT, refusedAt]]));
-        await refused.sync.refused();
+        await refuseAnUpdate(refused, server);
 
         const carry = structuralCarryOf(bob.view);
         if (carry === undefined) throw new Error("the editor installed no structural carry");
@@ -442,5 +459,126 @@ describe("a recovery update the pending sync applies under its own origin, on a 
     expect(reading.logged.after).toEqual(reading.logged.before);
     expect(reading.text).toBe("x<hardbreak>zqw");
     expect(reading.depth).toBe(2);
+  });
+});
+
+/** The page's new connection after the refusal, and the writer whose stale Tab reaches it. */
+const NEW_CLIENT = 5;
+const ALICE_CLIENT = 2;
+
+interface StaleTabReading {
+  /** The page's client id, and the ids its carry counts as the page's own. */
+  readonly pageClient: number;
+  readonly ownClients: number[];
+  /** How many times a carry read a transaction while the new connection was admitted. */
+  readonly carryReadsAtAdmission: number;
+  /** The k at the item's end, by its item. */
+  readonly k: ItemId;
+  readonly before: string;
+  readonly after: string;
+  readonly depth: number;
+  readonly carried: ItemId[][];
+}
+
+/**
+ * Alice opens the document and holds xyz. The refused page types k at the item's end where
+ * `recovered`, then an update the server refuses, on a store that cannot be read; the host tears
+ * its connection down. The page's new connection, a new document of a new client id, is admitted
+ * writable: it takes the recovery, which holds k under the refused page's client id, before its
+ * editor and carry are built. Where not `recovered`, the page types k there itself, under its
+ * current client id. Alice, who never got k, Tabs the item, and her frame reaches the page.
+ */
+async function staleTabAfterRefusal(recovered: boolean): Promise<StaleTabReading> {
+  const server = seededServer();
+  const artifact = artifactId();
+  const quiet = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    return await withDomWindow(async (window) => {
+      // Her rows go to a store of their own, so the page's admission restores none of them.
+      const alice = await openPage(window, artifactId(), ALICE_CLIENT, server, false);
+      const pages = [alice];
+      try {
+        const unitId = textblockId(alice.view.state.doc, "xyz");
+        const refused = await openPage(window, artifact, REFUSED_CLIENT, server, true);
+        if (recovered) {
+          caretAt(refused.view, positionIn(refused.view.state.doc, unitId));
+          typeText(refused.view, "k");
+        }
+        await refuseAnUpdate(refused, server);
+        refused.sync.destroy();
+        await refused.construction.destroy();
+        refused.doc.destroy();
+
+        resetCarryWork();
+        const read = spyOn(carryPlanner, "planCarry");
+        let page: Page;
+        try {
+          page = await openPage(window, artifact, NEW_CLIENT, server, false);
+        } finally {
+          read.mockRestore();
+        }
+        pages.push(page);
+        const carryReadsAtAdmission = read.mock.calls.length;
+        if (!recovered) {
+          caretAt(page.view, positionIn(page.view.state.doc, unitId));
+          typeText(page.view, "k");
+        }
+        const k = characterId(page.doc, unitId, 3);
+        const before = textOf(elementById(page.doc, unitId));
+
+        caretAt(alice.view, positionIn(alice.view.state.doc, unitId));
+        expect(pressKey(alice.view, "Tab").defaultPrevented).toBe(true);
+        deliver(alice.doc, page.doc);
+        for (let round = 0; round < 3; round += 1) await endOfTask();
+        const carry = structuralCarryOf(page.view);
+        if (carry === undefined) throw new Error("the editor installed no structural carry");
+        return {
+          after: textOf(elementById(page.doc, unitId)),
+          before,
+          carried: carryWork.carried ?? [],
+          carryReadsAtAdmission,
+          depth: listDepth(page.doc, unitId),
+          k,
+          ownClients: [...carry.ownClients],
+          pageClient: page.doc.clientID,
+        };
+      } finally {
+        for (const page of pages) {
+          page.sync.destroy();
+          await page.construction.destroy();
+          page.doc.destroy();
+        }
+      }
+    });
+  } finally {
+    quiet.mockRestore();
+    server.destroy();
+  }
+}
+
+describe("text a page recovered after a refusal stays under the refused connection's client id, which the carry built after the recovery does not count as the page's own", () => {
+  test("the page types k at the end of xyz, then an update the server refuses, which tears its connection down; its new connection, of a new client id, takes the recovery before its editor and carry are built; Alice, who never got k, Tabs the item: k is lost, as at main", async () => {
+    const reading = await staleTabAfterRefusal(true);
+
+    expect(reading.after).toBe("xyz");
+    expect(reading.carried).toEqual([]);
+    expect(reading.depth).toBe(2);
+    expect(reading.before).toBe("xyzk");
+    expect(reading.k.client).toBe(REFUSED_CLIENT);
+    expect(reading.pageClient).toBe(NEW_CLIENT);
+    expect(reading.ownClients).toEqual([NEW_CLIENT]);
+    expect(reading.carryReadsAtAdmission).toBe(0);
+  });
+
+  test("the control: the page's new connection types k at the end of xyz under its current client id, and Alice, who never got k, Tabs the item: k is carried into her copy", async () => {
+    const reading = await staleTabAfterRefusal(false);
+
+    expect(reading.after).toBe("xyzk");
+    expect(reading.carried).toEqual([[reading.k]]);
+    expect(reading.depth).toBe(2);
+    expect(reading.before).toBe("xyzk");
+    expect(reading.k.client).toBe(NEW_CLIENT);
+    expect(reading.pageClient).toBe(NEW_CLIENT);
+    expect(reading.ownClients).toEqual([NEW_CLIENT]);
   });
 });
