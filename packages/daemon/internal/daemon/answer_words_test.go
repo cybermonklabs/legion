@@ -202,9 +202,10 @@ func (refusingHandler) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Resul
 // TestAFollowedHeadLogsGitHubsShaOnlyInItsShape: GitHub shows the issue's pull request at a head
 // that is no sha, echoing the read's token and the probe, and every fact the read applies is
 // refused. Where the branch's activity does not lead back to the recorded head (unfollowed), the
-// read's lines - the activity it cannot follow, the synchronize it applies, the apply's error -
-// name the head by its fixed phrase; where it does, through a push to that head (pushed), so does
-// the push's apply error. Captures daemon.answer-words/follow-head-<case>.
+// read's lines - the activity it cannot follow, the synchronize it applies, the apply's error, and
+// the warning that the merge-state apply failed - name the head by its fixed phrase; where it does,
+// through a push to that head (pushed), so does the push's apply error. Captures
+// daemon.answer-words/follow-head-<case>.
 func TestAFollowedHeadLogsGitHubsShaOnlyInItsShape(t *testing.T) {
 	at := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
 	for _, c := range []struct {
@@ -213,7 +214,8 @@ func TestAFollowedHeadLogsGitHubsShaOnlyInItsShape(t *testing.T) {
 		activity []string
 		want     []string
 	}{
-		{"unfollowed", echoedWords, nil, []string{`"head":"` + notACommit + `"`, "left it at " + notACommit, "apply the synchronize to " + notACommit}},
+		{"unfollowed", echoedWords, nil, []string{`"head":"` + notACommit + `"`, "left it at " + notACommit, "apply the synchronize to " + notACommit,
+			"apply whether a pull request's head can be merged into its base"}},
 		{"pushed", echoedWords, []string{activityEntry("legion/CAPTURE-1", "push", "code", echoedWords, implementerLogin, at)}, []string{"apply the push to " + notACommit}},
 		{"control", realCommit, nil, []string{`"head":"` + realCommit + `"`, "apply the synchronize to " + realCommit}},
 	} {

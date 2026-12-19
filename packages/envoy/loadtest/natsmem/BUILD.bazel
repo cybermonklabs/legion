@@ -34,6 +34,7 @@ go_test(
     ],
     embed = [":natsmem_lib"],
     deps = [
+        "//packages/envoy/internal/redact/redacttest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/testparallel",
         "@com_github_nats_io_nats_server_v2//server",

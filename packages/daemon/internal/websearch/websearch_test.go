@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -352,6 +353,24 @@ func TestEachFailedSearchIsAnErrorResultNamingItsCause(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAProviderRefusalPrintsItsWordsAsTheRuleReadsThem: Anthropic, or whatever answers in its place,
+// refuses a search with 401, the error object's message words that quote a URL with made-up
+// credentials. The error result and its log line name the refusal with each credential redacted
+// (statusCause, oauth2call.Answer.Said). They printed the message as it came. Captures
+// websearch.answer-words/status.
+func TestAProviderRefusalPrintsItsWordsAsTheRuleReadsThem(t *testing.T) {
+	body, err := json.Marshal(map[string]any{"type": "error", "error": map[string]string{"type": "authentication_error", "message": oauth2calltest.Words}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFixture(t, bounds, reply{status: http.StatusUnauthorized, body: string(body)})
+	result := f.answer.Run(context.Background(), call(1, 1, "plum"))
+	if !result.IsError || !strings.Contains(result.Output, "Anthropic answered HTTP 401: authentication_error: ") {
+		t.Fatalf("the search answered %+v, want an error result naming the 401 and its type", result)
+	}
+	oauth2calltest.RequireNone(t, "websearch.answer-words/status", result.Output+"\n"+f.logs.String())
 }
 
 // An answers.providers.anthropic.base_url whose made-up password holds an unencoded "@" leaves the

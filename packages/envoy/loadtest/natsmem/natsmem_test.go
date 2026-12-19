@@ -13,6 +13,7 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
+	"github.com/sjawhar/envoy/internal/redact/redacttest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -162,6 +163,24 @@ func TestTheRigsResultNamesEachHolderAndItsServerVersion(t *testing.T) {
 			t.Errorf("%s: %d messages of %s, leader %q, %d samples, %d servers; want %d of %s, a leader, at least 2, 3",
 				name, peak.Messages, peak.Stream, peak.Leader, peak.Samples, len(peak.Servers), scaled.Count, scaled.Stream)
 		}
+	}
+}
+
+// A server, or whatever answers in its place, refuses the rig's read with 503 under a reason phrase
+// that quotes a URL with made-up credentials, its body quoting them too. The rig's error names the
+// status by its code and standard phrase (redact.StatusLine) and holds none of the phrase or the
+// body. It printed the status line as the server wrote it. Captures natsmem.status-line/get.
+func TestARefusedReadNamesItsStatusWithNoPhraseItWrote(t *testing.T) {
+	t.Parallel()
+	address := redacttest.StatusLineServer(t, http.StatusServiceUnavailable, "", redacttest.Words) + "/varz"
+	r := &rig{client: &http.Client{Timeout: time.Minute}}
+	_, err := r.get(t.Context(), address)
+	if err == nil {
+		t.Fatal("get answered the 503's body, want its refusal")
+	}
+	redacttest.RequireNone(t, "natsmem.status-line/get", err.Error())
+	if want := "GET " + address + ": 503 Service Unavailable"; err.Error() != want {
+		t.Errorf("get = %q, want %q: the 503 named by its code and standard phrase", err, want)
 	}
 }
 

@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/redact/redacttest"
 )
 
 func TestRequiredSetFromFile(t *testing.T) {
@@ -181,4 +183,24 @@ func TestRequiredSetLiveRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAProtectionRefusalRecordsGitHubsMessageAsTheRuleReadsIt: GitHub, or whatever answers in its
+// place, refuses the read of main's classic branch protection with 403, its message words that
+// quote a URL with made-up credentials. The protection readMainProtection returns, which the record
+// keeps and the check prints, holds the message with each credential redacted (apiClient.request,
+// redact.Answer.Said). It held the message as it came. Captures
+// merge-bot-check.answer-words/protection.
+func TestAProtectionRefusalRecordsGitHubsMessageAsTheRuleReadsIt(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprintf(w, `{"message":%q,"status":"403"}`, redacttest.Words)
+	}))
+	defer server.Close()
+	protection, err := readMainProtection(t.Context(), &apiClient{http: server.Client(), github: server.URL}, "acme/widgets")
+	if err != nil || protection.HTTPStatus != http.StatusForbidden || protection.Message == "" {
+		t.Fatalf("readMainProtection = %+v, %v; want the 403 and its message", protection, err)
+	}
+	redacttest.RequireNone(t, "merge-bot-check.answer-words/protection", protection.Message)
 }

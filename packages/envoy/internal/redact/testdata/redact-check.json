@@ -6897,6 +6897,20 @@
       }
     },
     {
+      "id": "natsmem-status-line-get",
+      "requirement": "r3-each-site",
+      "package": "./loadtest/natsmem",
+      "test": "TestARefusedReadNamesItsStatusWithNoPhraseItWrote",
+      "production": "natsmem rig.get: a refused read names the status by its code and standard phrase (redact.StatusLine); the answer is read as a stream (redact.StreamAnswer) and never printed",
+      "function": "(*github.com/sjawhar/envoy/loadtest/natsmem.rig).get",
+      "capture": "natsmem.status-line/get",
+      "mutation": {
+        "file": "packages/envoy/loadtest/natsmem/read.go",
+        "preimage": "redact.StatusLine(response.StatusCode)",
+        "replacement": "response.Status"
+      }
+    },
+    {
       "id": "claudebridge-status-line-words",
       "requirement": "r3-each-site",
       "package": "github.com/sjawhar/legion/daemon/internal/claudebridge",
@@ -7786,6 +7800,76 @@
       }
     },
     {
+      "id": "conflicts-answer-words-refusal",
+      "requirement": "r3-each-site",
+      "package": "./internal/dispatch/mergewindow/conflicts",
+      "test": "TestAConflictWorkerRefusalPrintsItsWordsAsTheRuleReadsThem",
+      "production": "conflicts Client.post: a refusal's reason, the worker's words cut to 512 bytes, printed as the rule reads them with the record of the request (redact.Answer.Said)",
+      "function": "(*github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts.Client).post",
+      "capture": "conflicts.answer-words/refusal",
+      "mutation": {
+        "file": "packages/envoy/internal/dispatch/mergewindow/conflicts/client.go",
+        "preimage": "answer.Said(strings.TrimSpace(clip(scrub(clip(text, end)), reasonBytes))))",
+        "replacement": "strings.TrimSpace(clip(scrub(clip(text, end)), reasonBytes)))"
+      }
+    },
+    {
+      "id": "merge-bot-check-answer-words-protection",
+      "requirement": "r3-each-site",
+      "package": "./cmd/merge-bot-check",
+      "test": "TestAProtectionRefusalRecordsGitHubsMessageAsTheRuleReadsIt",
+      "production": "merge-bot-check apiClient.request: GitHub's message of an answer outside 2xx, which readMainProtection records and checkMainProtection prints, held as the rule reads it with the record of the request (redact.Answer.Said)",
+      "function": "(*github.com/sjawhar/envoy/cmd/merge-bot-check.apiClient).request",
+      "capture": "merge-bot-check.answer-words/protection",
+      "mutation": {
+        "file": "packages/envoy/cmd/merge-bot-check/github.go",
+        "preimage": "message: answer.Said(refusal.Message).String()}",
+        "replacement": "message: refusal.Message}"
+      }
+    },
+    {
+      "id": "legionbench-answer-words-board",
+      "requirement": "r3-each-site",
+      "package": "./internal/dispatch/legion/legionbench/cmd",
+      "test": "TestABoardRefusalPrintsItsWordsAsTheRuleReadsThem",
+      "production": "legionbench drive readBoard: a refused GET of the board names the server's words as the rule reads them (redact.Answer.Words)",
+      "function": "github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd.readBoard",
+      "capture": "legionbench.answer-words/board",
+      "mutation": {
+        "file": "packages/envoy/internal/dispatch/legion/legionbench/cmd/drive.go",
+        "preimage": "response.StatusCode, answer.Words())",
+        "replacement": "response.StatusCode, func() string { var b strings.Builder; _, _ = answer.StreamTo(&b); return b.String() }())"
+      }
+    },
+    {
+      "id": "legionbench-answer-words-event",
+      "requirement": "r3-each-site",
+      "package": "./internal/dispatch/legion/legionbench/cmd",
+      "test": "TestAnEventRefusalPrintsItsWordsAsTheRuleReadsThem",
+      "production": "legionbench drive appendEvents: a refused event's FAIL line names the server's words as the rule reads them (redact.Answer.Words)",
+      "function": "github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd.appendEvents",
+      "capture": "legionbench.answer-words/event",
+      "mutation": {
+        "file": "packages/envoy/internal/dispatch/legion/legionbench/cmd/drive.go",
+        "preimage": "oneLine(answer.Words().String())",
+        "replacement": "oneLine(func() string { var b strings.Builder; _, _ = answer.StreamTo(&b); return b.String() }())"
+      }
+    },
+    {
+      "id": "websearch-answer-words-status",
+      "requirement": "r3-each-site",
+      "package": "github.com/sjawhar/legion/daemon/internal/websearch",
+      "test": "TestAProviderRefusalPrintsItsWordsAsTheRuleReadsThem",
+      "production": "websearch statusCause: a refused search's error type and message, Anthropic's words, named in the error result and its log line as the rule reads them with the record of the request (oauth2call.Answer.Said)",
+      "function": "github.com/sjawhar/legion/daemon/internal/websearch.statusCause",
+      "capture": "websearch.answer-words/status",
+      "mutation": {
+        "file": "packages/daemon/internal/websearch/websearch.go",
+        "preimage": "answer.Said(refusal.Error.Type), answer.Said(refusal.Error.Message))",
+        "replacement": "refusal.Error.Type, refusal.Error.Message)"
+      }
+    },
+    {
       "id": "daemon-answer-words-rate-limit",
       "requirement": "r3-each-site",
       "package": "github.com/sjawhar/legion/daemon/internal/daemon",
@@ -7961,6 +8045,20 @@
       }
     },
     {
+      "id": "workflow-answer-words-merge-state-read",
+      "requirement": "r3-each-site",
+      "package": "github.com/sjawhar/legion/daemon/internal/workflow",
+      "test": "TestAMergeStateReadForAnotherHeadLogsThatHeadOnlyAsACommit/words_in_the_head",
+      "production": "workflow Engine.mergeability: MergeStateReadLine names the head and base commits GitHub answered, and the recorded head, only in a commit's shape (githubrest.ShownSHA)",
+      "function": "(*github.com/sjawhar/legion/daemon/internal/workflow.Engine).mergeability",
+      "capture": "workflow.answer-words/dropped-head",
+      "mutation": {
+        "file": "packages/daemon/internal/workflow/review.go",
+        "preimage": "\"head\", githubrest.ShownSHA(fact.HeadSHA), \"recordedHead\"",
+        "replacement": "\"head\", fact.HeadSHA, \"recordedHead\""
+      }
+    },
+    {
       "id": "daemon-answer-words-base-answered",
       "requirement": "r3-each-site",
       "package": "github.com/sjawhar/legion/daemon/internal/daemon",
@@ -8127,6 +8225,20 @@
       "package": "github.com/sjawhar/legion/daemon/internal/daemon",
       "test": "TestAFollowedHeadLogsGitHubsShaOnlyInItsShape/control",
       "production": "daemon followHead: a head that is a sha still logs as it came"
+    },
+    {
+      "id": "daemon-answer-words-merge-state-apply",
+      "requirement": "r3-each-site",
+      "package": "github.com/sjawhar/legion/daemon/internal/daemon",
+      "test": "TestAFollowedHeadLogsGitHubsShaOnlyInItsShape/unfollowed",
+      "production": "daemon workflowRuntime.readRecordedPullRequest: the warning that a merge-state apply failed names GitHub's head only in a commit's shape (githubrest.ShownSHA)",
+      "function": "(*github.com/sjawhar/legion/daemon/internal/daemon.workflowRuntime).readRecordedPullRequest",
+      "capture": "daemon.answer-words/follow-head-unfollowed",
+      "mutation": {
+        "file": "packages/daemon/internal/daemon/issue_reads.go",
+        "preimage": "\"pullRequest\", pr.Number, \"head\", githubrest.ShownSHA(pull.Head.SHA), \"error\", err)",
+        "replacement": "\"pullRequest\", pr.Number, \"head\", pull.Head.SHA, \"error\", err)"
+      }
     },
     {
       "id": "daemon-answer-words-opened-read-echo",
@@ -11961,6 +12073,46 @@
       "site": "envoy's credential-carrying clients handed on net/http's error as it came, so a Location that did not parse (net/http quotes it before CheckRedirect is asked), or one a following client asked, put the request's credential into a log line or an error: the listener's broker read, Dispatch's agent-secrets client, the broker's wake notice, judge read and Dispatch read, the generateIdToken mint, Dispatch's introspection, the Azure embeddings call and Entra exchange, and the OIDC revocation",
       "source": "the class search of round 7's third must-fix over the envoy module",
       "guard": "listener-edge-redirect-unparsed"
+    },
+    {
+      "site": "natsmem rig.get: on main it read a refused answer's body with io.ReadAll and printed its status line as the server wrote it (net/http Response.Status)",
+      "source": "the review of #4368 at ed4e9f0640",
+      "guard": "natsmem-status-line-get"
+    },
+    {
+      "site": "conflicts Client.post: on main a refusal's reason printed the worker's words as they came, past the fetch token's scrub",
+      "source": "the review of #4368 at ed4e9f0640",
+      "guard": "conflicts-answer-words-refusal"
+    },
+    {
+      "site": "merge-bot-check apiClient.request: on main GitHub's message of an answer outside 2xx, decoded into a plain string, was recorded and printed by the required-set check as it came",
+      "source": "the review of #4368 at ed4e9f0640",
+      "guard": "merge-bot-check-answer-words-protection"
+    },
+    {
+      "site": "legionbench drive readBoard: on main a refused GET of the board printed the server's body as it came",
+      "source": "the review of #4368 at ed4e9f0640",
+      "guard": "legionbench-answer-words-board"
+    },
+    {
+      "site": "legionbench drive appendEvents: on main a refused event's FAIL line printed the server's body as it came",
+      "source": "the review of #4368 at ed4e9f0640",
+      "guard": "legionbench-answer-words-event"
+    },
+    {
+      "site": "websearch statusCause: on main a refused search's error type and message, decoded into plain strings, printed in the error result and its log line as they came, with the provider's key alone put out",
+      "source": "the review of #4368 at ed4e9f0640",
+      "guard": "websearch-answer-words-status"
+    },
+    {
+      "site": "workflow Engine.mergeability's MergeStateReadLine: on main GitHub's head and base commits, decoded into plain strings, were logged as they came",
+      "source": "the review of #4368 at ed4e9f0640",
+      "guard": "workflow-answer-words-merge-state-read"
+    },
+    {
+      "site": "daemon readRecordedPullRequest's warning that a merge-state apply failed: on main GitHub's head, decoded into a plain string, was logged as it came",
+      "source": "the review of #4368 at ed4e9f0640",
+      "guard": "daemon-answer-words-merge-state-apply"
     }
   ]
 }
