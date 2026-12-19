@@ -30,17 +30,46 @@ go_test(
         "client_transport_test.go",
         "google_identity_test.go",
         "identity_unchecked_test.go",
+        "listener_fixtures_test.go",
+        "listener_identity_unchecked_test.go",
+        "listener_maybe_stored_test.go",
+        "listener_refused_key_test.go",
+        "listener_wire_contract_test.go",
+        "testmain_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        # The listener the tests that talk to the real listener start (listenerservertest).
+        "//packages/envoy/cmd/listener",  # keep
+        # The listener's fixtures these tests write (listener_fixtures_test.go) and read
+        # (listener_maybe_stored_test.go), and the targeted frame the contracts hold.
+        "//packages/envoy/cmd/listener:testdata/dispatch-frames.json",  # keep
+        "//packages/envoy/cmd/listener:testdata/send-maybe-stored-answers.json",  # keep
+        "//packages/contracts:fixtures/dispatch-targeted-delivery.json",  # keep
+    ],
     embed = [":envoy"],
+    # listenerservertest runs the listener Bazel built, not a host go build of it (cmdtest's
+    # ENVOY_TEST_BINARIES).
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode({
+            "command": "envoy-listener",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+            }],
+        }),
+    },  # keep
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerservertest",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/testcheckout",
     ],
 )
 

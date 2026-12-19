@@ -1,79 +1,23 @@
 package main
 
 import (
-	"context"
-	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// outboxFailedRoleComment writes a comment on the issue key names that mentions two sessions,
-// each mention's send having landed and then been recorded failed - a receipt timeout, which is
-// what a listener that answers past Dispatch's send window leaves - so each session's host holds
-// the comment under that mention's own key already. The issue's route resolved to the first of
-// them when the comment was written, so the comment names that route suppressed by it, and a
-// failed mention suppresses nothing: the event's own publish carries the role route. It returns
-// the comment's id, the event, and the dedupe key each mention's send went under.
-func outboxFailedRoleComment(
-	t *testing.T, database *dispatchstore.Store, broker *events.Broker, key, role, first, second string,
-) (string, model.Event, string, string) {
-	t.Helper()
-	ctx := context.Background()
-	body := "@" + first + " @" + second + " are you there?"
-	var commentID string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into comments (issue_key, author, body)
-		values ($1, '{"kind":"user","id":"alice"}', $2) returning id::text
-	`, key, body).Scan(&commentID); err != nil {
-		t.Fatalf("create the comment: %v", err)
-	}
-	var mentions []model.Mention
-	for _, sessionID := range []string{first, second} {
-		target := "session:" + sessionID
-		if _, err := database.Pool.Exec(ctx, `
-			insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')
-		`, commentID, target); err != nil {
-			t.Fatalf("create the mention of %s: %v", target, err)
-		}
-		if _, err := database.Pool.Exec(ctx, `
-			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, created_at)
-			values ($1, $2, 1, 'steer', $3, 'failed',
-			        'the listener did not answer within the send window', now() - interval '2 minutes')
-		`, commentID, target, sessionID); err != nil {
-			t.Fatalf("create the failed attempt of %s: %v", target, err)
-		}
-		mentions = append(mentions, model.Mention{Target: target, Delivery: "steer", SessionID: new(sessionID)})
-	}
-	event := outboxEvent(t, database, broker, model.Event{
-		IssueKey: new(key), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.CommentEventPayload{
-			Comment: model.Comment{
-				ID: commentID, IssueKey: new(key), Body: body, Mentions: mentions,
-			},
-			SuppressRoute: true, SuppressedRoute: "role:" + role, SuppressedRouteSessionID: new(first),
-		},
-	})
-	sendKey := func(sessionID string) string {
-		return contracts.AgentSendDedupeKey(
-			sessionID, model.CommentMentionIdempotencyKey(commentID, "session:"+sessionID, "steer"))
-	}
-	return commentID, event, sendKey(first), sendKey(second)
-}
-
 // A comment that mentions two sessions, both of whose mentions landed and were then recorded
-// failed, is kept for the role nobody holds under one key, and the session that claims the role
-// next may be either of them. The kept copy carries the lowest session's failed mention
-// (roleFallbackKey in internal/dispatch/outbox/role.go), so the drain forwards it to any other
-// holder with contracts.RoleForwardDedupePrefix in front of a key that host never claimed, and
-// the second mentioned session - whose own mention's send landed - is shown the comment twice.
+// failed, is kept by Dispatch's outbox for the role nobody holds under one key, and the session
+// that claims the role next may be either of them. The kept copy carries the lowest session's
+// failed mention (roleFallbackKey in internal/dispatch/outbox/role.go, Dispatch's half of this
+// test, which writes the copy and both mentions' keys into dispatchKeptCopiesFile), so a drain that
+// forwarded it to any other holder with contracts.RoleForwardDedupePrefix in front of a key that
+// host never claimed would show the second mentioned session - whose own mention's send landed -
+// the comment twice.
 //
 // That is the defect TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey holds
 // shut for one mentioned session, one door further out: what the holder's host has already seen
@@ -93,27 +37,20 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 		role   = "kept-for-two-mentioned-sessions"
 		first  = "ses_a_mentioned_first"
 		second = "ses_b_mentioned_second"
-		key    = "T-1"
 	)
 	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
-	database := migratedDispatchDatabase(t)
-	broker := events.NewBroker()
-	outboxRoleIssue(t, database, key, role)
-	// Each mentioned session's copy is published into the stream on its own agent subject, as a
-	// session's consumer is delivered from, so the outbox's copy of the comment to each of them
-	// is taken and the event publishes; the role itself stays unclaimed, so its route's copy is
-	// kept for its next holder.
+	kept := dispatchKeptCopiesOf(t, 1)
+	item, firstKey, secondKey := kept.Copies[0], kept.Keys["first"], kept.Keys["second"]
+	if !strings.Contains(firstKey, first) || !strings.Contains(secondKey, second) || item.DedupeKey != firstKey {
+		t.Fatalf("%s holds the copy %q and the keys %q and %q, want the copy under %s's mention's key beside %s's",
+			dispatchKeptCopiesFile, item.DedupeKey, firstKey, secondKey, first, second)
+	}
 	takenForwards(t, harness, first)
 	secondsFrames := takenForwards(t, harness, second)
-	_, event, firstKey, secondKey := outboxFailedRoleComment(t, database, broker, key, role, first, second)
-	runOutbox(t, harness, database, broker)
-
-	testwait.Eventually(t, "Dispatch's outbox to publish the comment of an unheld role", func() bool {
-		return publishedEventAt(t, database, event.ID) != nil
-	})
-	kept := waitForKeptRoleMessage(t, harness.client, role, fmt.Sprintf("dispatch-%d", event.ID))
-	if kept.Topic != contracts.RoleTopicPrefix+role {
-		t.Fatalf("the kept copy's topic is %q, want the role topic Dispatch published it on", kept.Topic)
+	keepAsTheOutbox(t, harness.client, role, item)
+	stored := waitForKeptRoleMessage(t, harness.client, role, item.EventID)
+	if stored.Topic != contracts.RoleTopicPrefix+role {
+		t.Fatalf("the kept copy's topic is %q, want the role topic Dispatch published it on", stored.Topic)
 	}
 
 	// The second mentioned session, not the first, is the one that claims the role.
@@ -126,7 +63,7 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 	}
 	if handed[0].key != secondKey {
 		t.Fatalf("the copy forwarded to %s, whose own mention's send landed before its attempt failed, is keyed %q, want that mention's own key %q, which its host drops; the kept copy carries %q, the first mentioned session's",
-			second, handed[0].key, secondKey, kept.DedupeKey)
+			second, handed[0].key, secondKey, stored.DedupeKey)
 	}
 	if strings.HasPrefix(handed[0].key, roleForwardDedupePrefix) {
 		t.Fatalf("the copy forwarded to the session whose own mention it repeats carries %q, want no role forward's prefix: a key no host has claimed shows the comment a second time",
@@ -136,13 +73,13 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 		t.Fatalf("the forward was made under %q, want %q, so that the outbox's own handover of this copy and the drain's name one message",
 			handed[0].msgID, want)
 	}
-	// The whole of what that session's host is handed: its own mention's copy and this forward
-	// under one key, so the comment is shown once. Every writer of its agent subject publishes on
-	// the harness's own connection - the outbox, through runOutbox, and the drain, whose stand-in
-	// publishes its forward before it records it (newKeptLaneUnderClaim) - and the drain's walk has
-	// ended once it wrote the lane's cursor, so a marker published there on that connection after
-	// it reaches the subscriber after everything those writers published, and the frames read up
-	// to it are all of them (NATS keeps one connection's publishes in order).
+	// The whole of what that session's host is handed by the listener: this forward under its own
+	// mention's key. Every writer of its agent subject here publishes on the harness's own
+	// connection - the drain, whose stand-in publishes its forward before it records it
+	// (newKeptLaneUnderClaim) - and the drain's walk has ended once it wrote the lane's cursor, so a
+	// marker published there on that connection after it reaches the subscriber after everything
+	// the drain published, and the frames read up to it are all of them (NATS keeps one
+	// connection's publishes in order).
 	ctx := testwait.Context(t)
 	testwait.Until(t, "the drain to write role "+role+"'s cursor past the copy it handed over", func() (bus.StoredKeptRoleCursor, bool) {
 		drained, err := harness.client.ReadKeptRoleCursor(ctx, role)

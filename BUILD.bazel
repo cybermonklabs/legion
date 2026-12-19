@@ -1227,6 +1227,7 @@ filegroup(
         "//packages/envoy/internal/weborigin:all_files",
         "//packages/envoy/internal/wirecheck:all_files",
         "//packages/envoy/legiontasks:all_files",
+        "//packages/envoy/listenerservertest:all_files",
         "//packages/envoy/listenerwire:all_files",
         "//packages/envoy/listenfd:all_files",
         "//packages/envoy/loadtest:all_files",

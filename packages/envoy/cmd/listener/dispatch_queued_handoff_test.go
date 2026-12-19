@@ -9,7 +9,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -19,18 +18,18 @@ import (
 // The copy Dispatch queues itself for a session no store of the listener's holds
 // (internal/dispatch/api's queueForUnknownSession) reaches the daemon of a stopped Legion agent
 // through this listener's delivery: the session is gone, the Legion agent registry names it, and
-// its project answers. The envelope is the one Dispatch publishes, built by the two
-// calls its queuedEnvelope makes (dispatchenvoy.SendInput.EnvelopeMessage, then
-// contracts.AgentSendEnvelope) from the input its listenerSendInput builds for a direct message,
-// and it is published as Dispatch's NATS client publishes it (bus.Client's publish of an
-// envelope on its own topic). Its first delivery waits once for the agent wait, here aloneWindow
-// (ENVOY_UNPLACEABLE_RETRY_WINDOW), sent back with no line logged, and its next delivery, which
-// still finds no record, is decided (decideNoRecordAgentMessage): it is handed off
-// (offerAgentDeliveryToLegion) in place of its wake, the hand-off on the agent's daemon subject
-// carries the queued copy whole, and nothing is woken. So the person's message is answered by the
-// daemon about one wait after it was queued, rather than waiting for a run that never comes, and
-// the delivery that handed it off acknowledges it, so the durable holds nothing pending. The
-// hand-off's read contexts and its window (legionHandoff.clock,
+// its project answers. The envelope is the one Dispatch publishes: contracts.AgentSendEnvelope of
+// the message its queuedEnvelope builds (dispatchenvoy.SendInput.EnvelopeMessage) from the input
+// its listenerSendInput builds for a direct message, as dispatchFramesFile holds that message and
+// its send's target and key, and it is published as Dispatch's NATS client publishes it
+// (bus.Client's publish of an envelope on its own topic). Its first delivery waits once for the
+// agent wait, here aloneWindow (ENVOY_UNPLACEABLE_RETRY_WINDOW), sent back with no line logged,
+// and its next delivery, which still finds no record, is decided (decideNoRecordAgentMessage): it
+// is handed off (offerAgentDeliveryToLegion) in place of its wake, the hand-off on the agent's
+// daemon subject carries the queued copy whole, and nothing is woken. So the person's message is
+// answered by the daemon about one wait after it was queued, rather than waiting for a run that
+// never comes, and the delivery that handed it off acknowledges it, so the durable holds nothing
+// pending. The hand-off's read contexts and its window (legionHandoff.clock,
 // listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks held to the give-up
 // (heldToTheGiveUp), and the registry store opens with handoffRegistryOptions: its listings' scan
 // idle bound on such a clock too, and the time left to the shared give-up as the JetStream MaxWait
@@ -40,6 +39,10 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 	harness := unplaceableHarness(t)
 	ctx := testwait.Context(t)
 	const target = "ses_dispatch_queued_impl"
+	queued := loadDispatchFrames(t).QueuedMessage
+	if queued.TargetSession != target {
+		t.Fatalf("%s queues a copy for %q, want %s", dispatchFramesFile, queued.TargetSession, target)
+	}
 
 	agents, err := legionagents.Open(t.Context(), harness.client.Conn, append(handoffRegistryOptions(t), legionagents.WithReplicas(1))...)
 	if err != nil {
@@ -61,21 +64,15 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 
 	// Dispatch's queued copy of a person's steer to the session: the idempotency key is the
 	// message's id and its mode, the frame is the attempt's, and a direct message invites a reply.
-	const messageID, mode = "0193f2c1-7a7d-7c4e-9c1a-5b1d2e3f4a5b", "steer"
-	frame := json.RawMessage(`{"delivery":{"message_id":"` + messageID + `","attempt":1,"mode":"` + mode + `"},"body":"Did the migration land?"}`)
-	item := contracts.AgentSendEnvelope(target, messageID+":"+mode, dispatchenvoy.SendInput{
-		TargetSession:  target,
-		Message:        "Did the migration land?",
-		Payload:        frame,
-		IdempotencyKey: messageID + ":" + mode,
-		ExpectsReply:   contracts.ExpectsReplyOptional,
-	}.EnvelopeMessage())
+	item := contracts.AgentSendEnvelope(target, queued.IdempotencyKey, contracts.Message{
+		Source: queued.Source, Text: queued.Text, Payload: queued.Payload, Urgency: queued.Urgency, ExpectsReply: queued.ExpectsReply,
+	})
 	if err := item.Validate(); err != nil {
 		t.Fatalf("Dispatch's queued copy does not validate: %v", err)
 	}
 	if item.Topic != contracts.LegacyAgentSubject(target) || item.Source != "dispatch" ||
-		item.DedupeKey != contracts.AgentSendDedupeKey(target, messageID+":"+mode) {
-		t.Fatalf("the queued copy = %#v, want Dispatch's send on %s's own subject under its send's key", item, target)
+		item.DedupeKey != contracts.AgentSendDedupeKey(target, queued.IdempotencyKey) || item.ExpectsReply != contracts.ExpectsReplyOptional {
+		t.Fatalf("the queued copy = %#v, want Dispatch's send on %s's own subject under its send's key, inviting a reply", item, target)
 	}
 
 	cfg := harness.config

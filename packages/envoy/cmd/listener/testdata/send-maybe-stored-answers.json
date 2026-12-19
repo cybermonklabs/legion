@@ -1,0 +1,17 @@
+{
+  "maybe_stored": {
+    "status": 503,
+    "retry_after": "1",
+    "body": {
+      "code": "maybe_stored",
+      "error": "envoy: the message bus did not answer"
+    }
+  },
+  "sent_nothing": {
+    "status": 503,
+    "retry_after": "1",
+    "body": {
+      "error": "envoy: the message bus did not answer"
+    }
+  }
+}

@@ -19,8 +19,8 @@ import (
 // listener's notice and that write. The long bound keeps the row through such an outage. The rows
 // are small.
 //
-// The hour is the listener's roleKeepWindow (cmd/listener/role_keep.go), and a test there holds
-// the two equal (TestTheKeptDeliveryRetentionsHourIsTheKeepWindow). PruneKeptDeliveryExpiries
+// The hour is the listener's keep window (roleholder.KeptRoleWindow), and
+// TestTheKeptDeliveryRetentionsHourIsTheKeepWindow holds the two equal. PruneKeptDeliveryExpiries
 // deletes a row past the bound.
 const KeptDeliveryExpiryRetention = time.Hour + contracts.DeliveryDuplicateWindow
 

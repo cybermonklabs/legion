@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -43,11 +42,12 @@ import (
 // list had gone back to one bucket read per row, which over a slow KV leader holds the answer for
 // seconds per row (TestTheListsMakeNoNATSReadWhileNATSStalls). GET /v1/registry/<session_id>,
 // which does read the one record, answers such a live session 200 with no roles and its topics
-// the empty list, held non-nil the same way, and logs it at WARN once, and Dispatch's envoy
-// client finds it through that route rather than reading a 413 or 400 as a session that cannot
-// exist. GET /v1/interests/<session_id>, which asks for the interest record by that key, still
-// answers the refused key as the caller's own input: 413 for the too-long id and 400 for the
-// invalid one, with no Retry-After, since a retry sends the same key.
+// the empty list, held non-nil the same way, and logs it at WARN once; Dispatch's envoy client
+// finds it through that route of the listener's binary rather than reading a 413 or 400 as a
+// session that cannot exist (the test of this name in internal/dispatch/envoy). GET
+// /v1/interests/<session_id>, which asks for the interest record by that key, still answers the
+// refused key as the caller's own input: 413 for the too-long id and 400 for the invalid one, with
+// no Retry-After, since a retry sends the same key.
 func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T) {
 	t.Parallel()
 	const (
@@ -192,25 +192,6 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 			}
 			if warned != 1 {
 				t.Fatalf("GET /v1/registry/<the %d-byte id %.16s> logged %d WARN lines naming it, want 1", len(id), id, warned)
-			}
-		})
-	}
-
-	// Dispatch's envoy client reads a 413 or 400 from that route as a session that cannot exist
-	// (envoy.ErrNotFound), so it is asked through the real route too: it must find each session.
-	mux := http.NewServeMux()
-	registerV1Routes(mux, state, "test-machine", logging.New("test"))
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
-	dispatch := envoy.New(server.URL, envoy.WithCallDeadline(clock.DeadlineAt(testwait.GiveUpAt(t))))
-	for _, id := range []string{unreadableLegacy, invalidKey} {
-		t.Run("dispatch/"+id[:min(len(id), 8)], func(t *testing.T) {
-			found, err := dispatch.Session(testwait.Context(t), id)
-			if err != nil {
-				t.Fatalf("Dispatch's envoy client asked for the live %d-byte session %.16s: %v; want it found", len(id), id, err)
-			}
-			if found.SessionID != id || found.Title != "refused" || len(found.Roles) != 0 {
-				t.Fatalf("Dispatch's envoy client found %+v for the %d-byte session %.16s, want it by title with no roles", found, len(id), id)
 			}
 		})
 	}
