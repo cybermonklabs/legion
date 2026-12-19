@@ -55,6 +55,7 @@ func stallWithMarker(t *testing.T, relay *testnats.StallRelay, conn *nats.Conn, 
 	}
 	awaitWritten(t, conn, "the filler")
 	relay.AwaitParked(t)
+	t.Logf("before marker: %d captured bytes", len(relay.ReadByRelay(t)))
 	if err := conn.Publish(subject, marker); err != nil {
 		t.Fatalf("publish the marker: %v", err)
 	}

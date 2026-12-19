@@ -164,8 +164,10 @@ func (r *StallRelay) ReadByRelay(t testing.TB) []byte {
 		peek := make([]byte, 1<<20)
 		var n int
 		var peekErr error
+		var receiveBuffer int
 		if err := raw.Control(func(fd uintptr) {
 			n, _, peekErr = syscall.Recvfrom(int(fd), peek, syscall.MSG_PEEK|syscall.MSG_DONTWAIT)
+			receiveBuffer, _ = syscall.GetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF)
 		}); err != nil {
 			t.Fatalf("peek a stalled connection's socket: %v", err)
 		}
@@ -173,6 +175,7 @@ func (r *StallRelay) ReadByRelay(t testing.TB) []byte {
 		if peekErr != nil && !errors.Is(peekErr, syscall.EAGAIN) && !errors.Is(peekErr, syscall.ECONNRESET) {
 			t.Fatalf("peek a stalled connection's socket: %v", peekErr)
 		}
+		t.Logf("relay read %d bytes, socket holds %d, SO_RCVBUF=%d", c.readSince.Len(), n, receiveBuffer)
 		if n > 0 {
 			read.Write(peek[:n])
 		}
