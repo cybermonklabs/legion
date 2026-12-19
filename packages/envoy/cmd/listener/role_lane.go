@@ -612,7 +612,7 @@ const roleStoredCopyLine = "listener judged a role forward's stored copy by its 
 // id, or the lane's own withdrawn frame - so it costs its reads. A holder with no record is judged
 // as below instead, whoever stored the frame.
 //
-// A pinned forward again that meets a duplicate (pinnedDuplicate) is the forward of an earlier
+// A pinned forward made again that meets a duplicate (pinnedDuplicate) repeats an earlier
 // attempt whose outcome the lane did not learn, so nothing proves the frame it meets is that
 // attempt's: another writer's frame of the message, which a mark withdrew, can stand there under
 // the same id. It keeps the judgement below, its withdrawal of a copy stored past the fence

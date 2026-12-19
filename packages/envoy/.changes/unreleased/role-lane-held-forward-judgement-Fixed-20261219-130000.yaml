@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A role-lane forward whose NATS connection drops after the forward waited for it and before its
+  publish is now known to have sent nothing, so the listener resolves the message's holder again
+  instead of pinning it, and at shutdown it ends as `stop_unstored` with its `delivery_failed`
+  exception rather than `stop_unknown`. The bus marks that answer, and a publish NATS refused at the
+  connection's close, as not sent while it stays the lost-connection answer every other caller reads.
+  A retried role-lane forward that meets an earlier copy of the message now checks whether a
+  withdrawal mark withdrew that copy before it counts the message delivered, and forwards past a
+  withdrawn copy, so the holder still receives the message. A late copy that no mark withdrew, on
+  the subject of the holder the role's claim names, can reach that holder a second time under the
+  same event id.
+time: 2026-12-19T13:00:00Z
+custom:
+  Issue: role-lane-held-forward-judgement
