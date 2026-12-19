@@ -68,7 +68,7 @@ func costShapes(t *testing.T) []costShape {
 		{name: "6,000 paragraphs of 3,000 texts each written twice, reversed", live: joinParagraphs(twice), upload: joinParagraphs(reversedParagraphs(twice))},
 		{name: fmt.Sprintf("%d short unique paragraphs, as many as one upload may hold, reversed", most), live: joinParagraphs(short), upload: joinParagraphs(reversedParagraphs(short))},
 		{
-			name:   fmt.Sprintf("%d short paragraphs, every tenth TBD., the first half's unique ones reversed", most),
+			name:   fmt.Sprintf("%d short paragraphs, every tenth TBD., the first half's unique ones reversed, the first written as TBD. and the last changed", most),
 			live:   joinParagraphs(tbd),
 			upload: joinParagraphs(firstHalfReversed(tbd, "TBD.")),
 		},
@@ -133,9 +133,11 @@ func reversedParagraphs(texts []string) []string {
 	return reversed
 }
 
-// firstHalfReversed is texts with the texts of the first half other than repeated in reverse
-// order among the places they hold, each repeated text and the second half left where they
-// stand.
+// firstHalfReversed is texts with the texts of the first half other than repeated in reverse order
+// among the places they hold, each repeated text and the rest of the second half left where they
+// stand, the first text written as repeated and the last one changed, with no space added, which
+// would weigh it more than the cap leaves: the second half's repeated texts then stand at neither
+// end of the list, nor in the same places among the repeated texts alone.
 func firstHalfReversed(texts []string, repeated string) []string {
 	upload := slices.Clone(texts)
 	var places []int
@@ -147,6 +149,7 @@ func firstHalfReversed(texts []string, repeated string) []string {
 	for at, place := range places {
 		upload[place] = texts[places[len(places)-1-at]]
 	}
+	upload[0], upload[len(upload)-1] = repeated, texts[len(texts)-1]+"Changed."
 	return upload
 }
 

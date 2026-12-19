@@ -153,6 +153,7 @@ go_test(
     name = "pmdoc_test",
     timeout = "long",  # keep
     srcs = [
+        "alignment_corpus_test.go",
         "alignment_cost_test.go",
         "alignment_generated_test.go",
         "alignment_reference_test.go",

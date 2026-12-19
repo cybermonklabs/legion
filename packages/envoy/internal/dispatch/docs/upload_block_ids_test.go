@@ -307,9 +307,9 @@ func TestAnUploadThatReordersTypedBlocksKeepsTheIDsOfTheirUnchangedChildren(t *t
 // paragraphs, 6,000 of them or as many short ones as one upload may hold (mostShortParagraphs),
 // keeps each one's id past the alignment's bound on its work, where a unique block still pairs by
 // its key. Where every tenth of those short paragraphs is the same TBD. and the upload reverses
-// the unique ones of the first half alone, each unique paragraph keeps its id, and so does each
-// TBD. of the second half, the one TBD. on each side of a gap between two unique paragraphs that
-// kept their order. 6,000 paragraphs of 3,000 texts each written twice, reversed, are timed
+// the unique ones of the first half, writes the first paragraph as TBD. and changes the last,
+// each unique paragraph it keeps keeps its id, and so does each TBD. of the second half, the one
+// TBD. on each side of a gap between two unique paragraphs that kept their order. 6,000 paragraphs of 3,000 texts each written twice, reversed, are timed
 // alone: past the bound a repeated block may take a fresh id. Each reupload's time is logged,
 // before the ids are held; the head-against-base bound on it is
 // TestAReuploadCostsAtMostTwiceTheBase's (cmd/dispatch, tag basebuild).
@@ -393,7 +393,7 @@ func TestAReuploadOfALargeDocumentKeepsTheIDsOfItsUnchangedBlocks(t *testing.T) 
 			from:   reversing(most),
 		},
 		{
-			name:   "short paragraphs, as many as one upload may hold, every tenth TBD., the first half's unique ones reversed",
+			name:   "short paragraphs, as many as one upload may hold, every tenth TBD., the first half's unique ones reversed, the first written as TBD. and the last changed",
 			live:   joinParagraphs(tbd),
 			upload: joinParagraphs(halfReversed),
 			from:   func(index int) int { return halfFrom[index] },
@@ -486,10 +486,13 @@ func reversedParagraphs(texts []string) []string {
 	return reversed
 }
 
-// firstHalfReversed is texts with the texts of the first half other than repeated in reverse
-// order among the places they hold, each repeated text and the second half left where they
-// stand; and, for each place of the upload, the place in texts its text comes from, or -1 for a
-// repeated text of the first half, which an upload may give a fresh id.
+// firstHalfReversed is texts with the texts of the first half other than repeated in reverse order
+// among the places they hold, each repeated text and the rest of the second half left where they
+// stand, the first text written as repeated and the last one changed, with no space added, which
+// would weigh it more than the cap leaves: the second half's repeated texts then stand at neither
+// end of the list, nor in the same places among the repeated texts alone. It answers too, for each
+// place of the upload, the place in texts its text comes from, or -1 for a repeated text of the
+// first half, which an upload may give a fresh id, and for the changed last text.
 func firstHalfReversed(texts []string, repeated string) ([]string, []int) {
 	upload := slices.Clone(texts)
 	from := make([]int, len(texts))
@@ -509,6 +512,9 @@ func firstHalfReversed(texts []string, repeated string) ([]string, []int) {
 		source := places[len(places)-1-at]
 		upload[place], from[place] = texts[source], source
 	}
+	last := len(texts) - 1
+	upload[0], from[0] = repeated, -1
+	upload[last], from[last] = texts[last]+"Changed.", -1
 	return upload, from
 }
 
