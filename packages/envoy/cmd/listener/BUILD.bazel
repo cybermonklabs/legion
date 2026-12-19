@@ -670,6 +670,7 @@ go_test(
         "session_successors_test.go",
         "session_unsubscribe_lock_budget_test.go",
         "session_went_back_test.go",
+        "settle_confirm_test.go",
         "setup_nats_test.go",
         "shutdown_test.go",
         "shutdown_wait_test.go",

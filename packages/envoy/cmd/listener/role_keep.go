@@ -411,11 +411,11 @@ func (c *roleKeepLaneCursor) confirm(ctx context.Context, cursor bus.KeptRoleCur
 // its copy or past it, as confirm reads it. report is what the walk reports for the copy once the
 // write is read back as landed: the dead letter's or notice's (reportKeptCopyEnd), a pass-over's
 // (keptRoleForwardAttempt) or the end's own, set where the walk ends the copy; a forward's outcome
-// is reported before its confirm (walkKeptRole), so its report reports nothing more. landed is
-// set once settleConfirm has read the write back as stored and run report, so the walk's failure no
-// longer stands (keptLaneHandover.pass). It unwraps to the write's error and to the read's loss, so
-// a caller reads it as a loss (bus.ErrRequestLostWithConnection) and waits for the connection
-// naming the client that lost it (bus.Reconnected).
+// is reported before its confirm (walkKeptRole), so a forward's confirm sets none. landed is set
+// once settleConfirm has read the write back as stored, so the walk's failure no longer stands
+// (keptLaneHandover.pass). It unwraps to the write's error and to the read's loss, so a caller
+// reads it as a loss (bus.ErrRequestLostWithConnection) and waits for the connection naming the
+// client that lost it (bus.Reconnected).
 type unsettledConfirm struct {
 	role, holder, subject string
 	kept                  uint64
@@ -450,16 +450,16 @@ func (e *unsettledConfirm) stored(ctx context.Context, cfg listenerDeliveryHandl
 
 // settleConfirm settles the cursor write a handover's walk left unsettled (unsettledConfirm), the
 // walk's error err, with the role's guard let go (keptRoleGuard.awaitReconnect): it reads the
-// write back within ctx, once the connection is back (unsettledConfirm.stored), and runs the copy's
-// report when the stream holds the write. A read that fails, and a write the stream does not hold,
-// leave the copy the next walk's to forward, send the dead letter of or end again, as confirm and
-// end leave it. A walk of another handover can take the copy's claim over once it is past
-// bus.KeptRoleClaimWindow while this waits for the connection, and report the copy itself, so an
-// outage that long can report one copy twice; it never reports one that did not land. Any other
-// err settles nothing.
+// write back within ctx, once the connection is back (unsettledConfirm.stored), and when the
+// stream holds the write marks it landed and runs the copy's report where the walk set one. A read
+// that fails, and a write the stream does not hold, leave the copy the next walk's to forward,
+// send the dead letter of or end again, as confirm and end leave it. A walk of another handover can
+// take the copy's claim over once it is past bus.KeptRoleClaimWindow while this waits for the
+// connection, and report the copy itself, so an outage that long can report one copy twice; it
+// never reports one that did not land. Any other err settles nothing.
 func settleConfirm(ctx context.Context, cfg listenerDeliveryHandlerConfig, err error) {
 	var unsettled *unsettledConfirm
-	if !errors.As(err, &unsettled) || unsettled.report == nil {
+	if !errors.As(err, &unsettled) {
 		return
 	}
 	for {
@@ -479,7 +479,9 @@ func settleConfirm(ctx context.Context, cfg listenerDeliveryHandlerConfig, err e
 			slog.String("role", unsettled.role),
 			slog.String("session_id", unsettled.holder),
 			slog.Uint64("kept", unsettled.kept))
-		unsettled.report()
+		if unsettled.report != nil {
+			unsettled.report()
+		}
 		unsettled.landed = true
 		return
 	}
@@ -1870,11 +1872,10 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		landed, err := lane.confirm(ctx, bus.KeptRoleCursor{Kept: stored.Sequence})
 		if !landed {
 			// The forward's outcome is reported above, so a confirm whose read back found the
-			// connection down, or that the bus refused unsent, has nothing more to report where
-			// the handover's caller settles it once the connection is back (settleConfirm,
-			// unsentCursorWrite.sendAgain); that settle still reads the write back or sends it
-			// again, and the walk's failure no longer stands once the write is seen to land.
-			reportWhenSettled(err, func() {})
+			// connection down, or that the bus refused unsent, sets no report: the handover's
+			// caller still reads the write back or sends it again once the connection is back
+			// (settleConfirm, unsentCursorWrite.sendAgain), and the walk's failure no longer
+			// stands once the write is seen to land.
 			result.unconfirmed = true
 			result.end, err = roleKeepWriteFailed(err)
 			return result, err
