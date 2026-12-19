@@ -4,7 +4,6 @@ import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { z } from "zod"
-import codexHooks from "../../codex/hooks/hooks.json" with { type: "json" }
 import { processExists, processReads } from "../session-identity"
 import { pruneStateDirectory, writeAtomicStateFile } from "../session-state"
 import { codexServersDirectory, withSharedCodexMutation } from "./codex-owner"
@@ -509,42 +508,6 @@ function procParent(pid: number): number | undefined {
   }
 }
 
-/** The `timeout` codex/hooks/hooks.json gives `event`'s `codex-hook.js <mode>` command, in ms.
- *  Codex reads the hook's timeout from that one file, so the steps the hook sizes from it
- *  (`hookDeadline`) follow it. */
-function codexHookTimeoutMs(event: "SessionStart" | "SessionEnd", mode: string): number {
-  const timeouts = codexHooks.hooks[event]
-    .flatMap((group) => group.hooks)
-    .filter((hook) => hook.command.endsWith(`codex-hook.js" ${mode}`))
-    .map((hook) => hook.timeout)
-  const [seconds] = timeouts
-  if (timeouts.length !== 1 || seconds === undefined) {
-    throw new Error(`codex/hooks/hooks.json names ${timeouts.length} codex-hook.js ${mode} hooks`)
-  }
-  return seconds * 1_000
-}
-
-/** The `timeout` codex/hooks/hooks.json gives the `SessionStart` hook, in ms. */
-export const SESSION_START_HOOK_TIMEOUT_MS = codexHookTimeoutMs("SessionStart", "session-start")
-/** The `timeout` codex/hooks/hooks.json gives the `SessionEnd` hook, in ms. */
-export const SESSION_END_HOOK_TIMEOUT_MS = codexHookTimeoutMs("SessionEnd", "session-end")
-/** How much earlier than Bun's own clock (`performance.now()`) Codex's clock for a hook starts: it
- *  runs `$SHELL -lc "bun …"`, and a login bash and Bun's start took 135 to 288 ms before Bun's
- *  clock began on the dev box at a load of 1,050, so this keeps over three times that. */
-const HOOK_START_MARGIN_MS = 1_000
-/** What a hook keeps of its time for the small writes after its reads. */
-export const HOOK_WRITES_MS = 500
-
-/** The `performance.now()` reading by which a hook whose Codex timeout is `timeoutMs` ends. */
-export function hookDeadline(timeoutMs: number): number {
-  return timeoutMs - HOOK_START_MARGIN_MS
-}
-
-/** Whole ms left now until `deadline`, a `performance.now()` reading; 0 once it has passed. */
-export function timeLeft(deadline: number): number {
-  return Math.max(0, Math.floor(deadline - performance.now()))
-}
-
 /** Whether `record` belongs to the `codex` process whose start is `started` (`processStarted` of
  *  the pid it runs as now), rather than to an earlier process that had the same id. A record or a
  *  process whose start cannot be read is not taken: records outlive their process, and a new
@@ -560,16 +523,17 @@ export function recordOfProcess(record: CodexSessionRecord, started: string | un
  * Codex 0.170.0's terminal runs every session in a background `codex app-server --managed-daemon`
  * (measured on 0.170.0). Each of those threads has its own session and record. Its arguments come
  * from `/proc/<pid>/cmdline`, or where there is no /proc, from `ps`, which gets `psTimeoutMs`, as
- * `processStarted` gives it. Where they cannot be read it answers false, telling `why`: a hook
- * that is not told cannot tell a process of its own from a shared app server it failed to read.
+ * `processStarted` gives it. Undefined where they cannot be read, telling `why`, as
+ * `processStarted` answers: unread arguments tell neither a process of its own nor a shared app
+ * server.
  */
 export function sharedAppServer(
   pid: number,
   psTimeoutMs?: number,
   why: (failure: string) => void = () => {},
-): boolean {
+): boolean | undefined {
   const args = commandLine(pid, psTimeoutMs, why)
-  return args !== undefined && namesSharedAppServer(args)
+  return args === undefined ? undefined : namesSharedAppServer(args)
 }
 
 /** `sharedAppServer` for a caller with no deadline (a server): `ps` runs without holding the event

@@ -1388,7 +1388,11 @@ DISPATCH_TOKEN_FILE for it`. Invalid configuration, malformed URLs, and empty to
 disabled and name the failing source in `error`; nothing configuring it, or a file turning it off,
 leaves it disabled with a `notice` (`<file> sets dispatch.enabled to false: Dispatch is off`,
 `<file> names no Dispatch server, and DISPATCH_URL is not set: Dispatch is off`, or the
-missing-file text). One case is told apart: `DISPATCH_TOKEN_FILE` set while nothing names the
+missing-file text). Each disabled resolution also carries `commandNotRun`: true only where the
+chosen file's `!` token was read with `commands: "kept"`, or with a `commands` function that
+answered `kept` once the command would start, and no outcome a run kept in the process answered
+(`fileValue` rejected with `CommandNotRunError`); false for every other reason, a command that ran
+and failed among them. One case is told apart: `DISPATCH_TOKEN_FILE` set while nothing names the
 server. Legion sets that variable only beside `DISPATCH_URL`, a Legion pod has no envoy.json, and
 an Oh My Pi session keeps one shell, where an `unset DISPATCH_URL` lasts for every later command.
 So the notice names the lost variable rather than the file (`lostDispatchUrlNotice`):

@@ -12,7 +12,12 @@ export const PS_TIMEOUT_MS = 1_000
 interface PsProcess {
   readonly stdout: ReadableStream<Uint8Array>
   readonly exited: Promise<number>
+  readonly kill: (signal: NodeJS.Signals) => void
 }
+
+/** Each `ps` that `psLater` started and that has not exited. Nothing else bounds such a `ps`, so
+ *  the process that started it ends it as it stops (`endPsReads`). */
+const runningPs = new Set<PsProcess>()
 
 /** How the Codex plugin runs `ps` where there is no /proc (`processReads.hasProc`): `ps`, through
  *  `spawn` (without holding the event loop) or `spawnSync`. A test points these elsewhere to run the
@@ -48,20 +53,34 @@ export function psNow(field: string, pid: number, psTimeoutMs = PS_TIMEOUT_MS): 
 }
 
 /** Runs `ps -o <field>= -p <pid>` for a caller with no deadline: without holding the event loop,
- *  given as long as it takes. A `ps` that cannot be started (`ENOENT`, `EAGAIN`, `EMFILE`) is a
- *  failure named, never a rejection. */
+ *  given as long as it takes, until the process stops (`endPsReads`). A `ps` that cannot be started
+ *  (`ENOENT`, `EAGAIN`, `EMFILE`) is a failure named, never a rejection. */
 export async function psLater(field: string, pid: number): Promise<PsOutcome> {
   const gone = noProcEntry(pid)
   if (gone !== undefined) return gone
   try {
     const ps = psReads.spawn([psReads.ps, "-o", `${field}=`, "-p", String(pid)])
-    const [stdout, status] = await Promise.all([new Response(ps.stdout).text(), ps.exited])
-    return psOutcome(status, stdout, undefined, undefined)
+    runningPs.add(ps)
+    try {
+      const [stdout, status] = await Promise.all([new Response(ps.stdout).text(), ps.exited])
+      return psOutcome(status, stdout, undefined, undefined)
+    } finally {
+      runningPs.delete(ps)
+    }
   } catch (error) {
     return {
       failure: `ps could not run: ${error instanceof Error ? error.message : String(error)}`,
     }
   }
+}
+
+/** Ends each `ps` that `psLater` started and that still runs, and waits until each has exited: the
+ *  server and the standby call it as they stop, so no `ps` outlives them. A read it ends answers
+ *  as a `ps` that failed. */
+export async function endPsReads(): Promise<void> {
+  const running = [...runningPs]
+  for (const ps of running) ps.kill("SIGKILL")
+  await Promise.all(running.map((ps) => ps.exited))
 }
 
 /** What `ps` gave from its exit, output and error. */

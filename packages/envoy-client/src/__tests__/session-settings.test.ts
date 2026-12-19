@@ -124,6 +124,7 @@ describe("sessionSettings", () => {
         enabled: false,
         notice: `no envoy.json at ${file}: Dispatch is off`,
         error: null,
+        commandNotRun: false,
       },
       envoy: {
         enabled: false,
@@ -181,7 +182,12 @@ describe("sessionSettings", () => {
       { HOME: tempDir(), DISPATCH_TOKEN_FILE: tokenFile },
       { cwd: tempDir() }
     );
-    expect(settings.dispatch).toEqual({ enabled: false, notice: lost, error: null });
+    expect(settings.dispatch).toEqual({
+      enabled: false,
+      notice: lost,
+      error: null,
+      commandNotRun: false,
+    });
     expect(settings.notice).toBe(`${lost}; no envoy.json at ${missing}: Envoy is off`);
     // With Envoy on, the notice is Dispatch's alone; a file that names no server says it too.
     const envoyFile = writeFile(path.join(tempDir(), "envoy.json"), { envoy: envoyOn });
@@ -334,7 +340,7 @@ describe("sessionSettings", () => {
     const settings = await sessionSettings({ path: file, error: null }, {}, { cwd: tempDir() });
     const error = `${file}: invalid JSON at line 1, column 2`;
     expect(settings).toEqual({
-      dispatch: { enabled: false, notice: null, error },
+      dispatch: { enabled: false, notice: null, error, commandNotRun: false },
       envoy: { enabled: false, notice: null, error },
       notice: `${error}: Dispatch and Envoy are off`,
     });
@@ -425,7 +431,7 @@ describe("sessionSettings", () => {
   test("a location that cannot be worked out turns both off with that error", async () => {
     const error = "XDG_CONFIG_HOME is rel, which is not an absolute path";
     expect(await sessionSettings({ path: null, error }, {}, { cwd: tempDir() })).toEqual({
-      dispatch: { enabled: false, notice: null, error },
+      dispatch: { enabled: false, notice: null, error, commandNotRun: false },
       envoy: { enabled: false, notice: null, error },
       notice: `${error}: Dispatch and Envoy are off`,
     });
@@ -451,7 +457,7 @@ describe("sessionDispatchSettings", () => {
     expect(
       await sessionDispatchSettings({ path: null, error: "no location" }, {}, { cwd: "/" })
     ).toEqual({
-      dispatch: { enabled: false, notice: null, error: "no location" },
+      dispatch: { enabled: false, notice: null, error: "no location", commandNotRun: false },
       warnings: [],
       missing: null,
     });
@@ -481,6 +487,7 @@ describe("sessionDispatchSettings", () => {
         enabled: false,
         notice: `no envoy.json at ${absent}: Dispatch is off`,
         error: null,
+        commandNotRun: false,
       },
       warnings: [],
       missing: { link: null },
@@ -502,6 +509,7 @@ describe("sessionDispatchSettings", () => {
       enabled: false,
       notice: null,
       error: `${file}: dispatch.token's command has not run in this process yet, and this read does not run it`,
+      commandNotRun: true,
     });
     expect(existsSync(runs)).toBe(false);
     expect(
@@ -573,6 +581,7 @@ describe("the OpenCode-era file", () => {
       enabled: false,
       notice: `no envoy.json at ${neutral}: Dispatch is off; ${move}`,
       error: null,
+      commandNotRun: false,
     });
     expect(settings.envoy).toMatchObject({ enabled: false, error: null });
     expect(settings.notice).toBe(
@@ -663,6 +672,7 @@ describe("old user file notices", () => {
         enabled: false,
         notice: `no envoy.json at ${chosen.path}: Dispatch is off; ${old} is not read for this profile; copy or link it to ${chosen.path}, or write that file`,
         error: null,
+        commandNotRun: false,
       });
       expect(settings.envoy).toEqual({
         enabled: false,

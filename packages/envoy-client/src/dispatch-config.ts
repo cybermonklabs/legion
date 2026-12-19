@@ -19,6 +19,7 @@ import {
 import {
   type CheckoutEnvoyConfig,
   type CommandMode,
+  CommandNotRunError,
   type EnvoyConfig,
   type EnvoyConfigEnvironment,
   httpUrl,
@@ -84,8 +85,19 @@ export interface ActiveDispatchConfig {
   readonly linkNotice?: string;
 }
 
-/** Dispatch on, or off with the one notice or error that says why (`SectionOff`). */
-export type DispatchConfigResolution = ActiveDispatchConfig | SectionOff;
+/** Dispatch off with the one notice or error that says why (`SectionOff`), and `commandNotRun`:
+ *  true only where the read of the chosen file's `!` token did not run its command
+ *  (`CommandNotRunError`, `commands`), so a caller tells a command it kept from running from every
+ *  other reason, a command that ran and failed among them. */
+type DispatchOff = SectionOff & { readonly commandNotRun: boolean };
+
+/** `off` as Dispatch's resolution, for any reason but a token command not run. */
+export function dispatchOff(off: SectionOff): DispatchOff {
+  return { ...off, commandNotRun: false };
+}
+
+/** Dispatch on, or off saying why (`DispatchOff`). */
+export type DispatchConfigResolution = ActiveDispatchConfig | DispatchOff;
 
 type ValidCheckout = Extract<CheckoutEnvoyConfig, { readonly kind: "valid" }>;
 
@@ -186,8 +198,9 @@ export function lostDispatchUrlNotice(
  * session at that server as that token's holder, whichever server it is, the user's own included;
  * what a checkout cannot do is take the user's token, or a variable's, anywhere. A checkout's `!`
  * token is refused; the chosen file's runs here, only once Dispatch is about to use it, unless
- * `options.commands` is `kept`: then only an outcome a run already kept in this process answers,
- * and with none Dispatch is off with an error saying the command has not run (`fileValue`).
+ * `options.commands` is `kept`, or a function that answers `kept` once the command would start:
+ * then only an outcome a run already kept in this process answers, and with none Dispatch is off
+ * with an error saying the command has not run and `commandNotRun` set (`fileValue`).
  * Dispatch is on when its URL resolves and a credential does: one of those bearers, or — when no
  * bearer is configured at all — an access token traded at the secrets broker (`AGENT_SECRETS_URL`
  * with `AGENT_SECRETS_MACHINE_IDENTITY`, `brokerCredential`) for this machine's identity, or for
@@ -227,7 +240,7 @@ export async function dispatchSettings(
   env: DispatchEnvironment,
   config: EnvoyConfig,
   options: {
-    readonly commands?: CommandMode | undefined;
+    readonly commands?: CommandMode | (() => CommandMode) | undefined;
     /** The session a broker trade writes under (`BrokerSessionName`), for a caller that acts as
      * one. Nothing else reads it: a bearer route resolves the same whatever it says. */
     readonly session?: BrokerSessionName | undefined;
@@ -236,7 +249,7 @@ export async function dispatchSettings(
   } = {}
 ): Promise<DispatchConfigResolution> {
   const target = await dispatchTarget(env, config, options.tokenFiles === true);
-  if (!target.enabled) return target;
+  if (!target.enabled) return dispatchOff(target);
   const { url, urlSetting, source } = target;
   let credential: RequestCredential;
   try {
@@ -250,7 +263,10 @@ export async function dispatchSettings(
       );
     }
   } catch (error) {
-    return offWithError(messageFor(error));
+    return {
+      ...offWithError(messageFor(error)),
+      commandNotRun: error instanceof CommandNotRunError,
+    };
   }
   // An http(s) URL the URL parser takes whose port, when it names one, is from 1 to 65535. The
   // daemon accepts at load only values taken here, under a narrower rule (its CheckPod and this
@@ -258,7 +274,7 @@ export async function dispatchSettings(
   const publicUrl = nonEmpty(env.DISPATCH_PUBLIC_URL);
   const publicParsed = publicUrl === undefined ? undefined : httpUrl(publicUrl);
   if (publicUrl !== undefined && (publicParsed === undefined || publicParsed.port === "0")) {
-    return offWithError("DISPATCH_PUBLIC_URL must be an http or https URL");
+    return dispatchOff(offWithError("DISPATCH_PUBLIC_URL must be an http or https URL"));
   }
   const base = publicUrl === undefined ? url : withoutTrailingSlashes(publicUrl);
   const linkNotice = linkNoticeFor(
@@ -305,20 +321,28 @@ export async function dispatchUrl(
 export function ownIdentityDispatch(env: DispatchEnvironment): DispatchConfigResolution {
   const url = nonEmpty(env.DISPATCH_URL);
   if (url === undefined) {
-    return offWithError(
-      "DISPATCH_URL is not set: a CI job's write reads Dispatch's server from it alone"
+    return dispatchOff(
+      offWithError(
+        "DISPATCH_URL is not set: a CI job's write reads Dispatch's server from it alone"
+      )
     );
   }
-  if (httpUrl(url) === undefined) return offWithError("DISPATCH_URL must be an http or https URL");
+  if (httpUrl(url) === undefined) {
+    return dispatchOff(offWithError("DISPATCH_URL must be an http or https URL"));
+  }
   const placeholder = nonEmpty(env[AIRLOCK_RESULTS_VAR]);
   if (placeholder === undefined) {
-    return offWithError(
-      `dispatch result --project runs under \`agent-secrets result-grant -- …\`, which gives it ${AIRLOCK_RESULTS_VAR}; this environment holds none, so nothing was sent`
+    return dispatchOff(
+      offWithError(
+        `dispatch result --project runs under \`agent-secrets result-grant -- …\`, which gives it ${AIRLOCK_RESULTS_VAR}; this environment holds none, so nothing was sent`
+      )
     );
   }
   if (!sendable(placeholder)) {
-    return offWithError(
-      `${AIRLOCK_RESULTS_VAR} holds white space or a control character, so it is no placeholder \`agent-secrets result-grant\` gives, and nothing was sent`
+    return dispatchOff(
+      offWithError(
+        `${AIRLOCK_RESULTS_VAR} holds white space or a control character, so it is no placeholder \`agent-secrets result-grant\` gives, and nothing was sent`
+      )
     );
   }
   return {

@@ -59,7 +59,7 @@ setDefaultTimeout(HANG_GUARD_MS);
 
 /** Dispatch as this file compares it: off as the resolver answers it, or on with its bearer. */
 type DispatchWithToken =
-  | SectionOff
+  | Extract<DispatchConfigResolution, { readonly enabled: false }>
   | (Omit<ActiveDispatchConfig, "credential"> & { readonly token: string });
 
 /** Envoy the same way; a listener that asks for no credential has no token. */
@@ -347,6 +347,7 @@ describe("readEnvoyConfig", () => {
       enabled: false,
       notice: `no envoy.json at ${neutral}: Dispatch is off; ${notice}`,
       error: null,
+      commandNotRun: false,
     });
     expect(await envoySettings({ HOME: home }, config)).toMatchObject({
       enabled: false,
@@ -822,6 +823,7 @@ describe("each section of envoy.json", () => {
       enabled: false,
       notice: `${dispatchOff} sets dispatch.enabled to false: Dispatch is off`,
       error: null,
+      commandNotRun: false,
     });
     expect(await envoySettings(env, offDispatch)).toMatchObject({
       enabled: true,
@@ -893,6 +895,7 @@ describe("each section of envoy.json", () => {
       enabled: false,
       notice: `${tokensOnly} names no Dispatch server, and DISPATCH_URL is not set: Dispatch is off`,
       error: null,
+      commandNotRun: false,
     });
     expect(await envoySettings(env, config)).toEqual({
       enabled: false,
@@ -1137,6 +1140,7 @@ describe("a ! command in envoy.json", () => {
           enabled: false,
           notice: null,
           error: `${file}: dispatch.token's command ${failure}`,
+          commandNotRun: false,
         });
         writeFileSync(late, `${lateSecret}\n`);
         setSystemTime(new Date(start + 59_000));
@@ -1177,6 +1181,7 @@ describe("a ! command in envoy.json", () => {
         enabled: false,
         notice: null,
         error: `${file}: dispatch.token's command did not finish within 10 s, and does not run again in this process`,
+        commandNotRun: false,
       });
     } finally {
       setSystemTime();
@@ -1282,6 +1287,7 @@ describe("a ! command in envoy.json", () => {
       enabled: false,
       notice: null,
       error: `${file}: dispatch.token's command has not run in this process yet, and this read does not run it`,
+      commandNotRun: true,
     });
     expect(existsSync(runs)).toBe(false);
     expect(await resolve()).toMatchObject({ enabled: true, token: keptSecret });
@@ -1302,6 +1308,7 @@ describe("a ! command in envoy.json", () => {
       enabled: false,
       notice: null,
       error: `${file}: dispatch.token's command exited with status 3`,
+      commandNotRun: false,
     };
     const start = Date.now();
     try {
@@ -1476,6 +1483,7 @@ describe("a ! command in envoy.json", () => {
       enabled: false,
       notice: null,
       error: `${file}: dispatch.token's command did not finish within 10 s, and does not run again in this process`,
+      commandNotRun: false,
     });
     // Killed with the command's group at the limit: its end is the event, and the wait for it ends
     // before the row's guard, the one `useRowGuard` declares above.
@@ -1530,6 +1538,7 @@ describe("a ! command in envoy.json", () => {
       enabled: false,
       notice: null,
       error: `${short.file}: dispatch.token's command did not finish within 0.3 s, and does not run again in this process`,
+      commandNotRun: false,
     });
     // A value refused keeps the 10 s itself, not merely no other bound: a 30 s command ends, named
     // as having run out of 10 s, and not before 10 s.
@@ -1541,6 +1550,7 @@ describe("a ! command in envoy.json", () => {
         enabled: false,
         notice: null,
         error: `${refused.file}: dispatch.token's command did not finish within 10 s, and does not run again in this process`,
+        commandNotRun: false,
       });
       expect(elapsed).toBeGreaterThanOrEqual(10_000);
     }
@@ -1816,7 +1826,12 @@ describe("a checkout's .envoy/envoy.json", () => {
       const quiet = { HOME: tempDir() };
       expect(
         await dispatchSettings(quiet, await readEnvoyConfig(repo.user, quiet, { cwd: repo.cwd }))
-      ).toEqual({ enabled: false, notice: null, error: refusal(repo.checkout) });
+      ).toEqual({
+        enabled: false,
+        notice: null,
+        error: refusal(repo.checkout),
+        commandNotRun: false,
+      });
       const named = { HOME: tempDir(), DISPATCH_URL: "https://repo.internal.example" };
       expect(
         await dispatchSettings(named, await readEnvoyConfig(repo.user, named, { cwd: repo.cwd }))
@@ -1824,6 +1839,7 @@ describe("a checkout's .envoy/envoy.json", () => {
         enabled: false,
         notice: null,
         error: `DISPATCH_URL names https://repo.internal.example, but ${repo.user}'s dispatch.token is for https://dispatch.example; set DISPATCH_TOKEN or DISPATCH_TOKEN_FILE for it`,
+        commandNotRun: false,
       });
     }
   });
@@ -1836,6 +1852,7 @@ describe("a checkout's .envoy/envoy.json", () => {
       enabled: false,
       notice: null,
       error: `${server.checkout}: dispatch.serverUrl requires dispatch.token in the same file`,
+      commandNotRun: false,
     });
     expect(await envoySettings(env, serverConfig)).toMatchObject({ enabled: true });
   });
@@ -1851,6 +1868,7 @@ describe("a checkout's .envoy/envoy.json", () => {
       enabled: false,
       notice: null,
       error: `${repo.checkout}: dispatch.token requires dispatch.serverUrl in the same file`,
+      commandNotRun: false,
     });
     // DISPATCH_URL or a token from the environment replaces it, so it is not used, and not
     // refused: under DISPATCH_URL the chosen file's token goes to its own server.
@@ -1909,6 +1927,7 @@ describe("a checkout's .envoy/envoy.json", () => {
         enabled: false,
         notice: null,
         error: `${repo.checkout}: dispatch.token is a command, which a checkout's envoy.json cannot run`,
+        commandNotRun: false,
       } as const;
       expect(await dispatchSettings(env, config)).toEqual(refusal);
       // DISPATCH_URL replaces the checkout's server and its token: the command is neither used nor
@@ -1920,6 +1939,7 @@ describe("a checkout's .envoy/envoy.json", () => {
         enabled: false,
         notice: null,
         error: `DISPATCH_URL names https://repo.internal.example, but ${repo.user}'s dispatch.token is for https://dispatch.example; set DISPATCH_TOKEN or DISPATCH_TOKEN_FILE for it`,
+        commandNotRun: false,
       });
       expect(await envoySettings(env, config)).toMatchObject({ enabled: true });
     }
@@ -1935,6 +1955,7 @@ describe("a checkout's .envoy/envoy.json", () => {
       enabled: false,
       notice: `${off.checkout} sets dispatch.enabled to false: Dispatch is off`,
       error: null,
+      commandNotRun: false,
     });
 
     const daemon = {
@@ -1961,12 +1982,14 @@ describe("a checkout's .envoy/envoy.json", () => {
       enabled: false,
       notice: `${quiet} names no Dispatch server, and DISPATCH_URL is not set: Dispatch is off`,
       error: null,
+      commandNotRun: false,
     });
     const missing = path.join(tempDir(), "envoy.json");
     expect(await dispatchSettings(env, await readEnvoyConfig(missing, env, { cwd }))).toEqual({
       enabled: false,
       notice: `no envoy.json at ${missing}: Dispatch is off`,
       error: null,
+      commandNotRun: false,
     });
     // The chosen file's own enabled: true is what turns it on.
     const own = writeFile(path.join(tempDir(), "envoy.json"), { dispatch: { enabled: true } });

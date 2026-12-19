@@ -2,6 +2,7 @@ import type { BrokerSessionName } from "./broker-credential";
 import {
   type DispatchConfigResolution,
   type DispatchEnvironment,
+  dispatchOff,
   dispatchSettings,
   dispatchUrl,
   lostDispatchUrlNotice,
@@ -149,7 +150,11 @@ export async function sessionSettings(
 ): Promise<SessionSettings> {
   if (file.path === null) {
     const off = offWithError(file.error);
-    return { dispatch: off, envoy: off, notice: `${file.error}: Dispatch and Envoy are off` };
+    return {
+      dispatch: dispatchOff(off),
+      envoy: off,
+      notice: `${file.error}: Dispatch and Envoy are off`,
+    };
   }
   const config = await readEnvoyConfig(file.path, env, options);
   const [dispatch, envoy] = await Promise.all([
@@ -185,7 +190,8 @@ export interface SessionDispatch {
  * the configuration a caller uses, or null, or a throw. `commands: "kept"` never runs a `!` token
  * command: it takes the outcome one of the session's other Dispatch calls already kept in this
  * process, and with none Dispatch reads as off with an error saying so (`dispatchSettings`), for a
- * caller on a deadline such as the per-request feed of people's answers. `tokenFiles` is the
+ * caller on a deadline such as the per-request feed of people's answers; a function given as
+ * `commands` answers `run` or `kept` once the command would start. `tokenFiles` is the
  * `dispatch` command's alone: it takes `DISPATCH_BROKER_TOKEN_FILE` and
  * `DISPATCH_BROKER_DPOP_KEY_FILE`, which turn Dispatch off for every other caller. */
 export async function sessionDispatchSettings(
@@ -193,12 +199,12 @@ export async function sessionDispatchSettings(
   env: DispatchEnvironment,
   options: {
     readonly cwd: string;
-    readonly commands?: CommandMode | undefined;
+    readonly commands?: CommandMode | (() => CommandMode) | undefined;
     readonly tokenFiles?: boolean | undefined;
   } & SessionNameOption
 ): Promise<SessionDispatch> {
   if (file.path === null)
-    return { dispatch: offWithError(file.error), warnings: [], missing: null };
+    return { dispatch: dispatchOff(offWithError(file.error)), warnings: [], missing: null };
   const config = await readEnvoyConfig(file.path, env, options);
   return {
     dispatch: await dispatchSettings(env, config, {

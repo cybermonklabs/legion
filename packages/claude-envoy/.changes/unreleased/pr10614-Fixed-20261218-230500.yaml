@@ -1,14 +1,17 @@
 kind: Fixed
 body: |-
   On a host with no /proc (macOS), the Codex plugin tells Codex's shared app server from a codex
-  process of its own. The `SessionStart` and `SessionEnd` hooks now give `ps` what Codex's hook
-  timeout leaves after the steps that follow it, run the `!` token command only while its 10 s
-  still fits, and say by name what they skipped. The arguments `ps -o args=` prints are read as
-  one line, so an argument that holds a blank no longer reads as several. That line keeps no
-  bound between arguments, so some lines still read wrong: a prompt that ends in `agents` or
-  `app-server` after an option's value reads as the shared app server, and a shared app server
-  whose option's value holds a blank reads as a process of its own. On a host with /proc, no `ps`
-  runs for a process that /proc does not list.
+  process of its own. The `SessionStart` hook gives `ps` what Codex's hook timeout leaves after
+  the steps that follow it, starts the `!` token command only while its 10 s and the open asks
+  read still fit at the moment the command would start, and says by name what it skipped. The
+  `SessionEnd` hook reads only the codex process's start, and gives `ps` what Codex's timeout
+  leaves after the ended marker's write, but never less than 1 s; when it cannot read that start
+  it marks no end and says why. The arguments `ps -o args=` prints are read as one line, so an
+  argument that holds a blank no longer reads as several. That line keeps no bound between
+  arguments, so some lines still read wrong: a prompt that ends in `agents` or `app-server` after
+  an option's value reads as the shared app server, and a shared app server whose option's value
+  holds a blank reads as a process of its own. On a host with /proc, no `ps` runs for a process
+  that /proc does not list.
 time: 2026-12-18T23:05:00Z
 custom:
   Issue: pr10614

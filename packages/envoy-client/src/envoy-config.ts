@@ -493,12 +493,16 @@ async function runCommand(
 
 /** Whether reading a `!` value may run its command: `run`, as every read does by default, or
  * `kept`, which only takes the outcome a run already kept in this process and never runs one, for a
- * caller on a deadline that a 10 s command would blow (the per-request feed of people's answers). */
+ * caller on a deadline that a 10 s command would blow (the per-request feed of people's answers). A
+ * read takes it as a value, or as a function it calls at the moment it would start the command,
+ * after every file read, for a caller whose deadline those reads spend too (the Codex hook). */
 export type CommandMode = "run" | "kept";
 
-/** How the error of a `!` command that `kept` refuses to run ends, so a caller can tell a command
- *  it did not run from one that failed. */
-export const COMMAND_NOT_RUN = "this read does not run it";
+/** What a read of a `!` value rejects with where its mode was `kept` and no outcome a run kept in
+ *  this process answered, so a caller can tell a command it did not run from one that failed. */
+export class CommandNotRunError extends Error {
+  override readonly name = "CommandNotRunError";
+}
 
 /**
  * A value from the chosen file: as written, or, for one starting with `!`, its command's trimmed
@@ -520,14 +524,16 @@ export const COMMAND_NOT_RUN = "this read does not run it";
  * since it cannot be sent as one bearer. No error carries the value or either stream.
  *
  * With `commands: "kept"` the command never runs: the kept outcome answers, a kept failure rejects
- * as above however old it is, and a command with no kept outcome rejects saying it has not run.
+ * as above however old it is, and a command with no kept outcome rejects with `CommandNotRunError`.
+ * A function given as `commands` is called only where the read would start the command, and its
+ * answer decides there.
  */
 export async function fileValue(
   value: string,
   field: string,
   filePath: string,
   env: EnvoyConfigEnvironment,
-  commands: CommandMode = "run"
+  commands: CommandMode | (() => CommandMode) = "run"
 ): Promise<string> {
   if (!value.startsWith("!")) {
     if (!sendable(value)) {
@@ -539,28 +545,28 @@ export async function fileValue(
   const cwd = path.dirname(path.resolve(filePath));
   const key = JSON.stringify([command, filePath, cwd]);
   let outcome = commandOutcomes.get(key);
-  if (commands === "kept") {
-    if (outcome === undefined) {
-      throw new Error(
-        `${filePath}: ${field}'s command has not run in this process yet, and ${COMMAND_NOT_RUN}`
-      );
-    }
-  } else if (
+  if (
     outcome === undefined ||
     ("failure" in outcome && !outcome.timedOut && Date.now() - outcome.at >= FAILURE_KEPT_MS)
   ) {
-    let run = commandRuns.get(key);
-    if (run === undefined) {
-      run = runCommand(command, env, cwd)
-        .then((ran) => {
-          const kept = { ...ran, at: Date.now() };
-          commandOutcomes.set(key, kept);
-          return kept;
-        })
-        .finally(() => commandRuns.delete(key));
-      commandRuns.set(key, run);
+    if ((typeof commands === "function" ? commands() : commands) === "run") {
+      let run = commandRuns.get(key);
+      if (run === undefined) {
+        run = runCommand(command, env, cwd)
+          .then((ran) => {
+            const kept = { ...ran, at: Date.now() };
+            commandOutcomes.set(key, kept);
+            return kept;
+          })
+          .finally(() => commandRuns.delete(key));
+        commandRuns.set(key, run);
+      }
+      outcome = await run;
+    } else if (outcome === undefined) {
+      throw new CommandNotRunError(
+        `${filePath}: ${field}'s command has not run in this process yet, and this read does not run it`
+      );
     }
-    outcome = await run;
   }
   if ("failure" in outcome) throw new Error(`${filePath}: ${field}'s command ${outcome.failure}`);
   return outcome.value;

@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  A Dispatch resolution that is off carries `commandNotRun`: true only where the chosen file's `!`
+  token was read with `commands: "kept"` and no outcome a run kept in the process answered, which
+  `fileValue` rejects as a `CommandNotRunError`; false for every other reason, a command that ran
+  and failed among them. `fileValue`, `fileBearer`, `dispatchSettings` and
+  `sessionDispatchSettings` also take `commands` as a function, called only once the read would
+  start the command, after every file the read takes, so a caller on a deadline decides with the
+  time those reads left. Code that writes an off resolution itself, a test's stand-in among them,
+  sets `commandNotRun`.
+time: 2026-12-19T10:39:10Z
+custom:
+  Issue: pr10614

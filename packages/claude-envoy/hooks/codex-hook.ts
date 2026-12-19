@@ -18,7 +18,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { formatOpenAsksSummary } from "@legion/envoy-client/dispatch-execute"
 import { AnswerCut, DispatchClient } from "@legion/envoy-client/dispatch-http"
-import { COMMAND_NOT_RUN, commandTimeoutMs } from "@legion/envoy-client/envoy-config"
+import { commandTimeoutMs } from "@legion/envoy-client/envoy-config"
 import { messageFor } from "@legion/envoy-client/errors"
 import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client/session-settings"
 import { z } from "zod"
@@ -33,25 +33,29 @@ import {
   codexHome,
   codexProcessId,
   codexSessionRecordFile,
-  HOOK_WRITES_MS,
-  hookDeadline,
   markSessionEnded,
   markSharedCodexThreadEnded,
   pruneCodexSessionRecords,
   readCodexSessionRecord,
   recordOfProcess,
-  SESSION_END_HOOK_TIMEOUT_MS,
-  SESSION_START_HOOK_TIMEOUT_MS,
   sharedAppServer,
   sharedCodexRecordFile,
-  timeLeft,
   writeCodexSessionRecord,
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
 import { codexStandbyLogFile, spawnCodexEnvoyStandby } from "../src/codex/codex-standby"
 import { threadIdShape } from "../src/codex/codex-thread-id"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
-import { AFTER_READS_MS, OPEN_ASKS_TIMEOUT_MS, SHARED_RECORD_TIMEOUT_MS } from "./codex-hook-bounds"
+import {
+  AFTER_READS_MS,
+  HOOK_WRITES_MS,
+  hookDeadline,
+  OPEN_ASKS_TIMEOUT_MS,
+  SESSION_END_HOOK_TIMEOUT_MS,
+  SESSION_START_HOOK_TIMEOUT_MS,
+  SHARED_RECORD_TIMEOUT_MS,
+  timeLeft,
+} from "./codex-hook-bounds"
 
 /** What every Dispatch request of this hook names it as: the program and the release of the
  *  package a Codex session runs (`codex/package.json`), as Claude Code's session hooks name
@@ -177,7 +181,7 @@ async function sessionStart(raw: unknown): Promise<void> {
         const shared = sharedAppServer(pid, readMs(), (why) => {
           argsFailure = why
         })
-        if (argsFailure !== "") {
+        if (shared === undefined) {
           // Unread arguments cannot tell a process of its own from a shared app server, whose
           // owner reads only its threads' records: either record could be the wrong one.
           process.stderr.write(
@@ -245,19 +249,20 @@ async function sessionStart(raw: unknown): Promise<void> {
   }
 
   const chosen = sessionConfigFile("codex", process.env)
-  // A `!` command may run for its whole bound; with less left than that and the asks read, the
-  // read takes only an outcome this process already has, and says when it has none.
-  const runs = timeLeft(deadline) >= commandTimeoutMs(process.env) + OPEN_ASKS_TIMEOUT_MS
+  // A `!` command may run for its whole bound, so it starts only while that and the asks read
+  // still fit at the moment it would start, after the config reads: with less left, the read takes
+  // only an outcome this process already has, and says when it has none.
   const { dispatch, warnings } = await sessionDispatchSettings(chosen, process.env, {
     cwd: input.cwd,
     session: input.session_id,
-    commands: runs ? "run" : "kept",
+    commands: () =>
+      timeLeft(deadline) >= commandTimeoutMs(process.env) + OPEN_ASKS_TIMEOUT_MS ? "run" : "kept",
   })
   for (const warning of warnings) process.stdout.write(`envoy: ${warning}\n`)
   if (!dispatch.enabled) {
     if (dispatch.error !== null) {
       // Only a command the budget kept from running is the budget's doing.
-      const why = dispatch.error.includes(COMMAND_NOT_RUN)
+      const why = dispatch.commandNotRun
         ? " (too little of this hook's time was left to run a command)"
         : ""
       process.stdout.write(`Dispatch authored-ask summary unavailable${why}: ${dispatch.error}\n`)

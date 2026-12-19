@@ -84,7 +84,7 @@ import {
   unregisterServer,
   waitForOwnership,
 } from "./codex-owner"
-import { processStarted, processStartedLater } from "./codex-process-reads"
+import { endPsReads, processStarted, processStartedLater } from "./codex-process-reads"
 import {
   type CodexSessionRecord,
   codexEndedFile,
@@ -722,7 +722,17 @@ function observe<T>(fact: Promise<T>): Observed<T> {
   return observed
 }
 
+/** The Codex plugin's MCP server. It ends each `ps` it left running before it returns
+ *  (`endPsReads`). */
 export async function runCodexEnvoyServer(): Promise<void> {
+  try {
+    await serveCodex()
+  } finally {
+    await endPsReads()
+  }
+}
+
+async function serveCodex(): Promise<void> {
   const pluginRoot = process.cwd()
   const stateDirectory = stateDirectoryFor(pluginRoot)
   const codexPid = process.ppid
@@ -953,12 +963,21 @@ export async function runCodexEnvoyServer(): Promise<void> {
 }
 
 /** A shared app server can stop its sole MCP child while other threads are loaded. The detached
- *  standby leaves MCP stdio to Codex's own children and takes over the existing owner election. */
+ *  standby leaves MCP stdio to Codex's own children and takes over the existing owner election.
+ *  It ends each `ps` it left running before it returns (`endPsReads`). */
 export async function runCodexEnvoyStandby(
   codexPid: number,
   appServerStart: string,
   fromHook: boolean,
 ): Promise<void> {
+  try {
+    await standBy(codexPid, appServerStart, fromHook)
+  } finally {
+    await endPsReads()
+  }
+}
+
+async function standBy(codexPid: number, appServerStart: string, fromHook: boolean): Promise<void> {
   if (!Number.isSafeInteger(codexPid) || codexPid <= 1) return
 
   const pluginRoot = process.cwd()
@@ -1055,7 +1074,7 @@ export async function runCodexEnvoyStandby(
 /** Whether app server `codexPid`, started at `started`, still runs. Its command is read too: a
  *  dead, unreaped Linux process can still report its old start time. Its command is gone. */
 function appServerRuns(codexPid: number, started: string): boolean {
-  return processStarted(codexPid) === started && sharedAppServer(codexPid)
+  return processStarted(codexPid) === started && sharedAppServer(codexPid) === true
 }
 
 /** A stopped app server unloaded every thread. An owner that stopped while it still ran kept its

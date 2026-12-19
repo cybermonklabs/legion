@@ -145,13 +145,23 @@ export interface ProcessProbe {
  *  pid's start changes only when the pid is used again, which `ESRCH` comes before. Only a start
  *  read is kept: one `ps` could not give is asked again. */
 const startedOf = new Map<number, string>()
-/** Each pid whose start `ps` is reading now, with that read's own token. `gone` takes the pid off,
- *  so a read that began before the pid exited caches nothing once it ends: its start is the old
- *  process's, and the pid may already be another's. */
+/** Each pid whose start `ps` is reading now, with that read's own token. An `ESRCH` from the pid
+ *  takes it off, so a read that began before the pid exited caches nothing once it ends: its start
+ *  is the old process's, and the pid may already be another's. */
 const reading = new Map<number, symbol>()
 
 const SYSTEM_PROBE: ProcessProbe = {
-  signal: (pid) => process.kill(pid, 0),
+  signal: (pid) => {
+    try {
+      process.kill(pid, 0)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") {
+        startedOf.delete(pid)
+        reading.delete(pid)
+      }
+      throw error
+    }
+  },
   started: (pid) => {
     const known = startedOf.get(pid) ?? procStarted(pid)
     if (known !== undefined) {
@@ -196,10 +206,7 @@ function gone(pid: number, probe: ProcessProbe): boolean {
     probe.signal(pid)
     return false
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ESRCH") return false // EPERM: a process runs.
-    startedOf.delete(pid)
-    reading.delete(pid)
-    return true
+    return (error as NodeJS.ErrnoException).code === "ESRCH" // EPERM: a process runs.
   }
 }
 

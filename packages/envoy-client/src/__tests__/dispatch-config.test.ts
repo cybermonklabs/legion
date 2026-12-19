@@ -91,6 +91,7 @@ describe("Dispatch from a harness's envoy.json", () => {
       enabled: false,
       notice: `${file} names no Dispatch server, and DISPATCH_URL is not set: Dispatch is off`,
       error: null,
+      commandNotRun: false,
     });
   });
 
@@ -166,6 +167,7 @@ describe("Dispatch from a harness's envoy.json", () => {
       enabled: false,
       notice: null,
       error: `DISPATCH_URL names https://other.internal.example, but ${file}'s dispatch.token is for https://dispatch.example; set DISPATCH_TOKEN or DISPATCH_TOKEN_FILE for it`,
+      commandNotRun: false,
     });
     // An origin is scheme, host and port: each differs from the file's server on its own.
     for (const url of ["http://dispatch.example", "https://dispatch.example:8443"]) {
@@ -187,6 +189,7 @@ describe("Dispatch from a harness's envoy.json", () => {
       enabled: false,
       notice: null,
       error: `DISPATCH_URL names https://other.internal.example, but ${file}'s dispatch.token is for http://localhost:8766; set DISPATCH_TOKEN or DISPATCH_TOKEN_FILE for it`,
+      commandNotRun: false,
     });
     expect(
       await dispatchFor(
@@ -229,6 +232,7 @@ describe("Dispatch from a harness's envoy.json", () => {
       enabled: false,
       notice: `${file} sets dispatch.enabled to false: Dispatch is off`,
       error: null,
+      commandNotRun: false,
     });
   });
 
@@ -242,12 +246,14 @@ describe("Dispatch from a harness's envoy.json", () => {
       enabled: false,
       notice: null,
       error: `${file}: dispatch is enabled and no token is: set dispatch.token, or DISPATCH_TOKEN or DISPATCH_TOKEN_FILE`,
+      commandNotRun: false,
     });
     writeUserConfig(home, { dispatch: { enabled: true, token: "" } });
     expect(await dispatchFor({ HOME: home }, { ...command, cwd: tempDir() })).toEqual({
       enabled: false,
       notice: null,
       error: `dispatch.token in ${file} must be a non-empty bearer token`,
+      commandNotRun: false,
     });
     // DISPATCH_URL with no token anywhere names every place one goes.
     const bare = tempDir();
@@ -261,6 +267,7 @@ describe("Dispatch from a harness's envoy.json", () => {
       enabled: false,
       notice: null,
       error: `DISPATCH_URL is set and no token is: set DISPATCH_TOKEN or DISPATCH_TOKEN_FILE, or dispatch.token in ${bareFile}`,
+      commandNotRun: false,
     });
   });
 
@@ -293,6 +300,7 @@ describe("Dispatch from a harness's envoy.json", () => {
         enabled: false,
         notice: null,
         error: "DISPATCH_URL must be an http or https URL",
+        commandNotRun: false,
       });
     }
     expect(
@@ -308,6 +316,7 @@ describe("Dispatch from a harness's envoy.json", () => {
       enabled: false,
       notice: null,
       error: "DISPATCH_TOKEN holds whitespace or a control character",
+      commandNotRun: false,
     });
   });
 
@@ -342,6 +351,7 @@ describe("Dispatch from a harness's envoy.json", () => {
         enabled: false,
         notice: null,
         error: "DISPATCH_PUBLIC_URL must be an http or https URL",
+        commandNotRun: false,
       });
     }
     for (const url of [...publicUrlFixture.valid, ...publicUrlFixture.agentsOnly]) {
@@ -416,6 +426,7 @@ describe("Dispatch from a harness's envoy.json", () => {
       enabled: false,
       notice: `${checkout} sets dispatch.enabled to false: Dispatch is off`,
       error: null,
+      commandNotRun: false,
     });
   });
 
@@ -447,6 +458,7 @@ describe("Dispatch from a harness's envoy.json", () => {
         enabled: false,
         notice: lostUrl,
         error: null,
+        commandNotRun: false,
       });
     }
     // DISPATCH_TOKEN alone also goes with a server an envoy.json names, so it keeps the file's notice.
@@ -459,6 +471,7 @@ describe("Dispatch from a harness's envoy.json", () => {
       enabled: false,
       notice: `no envoy.json at ${path.join(missingHome, ".config", "legion", "envoy.json")}: Dispatch is off`,
       error: null,
+      commandNotRun: false,
     });
   });
 
@@ -478,6 +491,7 @@ describe("Dispatch from a harness's envoy.json", () => {
       enabled: false,
       notice: `${offFile} sets dispatch.enabled to false: Dispatch is off`,
       error: null,
+      commandNotRun: false,
     });
     const broken = tempDir();
     writeUserConfig(broken, "{not json");
@@ -501,6 +515,7 @@ describe("Dispatch from a harness's envoy.json", () => {
       enabled: false,
       notice: `${checkout} sets dispatch.enabled to false: Dispatch is off`,
       error: null,
+      commandNotRun: false,
     });
     writeFileSync(checkout, "{not json");
     expect(
@@ -524,6 +539,7 @@ describe("Dispatch from a harness's envoy.json", () => {
       enabled: false,
       notice: `${lostUrl}; ${move}`,
       error: null,
+      commandNotRun: false,
     });
     const chosen = path.join(home, ".config", "legion", "envoy.json");
     const target = path.join(home, "dotfiles", "envoy.json");
@@ -533,6 +549,7 @@ describe("Dispatch from a harness's envoy.json", () => {
       enabled: false,
       notice: `${lostUrl}; ${chosen} is a link to ${target}, which does not exist; ${move}`,
       error: null,
+      commandNotRun: false,
     });
   });
 
@@ -582,6 +599,7 @@ describe("Dispatch from a harness's envoy.json", () => {
       enabled: false,
       notice: null,
       error: "DISPATCH_TOKEN_FILE names a file that is empty",
+      commandNotRun: false,
     });
   });
 
@@ -603,6 +621,7 @@ describe("Dispatch from a harness's envoy.json", () => {
       enabled: false,
       notice: null,
       error: `${checkout}: dispatch.serverUrl requires dispatch.token in the same file`,
+      commandNotRun: false,
     });
   });
 
@@ -642,6 +661,7 @@ describe("Dispatch from a harness's envoy.json", () => {
       enabled: false,
       notice: null,
       error: `DISPATCH_URL names https://staging.internal.example, but ${user}'s dispatch.token is for https://dispatch.example; set DISPATCH_TOKEN or DISPATCH_TOKEN_FILE for it`,
+      commandNotRun: false,
     } as const;
     expect(await dispatchFor(env, { ...command, cwd })).toEqual(refusal);
 
@@ -680,6 +700,7 @@ describe("Dispatch from a harness's envoy.json", () => {
       enabled: false,
       notice: null,
       error: "ENVOY_CONFIG_FILE is envoy.json, which is not an absolute path",
+      commandNotRun: false,
     });
   });
 });
@@ -727,6 +748,7 @@ describe("sessionDispatchUrl", () => {
     ).toMatchObject({
       enabled: false,
       error: expect.stringContaining("has not run"),
+      commandNotRun: true,
     });
     expect(await sessionDispatchUrl(file, env, { cwd })).toBe("http://dispatch.test");
     expect(existsSync(marker)).toBe(false);
