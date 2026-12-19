@@ -269,7 +269,7 @@ def r2 : State := factOf step r1 (acts2 r1) 300 []
 set_option maxRecDepth 100000 in
 theorem acts2_ok : FactActs step 300 [] r1 [] (acts2 r1) := by
   refine ⟨trivial, _, [], EngineWrite.gitHub r1 (mergedB r1) (fun _ h _ => absurd h (by decide +kernel))
-    ⟨fun h => h, fun _ _ _ => rfl, by decide +kernel, by decide +kernel, rfl⟩, by contract_dec rank,
+    ⟨fun h => h, fun _ _ _ => rfl, by decide +kernel, by decide +kernel, rfl⟩ (by decide +kernel), by contract_dec rank,
     by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
 

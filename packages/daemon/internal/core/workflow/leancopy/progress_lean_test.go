@@ -153,7 +153,7 @@ var progressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workflow.Progres
 	"Workflow.Progress.Close.Cx.merger_report_refused",
 	"Workflow.Progress.Close.Cx.pullCleared_write",
 	"Workflow.Progress.Close.Cx.fact_mergeAtClosedPull",
-	"Workflow.Progress.Close.Cx.factKeepsProgress_false",
+	"Workflow.Progress.Close.Cx.gitHub_clear_refused",
 	"Workflow.Progress.Close.Cx.pullMoved_control",
 	"Workflow.Progress.Close.Cx.pullMoved_answer_refused",
 	"Workflow.Progress.Close.Cx.testerOnMain_control",
@@ -187,8 +187,8 @@ func TestLean_Progress_fact_mergeAtClosedPull(t *testing.T) {
 	progressCloseCx.Check(t, "Workflow.Progress.Close.Cx.fact_mergeAtClosedPull")
 }
 
-func TestLean_Progress_factKeepsProgress_false(t *testing.T) {
-	progressCloseCx.Check(t, "Workflow.Progress.Close.Cx.factKeepsProgress_false")
+func TestLean_Progress_gitHub_clear_refused(t *testing.T) {
+	progressCloseCx.Check(t, "Workflow.Progress.Close.Cx.gitHub_clear_refused")
 }
 
 func TestLean_Progress_pullMoved_control(t *testing.T) {

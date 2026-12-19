@@ -154,6 +154,25 @@ def GitHubWrite (s s' : State) : Prop :=
         MergedToMain (taskAt s' k).pullState (taskAt s' k).pullMergedIntoIssueBase)) ∧
   s' = { s with pullRequest := s'.pullRequest, linked := s'.linked, rows := s'.rows, tasks := s'.tasks }
 
+/-- G3's own pull request as the record holds it. Its state is one the record writes (`record.PullRequestState`,
+`record/record_pull_request.go:420-426`, or `""` where no row stands). While a task runs at its merge, the issue's own
+pull request is that task's (`OneMerge`: one task merges), and a recorded one stays recorded: LEGION's ruling of
+2026-12-19 05:29:34Z on `earlierRunChange` (`workflow/pullrequest.go:1750-1785`), whose clear never deletes the own pull
+request's row of a task standing at its merge (`OwnPullChange.own_row_kept`, `ownAtMerge`). -/
+def GitHubKeepsOwn (s s' : State) : Prop :=
+  (s'.pullRequest.state = "" ∨ s'.pullRequest.state = PullRequestOpen ∨ s'.pullRequest.state = PullRequestMerged ∨
+     s'.pullRequest.state = PullRequestClosed) ∧
+  ((∃ t ∈ s.tasks, t.state = TaskRunning ∧ phaseAt t = Merging) → s.pullRequest.state ≠ "" →
+     s'.pullRequest.state ≠ "")
+
+instance (s s' : State) : Decidable (GitHubKeepsOwn s s') := by unfold GitHubKeepsOwn; infer_instance
+
+/-- A write that leaves the own pull request recorded keeps it as the record holds it. -/
+theorem gitHubKeepsOwn_of_recorded {s s' : State}
+    (h : s'.pullRequest.state = PullRequestOpen ∨ s'.pullRequest.state = PullRequestMerged ∨
+      s'.pullRequest.state = PullRequestClosed) : GitHubKeepsOwn s s' :=
+  ⟨Or.inr h, fun _ _ => by rcases h with h | h | h <;> rw [h] <;> decide⟩
+
 /-- The record's running steps (`pods.RunningColumn`, read by `corerun/workflowcore/load.go:99-107`): one occupant per
 task, in task order, each of a task that runs at a step and waits for nothing. -/
 def SnapshotOf (s : State) (ra : List AgentOccupant) : Prop :=
@@ -644,8 +663,9 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   Go port (after the cutover, p-after-cutover, LEGION 23:31Z/00:08Z):** Go raises the `PullRequest` event at the merge,
   for a new pull request and for a merge into another issue's branch (`merger-no-pull-refused-for-go.md` lines
   290-294, with ClassifyB's dd9e8bd9 tests as its red cases); at 1f57adef the opened handler returns before it for a
-  task not implementing (`:473-479`). Witness that the contract matters: `Writes.ReviewRoutes.gitHub_route_breaks`. -/
-  | gitHub (s s' : State) : KeepsBranchMerge s s' → GitHubWrite s s' →
+  task not implementing (`:473-479`). Witness that the contract matters: `Writes.ReviewRoutes.gitHub_route_breaks`.
+  The own pull request stays as the record holds it (`GitHubKeepsOwn`). -/
+  | gitHub (s s' : State) : KeepsBranchMerge s s' → GitHubWrite s s' → GitHubKeepsOwn s s' →
       EngineWrite s s' (mergeTakes s s'.pullRequest) []
   /-- The record's running steps, read again at each load (`SnapshotOf`; `corerun/workflowcore/load.go:101-109`,
   `record/store.go:632-638`, `pods/pods.go:385-387`). -/
@@ -915,7 +935,8 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   is carried (`admit.go:2424`, so `attests` stays);
   the told marks are keyed by the new generation (`load.go:399`); its pull requests are written again unchanged but
   for their head run (`pr.Run = nil; PutPullRequest(pr)`, `admit.go:2397-2409`: state, base and merge into the issue's
-  base kept, so each task's pull request state and its merge stay); it roots its own tree (`:2273`), with no children
+  base kept, so each task's pull request state and its merge stay): the own pull request is the old one but the checks
+  its head run gave (`checks`, `headChecks`); it roots its own tree (`:2273`), with no children
   wait (`:2283-2284`), owing no merger
   (`:2318`). The old generation's open runs and owes move into the new generation where it carries their task at their
   place, and end or are withdrawn where it does not (`carriedRuns`, `carriedOwes`; LEGION 2026-12-18 22:40Z, OwesApart
@@ -944,7 +965,8 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
         generation := s'.generation, runs := [], tasks := s'.tasks, told := [], tree := s.issue,
         owner := s'.owner, rows := s'.rows, outOfWorkflow := s'.outOfWorkflow, movedAt := s'.movedAt,
         childrenWait := default, childrenWaitedAt := s'.childrenWaitedAt, mergerOwed := false,
-        pullRequest := s'.pullRequest, linked := s'.linked, openRuns := carriedRuns s' rs,
+        pullRequest := { s.pullRequest with checks := s'.pullRequest.checks, headChecks := s'.pullRequest.headChecks },
+        linked := s'.linked, openRuns := carriedRuns s' rs,
         owed := carriedOwes s' s.owed,
         agentWaiters := [], runningAgents := s'.runningAgents, treeWaits := s'.treeWaits,
         closeHeld := s'.closeHeld } →

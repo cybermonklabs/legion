@@ -725,7 +725,7 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
     have := Release.index_eq_of_id hN hlt hi hid
     exact Prod.ext this hf
   refine ⟨EngineWrite.gitHub _ _ (keepsBranchMerge_of_not_merged _ _ hnm)
-    (gitHubWrite_pr s pr fun h => absurd h.1 hnm), ?_, ?_⟩
+    (gitHubWrite_pr s pr fun h => absurd h.1 hnm) (gitHubKeepsOwn_of_recorded (Or.inl hopen)), ?_, ?_⟩
   · unfold EventOK
     simp [NewPullRequest, ownEvent, EventAwaitAgent, EventDelivered, EventReport, EventPullRequest]
   · have hstand : standing t = Implementing := by
@@ -882,7 +882,8 @@ theorem pullRequestClosed_releases (s : State) (i : Nat) (pr : PullRequest) (rea
   intro t
   have hnm : s.pullRequest.state ≠ PullRequestMerged := by rw [hcl]; decide
   refine ⟨EngineWrite.gitHub _ _ (keepsBranchMerge_of_not_merged _ _ hnm)
-      (gitHubWrite_pr s pr fun h => absurd h.1 hnm), ?_, ⟨hidle, hph, hopen⟩,
+      (gitHubWrite_pr s pr fun h => absurd h.1 hnm) (gitHubKeepsOwn_of_recorded (Or.inl hopen)), ?_,
+    ⟨hidle, hph, hopen⟩,
     fun n hn => ?_, EngineWrite.wanted s, fun h => absurd h (by simp)⟩
   · unfold mergeTakes
     have hpm : pr.state ≠ PullRequestMerged := by rw [hopen]; decide
@@ -911,7 +912,7 @@ theorem mergeQueued_releases (s : State) (i : Nat) (pr : PullRequest) (hi : i < 
   obtain ⟨hidle, hph, hopen⟩ := hq'
   have hnm : s.pullRequest.state ≠ PullRequestMerged := by rw [hopen]; decide
   refine ⟨EngineWrite.gitHub _ _ (keepsBranchMerge_of_not_merged _ _ hnm)
-      (gitHubWrite_pr s pr fun h => absurd h.1 hnm), ?_,
+      (gitHubWrite_pr s pr fun h => absurd h.1 hnm) (gitHubKeepsOwn_of_recorded (Or.inr (Or.inl hpr))), ?_,
     engineMove_releases s1 i t' hi rfl (Or.inl rfl) (Or.inl rfl) (Or.inl (Int64.le_refl _))
       (hH.2.1 _ (getD_mem_of_lt hi)) (hS _ (getD_mem_of_lt hi))
       (Or.inr (Heads.pastRecord_merging (hS _ (getD_mem_of_lt hi)) hph))

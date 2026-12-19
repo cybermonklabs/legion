@@ -5874,7 +5874,7 @@
     { "name": "Workflow.Progress.Close.Cx.merger_report_refused", "module": "Cores.Workflow.ProgressCloseCx", "test": "TestLean_Progress_merger_report_refused" },
     { "name": "Workflow.Progress.Close.Cx.pullCleared_write", "module": "Cores.Workflow.ProgressCloseCx", "test": "TestLean_Progress_pullCleared_write" },
     { "name": "Workflow.Progress.Close.Cx.fact_mergeAtClosedPull", "module": "Cores.Workflow.ProgressCloseCx", "test": "TestLean_Progress_fact_mergeAtClosedPull" },
-    { "name": "Workflow.Progress.Close.Cx.factKeepsProgress_false", "module": "Cores.Workflow.ProgressCloseCx", "test": "TestLean_Progress_factKeepsProgress_false" },
+    { "name": "Workflow.Progress.Close.Cx.gitHub_clear_refused", "module": "Cores.Workflow.ProgressCloseCx", "test": "TestLean_Progress_gitHub_clear_refused" },
     { "name": "Workflow.Progress.Close.Cx.pullMoved_control", "module": "Cores.Workflow.ProgressCloseCx", "test": "TestLean_Progress_pullMoved_control" },
     { "name": "Workflow.Progress.Close.Cx.pullMoved_answer_refused", "module": "Cores.Workflow.ProgressCloseCx", "test": "TestLean_Progress_pullMoved_answer_refused" },
     { "name": "Workflow.Progress.Close.Cx.testerOnMain_control", "module": "Cores.Workflow.ProgressCloseCx", "test": "TestLean_Progress_testerOnMain_control" },

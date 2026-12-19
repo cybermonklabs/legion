@@ -148,7 +148,8 @@ theorem refutes :
   refine ⟨by heads_inv_dec rank, by decide +kernel, by decide +kernel, by decide +kernel, ?_, ?_,
     by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
     by decide +kernel⟩
-  · refine ⟨_, _, EngineWrite.gitHub _ _ (fun _ h => absurd h (by decide)) ⟨fun h => h, fun _ _ _ => rfl, rfl, ?_, rfl⟩⟩
+  · refine ⟨_, _, EngineWrite.gitHub _ _ (fun _ h => absurd h (by decide)) ⟨fun h => h, fun _ _ _ => rfl, rfl, ?_, rfl⟩
+      (by decide +kernel)⟩
     unfold MergedToMain
     decide +kernel
   · unfold Contract

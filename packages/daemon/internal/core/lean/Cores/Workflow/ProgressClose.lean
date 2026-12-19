@@ -211,8 +211,9 @@ structure Excluded (s : State) : Prop where
 of the evidence and the plan give on a state that keeps them (`KeptAll`, `ProgressKeptAll.excluded_of_stated`):
 `headsRecorded` (`Heads.headsRecorded_of_inv`), `ownAttestationStale` and `failedAtHead`
 (`SelfCovStep.excludes_of_frame`). Each field left names a configuration the copy leaves with no next move:
-`mergeAtClosedPull`, a copy defect a fact reaches from a state that keeps the invariants (`Cx.fact_mergeAtClosedPull`:
-GitHub's write empties the unmerged pull request after the merger's report was taken); `finishedAttesterUncovered`,
+`mergeAtClosedPull`, a copy defect a member's tree clear reaches (the merger's report taken, then the clear deleting
+the closed pull request; GitHub's write emptying it is refused now, `Cx.gitHub_clear_refused`, the route before the
+rule `Cx.fact_mergeAtClosedPull`); `finishedAttesterUncovered`,
 the rerun's guard (a) as LEGION decided it (2026-12-18 15:08Z, `Cx.cx_finishedAttesterVerifying`); `workNotStanding`,
 a wait for attestation of a task that implements at a step whose work does not stand (`Cx.cx_workNotStandingImpl`). -/
 structure StatedExcluded (s : State) : Prop where
