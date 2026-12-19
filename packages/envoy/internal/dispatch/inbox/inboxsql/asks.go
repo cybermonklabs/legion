@@ -169,12 +169,20 @@ end`
 var AskReadColumns = AskRowColumns + `, lr.author, lr.created_at, ` + WaitingOnExpression +
 	` as waiting_on, ` + AskedOfPersonExpression + ` as waiting_on_person, ` + asks.NodeAnswerColumn("a") + ` as node_answer`
 
-// AskOpenOf checks both the row and node state. The row predicate uses the asks_open partial
-// index to select candidates; the node state decides whether the ask is open. During a rolling
-// release, an older process can answer an ask on its row before catch-up updates the node, so
-// the row predicate must also exclude answered asks.
+// AskOpenOf checks both the row and node state. The row predicate (AskRowOpenOf) uses the
+// asks_open partial index to select candidates; the node state decides whether the ask is open.
+// During a rolling release, an older process can answer an ask on its row before catch-up updates
+// the node, so the row predicate must also exclude answered asks.
 func AskOpenOf(ask string) string {
-	return ask + `.state = '` + asks.StateOpen + `' and ` + asks.NodeStateOf(ask) + ` = '` + asks.StateOpen + `'`
+	return AskRowOpenOf(ask) + ` and ` + asks.NodeStateOf(ask) + ` = '` + asks.StateOpen + `'`
+}
+
+// AskRowOpenOf is AskOpenOf's row predicate alone: the ask's own row says it is open, which the
+// asks_open partial index holds. A read that narrows the open asks by a cheaper test first reads
+// it to pick its candidates and then AskOpenOf in full on the rows it kept (package inbox's
+// count of the reader's waiting asks), since the node state costs a probe of graph_tuples per ask.
+func AskRowOpenOf(ask string) string {
+	return ask + `.state = '` + asks.StateOpen + `'`
 }
 
 // AskReadFrom is AskRowFrom with the three joins AskedOfPersonExpression reads beside the ask
@@ -183,13 +191,18 @@ func AskOpenOf(ask string) string {
 // again, as the Inbox read does.
 var AskReadFrom = AskRowFrom + AskedOfPersonJoins + LastReplyJoin
 
+// InboxIssueOpen is the issue test of the Inbox's filter: the ask aliased a has no issue i, or an
+// open one. A close withdraws its issue's open asks, so an open ask on a closed issue is one an
+// older release left during a roll, and the Inbox does not list it.
+const InboxIssueOpen = `(i.key is null or i.closed_at is null)`
+
 // InboxOpenAsk is the part of the Inbox's filter (InboxListedAsks) that reads only the ask aliased
 // a and its issue i: an open ask, as its row and its node both say (AskOpenOf), on an open issue
-// where it has one. The Inbox number's count of the reader's waiting asks (package inbox) and the
-// recipients of a write (api/write_recipients.go) read it, so a condition added to it changes the
-// list, the number and the recipients alike.
+// where it has one (InboxIssueOpen). The recipients of a write (api/write_recipients.go) read it,
+// and the Inbox number's count of the reader's waiting asks (package inbox) reads its two parts in
+// two steps, so a condition added to either changes the list, the number and the recipients alike.
 var InboxOpenAsk = AskOpenOf("a") + `
-		  and (i.key is null or i.closed_at is null)`
+		  and ` + InboxIssueOpen
 
 // InboxListedAsks is the filter of the asks the Inbox lists, over the ask aliased a, its issue i and
 // its own document ar (the joins of AskReadFrom): an open ask on an open issue (InboxOpenAsk), of
