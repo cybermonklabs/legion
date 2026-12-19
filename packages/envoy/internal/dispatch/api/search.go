@@ -3526,9 +3526,6 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		if deadline, ok := ctx.Deadline(); ok {
 			bound = min(bound, time.Until(deadline))
 		}
-		if searchStatementEnded(err) && ctx.Err() == nil && bound >= time.Millisecond {
-			response, err = s.runCappedAtACut(ctx, parameters, bound)
-		}
 	} else {
 		trace := searchTraceOf(ctx)
 		open := trace.statementStep()
