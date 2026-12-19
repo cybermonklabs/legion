@@ -792,6 +792,31 @@ DATABASE_URL=postgres://legion_test@127.0.0.1:5433/parent_pull_requests?sslmode=
   bash packages/dispatch/e2e/acceptance/parent-pull-requests.sh
 ```
 
+`e2e/acceptance/parent-pull-requests-roll.sh` drives the same move through a roll: two real
+`envoy-dispatch` processes of two builds over one database of the run's own, each built with its
+own commit stamped (`-X main.buildCommit=<sha>`), as the image build stamps it, and one dev
+sign-in key between them, as `lib-baseline.sh`'s upgrade checks boot an old and a new server. The
+new server (`NEW_SERVER_BIN`) learns `acme-upstream/widgets#7` read via `acme/fork`; the old server
+(`OLD_SERVER_BIN`, the release before) starts beside it; `psql` stores pull request 8 under
+`acme/fork` as the release before stores such a row. Row `guard`: for 15 s the row stays under the
+fork and the new server logs `the parent pull requests move waits for the fleet to serve one
+build`. Row `control`: once the old server stops, the row moves to `acme-upstream/widgets` within
+90 s, read via `acme/fork`. It checks the startup's wiring of the fleet rule as well as the rule
+(`processes.EveryLiveServes`, `delivery.Reconcile.ServesBuild`), which no Go test of the delivery
+package can: its negative control, a new server built from this head with
+`cmd/dispatch/startup_delivery.go`'s `.ServesBuild(buildCommit)` dropped, moves the row while the
+old server lives and fails row `guard`. Its inputs are `DATABASE_URL`, `NEW_SERVER_BIN`,
+`OLD_SERVER_BIN` and optionally `ROLL_EVIDENCE_DIR`.
+
+```bash
+(cd packages/envoy && go build -ldflags "-X main.buildCommit=$(git rev-parse HEAD)" -o "$TMPDIR/new" ./cmd/dispatch)
+# OLD: the same build of the release before, from its own checkout, stamped with its commit.
+createdb -h 127.0.0.1 -p 5433 -U legion_test parent_pull_requests_roll
+DATABASE_URL=postgres://legion_test@127.0.0.1:5433/parent_pull_requests_roll?sslmode=disable \
+  NEW_SERVER_BIN="$TMPDIR/new" OLD_SERVER_BIN="$TMPDIR/old" \
+  bash packages/dispatch/e2e/acceptance/parent-pull-requests-roll.sh
+```
+
 `e2e/acceptance/with-harness.sh` runs one command against a stack of its own, for a driver that
 has no server to speak to: it starts `e2e/harness-up.ts`, waits for the stack's exports, applies
 them, runs the command with `DISPATCH_E2E_PORT` and the rest in its environment, and stops the
@@ -845,7 +870,7 @@ Every driver sources it, most of them directly, except those the list after "The
 none of it" names.
 `answer-attribute-removal.sh`, `answered-decisions.sh`, `decision-nodes.sh` and
 `restore-redirects.sh` source `lib-baseline.sh` beside it, and `lens-schema.sh`,
-`node-visibility-census.sh` and `parent-pull-requests.sh` source it through `lib-processes.sh`,
+`node-visibility-census.sh`, `parent-pull-requests.sh` and `parent-pull-requests-roll.sh` source it through `lib-processes.sh`,
 which sources `lib-baseline.sh`, which sources `lib.sh`.
 These drivers source none of it:
 `document-roundtrip.sh` and `omp-roundtrip.sh` check with functions of their own,
