@@ -49,15 +49,14 @@ Next step is a benchmark of each write path at the base and at the head.`
 // BenchmarkTheWritePathsThatStoreADisplayTree measures the four write paths A6 bounds - "each
 // write path's added cost is at most 1.5 times the base by benchmark", over the document version
 // write, an upload, a comment write and the event append - each as one request through the mux
-// Register mounts, so what is timed is the whole write a caller waits for, the display tree its
-// commit stores included.
+// Register mounts, so what is timed is the whole write a caller waits for, including any
+// display-tree store that write makes.
 //
 // The four sub-benchmarks are those four paths:
 //
 //   - "the document version write" is POST /api/v1/artifacts/{id}/edits, the route that writes a
-//     version through the document service's one version path (docs' writeVersionTx), whose
-//     ledger stores that version's markdown tree when the transaction commits
-//     (docs.Ledger.storeVersionTrees).
+//     version through the document service's one version path (docs' writeVersionTx). Its display
+//     tree is built on a display read's cache miss, not by the write.
 //   - "an upload" is POST /api/v1/issues/{key}/artifacts, the next version of a document that is
 //     already there, which renders the uploaded markdown and writes the version row itself.
 //   - "a comment write" is POST /api/v1/issues/{key}/comments, whose commit stores the body's
