@@ -235,24 +235,45 @@ func meaningCatalogBoundOf(first string) (time.Duration, bool) {
 // the read took, so its milliseconds differ in every transaction.
 var meaningCatalogNumbers = regexp.MustCompile(`[0-9]+`)
 
-// meaningCatalogBM25Texts is every text of the bm25 read (readBM25), in its exact and its capped
-// form, for every set of kinds and each of its forms, the several-projects and Until ones.
+// meaningCatalogBM25Texts is every text of the bm25 read (readBM25), in its exact form on each path
+// and in its capped form, for every set of kinds and each of its forms, the several-projects and
+// Until ones, and meaningCatalogKeptTexts every text of the check of the read's candidates a meaning
+// statement's transaction makes (keepBM25Read).
 var meaningCatalogBM25Texts = sync.OnceValue(func() map[string]bool {
 	texts := map[string]bool{}
 	for kinds := range searchStatementsByKinds {
 		statements := searchKinds(kinds).statements()
-		for _, text := range []string{statements.bm25Read, statements.bm25ReadSeveral, statements.bm25ReadUntil, statements.bm25ReadSeveralUntil,
-			statements.bm25Capped, statements.bm25CappedSeveral, statements.bm25CappedUntil, statements.bm25CappedSeveralUntil} {
+		for path := range searchBM25Paths {
+			for _, text := range []string{statements.bm25Read[path], statements.bm25ReadSeveral[path], statements.bm25ReadUntil[path],
+				statements.bm25ReadSeveralUntil[path]} {
+				texts[text] = true
+			}
+		}
+		for _, text := range []string{statements.bm25Capped, statements.bm25CappedSeveral, statements.bm25CappedUntil, statements.bm25CappedSeveralUntil} {
 			texts[text] = true
 		}
 	}
 	return texts
 })
 
-// meaningCatalogBM25Read reports whether statement is one readBM25 sends and a query: the query's
-// reading (readSearchEngine) or the read itself. Its plan settings and their reset are settings.
+var meaningCatalogKeptTexts = sync.OnceValue(func() map[string]bool {
+	texts := map[string]bool{}
+	for kinds := range searchStatementsByKinds {
+		statements := searchKinds(kinds).statements()
+		for _, text := range []string{statements.bm25Kept, statements.bm25KeptSeveral, statements.bm25KeptUntil, statements.bm25KeptSeveralUntil} {
+			texts[text] = true
+		}
+	}
+	return texts
+})
+
+// meaningCatalogBM25Read reports whether statement is one readBM25 or keepBM25Read sends and a
+// query: the query's reading (readSearchEngine), the read's share of its projects
+// (searchBM25PathFor), the read itself or the check of its candidates. Its plan settings and their
+// reset are settings.
 func meaningCatalogBM25Read(statement string) bool {
-	return statement == searchEngineReadingSQL || meaningCatalogBM25Texts()[statement]
+	return statement == searchEngineReadingSQL || statement == searchBM25ProjectShares || meaningCatalogBM25Texts()[statement] ||
+		meaningCatalogKeptTexts()[statement]
 }
 
 // meaningCatalogSources is each meaning statement the server builds, by its text, with the names
@@ -702,19 +723,20 @@ func (f *meaningCatalogFixture) runShapes(t *testing.T) []meaningCatalogShape {
 		target  string
 	}{
 		{meaningCatalogShape{
-			name:   "search q=<one word>&limit=20",
-			source: "short-transactions.ts search load and preflight: GET /api/v1/search?q=<fixture query>&limit=20",
-			want:   []string{meaningCatalogSearch}, transactions: 1,
+			name: "search q=<one word>&limit=20",
+			source: "short-transactions.ts search load and preflight: GET /api/v1/search?q=<fixture query>&limit=20, its bm25 read and count in " +
+				"one transaction and its meaning statement in another (runMeaningSearch)",
+			want: []string{meaningCatalogSearch}, transactions: 2,
 		}, f.handler, meaningCatalogSearchTarget(query, nil)},
 		{meaningCatalogShape{
 			name:   "search q=<two words>&limit=20",
-			source: "the same load with a query of two words, which no item matches as typed: runSearch runs the query as typed, in one transaction",
-			want:   []string{meaningCatalogSearch}, transactions: 1,
+			source: "the same load with a query of two words, which no item matches as typed: runSearch runs the query as typed, in the same two transactions",
+			want:   []string{meaningCatalogSearch}, transactions: 2,
 		}, f.handler, meaningCatalogSearchTarget(unmatched, nil)},
 		{meaningCatalogShape{
 			name:   "search q=<one word>&limit=20 on a server with DISPATCH_SEARCH_HEDGE_AFTER",
 			source: "the same load on a deployment that hedges: runHedgedMeaningSearch, its keyword read in a transaction of its own",
-			want:   []string{meaningCatalogSearch}, transactions: 1,
+			want:   []string{meaningCatalogSearch}, transactions: 2,
 		}, f.hedged, meaningCatalogSearchTarget(query, nil)},
 		{meaningCatalogShape{
 			name:    "search q=<one word>&keywords_only=true&limit=20 (negative control)",
@@ -801,7 +823,7 @@ func (f *meaningCatalogFixture) runShapes(t *testing.T) []meaningCatalogShape {
 				shape := meaningCatalogShape{
 					name:   fmt.Sprintf("search q=<%s>&limit=20 after its meaning budget (%s)", words.name, deployment.name),
 					source: "the recipe's search load after a meaning timeout: runMeaningSearchWithFallback or runHedgedMeaningSearch calls runKeywordSearch",
-					want:   []string{meaningCatalogSearch}, transactions: 1, keyword: true, fallback: true,
+					want:   []string{meaningCatalogSearch}, transactions: 2, keyword: true, fallback: true,
 				}
 				answer := f.send(t, deployment.handler, shape.name, http.MethodGet, meaningCatalogSearchTarget(words.query, nil), nil, http.StatusOK)
 				response := decodeBody[struct {
@@ -1138,6 +1160,9 @@ func meaningCatalogEntries(
 				entry.SharingEvidence = "a setting or a savepoint: EXPLAIN plans none, and transactions outside a search by meaning send the same ones"
 			case text == embeddingProjectKeysFilledQuery:
 				entry.SharingEvidence = "the background embeddings project_key fill's completion read sends the same statement"
+			case meaningCatalogKeptTexts()[text]:
+				entry.Statement = "bm25-read"
+				entry.SharingEvidence = "keepBM25Read sends it in a meaning statement's transaction before the statement; it reads search_items alone"
 			case meaningCatalogBM25Read(text):
 				entry.Statement = "bm25-read"
 				entry.SharingEvidence = "runKeywordSearch sends the same bm25 read for every keyword search"
