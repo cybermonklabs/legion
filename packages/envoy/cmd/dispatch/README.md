@@ -6358,12 +6358,15 @@ A recurring rebuild of the database's indexes rebuilds no listed index (`store.I
 The drop runs in the background once the registry has admitted the process and it serves, so it never holds the boot or readiness.
 It is `DROP INDEX CONCURRENTLY IF EXISTS`, run through the migration runner's concurrent-index path (`pgmigrate.Locking.ExecIndexDrop`) on one connection of the shared pool, under the advisory key `store.IndexRetirementLockKey`, so two processes of a roll never drop one index at once.
 It holds off no read and no write of the table.
-Each of its lock waits is bounded by `pgmigrate.IndexBuildLockTimeout` (five minutes) and watched by the runner's lock watch, so a vacuum or a concurrent rebuild of the table holds it up for at most that bound; the attempt is then deferred and tried again a minute later (`api.IndexRetirementRetry`).
-A drop that a stop, a crash or a restart of the database cuts short leaves the index standing, not valid, and the next attempt, of this process or the next one to boot, finishes it.
+Each of its lock waits is bounded by `pgmigrate.IndexBuildLockTimeout` (five minutes) and watched by the runner's lock watch, so a vacuum of the table holds it up for at most that bound; the attempt is then deferred and tried again a minute later (`api.IndexRetirementRetry`).
+A drop that a stop of the process, a lock timeout in its later waits, a restart of the database or a cancel of its backend cuts short leaves the index standing, not valid, and the next attempt, of this process or the next one to boot, finishes it: a stop ends the drop's context, and pgx then sends the backend a cancel.
+A process killed outright does not cut it short: no cancel is sent, and the session reads nothing from its client (`client_connection_check_interval` at 0), so the backend finishes the drop, then ends and frees the retirement's key.
 
 The removal also drops each verified leftover of a concurrent rebuild of the retired index, such as REINDEX CONCURRENTLY leaves under the names `<index>_ccnew` and `<index>_ccold`: an index of the same table whose definition is the retired index's under its own name (`pg_get_indexdef`), and which is not valid, ready and live.
 A name alone identifies no leftover, and a valid index is never dropped.
-While any index build of the table is in progress (`pg_stat_progress_create_index`), the removal drops no leftover, since the build may own an index the catalog reads as not valid, and tries again a minute later.
+Before each drop it reads the index builds of the table (`pg_stat_progress_create_index`), and while any is in progress it sends no drop at all, the retired index's own included, and tries again a minute later.
+A build may own an index the catalog reads as not valid, and a `DROP INDEX CONCURRENTLY` takes a snapshot before it queues for the table's lock, which the build holds for its whole run, while the build waits for every older snapshot: a drop queued behind a build would end the build with "deadlock detected".
+A build that starts in the one round trip between a read and its drop, or waits for the table's lock behind another session (which the progress view lists only once it holds it), can still meet that; its owner then sees a failed build.
 
 The removal writes these lines:
 
@@ -6406,6 +6409,8 @@ drop index concurrently if exists public.embeddings_cosine;
 create index concurrently embeddings_cosine on public.embeddings
   using hnsw (embedding vector_cosine_ops) where embedding is not null;
 ```
+
+Run each statement on its own, such as one `psql -c` each: psql runs a `-c` string of several statements in one transaction, which a concurrent drop or build refuses.
 
 ### Giving a project to another owner
 

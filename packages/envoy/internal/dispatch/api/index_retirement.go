@@ -24,8 +24,9 @@ const IndexRetirementRetry = time.Minute
 // it deferred, past a lock bound or behind an index build of the table, at WARN, and one that
 // failed at ERROR; each is tried again retry later. The removal it completed is logged at INFO with
 // the indexes it dropped. ctx ending is no failure: it is how the server stops the task, and a drop
-// it cut short leaves its index standing, not valid, for the next try, this process's or the next
-// boot's, to finish.
+// its end cuts short (pgx sends the backend a cancel) leaves its index standing, not valid, for the
+// next try, this process's or the next boot's, to finish. A process killed outright sends no cancel,
+// so the backend finishes a drop already sent and frees the retirement's key (store.RetireIndexes).
 func RunIndexRetirement(ctx context.Context, database *store.Store, retry time.Duration, serving <-chan struct{}) {
 	runIndexRetirementOn(ctx, clock.Real(), database.RetireIndexes, retry, serving)
 }

@@ -132,9 +132,12 @@ var ErrIndexRetirementDeferred = errors.New("the retirement of an index is defer
 // and watches them as it watches a migration's, so a maintenance statement that holds the table, a
 // vacuum, holds the drop up for at most that bound; the drop then answers
 // ErrIndexRetirementDeferred joined to its *pgmigrate.LockTimeoutError, and the next try drops it.
-// A drop that is cut short after it marked the index not valid (a lock timeout in its later waits,
-// a stop of the process or a restart of the database) leaves the index standing, not valid, and the
-// next try's drop of the same name finishes it.
+// A drop that is cut short after it marked the index not valid (a stop of the process, whose end of
+// ctx has pgx send the backend a cancel; a lock timeout in its later waits; a restart of the
+// database; or a cancel of its backend) leaves the index standing, not valid, and the next try's
+// drop of the same name finishes it. A process killed outright sends no cancel, and the session
+// reads nothing from its client (acquireIndexBuildSession sets client_connection_check_interval to
+// 0), so its backend finishes the drop, then ends and frees IndexRetirementLockKey.
 //
 // For each retired index it drops the index of the retired name on the retired table whatever the
 // catalog reads of it, valid or left not valid by a drop that was cut short. It then drops each
@@ -198,16 +201,20 @@ func (s *Store) indexRetirementOwed(ctx context.Context) (bool, error) {
 }
 
 // retireIndex drops index and each verified leftover of it on conn, which holds
-// IndexRetirementLockKey, under locking (RetireIndexes says which and how).
+// IndexRetirementLockKey, under locking (RetireIndexes says which and how). afterDrop, when a test
+// sets it (Store.afterRetiredIndexDrop), runs once each drop has returned.
 //
-// It reads the index builds of index's table first, and sends no drop at all while one runs, the
-// retired index's own included. A DROP INDEX CONCURRENTLY takes a snapshot before it queues for
-// the table's SHARE UPDATE EXCLUSIVE lock, which a concurrent build holds for its whole run, and
-// a concurrent build waits in its later phase for every snapshot older than its own: a drop queued
-// behind the build would wait for it while the build waited for the drop, and Postgres would end
-// the build with "deadlock detected", leaving its index not valid. A build that starts between this
-// read and the drop's queueing can still meet that; the read makes the window the length of one
-// round trip rather than the drop's whole lock bound.
+// It reads the index builds of index's table before each drop, and sends no drop at all while one
+// runs, the retired index's own included. A DROP INDEX CONCURRENTLY takes a snapshot before it
+// queues for the table's SHARE UPDATE EXCLUSIVE lock, which a concurrent build holds for its whole
+// run, and a concurrent build waits in its later phase for every snapshot older than its own: a
+// drop queued behind the build would wait for it while the build waited for the drop, and
+// Postgres would end the build with "deadlock detected", leaving its index not valid. The read
+// comes before each drop rather than once, since a drop can wait out its lock bound before the
+// next one is sent. A build that starts between a read and its drop's queueing can still meet
+// that, and so can one that waits for the table's lock behind another session, which
+// pg_stat_progress_create_index lists only once it holds that lock; the read makes the window one
+// round trip rather than a drop's whole lock bound.
 func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking, index retiredIndex, afterDrop func(context.Context, string)) (dropped []string, err error) {
 	var stands, readable bool
 	err = conn.QueryRow(ctx, `select true, `+searchIndexReadable+`
@@ -216,41 +223,41 @@ func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking,
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("read the catalog's state of the retired index %s: %w", index.qualified(index.name), err)
 	}
-	leftovers, builds, err := readLeftovers(ctx, conn, index)
+	leftovers, _, err := readLeftovers(ctx, conn, index)
 	if err != nil {
 		return nil, err
 	}
-	var waiting []string
-	if stands {
-		waiting = append(waiting, index.qualified(index.name))
-	}
-	for _, leftover := range leftovers {
-		waiting = append(waiting, index.qualified(leftover))
-	}
-	if len(waiting) != 0 && len(builds) != 0 {
-		return nil, fmt.Errorf("%w: %s wait while an index build of %s is in progress (%s)",
-			ErrIndexRetirementDeferred, strings.Join(waiting, ", "), index.qualifiedTable(), strings.Join(builds, "; "))
-	}
+	type drop struct{ name, what string }
+	var drops []drop
 	if stands {
 		what := "retired index"
 		if !readable {
 			what = "retired index a cut-short drop left not valid"
 		}
-		if err := dropRetiredIndex(ctx, conn, locking, index, index.name, what); err != nil {
-			return nil, err
-		}
-		dropped = append(dropped, index.qualified(index.name))
-		if afterDrop != nil {
-			afterDrop(ctx, index.qualified(index.name))
-		}
+		drops = append(drops, drop{index.name, what})
 	}
 	for _, leftover := range leftovers {
-		if err := dropRetiredIndex(ctx, conn, locking, index, leftover, "leftover of a concurrent rebuild"); err != nil {
+		drops = append(drops, drop{leftover, "leftover of a concurrent rebuild"})
+	}
+	for i, each := range drops {
+		_, builds, err := readLeftovers(ctx, conn, index)
+		if err != nil {
 			return dropped, err
 		}
-		dropped = append(dropped, index.qualified(leftover))
+		if len(builds) != 0 {
+			waiting := make([]string, 0, len(drops)-i)
+			for _, rest := range drops[i:] {
+				waiting = append(waiting, index.qualified(rest.name))
+			}
+			return dropped, fmt.Errorf("%w: %s wait while an index build of %s is in progress (%s)",
+				ErrIndexRetirementDeferred, strings.Join(waiting, ", "), index.qualifiedTable(), strings.Join(builds, "; "))
+		}
+		if err := dropRetiredIndex(ctx, conn, locking, index, each.name, each.what); err != nil {
+			return dropped, err
+		}
+		dropped = append(dropped, index.qualified(each.name))
 		if afterDrop != nil {
-			afterDrop(ctx, index.qualified(leftover))
+			afterDrop(ctx, index.qualified(each.name))
 		}
 	}
 	return dropped, nil
