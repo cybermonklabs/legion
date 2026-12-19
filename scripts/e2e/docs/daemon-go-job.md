@@ -53,11 +53,18 @@ For each name, it reports the worst result among packages that emitted an event:
 A name that appears in no listed package is missing.
 The package list names the packages that emitted a result for that name.
 A nonzero Go exit makes the overall verdict fail even if every named test emitted a pass.
+The runner writes each step's whole `go test -json` stream to `step-<n>.log`, and not to the pod's log, the test container's output.
+For each step the pod's log holds, each under a line that names it, the output of each test that failed, of each test still running when its package failed or the stream ended, of each package that failed and of each build that failed.
+A test that reaches the `--timeout` gets no result of its own, so its output, Go's goroutine dump among it, shows under its package's failure.
+Then comes one summary line, `step <n>: exit status <status>; tests: <n> passed, <n> failed, <n> skipped; full log: <bucket path>/step-<n>.log`, whose counts take in subtests.
+When the runner cannot write `step-<n>.log` or cannot upload it, the pod's log also holds that log's last 200 lines, before the error.
+A pod that stops before it uploads a step's log leaves of that step only what the pod's log holds.
 The client waits for the Job to complete before it reports the final failed-pod count.
 The client prints the final failed-pod count and records it in `run.json`.
 The Job counts disruptions and retries them within its backoff limit.
 A nonzero test-container exit that is not a disruption fails the Job without retry.
-The client prints the failed Job's reason and message and exits 3.
+The client prints the failed Job's reason and message, then the pod's log where the Job uploaded it as `bootstrap.log`, and exits 3.
+When the Job completes without a verdict, the client prints that log too.
 The client checks the artifact archive's stored size before download and its local size before extraction.
 It refuses an archive larger than 1 GiB.
 The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input, and 3 when the Job cannot provide evidence.

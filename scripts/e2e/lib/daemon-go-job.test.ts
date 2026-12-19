@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "./script-functions";
 
@@ -9,6 +10,8 @@ const root = join(import.meta.dir, "../../..");
 const runner = join(import.meta.dir, "daemon-go-job-run.sh");
 const jobScript = join(root, "scripts/e2e/daemon-go-job.sh");
 const jobFunctions = scriptFunctions(jobScript);
+// Read before any test puts a directory of its own first on PATH.
+const hostJq = hostTool("jq");
 
 /** The runner as the Job runs it: tools.tar, written by daemon-go-job.sh's daemon_go_tools_tar,
  *  unpacked into `dir`/tools, so the runner fetches nats-server with the fetch files beside it
@@ -1618,7 +1621,7 @@ test("an invalid PostgreSQL role or limit cannot produce a verdict", () => {
   }
 });
 
-test("a failed log writer produces no verdict", () => {
+test("a failed log writer produces no verdict and leaves the log's last lines on standard output", () => {
   const dir = scratch();
   const bin = join(dir, "bin");
   const out = join(dir, "out");
@@ -1627,12 +1630,17 @@ test("a failed log writer produces no verdict", () => {
   fakePostgres(bin);
   mkdirSync(remote);
   writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const event =
+    '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"TestLog"}';
   writeFileSync(
     join(bin, "go"),
-    `#!/bin/bash\nif [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; else echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"TestLog"}'; fi\n`,
+    `#!/bin/bash\nif [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; else echo '${event}'; fi\n`,
     { mode: 0o755 }
   );
-  writeFileSync(join(bin, "tee"), '#!/bin/sh\n: > "$1"\nexit 1\n', { mode: 0o755 });
+  // The stand-in writes what it reads to the file it is given last, and then fails as a full disk would.
+  writeFileSync(join(bin, "tee"), '#!/bin/bash\nfor file; do :; done\ncat > "$file"\nexit 1\n', {
+    mode: 0o755,
+  });
   writeFileSync(join(bin, "gcloud"), '#!/bin/bash\nshift 2; cp "$1" "$2"\n', { mode: 0o755 });
   const config = join(dir, "run.json");
   writeFileSync(
@@ -1653,7 +1661,197 @@ test("a failed log writer produces no verdict", () => {
   });
   expect(result.exitCode).toBe(3);
   expect(result.stderr.toString()).toContain("could not write its log");
+  expect(result.stdout.toString()).toEndWith(
+    `step 1: the last 200 lines of ${out}/step-1.log:\n${event}\n`
+  );
   expect(() => readFileSync(join(remote, "verdict.tsv"))).toThrow();
+});
+
+// testdata/daemon-go-job/README.md says how step.jsonl was recorded and which of its lines hold what.
+const recordedStep = join(import.meta.dir, "testdata/daemon-go-job/step.jsonl");
+const recordedLines = readFileSync(recordedStep, "utf8").split("\n");
+/** The Output of the recorded stream's lines `first` to `last`, counted from 1. */
+function recordedOutput(first: number, last: number): string {
+  return recordedLines
+    .slice(first - 1, last)
+    .map((line) => JSON.parse(line).Output)
+    .join("");
+}
+
+/** Runs the runner on one step whose stand-in go prints `stream`, the recorded one unless given, and
+ *  exits 1, with `gcloud` as the stand-in of every upload and each of `programs` beside them. */
+function runRecordedStep(
+  dir: string,
+  gcloud: string,
+  stream = recordedStep,
+  programs: Record<string, string> = {}
+) {
+  const bin = join(dir, "bin");
+  const out = join(dir, "out");
+  const remote = join(dir, "remote");
+  mkdirSync(bin);
+  mkdirSync(remote);
+  fakePostgres(bin);
+  writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(
+    join(bin, "go"),
+    `#!/bin/bash
+if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
+cat ${JSON.stringify(stream)}
+exit 1
+`,
+    { mode: 0o755 }
+  );
+  writeFileSync(join(bin, "gcloud"), gcloud, { mode: 0o755 });
+  for (const [name, body] of Object.entries(programs)) {
+    writeFileSync(join(bin, name), body, { mode: 0o755 });
+  }
+  const config = join(dir, "run.json");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      env: {},
+      nats: false,
+      race: false,
+      timeout: "60m",
+      steps: [
+        {
+          dir: "packages/daemon",
+          packages: ["./internal/alpha", "./internal/beta", "./internal/gamma"],
+          tests: [
+            "TestNarrows",
+            "TestRejectsAStaleClaim",
+            "TestSkipsWithoutDocker",
+            "TestPhases",
+            "TestWaitsForTheConsumer",
+            "TestCompiles",
+          ],
+        },
+      ],
+    })
+  );
+  const result = Bun.spawnSync(["bash", runner, config, out, remote, join(dir, "work")], {
+    cwd: root,
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  return {
+    code: result.exitCode,
+    stdout: result.stdout.toString(),
+    stderr: result.stderr.toString(),
+    out,
+    remote,
+  };
+}
+
+test("a step's standard output holds its failed tests' output and one summary, and its log every line", () => {
+  const run = runRecordedStep(
+    scratch(),
+    '#!/bin/bash\nshift 2; if [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "$1" "$2"; fi\n'
+  );
+  expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
+  expect(readFileSync(join(run.remote, "step-1.log"), "utf8")).toBe(
+    readFileSync(recordedStep, "utf8")
+  );
+  expect(readFileSync(join(run.remote, "verdict.tsv"), "utf8")).toBe(
+    [
+      "1\tTestNarrows\tPASS\t./internal/alpha",
+      "1\tTestRejectsAStaleClaim\tFAIL\t./internal/alpha",
+      "1\tTestSkipsWithoutDocker\tSKIP\t./internal/alpha",
+      "1\tTestPhases\tFAIL\t./internal/alpha",
+      "1\tTestWaitsForTheConsumer\tMISSING\tnone",
+      "1\tTestCompiles\tMISSING\tnone",
+      "",
+    ].join("\n")
+  );
+  // The passing and skipped tests' output stays in the log alone.
+  expect(run.stdout).not.toContain("=== RUN   TestNarrows");
+  expect(run.stdout).not.toContain("planner ran");
+  expect(run.stdout).not.toContain("no docker");
+  expect(run.stdout).toBe(
+    [
+      `PostgreSQL: rolsuper=t max_connections=${maxConnections} max_prepared_transactions=10\n`,
+      "step 1: FAIL example.test/daemon/internal/alpha TestRejectsAStaleClaim\n",
+      recordedOutput(307, 310),
+      "step 1: FAIL example.test/daemon/internal/alpha TestPhases/merger\n",
+      recordedOutput(325, 327),
+      "step 1: FAIL example.test/daemon/internal/alpha TestPhases\n",
+      recordedOutput(318, 318),
+      recordedOutput(329, 329),
+      "step 1: FAIL example.test/daemon/internal/alpha\n",
+      recordedOutput(331, 332),
+      // A test that timed out gets no event of its own: its package's failure prints its output.
+      "step 1: example.test/daemon/internal/beta TestWaitsForTheConsumer did not finish\n",
+      recordedOutput(336, 371),
+      "step 1: FAIL example.test/daemon/internal/beta\n",
+      recordedOutput(372, 372),
+      "step 1: build failed: example.test/daemon/internal/gamma [example.test/daemon/internal/gamma.test]\n",
+      recordedOutput(374, 375),
+      "step 1: FAIL example.test/daemon/internal/gamma\n",
+      recordedOutput(378, 378),
+      `step 1: exit status 1; tests: 2 passed, 3 failed, 1 skipped; full log: ${run.remote}/step-1.log\n`,
+    ].join("")
+  );
+});
+
+test("a step log that cannot be uploaded leaves its last 200 lines on standard output", () => {
+  const run = runRecordedStep(
+    scratch(),
+    `#!/bin/bash
+shift 2
+case "$2" in */step-1.log) echo 'upload refused' >&2; exit 1;; esac
+cp "$1" "$2"
+`
+  );
+  // The exit status is the upload's, as it was when the stream went to standard output whole.
+  expect(run.code).toBe(1);
+  expect(run.stderr).toContain("upload refused");
+  expect(run.stderr).toContain(`step 1: could not upload ${run.out}/step-1.log`);
+  expect(run.stdout).not.toContain(recordedLines[178]);
+  expect(run.stdout).toEndWith(
+    `step 1: exit status 1; tests: 2 passed, 3 failed, 1 skipped; full log: ${run.remote}/step-1.log\n` +
+      `step 1: the last 200 lines of ${run.out}/step-1.log:\n` +
+      `${recordedLines.slice(179, 379).join("\n")}\n`
+  );
+  expect(() => readFileSync(join(run.remote, "verdict.tsv"))).toThrow();
+});
+
+test("a test still running where the step's stream ends has its output on standard output", () => {
+  const dir = scratch();
+  // The recorded stream cut after line 338, as when go dies inside TestWaitsForTheConsumer.
+  const stream = join(dir, "cut.jsonl");
+  writeFileSync(stream, `${recordedLines.slice(0, 338).join("\n")}\n`);
+  const run = runRecordedStep(dir, '#!/bin/bash\nshift 2; cp "$1" "$2"\n', stream);
+  expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
+  expect(run.stdout).toEndWith(
+    "step 1: example.test/daemon/internal/beta TestWaitsForTheConsumer did not finish\n" +
+      recordedOutput(336, 338) +
+      `step 1: exit status 1; tests: 2 passed, 3 failed, 1 skipped; full log: ${run.remote}/step-1.log\n`
+  );
+});
+
+test("a console reader that stops leaves the step's log whole and its verdict as it was", () => {
+  requireHostTools("jq");
+  const run = runRecordedStep(
+    scratch(),
+    '#!/bin/bash\nshift 2; if [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "$1" "$2"; fi\n',
+    recordedStep,
+    {
+      // The console's jq alone stops at once, before it reads a line; every other jq is the real one.
+      jq: `#!/bin/bash\nfor arg; do [ "$arg" = --unbuffered ] && exit 7; done\nexec ${JSON.stringify(hostJq)} "$@"\n`,
+    }
+  );
+  expect(run.code).toBe(0);
+  expect(run.stderr).toBe(
+    `step 1: its failed tests' output stopped with status 7; ${run.out}/step-1.log holds every line\n`
+  );
+  expect(readFileSync(join(run.remote, "step-1.log"), "utf8")).toBe(
+    readFileSync(recordedStep, "utf8")
+  );
+  expect(readFileSync(join(run.remote, "verdict.tsv"), "utf8")).toContain(
+    "1\tTestRejectsAStaleClaim\tFAIL\t./internal/alpha\n"
+  );
 });
 
 test("the race option reaches go test with cgo enabled", () => {

@@ -1,0 +1,379 @@
+{"Time":"2026-12-19T20:36:20.091469501Z","Action":"start","Package":"example.test/daemon/internal/alpha"}
+{"Time":"2026-12-19T20:36:20.305569964Z","Action":"run","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows"}
+{"Time":"2026-12-19T20:36:20.309026975Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"=== RUN   TestNarrows\n","OutputType":"frame"}
+{"Time":"2026-12-19T20:36:20.309098375Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309104684Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309106621Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309108187Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309109586Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309111015Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.30911241Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309113942Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309115408Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309117165Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309119392Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309121347Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309123326Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309125622Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309128491Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309132047Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309134353Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309136715Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309138689Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309155888Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309158261Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.30916023Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309162553Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309165768Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309167886Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309169513Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309171386Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309173448Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309174859Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309176315Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309177686Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309179064Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309180728Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.30918212Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309184601Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309186586Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309190103Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309191765Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309198411Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309201412Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309202903Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309204892Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309207169Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309209435Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309211623Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309213604Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309215532Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309218325Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309220707Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309224499Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309226483Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309228548Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309230601Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309232843Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.30923498Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309236433Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309237833Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.30923954Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309242489Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309245948Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309247408Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309248853Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309250641Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309252502Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309253901Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.30925543Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309258187Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309259687Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309262316Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309263698Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309265271Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309266675Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309268161Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309269627Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309271044Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309272492Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309279524Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309280955Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309282412Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309283843Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309287778Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309289218Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309292359Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309294861Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.30929699Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309299361Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309301444Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309304448Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309307315Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309309705Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309311887Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309313809Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309315606Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309317394Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309320033Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309321955Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309323749Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309325959Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309328133Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309330531Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309334895Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.30933653Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309337972Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309339447Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309342349Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309344604Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309346888Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309348601Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309351744Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309354146Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309357502Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309361208Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309363429Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309365382Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309369823Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309371738Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309373662Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309376042Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309378358Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309381582Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309386195Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309388548Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309390623Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309394124Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309396361Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309398431Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309400811Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309403457Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309405532Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309407888Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309410243Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309412268Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309414166Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309435791Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309439402Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309441067Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309442544Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309443982Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309445391Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309446798Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309450654Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309452081Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309453705Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309455081Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309456459Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309457857Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.30945925Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309460673Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309462059Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309463432Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309464828Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309466533Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.30947Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309472239Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.30947501Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309477431Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309481463Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309483829Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309485926Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309487818Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309489604Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309493464Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309496302Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309497733Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309499277Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309500687Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309502057Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309503434Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.30950485Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309506402Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309507781Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.30950934Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309511115Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309512787Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.30951421Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309515612Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309516989Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309518378Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309519745Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309521135Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309522487Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309525313Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309526895Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309528243Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309529661Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309531068Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309532755Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309534151Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309535549Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309536981Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309539518Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309541445Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309543595Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309563795Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309566776Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309568759Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309570291Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.30957169Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309574166Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.30957562Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309578059Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309581301Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309582754Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309584191Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309585853Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309587251Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309589207Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309590611Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309592053Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.3095937Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309595133Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309596779Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309598212Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309599624Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309601021Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309602458Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309603848Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309607195Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309608645Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309611154Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309612683Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309614335Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309617385Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309618818Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309620235Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309621669Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309623088Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309624523Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309627302Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309629213Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309631381Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309633292Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309635505Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309637754Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309639852Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309642115Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309644461Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309646396Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309648646Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309650525Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309652316Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309654368Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309659282Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309661064Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309662491Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309663915Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309665295Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.30966734Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309668758Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309670164Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309671583Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309672955Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309674337Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309675706Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309677289Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309678693Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309680076Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309681504Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309682908Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309684318Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309685697Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309687088Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309689937Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309692275Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309693851Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309695238Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309697626Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309708028Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309709663Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309711135Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.30971307Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309715278Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309717331Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309719198Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309721544Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309723488Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309725768Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.30972794Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309730147Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309732205Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309734162Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309736704Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309739884Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309741498Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309743243Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309745587Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309747637Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309749662Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309751828Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309755768Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309757797Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309759763Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309763757Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309766213Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.30976787Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309769277Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309771936Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309773347Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309774746Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309776336Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:20.309794341Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Output":"--- PASS: TestNarrows (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-19T20:36:20.309796902Z","Action":"pass","Package":"example.test/daemon/internal/alpha","Test":"TestNarrows","Elapsed":0}
+{"Time":"2026-12-19T20:36:20.309806361Z","Action":"run","Package":"example.test/daemon/internal/alpha","Test":"TestRejectsAStaleClaim"}
+{"Time":"2026-12-19T20:36:20.309811828Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestRejectsAStaleClaim","Output":"=== RUN   TestRejectsAStaleClaim\n","OutputType":"frame"}
+{"Time":"2026-12-19T20:36:20.309814981Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestRejectsAStaleClaim","Output":"claim 7 read at revision 3\n"}
+{"Time":"2026-12-19T20:36:20.309906663Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestRejectsAStaleClaim","Output":"    alpha_test.go:16: claim 7: got revision 3, want 4\n","OutputType":"error"}
+{"Time":"2026-12-19T20:36:20.309912978Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestRejectsAStaleClaim","Output":"--- FAIL: TestRejectsAStaleClaim (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-19T20:36:20.309915766Z","Action":"fail","Package":"example.test/daemon/internal/alpha","Test":"TestRejectsAStaleClaim","Elapsed":0}
+{"Time":"2026-12-19T20:36:20.309918795Z","Action":"run","Package":"example.test/daemon/internal/alpha","Test":"TestSkipsWithoutDocker"}
+{"Time":"2026-12-19T20:36:20.309920616Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestSkipsWithoutDocker","Output":"=== RUN   TestSkipsWithoutDocker\n","OutputType":"frame"}
+{"Time":"2026-12-19T20:36:20.309923373Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestSkipsWithoutDocker","Output":"    alpha_test.go:19: no docker\n"}
+{"Time":"2026-12-19T20:36:20.309926382Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestSkipsWithoutDocker","Output":"--- SKIP: TestSkipsWithoutDocker (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-19T20:36:20.309929141Z","Action":"skip","Package":"example.test/daemon/internal/alpha","Test":"TestSkipsWithoutDocker","Elapsed":0}
+{"Time":"2026-12-19T20:36:20.309931598Z","Action":"run","Package":"example.test/daemon/internal/alpha","Test":"TestPhases"}
+{"Time":"2026-12-19T20:36:20.309933492Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestPhases","Output":"=== RUN   TestPhases\n","OutputType":"frame"}
+{"Time":"2026-12-19T20:36:20.309935718Z","Action":"run","Package":"example.test/daemon/internal/alpha","Test":"TestPhases/planner"}
+{"Time":"2026-12-19T20:36:20.309937794Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestPhases/planner","Output":"=== RUN   TestPhases/planner\n","OutputType":"frame"}
+{"Time":"2026-12-19T20:36:20.309940281Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestPhases/planner","Output":"    alpha_test.go:22: planner ran\n"}
+{"Time":"2026-12-19T20:36:20.309942262Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestPhases/planner","Output":"--- PASS: TestPhases/planner (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-19T20:36:20.309944935Z","Action":"pass","Package":"example.test/daemon/internal/alpha","Test":"TestPhases/planner","Elapsed":0}
+{"Time":"2026-12-19T20:36:20.309947797Z","Action":"run","Package":"example.test/daemon/internal/alpha","Test":"TestPhases/merger"}
+{"Time":"2026-12-19T20:36:20.309949462Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestPhases/merger","Output":"=== RUN   TestPhases/merger\n","OutputType":"frame"}
+{"Time":"2026-12-19T20:36:20.309951555Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestPhases/merger","Output":"    alpha_test.go:23: merger: no merge commit\n","OutputType":"error"}
+{"Time":"2026-12-19T20:36:20.309953932Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestPhases/merger","Output":"--- FAIL: TestPhases/merger (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-19T20:36:20.309955854Z","Action":"fail","Package":"example.test/daemon/internal/alpha","Test":"TestPhases/merger","Elapsed":0}
+{"Time":"2026-12-19T20:36:20.309958731Z","Action":"output","Package":"example.test/daemon/internal/alpha","Test":"TestPhases","Output":"--- FAIL: TestPhases (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-19T20:36:20.309970796Z","Action":"fail","Package":"example.test/daemon/internal/alpha","Test":"TestPhases","Elapsed":0}
+{"Time":"2026-12-19T20:36:20.309973107Z","Action":"output","Package":"example.test/daemon/internal/alpha","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2026-12-19T20:36:20.322391924Z","Action":"output","Package":"example.test/daemon/internal/alpha","Output":"FAIL\texample.test/daemon/internal/alpha\t0.223s\n","OutputType":"frame"}
+{"Time":"2026-12-19T20:36:20.343126988Z","Action":"fail","Package":"example.test/daemon/internal/alpha","Elapsed":0.252}
+{"Time":"2026-12-19T20:36:22.031253484Z","Action":"start","Package":"example.test/daemon/internal/beta"}
+{"Time":"2026-12-19T20:36:22.078778805Z","Action":"run","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer"}
+{"Time":"2026-12-19T20:36:22.078890889Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"=== RUN   TestWaitsForTheConsumer\n","OutputType":"frame"}
+{"Time":"2026-12-19T20:36:22.078906369Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"INFO api: narrowed the state to the caller's plugin contract\n"}
+{"Time":"2026-12-19T20:36:22.078912364Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"waiting for the consumer\n"}
+{"Time":"2026-12-19T20:36:25.091178923Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"panic: test timed out after 3s\n"}
+{"Time":"2026-12-19T20:36:25.091268388Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"\trunning tests:\n"}
+{"Time":"2026-12-19T20:36:25.091273906Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"\t\tTestWaitsForTheConsumer (3s)\n"}
+{"Time":"2026-12-19T20:36:25.091277534Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"\n"}
+{"Time":"2026-12-19T20:36:25.091285572Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"goroutine 337 [running]:\n"}
+{"Time":"2026-12-19T20:36:25.091290474Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"testing.(*M).startAlarm.func1()\n"}
+{"Time":"2026-12-19T20:36:25.09129353Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"\ttesting/testing.go:2959 +0x34a\n"}
+{"Time":"2026-12-19T20:36:25.091296446Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"created by time.goFunc\n"}
+{"Time":"2026-12-19T20:36:25.091300109Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"\ttime/sleep.go:182 +0x2d\n"}
+{"Time":"2026-12-19T20:36:25.091303571Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"\n"}
+{"Time":"2026-12-19T20:36:25.091306465Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"goroutine 1 [chan receive]:\n"}
+{"Time":"2026-12-19T20:36:25.091318388Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"testing.(*T).Run(0x1c1d44054008, {0x559435?, 0x1c1d4352caa0?}, 0x6d2378)\n"}
+{"Time":"2026-12-19T20:36:25.0913335Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"\ttesting/testing.go:2266 +0x4f2\n"}
+{"Time":"2026-12-19T20:36:25.091336331Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"testing.runTests.func1(0x1c1d44054008)\n"}
+{"Time":"2026-12-19T20:36:25.091339434Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"\ttesting/testing.go:2742 +0x37\n"}
+{"Time":"2026-12-19T20:36:25.091347988Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"testing.tRunner(0x1c1d44054008, 0x1c1d4352cbc8)\n"}
+{"Time":"2026-12-19T20:36:25.091351998Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"\ttesting/testing.go:2193 +0xea\n"}
+{"Time":"2026-12-19T20:36:25.091354826Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"testing.runTests({0x557ffc, 0x13}, {0x55c4e8, 0x21}, 0x1c1d4401a0a8, {0x6ec6c8, 0x1, 0x1}, {0xc2c1d89244a7101e, 0xb2d9ccbd, ...})\n"}
+{"Time":"2026-12-19T20:36:25.09136457Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"\ttesting/testing.go:2740 +0x510\n"}
+{"Time":"2026-12-19T20:36:25.091367041Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"testing.(*M).Run(0x1c1d440460a0)\n"}
+{"Time":"2026-12-19T20:36:25.091369857Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"\ttesting/testing.go:2600 +0x6af\n"}
+{"Time":"2026-12-19T20:36:25.09137182Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"main.main()\n"}
+{"Time":"2026-12-19T20:36:25.091375555Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"\t_testmain.go:46 +0x9b\n"}
+{"Time":"2026-12-19T20:36:25.09138266Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"\n"}
+{"Time":"2026-12-19T20:36:25.091385386Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"goroutine 322 [sleep]:\n"}
+{"Time":"2026-12-19T20:36:25.091387485Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"time.Sleep(0xdf8475800)\n"}
+{"Time":"2026-12-19T20:36:25.091389581Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"\truntime/time.go:368 +0x165\n"}
+{"Time":"2026-12-19T20:36:25.0913932Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"example.test/daemon/internal/beta.TestWaitsForTheConsumer(0x1c1d44054248?)\n"}
+{"Time":"2026-12-19T20:36:25.091396553Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"\texample.test/daemon/internal/beta/beta_test.go:12 +0x94\n"}
+{"Time":"2026-12-19T20:36:25.091398714Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"testing.tRunner(0x1c1d44054248, 0x6d2378)\n"}
+{"Time":"2026-12-19T20:36:25.09140172Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"\ttesting/testing.go:2193 +0xea\n"}
+{"Time":"2026-12-19T20:36:25.091403873Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"created by testing.(*T).Run in goroutine 1\n"}
+{"Time":"2026-12-19T20:36:25.091406382Z","Action":"output","Package":"example.test/daemon/internal/beta","Test":"TestWaitsForTheConsumer","Output":"\ttesting/testing.go:2258 +0x4d4\n"}
+{"Time":"2026-12-19T20:36:25.105941258Z","Action":"output","Package":"example.test/daemon/internal/beta","Output":"FAIL\texample.test/daemon/internal/beta\t3.074s\n","OutputType":"frame"}
+{"Time":"2026-12-19T20:36:25.106023958Z","Action":"fail","Package":"example.test/daemon/internal/beta","Elapsed":3.075}
+{"ImportPath":"example.test/daemon/internal/gamma [example.test/daemon/internal/gamma.test]","Action":"build-output","Output":"# example.test/daemon/internal/gamma [example.test/daemon/internal/gamma.test]\n"}
+{"ImportPath":"example.test/daemon/internal/gamma [example.test/daemon/internal/gamma.test]","Action":"build-output","Output":"internal/gamma/gamma_test.go:6:21: cannot use \"four\" (untyped string constant) as int value in variable declaration\n"}
+{"ImportPath":"example.test/daemon/internal/gamma [example.test/daemon/internal/gamma.test]","Action":"build-fail"}
+{"Time":"2026-12-19T20:36:25.331200375Z","Action":"start","Package":"example.test/daemon/internal/gamma"}
+{"Time":"2026-12-19T20:36:25.331238482Z","Action":"output","Package":"example.test/daemon/internal/gamma","Output":"FAIL\texample.test/daemon/internal/gamma [build failed]\n","OutputType":"frame"}
+{"Time":"2026-12-19T20:36:25.331251096Z","Action":"fail","Package":"example.test/daemon/internal/gamma","Elapsed":0,"FailedBuild":"example.test/daemon/internal/gamma [example.test/daemon/internal/gamma.test]"}

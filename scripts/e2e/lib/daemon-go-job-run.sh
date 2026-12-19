@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Run the requested steps inside the build Job. verdict.tsv is uploaded last.
+# Run the requested steps inside the build Job. verdict.tsv is uploaded last. A step's whole
+# `go test -json` stream goes to step-<n>.log, which is uploaded; standard output, which the cluster
+# stores as the pod's log, gets only the output of what failed and one summary line for each step.
 set -euo pipefail
 
 
@@ -28,6 +30,71 @@ daemon_go_results() {
     ($packages | keys | map(package_name) | sort | if length == 0 then "none" else join(",") end) as $where |
     [$name, (["MISSING", "PASS", "SKIP", "FAIL"][$rank]), $where] | @tsv
   ' "$log"
+}
+
+# daemon_go_console <step>: reads a step's `go test -json` stream and prints, each under a line that
+# names it, the output of each test that failed, of each test still running when its package failed
+# or the stream ended (a test that reaches -timeout gets no event of its own, only its package's
+# fail), of each package that failed, and of each build that failed. It skips a line that is no JSON
+# object, which the step log keeps. A test's output is held until its result, and the state changes
+# only through setpath and delpaths on the state itself, with no //, no |= or += and no generator
+# before them: each of those keeps a second reference to the held array, and jq then copies the
+# array for every line, so a test's n lines would cost n² and slow the tests that write them.
+daemon_go_console() {
+  jq -nRrj --unbuffered --arg step "$1" '
+    def block($what; $lines): "step \($step): \($what)\n" + (if $lines == null then "" else $lines | add end);
+    def unfinished($package):
+      .tests[$package] | objects | to_entries[] | select(.key != "")
+      | block("\($package) \(.key) did not finish"; .value);
+    foreach ((inputs | fromjson? | objects), null) as $e (
+      {tests: {}, builds: {}, print: null};
+      if $e == null then
+        setpath(["print"]; [(.tests | keys_unsorted[]) as $package
+          | unfinished($package), (.tests[$package][""] | values | block("\($package) did not finish"; .))]
+          | add)
+      elif ($e.Output | type) == "string" then
+        if $e.Action == "output" and ($e.Package | type) == "string" then
+          (if ($e.Test | type) == "string" then $e.Test else "" end) as $test
+          | setpath(["tests", $e.Package, $test, (.tests[$e.Package][$test] | length)]; $e.Output)
+        elif $e.Action == "build-output" and ($e.ImportPath | type) == "string" then
+          setpath(["builds", $e.ImportPath, (.builds[$e.ImportPath] | length)]; $e.Output)
+        else . end
+      else
+        setpath(["print"]; null)
+        | if $e.Action == "build-fail" and ($e.ImportPath | type) == "string" then
+            setpath(["print"]; block("build failed: \($e.ImportPath)"; .builds[$e.ImportPath]))
+            | delpaths([["builds", $e.ImportPath]])
+          elif ($e.Package | type) != "string" or ($e.Action | . != "pass" and . != "fail" and . != "skip") then .
+          elif ($e.Test | type) == "string" then
+            (if $e.Action == "fail" then
+              setpath(["print"]; block("FAIL \($e.Package) \($e.Test)"; .tests[$e.Package][$e.Test]))
+            else . end)
+            | delpaths([["tests", $e.Package, $e.Test]])
+          else
+            (if $e.Action == "fail" then
+              setpath(["print"]; [unfinished($e.Package), block("FAIL \($e.Package)"; .tests[$e.Package][""])] | add)
+            else . end)
+            | delpaths([["tests", $e.Package]])
+          end
+      end;
+      if $e != null and ($e.Output | type) == "string" then empty else .print | values end)
+  '
+}
+
+# daemon_go_counts <log>: how many of a step's tests and subtests passed, failed and skipped.
+daemon_go_counts() {
+  jq -nRr '
+    reduce (inputs | fromjson? | objects | select((.Test | type) == "string") | .Action
+      | select(. == "pass" or . == "fail" or . == "skip")) as $action
+      ({pass: 0, fail: 0, skip: 0}; .[$action] += 1)
+    | "\(.pass) passed, \(.fail) failed, \(.skip) skipped"
+  ' "$1"
+}
+
+# daemon_go_tail <step> <log>: the log's last 200 lines, for a step whose log never reaches the bucket.
+daemon_go_tail() {
+  echo "step $1: the last 200 lines of $2:"
+  tail -n 200 "$2"
 }
 
 # daemon_go_nats_server <dir>: puts at <dir>/nats-server the nats-server release CI pins for this
@@ -121,13 +188,22 @@ daemon_go_main() {
     [ "$(jq -r '.race' "$config")" != true ] || race=(-race)
     # A test can print a framing byte itself; the shared process identity remains trusted.
     set +e
-    env -u OUTPUT -u INPUT go -C "$dir" test -json -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}" 2>"$out/step-$n.stderr.log" | tee "$out/step-$n.log"
+    # tee -p keeps writing the log if the console's reader stops, and fails only when the log fails.
+    env -u OUTPUT -u INPUT go -C "$dir" test -json -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}" 2>"$out/step-$n.stderr.log" |
+      tee -p "$out/step-$n.log" | daemon_go_console "$n"
     local -a statuses=("${PIPESTATUS[@]}")
     set -e
-    [ "${statuses[1]}" -eq 0 ] || { echo "step $n: could not write its log" >&2; return 3; }
+    [ "${statuses[1]}" -eq 0 ] || { daemon_go_tail "$n" "$out/step-$n.log"; echo "step $n: could not write its log" >&2; return 3; }
+    [ "${statuses[2]}" -eq 0 ] || echo "step $n: its failed tests' output stopped with status ${statuses[2]}; $out/step-$n.log holds every line" >&2
     status=${statuses[0]}
     step_codes+=("$status")
-    gcloud storage cp "$out/step-$n.log" "$destination/step-$n.log"
+    echo "step $n: exit status $status; tests: $(daemon_go_counts "$out/step-$n.log"); full log: $destination/step-$n.log"
+    gcloud storage cp "$out/step-$n.log" "$destination/step-$n.log" || {
+      local upload=$?
+      daemon_go_tail "$n" "$out/step-$n.log"
+      echo "step $n: could not upload $out/step-$n.log" >&2
+      return "$upload"
+    }
     gcloud storage cp "$out/step-$n.stderr.log" "$destination/step-$n.stderr.log"
     daemon_go_results "$out/step-$n.log" "$names" "$module" > "$out/step-$n.verdict" || return 3
     while IFS=$'\t' read -r name result where; do
