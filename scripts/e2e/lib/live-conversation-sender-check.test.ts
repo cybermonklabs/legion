@@ -33,6 +33,7 @@ import {
   misplacedAmongRows,
   noteWatchedRows,
   problems,
+  type Report,
   type RowWatch,
   referenceProblems,
   replayedRowIds,
@@ -54,7 +55,15 @@ import {
   settledOldPluginRefusals,
 } from "./live-conversation-codex";
 import { contextRecord, inboxItems, removeTaken } from "./live-conversation-codex-inbox";
-import { pairContextProblems } from "./live-conversation-codex-stages";
+import {
+  installedPluginProblem,
+  judgeEarlier,
+  judgeLive,
+  pairContextProblems,
+  rolloutLines,
+  type StageFacts,
+  stepSixCases,
+} from "./live-conversation-codex-stages";
 import { nativeTurnEnd } from "./live-conversation-native-codex";
 import { appendixAnswer } from "./live-conversation-native-pi";
 import {
@@ -85,6 +94,7 @@ import {
   unansweredReplies,
 } from "./live-conversation-send-order";
 import {
+  bridgeCountProblem,
   busyPaneFailure,
   paneCardRow,
   paneDelivery,
@@ -2594,7 +2604,7 @@ const paneCarriers = [
   paneRow(10, "meta-row", { isMeta: true }),
 ].filter((row) => paneSendRow(row, paneSend.body, 5, undefined, undefined));
 
-test("A pane Send's deliveries are counted from the bridge's logs of the plugin's inbox lines that carried it, Dispatch's accepts and the transcript, and fail nothing by themselves", () => {
+test("A pane Send's deliveries are counted from the bridge's logs of the plugin's inbox lines that carried it, Dispatch's accepts and the transcript", () => {
   const line = (id: string, form: string) => `[claude-bridge] Envoy delivery ${id} ${form}`;
   // The plugin wrote the Send in two inbox lines, each under an id of its own, which the bridge
   // logs: the launch before the restart started a turn with the first, and the one after it got
@@ -2643,6 +2653,17 @@ test("A pane Send's deliveries are counted from the bridge's logs of the plugin'
     bridgeDeliveries: 1,
     transcriptRows: 1,
   });
+});
+
+test("A pane Send whose bridge deliveries are unknown fails, naming the rows that carry it and the lines the watch mapped, and a counted Send or the card does not", () => {
+  const id = "0b9e7a52-8c1d-4f6a-9e3b-1d2c3b4a5f60";
+  const bridge = [`[claude-bridge] Envoy delivery ${id} starts a turn\n`];
+  // Two rows carry the Send, and the watch mapped one of them to the plugin's inbox line.
+  expect(bridgeCountProblem(paneDelivery(paneSend.id, [id], bridge, "", 2))).toBe(
+    `the bridge's deliveries of the Send ${paneSend.id} are unknown: 2 transcript rows carry it, and the inputs watch mapped 1 of them to an inbox line of the plugin's`
+  );
+  expect(bridgeCountProblem(paneDelivery(paneSend.id, [id], bridge, "", 1))).toBeUndefined();
+  expect(bridgeCountProblem(paneDelivery("evt-card", [], bridge, undefined, 1))).toBeUndefined();
 });
 
 test("An inputs watch on the bridge's inbox maps each row an inbox line put in to that line's id", async () => {
@@ -3496,4 +3517,326 @@ test("A pair's taken files are removed by its deliveries' ids, never by their wo
   expect(existsSync(join(inbox, "taken", "quoting.json"))).toBe(true);
   expect(existsSync(join(inbox, "taken", "card-1.json"))).toBe(true);
   expect(existsSync(join(removed, "message-2.json"))).toBe(true);
+});
+
+// The step-6 run at c0855107, whose rows the head drew as the step expects: what its operations
+// knew of the lines they made, those lines of its rollout, and its snapshots' rows and frames of
+// them, live (the head host's frames alone), in the opening replay after the padding (Dispatch's
+// own copies of the Sends and the replay's last two rows), and from the page "Load earlier turns"
+// read.
+const stagesData = join(import.meta.dir, "testdata", "codex-stages");
+type Reading = { rows: Row[]; frames: Wire[] };
+const stagesRun = JSON.parse(readFileSync(join(stagesData, "readings.json"), "utf8")) as {
+  facts: StageFacts;
+  live: Reading;
+  opening: Reading;
+  earlier: Reading;
+};
+
+/**
+ * A view of the thread that draws, one document after another, the readings of a run's
+ * snapshots: each document opens on `opening` and, at a press of "Load earlier turns", draws
+ * `earlier` and takes its page frames, answering that the page names no older one; a document
+ * with no `earlier` offers no press.
+ */
+function snapshotView(
+  documents: readonly { opening: Reading; earlier?: Reading }[]
+): ConversationPage {
+  const frames: Wire[] = [];
+  let document = -1;
+  let drawn: Row[] = [];
+  let pressed = false;
+  const open = () => {
+    document++;
+    const shown = documents[document];
+    if (shown === undefined) {
+      throw new Error(`the check opened document ${document + 1} of ${documents.length}`);
+    }
+    frames.splice(0, frames.length, ...shown.opening.frames);
+    drawn = shown.opening.rows;
+    pressed = false;
+  };
+  open();
+  const view = {
+    frames,
+    olderDispatch: false,
+    signal: new AbortController().signal,
+    clearCapture: () => {
+      frames.length = 0;
+    },
+    rows: async () => drawn,
+    reload: async () => open(),
+    loadEarlier: async () => {
+      const earlier = documents[document]?.earlier;
+      if (earlier === undefined || pressed) return undefined;
+      pressed = true;
+      frames.push(...earlier.frames);
+      drawn = earlier.rows;
+      return false;
+    },
+  };
+  // checkPhase reads no other member of the page where it guards no private value.
+  return view as unknown as ConversationPage;
+}
+
+/** Each observation the step's two judgements make, by its reading. */
+type StageReadings = Record<
+  "live" | "reload" | "opening" | "pages" | "reopening" | "repages",
+  Reading
+>;
+
+function stagesReadings(): StageReadings {
+  const { live, opening, earlier } = structuredClone(stagesRun);
+  return {
+    live,
+    // A reload before the padding draws each line from the replay. The run kept no snapshot of
+    // one, so this reload draws the same lines from the page's frames, which the thread draws
+    // from as it draws from a replay's.
+    reload: { rows: [...earlier.rows], frames: [...opening.frames, ...earlier.frames] },
+    opening,
+    pages: earlier,
+    reopening: structuredClone(opening),
+    repages: structuredClone(earlier),
+  };
+}
+
+/** The run's cases (`stepSixCases`) judged as the driver judges them, on `readings`. */
+async function judgeStages(readings: StageReadings): Promise<Report[]> {
+  const journal = new Journal(join(stagesData, "rollout.jsonl"));
+  const cases = stepSixCases(stagesRun.facts, await rolloutLines(journal));
+  const live = snapshotView([{ opening: readings.live }, { opening: readings.reload }]);
+  const earlier = snapshotView([
+    { opening: readings.opening, earlier: readings.pages },
+    { opening: readings.reopening, earlier: readings.repages },
+  ]);
+  return [
+    ...(await judgeLive(live, journal, cases)),
+    ...(await judgeEarlier(earlier, journal, cases)),
+  ];
+}
+
+const frameId = ({ frame }: Wire) => text(fields(frame.message).id);
+
+test("Step 6's cases of the run at c0855107 pass on its rows, live, after a reload and in the earlier turns, each line under the sender the step names", async () => {
+  const reports = await judgeStages(stagesReadings());
+  expect(
+    reports
+      .filter(({ failures }) => failures.length > 0)
+      .map(({ kind, failures }) => [kind, failures])
+  ).toEqual([]);
+  const live = reports.filter(({ phase }) => phase === "c-sender-origin step 6");
+  const senders: Record<string, number> = {};
+  for (const { source } of live) {
+    const sender = source ?? "the person's own row";
+    senders[sender] = (senders[sender] ?? 0) + 1;
+  }
+  expect(senders).toEqual({
+    "sender not recorded: a person, another session, Dispatch or a notice": 4,
+    "senders not recorded: a hook, a person, another session, Dispatch or a notice": 2,
+    "Codex hook": 3,
+    "Envoy message from live-delivery-tester": 3,
+    "the person's own row": 9,
+  });
+  const earlier = reports.filter(({ phase }) => phase.endsWith(", Load earlier turns"));
+  expect(earlier.map(({ kind }) => kind)).toEqual([
+    ...live.map(({ kind }) => kind),
+    "earlier turns",
+  ]);
+  // A judgement waits 12 s for each observation it fails, of the four, so a failing run names its
+  // cases inside this bound.
+}, 90_000);
+
+test("Step 6's cases refuse a fact whose byte starts no line, a hook context's fact at a user message and a line's at a hook context, naming the case", async () => {
+  const rows = await rolloutLines(new Journal(join(stagesData, "rollout.jsonl")));
+  const { p2, main2 } = stagesRun.facts;
+  const context = main2?.card.context;
+  if (p2 === undefined || main2 === undefined || context === undefined) {
+    throw new Error("the run's facts hold no #6995 stage or no second pair's card context");
+  }
+  const refusal = (facts: StageFacts) => {
+    try {
+      stepSixCases(facts, rows);
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+    return "built";
+  };
+  expect(refusal({ p2: { ...p2, handRun: p2.handRun + 1 } })).toBe(
+    `#6995's plugin: the hand-run line: the rollout holds no line at byte ${p2.handRun + 1}`
+  );
+  expect(
+    refusal({
+      main2: { ...main2, card: { ...main2.card, context: { offset: p2.handRun, part: 0 } } },
+    })
+  ).toBe(
+    `MAIN-2 card ${main2.card.id}'s hook context: byte ${p2.handRun} starts no hook context of part 0`
+  );
+  expect(refusal({ p2: { ...p2, handRun: context.offset } })).toBe(
+    `#6995's plugin: the hand-run line: byte ${context.offset} starts no user message`
+  );
+});
+
+test("Step 6's judgement fails a line drawn under another sender live, one lost after the reload, one drawn twice in the earlier turns and lines the opening replay holds, each under its case's name", async () => {
+  const failed = (reports: Report[]) =>
+    reports.filter(({ failures }) => failures.length > 0).map(({ kind }) => kind);
+  const failuresOf = (reports: Report[], kind: string) =>
+    reports.find((report) => report.kind === kind && report.failures.length > 0)?.failures ?? [];
+
+  // The card main's plugin queued, which no record names, drawn under the card's sender.
+  const card = "main's plugin: the card 8f7cc71f0492a57bf8512a16a438bd3f it queued";
+  const cardId = "e:01a28c1a-5909-73e1-8371-91f78a55cd20";
+  const definite = "Envoy message from live-delivery-tester:";
+  const relabeled = stagesReadings();
+  relabeled.live = {
+    rows: relabeled.live.rows.map((row) =>
+      row.id === cardId ? { ...row, event: { ...row.event, source: definite } } : row
+    ),
+    frames: relabeled.live.frames.map((wire) => {
+      if (frameId(wire) !== cardId) return wire;
+      const message = fields(wire.frame.message);
+      const [, ...body] = blocks(message.parts);
+      const parts = [{ type: "text", text: definite }, ...body];
+      return { ...wire, frame: { ...wire.frame, message: { ...message, parts } } };
+    }),
+  };
+
+  // The head pair's card, gone from the reload.
+  const headCard = "HEAD card b6746e8a4579802c9271a2b3c653e86b's hook context";
+  const headCardId = "e:msg_01a28c1f-15b6-7e60-918b-760a961f5ab1:0";
+  const lost = stagesReadings();
+  lost.reload = {
+    rows: lost.reload.rows.filter((row) => row.id !== headCardId),
+    frames: lost.reload.frames.filter((wire) => frameId(wire) !== headCardId),
+  };
+
+  // The typed line, drawn twice from the page.
+  const typed = "the head's plugin: the typed line";
+  const doubled = stagesReadings();
+  doubled.pages = {
+    ...doubled.pages,
+    rows: doubled.pages.rows.flatMap((row) =>
+      row.id === "01a28c20-cf8e-7772-8f20-2afdb8eb2d2a" ? [row, row] : [row]
+    ),
+  };
+
+  // The opening replay after the padding still holds the last two lines, the person's message of
+  // words X and the hand-run line after it.
+  const sameSend = "the person's message 06103408-bd69-4096-a10f-a96c237654f3 of words X";
+  const sameAfter = "the hand-run line of words X after the person's message";
+  const held = ["01a28c21-0c2b-7692-b080-5e5b1e7649b4", "01a28c21-1759-7f70-b747-0b801c3f7ac1"];
+  const replayed = stagesReadings();
+  replayed.opening = {
+    rows: [...replayed.opening.rows, ...replayed.pages.rows.filter((row) => row.id === held[1])],
+    frames: [
+      ...replayed.pages.frames
+        .filter((wire) => held.includes(frameId(wire)))
+        .map((wire) => ({ ...wire, mode: "replay" as const })),
+      ...replayed.opening.frames,
+    ],
+  };
+
+  // Each judgement waits its bound for the rows it fails, so the four wait side by side.
+  const [wrongSender, lostReload, twice, inReplay] = await Promise.all(
+    [relabeled, lost, doubled, replayed].map(judgeStages)
+  );
+  expect(failed(wrongSender)).toEqual([card, "settled conversation"]);
+  expect(failuresOf(wrongSender, card)).toContain(
+    "live: wrong frame shape, source or rendered content"
+  );
+  expect(failed(lostReload)).toEqual([headCard, "settled conversation"]);
+  expect(failuresOf(lostReload, headCard)).toEqual(
+    expect.arrayContaining([
+      "reload replay: no matching frame",
+      "reload replay: 0 matching rendered rows, expected one",
+    ])
+  );
+  expect(failed(twice)).toEqual([typed, "settled conversation"]);
+  expect(failuresOf(twice, typed)).toContain(
+    "opening replay and its pages: 2 matching rendered rows, expected one"
+  );
+  expect(failed(inReplay)).toEqual([sameSend, sameAfter]);
+  for (const kind of [sameSend, sameAfter]) {
+    expect(failuresOf(inReplay, kind)).toContain(
+      "opening replay: drawn or sent before Load earlier turns"
+    );
+  }
+}, 90_000);
+
+test("A move whose plugin install fails leaves the earlier stage's build installed, and the stage fails naming both commits", () => {
+  const work = temporary();
+  const commits = ["a", "b", "c"].map((digit) => digit.repeat(40));
+  // Three builds of one version, each with a channel server of its own.
+  for (const [stage, commit] of commits.entries()) {
+    const plugin = join(work, "codex-plugins", String(stage), "plugin");
+    for (const directory of [".codex-plugin", "dist", "hooks"]) {
+      mkdirSync(join(plugin, directory), { recursive: true });
+    }
+    writeFileSync(
+      join(plugin, ".codex-plugin", "plugin.json"),
+      JSON.stringify({ name: "codex-envoy", version: "1.0.0" })
+    );
+    writeFileSync(join(plugin, "dist", "envoy-channel.js"), `// built from ${commit}\n`);
+    writeFileSync(
+      join(plugin, "hooks", "hooks.json"),
+      JSON.stringify({
+        hooks: { PostToolUse: [{ hooks: [{ type: "command", command: "true" }] }] },
+      })
+    );
+  }
+  // The library's own install and move, with Codex's `plugin add` copying the marketplace's
+  // plugin into the Codex home's cache until the run says it fails, the hook trust answering one
+  // hook trusted, and Codex's stop a no-op.
+  const script = `set -u
+. "$LIB"
+note() { printf '%s\\n' "$*" >>"$work/notes"; }
+isolated_exec() { echo 1; }
+instance_id() { echo the-earlier-instance; }
+real_codex_stop() { real_codex_running=""; }
+real_codex_run() {
+  [[ "$1 $2" == "plugin add" ]] || return 0
+  [[ ! -e "$work/add-fails" ]] || return 1
+  local cache=$real_codex_home/plugins/cache/$real_codex_market_name/codex-envoy/1.0.0
+  rm -rf -- "$cache" && mkdir -p "$cache" && cp -R -- "$real_codex_market/plugins/codex-envoy/." "$cache"
+}
+declare -A sid=([codex]=the-thread)
+real_codex_market=$work/market real_codex_market_name=legion-plugins real_codex_home=$work/codex-home
+real_codex_log=$work/codex.log real_codex_cwd=$work real_codex_base=$work real_codex_bin=codex
+real_codex_state=$work/state
+for stage in 0 1 2; do
+  real_codex_stage_dir+=("$work/codex-plugins/$stage")
+  real_codex_stage_label+=("plugin $((stage + 1))")
+done
+real_codex_stage_commit=(${commits.join(" ")})
+real_codex_install 0
+cp "$work/codex-plugins.json" "$work/after-0.json"
+real_codex_running=1
+real_codex_next_plugin
+cp "$work/codex-plugins.json" "$work/after-1.json"
+real_codex_running=1
+touch "$work/add-fails"
+real_codex_next_plugin
+`;
+  const run = Bun.spawnSync(["bash", "-c", script], {
+    env: {
+      PATH: process.env.PATH ?? "",
+      LIB: join(import.meta.dir, "session-delivery-codex.sh"),
+      work,
+    },
+  });
+  expect({ status: run.exitCode, stderr: run.stderr.toString() }).toEqual({
+    status: 0,
+    stderr: "",
+  });
+  const record = (name: string): Fields => JSON.parse(readFileSync(join(work, name), "utf8"));
+  expect(installedPluginProblem(record("after-0.json"), 0)).toBeUndefined();
+  expect(installedPluginProblem(record("after-1.json"), 1)).toBeUndefined();
+  const failure = `codex plugin add failed for codex-envoy from plugin 3; see ${join(work, "codex.log")}`;
+  expect(record("codex-plugins.json")).toEqual({
+    installed: commits[1],
+    problem: failure,
+    stages: commits.map((commit, stage) => ({ commit, label: `plugin ${stage + 1}` })),
+  });
+  expect(installedPluginProblem(record("codex-plugins.json"), 2)).toBe(
+    `the plugin built from ${commits[1]} is installed, not the one built from ${commits[2]} (plugin 3): ${failure}`
+  );
 });

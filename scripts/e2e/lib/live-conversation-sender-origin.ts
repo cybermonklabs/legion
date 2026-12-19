@@ -122,11 +122,11 @@ export function paneCardRow(
 
 /**
  * What the bridge, Dispatch and the transcript hold of one delivery to the pane, which a case's
- * report records and nothing is judged by: the delivery's id, a Send's stored message or the
- * card's listener event; the id of each inbox line the plugin wrote that put in a row carrying
- * it, as the bridge reported the row's input; the bridge's deliveries of those lines, unknown
- * where the watch mapped no line for some row that carries it; a Send's accepts in Dispatch's
- * log, each `[attempt, status]`; and the transcript rows that carry it.
+ * report records: the delivery's id, a Send's stored message or the card's listener event; the id
+ * of each inbox line the plugin wrote that put in a row carrying it, as the bridge reported the
+ * row's input; the bridge's deliveries of those lines, unknown where the watch mapped no line for
+ * some row that carries it; a Send's accepts in Dispatch's log, each `[attempt, status]`; and the
+ * transcript rows that carry it. Only a Send's unknown count fails its case (`bridgeCountProblem`).
  */
 export type PaneDelivery = {
   deliveryId: string;
@@ -178,6 +178,17 @@ export function paneDelivery(
     return attempt === undefined || status === undefined ? [] : [[Number(attempt), Number(status)]];
   });
   return { ...named, accepts, transcriptRows: carriers };
+}
+
+/**
+ * Why a pane Send's `delivery` fails its case: c-sender-origin asks for the count of the bridge's
+ * deliveries of each Send, and the count is unknown where fewer rows that carry the Send came in by
+ * an inbox line the watch mapped than carry it. Undefined for a counted Send and for the card,
+ * whose count the check does not ask for.
+ */
+export function bridgeCountProblem(delivery: PaneDelivery): string | undefined {
+  if (delivery.accepts === undefined || delivery.bridgeDeliveries !== "unknown") return undefined;
+  return `the bridge's deliveries of the Send ${delivery.deliveryId} are unknown: ${delivery.transcriptRows} transcript rows carry it, and the inputs watch mapped ${delivery.lines.length} of them to an inbox line of the plugin's`;
 }
 
 /**
@@ -467,13 +478,19 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
     (await counted()).map(({ operation, delivery }) => [operation, delivery] as const)
   );
   for (const watch of watches) watch.close();
-  for (const report of reports)
+  for (const report of reports) {
+    const delivery = recorded.get(report.operation);
     report.evidence = {
       listenerEventId: cardEvent,
       paneCardText: cardText,
       transcript: runtime.transcript,
-      delivery: recorded.get(report.operation),
+      delivery,
     };
+    const unknown = delivery === undefined ? undefined : bridgeCountProblem(delivery);
+    if (unknown === undefined) continue;
+    report.failures.push(unknown);
+    delete report.verdict;
+  }
   return [...reports, ...unreportedFailures(failures, reports, phase)];
 }
 

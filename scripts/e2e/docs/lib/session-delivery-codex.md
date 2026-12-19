@@ -8,6 +8,7 @@ Sourced, never run: it defines functions and starts nothing of its own.
 `@openai/codex` itself is a launcher that finds that package's binary, so the binary is what runs, and it must report the pinned version.
 
 `real_codex_build_stages` builds codex-envoy as the release does (`scripts/build.ts --codex-out`, `bun pm pack`) once for each revision `--codex-plugins-from` names, from `git archive <rev> | tar -x` and that tree's `bun install`, and last from the plugins tree, all before anything starts.
+It keeps the commit each is built from: the revision, and for the plugins tree the revision `--plugins-from` or `--build-from` extracted it from, else this checkout's `HEAD`, `unknown` where git reads none (`real_codex_tree_commit`).
 
 `real_codex_prepare` makes the session's directories under the evidence directory, `sessions/codex/`.
 Codex's `TMPDIR` is beside its Codex home, never above it: Codex refuses to make its helper binaries in a Codex home under its `TMPDIR`.
@@ -21,6 +22,9 @@ The run's marketplace is this checkout's `.agents/plugins/marketplace.json` with
 The installed manifest and channel server must then be that build's.
 It trusts the plugin's hooks as a person does in Codex's terminal, through Codex's own app server: `hooks/list`, then `config/batchWrite` of each hook's current hash as its trusted one, and Codex must then list every command hook of the plugin's `hooks.json` trusted.
 A hook's hash covers the plugin's content, so each install is trusted again.
+After each install, whether it passed or failed, it writes `<evidence>/codex-plugins.json` (`real_codex_record_installed`): each stage's `commit` and `label`; `installed`, the commit of the stage whose build the installed copy's manifest and channel server equal byte for byte, the stage just installed asked first since two stages can build alike, or `""` where they are no stage's build; and `problem`, why the install failed, or `""`.
+A failed `codex plugin add` leaves the earlier stage's copy, so the record then names the earlier commit, the plugin the thread runs on.
+The step-6 driver reads it after each move and fails the move where `installed` is not the stage's commit or `problem` is set ([Step 6's driver](../live-conversation.md#step-6s-driver)).
 
 `real_codex_start` runs Codex's own terminal in a tmux server of its own, its socket in a short directory under `/tmp`: `codex "<first prompt>"` the first time, and `codex resume <thread>` after.
 Codex runs the plugin's SessionStart hook, which records the thread for the plugin's MCP server to register, at a thread's first prompt, and `real_codex_session` reads the thread's id and rollout from that record.

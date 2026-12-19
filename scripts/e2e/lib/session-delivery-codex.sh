@@ -3,7 +3,8 @@
 # --real-sessions: the Codex release .codex-pin names, fetched and held to its registry integrity
 # (real_codex_fetch); codex-envoy built from each plugins tree as the release builds and packs it
 # (real_codex_build_stages); installed from a marketplace of the run's own into one Codex home, its
-# hooks trusted as a person trusts them (real_codex_install); Codex's own terminal in a tmux server
+# hooks trusted as a person trusts them, and which build is installed then recorded in
+# <evidence>/codex-plugins.json (real_codex_install); Codex's own terminal in a tmux server
 # of its own (real_codex_start); and, under --codex-plugins-from, the same thread stopped, moved to
 # the next plugin and resumed (real_codex_next_plugin, real_codex_resume). The terminal runs as a
 # person runs Codex with codex-envoy, so a line typed there is the person's own, the terminal takes
@@ -23,6 +24,7 @@
 readonly real_codex_first_prompt="Reply with the one word: ready."
 real_codex_stage_dir=()
 real_codex_stage_label=()
+real_codex_stage_commit=()
 real_codex_stage=0
 real_codex_running=""
 real_codex_launches=0
@@ -94,7 +96,7 @@ real_codex_build_plugin() {
 # real_codex_build_stages: every codex-envoy the thread runs, in the order it runs them, each built
 # before anything starts, since a build between two plugins would hold Codex down for minutes:
 # one for each revision --codex-plugins-from names (`git archive <rev> | tar -x`, as --plugins-from
-# extracts its tree), and last the plugins tree's.
+# extracts its tree), and last the plugins tree's; each with the commit it is built from.
 real_codex_build_stages() {
   local rev full source_tree dir i=0
   local -a revs=()
@@ -111,12 +113,28 @@ real_codex_build_stages() {
     real_codex_build_plugin "$source_tree" "$dir"
     real_codex_stage_dir+=("$dir")
     real_codex_stage_label+=("$full (git archive into $source_tree)")
+    real_codex_stage_commit+=("$full")
     i=$((i + 1))
   done
   dir=$work/codex-plugins/$i
   real_codex_build_plugin "$plugins_tree" "$dir"
   real_codex_stage_dir+=("$dir")
   real_codex_stage_label+=("$plugins_label")
+  real_codex_stage_commit+=("$(real_codex_tree_commit)")
+}
+
+# real_codex_tree_commit: the commit of the plugins tree: the revision --plugins-from or
+# --build-from extracted it from, which its label names first, or this checkout's HEAD, which the
+# working copy may change; `unknown` where git reads neither.
+real_codex_tree_commit() {
+  local rev=${plugins_label%% *}
+  if [[ "$plugins_tree" == "$repo_root" ]]; then
+    git -C "$repo_root" rev-parse --verify --quiet HEAD 2>/dev/null || echo unknown
+  elif [[ "$rev" =~ ^[0-9a-f]{40,64}$ ]]; then
+    printf '%s\n' "$rev"
+  else
+    echo unknown
+  fi
 }
 
 # real_codex_run ARGS...: Codex with the session's home, Codex home and TMPDIR, and none of its
@@ -258,12 +276,51 @@ try {
 }
 '
 
-# real_codex_install STAGE: the codex-envoy that stage built, put into the marketplace's plugin
+# real_codex_install STAGE: the codex-envoy that stage built, installed and trusted
+# (real_codex_add), and which build is installed then recorded (real_codex_record_installed),
+# whether the install passed or failed. Returns 1 with real_codex_problem set when either fails.
+real_codex_install() {
+  local problem=""
+  real_codex_add "$1" || problem=$real_codex_problem
+  real_codex_record_installed "$1" "$problem" || return 1
+  [[ -z "$problem" ]]
+}
+
+# real_codex_record_installed STAGE PROBLEM: <evidence>/codex-plugins.json, which the step-6 driver
+# (lib/live-conversation-codex-stages.ts) reads after each move: each stage's commit and label;
+# `installed`, the commit of the stage whose build the installed copy is byte for byte, STAGE's
+# first since two stages can build alike, or "" where it is no stage's build; and `problem`,
+# PROBLEM, why STAGE's install failed, or "". A copy left from an install before a failed one is
+# that earlier stage's, so the record names the plugin the thread then runs.
+real_codex_record_installed() {
+  local stage=$1 problem=$2 installed="" i record=$work/codex-plugins.json
+  local -a order=("$1") stages=()
+  for i in "${!real_codex_stage_dir[@]}"; do
+    ((i == stage)) || order+=("$i")
+    stages+=("${real_codex_stage_commit[$i]}" "${real_codex_stage_label[$i]}")
+  done
+  for i in "${order[@]}"; do
+    if cmp -s "${real_codex_stage_dir[$i]}/plugin/.codex-plugin/plugin.json" "${real_codex_installed:-}/.codex-plugin/plugin.json" &&
+      cmp -s "${real_codex_stage_dir[$i]}/plugin/dist/envoy-channel.js" "${real_codex_installed:-}/dist/envoy-channel.js"; then
+      installed=${real_codex_stage_commit[$i]}
+      break
+    fi
+  done
+  if ! jq -n --arg installed "$installed" --arg problem "$problem" \
+    '$ARGS.positional as $s | {installed: $installed, problem: $problem, stages: [range(0; $s | length; 2) | {commit: $s[.], label: $s[. + 1]}]}' \
+    --args "${stages[@]}" >"$record.new"; then
+    real_codex_problem="could not write $record"
+    return 1
+  fi
+  mv -f -- "$record.new" "$record"
+}
+
+# real_codex_add STAGE: the codex-envoy that stage built, put into the marketplace's plugin
 # directory and installed with `codex plugin add`, which copies it into the Codex home's plugin
 # cache and leaves the plugin's state directory as it is; the installed manifest and channel server
 # must be that build's, and its hooks are trusted. Returns 1 with real_codex_problem set when one
 # of those fails.
-real_codex_install() {
+real_codex_add() {
   local stage=$1 plugin=${real_codex_stage_dir[$1]}/plugin expected trusted
   rm -rf -- "$real_codex_market/plugins/codex-envoy"
   mkdir -p "$real_codex_market/plugins"

@@ -93,6 +93,7 @@ With `--plugins-from <rev>`, every session's plugin is built from `<rev>`, codex
 
 `--codex-plugins-from <rev>[,<rev>...]`, which only `--real-sessions` takes, runs the one Codex thread, in one Codex home with one plugin state directory, on several codex-envoy plugins in turn: the one built from each `<rev>` in order, then the plugins tree's.
 `touch <evidence>/codex-next` stops Codex and installs the next plugin, leaving Codex stopped so that the state directory can be changed between two plugins.
+Each install, the first among them, writes which stage's build is installed, and why it failed where it did, to `<evidence>/codex-plugins.json` ([lib/session-delivery-codex.sh](./lib/session-delivery-codex.md#libsession-delivery-codexsh)).
 `touch <evidence>/codex-resume` then runs `codex resume <thread>` on it, done at `Codex restart complete:`.
 `--resume-plugins-from` drives the windows and is not given with `--serve`.
 
