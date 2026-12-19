@@ -356,19 +356,19 @@ same_answer() {
 # not yet taken, which can name the issue through a node it was written on.
 readonly owed_deadline=60
 owed_wait() {
-  local section="$1" key answer started=$SECONDS
+  local section="$1" owed_key answer started=$SECONDS
   local -a owed
   shift
   while true; do
     owed=()
-    for key in "$@"; do
-      request agent GET "/api/v1/_test/backlink-owed?issue=$(q "$key")"
-      want_status 200 "$section" "read whether the server's backlink count owes $key a count (GET /api/v1/_test/backlink-owed, a test hook a server mounts under DISPATCH_TEST_HOOKS=1)"
-      answer="$(jq -r '.owed' "$work/body")" || fail "$section" "read whether the server's backlink count owes $key a count" "unreadable: $(body)"
+    for owed_key in "$@"; do
+      request agent GET "/api/v1/_test/backlink-owed?issue=$(q "$owed_key")"
+      want_status 200 "$section" "read whether the server's backlink count owes $owed_key a count (GET /api/v1/_test/backlink-owed, a test hook a server mounts under DISPATCH_TEST_HOOKS=1)"
+      answer="$(jq -r '.owed' "$work/body")" || fail "$section" "read whether the server's backlink count owes $owed_key a count" "unreadable: $(body)"
       case "$answer" in
         false) ;;
-        true) owed+=("$key") ;;
-        *) fail "$section" "read whether the server's backlink count owes $key a count" "owed is $answer: $(body)" ;;
+        true) owed+=("$owed_key") ;;
+        *) fail "$section" "read whether the server's backlink count owes $owed_key a count" "owed is $answer: $(body)" ;;
       esac
     done
     if [[ "${#owed[@]}" -eq 0 ]]; then
