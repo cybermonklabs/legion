@@ -533,7 +533,9 @@ const signedSession = (who: string) =>
   `2.${Buffer.from(who).toString("base64url")}.0.1800273301331.${randomBytes(32).toString("hex")}`;
 
 /** The records a failed row's trace keeps of a server at `host`: a fetch carrying `session`, that
- *  call's log line, the cookie added for the host, and a network entry of the same request. */
+ *  call's log line, the cookie added for the host, a network entry of the same request, and a
+ *  sign-in by a relative URL whose log and result hold the cookie it set, the result naming the
+ *  absolute URL. */
 function serverRecords(host: string, session: string, call: string): string {
   const url = `http://${host}:41234/api/v1/me/asks/waiting-count`;
   const cookie = { name: "cookie", value: `dsession=${session}` };
@@ -558,6 +560,36 @@ function serverRecords(host: string, session: string, call: string): string {
       },
     },
     { type: "resource-snapshot", snapshot: { request: { url, headers: [cookie] } } },
+    {
+      type: "before",
+      callId: `${call}@3`,
+      class: "APIRequestContext",
+      method: "fetch",
+      params: { url: "/auth/_dev/signin?login=alice", method: "GET" },
+    },
+    {
+      type: "log",
+      callId: `${call}@3`,
+      time: 2,
+      message: `\u2192 GET http://${host}:41234/auth/_dev/signin?login=alice`,
+    },
+    {
+      type: "log",
+      callId: `${call}@3`,
+      time: 3,
+      message: `  set-cookie: dsession=${session}; HttpOnly`,
+    },
+    {
+      type: "after",
+      callId: `${call}@3`,
+      result: {
+        response: {
+          url: `http://${host}:41234/auth/_dev/signin?login=alice`,
+          status: 302,
+          headers: [{ name: "set-cookie", value: `dsession=${session}; HttpOnly` }],
+        },
+      },
+    },
   ]
     .map((record) => `${JSON.stringify(record)}\n`)
     .join("");
@@ -589,11 +621,11 @@ test(
         lines: [`${archive}: 3 files under the loopback-exempt rule, no finding`],
         stderr: "",
       },
-      // Four in each server's records: the fetch's header, its log line, the added cookie and the
-      // network entry's header.
+      // Six in each server's records: the fetch's header, its log line, the added cookie, the
+      // network entry's header, and the sign-in's log line and result.
       strict: {
         code: 1,
-        lines: [`${archive}: 3 files under the strict rule, session-cookie 12`],
+        lines: [`${archive}: 3 files under the strict rule, session-cookie 18`],
         stderr: "",
       },
     });
@@ -605,19 +637,18 @@ test(
   "under the loopback-exempt rule a session cookie still counts from another origin, a lookalike host, a console message or the configured login, in a trace.zip and in a gzip attachment",
   async () => {
     const loopbackSession = signedSession("alice");
-    // Each server's records hold four session cookies (the fetch's header, its log line, the added
-    // cookie and the network entry's header); the console message holds one.
+    // Each server's records hold six session cookies (`serverRecords`); the console message one.
     const cases: [string, string, number][] = [
-      ["another origin", serverRecords("lab.example", signedSession("alice"), "o"), 4],
+      ["another origin", serverRecords("lab.example", signedSession("alice"), "o"), 6],
       [
         "a lookalike of 127.0.0.1",
         serverRecords("127.0.0.1.example", signedSession("alice"), "l"),
-        4,
+        6,
       ],
       [
         "a lookalike of localhost",
         serverRecords("localhost.example", signedSession("alice"), "k"),
-        4,
+        6,
       ],
       [
         "the loopback value in a console message",
@@ -630,7 +661,7 @@ test(
         })}\n`,
         1,
       ],
-      ["the configured login", serverRecords("127.0.0.1", signedSession(login), "g"), 4],
+      ["the configured login", serverRecords("127.0.0.1", signedSession(login), "g"), 6],
     ];
     const inputs = cases.flatMap(([name, records, count]) =>
       [
@@ -656,6 +687,95 @@ test(
       lines: inputs.map(
         ({ input, count }) =>
           `${input}: 3 files under the loopback-exempt rule, session-cookie ${count}`
+      ),
+      stderr: "",
+    });
+  },
+  rowLimit("short")
+);
+
+/** One call's records in a trace: a relative sign-in whose log names `hops` and whose result names
+ *  `resolved` (none where it is undefined), each log and result holding the cookie it set. */
+function signInCall(
+  session: string,
+  hops: readonly string[],
+  resolved: string | undefined
+): string {
+  const setCookie = `dsession=${session}; HttpOnly`;
+  return [
+    {
+      type: "before",
+      callId: "s@1",
+      class: "APIRequestContext",
+      method: "fetch",
+      params: {
+        url: "/auth/_dev/signin?login=alice",
+        method: "GET",
+        headers: [{ name: "cookie", value: `dsession=${session}` }],
+      },
+    },
+    ...hops.map((url, time) => ({
+      type: "log",
+      callId: "s@1",
+      time,
+      message: `\u2192 GET ${url}`,
+    })),
+    ...(resolved === undefined
+      ? []
+      : [
+          { type: "log", callId: "s@1", time: 9, message: `  set-cookie: ${setCookie}` },
+          {
+            type: "after",
+            callId: "s@1",
+            result: {
+              response: { url: resolved, headers: [{ name: "set-cookie", value: setCookie }] },
+            },
+          },
+        ]),
+  ]
+    .map((record) => `${JSON.stringify(record)}\n`)
+    .join("");
+}
+
+test(
+  "under the loopback-exempt rule a call is the Job's own server's by every URL it resolved: a relative sign-in that reached loopback alone counts nothing, and one whose result or redirect left it, or that resolved nothing, counts each cookie",
+  async () => {
+    const session = signedSession("alice");
+    const own = "http://127.0.0.1:41234/auth/_dev/signin?login=alice";
+    // Each finished call holds three cookies (its request's, its log's set-cookie, its result's);
+    // the unfinished one holds its request's alone.
+    const cases: [string, string, string][] = [
+      ["relative to loopback", signInCall(session, [own], own), "no finding"],
+      [
+        "relative to another origin",
+        signInCall(session, [own], "https://lab.example/auth/_dev/signin?login=alice"),
+        "session-cookie 3",
+      ],
+      [
+        "loopback redirected off it",
+        signInCall(session, [own, "https://lab.example/"], own),
+        "session-cookie 3",
+      ],
+      ["relative and never resolved", signInCall(session, [], undefined), "session-cookie 1"],
+    ];
+    const inputs = cases.map(([name, records, counts]) => ({
+      input: pack(name.replaceAll(" ", "-"), {
+        ...oldClient,
+        [`${attachmentDirectory}/trace.zip`]: zipOf({ "0-trace.trace": records }),
+      }),
+      counts,
+    }));
+    const run = await check(
+      "--forbidden",
+      forbidden,
+      "--rule",
+      "loopback-exempt",
+      ...inputs.map(({ input }) => input)
+    );
+    expect(verdict(run), said(run)).toEqual({
+      code: 1,
+      lines: inputs.map(
+        ({ input, counts }) => `${input}: 3 files under the loopback-exempt rule, ${counts}`
       ),
       stderr: "",
     });
