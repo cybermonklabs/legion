@@ -2,7 +2,7 @@
 
 - `leading-mark-reads.sh`
 
-  a running Dispatch reads a stored text that starts with a byte order mark, U+FEFF, as the browser's Markdown parser does, driven over HTTP through the real `envoy-dispatch` built from this checkout and started by the browser suite's harness (`packages/dispatch/e2e/harness-up.ts`), on a database of its own for each of its four parts in a loopback PostgreSQL the caller names:
+  a running Dispatch reads a stored text that starts with a byte order mark, U+FEFF, as the browser's Markdown parser does, driven over HTTP through the real `envoy-dispatch` built from this checkout and started by the browser suite's harness (`packages/dispatch/e2e/harness-up.ts`), on a database of its own for each of its three parts in a loopback PostgreSQL the caller names:
   one leading U+FEFF is dropped before the first line and a second one is text;
   every position the server answers beside a rendering, and every search snippet, points into the text as stored;
   and no read changes the stored bytes or the version count.
@@ -62,14 +62,6 @@ Each part prints `PASS` or `FAIL` for every assertion, `OBSERVED` for what it re
   `\ufeff\ufeff\nShip it` gives a string that keeps both marks, since a line at its text's first byte is a cut of the given text, and a subject tree whose text is one U+FEFF;
   and the same text with no mark gives `Ship it`
 
-- `decision-cuts` — six decisions documents whose stored version spells a loose list another way, with a Keep summing that spelling's section.
-  Four are stamped with an older renderer: the stored text with and without a leading U+FEFF, each with the two candidate ends of the cut.
-  Two more hold the same text with and without the mark, stamped with this build's own renderer, which the conversion's historical comparison skips
-
-  `envoy-dispatch convert-decisions --project DCUT`, run by hand beside a server whose decisions step is held (`DISPATCH_TEST_HOLD_DECISIONS_STEP`), exits 0;
-  of the four, exactly one candidate cut matches the Keep without the mark, and the same cut matches it with the mark, so `docs.decisionCuts` reads `pmdoc.RenderingOutline`'s `LineStart`, `Start` and `ContainerEnd` three bytes on;
-  the seeding of all six is asserted, and what the conversion does with the two current-renderer seeds is recorded, not asserted, so a reader can compare it with another build's
-
 The last line is the verdict, from [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh):
 PASS only for a run that reached its end with every part passed, or FAIL naming the step it stopped at.
 The work directory, under `TMPDIR`, holds the binaries and each part's exports and Python modules, and is removed on any exit.
@@ -82,7 +74,5 @@ Each control applies one throwaway change to the checkout and runs the same comm
 - `pmdoc`'s `markdownOffsets.inMarkdown` and `offsetsBack` in `display_places.go` drop the mark without moving the offsets past it: `reads` fails at a range or snippet assertion
 
 - `searchSnippet` reads its cut without `pieceSpelled`: `snippets` fails
-
-- `pmdoc.RenderingOutline` sets the outline's mark offset to 0: `decision-cuts` fails at `with a stored version that starts with U+FEFF, the same cut … matches the Keep`
 
 A checkout of a commit that does not drop the mark fails `first-lines` at its one-mark case, whose subject reads `\ufeff`.

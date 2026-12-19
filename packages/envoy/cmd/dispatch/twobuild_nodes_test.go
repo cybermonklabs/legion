@@ -81,8 +81,8 @@ import (
 //
 // The removal's row fails where this build's removal leaves the row standing, writes a delete
 // mark, or leaves the node live. Each order beside a build that writes no node has its control.
-// The third order's is both of this build's passes taken out - the tick's object pass out of docs'
-// ReconcileBlockIndex and backfillObjectNodes out of graphcensus's BackfillAsks - after which the
+// The third order's is this build's cure taken out - the tick's object pass out of docs'
+// ReconcileBlockIndex - after which the
 // census names the row gone for as long as the test waits. The first's is this file run in a tree
 // from before document nodes, where that tree's removal states nothing gone and the census prints
 // no orphaned field, so it fails at its first census. The second's is the gone step taken out of

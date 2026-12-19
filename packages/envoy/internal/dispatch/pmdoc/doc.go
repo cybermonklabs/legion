@@ -48,7 +48,7 @@
 // # Line endings in Markdown
 //
 // Stored-text readers treat a lone carriage return as a line feed before tokenization or
-// decoding. Each takes one byte, so source starts and outlines still index the original bytes.
+// decoding. Each takes one byte, so source starts still index the original bytes.
 // A CR LF is left unchanged by these readers. If the line-feed reading refuses stored text,
 // they retry its original reading on the unspent budget, so previously accepted text stays
 // readable. FindDecisionCard refuses nothing and always uses the line-feed reading. The

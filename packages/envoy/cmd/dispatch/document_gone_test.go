@@ -185,8 +185,8 @@ func keepAnswer(t *testing.T, p *dispatchProcess, document, block, sum string) h
 // the role existed holds it. After this branch's migrations the role still reads null, the stored
 // steps are as published, and decisions_documents() answers the document by its slug.
 //
-// This head, booted over that database: /healthz answers no decisions_step_owed, the member of
-// the decisions step this build no longer has. The Decisions read answers an empty `entries` and
+// This head, booted over that database: /healthz answers no member for the decisions step, which
+// this build no longer has. The Decisions read answers an empty `entries` and
 // an empty `decisions` member, its `document` the decisions document's address, and the issue read
 // its `decisions_artifact_id`. A Keep of a heading of the document is 404 TARGET_NOT_FOUND: a
 // heading is no decision node, and the Keep acts on decision nodes alone.
@@ -270,8 +270,9 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	// ── This head, the document standing. ──
 	standing := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	standing.waitHealthy(t)
-	if member, present := healthzMembers(t, standing)["decisions_step_owed"]; present {
-		t.Fatalf("/healthz answers decisions_step_owed %v, want no such member: this build has no decisions step", member)
+	const stepMember = "decisions_step_owed"
+	if member, present := healthzMembers(t, standing)[stepMember]; present {
+		t.Fatalf("/healthz answers %s %v, want no such member: this build has no decisions step", stepMember, member)
 	}
 	before := readGoneDecisions(t, standing, issue)
 	if len(before.Entries) != 0 || len(before.Decisions) != 0 {

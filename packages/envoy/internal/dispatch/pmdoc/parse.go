@@ -160,62 +160,6 @@ func ParseWithSourceStarts(markdown string) (*Node, []int, error) {
 	return doc, starts, nil
 }
 
-// Outline is where a rendering's typed blocks and ATX headings stand (RenderingOutline). Each
-// typed block is one the document holds, or a typed block holds at that level, with no list item,
-// quote, footnote definition, table or other container between them and the document. Each
-// heading is one the document or such a typed block holds, directly or inside a list, a quote or
-// a footnote definition (OutlineHeading.ContainerEnd). Each offset counts markdown's own bytes,
-// the byte order mark the parse drops ahead of the first line and the U+0000 it reads as U+FFFD
-// included (markdownOffsets).
-type Outline struct {
-	// Headings is each ATX heading, in document order.
-	Headings []OutlineHeading
-	// TypedBlocks is each typed block, in document order, a block ahead of the blocks it holds.
-	TypedBlocks []OutlineTypedBlock
-}
-
-// OutlineHeading is one heading of an Outline. LineStart is where its line starts in the
-// markdown, and Start where its `#` stands on that line: past the markers of a list, a quote or a
-// footnote definition that holds it, and at the line's start for every other heading the renderer
-// writes. Within is the index in the Outline's TypedBlocks of the innermost of them that holds it,
-// or -1 where none does. ContainerEnd is where the outermost list, quote or footnote definition
-// that holds it ends, its last line's end before the line feed, or -1 where none does: that
-// container is a block of the document or of the typed block that holds it.
-type OutlineHeading struct {
-	LineStart    int
-	Start        int
-	Within       int
-	ContainerEnd int
-}
-
-// OutlineTypedBlock is one typed block of an Outline: Start is where its opening line starts in
-// the markdown, End where its closing line ends, before its line feed, and Within is the index in
-// the Outline's TypedBlocks of the innermost typed block that holds it, or -1 where none does. A
-// typed block no line of its own closes ends where the typed block holding it ends, since that
-// block's closing line closes both; the parser refuses one at the document's level.
-type OutlineTypedBlock struct {
-	Start, End int
-	Within     int
-}
-
-// RenderingOutline reads markdown the renderer wrote, a stored rendering, with the parse
-// ParseRendering makes of it, its tables' padding spending the read-back's budget, and answers
-// its Outline: its headings and typed blocks as the parser places them. A list item's fenced code
-// or typed block, whose closing line carries the item's indentation, so holds no heading after the
-// item and closes none of the document's typed blocks. A caller reads a heading's level and title
-// from its line, from its Start on. Markdown the parser refuses answers that refusal and no
-// outline.
-func RenderingOutline(markdown string) (Outline, error) {
-	var outline Outline
-	_, err := parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), func(_ *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets) {
-		outline = outlineOf(root, source, rest, offsets)
-	})
-	if err != nil {
-		return Outline{}, err
-	}
-	return outline, nil
-}
-
 // parseStamped is Parse, spending budget, of markdown that leading says is a whole text or a
 // piece of one (leadingMark): Parse reads a whole text, and a find's quote is a piece of the text
 // it is found in (renderedMarkdownQuote).
@@ -500,10 +444,9 @@ func PieceMarkdown(piece string) string {
 // offsets count, rest, how many bytes of front matter the parse read ahead of that source, 0
 // where it read none (a closed front-matter block is never empty), and offsets, which maps an
 // offset into the text the parse read, front matter included, to the byte of markdown it stands
-// at (markdownOffsets). ParseWithSourceStarts reads its starts there (sourceStarts),
-// RenderingOutline its outline (outlineOf) and VersionSource its listing (sourceBlocks). reader is
-// the goldmark configuration the parse reads with: blockReader, but for VersionSource's
-// storedVersionReader and a write's writtenReader.
+// at (markdownOffsets). ParseWithSourceStarts reads its starts there (sourceStarts) and
+// VersionSource its listing (sourceBlocks). reader is the goldmark configuration the parse reads
+// with: blockReader, but for VersionSource's storedVersionReader and a write's writtenReader.
 //
 // The byte order mark of a whole text is dropped before anything else is read, front matter and
 // U+0000 included, so the text reads exactly as it would without it: front matter behind it is
@@ -641,91 +584,6 @@ func sourceStarts(doc *Node, root ast.Node, offset int) []int {
 		block = block.NextSibling()
 	}
 	return starts
-}
-
-func outlineOf(root ast.Node, source []byte, rest int, offsets markdownOffsets) Outline {
-	var outline Outline
-	addHeading := func(start, within, containerEnd int) {
-		outline.Headings = append(outline.Headings, OutlineHeading{
-			LineStart: rest + lineStart(source, start), Start: rest + start, Within: within, ContainerEnd: containerEnd,
-		})
-	}
-	var held func(node ast.Node, within, containerEnd int)
-	held = func(node ast.Node, within, containerEnd int) {
-		for child := node.FirstChild(); child != nil; child = child.NextSibling() {
-			if _, heading := child.(*ast.Heading); heading {
-				if start := sourceStart(child); start >= 0 && opensATXHeading(source[start:]) {
-					addHeading(start, within, rest+containerEnd)
-				}
-			} else if first := child.FirstChild(); first != nil && first.Type() == ast.TypeBlock {
-				held(child, within, containerEnd)
-			}
-		}
-	}
-	var walk func(parent ast.Node, within, last int)
-	walk = func(parent ast.Node, within, last int) {
-		for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
-			start := sourceStart(child)
-			if start < 0 {
-				continue
-			}
-			switch block := child.(type) {
-			case *ast.Heading:
-				if opensATXHeading(source[start:]) {
-					addHeading(start, within, -1)
-				}
-			case *typedDirective:
-				closer, end := last, rest+len(source)
-				switch {
-				case block.Closed:
-					closer, end = block.closer, rest+block.end
-				case within >= 0:
-					// The closing line of the typed block holding it closes both.
-					end = outline.TypedBlocks[within].End
-				}
-				outline.TypedBlocks = append(outline.TypedBlocks, OutlineTypedBlock{Start: rest + lineStart(source, start), End: end, Within: within})
-				walk(block, len(outline.TypedBlocks)-1, closer)
-			case *ast.List, *ast.Blockquote, *extensionast.Footnote:
-				containerEnd := last
-				for next := child.NextSibling(); next != nil; next = next.NextSibling() {
-					if at := sourceStart(next); at >= 0 {
-						containerEnd = lineStart(source, at)
-						break
-					}
-				}
-				containerEnd = start + len(bytes.TrimRight(source[start:containerEnd], "\n"))
-				held(child, within, containerEnd)
-			}
-		}
-	}
-	walk(root, -1, len(source))
-	if !offsets.moves() {
-		return outline
-	}
-	for index := range outline.Headings {
-		heading := &outline.Headings[index]
-		offsets.inMarkdown(&heading.LineStart)
-		offsets.inMarkdown(&heading.Start)
-		offsets.inMarkdown(&heading.ContainerEnd)
-	}
-	for index := range outline.TypedBlocks {
-		block := &outline.TypedBlocks[index]
-		offsets.inMarkdown(&block.Start)
-		offsets.inMarkdown(&block.End)
-	}
-	return outline
-}
-
-// opensATXHeading reports whether text, a heading's text from where it starts, opens as an ATX
-// heading's line does, as goldmark's ATX heading parser reads it: one to six `#`, then a space
-// character or nothing. A setext heading's first line never does, since that parser reads such a
-// line before a paragraph can open on it.
-func opensATXHeading(text []byte) bool {
-	marker := 0
-	for marker < len(text) && text[marker] == '#' {
-		marker++
-	}
-	return marker >= 1 && marker <= 6 && (marker == len(text) || util.IsSpace(text[marker]))
 }
 
 // startsInMarkdown is starts, offsets into the text the parse read (sourceStarts), as offsets into

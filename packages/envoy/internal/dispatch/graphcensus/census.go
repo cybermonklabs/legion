@@ -403,31 +403,9 @@ func currentOutOfNodes(name string, nearKinds, kinds []string) string {
 	)`
 }
 
-// statedOutOfNodes is currentOutOfNodes' two items for a read of what the log ever stated: name is
-// every node of a kind of nearKinds that ever stated a relation of the tuple kinds kinds, asserted
-// now or retracted since, once each, as (from_kind, from_id), and name_near the nodes it reads them
-// out of (relationNodes). It probes each node once on graph_tuples_current's (from_kind, from_id,
-// kind), as currentOutOfNodes does, and keeps the node where any tuple of kinds out of it stands.
-// The probe is a lateral read that ends in `limit 1`, which the planner cannot pull up into the
-// join: as an `exists` it is planned as a semi-join that reads every tuple of kinds, keyed by the
-// kind alone, however few nodes the walk reaches.
-func statedOutOfNodes(name string, nearKinds, kinds []string) string {
-	return relationNodes(name, nearKinds) + `,
-	` + name + ` as (
-		select near.from_kind, near.from_id
-		from ` + name + `_near near
-		cross join lateral (
-			select 1 from graph_tuples t
-			where t.from_kind = near.from_kind and t.from_id = near.from_id
-			  and ` + kindIn("t.kind", kinds) + ` and t.to_kind <> '` + graphstore.KindValue + `'
-			limit 1
-		) stated
-	)`
-}
-
 // relationNodes is the item name_near of a `with recursive` list: every node of a kind of
 // nearKinds that states a relation, once each, as (from_kind, from_id), which currentOutOfNodes
-// and statedOutOfNodes read their tuples out of. No index of the store's set
+// reads its tuples out of. No index of the store's set
 // (20261109013400_graph_store.up.sql) leads with a tuple's kind, so a read of every tuple of a
 // kind starts from the nodes the kind leaves: the walk takes one probe of graph_tuples_current per
 // node on its leading (from_kind, from_id) for the next from_id past the last one. It reads the

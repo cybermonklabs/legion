@@ -86,10 +86,8 @@ func Restored(state string, answer *model.AskAnswer) Change {
 	return Change{State: state, Answer: answer}
 }
 
-// Recorded is the whole answer state an event or a row recorded - state, answer and resolution -
-// as the catch-up of the boot step reads it off an event a process of another build appended
-// (docs' decision step), and as the boot step's backfill reads it off an asks row written before
-// this release (AnswerFacts).
+// Recorded is the whole answer state a row recorded - state, answer and resolution - as the graph
+// backfill (`backfill-graph-store`) reads it off an asks row a release before wrote (AnswerFacts).
 func Recorded(state string, answer *model.AskAnswer, resolution *model.AskResolution) Change {
 	return Change{State: state, Answer: answer, Resolution: resolution}
 }
@@ -685,8 +683,8 @@ func (n NodeAnswer) ApplyTo(ask *model.Ask) {
 // test of whether the node holds a row's answer, so every reader that asks it applies one rule to
 // the login: ApplyTo, which carries the row's act onto the node's answer where it holds; the
 // answers a session was delivered, which carry it so on the node's answer their statement decodes
-// (sessionanswers' scan); and docs' writes on a fleet of one build, which keep the row where an
-// answered row's node does not hold its answer (keptFromItsNode).
+// (sessionanswers' scan); and docs' writes, which keep the row where an answered row's node does
+// not hold its answer (keptAskState).
 func (n NodeAnswer) Gave(answer model.AskAnswer) bool {
 	return n.AnsweredAt != nil && n.AnsweredAt.Equal(answer.At) && n.AnsweredBy == AnswererOf(answer)
 }

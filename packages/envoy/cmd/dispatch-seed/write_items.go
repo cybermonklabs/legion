@@ -55,11 +55,8 @@ const askQuestionBlock = "b1"
 //
 // Each asks row and each ask_followers row names its ask's node (node_kind and node_address), as
 // the server's create and follow mark theirs (api's createAskFor, asks' queueFollow), and the node
-// states what the row projects (askStoreWrite, writeFollowerNodes) before the row is written. A
-// row that named no node is one the decisions step's first phase states and marks before a server
-// serves (graphcensus.BackfillAsks, wherever graphcensus.AsksOwed answers true): over a seed at
-// production's tenfold that boot did not end in 90 minutes. settleOwedWork refuses a data set that
-// still owes it (checkNoAsksOwed).
+// states what the row projects (askStoreWrite, writeFollowerNodes) before the row is written, so
+// `backfill-graph-store` finds no row of the seed to state.
 func (r *seedRun) writeAsks(ctx context.Context) error {
 	seqs := r.askEventSeqs()
 	// An ask costs a part index as a comment costs a block index, so the asks go in the smaller
