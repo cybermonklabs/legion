@@ -14,10 +14,15 @@
 -- the one dispatch_document_owner answers now, writes that key to the file, to every row it owns
 -- (dispatch_rekey_document_rows, 20261218184400) and to the target of every reference that names it
 -- (dispatch_reread_document_citations, 20261219002210), whose project dispatch_project_of_item
--- reads through the session; after a tie the target is as it was, and the re-read writes no row. A
--- file or row the key fill has not reached yet it writes too, for the reason
--- dispatch_rekey_document_rows gives: a fill batch open across the placement would otherwise write
--- the old key. Its argument names the column of the written row that holds the session's id.
+-- reads through the session; after a tie the target is as it was, and the re-read writes no row.
+-- Once every such file is re-keyed, it writes project_key again, as
+-- dispatch_project_of_suggestion_source answers it now, on each write suggestion whose source is
+-- one of those files (an ask on it; write_suggestions' source_artifact_id), in one statement: no
+-- index of write_suggestions holds source_artifact_id for every outcome, so the statement reads
+-- the table once per placement. A file or row the key fill has not reached yet it writes too, for
+-- the reason dispatch_rekey_document_rows gives: a fill batch open across the placement would
+-- otherwise write the old key. Its argument names the column of the written row that holds the
+-- session's id.
 -- It fires after a session's row is inserted with a project and after an update that changes its
 -- project, by the triggers here, and after a tie's insert, by session_owners_rekey_documents
 -- (20261219002212), in a migration of its own so no migration transaction holds one of the two
@@ -65,6 +70,7 @@ language plpgsql security definer set search_path = pg_catalog, public
 as $$
 declare
   document record;
+  rekeyed uuid[] := '{}';
 begin
   for document in
     select a.id, a.ref_key, k.project_key, k.owner, k.parties
@@ -77,7 +83,15 @@ begin
     where id = document.id;
     perform public.dispatch_rekey_document_rows(document.id, document.project_key, document.owner, document.parties);
     perform public.dispatch_reread_document_citations(document.ref_key, document.id);
+    rekeyed := rekeyed || document.id;
   end loop;
+  if cardinality(rekeyed) > 0 then
+    update public.write_suggestions w
+    set project_key = public.dispatch_project_of_suggestion_source(w.source_issue_key, w.source_artifact_id, w.source_ask_id)
+    where w.source_artifact_id = any(rekeyed)
+      and w.project_key is distinct from public.dispatch_project_of_suggestion_source(
+        w.source_issue_key, w.source_artifact_id, w.source_ask_id);
+  end if;
   return null;
 end $$;
 revoke execute on function public.dispatch_rekey_session_documents() from public;

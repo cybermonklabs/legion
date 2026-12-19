@@ -64,7 +64,34 @@
 --   issue moves by hand can so keep the old key, which the key census counts.
 -- - dispatch_keys_of_block_ref() does what dispatch_keys_from_artifact does, for block_refs, and
 --   sets its target_project_key to the project of the item the reference names
---   (dispatch_project_of_item(to_kind, to_id)), null for an item that holds no project.
+--   (dispatch_project_of_item(to_kind, to_id)), null for an item that holds no project. Before it
+--   reads the target it takes the target's name lock shared (dispatch_share_item_name), then the
+--   session-key lock shared on the conversation file the target resolves through
+--   (dispatch_share_item_session_keys), so it reads the target after any write of the item, or
+--   placement of its session, that it waited on, and such a write that waited on the reference
+--   re-reads it. Both come after the citing document's row lock: neither a re-read nor a placement
+--   of another session takes that row, and the citing document's own session it locked first.
+-- - dispatch_keys_of_write_suggestion(), slice 2k's (20261217062945), is replaced to take the same
+--   two locks for its target, and the session-key lock on the conversation file its source
+--   resolves through (the document its ask is on), after 2k's issue locks and before it reads
+--   either key.
+-- - dispatch_session_of_item(item_kind, item_id) is the session of the conversation file an item
+--   resolves through, as dispatch_project_of_item reads its project: a document by id or address,
+--   a block of one, an ask or a comment on one with no issue project, or a block of either; null
+--   for any other item. dispatch_share_item_session_keys(kinds, ids) takes the session-key lock
+--   shared on the sessions of those items, each once and in id order, so two writers that lock two
+--   sessions take them in one order.
+-- - dispatch_item_name(item_kind, item_id) is the one name a citation and the write of the item
+--   it names both lock (plan ledger H96): issue:<key>; document:<address> or document:<id>, as the
+--   citation names the document; document:<address> for a block, <address>#<block>; and
+--   project:<KEY> for a component, <KEY>/…; null for an item named by an id made with it, which
+--   no citation names before it exists. dispatch_share_item_name takes its advisory lock
+--   (hashtext('dispatch-item-name') and the name's hashtext) shared, and dispatch_lock_item_names
+--   takes each of a list of names exclusive, each once and in order. An issue's insert, a
+--   document's insert, rename and removal, and a project's insert take it on what they wrote
+--   before they re-read its citations (20261218184401, 20261219002210, 20261219002218), so a
+--   citation and the write of its target commit in one order: the citation first, and the
+--   write's re-read sees it; or the write first, and the citation reads the target after it.
 --
 -- Each runs as its owner (security definer), so a key is read from the parent's true row and not
 -- from what the writer's policy shows, with search_path pinned to pg_catalog, public. Each revokes
@@ -111,6 +138,101 @@ begin
 end $$;
 revoke execute on function public.dispatch_try_share_session_key(text, text) from public;
 grant execute on function public.dispatch_try_share_session_key(text, text) to dispatch_app;
+
+create function public.dispatch_session_of_item(item_kind text, item_id text) returns text
+language plpgsql stable security definer set search_path = pg_catalog, public
+as $$
+declare
+  item uuid;
+begin
+  if item_id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+    item := item_id::uuid;
+  end if;
+  case item_kind
+    when 'document', 'artifact' then
+      if item is not null then
+        return (select a.session_id from public.artifacts a where a.id = item and a.project_key is null);
+      end if;
+      return (select a.session_id from public.artifacts a where a.ref_key = item_id and a.project_key is null);
+    when 'ask' then
+      return (select public.dispatch_session_of_item('document', k.artifact_id::text)
+        from public.asks k left join public.issues i on i.key = k.issue_key
+        where k.id = item and i.project_key is null);
+    when 'comment' then
+      return (select public.dispatch_session_of_item('document', c.artifact_id::text)
+        from public.comments c left join public.issues i on i.key = c.issue_key
+        where c.id = item and i.project_key is null);
+    when 'block', 'document_block' then
+      return public.dispatch_session_of_item('document', split_part(item_id, '#', 1));
+    when 'comment_block' then
+      return public.dispatch_session_of_item('comment', split_part(item_id, '#', 1));
+    when 'ask_block', 'ask_part' then
+      return public.dispatch_session_of_item('ask', split_part(item_id, '#', 1));
+    else
+      return null;
+  end case;
+end $$;
+revoke execute on function public.dispatch_session_of_item(text, text) from public;
+grant execute on function public.dispatch_session_of_item(text, text) to dispatch_app;
+
+create function public.dispatch_share_item_session_keys(item_kinds text[], item_ids text[]) returns void
+language plpgsql security definer set search_path = pg_catalog, public
+as $$
+declare
+  locked_session text;
+begin
+  for locked_session in
+    select distinct s.session_id
+    from unnest(item_kinds, item_ids) as i(kind, id)
+    cross join lateral (select public.dispatch_session_of_item(i.kind, i.id) as session_id) s
+    where s.session_id is not null
+    order by s.session_id
+  loop
+    perform pg_advisory_xact_lock_shared(hashtext('dispatch-session-key'), hashtext(locked_session));
+  end loop;
+end $$;
+revoke execute on function public.dispatch_share_item_session_keys(text[], text[]) from public;
+grant execute on function public.dispatch_share_item_session_keys(text[], text[]) to dispatch_app;
+
+create function public.dispatch_item_name(item_kind text, item_id text) returns text
+language sql immutable security definer set search_path = pg_catalog, public
+as $$
+  select case
+    when $1 = 'issue' then 'issue:' || $2
+    when $1 in ('document', 'artifact') then 'document:' ||
+      case when $2 ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then $2::uuid::text else $2 end
+    when $1 in ('block', 'document_block') then 'document:' || split_part($2, '#', 1)
+    when $1 = 'component' then 'project:' || split_part($2, '/', 1)
+  end
+$$;
+revoke execute on function public.dispatch_item_name(text, text) from public;
+grant execute on function public.dispatch_item_name(text, text) to dispatch_app;
+
+create function public.dispatch_share_item_name(item_kind text, item_id text) returns void
+language plpgsql security definer set search_path = pg_catalog, public
+as $$
+declare
+  item_name text := public.dispatch_item_name(item_kind, item_id);
+begin
+  if item_name is not null then
+    perform pg_advisory_xact_lock_shared(hashtext('dispatch-item-name'), hashtext(item_name));
+  end if;
+end $$;
+revoke execute on function public.dispatch_share_item_name(text, text) from public;
+grant execute on function public.dispatch_share_item_name(text, text) to dispatch_app;
+
+create function public.dispatch_lock_item_names(item_names text[]) returns void
+language plpgsql security definer set search_path = pg_catalog, public
+as $$
+declare
+  item_name text;
+begin
+  for item_name in select distinct n.listed from unnest(item_names) as n(listed) where n.listed is not null order by n.listed loop
+    perform pg_advisory_xact_lock(hashtext('dispatch-item-name'), hashtext(item_name));
+  end loop;
+end $$;
+revoke execute on function public.dispatch_lock_item_names(text[]) from public;
+grant execute on function public.dispatch_lock_item_names(text[]) to dispatch_app;
 
 create function public.dispatch_keys_of_artifact() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public
@@ -172,8 +294,29 @@ begin
   for key share;
   select k.project_key, k.owner, k.parties into new.project_key, new.owner, new.parties
   from public.dispatch_document_owner(document_project, document_session) k;
+  perform public.dispatch_share_item_name(new.to_kind, new.to_id);
+  perform public.dispatch_share_item_session_keys(array[new.to_kind], array[new.to_id]);
   new.target_project_key := public.dispatch_project_of_item(new.to_kind, new.to_id);
   return new;
 end $$;
 revoke execute on function public.dispatch_keys_of_block_ref() from public;
 grant execute on function public.dispatch_keys_of_block_ref() to dispatch_app;
+
+create or replace function public.dispatch_keys_of_write_suggestion() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public
+as $$
+begin
+  perform 1 from public.issues i
+  where i.key in (new.source_issue_key, new.suggested_issue_key,
+      (select k.issue_key from public.asks k where k.id = new.source_ask_id),
+      case when new.suggested_kind = 'issue' then new.suggested_id end)
+  order by i.key
+  for key share;
+  perform public.dispatch_share_item_name(new.suggested_kind, new.suggested_id);
+  perform public.dispatch_share_item_session_keys(array['document', 'ask', new.suggested_kind],
+    array[new.source_artifact_id::text, new.source_ask_id::text, new.suggested_id]);
+  new.project_key := public.dispatch_project_of_suggestion_source(
+    new.source_issue_key, new.source_artifact_id, new.source_ask_id);
+  new.target_project_key := public.dispatch_project_of_item(new.suggested_kind, new.suggested_id);
+  return new;
+end $$;
