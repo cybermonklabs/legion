@@ -36,14 +36,6 @@ func Step(s State, e Event) (State, []Effect) {
 	return s, nil
 }
 
-// Recorded says whether r is a report already applied with the same body, or a merger's repeat its
-// receipt says was taken (rule 3), which Step answers with no effect and the runner answers
-// HANDOFF_ALREADY_RECORDED.
-func Recorded(s State, r Report) bool {
-	a, ok := appliedOf(s.Applied, r.Key)
-	return ok && a.Report == r.Body || !ok && r.Write != WriteKeyReused && r.Write != WriteFailed && recoversByReceipt(s, r)
-}
-
 // stepping is one step under way: the state it writes, the effects it has emitted, each with the id
 // it minted from the state, and the time of its event.
 type stepping struct {
@@ -77,18 +69,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	if r.ReturnTo < 0 {
 		return st.refuse(400, "INVALID_RETURN_TO", invalidReturnToWords(r.ReturnTo))
-	}
-	if a, ok := appliedOf(s.Applied, r.Key); ok {
-		if a.Report == r.Body {
-			return s, nil
-		}
-		return st.refuse(409, "HANDOFF_RETRY_CHANGED", retryChangedWords(s.Issue))
-	}
-	switch r.Write {
-	case WriteKeyReused:
-		return st.refuse(409, "HANDOFF_RETRY_CHANGED", retryChangedWords(s.Issue))
-	case WriteFailed:
-		return st.refuse(502, "DISPATCH_WRITE_FAILED", writeFailedWords(s.Issue))
 	}
 	if r.Serving == 0 {
 		if ti, found := taskIndex(s.Tasks, r.Task); found {
@@ -902,15 +882,6 @@ func taskIndex(tasks []Task, id string) (int, bool) {
 		}
 	}
 	return 0, false
-}
-
-func appliedOf(applied []Applied, key string) (Applied, bool) {
-	for _, a := range applied {
-		if a.Key == key {
-			return a, true
-		}
-	}
-	return Applied{}, false
 }
 
 func rowOf(rows []Row, task string, place int64, role string) (Row, bool) {

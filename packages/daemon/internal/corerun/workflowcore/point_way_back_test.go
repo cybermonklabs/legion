@@ -70,7 +70,7 @@ func TestAWorkPointFiresAfterTheObligationTablesWayBackAndASecondUpgrade(t *test
 	r.seedEntry(claim.RolePlanner, record.RunEntry{Entry: 2, Task: "plan the work again", Given: "plan the work again"})
 	again := report
 	again.Key, again.Claim, again.Entry, again.Commit, again.Record, again.Version =
-		"handoff:LEGION-208:7:7:7:planner:planning:default:0:2:c3:", runOf(t, r.load(workflow.NewRestart(0)), string(claim.RolePlanner)).Claim,
+		"handoff:LEGION-208:7:7:7:planner:planning:default:0:2:c3:", runOf(t, r.load(workflow.Event{}), string(claim.RolePlanner)).Claim,
 		2, "c3", "rec-plan-2", 2
 	if owes := workflowEffects(r.apply(again.Key, workflow.NewReport(0, again)).Effects); len(owes) == 0 || owes[0].Kind != workflow.EffectOweTask {
 		t.Fatalf("the planner's second report emitted %+v, want the implementer's task owed", owes)

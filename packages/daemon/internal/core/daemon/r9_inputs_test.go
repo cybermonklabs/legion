@@ -13,16 +13,15 @@ import (
 // r9RoutedInputs are the inputs of R9's list that the composed step takes through the workflow core,
 // each as the routed comparison's fixed cases and seeds must reach it (INFRA-6532 spec R9 and R10):
 // each event the core takes (a Dispatch issue event's settle, a session that starts or stops as the
-// agent's word, a pod loss as the core's restart, GitHub's pull request events), the closes and
-// withdrawals those core events make reach the table ("close started ends its entry" is the agent's
-// word that a start began, not the start's own work point), and late or repeated results and points.
+// agent's word, GitHub's pull request events), the closes and withdrawals those core events make
+// reach the table ("close started ends its entry" is the agent's word that a start began, not the
+// start's own work point), and late or repeated results and points.
 var r9RoutedInputs = []string{
 	"core event report", "core event delivered", "core event pull_request", "core event work_point",
-	"core event restart", "core event settle", "core event settle_start", "core event agent_available", "core event await_agent",
+	"core event settle", "core event settle_start", "core event agent_available", "core event await_agent",
 	"open start makes its entry", "close started ends its entry",
 	"moot run_end ends its entry", "moot no_longer_wanted ends its entry", "moot task_withdrawn ends its entry",
 	"pull request event of a merged pull request",
-	"core restart while an entry of the issue is open",
 	"delivered of a task already delivered",
 	"work point of a start obligation",
 	"work point event after the deadline", "outage point event after the deadline",
@@ -66,14 +65,6 @@ func r9RoutedReach(seen map[string]bool, delivered map[core.EffectID]bool, befor
 		case workflow.EventPullRequest:
 			if e.Workflow.PullRequest.Own && e.Workflow.PullRequest.PullRequest.State == workflow.PullRequestMerged {
 				seen["pull request event of a merged pull request"] = true
-			}
-		case workflow.EventRestart:
-			for _, o := range is.Owed {
-				id := daemon.ID{Kind: workflow.ObligationStep, Subject: wfSubject(is.Issue, o.Task, o.Place, o.Role, o.Entry),
-					Episode: int64(o.Effect)}
-				if _, open := wfFind(before.Table, id); open {
-					seen["core restart while an entry of the issue is open"] = true
-				}
 			}
 		case workflow.EventDelivered:
 			if delivered[e.Workflow.Effect] {

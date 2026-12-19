@@ -32,8 +32,8 @@
 //     valid Close or a withdrawing Moot. When the last entry of an outage ends, the item ends. A
 //     valid Close or withdrawing Moot of an unheld ID is late at or below its Highest and refused
 //     above it. An invalid Moot is refused.
-//   - The table takes no restart: no field lives only in memory, so the runner's restart gives it
-//     nothing.
+//   - The table takes no restart: no field lives only in memory, and the runner tells no core that
+//     it started again.
 //
 // No event moves an entry's deadline or a point, and no event lowers a Highest, so an episode that
 // ended is never opened again. Every list keeps the order of its appends, StepTable returns nil for

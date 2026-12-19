@@ -253,18 +253,19 @@ func (Core) Names(e workflow.Event) core.EffectID {
 
 // Answer is what the completion route answers for one apply of a report.
 type Answer struct {
-	// Recorded: the report was taken before, HANDOFF_ALREADY_RECORDED.
+	// Recorded: the report's key was spent by an earlier apply (corerun.Result.Repeat),
+	// HANDOFF_ALREADY_RECORDED.
 	Recorded bool
 	// Refusal is the refusal the step answered, nil for none.
 	Refusal *workflow.Refusal
 }
 
-// AnswerOf is the answer of result: a repeat is recorded, whatever the first apply answered, and so
-// is a report the step took as one applied earlier under another key, a merger's repeat its receipt
-// recovers (workflow.Recorded), which it answers with no effect and leaves unspent; otherwise the
-// answer is the step's last effect where that is a refusal.
+// AnswerOf is the answer of result: a repeat is recorded, whatever the first apply answered;
+// otherwise the answer is the step's last effect where that is a refusal, the step's own
+// HANDOFF_ALREADY_RECORDED refusal of a merger's repeat its receipt holds among them, which leaves
+// its key unspent.
 func AnswerOf(result corerun.Result[composed.WorkflowEffect]) Answer {
-	if result.Repeat || !result.Spent && len(result.Effects) == 0 {
+	if result.Repeat {
 		return Answer{Recorded: true}
 	}
 	for i := len(result.Effects) - 1; i >= 0; i-- {

@@ -309,7 +309,7 @@ func TestStepWorkflow(t *testing.T) {
 		s := wfOpened(l, wfAt(1, wfLine()))
 		for _, e := range []daemon.WorkflowEvent{
 			daemon.WorkflowCoreEvent("LEG-404", workflow.NewReport(5_000, wfReport(workflow.Implementer, "", `{}`))),
-			{Part: "a part no rule names", Issue: wfIssue, Workflow: workflow.NewRestart(5_000)},
+			{Part: "a part no rule names", Issue: wfIssue, Workflow: workflow.NewDelivered(5_000, 1)},
 		} {
 			next, effects := daemon.StepWorkflow(l, s, e)
 			if effects != nil || !reflect.DeepEqual(next, s) {

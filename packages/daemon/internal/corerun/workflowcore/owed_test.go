@@ -22,7 +22,7 @@ func TestReloadOwesOnlyWhatTheObligationTableHolds(t *testing.T) {
 	}
 	owe := first[0]
 	want := []workflow.Owed{{Effect: owe.ID, Claim: owe.Owe.Claim, Task: "default", Place: 2, Role: "implementer", Entry: 1}}
-	if owed := r.load(workflow.NewRestart(0)).Owed; !reflect.DeepEqual(owed, want) {
+	if owed := r.load(workflow.Event{}).Owed; !reflect.DeepEqual(owed, want) {
 		t.Fatalf("with the obligation open the issue owes %+v, want %+v", owed, want)
 	}
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
@@ -33,7 +33,7 @@ func TestReloadOwesOnlyWhatTheObligationTableHolds(t *testing.T) {
 	if kept := r.keptIDs(); len(kept) != 1 || kept[0] != owe.ID {
 		t.Fatalf("kept effects = %v, want the owed task's detail %d still kept: the case's premise", kept, owe.ID)
 	}
-	if owed := r.load(workflow.NewRestart(0)).Owed; owed != nil {
+	if owed := r.load(workflow.Event{}).Owed; owed != nil {
 		t.Fatalf("with the obligation gone from the table the issue owes %+v, want nothing", owed)
 	}
 }

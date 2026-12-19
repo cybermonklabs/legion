@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -185,6 +186,65 @@ func TestABootWritesNothingToTheWorkflowCoreOfAnIssueThatOwesNoWork(t *testing.T
 	}
 	if wrote := applied() - before; wrote != 1 {
 		t.Fatalf("the delivery of effect %d to %s wrote %d rows to the workflow core's record; want 1, the row the count must see", owed, issues[0], wrote)
+	}
+}
+
+// The boot applies nothing to the workflow core: the core takes no event that says the runner
+// started again, so the boot spends no key of the workflow core under the key of its fact
+// (workflowRuntime.booted, bootFact), and the state the runner keeps of each issue (core_subjects),
+// its runner time and its last minted id, stands as it stood before the boot. Both issues, one of the
+// daemon's project and one of another project on the same database, hold such a state and a record
+// the core loads.
+func TestTheBootAppliesNothingToTheWorkflowCore(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	kept := []struct {
+		issue       record.Issue
+		now, minted int64
+	}{
+		{record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+			Tree: "LEGION-208", Title: "own", Phase: phase.Planning, Generation: 1, Status: "in_progress"}, 1_000, 3},
+		{record.Issue{Key: "OTHER-7", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "OTHER",
+			Tree: "OTHER-7", Title: "other", Phase: phase.Planning, Generation: 1, Status: "in_progress"}, 2_000, 5},
+	}
+	for _, k := range kept {
+		putOutboxIssue(t, pool, records, k.issue)
+		if _, err := pool.Exec(ctx, `insert into core_subjects (core, subject, now, minted) values ($1, $2, $3, $4)`,
+			workflowcore.Name, k.issue.Key, k.now, k.minted); err != nil {
+			t.Fatalf("keep a workflow core state of %s: %v", k.issue.Key, err)
+		}
+	}
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	w := coreRuntime(t, pool, engine)
+
+	const boot = 42
+	if err := w.booted(ctx, boot); err != nil {
+		t.Fatalf("boot: %v", err)
+	}
+	_, key := w.bootFact(boot)
+	if key != fmt.Sprintf("boot:LEGION:%d", boot) {
+		t.Fatalf("the boot's key = %q, want the boot's own fact's", key)
+	}
+	var spent int
+	if err := pool.QueryRow(ctx, `select count(*) from core_events where core = $1 and key = $2`, workflowcore.Name, key).Scan(&spent); err != nil {
+		t.Fatalf("count the workflow core's events under %s: %v", key, err)
+	}
+	if spent != 0 {
+		t.Errorf("the workflow core spent the boot's key %s on %d issues; want none: the boot applies nothing to the core", key, spent)
+	}
+	for _, k := range kept {
+		var now, minted int64
+		if err := pool.QueryRow(ctx, `select now, minted from core_subjects where core = $1 and subject = $2`,
+			workflowcore.Name, k.issue.Key).Scan(&now, &minted); err != nil {
+			t.Fatalf("read the workflow core state of %s: %v", k.issue.Key, err)
+		}
+		if now != k.now || minted != k.minted {
+			t.Errorf("after the boot the workflow core state of %s stands at runner time %d with minted id %d; want %d and %d as before the boot",
+				k.issue.Key, now, minted, k.now, k.minted)
+		}
 	}
 }
 

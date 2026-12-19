@@ -23,13 +23,16 @@ event's time `t` and report `r` (`ValidReportAdvancesOn`; `ValidReportAdvances.a
 0. A `returnTo` below 0, before every other rule: the state as it was but for `lastEffect`, and one
    refusal 400 `INVALID_RETURN_TO`, unspent (doc.go: "Before every rule below, r.ReturnTo below 0 is
    refused 400 INVALID_RETURN_TO ... unspent, the state as it was").
-1. A retry of an applied report with the same body: no effect (R34 "a retry after a lost reply
-   cannot advance twice").
-2. A changed retry, or a write the runner reports `key_reused`: the work unchanged, the key not
-   spent, one refusal `HANDOFF_RETRY_CHANGED` (R34 "changed retry").
-3. A claim that serves no run: a merger's repeat of a completion its receipt says was taken has no
-   effect, any other is refused `HANDOFF_NO_RUN`, unspent (doc.go rule 3); a stale attempt (another
-   run of the issue): the work unchanged, the key spent, one refusal `HANDOFF_STALE_GENERATION`
+1. A report the step takes, from a state whose `applied` lacks its key, spends the key with its body. The runner's
+   `Spent` reads it (`corerun/workflowcore/workflowcore.go:206-210`), so a retry after a lost reply is answered
+   `Repeat` with no step and cannot advance twice (R34). The rule that answered a retry of an applied key inside the
+   step is gone: the runner never hands the step one (`Workflow.report`'s docstring).
+2. A report the step leaves unspent, from a state whose `applied` lacks its key, ends in its refusal: the route
+   answers that refusal (`AnswerOf`) and the same report is judged again. The changed retry and the writes
+   `key_reused` and `failed` are gone with rules 1 and 2 (INFRA-6532 (a), (b)).
+3. A claim that serves no run: a merger's repeat of a completion its receipt says was taken is refused 409
+   `HANDOFF_ALREADY_RECORDED` (INFRA-6532 (c)), any other 409 `HANDOFF_NO_RUN`, each unspent (doc.go rule 3); a stale
+   attempt (another run of the issue): the work unchanged, the key spent, one refusal `HANDOFF_STALE_GENERATION`
    (R34 "a stale attempt").
 4. Another author than the step's worker: the work unchanged, the key not spent, one refusal
    `HANDOFF_NOT_THE_STEPS_WORKER` (R34 "different author").
@@ -348,7 +351,7 @@ set_option maxHeartbeats 1000000 in
 theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) :
     report s t r = report.settleStep (afterTaken s t r) := by
   obtain ⟨hJ, hR⟩ := h
-  obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hJ.1.1.1.1
+  have f0 := Fresh.bools hJ.1.1.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
   obtain ⟨fw1, fw2⟩ := hJ.1.bools
   have fwk := OfTheWorker.bool hJ.1
@@ -364,7 +367,7 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, f1, f2, f3, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
+      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
     simp only [apply_ite Id.run, Id.run_pure, apply_ite report.settleStep]
   · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
     have hlf := RefusedLater.left hR hC
@@ -377,7 +380,7 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, f1, f2, f3, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk,
+      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk,
       hlf]
     done
 
@@ -407,7 +410,6 @@ def RefusedSpent (s : State) (r : Report) (code : String) (out : State × List E
 answers it names, with that rule's status and code, its key spent or not as the rule says (doc.go:402-404, "A refusal
 marked spent adds (r.Key, r.Body) to Applied ...; an unspent one does not"):
 
-- rule 2 (doc.go:431-432), the write "failed": 502 DISPATCH_WRITE_FAILED, unspent;
 - rule 4 (doc.go:442), the architect: 409 ACCEPTANCE_IS_SIGN_OFF, spent;
 - rules 5 and 6 (doc.go:443-445), r's scope no task of the state, or T passed: 409 HANDOFF_NOT_CURRENT_PHASE, spent;
 - rule 10 (doc.go:465-469), neither current nor left its phase: 409 HANDOFF_NOT_CURRENT_PHASE, spent;
@@ -419,7 +421,6 @@ marked spent adds (r.Key, r.Body) to Applied ...; an unspent one does not"):
   Body, else HANDOFF_REPORT_UNEXPECTED, unspent;
 - rule 16 (doc.go:516-517): 400 PLAN_RATING_REQUIRED where r ends the retro, else PLAN_RATING_UNEXPECTED, unspent. -/
 def InvalidOutcome (s : State) (r : Report) (out : State × List Effect) : Prop :=
-  (r.write = WriteFailed → Refused s 502 "DISPATCH_WRITE_FAILED" out) ∧
   (Serves s r → r.role = Architect → RefusedSpent s r "ACCEPTANCE_IS_SIGN_OFF" out) ∧
   (Serves s r → r.role ≠ Architect → (taskIndex s.tasks (scopeTask s r)).2 = false →
     RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
@@ -1161,10 +1162,49 @@ theorem clause0 {s : State} {t : Core.Time} {r : Report} (h : InvalidReturnTo r)
   rw [report_invalidReturnTo h]
   exact refused_refuse s t _ _ _
 
-theorem clause2 {s : State} {t : Core.Time} {r : Report} (h : ChangedRetry s r) :
-    Refused s 409 "HANDOFF_RETRY_CHANGED" (report s t r) := by
-  rw [report_changedRetry h]
-  exact refused_refuse s t _ _ _
+/-- A refusal ends its effects. -/
+theorem refuse_last (st : Stepping) (status : Int64) (code words : String) :
+    ∃ l f, (refuse st status code words).2 = l ++ [f] ∧ f.kind = EffectRefuse :=
+  ⟨_, _, rfl, rfl⟩
+
+/-- Clause 1: a report the step takes, from a state whose `applied` lacks its key, spends the key with its body. -/
+theorem clause_spends {s : State} {t : Core.Time} {r : Report} (h : Taken s r)
+    (hA : (appliedOf s.applied r.key).2 = false) :
+    (appliedOf (report s t r).1.applied r.key).2 = true ∧
+      (appliedOf (report s t r).1.applied r.key).1.report = r.body := by
+  have ha : (report s t r).1.applied = putApplied s.applied { key := r.key, report := r.body } :=
+    taken_applied (e := NewReport t r) h rfl
+  rw [ha, appliedOf_putApplied hA]
+  exact ⟨rfl, rfl⟩
+
+/-- Clause 2: a report the step leaves unspent, from a state whose `applied` lacks its key, ends in its refusal, which
+the route's `AnswerOf` reads (INFRA-6532 (c): it infers no answer from an empty unspent result). -/
+theorem clause_unspent {s : State} {t : Core.Time} {r : Report} (hA : (appliedOf s.applied r.key).2 = false)
+    (hu : (appliedOf (report s t r).1.applied r.key).2 = false) :
+    ∃ l f, (report s t r).2 = l ++ [f] ∧ f.kind = EffectRefuse := by
+  rcases report_cases s r with h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  · rw [report_invalidReturnTo h]; exact refuse_last _ _ _ _
+  · rw [report_noRun h]
+    obtain ⟨code, w, h1⟩ :=
+      servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
+    rw [h1]; exact refuse_last _ _ _ _
+  · obtain ⟨w, hw⟩ := report_stale (t := t) h
+    rw [hw]; exact refuse_last _ _ _ _
+  · obtain ⟨code, w, hw⟩ := report_noTask (t := t) h
+    rw [hw]; exact refuse_last _ _ _ _
+  · obtain ⟨w, hw⟩ := report_author (t := t) h
+    rw [hw]; exact refuse_last _ _ _ _
+  · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
+    rw [hw]; exact refuse_last _ _ _ _
+  · obtain ⟨w, hw⟩ := report_behind (t := t) h
+    rw [hw]; exact refuse_last _ _ _ _
+  · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+    · rw [hw]; exact refuse_last _ _ _ _
+    · rw [hw]; exact refuse_last _ _ _ _
+  · have ha : (report s t r).1.applied = putApplied s.applied { key := r.key, report := r.body } :=
+      taken_applied (e := NewReport t r) h rfl
+    rw [ha, appliedOf_putApplied hA] at hu
+    simp at hu
 
 theorem recoversByReceipt_iff {s : State} {r : Report} (h : NoRun s r) :
     recoversByReceipt s r = true ↔ RepeatsReceipt s r := by
@@ -1172,11 +1212,13 @@ theorem recoversByReceipt_iff {s : State} {r : Report} (h : NoRun s r) :
   simp only [recoversByReceipt, RepeatsReceipt, h0, hf, beq_self_eq_true, Bool.true_and, Bool.and_eq_true,
     beq_iff_eq, bne_iff_ne, and_assoc, true_and]
 
+/-- Clause 3, a merger's repeat its receipt holds: refused 409 `HANDOFF_ALREADY_RECORDED`, unspent (INFRA-6532 (c)). -/
 theorem clause3_repeats {s : State} {t : Core.Time} {r : Report} (h : NoRun s r) (hr : RepeatsReceipt s r) :
-    report s t r = (s, []) := by
+    Refused s 409 "HANDOFF_ALREADY_RECORDED" (report s t r) := by
   rw [report_noRun h]
   unfold servesNoRun
   simp only [(recoversByReceipt_iff h).mpr hr, ↓reduceIte, Id.run_pure]
+  exact refused_refuse s t _ _ _
 
 theorem clause3_noRun {s : State} {t : Core.Time} {r : Report} (h : NoRun s r) (hr : ¬ RepeatsReceipt s r) :
     Refused s 409 "HANDOFF_NO_RUN" (report s t r) := by
@@ -1235,7 +1277,7 @@ theorem clause5b {s : State} {t : Core.Time} {r : Report} (h : StaleEntryBehind 
 theorem clause_fenced {s : State} {t : Core.Time} {r : Report} (h : Fenced s r) :
     RefusedSpent s r "HANDOFF_HEAD_MERGED_FORWARD" (report s t r) := by
   obtain ⟨hJ, hc, hl, hRet, hF⟩ := h
-  obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hJ.1.1.1.1
+  have f0 := Fresh.bools hJ.1.1.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
   have fwk := OfTheWorker.bool hJ.1
   simp only [Case.worker] at fwk
@@ -1247,7 +1289,7 @@ theorem clause_fenced {s : State} {t : Core.Time} {r : Report} (h : Fenced s r) 
   have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = true := by
     simpa only [ForwardFenced, fc] using hF
   have hrep : ∃ w, report s t r = refuseSpent { s, effects := [], «at» := t } r "HANDOFF_HEAD_MERGED_FORWARD" w := by
-    navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hl, hF']
+    navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl, hF']
     exact ⟨_, rfl⟩
   obtain ⟨w, hw'⟩ := hrep
   rw [hw']
@@ -1257,7 +1299,7 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
     Refused s 409 (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r)
       (Case.late s r)).2.1 (report s t r) := by
   obtain ⟨hJ, hcl, hl, hRet, hF, hAt⟩ := h
-  obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hJ.1.1.1.1
+  have f0 := Fresh.bools hJ.1.1.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
   have fwk := OfTheWorker.bool hJ.1
   simp only [Case.worker] at fwk
@@ -1277,7 +1319,7 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
           (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1
         (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true
           (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.2 := by
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hl, hF',
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl, hF',
         hAt']
     rw [hrep]
     simp only [Case.late, fc, Bool.true_and]
@@ -1294,61 +1336,55 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
     have hrep : report s t r = refuse { s, effects := [], «at» := t } 409
         (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1
         (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.2 := by
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hlf, hl,
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf, hl,
         hF', hAt']
     rw [hrep]
     simp only [Case.late, fc, Bool.false_and]
     exact refused_refuse s t _ _ _
 
 /-- Clause 6 (clause 10 of the statement): an invalid report gets the refusal the first rule that answers it names. -/
-theorem clause6 {s : State} {t : Core.Time} {r : Report} (h : Invalid s r) : InvalidOutcome s r (report s t r) := by
-  refine ⟨fun hw => ?_, fun hS ha => ?_, fun hS ha hf => ?_, fun hS ha hf hp => ?_, fun hJ hc hlf => ?_,
+theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : InvalidOutcome s r (report s t r) := by
+  refine ⟨fun hS ha => ?_, fun hS ha hf => ?_, fun hS ha hf hp => ?_, fun hJ hc hlf => ?_,
     fun hJ hcl hl => ?_, fun hJ hcl hl hRet => ?_, fun hJ hcl hl hRet hF => ?_, fun hJ hcl hl hRet hF hAt => ?_,
     fun hJ hcl hl hRet hF hAt hB => ?_, fun hJ hcl hl hRet hF hAt hB hRat => ?_⟩
-  -- rule 2: the write failed
-  · rcases h with h | ⟨hS, -⟩ | ⟨hJ, -⟩
-    · rw [report_writeFailed h]
-      exact refused_refuse s t _ _ _
-    · exact absurd hw hS.1.2.2.2
-    · exact absurd hw hJ.1.1.1.1.2.2.2
   -- rule 4: the architect
-  · obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hS.1
-    navigate [↓ite_serves hS, f0, f1, f2, f3, beq_iff_eq.mpr ha]
+  · have f0 := Fresh.bools hS.1
+    navigate [↓ite_serves hS, f0, beq_iff_eq.mpr ha]
     exact refused_spent s t r _ _
   -- rule 5: r's scope no task of the state
-  · obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hS.1
-    navigate [↓ite_serves hS, f0, f1, f2, f3, beq_eq_false_iff_ne.mpr ha, hf]
+  · have f0 := Fresh.bools hS.1
+    navigate [↓ite_serves hS, f0, beq_eq_false_iff_ne.mpr ha, hf]
     exact refused_spent s t r _ _
   -- rule 6: T passed
-  · obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hS.1
-    navigate [↓ite_serves hS, f0, f1, f2, f3, beq_eq_false_iff_ne.mpr ha, hf, beq_iff_eq.mpr hp]
+  · have f0 := Fresh.bools hS.1
+    navigate [↓ite_serves hS, f0, beq_eq_false_iff_ne.mpr ha, hf, beq_iff_eq.mpr hp]
     exact refused_spent s t r _ _
   -- rule 10: neither current nor left its phase
-  · obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hJ.1.1.1.1
+  · have f0 := Fresh.bools hJ.1.1.1.1
     obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
     have fwk := OfTheWorker.bool hJ.1
     simp only [Case.worker] at fwk
     have fe := hJ.entry_bools
     have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
     have hl' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = false := Bool.eq_false_iff.mpr hlf
-    navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hl']
+    navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl']
     exact refused_spent s t r _ _
   -- rule 11: the tree lingers
-  · obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hJ.1.1.1.1
+  · have f0 := Fresh.bools hJ.1.1.1.1
     obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
     have fwk := OfTheWorker.bool hJ.1
     simp only [Case.worker] at fwk
     have fe := hJ.entry_bools
     by_cases hc : Current s r
     · have fc : Case.current s r = true := hc
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hl]
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl]
       exact refused_spent s t r _ _
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
       have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hcl.resolve_left hc
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hlf', hl]
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hl]
       exact refused_spent s t r _ _
   -- rule 13: the return refused
-  · obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hJ.1.1.1.1
+  · have f0 := Fresh.bools hJ.1.1.1.1
     obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
     have fwk := OfTheWorker.bool hJ.1
     simp only [Case.worker] at fwk
@@ -1358,14 +1394,14 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (h : Invalid s r) : Inv
     · have fc : Case.current s r = true := hc
       have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
       rw [hsite] at hw
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hl, hp, hw]
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl, hp, hw]
       exact refused_spent s t r _ _
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
       have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hcl.resolve_left hc
       have hsite : site s r = stepOfRole (Case.task s r) r.role := by
         simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
       rw [hsite] at hw
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hlf', hl, hp, hw]
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hl, hp, hw]
       exact refused_spent s t r _ _
   -- rule 14a: the merge forward's fence, which reads only a current report
   · by_cases hc : Current s r
@@ -1375,7 +1411,7 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (h : Invalid s r) : Inv
   -- rule 14c: the inputs the step attests
   · exact AttestRules.attestationOf_code _ _ _ _ _ _ _ ▸ clause_attestRefused ⟨hJ, hcl, hl, hRet, hF, hAt⟩
   -- rule 15: the report's body
-  · obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hJ.1.1.1.1
+  · have f0 := Fresh.bools hJ.1.1.1.1
     obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
     have fwk := OfTheWorker.bool hJ.1
     simp only [Case.worker] at fwk
@@ -1396,7 +1432,7 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (h : Invalid s r) : Inv
             r.body == "") = true := by
           rw [takes_bool.mpr hT]; simpa only [Bool.true_and, beq_iff_eq] using hb
         simp only [hT, ↓reduceIte]
-        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hl,
+        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl,
           hF', hAt', hb']
         exact refused_refuse s t _ _ _
       · have hb1 : ((handoffOf (Case.reported s r)).fst != "" && (handoffOf (Case.reported s r)).snd == r.role &&
@@ -1405,7 +1441,7 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (h : Invalid s r) : Inv
             r.body != "") = true := by
           rw [takes_false hT]; simpa only [Bool.not_false, Bool.true_and, bne_iff_ne] using hb
         simp only [hT, ↓reduceIte]
-        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hl,
+        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl,
           hF', hAt', hb1, hb2]
         exact refused_refuse s t _ _ _
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
@@ -1424,7 +1460,7 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (h : Invalid s r) : Inv
             r.body == "") = true := by
           rw [takes_bool.mpr hT]; simpa only [Bool.true_and, beq_iff_eq] using hb
         simp only [hT, ↓reduceIte]
-        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hlf', hl,
+        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl,
           hF', hAt', hb']
         exact refused_refuse s t _ _ _
       · have hb1 : ((handoffOf (Case.reported s r)).fst != "" && (handoffOf (Case.reported s r)).snd == r.role &&
@@ -1433,11 +1469,11 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (h : Invalid s r) : Inv
             r.body != "") = true := by
           rw [takes_false hT]; simpa only [Bool.not_false, Bool.true_and, bne_iff_ne] using hb
         simp only [hT, ↓reduceIte]
-        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hlf', hl,
+        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl,
           hF', hAt', hb1, hb2]
         exact refused_refuse s t _ _ _
   -- rule 16: the plan's rating
-  · obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hJ.1.1.1.1
+  · have f0 := Fresh.bools hJ.1.1.1.1
     obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
     have fwk := OfTheWorker.bool hJ.1
     simp only [Case.worker] at fwk
@@ -1462,7 +1498,7 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (h : Invalid s r) : Inv
           simp only [Bool.and_eq_true, beq_iff_eq] at hr
           exact hr.1.1
         simp only [hE, ↓reduceIte]
-        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hl,
+        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl,
           hF', hAt', hb1, hb2, hr]
         exact refused_refuse s t _ _ _
       · have hE : ¬ EndsRetro s r := by
@@ -1470,7 +1506,7 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (h : Invalid s r) : Inv
           simp only [Bool.and_eq_true, Bool.not_eq_true', beq_eq_false_iff_ne, bne_iff_ne] at hr2
           exact hr2.1 h.2
         simp only [hE, ↓reduceIte]
-        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hl,
+        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl,
           hF', hAt', hb1, hb2, hr1, hr2]
         exact refused_refuse s t _ _ _
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
@@ -1488,7 +1524,7 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (h : Invalid s r) : Inv
       have hrr := rating_bools hRat
       simp only [fc, Bool.true_and, Bool.false_and, Bool.not_false, Bool.false_eq_true, false_or, true_and] at hrr
       simp only [hE, ↓reduceIte]
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hlf', hl,
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl,
         hF', hAt', hb1, hb2, hrr]
       exact refused_refuse s t _ _ _
 
@@ -6029,16 +6065,13 @@ theorem Reach.al {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
 
 theorem report_numbered (s : State) (t : Core.Time) (r : Report) : Numbered s (report s t r) := by
   have h0 : Al s.lastEffect { s, effects := [], «at» := t } := al_init s t
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact numbered_refuse h0
-  · rw [report_appliedSame h]; simp [Numbered, chainOk]
-  · rw [report_changedRetry h]; exact numbered_refuse h0
-  · rw [report_writeFailed h]; exact numbered_refuse h0
   · rw [report_noRun h]
     unfold servesNoRun
     simp only [Id.run_pure, Id.run_bind]
     split
-    · simp [Numbered, chainOk]
+    · exact numbered_refuse h0
     · split
       · exact numbered_refuse h0
       · exact numbered_refuse h0
@@ -8009,9 +8042,11 @@ def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Tim
     let s' := out.1
     let effs := out.2
     (InvalidReturnTo r → Refused s 400 "INVALID_RETURN_TO" out) ∧
-    (AppliedSame s r → out = (s, [])) ∧
-    (ChangedRetry s r → Refused s 409 "HANDOFF_RETRY_CHANGED" out) ∧
-    (NoRun s r → RepeatsReceipt s r → out = (s, [])) ∧
+    (Taken s r → (appliedOf s.applied r.key).2 = false →
+      (appliedOf s'.applied r.key).2 = true ∧ (appliedOf s'.applied r.key).1.report = r.body) ∧
+    ((appliedOf s.applied r.key).2 = false → (appliedOf s'.applied r.key).2 = false →
+      ∃ l f, effs = l ++ [f] ∧ f.kind = EffectRefuse) ∧
+    (NoRun s r → RepeatsReceipt s r → Refused s 409 "HANDOFF_ALREADY_RECORDED" out) ∧
     (NoRun s r → ¬ RepeatsReceipt s r → Refused s 409 "HANDOFF_NO_RUN" out) ∧
     (StaleAttempt s r → RefusedSpent s r "HANDOFF_STALE_GENERATION" out) ∧
     (AnotherAuthor s r → Refused s 409 "HANDOFF_NOT_THE_STEPS_WORKER" out) ∧
@@ -8273,15 +8308,6 @@ theorem busy_review_entry :
 
 theorem valid_report_advances_coverage_0 : InvalidReturnTo { planner with returnTo := -1 } := by decide
 
-theorem valid_report_advances_coverage_1 :
-    AppliedSame { at_ 1 with applied := [{ key := planner.key, report := planner.body }] } planner := by
-  decide
-
-theorem valid_report_advances_coverage_2 :
-    ChangedRetry { at_ 1 with applied := [{ key := planner.key, report := "{\"other\":1}" }] } planner ∧
-    ChangedRetry (at_ 1) { planner with write := WriteKeyReused } := by
-  decide
-
 theorem valid_report_advances_coverage_3 :
     (NoRun { verifying with receipts := [{ claim := "m", commit := "h2", generation := 3, entry := 1 }] }
         { merger with serving := 0 } ∧
@@ -8290,6 +8316,23 @@ theorem valid_report_advances_coverage_3 :
     (NoRun (at_ 1) { planner with serving := 0 } ∧ ¬ RepeatsReceipt (at_ 1) { planner with serving := 0 }) ∧
     StaleAttempt (at_ 1) { planner with serving := 2 } ∧ StaleAttempt (at_ 1) { planner with generation := 4 } := by
   decide
+
+/-- The table case of rule 3's repeat (INFRA-6532 (c)): a merger's completion that serves no run (`serving` 0), at the
+receipt the merger's taken completion kept in this generation while its task stands in verifying, is refused 409
+`HANDOFF_ALREADY_RECORDED`, unspent: the state as it was but for the allocator, and the one refusal, its last effect,
+which the route's `AnswerOf` reads. Sent again it is refused the same way. -/
+theorem repeated_receipt_refused :
+    (step { verifying with receipts := [{ claim := "m", commit := "h2", generation := 3, entry := 1 }] }
+        (NewReport 300 { merger with serving := 0 })).1 =
+      { verifying with receipts := [{ claim := "m", commit := "h2", generation := 3, entry := 1 }],
+                       lastEffect := verifying.lastEffect + 1 } ∧
+    ((step { verifying with receipts := [{ claim := "m", commit := "h2", generation := 3, entry := 1 }] }
+        (NewReport 300 { merger with serving := 0 })).2.map (fun f => (f.kind, f.refuse.status, f.refuse.code))) =
+      [(EffectRefuse, 409, "HANDOFF_ALREADY_RECORDED")] ∧
+    ((step (step { verifying with receipts := [{ claim := "m", commit := "h2", generation := 3, entry := 1 }] }
+        (NewReport 300 { merger with serving := 0 })).1 (NewReport 400 { merger with serving := 0 })).2.map
+        (fun f => (f.kind, f.refuse.code))) = [(EffectRefuse, "HANDOFF_ALREADY_RECORDED")] := by
+  decide +kernel
 
 theorem valid_report_advances_coverage_4 : AnotherAuthor (at_ 1) { planner with claim := "q" } := by
   decide
@@ -8307,7 +8350,6 @@ theorem valid_report_advances_coverage_5b :
   decide
 
 theorem valid_report_advances_coverage_6 :
-    Invalid (at_ 1) { planner with write := WriteFailed } ∧
     Invalid (at_ 1) { planner with role := Architect } ∧
     Invalid (at_ 1) { planner with task := "z" } ∧
     Invalid { at_ 1 with tasks := (at_ 1).tasks.map ({ · with state := TaskPassed }) } planner ∧
@@ -8400,15 +8442,6 @@ theorem no_inputs_runs_its_step_again :
     ((step noInputs (NewReport 200 noInputsTester)).2.getD 3 default).step.result = ResultFailed ∧
     ((step noInputs (NewReport 200 noInputsTester)).2.getD 3 default).step.returnedTo = 1 := by
   decide +kernel
-
-/-- v-live-n3: a tester's pass moves its task on; the same report again, at any later time, changes nothing. -/
-theorem n3_applied_retry_changes_nothing :
-    (step (at_ 3) (NewReport 200 (tester VerdictPass))).1 ≠ at_ 3 ∧
-    step (step (at_ 3) (NewReport 200 (tester VerdictPass))).1 (NewReport 300 (tester VerdictPass)) =
-      ((step (at_ 3) (NewReport 200 (tester VerdictPass))).1, []) ∧
-    step (step (at_ 3) (NewReport 200 (tester VerdictPass))).1 (NewReport 400 (tester VerdictPass)) =
-      ((step (at_ 3) (NewReport 200 (tester VerdictPass))).1, []) := by
-  decide
 
 end Coverage
 
@@ -9214,7 +9247,7 @@ theorem valid_report_advances : ValidReportAdvances step := by
   intro s e he
   unfold ValidReportAdvancesOn
   simp only [step_report_eq he]
-  exact ⟨clause0, report_appliedSame, clause2, clause3_repeats, clause3_noRun, clause3_stale, clause4, clause5a,
+  exact ⟨clause0, clause_spends, clause_unspent, clause3_repeats, clause3_noRun, clause3_stale, clause4, clause5a,
     clause5b, clause6, clause_fenced,
     fun h => AttestRules.attestationOf_code _ _ _ _ _ _ _ ▸ clause_attestRefused h, clause7_any, clause8_any,
     clauseHeld_any, clauseStill_any,
@@ -9248,12 +9281,10 @@ theorem valid_report_advances : ValidReportAdvances step := by
 #guard_msgs in #print axioms waitAgent_agentWaiters
 /-- info: 'Workflow.valid_report_advances_coverage_0' depends on axioms: [propext] -/
 #guard_msgs in #print axioms valid_report_advances_coverage_0
-/-- info: 'Workflow.valid_report_advances_coverage_1' depends on axioms: [propext] -/
-#guard_msgs in #print axioms valid_report_advances_coverage_1
-/-- info: 'Workflow.valid_report_advances_coverage_2' depends on axioms: [propext] -/
-#guard_msgs in #print axioms valid_report_advances_coverage_2
 /-- info: 'Workflow.valid_report_advances_coverage_3' depends on axioms: [propext] -/
 #guard_msgs in #print axioms valid_report_advances_coverage_3
+/-- info: 'Workflow.repeated_receipt_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms repeated_receipt_refused
 /--
 info: 'Workflow.valid_report_advances_coverage_4' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
@@ -9318,10 +9349,10 @@ info: 'Workflow.valid_report_advances_coverage_8' depends on axioms: [propext, C
 #guard_msgs in #print axioms returns_from
 /-- info: 'Workflow.clause8' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms clause8
-/--
-info: 'Workflow.n3_applied_retry_changes_nothing' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms n3_applied_retry_changes_nothing
+/-- info: 'Workflow.clause_spends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms clause_spends
+/-- info: 'Workflow.clause_unspent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms clause_unspent
 /--
 info: 'Workflow.valid_report_advances_coverage_9' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
@@ -9635,9 +9666,8 @@ def RefusedLater : Prop :=
   ¬ Current s r ∧ ¬ Left s r ∨ s.lingers = true ∨ ReturnRefused s r ∨ ForwardFenced s r ∨
   AttestationRefused s r ∨ BodyMismatch s r ∨ RatingMismatch s r
 
-/-- An invalid report: the write failed (rule 2), rules 4 to 6, or, past rule 8, rules 10 to 16. -/
+/-- An invalid report: rules 4 to 6, or, past rule 8, rules 10 to 16. -/
 def Invalid : Prop :=
-  0 ≤ r.returnTo ∧ (appliedOf s.applied r.key).2 = false ∧ r.write ≠ WriteKeyReused ∧ r.write = WriteFailed ∨
   Serves s r ∧ (r.role = Architect ∨ ¬ Found s r ∨ (task s r).state = TaskPassed) ∨
   Judged s r ∧ RefusedLater s r
 
@@ -9780,7 +9810,6 @@ def DeferredRound : Prop :=
 
 /-- Clause 10's outcome (`Workflow.InvalidOutcome`), its cases read from doc.go. -/
 def InvalidOutcome (out : State × List Effect) : Prop :=
-  (r.write = WriteFailed → Refused s 502 "DISPATCH_WRITE_FAILED" out) ∧
   (Serves s r → r.role = Architect → RefusedSpent s r "ACCEPTANCE_IS_SIGN_OFF" out) ∧
   (Serves s r → r.role ≠ Architect → ¬ Found s r → RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
   (Serves s r → r.role ≠ Architect → Found s r → (task s r).state = TaskPassed →
@@ -9853,9 +9882,11 @@ def ValidReportAdvancesRuleWithOn (S : Stepping → State × List Effect → Pro
     let s' := out.1
     let effs := out.2
     (InvalidReturnTo r → Refused s 400 "INVALID_RETURN_TO" out) ∧
-    (AppliedSame s r → out = (s, [])) ∧
-    (ChangedRetry s r → Refused s 409 "HANDOFF_RETRY_CHANGED" out) ∧
-    (ReportRule.NoRun s r → ReportRule.RepeatsReceipt s r → out = (s, [])) ∧
+    (ReportRule.Taken s r → (appliedOf s.applied r.key).2 = false →
+      (appliedOf s'.applied r.key).2 = true ∧ (appliedOf s'.applied r.key).1.report = r.body) ∧
+    ((appliedOf s.applied r.key).2 = false → (appliedOf s'.applied r.key).2 = false →
+      ∃ l f, effs = l ++ [f] ∧ f.kind = EffectRefuse) ∧
+    (ReportRule.NoRun s r → ReportRule.RepeatsReceipt s r → Refused s 409 "HANDOFF_ALREADY_RECORDED" out) ∧
     (ReportRule.NoRun s r → ¬ ReportRule.RepeatsReceipt s r → Refused s 409 "HANDOFF_NO_RUN" out) ∧
     (StaleAttempt s r → RefusedSpent s r "HANDOFF_STALE_GENERATION" out) ∧
     (ReportRule.AnotherAuthor s r → Refused s 409 "HANDOFF_NOT_THE_STEPS_WORKER" out) ∧
