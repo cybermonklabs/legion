@@ -1206,7 +1206,7 @@ const publishCatchUpTimeout = 10 * time.Second
 // instance whose load began after the commit (loadedSince). The load under way at the commit
 // can have read the store before the write, so a wait for it that gives up fails the room.
 func (s *Service) catchUpBeforePublish(write *liveWrite) error {
-	if len(write.versions) == 0 {
+	if len(write.versions) == 0 || s.skipPublishCatchUp {
 		return nil
 	}
 	ctx, cancel := s.clock.WithTimeout(context.Background(), publishCatchUpTimeout)

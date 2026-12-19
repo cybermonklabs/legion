@@ -381,6 +381,11 @@ type Service struct {
 	// pause armed there (PauseAfterCommit) and before the publish releases the fork. Nil outside
 	// tests; tests use it to read the write and its room as the publish finds them.
 	beforePublish func(write *liveWrite)
+	// skipPublishCatchUp, set, has a committed write's publish send the room's peers the write
+	// without first catching the room up to the version before the write's first
+	// (catchUpBeforePublish). False outside tests; tests set it to record what a room's browser
+	// receives, and what a publish costs, without that catch-up.
+	skipPublishCatchUp bool
 	// afterSettleAuthorsTake runs after a settlement has bounded the in-flight credits it lists
 	// and before it reads the tree it will version. Nil outside tests; tests use it to edit the
 	// room in that window.
