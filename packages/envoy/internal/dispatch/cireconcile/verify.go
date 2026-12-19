@@ -493,17 +493,39 @@ func verifyHeadKey(head contracts.CIHead) string {
 // give up on (verifyFailure). stopped says a rate limit or the pass's own end stopped the read,
 // which is no failure of the head's, and goOn then whether the pass goes on to the next request: a
 // limit on one installation's budget costs that installation's heads alone, and a limit on the
-// App's ends the pass. changed says the gate refused the writes (Verify), and standing is what the
-// rows said under the lock. pull is the head as a complete read reached it, with the token and
-// scope of its installation, for a named-pull read of its pull request (retireObsolete).
+// App's ends the pass. stop is the limit that stopped it, nil where the pass's end did, for the
+// caller to hold the head until the limit ends (holdUntil). changed says the gate refused the
+// writes (Verify), and standing is what the rows said under the lock. pull is the head as a
+// complete read reached it, with the token and scope of its installation, for a named-pull read of
+// its pull request (retireObsolete).
 type requestedRead struct {
 	what     string
 	err      error
 	stopped  bool
 	goOn     bool
+	stop     *stop
 	changed  bool
 	standing headStanding
 	pull     pullHead
+}
+
+// stoppedAt is the requestedRead of a read the rate limit at stopped.
+func stoppedAt(at *stop) requestedRead {
+	return requestedRead{stopped: true, goOn: at.scope != githubapp.AppScope, stop: at}
+}
+
+// holdUntil is when a head whose read the limit at stopped is read again: when the limit ends,
+// for a limit on the installation's budget or on one of its windows, and never by this rule (the
+// zero time) for none or for a limit on the App's, which ends the pass and which the check before
+// every read (limited) sees. The check before a read reads only the App's and the installation's
+// own rows, and a whole read sends the head's check runs before its check suites and statuses
+// (readWhole), so a head a window's hold stopped would otherwise be read again at every pass
+// inside the hold, its first pages sent on another window and thrown away.
+func holdUntil(at *stop) time.Time {
+	if at == nil || at.scope == githubapp.AppScope {
+		return time.Time{}
+	}
+	return at.until
 }
 
 // readRequested reads the head a request names from GitHub whole (readWhole) and records what it
@@ -514,14 +536,14 @@ type requestedRead struct {
 func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head contracts.CIHead, created time.Time, before *headStanding, c *counts, answered func(headAnswer)) requestedRead {
 	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, head.Owner, head.Repo)
 	if at := r.stopAt(err, githubapp.AppScope); at != nil {
-		return requestedRead{stopped: true, goOn: at.scope != githubapp.AppScope}
+		return stoppedAt(at)
 	}
 	if err != nil {
 		return requestedRead{what: "no token for the repository", err: err}
 	}
 	scope := r.GitHub.TokenScope(token)
 	if at := r.limited(ctx, scopes(scope)...); at != nil {
-		return requestedRead{stopped: true, goOn: at.scope != githubapp.AppScope}
+		return stoppedAt(at)
 	}
 	pull := pullHead{token: token, scope: scope, owner: head.Owner, repo: head.Repo, number: head.Number, sha: head.SHA, statuses: statuses}
 	// The count is the caller's own: the pass's pace and its line are no part of it, and an
@@ -529,7 +551,7 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 	answer, err := r.readWhole(ctx, pull, c)
 	if err != nil {
 		if at := r.stopAt(err, scope); at != nil {
-			return requestedRead{stopped: true, goOn: at.scope != githubapp.AppScope}
+			return stoppedAt(at)
 		}
 		if ctx.Err() != nil {
 			return requestedRead{stopped: true}
@@ -697,6 +719,13 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		_, unanswered = writer.MarkVerified(ctx, head, request.Revision, request.Stream)
 	})
 	if requested.stopped {
+		if until := holdUntil(requested.stop); !until.IsZero() {
+			// A limit is no failure of the head: it is read again once the limit ends, or at once
+			// when its request is written again (the check above).
+			failed.episode, failed.revision, failed.at = request.Episode, request.Revision, now
+			failed.failures, failed.retryAt = 0, until
+			remember(&r.verifyFailed, key, failed)
+		}
 		return requested.goOn, true
 	}
 	if requested.err != nil {
@@ -1013,6 +1042,10 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 	read := r.readRequested(ctx, writer, head, request.Created, &standing, &c, nil)
 	r.readRequestCalls.Add(int64(c.restRequests))
 	if read.stopped {
+		if until := holdUntil(read.stop); !until.IsZero() {
+			// A limit is no failure of the head: it is read again once the limit ends.
+			remember(&r.readFailed, key, verifyFailure{revision: request.Revision, at: now, retryAt: until})
+		}
 		return read.goOn
 	}
 	if read.err != nil {

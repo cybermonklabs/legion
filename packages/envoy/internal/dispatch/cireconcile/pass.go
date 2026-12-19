@@ -893,6 +893,9 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	if err != nil {
 		if at := r.stopAt(err, scope); at != nil {
 			r.leftUnstamped(ctx, writer, head)
+			if until := holdUntil(at); !until.IsZero() {
+				r.headHeld(head, r.clock(), until)
+			}
 			return at
 		}
 		if !r.cutShort(ctx, c) {
