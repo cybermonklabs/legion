@@ -315,6 +315,9 @@ func (g *StatementGate) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data pg
 // holds with WaitForRunningQueuedBehind.
 type RunningStatements struct {
 	matches func(sql string, args []any) bool
+	// call is whether r names the statements sent under a context its Within marked
+	// (NewRunningCall), whatever their SQL, rather than the ones matches answers true for.
+	call    bool
 	mu      sync.Mutex
 	running map[uint32]int
 }
@@ -364,7 +367,7 @@ func (r *RunningStatements) end(ctx context.Context) {
 }
 
 func (r *RunningStatements) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if !r.matches(data.SQL, data.Args) {
+	if !r.counts(ctx, data.SQL, data.Args) {
 		return ctx
 	}
 	return r.start(ctx, conn)
@@ -376,7 +379,7 @@ func (r *RunningStatements) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pg
 
 func (r *RunningStatements) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	if data.Batch == nil || !slices.ContainsFunc(data.Batch.QueuedQueries, func(queued *pgx.QueuedQuery) bool {
-		return r.matches(queued.SQL, queued.Arguments)
+		return r.counts(ctx, queued.SQL, queued.Arguments)
 	}) {
 		return ctx
 	}
@@ -394,4 +397,32 @@ func (r *RunningStatements) Backends() []uint32 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Sorted(maps.Keys(r.running))
+}
+
+// NewRunningCall is a RunningStatements on every statement sent under a context its Within
+// marked: the context a test hands the call under test, and that call alone, so a statement
+// another call sends on the same pool - a service's own work the test cannot keep off its pool,
+// a settlement or a room's appends - is never named for it. pgx hands a tracer the context each
+// statement and each batch is sent with, and a context the call derives from the one it was
+// handed keeps the mark, so a transaction the call begins, a batch it sends and a statement it
+// sends on a pool opened from the traced pool's configuration are each named while they run.
+func NewRunningCall() *RunningStatements {
+	return &RunningStatements{call: true, running: map[uint32]int{}}
+}
+
+// within marks the context of the call a RunningStatements of NewRunningCall names.
+type within struct{ r *RunningStatements }
+
+// Within is ctx marked as the context of the call under test that r, a RunningStatements of
+// NewRunningCall, names the backends of.
+func (r *RunningStatements) Within(ctx context.Context) context.Context {
+	return context.WithValue(ctx, within{r}, true)
+}
+
+// counts reports whether r names the statement sql, sent with args under ctx.
+func (r *RunningStatements) counts(ctx context.Context, sql string, args []any) bool {
+	if r.call {
+		return ctx.Value(within{r}) != nil
+	}
+	return r.matches(sql, args)
 }

@@ -230,8 +230,10 @@ func TestQueuedBrowserUpdatesOfOneRoomCommitInOneTransactionOffTheSharedPool(t *
 	for keystroke := range queued {
 		typeInRoom(t, service, artifactID, 1, alice, appendBlocks(t, fmt.Sprintf("Keystroke %d.\n", keystroke)))
 	}
+	// The room's own append, on a connection of its room-appends pool, which nothing but a room's
+	// batch of browser updates uses (roomLockWaitedOn).
 	waitFor(t, roomWait(t), "the room's first append to wait for the document's lock", func() bool {
-		return waitingAdvisoryLocks(t, observer) > 0
+		return roomLockWaitedOn(t, observer, artifactID, service.store.Pool.RoomAppends)
 	})
 	unlock()
 	waitFor(t, roomWait(t), "every queued update to be stored", func() bool {
@@ -328,7 +330,7 @@ func storeCreditedUpdates(t *testing.T, service *Service, observer *store.Store,
 	}
 	if together {
 		waitFor(t, roomWait(t), "the room's first append to wait for the document's lock", func() bool {
-			return waitingAdvisoryLocks(t, observer) > 0
+			return roomLockWaitedOn(t, observer, artifactID, service.store.Pool.RoomAppends)
 		})
 		unlock()
 		waitForLandedAppends(t, service, artifactID)

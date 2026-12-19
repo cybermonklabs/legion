@@ -696,11 +696,17 @@ func TestEditNoticeSweepOfTwoServicesSendsEachNoticeOnce(t *testing.T) {
 // settlement is held after its version write, holding the owner's lock, while a sweep starts on
 // the document's due notice; once the settlement goes on, it moves the notice on and commits, and
 // the sweep finds nothing due. Once the quiet time passes, one notice covers both people's
-// versions, so each person's version is in exactly one sent notice's range.
+// versions, so each person's version is in exactly one sent notice's range. The sweep is read
+// waiting by its own backend: it runs on the service's traced pool under a context
+// storetest.NewRunningCall marks (waitForHeldOwnerLock), so another session queued on the owner's
+// lock does not pass for it.
 func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)
-	service, artifactID := newTestServiceTo(t, logger)
+	sweeping := storetest.NewRunningCall()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	service := newTestServiceOnTo(t, storetest.TracedStore(t, database, sweeping), logger)
 	service.settle = time.Hour
 	service.editNoticeQuiet = 500 * time.Millisecond
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
@@ -725,25 +731,11 @@ func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 		}
 		held = true
 		go func() {
-			sent, err := service.sendDueEditNotices(poolguard.WithTransactionTracking(context.Background()))
+			sent, err := service.sendDueEditNotices(sweeping.Within(poolguard.WithTransactionTracking(context.Background())))
 			swept <- sweepResult{sent, err}
 		}()
-		deadline := time.Now().Add(10 * time.Second)
-		for {
-			waiting, err := storetest.CountLockWaits(context.Background(), service.store, "%as owner_lock%")
-			if err != nil {
-				t.Errorf("count the sweep's lock waits: %v", err)
-				return nil
-			}
-			if waiting > 0 {
-				return nil
-			}
-			if time.Now().After(deadline) {
-				t.Error("the sweep never waited on the document owner's lock the settlement holds")
-				return nil
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
+		waitForHeldOwnerLock(t, service, sweeping, store.IssueOwner("DOC-1"), swept)
+		return nil
 	}
 	settleCurrentGeneration(t, service, artifactID)
 	service.afterSettleVersionWrite = nil

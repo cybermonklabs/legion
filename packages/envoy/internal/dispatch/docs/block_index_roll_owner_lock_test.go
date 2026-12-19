@@ -24,10 +24,12 @@ import (
 // give one (refs.CommentsNamingNoNode, refs.CommentWrite's Queue), so its row names its node while
 // its comment.created is still unread. The test then holds the owner lock of the comment's issue,
 // CORE-1, and runs the tick's read: it must answer, having read that event and written no comment,
-// with no backend waiting on an owner lock.
+// with its own backend - the one its context, which the test marks, names
+// (storetest.NewRunningCall) - never queued behind that lock.
 func TestATickLocksNoOwnerOfACommentThatNamesANode(t *testing.T) {
 	t.Parallel()
-	database, service := blockIndexService(t)
+	reading := storetest.NewRunningCall()
+	database, service := blockIndexServiceTracedBy(t, reading)
 	ctx := context.Background()
 
 	// This build's first tick that reads a proven horizon starts the build's cursor at it, so the
@@ -66,7 +68,7 @@ func TestATickLocksNoOwnerOfACommentThatNamesANode(t *testing.T) {
 	answered := make(chan answer, 1)
 	go func() {
 		var tick BlockIndexTick
-		_, _, err := service.readEventsAfterCursor(ctx, &tick)
+		_, _, err := service.readEventsAfterCursor(reading.Within(ctx), &tick)
 		answered <- answer{tick, err}
 	}()
 	deadline := time.Now().Add(time.Minute)
@@ -83,13 +85,17 @@ func TestATickLocksNoOwnerOfACommentThatNamesANode(t *testing.T) {
 			return
 		default:
 		}
-		if waiting, _ := storetest.OwnerLockWaiters(t, database); waiting > 0 {
+		pid, waiting, err := storetest.RunningQueuedBehind(ctx, holder, reading)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatalf("release issue CORE-1's owner lock: %v", err)
 			}
 			got := <-answered
-			t.Fatalf("the tick waited on an owner lock while this test held issue CORE-1's, whose one comment the events after the cursor name already names its node (once released it read %d event(s), gave %d comment(s) their nodes, error %v): it locks the owner of a comment it has nothing to write",
-				got.tick.Events, got.tick.Comments, got.err)
+			t.Fatalf("the tick's backend %d waited on an owner lock while this test held issue CORE-1's, whose one comment the events after the cursor name already names its node (once released it read %d event(s), gave %d comment(s) their nodes, error %v): it locks the owner of a comment it has nothing to write",
+				pid, got.tick.Events, got.tick.Comments, got.err)
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("the tick's read of the events after its build's cursor neither answered nor waited on an owner lock within a minute")

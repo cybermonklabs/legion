@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -719,10 +720,11 @@ func TestTheReconciliationWritesNothingForADocumentRetiredBetweenItsReadAndItsRe
 // MarkStaleExcerpts' walk selects a document it would mark, and the document is retired after that
 // walk and before the walk's batch holds the document owner's lock: the test holds that lock in a
 // transaction of its own (lockArtifactOwner), runs MarkStaleExcerpts until its batch waits on the
-// lock (waitForHeldOwnerLock), which a batch takes only for the documents its walk listed, then
-// retires the document in that transaction (RetireDocument) and commits. The walk's listing does
-// not decide whether the document is retired: the batch's statement reads the retirement again
-// under the lock (markStaleDocumentStatement) and writes nothing for it.
+// lock (waitForHeldOwnerLock, on the marking's own backend: the call runs on a traced pool under a
+// context storetest.NewRunningCall marks), which a batch takes only for the documents its walk
+// listed, then retires the document in that transaction (RetireDocument) and commits. The walk's
+// listing does not decide whether the document is retired: the batch's statement reads the
+// retirement again under the lock (markStaleDocumentStatement) and writes nothing for it.
 //
 // The document cites three issues in version 1, a paragraph each, indexed with each mention's
 // excerpt recorded, stamped 1, and its freshness 1; a version 2 is then written with no record, as
@@ -773,11 +775,13 @@ func TestTheMarkingWritesNothingForADocumentRetiredBetweenItsWalkAndItsOwnerLock
 		err  error
 	}
 	marked := make(chan marking, 1)
+	markingCall := storetest.NewRunningCall()
+	traced := storetest.TracedStore(t, database, markingCall)
 	go func() {
-		owed, err := refs.MarkStaleExcerpts(ctx, database.Pool)
+		owed, err := refs.MarkStaleExcerpts(markingCall.Within(ctx), traced.Pool)
 		marked <- marking{owed: owed, err: err}
 	}()
-	waitForHeldOwnerLock(t, writer, store.IssueOwner(*owner.IssueKey), marked)
+	waitForHeldOwnerLock(t, writer, markingCall, store.IssueOwner(*owner.IssueKey), marked)
 	if _, err := RetireDocument(ctx, hold, document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 		t.Fatalf("retire the document: %v", err)
 	}
