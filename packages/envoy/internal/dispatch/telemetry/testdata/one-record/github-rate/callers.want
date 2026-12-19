@@ -10,7 +10,7 @@ github-rate.broker.envoy-broker.envoy-broker-5d8c9-zt2wq/1.1797573600000000000.n
 github-rate.broker.envoy-broker.envoy-broker-5d8c9-zt2wq/1.1797573600000000000.none.broker.271	broker_app_ops	0	
 github-rate.broker.envoy-broker.envoy-broker-5d8c9-zt2wq/1.1797573600000000000.none.broker.271	broker_installations	0	
 github-rate.broker.envoy-broker.envoy-broker-5d8c9-zt2wq/1.1797573600000000000.none.broker.271	broker_mint	0	
-github-rate.dispatch.dispatch-60a4923.dispatch-60a4923-7d9f8c6b5-x2x9q/1.1797642123456000000.installation.171974194.157	ci_reconcile	2	core/2xx 41, core/304 7
+github-rate.dispatch.dispatch-60a4923.dispatch-60a4923-7d9f8c6b5-x2x9q/1.1797642123456000000.installation.171974194.157	ci_reconcile	3	core/2xx 41, core/304 7, core/refused 3
 github-rate.dispatch.dispatch-60a4923.dispatch-60a4923-7d9f8c6b5-x2x9q/1.1797642123456000000.installation.171974194.157	ci_workflow_file	1	graphql/2xx 9
 github-rate.dispatch.dispatch-60a4923.dispatch-60a4923-7d9f8c6b5-x2x9q/1.1797642123456000000.installation.171974194.157	lane_repair_body_omitted	0	
 github-rate.dispatch.dispatch.dispatch-6b9f7c-q8m3z/1.1797587950500000000.installation.171974194.1	api	1	core/2xx 7
