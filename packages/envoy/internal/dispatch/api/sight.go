@@ -631,12 +631,14 @@ func (s *server) holdUntilPrivate(what string, viewerOf func(*http.Request) (*ht
 // behind it reads the viewer r carries (roomReadBy, viewerAt), so an upgrade resolves its viewer
 // once. A sign-in it cannot read, or that names nobody, is a signInFailure, which the document
 // socket refuses as its service refuses a sign-in that does not resolve (refuseDocumentSocket).
-// resolved is false for a server with no Identity or no store.
+// Its read of the sign-in is a span of the upgrade's authentication time under the credential it
+// reads (TimeSignIn), so an upgrade the gate refuses is observed too, once its request ends
+// (timeAuth). resolved is false for a server with no Identity or no store.
 func (s *server) browserViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
 	if s.deps.Identity == nil || s.deps.Store == nil {
 		return r, model.Viewer{}, false, nil
 	}
-	login, err := s.deps.Identity.Login(r)
+	login, err := TimeSignIn(s.deps.Identity, r)
 	if err != nil {
 		return r, model.Viewer{}, false, signInFailure{err: err}
 	}

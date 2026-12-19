@@ -437,6 +437,28 @@ func TestASocketUpgradeIsTimedOnceAndItsChecksAreNot(t *testing.T) {
 	}
 }
 
+// A document socket's upgrade the sight gate refuses is observed once too, under the credential
+// it presents: a cookie whose signature does not open is refused 401 by the gate's read of the
+// sign-in (browserViewer), the upgrade's one resolution of its caller, which TimeSignIn times and
+// timeAuth observes as the request ends. The request is served on the API's mux, so it has ended
+// when the series is read.
+func TestARefusedDocumentSocketUpgradeIsTimedOnce(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	rig := newAuthSocketRig(t, 250*time.Millisecond, clocktest.New(time.Now()), registry)
+	rig.createSpec(t)
+
+	before := authCounts(t, registry)
+	request := httptest.NewRequest(http.MethodGet, "/ws/doc/"+rig.artifactID, nil)
+	request.Header.Set("Cookie", rig.cookie.Name+"="+rig.cookie.Value+"x")
+	refused := httptest.NewRecorder()
+	rig.api.ServeHTTP(refused, request)
+	if refused.Code != http.StatusUnauthorized {
+		t.Fatalf("the document socket's upgrade with a cookie that does not open = %d %s, want 401", refused.Code, refused.Body)
+	}
+	requireAuthMoved(t, "the refused document socket upgrade", before, authCounts(t, registry), map[authCredential]int64{authCookie: 1})
+}
+
 // A route that never resolves its caller spends no time on authentication and is not observed,
 // whatever its request carries: the API's and the block schema's indexes in both versions, asked
 // by a person the header names and by nobody.
