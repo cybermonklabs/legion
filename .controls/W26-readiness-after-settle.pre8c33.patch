@@ -1,0 +1,24 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1239,9 +1239,10 @@
+     fallenOutside.current = false;
+     startedFor.current = item;
+   }, [item]);
++  const readinessSettled = useSettledOnDocument(artifactId);
+   const readiness = useQuery({
+     ...decisionReadinessQuery(artifactId, blockId),
+-    enabled: decision !== undefined,
++    enabled: decision !== undefined && readinessSettled,
+   });
+   // An answer composed before a change of the block's facts is read again: until the item's early
+   // form has drawn on this visit, the column takes it as still out, so no footer is chosen and no
+--- a/packages/dispatch/web/src/features/inbox/inbox-open-timing.ts
++++ b/packages/dispatch/web/src/features/inbox/inbox-open-timing.ts
+@@ -342,7 +342,6 @@
+   ask: Pick<Ask, "issue_key"> & AskDecisionBlock
+ ): void {
+   if (ask.issue_key !== null) startPressRead(client, issueQuery(ask.issue_key));
+-  startPressRead(client, decisionReadinessQuery(ask.block_artifact.id, ask.block_id));
+ }
+ 
+ /** The key of the pressed thread's own read (`startInboxRowRead`); undefined for a question, whose

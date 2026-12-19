@@ -1,0 +1,12 @@
+--- a/packages/dispatch/web/src/features/refs/mermaid-diagrams.ts
++++ b/packages/dispatch/web/src/features/refs/mermaid-diagrams.ts
+@@ -267,7 +267,8 @@
+ function drawBlock(pre: HTMLPreElement, drawn: MermaidDrawing, key: string): void {
+   if ("unavailable" in drawn) return;
+   const document = pre.ownerDocument;
+-  const timing = pre.getAttribute("elementtiming");
++  const timing = null as string | null;
++  pre.removeAttribute("elementtiming");
+   const figure = document.createElement("figure");
+   figure.className = "dispatch-mermaid";
+   const details = document.createElement("details");

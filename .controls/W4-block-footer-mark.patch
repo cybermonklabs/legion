@@ -1,0 +1,10 @@
+--- a/packages/dispatch/web/src/features/doc/AskBlockFooter.tsx
++++ b/packages/dispatch/web/src/features/doc/AskBlockFooter.tsx
+@@ -120,7 +120,6 @@
+           <AskCard
+             ask={choice.ask}
+             frame="block"
+-            markRead
+             onAnswered={onAnswered}
+             owner={owner}
+             thread="collapsed"

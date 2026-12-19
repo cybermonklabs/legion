@@ -1,0 +1,11 @@
+--- a/packages/dispatch/scripts/inbox-open-causes.ts	2026-12-17 13:46:11.579821490 +0000
++++ b/packages/dispatch/scripts/inbox-open-causes.ts	2026-12-17 13:46:11.588821482 +0000
+@@ -169,7 +169,7 @@
+  *  press's own read starts up to this much after it (a few milliseconds in the gate records) and
+  *  never more than `START_TOLERANCE_MS` before it. */
+ const START_WINDOW_MS = 5;
+-const START_TOLERANCE_MS = 1;
++const START_TOLERANCE_MS = 0;
+ /** The open's bound, after which the report joins no access line to a press. */
+ const BOUND_MS = 15_000;
+ 
