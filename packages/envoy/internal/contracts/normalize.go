@@ -471,6 +471,20 @@ const LegionVerdictCheck = "legion-verdict"
 // window's own run, posted by the window's App, from the CI runs of the head.
 const MergeWindowCheck = "merge-window"
 
+// MergeBotCheck is the check run Dispatch's merge bot posts on a head (mergewindow.BotCheckRunName).
+// The listener's CI store names it too, to tell the bot's own run, posted by the bot's App, from
+// the CI runs of the head.
+const MergeBotCheck = "merge-bot"
+
+// SelfDependentCheck reports whether name is the merge bot's run (MergeBotCheck) or the merge
+// window's (MergeWindowCheck), which Dispatch posts about a head's CI, never as a part of it. A
+// Verification check cannot take either as its CI proof (docs.CICheckRule): the bot's run passes
+// only after the head's group passed, and a group takes only approved heads, so a reviewer who
+// waited for it would never approve. Names compare exactly, as GitHub's check runs are named.
+func SelfDependentCheck(name string) bool {
+	return name == MergeBotCheck || name == MergeWindowCheck
+}
+
 // ReviewerVerdict is what the shared rule says about one check run's name and the App that
 // created it, against the verdict App's id.
 type ReviewerVerdict int

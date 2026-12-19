@@ -15,6 +15,14 @@
     "updated_at": "2026-12-16T00:59:43Z",
     "head_repository": {
       "full_name": "cybermonklabs/legion"
+    },
+    "actor": {
+      "login": "sjawhar-agent[bot]",
+      "id": 329211056
+    },
+    "triggering_actor": {
+      "login": "sjawhar-agent[bot]",
+      "id": 329211056
     }
   },
   "latest_attempt": 1,

@@ -74,7 +74,7 @@ func TestStagingPushRunACancelledJobRunsTheGroupAgain(t *testing.T) {
 	r, d := pushStagingRig(t)
 	d.ended = map[int64]string{100: "failure"}
 	r.g.jobs[100] = append(pushRedJobs(), mergebot.RunJob{Name: "stopped sibling", HeadSHA: "sha", Status: "completed", Conclusion: "cancelled"})
-	file := []byte(`{"version":1,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[".github/workflows"],"packages":["","unrelated"],"targets":[{"label":"//unrelated:y_test","status":"FAILED","inputs":["unrelated/BUILD.bazel","unrelated/y.go"]}]}`)
+	file := []byte(`{"version":2,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[".github/workflows"],"packages":["","unrelated"],"targets":[{"label":"//unrelated:y_test","status":"FAILED","inputs":["unrelated/BUILD.bazel","unrelated/y.go"]}]}`)
 	r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(file), Cancelled: true}
 	r.g.jobs[200] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
 	r.step(t)

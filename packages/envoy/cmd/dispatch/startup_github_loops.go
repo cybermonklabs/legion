@@ -128,6 +128,12 @@ func (startup *startupState) startGitHubLoops() {
 	} else {
 		slog.Info("dispatch: CI reconcile off: it needs NATS and the GitHub App private key")
 	}
+	// mergeWindow holds no repository without the App's key, so a mode that writes is checked
+	// against the configured list, before the switch below would only log the window off.
+	if err := mergeBotNeedsAppKey(boot, appCfg); err != nil {
+		slog.Error("dispatch: start the merge bot", "error", err)
+		os.Exit(1)
+	}
 	switch {
 	case len(mergeWindow) > 0:
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), windowRecords, mergeWindow, slog.Default()).
@@ -149,11 +155,20 @@ func (startup *startupState) startGitHubLoops() {
 		// of the decision journal (merge_window_events), whose insert wakes the evaluator on
 		// mergewindow.MergeWindowChannel.
 		worker := appCtx.ConflictWorker()
-		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker)
+		// The bot's writes take the secrets broker's profiles, on the process's shared rate limits
+		// and count of calls to GitHub; a mode that writes refuses the start while a profile it
+		// needs is not served (openMergeBotWriter).
+		writer, err := openMergeBotWriter(ctx, boot, appCfg, mergeWindow, slog.Default(),
+			githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRateCounter(gitHubCalls))
+		if err != nil {
+			slog.Error("dispatch: open the merge bot's writer", "error", err)
+			os.Exit(1)
+		}
+		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker, writer)
 		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot, attributor, worker)
 		evaluator.Bot = mergebot.View{Bot: bot, Store: mergebotstore.New(database.Pool), Takes: new(mergebot.TakeCache)}
-		bot.QueueLease = func(ctx context.Context, pass func(context.Context) error) (bool, error) {
-			return evaluator.QueuePass(ctx, mergeWindowLeases, pass)
+		bot.WindowLease = func(ctx context.Context, pass func(context.Context) error) (bool, error) {
+			return evaluator.LeasedPass(ctx, mergeWindowLeases, pass)
 		}
 		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "queue_caps", boot.MergeWindowQueueCaps,
 			"merge_bot_modes", boot.MergeBotModes, "merge_bot_group_sizes", boot.MergeBotGroupSizes, "approval_check", approvalCheck.Name, "approval_app_id", approvalCheck.AppID,

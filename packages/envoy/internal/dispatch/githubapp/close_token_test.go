@@ -213,77 +213,73 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		"Ref": true, "RepositoryInstallation": true, "RequestDeadline": true, "SecondaryUntil": true,
 		"TokenScope": true, "UpdateCheckRunOutput": true,
 		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "CheckRunAnnotationMessages": true,
+		"AppID": true, "GitCommit": true, "SquashMergePullRequest": true, "MergePullRequestAsync": true, "MergeRequestStatus": true,
 	}
 	noActionsItems := func([]byte) (int, int, error) { return 0, 0, nil }
 	minting := []struct {
 		name               string
 		permission, access string
-		permissions        map[string]string // a scoped mint of several permissions
 		call               func(context.Context, *Client) error
 	}{
-		{"Token", "", "", nil, func(ctx context.Context, c *Client) error {
+		{"Token", "", "", func(ctx context.Context, c *Client) error {
 			_, err := c.Token(ctx, closeTestInstallationID)
 			return err
 		}},
-		{"RepositoryToken", "", "", nil, func(ctx context.Context, c *Client) error {
+		{"RepositoryToken", "", "", func(ctx context.Context, c *Client) error {
 			_, err := c.RepositoryToken(ctx, "acme", "web")
 			return err
 		}},
-		{"RepositoryTokenWithStatuses", "", "", nil, func(ctx context.Context, c *Client) error {
+		{"RepositoryTokenWithStatuses", "", "", func(ctx context.Context, c *Client) error {
 			_, _, err := c.RepositoryTokenWithStatuses(ctx, "acme", "web")
 			return err
 		}},
-		{"RepositoryPullRequestsToken", "pull_requests", "write", nil, func(ctx context.Context, c *Client) error {
+		{"RepositoryPullRequestsToken", "pull_requests", "write", func(ctx context.Context, c *Client) error {
 			_, _, err := c.RepositoryPullRequestsToken(ctx, "acme", "web")
 			return err
 		}},
-		{"RepositoryChecksToken", "checks", "write", nil, func(ctx context.Context, c *Client) error {
+		{"RepositoryChecksToken", "checks", "write", func(ctx context.Context, c *Client) error {
 			_, _, err := c.RepositoryChecksToken(ctx, "acme", "web")
 			return err
 		}},
-		{"RepositoryContentsToken", "contents", "read", nil, func(ctx context.Context, c *Client) error {
+		{"RepositoryContentsToken", "contents", "read", func(ctx context.Context, c *Client) error {
 			_, _, err := c.RepositoryContentsToken(ctx, "acme", "web")
 			return err
 		}},
-		{"RepositoryContentsWriteToken", "contents", "write", nil, func(ctx context.Context, c *Client) error {
+		{"RepositoryContentsWriteToken", "contents", "write", func(ctx context.Context, c *Client) error {
 			_, _, err := c.RepositoryContentsWriteToken(ctx, "acme", "web")
 			return err
 		}},
-		{"RepositoryQueueToken", "", "", map[string]string{"contents": "write", "pull_requests": "write"}, func(ctx context.Context, c *Client) error {
-			_, _, err := c.RepositoryQueueToken(ctx, "acme", "web")
-			return err
-		}},
-		{"CheckSource", "", "", nil, func(ctx context.Context, c *Client) error {
+		{"CheckSource", "", "", func(ctx context.Context, c *Client) error {
 			_, err := c.CheckSource(ctx, "acme", "web")
 			return err
 		}},
-		{"ListInstallationRepositoriesByID", "", "", nil, func(ctx context.Context, c *Client) error {
+		{"ListInstallationRepositoriesByID", "", "", func(ctx context.Context, c *Client) error {
 			_, err := c.ListInstallationRepositoriesByID(ctx, closeTestInstallationID)
 			return err
 		}},
-		{"ListWorkflowRuns", "", "", nil, func(ctx context.Context, c *Client) error {
+		{"ListWorkflowRuns", "", "", func(ctx context.Context, c *Client) error {
 			_, err := c.ListWorkflowRuns(ctx, "acme", "web", "ci.yaml", "", time.Time{}, time.Time{}, -1, nil, nil, noActionsItems)
 			return err
 		}},
-		{"ListWorkflowRunsAtHead", "", "", nil, func(ctx context.Context, c *Client) error {
+		{"ListWorkflowRunsAtHead", "", "", func(ctx context.Context, c *Client) error {
 			return c.ListWorkflowRunsAtHead(ctx, "acme", "web", "ci.yaml", "merge_group", "c0ffee", nil, noActionsItems)
 		}},
-		{"ListWorkflowRunJobs", "", "", nil, func(ctx context.Context, c *Client) error {
+		{"ListWorkflowRunJobs", "", "", func(ctx context.Context, c *Client) error {
 			return c.ListWorkflowRunJobs(ctx, "acme", "web", 5, 100, nil, noActionsItems)
 		}},
-		{"ListWorkflowRunAttemptJobs", "", "", nil, func(ctx context.Context, c *Client) error {
+		{"ListWorkflowRunAttemptJobs", "", "", func(ctx context.Context, c *Client) error {
 			return c.ListWorkflowRunAttemptJobs(ctx, "acme", "web", 5, 1, 100, nil, noActionsItems)
 		}},
-		{"ListWorkflowRunArtifacts", "", "", nil, func(ctx context.Context, c *Client) error {
+		{"ListWorkflowRunArtifacts", "", "", func(ctx context.Context, c *Client) error {
 			return c.ListWorkflowRunArtifacts(ctx, "acme", "web", 5, "", 100, nil, noActionsItems)
 		}},
-		{"ListRepositoryArtifacts", "", "", nil, func(ctx context.Context, c *Client) error {
+		{"ListRepositoryArtifacts", "", "", func(ctx context.Context, c *Client) error {
 			return c.ListRepositoryArtifacts(ctx, "acme", "web", "main-record", 100, nil, noActionsItems)
 		}},
-		{"ListPullRequestFiles", "", "", nil, func(ctx context.Context, c *Client) error {
+		{"ListPullRequestFiles", "", "", func(ctx context.Context, c *Client) error {
 			return c.ListPullRequestFiles(ctx, "acme", "web", 1, 1, nil, func([]byte) error { return nil })
 		}},
-		{"ListCommitPullRequests", "", "", nil, func(ctx context.Context, c *Client) error {
+		{"ListCommitPullRequests", "", "", func(ctx context.Context, c *Client) error {
 			return c.ListCommitPullRequests(ctx, "acme", "web", "c0ffee", 1, nil, func([]byte) error { return nil })
 		}},
 	}
@@ -361,11 +357,6 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			if row.permission != "" {
 				answer["permissions"] = map[string]string{row.permission: row.access, "metadata": "read"}
 			}
-			if row.permissions != nil {
-				granted := maps.Clone(row.permissions)
-				granted["metadata"] = "read"
-				answer["permissions"] = granted
-			}
 			client, mints := closeMintClient(t, grant, answer)
 			if err := row.call(t.Context(), client); err != nil {
 				t.Fatal(err)
@@ -373,9 +364,6 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			want := []closeMintBody{read}
 			if row.permission != "" {
 				want = append(want, closeMintBody{RepositoryIDs: []int64{closeTestRepository}, Permissions: map[string]string{row.permission: row.access}})
-			}
-			if row.permissions != nil {
-				want = append(want, closeMintBody{RepositoryIDs: []int64{closeTestRepository}, Permissions: row.permissions})
 			}
 			if got := mints(); !reflect.DeepEqual(got, want) {
 				t.Errorf("mint bodies = %+v, want %+v", got, want)

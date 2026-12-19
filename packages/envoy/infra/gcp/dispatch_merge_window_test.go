@@ -305,6 +305,64 @@ func TestMergeBotModesRender(t *testing.T) {
 	}
 }
 
+// mergeBotStacks renders DISPATCH_MERGE_BOT_STACKS only where it names a repository: the names in
+// name order, joined by commas. Each is one of mergeWindowRepos, compared as Dispatch compares
+// them, without case, and named once; anything else is refused, as Dispatch would refuse to start
+// on it, and nothing registers.
+func TestMergeBotStacksRender(t *testing.T) {
+	t.Parallel()
+	const variable = "DISPATCH_MERGE_BOT_STACKS"
+	for _, row := range []struct {
+		name      string
+		repos     []string
+		stacks    []string
+		wantValue string
+		wantError string
+	}{
+		{name: "unset", repos: []string{"owner-a/repo-a"}},
+		{name: "empty", repos: []string{"owner-a/repo-a"}, stacks: []string{}},
+		{name: "one of two repositories", repos: []string{"owner-a/repo-a", "owner-b/repo-b"}, stacks: []string{"owner-b/repo-b"}, wantValue: "owner-b/repo-b"},
+		{name: "in the order of the names", repos: []string{"owner-a/repo-a", "owner-b/repo-b"}, stacks: []string{"owner-b/repo-b", "owner-a/repo-a"}, wantValue: "owner-a/repo-a,owner-b/repo-b"},
+		{name: "a repository named in another case", repos: []string{"Owner-A/Repo-A"}, stacks: []string{"owner-a/repo-a"}, wantValue: "owner-a/repo-a"},
+		{
+			name: "a repository the window does not serve", repos: []string{"owner-a/repo-a"}, stacks: []string{"owner-c/repo-c"},
+			wantError: `mergeBotStacks[0] "owner-c/repo-c": owner-c/repo-c is not a repository mergeWindowRepos names`,
+		},
+		{
+			name: "a repository with no merge window", stacks: []string{"owner-a/repo-a"},
+			wantError: `mergeBotStacks[0] "owner-a/repo-a": owner-a/repo-a is not a repository mergeWindowRepos names`,
+		},
+		{
+			name: "one repository in two cases", repos: []string{"owner-a/repo-a"}, stacks: []string{"owner-a/repo-a", "Owner-A/Repo-A"},
+			wantError: `mergeBotStacks names owner-a/repo-a twice`,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
+			if row.repos != nil {
+				inputs["mergeWindowRepos"] = stringArray(row.repos...)
+			}
+			if row.stacks != nil {
+				inputs["mergeBotStacks"] = stringArray(row.stacks...)
+			}
+			m, _, err := constructDispatch(t, inputs, false)
+			if row.wantError != "" {
+				require.ErrorContains(t, err, row.wantError)
+				require.Empty(t, m.Types(), "no resource registers with an invalid mergeBotStacks")
+				return
+			}
+			require.NoError(t, err)
+			env := appEnv(t, m)
+			if row.wantValue == "" {
+				require.NotContains(t, env, variable)
+				return
+			}
+			require.Equal(t, row.wantValue, env[variable])
+		})
+	}
+}
+
 func TestMergeWindowRepositoryRule(t *testing.T) {
 	t.Parallel()
 	conflictstest.RepositoryRule(t, func(t *testing.T, repo, want string) {

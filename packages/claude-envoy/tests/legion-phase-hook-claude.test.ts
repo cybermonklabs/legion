@@ -1,5 +1,5 @@
 import { afterAll, afterEach, expect, test } from "bun:test"
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
@@ -242,6 +242,27 @@ const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step()
 })
+
+/**
+ * Claude Code's whole `--debug` log of one run, read from every log file of `configDir`'s `debug`
+ * directory in the order they were written. The binary logs to a file named for a session id of
+ * its own until `--session-id` takes effect, then to `<session>.txt`, and where that switch falls
+ * in its startup varies from run to run: in 12 runs of scratch PR #10294 the first line of
+ * `<session>.txt` was any of four startup lines. In run 50173856003 the switch came just after
+ * "Read hooks.json for plugin legion", so that line was in the other file, and a read of
+ * `<session>.txt` alone did not find it. The directory is this run's own, so every file in it is
+ * this run's log. The `latest` link names one of those files again, and is not read.
+ */
+async function debugLog(configDir: string): Promise<string> {
+  const directory = join(configDir, "debug")
+  const files = (await readdir(directory, { withFileTypes: true })).filter(
+    (entry) => entry.isFile() && entry.name.endsWith(".txt"),
+  )
+  const texts = await Promise.all(files.map(({ name }) => readFile(join(directory, name), "utf8")))
+  // Each line starts with its ISO-8601 time, so the file whose first line sorts first was written
+  // first.
+  return texts.sort().join("")
+}
 
 /** One hook Claude Code ran, as its `--debug` log records it: the matcher it logs the hook under
  * (`PostToolUse:Bash`), the event, and the answer it parsed out of the hook's output. */
@@ -553,7 +574,7 @@ async function runWorker(options: {
   }
   await child.exited
 
-  const debug = await readFile(join(configDir, "debug", `${SESSION}.txt`), "utf8")
+  const debug = await debugLog(configDir)
   const paneLog = (await readFile(paneLogFile, "utf8").catch(() => "")).split("\n").filter(Boolean)
   const record = await readFile(phaseStallFile(configDir, SESSION), "utf8")
     .then((text): unknown => JSON.parse(text))

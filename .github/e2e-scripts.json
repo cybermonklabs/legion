@@ -564,11 +564,11 @@
       "script": "delivery-rank.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": ["tmux"],
-      "bun": false,
+      "bun": true,
       "omp": false,
       "evidence_variable": "DELIVERY_RANK_EVIDENCE_DIR",
-      "timeout_minutes": 30,
-      "why_hosted": "Runs with CI's loopback pgvector service and a local nats-server. It fetches main for the base in a shallow checkout and builds both releases locally. No agents or deployed services.",
+      "timeout_minutes": 60,
+      "why_hosted": "Runs with CI's loopback pgvector service and a local nats-server. It fetches main, its history and the oldest release tag build-dispatch-build.sh builds from in a shallow checkout, and builds every release it runs locally: the pre-reader base, the reader release's daemon and the earlier Dispatch (build-dispatch-build.sh, which runs bun install in its archive). No agents or deployed services.",
       "jj": true
     },
     {
@@ -978,7 +978,7 @@
     },
     {
       "script": "check-states.sh",
-      "needs": "a Linux host, such as a credential-free builds Job, with go, awk, python3, git and jj 0.38 or later. It needs a loopback PostgreSQL with pgvector whose role may create databases (LEGION_TEST_PG_DSN). The driver makes Dispatch's database there. Its broker is the run's own nats-server, from LEGION_E2E_NATS_BIN or the pinned one built into a directory of the run's own. It builds envoy-dispatch, envoy-listener and its e2e driver from the checkout unless CHECK_STATES_DISPATCH_BIN, CHECK_STATES_LISTENER_BIN and CHECK_STATES_DRIVER name binaries built from it. CHECK_STATES_EVIDENCE_DIR keeps its evidence. The daemon runs over the fake runtime and launches no agent. GitHub is the driver's own stand-in, and nothing reaches github.com or a deployed Dispatch. The driver's deadline is 30 minutes"
+      "needs": "a Linux host, such as a credential-free builds Job, with go, awk, python3, git, tmux, libpq and jj 0.38 or later. It needs a loopback PostgreSQL with pgvector whose role may create databases (LEGION_TEST_PG_DSN). The driver makes Dispatch's database there. Its broker is the run's own nats-server, from LEGION_E2E_NATS_BIN or the pinned one built into a directory of the run's own. It builds envoy-dispatch, envoy-listener and its e2e driver from the checkout unless CHECK_STATES_DISPATCH_BIN, CHECK_STATES_LISTENER_BIN and CHECK_STATES_DRIVER name binaries built from it. CHECK_STATES_EVIDENCE_DIR keeps its evidence. The daemon runs over the fake runtime and launches no agent. GitHub is the driver's own stand-in, and nothing reaches github.com or a deployed Dispatch. The driver's deadline is 30 minutes"
     },
     {
       "script": "mode-switch.sh",
@@ -1053,6 +1053,14 @@
       "needs": "a commit of this repository's own history to build the base commit's envoy-dispatch from, which it takes with `git archive` from BASE_COMMIT (by default the script's BASE_COMMIT default, the main commit the branch's latest merge of main took) unless BASE_BIN names a build of it: a CI checkout is shallow and carries none but its own head, and c-l-served (6) holds this build's answers with no served or former list equal to that build's. It is the live proof of INFRA-5491's c-l-served, c-l-record, c-l-proxy, the API half of c-l-refs and c-l-cli through the real envoy-dispatch, dev-oidc-issuer and the dispatch command, run by hand from a full checkout with go, bun and this repository's node_modules, python3 (which runs the loopback guard), git and tar, and a loopback PostgreSQL carrying pgvector (LEGION_TEST_PG_DSN)"
     },
     {
+      "script": "hnsw-freeze-scenarios.sh",
+      "needs": "a builds Job with go, git, tar, jq, python3 and libpq, disk-backed TMPDIR and PostgreSQL storage, and DATABASE_URL naming a loopback PostgreSQL 18 with pgvector and preloaded pg_textsearch (pg_textsearch.compress_segments=off for pg_textsearch 1.5.1). Its login must create databases and any required extensions not inherited from the template, and run CHECKPOINT. Supply the recorded full 40-hex main --base-commit and an empty absolute --output directory. Use the scratch-server freeze settings and connection capacity in scripts/e2e/docs/hnsw-freeze-scenarios.md; never run it in an issue pod or on a GitHub-hosted runner"
+    },
+    {
+      "script": "hnsw-freeze-seed.sh",
+      "needs": "a builds Job with go, git, tar, jq, python3 and libpq, disk-backed TMPDIR and PostgreSQL storage, and DATABASE_URL naming a loopback PostgreSQL 18 with pgvector and preloaded pg_textsearch (pg_textsearch.compress_segments=off for pg_textsearch 1.5.1). Its login must create databases and any required extensions not inherited from the template. Supply the recorded full 40-hex main --base-commit and an empty absolute --output directory. Keep scratch-server durability enabled and pin measurement settings as scripts/e2e/docs/hnsw-freeze-seed.md states; never run it in an issue pod or on a GitHub-hosted runner"
+    },
+    {
       "script": "leading-mark-reads.sh",
       "needs": "the commit it tests checked out, with the script in that checkout's own scripts/e2e: it is the driver a check runs against the commit a deployment serves, or against a commit under review with a copy of it put there, and which commit that is a caller's choice no job of this workflow can make. It runs by hand or in a Job of the cluster's builds namespace, with go, bun, python3, psql, git, od and openssl (the harness's run-server.sh runs openssl), a checkout whose `bun install --frozen-lockfile` it runs itself, and a loopback PostgreSQL carrying pgvector (LEGION_TEST_PG_DSN) where it creates and drops a database for each of its four parts"
     },
@@ -1091,10 +1099,6 @@
     {
       "script": "leak-guard-image-probe.sh",
       "needs": "the worker image and the Job leak-guard-image-job.sh creates: it is that proof's probe, not a proof of its own, and the harness writes it into the Job's command because a Job holds no checkout to read it from; it runs inside the image against scratch repositories on the Job's emptyDir, which it pushes to through a git daemon it serves on 127.0.0.1 or, for a push that can only write to a local path, by their path, and judges nothing a runner could give it"
-    },
-    {
-      "script": "merger-queued-conflict.sh",
-      "needs": "the pinned Oh My Pi every merger pane runs (LEGION_OMP_PATH, an executable, which .github/actions/install-omp installs on a GitHub-hosted runner), the model gateway ANTHROPIC_BASE_URL names and a key for it in the file MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE names (by default /var/run/model-gateway-key/key, where a Legion role pod mounts the gateway's key; a Job of the cluster's builds namespace, which holds no key, writes the pod's own Google identity token for the gateway's audience into that file and mints it again before the token in it ends), a loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, tar, awk, python3, jq and bun with this repository's node_modules, a clone whose history holds the commit 576300b51a6d1d2a0c66bbc145e2493e1d2ab559 and its first parent 372cd0be293af95ee147ef4533df6d842b5b2cd7, the fixed base of the base arm's prompts and an immutable historical fixture that git archive reads, which a shallow CI checkout lacks, with no fallback if either is missing; the driver checks nonempty launched prompts against independent complete composer-ordered arm inputs, not production prompt words, notes arm inputs of the same bytes and continues, and uses observed base verdicts to decide whether the control bites; and the wall clock of the eighteen runs of real sessions the driver plans for a full run, each bounded at twenty minutes; MERGER_QUEUED_CONFLICT_SCENARIO, MERGER_QUEUED_CONFLICT_ARM and MERGER_QUEUED_CONFLICT_RUNS pick a partial run, a measurement whose last line reads MEASURED, never PASS"
     },
     {
       "script": "pack-memory-job.sh",

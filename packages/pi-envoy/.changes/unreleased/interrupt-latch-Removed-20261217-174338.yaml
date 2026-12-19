@@ -1,0 +1,17 @@
+kind: Removed
+body: |-
+  The plugin no longer holds back its wake after a person interrupts the session. An Envoy message
+  handed to a running turn, or to an idle session, that Oh My Pi then folds into the context with
+  no turn after an interrupt (Esc, RPC `abort`, an interrupted automatic compaction, a retry
+  cancelled in its backoff) now wakes the session at once, as any other folded message does; a
+  person who wants the session to stay stopped interrupts it again. A startup message owed to a
+  start turn that an interrupt stopped wakes the session after it too. A folded message whose check
+  finds the host busy with no run is checked again a second later, and wakes the session once the
+  host is idle with no run since. The plugin still sends no wake for a message handed over while
+  the host sets a prompt up or settles after a run, nor for a message sent to the session as an
+  Aside: Oh My Pi starts their turn itself, except that the pinned build folds them with no turn
+  when the interrupt came after their send. That hold is Oh My Pi's own, and it goes with the
+  pin's next move.
+time: 2026-12-17T17:43:38Z
+custom:
+  Issue: interrupt-latch

@@ -32,7 +32,7 @@ func TestStagingRecoveryPreservesRetryEvidence(t *testing.T) {
 			}
 			if tc.reason == mergebot.PushRunsAgain {
 				r.g.jobs[200] = append(redStagingJobs(), mergebot.RunJob{Name: "stopped sibling", Status: "completed", Conclusion: "cancelled"})
-				file := []byte(`{"version":1,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[".github/workflows"],"packages":["","unrelated"],"targets":[{"label":"//unrelated:y_test","status":"FAILED","inputs":["unrelated/BUILD.bazel","unrelated/y.go"]}]}`)
+				file := []byte(`{"version":2,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[".github/workflows"],"packages":["","unrelated"],"targets":[{"label":"//unrelated:y_test","status":"FAILED","inputs":["unrelated/BUILD.bazel","unrelated/y.go"]}]}`)
 				r.g.failures[200] = mergebot.RunFailures{Jobs: failureEntries(file), Cancelled: true}
 			}
 			if tc.key != "" {

@@ -101,6 +101,10 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 	return results, nil
 }
 
+// acceptanceAt answers whether issueKey's plan requires the owner's acceptance and whether it
+// stands at head: each acceptance step passed at head, or at a commit from which head adds only
+// merges of base, whatever tree each records. A worker built before base_merges_only was added
+// sends ForwardMergeOnly alone, so a clean merge of the base still carries through it.
 func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, base string) (bool, bool, error) {
 	steps, err := workflowstore.AcceptanceSteps(ctx, g.s.deps.Store.Pool, issueKey)
 	if err != nil || len(steps) == 0 {
@@ -137,7 +141,7 @@ func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, bas
 		if answer.Pair != pairs[i] || answer.Error != "" || answer.ConflictMerges == nil {
 			return true, false, fmt.Errorf("read acceptance carry of %s: the worker left a pair unread", issueKey)
 		}
-		if !answer.ForwardMergeOnly {
+		if !answer.BaseMergesOnly && !answer.ForwardMergeOnly {
 			return true, false, nil
 		}
 	}

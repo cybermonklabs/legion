@@ -240,17 +240,27 @@ const tables = [
   "pull_request_reviews",
   "pull_request_window_checks",
   "pull_request_window_facts",
+  "pull_request_window_files",
   "merge_window_merge_groups",
+  "merge_window_code_owners",
+  "merge_window_decision_inputs",
+  "merge_window_decisions",
+  "merge_window_dispatch_changes",
+  "merge_window_events",
   "merge_window_passes",
   "merge_window_post_attempts",
   "merge_window_queues",
   "merge_window_repositories",
+  "merge_window_stack_lending",
   "merge_window_verdicts",
-  // The merge-group cancel's calls and events (migration 20261206044103_merge_group_cancel): no
-  // foreign key reaches them, and a row a scenario left would make the next scenario's merge-group
-  // delivery of the same key a repeat, or a run of the same id one already called.
+  // The merge-group cancel's calls, events and recorded runs (migrations
+  // 20261206044103_merge_group_cancel and 20261216092429_merge_group_cancel_runs): no foreign key
+  // reaches them, and a row a scenario left would make the next scenario's merge-group delivery of
+  // the same key a repeat, a run of the same id one already called, or a run of the same id one
+  // already recorded.
   "merge_group_cancel_calls",
   "merge_group_cancel_events",
+  "merge_group_cancel_runs",
   // Keyed by an event id, which the reset restarts.
   "outbox_role_copy_expiries",
   "outbox_role_undelivered_notes",
@@ -291,7 +301,6 @@ const tablesIfPresent = [
   // No foreign key reaches the merge-bot's repository-keyed state from the roots above.
   // It is optional here too, since an older server schema has none of these tables.
   "merge_bot_groups",
-  "merge_bot_foreign_dequeues",
   "merge_bot_judgements",
   "merge_bot_outcome_claims",
   "merge_bot_outcomes",
@@ -432,6 +441,8 @@ const kept: Readonly<Record<string, string>> = {
     "each live server process's registration that it reads the excerpts a document owes from reference_excerpt_owed (migration 20261205112557), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each version that owes its document would also set every mention row null (internal/dispatch/processes)",
   server_process_keyword_spec_vectors:
     "each live server process's registration of how it reads the keyword table's issue versions (migration 20261202072449), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the keyword table's pass would narrow nothing (internal/dispatch/processes)",
+  server_process_rank_lock_order:
+    "each live server process's registration that it takes the owner locks of a board move between equal neighbours before it tries the rank keys (migration 20261217112819), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each move between equal neighbours would answer 409 RANK_CONTENDED (internal/dispatch/processes)",
   server_process_mergeable_barriers:
     "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
   server_build_announcements:
