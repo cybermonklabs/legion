@@ -1663,6 +1663,11 @@ type Store interface {
 	// join it opens one: a new row made at now and due window after now.
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
+	// FoldCloseReads deletes, while row's lease holds it, every other read of row's issue's checks
+	// that no live lease holds, raises row's failed attempts to the greatest among them, and answers
+	// the rows it deleted and that count; a lease no longer row's is ErrOutboxLeaseLost and folds
+	// nothing.
+	FoldCloseReads(ctx context.Context, tx pgx.Tx, row OutboxRow) ([]FoldedRead, int, error)
 	PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error)
 	// StatePublication is project's counter row (state_publication): the sequence of the newest
 	// state row project's daemon committed, 0 while the project has none, and the store id the
@@ -1766,6 +1771,8 @@ type Store interface {
 	// OutboxLeased reports whether row id is still in the outbox under leaseToken: false once
 	// another transaction deleted it while the runner held it (DropCatchUps, DropOutboxRows).
 	OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error)
+	// OutboxRowsGone is each of ids that names no row of the outbox.
+	OutboxRowsGone(ctx context.Context, tx pgx.Tx, ids []int64) ([]int64, error)
 	// TreeIssues is every issue of tree, the root included, by key.
 	TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error)
 	// EarlierNotices is every unfinished notice row of tree's issues written before row id, oldest

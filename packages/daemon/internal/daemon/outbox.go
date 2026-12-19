@@ -1166,28 +1166,45 @@ func statusRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWri
 	return follow, told, false
 }
 
-// retry returns row to the outbox, due again after its backoff (retryDelay), or after the short
-// backoff (fault.Backoff) where cause is a close read that failed after another read answered
-// (answeredMeanwhile), or after the wait GitHub asks for when cause carries GitHub's rate limit
-// and asks for longer, or at the moment cause names when it is a wait that knows when it ends
+func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) error {
+	now := r.now().UTC()
+	if row.Kind == record.OutboxKindCloseRead && !errors.Is(cause, wait.ErrWaiting) {
+		return r.retryCloseRead(ctx, row, now, cause)
+	}
+	return r.retryAt(ctx, row, r.retryDue(row, row.Attempts, now, cause, nil), cause)
+}
+
+// retryDue is when row runs again after an attempt that ended in cause at now, attempts being the
+// failed attempts its backoff counts before this one: after that backoff (retryDelay), or after
+// the short backoff (fault.Backoff) where cause is a close read that failed after another read
+// answered (answeredMeanwhile); no later than each row folded into it was due (retryCloseRead),
+// and never before now; then after the wait GitHub asks for when cause carries GitHub's rate limit
+// and asks for longer; or at the moment cause names when it is a wait that knows when it ends
 // (wait.Until) and that moment is still ahead: a lingering tree's close waiting for a member's
 // production check names the check's bound, and the row runs again then rather than climbing its
 // backoff for days. A named moment already past is the backoff's.
-func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) error {
-	now := r.now().UTC()
-	delay := retryDelay(row.Kind, row.Attempts)
+func (r *outbox) retryDue(row record.OutboxRow, attempts int, now time.Time, cause error, folded []record.FoldedRead) time.Time {
+	delay := retryDelay(row.Kind, attempts)
 	if meanwhile := (answeredMeanwhile{}); errors.As(cause, &meanwhile) {
-		delay = fault.Backoff(row.Attempts)
-	}
-	if after, _ := githubrest.RetryAfter(cause); after > delay {
-		delay = after
+		delay = fault.Backoff(attempts)
 	}
 	nextAt := now.Add(delay)
+	for _, read := range folded {
+		if read.NextAt.Before(nextAt) {
+			nextAt = read.NextAt.UTC()
+		}
+	}
+	if nextAt.Before(now) {
+		nextAt = now
+	}
+	if after, _ := githubrest.RetryAfter(cause); now.Add(after).After(nextAt) {
+		nextAt = now.Add(after)
+	}
 	if at, ok := wait.UntilAt(cause); ok && at.After(now) {
 		nextAt = at.UTC()
 		r.log.Debug("outbox row waits until", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "until", nextAt)
 	}
-	return r.retryAt(ctx, row, nextAt, cause)
+	return nextAt
 }
 
 // readAgainKinds are the kinds whose failed read backs off to an hour (workflow.ReadAgainMost)
