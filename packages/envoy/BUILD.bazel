@@ -1087,7 +1087,7 @@ step_test(
         ":tree",
         "//:.dockerignore",
         # .bun-version, package.json, bun.lock, patches/, the proof SDK's tarball and every
-        # workspace manifest the bun-deps stage copies.
+        # workspace manifest the web stage copies.
         "//:bun_install_inputs",
         "//packages/contracts:all_files",
         "//packages/design:all_files",
@@ -1099,6 +1099,7 @@ step_test(
         "//tools:pinned_go_licenses",
     ],
     deadline = 1200,
+    env = {"BUILDX_METADATA_PROVENANCE": "disabled"},
     env_inherit = ["ENVOY_SMOKE_IMAGE"],
     tags = [
         "ci-shared-image",
