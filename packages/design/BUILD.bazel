@@ -3,7 +3,9 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
 # Job test-arm64: the package's test script (`bun run test`): the design rules over the files each
-# row writes, compiled against checks/fixtures/app.css with the install's Tailwind.
+# row writes, compiled against checks/fixtures/app.css with the install's Tailwind; and the
+# consumer page's import test (consumer/imports.test.ts) and design-rule test
+# (consumer/design.test.ts).
 bun_test(
     name = "bun_test",
     srcs = glob([
@@ -41,8 +43,9 @@ sh_binary(
         "scripts/row-lists.ts",
         "tsconfig.json",
         "//:bazel_pins",
-        # The browser image's recipe and pins, as Dispatch's browser groups hold them, so a change
-        # to the browsers this target runs selects it.
+        # The browser image's recipe, the image and tool pins and the setup actions the
+        # test-browser job runs around the target, as Dispatch's browser groups hold them, so a
+        # change to the browsers or their runtime selects it.
         "//:dispatch_browser_runtime_inputs",
     ],
     tags = ["manual"],

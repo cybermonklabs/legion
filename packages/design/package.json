@@ -13,8 +13,7 @@
   "scripts": {
     "typecheck": "bunx tsc --noEmit",
     "test": "bun test --timeout 60000",
-    "consumer": "vite --config consumer/vite.config.ts",
-    "e2e:consumer": "playwright test --config playwright.config.ts"
+    "consumer": "vite --config consumer/vite.config.ts"
   },
   "dependencies": {
     "@base-ui/react": "1.9.0",
