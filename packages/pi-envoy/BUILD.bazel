@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test", "same_test_script")
 
 _PACKAGE = glob(
     ["**"],
@@ -39,7 +39,7 @@ _TEST_DATA = _PACK_DATA + [
 # of that, so each lane runs a part of them in a process of its own.
 # @legion/envoy-client/test/route-answers, which envoy.test.ts and the stand-ins import, reads
 # packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
-# the committed entries, so each lane's copy assembles it first (GEN_API).
+# the committed entries, so each lane's copy holds it (API_GENERATED).
 _SAME_TEST_SCRIPT = same_test_script(
     "packages/pi-envoy",
     "bun run test:main && bun run test:answers-omp && bun run test:delivery-omp",
@@ -82,10 +82,11 @@ bun_test(
         ["**/*.test.ts"],
         exclude = _ANSWERS_OMP + _DELIVERY_OMP,
     ),
-    before = _SAME_TEST_SCRIPT + GEN_API,
+    before = _SAME_TEST_SCRIPT,
     data = _SUITE_DATA + _ANSWERS_OMP + _DELIVERY_OMP,
     env = {"LEGION_E2E": "1"},
     env_inherit = ["LEGION_TEST_OMP"],
+    overlay = API_GENERATED,
     script = "test:main",
     tags = [
         "no-sandbox",
@@ -100,8 +101,9 @@ bun_test(
     name = "bun_test_answers_omp",
     timeout = "long",
     srcs = _ANSWERS_OMP,
-    before = _SAME_TEST_SCRIPT + GEN_API,
+    before = _SAME_TEST_SCRIPT,
     data = _SUITE_DATA,
+    overlay = API_GENERATED,
     script = "test:answers-omp",
     tags = ["x86_64"],
     tools = ["omp"],
@@ -117,8 +119,9 @@ bun_test(
     name = "bun_test_delivery_omp",
     timeout = "long",
     srcs = _DELIVERY_OMP,
-    before = _SAME_TEST_SCRIPT + GEN_API,
+    before = _SAME_TEST_SCRIPT,
     data = _SUITE_DATA,
+    overlay = API_GENERATED,
     script = "test:delivery-omp",
     services = ["nats"],
     tags = ["x86_64"],
@@ -171,11 +174,10 @@ _STALL_ENV = {
 # test, by name): the `test` script is the three lanes', so a target of one file runs the one
 # `bun test` of test:main, which runs no Oh My Pi file. The `--timeout` after the script's own is
 # the suite's guard: bun takes the last `--timeout` of its command line. envoy.test.ts imports
-# route-answers, so the copy assembles the API document first, as for bun_test (GEN_API).
+# route-answers, so the copy holds the API document, as for bun_test (API_GENERATED).
 bun_test(
     name = "bun_test_stall",
     srcs = ["extensions/envoy.test.ts"],
-    before = GEN_API,
     bun_args = [
         "extensions/envoy.test.ts",
         "-t",
@@ -187,6 +189,7 @@ bun_test(
     deadline = 900,
     env = _STALL_ENV,
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
+    overlay = API_GENERATED,
     script = "test:main",
     tags = [
         "no-sandbox",

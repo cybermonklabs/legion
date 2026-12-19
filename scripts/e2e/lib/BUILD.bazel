@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 
 # Job test-arm64: the live proofs' libraries, the root manifest's test:e2e-lib script (`bun test
@@ -12,7 +12,7 @@ load("//bazel/sh:defs.bzl", "harness_test")  # keep
 # libraries the e2e scripts source from other packages (exec-env.sh, clients.sh).
 # dispatch-keyed-comment.test.ts imports envoy-client's route-answers.ts, which reads
 # packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
-# the committed entries, so the copy assembles it first (GEN_API).
+# the committed entries, so the copy holds it (API_GENERATED).
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -20,7 +20,6 @@ bun_test(
         ["**/*.test.ts"],
         exclude = ["worker-tar.test.ts"],
     ),
-    before = GEN_API,
     bun_args = ["--path-ignore-patterns=scripts/e2e/lib/worker-tar.test.ts"],
     data = glob(
         ["**"],
@@ -52,6 +51,7 @@ bun_test(
         "//scripts:e2e_files",
     ],
     directory = "",
+    overlay = API_GENERATED,
     script = "test:e2e-lib",
     tags = [
         "cpu:8",
@@ -84,7 +84,6 @@ bun_test(
 # scripts/e2e/lib` from the root), whose tsconfig.json includes the drivers of scripts/e2e.
 bun_script_test(
     name = "typecheck",
-    before = GEN_API,
     command = [
         "bun",
         "x",
@@ -110,6 +109,7 @@ bun_script_test(
         "//scripts:e2e_files",
     ],
     directory = "",
+    overlay = API_GENERATED,
 )
 
 # Job test-arm64: the gofmt check of this directory's standalone Go file

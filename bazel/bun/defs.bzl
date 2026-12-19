@@ -64,14 +64,14 @@ _INSTALL = [
 # //packages/contracts:srcs. Nothing commits dist/, and the build takes under a second.
 BUILD_CONTRACTS = "(cd packages/contracts && bun run build)"
 
-# A `before` for a target that compiles or reads @legion/contracts' Dispatch API modules, or reads
+# The `overlay` of a target that compiles or reads @legion/contracts' Dispatch API modules, or reads
 # the OpenAPI documents (packages/contracts/schemas/dispatch-openapi*.json) assembled from their
 # committed entries, and runs no gen-api.ts of its own (the typechecks of the script directories,
 # the test lanes of packages/dispatch and the suites that import envoy-client's route-answers.ts
 # among them): the root manifest's postinstall, which the install of bazel/bun/repositories.bzl
-# does not run (--ignore-scripts), in the target's own copy. The target holds
-# //packages/contracts:api_documents.
-GEN_API = "bun packages/contracts/scripts/gen-api.ts"
+# does not run (--ignore-scripts), built once by a cached action and copied onto the target's copy
+# at its paths, in place of running gen-api.ts in each copy.
+API_GENERATED = "//packages/contracts:api_generated"
 
 def same_test_script(package, want):
     """A `before` for each lane of a package whose `test` script is several `bun run`s, each a
@@ -311,6 +311,7 @@ def bun_test(
         services = [],
         tools = [],
         images = [],
+        overlay = None,
         **kwargs):
     """One `bun test` run: the test files srcs.
 
@@ -352,10 +353,13 @@ def bun_test(
         requires-docker (bazel/sh/defs.bzl): with-tools.sh loads each into the test's Docker
         before the runner runs. Each loads under the tag bazel/images/tags.bzl gives it, which
         env passes the tests to start rather than its digest, since a digest makes Docker pull.
+      overlay: the label of a directory whose files are each at their path from the root (a test
+        group's import closure, packages/dispatch/e2e/import-closure.bzl), copied onto the copy's
+        root in place of the directory itself; it joins data.
       **kwargs: passed to sh_test.
     """
     command = ["bun", "run", script] if script else ["bun", "test"]
-    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, deadline = deadline, check = check, services = services, tools = tools, images = images, **kwargs)
+    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, deadline = deadline, check = check, services = services, tools = tools, images = images, overlay = overlay, **kwargs)
 
 def bun_script_test(
         name,

@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load(":scripts/skill-scenarios/daemon-pane.bzl", "daemon_pane_programs")
@@ -334,8 +334,8 @@ bun_test(
 # test file. The same run refreshes the copy's timings, which the runner keeps as an undeclared
 # output for updating the committed entries. scripts/skill-scenarios/controller-p0.test.ts reads
 # both Dispatch OpenAPI documents (packages/contracts/schemas/dispatch-openapi*.json), which the
-# install's postinstall assembles from the committed entries, so the copy assembles them after its
-# commit (GEN_API; git ignores both).
+# install's postinstall assembles from the committed entries, so the copy holds them
+# (API_GENERATED); the commit leaves them out, as git ignores both.
 # It runs in the sandbox on its own servers: the nats service, as bun_test_plugin's; and the
 # postgres_bun service (its verifier at the 4,096 SCRAM iterations Bun's client needs), on which
 # the four rows of extensions/controller-start-omp-records.test.ts and
@@ -349,7 +349,7 @@ bun_test(
     name = "bun_test",
     timeout = "eternal",
     srcs = _GO_TESTS,
-    before = _LANES_BEFORE + "\n" + GEN_API + "\n",
+    before = _LANES_BEFORE + "\n",
     bun_args = ["--update-timings"],
     check = "scripts/dispatch-stack-rows-check.py",
     data = _GO_DATA + _ROW_PROGRAMS.values(),
@@ -360,6 +360,7 @@ bun_test(
     ),
     git_index = True,
     output_files = ["test-timings.json"],
+    overlay = API_GENERATED,
     script = "test:main",
     services = [
         "nats",
@@ -381,12 +382,13 @@ bun_test(
 bun_test(
     name = "bun_test_controller_p0",
     srcs = _CONTROLLER_P0_TESTS,
-    before = _LANES_BEFORE + "\n" + GEN_API + "\n",
+    before = _LANES_BEFORE + "\n",
     bun_args = _CONTROLLER_P0_TESTS,
     data = _GO_DATA + _RIG_BINARIES.values(),
     deadline = 1200,
     env = _RIG_ENV,
     git_index = True,
+    overlay = API_GENERATED,
     script = None,
     services = [
         "nats_jetstream",
@@ -404,7 +406,7 @@ bun_test(
 bun_test(
     name = "bun_test_replay",
     srcs = _REPLAY_TESTS,
-    before = _LANES_BEFORE + "\n" + GEN_API + "\n",
+    before = _LANES_BEFORE + "\n",
     bun_args = ["--parallel=4"] + _REPLAY_TESTS,
     data = _RIG_DATA + [
         ":repository_parsers",
@@ -419,6 +421,7 @@ bun_test(
         "SKILL_SCENARIOS_SERVED_PARSERS": "$(rlocationpath :served_parsers)",
     },
     git_index = True,
+    overlay = API_GENERATED,
     script = None,
     tags = [
         "block-network",
@@ -432,11 +435,12 @@ bun_test(
 bun_test(
     name = "bun_test_external",
     srcs = _EXTERNAL_TESTS,
-    before = _LANES_BEFORE + "\n" + GEN_API + "\n",
+    before = _LANES_BEFORE + "\n",
     bun_args = _EXTERNAL_TESTS,
     data = _RIG_DATA,
     deadline = 1200,
     git_index = True,
+    overlay = API_GENERATED,
     script = None,
     tags = [
         "no-sandbox",
