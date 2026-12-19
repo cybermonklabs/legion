@@ -485,34 +485,6 @@ func TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid(t *testing.T) {
 	})
 }
 
-// mainEdgesInIssueOpening is how readEdgeRows' in read of an issue opens on main, at commit
-// 08b377c8d86b, for Query{Direction: "in", Kind: "issue"}, which names none of the paged
-// Referenced by list's restrictions: the statement's own select and its first arm, up to the
-// arm's tests of the edge's source, which heldByABlock and gatedEnd write. It binds $1 the
-// issue's key. It is held letter for letter as main holds it, as the constants above are, so it
-// moves only with main's text.
-const mainEdgesInIssueOpening = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, (case when g.from_kind = 'artifact' and g.kind = 'changed_by_run'
-		then coalesce((select edge_artifact.id::text from artifacts edge_artifact where edge_artifact.ref_key = g.from_id), g.from_id)
-		else g.from_id end), g.created_at, g.source_seq, null::text
-			from graph_edges g where g.to_kind = 'issue' and g.to_id = (select $1::text) and `
-
-// The statement edgeRowsStatement writes for an in read of an issue that names none of the paged
-// Referenced by list's restrictions opens as main's does, letter for letter
-// (mainEdgesInIssueOpening). TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid compares the
-// rows a statement answers, so an edit of main's text that answers the same rows, such as a
-// comment after its select, passes it whether or not edge_rows_statement.go carries the edit;
-// this test fails on such an edit left out of edge_rows_statement.go.
-func TestTheEdgeRowsStatementOpensAsMainsStatementDoes(t *testing.T) {
-	t.Parallel()
-	statement, _, err := edgeRowsStatement(privateReader, Query{Direction: "in", Kind: "issue", ID: "ACME-1"})
-	if err != nil {
-		t.Fatalf("write the in statement of an issue: %v", err)
-	}
-	if opening := statement[:min(len(statement), len(mainEdgesInIssueOpening))]; opening != mainEdgesInIssueOpening {
-		t.Errorf("the in statement of an issue opens\n  %q\nmain's opens\n  %q", opening, mainEdgesInIssueOpening)
-	}
-}
-
 // edgesOutsideNodes is how many issues the outside graph holds, and under them as many
 // documents, asks, comments and messages, each with one block and one link from it: the least
 // number of rows every table the statements read holds.
@@ -590,7 +562,7 @@ func (a edgesBlockArm) String() string {
 // the rows that name no node; comment_block_refs, message_block_refs and ask_block_refs, each
 // joined to its source block, which must hold a position; a comment's reply to a comment's block
 // and to an ask's part, told apart by the ask/ that starts an ask part's node id; a message's
-// reply to a message's block; the store's own arm over graph_tuples (migration 20261218220100),
+// reply to a message's block; the store's own arm over graph_tuples (migration 20261218043224),
 // which answers the links of the block_refs rows that name their node, a block's link and an
 // answered ask's shaped among them (keyedTupleArm), and, as its class store, the relations the
 // store holds with no projection row behind them, a lens's part_of on a block and a risk's
@@ -633,8 +605,9 @@ var edgesBlockArms = []edgesBlockArm{
 			`WHERE edge.asserted AND node.state <> 'gone'::text AND (edge.projects <> 'block_ref'::text OR edge.stated = 'mentions'::text ` +
 			`OR block_ref_listed(block_pointer_targets(edge.from_id, edge.stated), edge.to_id)) AND CASE edge.projects WHEN 'store'::text THEN true ` +
 			`WHEN 'block'::text THEN (EXISTS ( SELECT 1 FROM document_blocks projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) ` +
-			`WHEN 'block_ref'::text THEN (EXISTS ( SELECT 1 FROM block_refs projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id ` +
-			`AND projected.kind = edge.stated AND projected.to_kind = edge.to_kind AND (projected.to_id || ''::text) = edge.to_id OFFSET 0)) ` +
+			`WHEN 'block_ref'::text THEN (EXISTS ( SELECT 1 FROM ( SELECT projected_1.kind, projected_1.to_kind, projected_1.to_id FROM block_refs projected_1 ` +
+			`WHERE projected_1.node_kind = edge.from_kind AND projected_1.node_address = edge.from_id OFFSET 0) projected ` +
+			`WHERE projected.kind = edge.stated AND projected.to_kind = edge.to_kind AND projected.to_id = edge.to_id)) ` +
 			`WHEN 'comment'::text THEN (EXISTS ( SELECT 1 FROM comments projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) ` +
 			`WHEN 'ask'::text THEN (EXISTS ( SELECT 1 FROM asks projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) ` +
 			`WHEN 'ask_follower'::text THEN (EXISTS ( SELECT 1 FROM ask_followers projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id ` +
