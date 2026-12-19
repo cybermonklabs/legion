@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "commitid",
+    srcs = [
+        "commitid.go",
+        "commitid_generated.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/commitid",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "commitid_test",
+    srcs = ["commitid_test.go"],
+    embed = [":commitid"],
+)
+
+# The file gen-go.ts --check compares with its render and the Bun tests of //packages/contracts
+# read, named in their data.
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["commitid_generated.go"],
+    visibility = ["//packages/contracts:__pkg__"],
+)

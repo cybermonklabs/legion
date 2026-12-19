@@ -60,3 +60,35 @@ func TestSplitReadsOnlyTheSentencesTheDaemonWritesAtTheVeryEnd(t *testing.T) {
 		})
 	}
 }
+
+// A task of a SHA-256 repository names its commits in 64 digits, and Split reads the sentences
+// that name one off the task's end as it reads a SHA-1 task's: the reviewer's two and the commit's
+// sentence alone. A commit one digit short of a format or one past it is no head, so its sentences
+// leave the task whole.
+func TestSplitReadsASentenceThatNamesASHA256Commit(t *testing.T) {
+	const body = "Review the change. Issue: LEGION-208. Phase: reviewing."
+	head := strings.Repeat("0123456789abcdef", 4)
+	for _, tc := range []struct {
+		name      string
+		task      string
+		sentences string
+	}{
+		{name: "a commit and an entry", task: body + Sentences(head, 7), sentences: Sentences(head, 7)},
+		{name: "the commit's sentence alone", task: body + CommitSentence(head), sentences: CommitSentence(head)},
+		{name: "a commit of 63 digits and an entry", task: body + Sentences(head[:63], 7)},
+		{name: "a commit of 65 digits and an entry", task: body + Sentences(head+"0", 7)},
+		{name: "the commit's sentence naming 63 digits", task: body + CommitSentence(head[:63])},
+		{name: "the commit's sentence naming 65 digits", task: body + CommitSentence(head+"0")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wantBody, wantNamed := body, tc.sentences != ""
+			if !wantNamed {
+				wantBody = tc.task
+			}
+			got, sentences, named := Split(tc.task)
+			if got != wantBody || sentences != tc.sentences || named != wantNamed {
+				t.Fatalf("Split(%q) = %q, %q, %t; want %q, %q, %t", tc.task, got, sentences, named, wantBody, tc.sentences, wantNamed)
+			}
+		})
+	}
+}

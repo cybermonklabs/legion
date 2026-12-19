@@ -3,6 +3,7 @@ package intake
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -66,8 +67,8 @@ func TestLegionSessionFindsTheLastFooterInAReviewsBody(t *testing.T) {
 // The same footer names the head the review read, which is the only word a review has for the
 // code it saw: GitHub moves a review's commit_id to the pull request's current head
 // (dispatch://INFRA-1557), so the workflow holds a review-App review to its footer's head
-// instead (workflow's refusesRound). Only a whole commit name counts - 40 lowercase hexadecimal
-// characters - since a prefix or a branch name names no commit to compare with the head.
+// instead (workflow's refusesRound). Only a whole commit name counts - a full commit id in lower-case
+// hexadecimal - since a prefix or a branch name names no commit to compare with the head.
 func TestLegionHeadReadsTheHeadTheReviewSaysItRead(t *testing.T) {
 	t.Parallel()
 	const head = "8848896da05779c592221b1199ee55ddb11cc3f3"
@@ -104,6 +105,29 @@ func TestLegionHeadReadsTheHeadTheReviewSaysItRead(t *testing.T) {
 			review := PullRequestReview{Body: tc.body}
 			if got := review.LegionHead(); got != tc.want {
 				t.Fatalf("LegionHead() of %q = %q, want %q", tc.body, got, tc.want)
+			}
+		})
+	}
+}
+
+// A review of a pull request in a SHA-256 repository names the head it read in 64 digits, and its
+// footer's head reads as that head, as a SHA-1 repository's 40 do. A head one digit short of that
+// format or one past it names no commit, so the footer names none.
+func TestLegionHeadReadsASHA256Head(t *testing.T) {
+	t.Parallel()
+	head := strings.Repeat("0123456789abcdef", 4)
+	footer := func(head string) string {
+		return "Round 2: APPROVE.\n\n<!-- legion: {\"session\":\"ses-reviewer\",\"phase\":\"review\",\"head\":\"" + head + "\"} -->"
+	}
+	for _, tc := range []struct{ name, head, want string }{
+		{name: "the head the review read", head: head, want: head},
+		{name: "a head of 63 digits names nothing", head: head[:63]},
+		{name: "a head of 65 digits names nothing", head: head + "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			review := PullRequestReview{Body: footer(tc.head)}
+			if got := review.LegionHead(); got != tc.want {
+				t.Fatalf("LegionHead() of %q = %q, want %q", review.Body, got, tc.want)
 			}
 		})
 	}

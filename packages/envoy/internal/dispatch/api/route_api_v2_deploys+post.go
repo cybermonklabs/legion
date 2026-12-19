@@ -12,7 +12,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodPost, Pattern: "/deploys", Auth: authAny, Versions: onlyV2,
 		Description: "Record a program's deployed build: repo is the " +
 			"owner/repo the program is built from, program 1 to 64 lowercase letters, digits or hyphens, commit the " +
-			"40 lowercase hexadecimal characters of the build, and deployed_at no more than five minutes ahead (the " +
+			"full lowercase hex commit id of the build, and deployed_at no more than five minutes ahead (the " +
 			"time of the request where the body names none). generation, image_digest and config_fingerprint are " +
 			"optional: generation an integer of 1 or more, image_digest sha256: and 64 lowercase hexadecimal " +
 			"characters, config_fingerprint 1 to 128 characters. A deploy that names a generation is keyed by its " +

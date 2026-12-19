@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 type PersonOrderDecision string
@@ -62,7 +64,7 @@ type PersonOrderJournal struct {
 
 const PersonOrderQuestionPrefix = "Merge bot order: "
 
-var personOrderLine = regexp.MustCompile(`^` + regexp.QuoteMeta(PersonOrderQuestionPrefix) + `cybermonklabs/legion#([0-9]+) at ([0-9a-fA-F]{40})$`)
+var personOrderLine = regexp.MustCompile(`^` + regexp.QuoteMeta(PersonOrderQuestionPrefix) + `cybermonklabs/legion#([0-9]+) at ((?i:` + commitid.Hex + `))$`)
 
 func parsePersonOrder(candidate PersonOrderCandidate) (PersonOrder, string) {
 	order := PersonOrder{AskID: candidate.AskID, AnswerEventID: candidate.AnswerEventID}

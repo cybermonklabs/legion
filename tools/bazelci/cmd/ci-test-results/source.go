@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // sourceRepo reads commits of this repository with native Git: trees and the few BUILD files a
@@ -86,8 +88,8 @@ func (r *sourceRepo) git(ctx context.Context, args ...string) ([]byte, error) {
 
 // have makes the commit and its tree readable: a proof fetches them, a diagnostic requires them.
 func (r *sourceRepo) have(ctx context.Context, sha string) error {
-	if !commitPattern.MatchString(sha) {
-		return fmt.Errorf("source commit %q is not 40 lowercase hexadecimal characters", sha)
+	if !commitid.Valid(sha) {
+		return fmt.Errorf("source commit %q is not a full lower-case hex commit id", sha)
 	}
 	if r.dir == "" {
 		return fmt.Errorf("commit %s: diagnose needs --source-repository to read source commits", sha)

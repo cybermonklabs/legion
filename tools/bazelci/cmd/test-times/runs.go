@@ -9,18 +9,17 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/tools/bazelci/bep"
 )
 
 const workflowPath = ".github/workflows/ci.yaml"
-
-var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // gateDecisions is the closed set a pull request's gate writes
 // (.github/scripts/ci-targets/gate.py's DECISIONS, and leg_selection.py's GATE_DECISIONS).
@@ -50,7 +49,7 @@ func readRunInfo(artifacts, id, event string) (runInfo, error) {
 		return info, fmt.Errorf("run %s: run.json is run %d's", id, info.ID)
 	case info.Path != workflowPath && !strings.HasPrefix(info.Path, workflowPath+"@"):
 		return info, fmt.Errorf("run %s: a run of %q, not of %s", id, info.Path, workflowPath)
-	case !fullSHA.MatchString(info.HeadSHA):
+	case !commitid.Valid(info.HeadSHA):
 		return info, fmt.Errorf("run %s: head_sha %q is not a full commit", id, info.HeadSHA)
 	case info.Event != event:
 		return info, fmt.Errorf("run %s: a %s run, where this list takes %s runs", id, info.Event, event)

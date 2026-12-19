@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { posix as path } from "node:path";
 import { promisify } from "node:util";
 import { DISPATCH_KEY_PATTERN, type LegionRole, type LegionStepRole } from "@legion/contracts";
+import { COMMIT_ID } from "@legion/contracts/commit-id";
 import { LEGION_PHASES, type LegionIssue, type LegionPhase } from "@legion/contracts/legion-api";
 import { DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
@@ -39,7 +40,7 @@ import { staleGitLockNote } from "./git-lock";
  * A Dispatch that does not answer, or refuses the read, is refused with its answer in either
  * phase. The
  * completion's `commit` is the head that record names: every file-backed role's handoff body
- * carries `head`, the 40-character lower-case commit the work that handoff reports was done
+ * carries `head`, the full lower-case commit id the work that handoff reports was done
  * against, and the daemon takes a completion of an earlier phase entry only at the head the record
  * holds. It is read from the record and never from the workspace, because a sibling role's push
  * moves `legion/<issue>@origin` under a worker whose evidence is older. A record whose body does
@@ -405,10 +406,6 @@ function readPushedBranch(jj: JjRunner, bookmark: string, workspace: string): Pr
 /** The jj command that answers the commit the workspace stands on, `@-`. */
 const STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"] as const;
 
-/** A commit as a handoff record names it: 40 lower-case hexadecimal characters, the shape every
- * role's prompt asks for and the one the daemon compares a completion's head against. */
-export const RECORD_HEAD = /^[0-9a-f]{40}$/;
-
 /** The head a handoff record's `body` names, the commit the work that record reports was done
  * against, or `undefined` when the body is no JSON object, carries no `head`, or carries one of
  * another shape. A body this cannot read throws nothing: what a completion whose record names no
@@ -422,7 +419,7 @@ function recordHead(body: string): string | undefined {
   }
   if (parsed === null || typeof parsed !== "object" || !("head" in parsed)) return undefined;
   const head = parsed.head;
-  return typeof head === "string" && RECORD_HEAD.test(head) ? head : undefined;
+  return typeof head === "string" && COMMIT_ID.test(head) ? head : undefined;
 }
 
 /** The head of the step's branch at origin (`legion/<issue>@origin` where no step names another),
@@ -514,7 +511,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
     bookmark === own.bookmark ? "" : ` -R '${input.step?.workspace.replaceAll("'", "'\\''")}'`;
   if (head === undefined) {
     throw new Error(
-      `the newest ${handoff.word} handoff of ${issue} (version ${record.version}) names no head: write the handoff again with \`head\` set to the 40-character lower-case commit you pushed as \`@-\`, as \`jj${copyArg || ' -R "$LEGION_WORKSPACE"'} log -r @- --no-graph -T commit_id\` prints it once the push succeeded (\`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`), then complete again`
+      `the newest ${handoff.word} handoff of ${issue} (version ${record.version}) names no head: write the handoff again with \`head\` set to the full lower-case commit id you pushed as \`@-\`, as \`jj${copyArg || ' -R "$LEGION_WORKSPACE"'} log -r @- --no-graph -T commit_id\` prints it once the push succeeded (\`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`), then complete again`
     );
   }
   const workspace = stepWorkspace(env, input.step, FOR_HANDOFF);
@@ -533,7 +530,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
     const merged =
       pullRequest?.state === "merged" &&
       pullRequest.head !== undefined &&
-      RECORD_HEAD.test(pullRequest.head)
+      COMMIT_ID.test(pullRequest.head)
         ? pullRequest.head
         : undefined;
     const mergedHead =

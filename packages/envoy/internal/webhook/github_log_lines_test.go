@@ -499,6 +499,31 @@ func TestGitHubDeliveryIdentityIncludesHeadAndParent(t *testing.T) {
 	}
 }
 
+// A push that deletes a branch or a tag names GitHub's zero commit as its after: 40 zeros in a
+// SHA-1 repository and 64 in a SHA-256 one. Either names no head, so the delivery's identity line
+// names none. The lengths are written here rather than read from commitid's table, so a table
+// that drops a format fails here.
+func TestAPushThatDeletesABranchOfASHA256RepositoryIsADeletion(t *testing.T) {
+	for _, digits := range []int{40, 64} {
+		t.Run(fmt.Sprintf("%d digits", digits), func(t *testing.T) {
+			logged := captureLog(t)
+			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+			body := githubFixture(t, "recorded/push")
+			body["before"] = strings.Repeat("6", digits)
+			body["after"] = strings.Repeat("0", digits)
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			postDelivery(t, handler, "push", "deletion", raw, appDelivery("101"))
+			lines := linesStarting(logged.String(), "github delivery identity ")
+			if want := ` head_sha="" parent=""`; len(lines) != 1 || !strings.Contains(lines[0], want) {
+				t.Fatalf("the identity lines of a deletion naming %d zeros = %q; want fields%s", digits, lines, want)
+			}
+		})
+	}
+}
+
 func TestGitHubDeliveryIdentity(t *testing.T) {
 	type identityCase struct {
 		name, event, action         string

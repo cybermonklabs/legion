@@ -8,6 +8,8 @@ import (
 	"io"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // fileLines hands emit the paths and the lines one commit of at most one parent adds, or one tree
@@ -422,12 +424,11 @@ func (r *fileReader) heldLines() error {
 	return nil
 }
 
-// emptyTree is the tree that holds nothing, in the hash commit's id is of (64 hex digits: SHA-256).
+// emptyTree is the tree that holds nothing, in the object format commit's id is of
+// (commitid.FormatOf); "" for an id of no format, which git refuses.
 func emptyTree(commit string) string {
-	if len(commit) == 64 {
-		return "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
-	}
-	return "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+	format, _ := commitid.FormatOf(commit)
+	return format.EmptyTree()
 }
 
 // binaries is which of paths git's own diff calls binary in to, commit or its parent, against the

@@ -158,7 +158,7 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 				t.Fatal(err)
 			}
 			git.plant(t)
-			_ = (&gitRunner{repo: r, dir: planted}).initBare(t.Context())
+			_ = (&gitRunner{repo: r, dir: planted}).initBare(t.Context(), r.format)
 			afterMarker(t, git.calls(t), "init", planted)
 		}},
 		{"method.go/merge/update-ref", func(t *testing.T) {
@@ -465,14 +465,15 @@ func shown(calls [][]string) [][]string {
 	return out
 }
 
-// argvClone answers the repository o/r of a worker whose origin is unreadable, its clone made.
+// argvClone answers the repository o/r of a worker whose origin is unreadable, its clone made in
+// the format of a SHA-1 commit id.
 func argvClone(t *testing.T) *repository {
 	t.Helper()
 	r, err := newHandler(t.TempDir(), "file:///unreadable", 1, false).repository("o/r")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.fetchMissing(t.Context(), remote{}, nil); err != nil {
+	if err := r.createFor(t.Context(), strings.Repeat("a", 40)); err != nil {
 		t.Fatal(err)
 	}
 	return r

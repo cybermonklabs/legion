@@ -6,9 +6,9 @@
 // answer, the run a result entry's token carries and the one reading of it every reader holds it
 // to (ParseCIRun), the session prefix a Legion daemon's own entry fixes, the longest an
 // introspection answer says it holds (MaxValidFor), and the one grammar of a token's list of
-// projects. It imports nothing of the broker — only the standard library and the project-key
-// rule internal/contracts generates — so the agent-secrets helper reads it without the broker's
-// storage.
+// projects. It imports nothing of the broker — only the standard library, the project-key rule
+// internal/contracts generates and the commit-id form of commitid — so the agent-secrets helper
+// reads it without the broker's storage.
 package oauthwire
 
 import (
@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -531,10 +532,10 @@ type Run struct {
 // ParseCIRun reads run whole, or refuses it naming the claim of the run's GitHub token whose
 // field is not in its form, as "<claim> claim is not <form>": the repository, the ref, the event
 // and the runner environment set; the job_workflow_ref one JobWorkflowPath reads under the
-// repository; the commit and the commit of the job's workflow file each 40 lowercase hex digits;
-// and the run, the attempt and the check run each a positive decimal number that a signed 64-bit
-// integer holds, written as GitHub writes them: no sign and no leading zero, so one number has one
-// spelling.
+// repository; the commit and the commit of the job's workflow file each a full lower-case hex
+// commit id; and the run, the attempt and the check run each a positive decimal number that a
+// signed 64-bit integer holds, written as GitHub writes them: no sign and no leading zero, so one
+// number has one spelling.
 func ParseCIRun(run CIRun) (Run, error) {
 	for _, field := range []struct{ claim, value string }{
 		{"repository", run.Repository}, {"ref", run.Ref}, {"event_name", run.EventName},
@@ -549,8 +550,8 @@ func ParseCIRun(run CIRun) (Run, error) {
 		return Run{}, fmt.Errorf("job_workflow_ref claim %s is not %s/<path>@refs/heads/<branch>: its repository, the path of the workflow file the job is written in and the branch it is taken at", run.WorkflowRef, run.Repository)
 	}
 	for _, field := range []struct{ claim, value string }{{"sha", run.SHA}, {"job_workflow_sha", run.JobWorkflowSHA}} {
-		if !isCommit(field.value) {
-			return Run{}, fmt.Errorf("%s claim is not 40 lowercase hex digits", field.claim)
+		if !commitid.Valid(field.value) {
+			return Run{}, fmt.Errorf("%s claim is not a full lower-case hex commit id", field.claim)
 		}
 	}
 	read := Run{
@@ -571,19 +572,6 @@ func ParseCIRun(run CIRun) (Run, error) {
 		*field.into = number
 	}
 	return read, nil
-}
-
-// isCommit reports whether text is a commit as a run names it: 40 lowercase hex digits.
-func isCommit(text string) bool {
-	if len(text) != 40 {
-		return false
-	}
-	for i := range len(text) {
-		if c := text[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
 }
 
 // positiveDecimal is text read as a positive decimal number with no sign and no leading zero,

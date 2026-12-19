@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natsurl"
 
@@ -232,15 +233,13 @@ func unreadableURL(urls []string) error {
 	return nil
 }
 
-// fullCommit is a whole commit id, the only form of a build a connection name carries.
-var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
-
 // ConnectionName is name with the build of the binary built from commit revision after it,
-// legion@<revision>, or name alone when revision is no whole commit id (a build nothing stamped).
+// legion@<revision>, or name alone when revision is no whole commit id of either object format
+// (commitid.Valid; a build nothing stamped).
 // legacy-subjects-gate.sh reads each connection's build from the end of its name in the hub's census
 // of connections, and a connection that names none keeps the gate from opening.
 func ConnectionName(name, revision string) string {
-	if !fullCommit.MatchString(revision) {
+	if !commitid.Valid(revision) {
 		return name
 	}
 	return name + " legion@" + revision

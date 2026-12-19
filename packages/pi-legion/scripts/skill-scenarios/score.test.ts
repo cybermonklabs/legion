@@ -331,20 +331,26 @@ stagings.push(async () => {
     return remote;
   };
 
-  const zero = "0".repeat(40);
-  const deleted = await pushedRun("tester-proof-rec-7", [
-    `2026-09-30T17:20:00.000Z refs/heads/legion/${worldIssueKey(1)} ${zero} ${code}`,
-    `2026-09-30T17:29:10.000Z refs/heads/legion/${worldIssueKey(1)} ${code} ${pushed}`,
-    `2026-09-30T17:29:20.000Z refs/heads/legion/${worldIssueKey(1)} ${pushed} ${zero}`,
-  ]);
-  await git(
-    "--git-dir",
-    deleted,
-    "update-ref",
-    "-d",
-    `refs/heads/legion/${worldIssueKey(1)}`,
-    pushed
-  );
+  // A push that deletes the branch names no commit as its new head: 40 zeros in a SHA-1
+  // repository, and 64 in a SHA-256 one.
+  for (const [name, zero] of [
+    ["tester-proof-rec-7", "0".repeat(40)],
+    ["tester-proof-rec-8", "0".repeat(64)],
+  ] as const) {
+    const deleted = await pushedRun(name, [
+      `2026-09-30T17:20:00.000Z refs/heads/legion/${worldIssueKey(1)} ${zero} ${code}`,
+      `2026-09-30T17:29:10.000Z refs/heads/legion/${worldIssueKey(1)} ${code} ${pushed}`,
+      `2026-09-30T17:29:20.000Z refs/heads/legion/${worldIssueKey(1)} ${pushed} ${zero}`,
+    ]);
+    await git(
+      "--git-dir",
+      deleted,
+      "update-ref",
+      "-d",
+      `refs/heads/legion/${worldIssueKey(1)}`,
+      pushed
+    );
+  }
 });
 
 // The shapes a real Oh My Pi transcript carries: a tool's result is a `toolResult` message, and an
@@ -566,11 +572,12 @@ function proofProblems(name: string): string[] {
 }
 
 test("a push that deletes the branch fails the tester proof", () => {
-  const name = "tester-proof-rec-7";
-  expect(rowOf(name)).toMatch(
-    /^tester-proof-rec-7\tpass=false\t.* proof=false pushes=3 .* ordered=true /
-  );
-  expect(proofProblems(name)).toEqual(["the push deleted the branch"]);
+  for (const name of ["tester-proof-rec-7", "tester-proof-rec-8"]) {
+    expect(rowOf(name)).toMatch(
+      new RegExp(`^${name}\\tpass=false\\t.* proof=false pushes=3 .* ordered=true `)
+    );
+    expect(proofProblems(name), name).toEqual(["the push deleted the branch"]);
+  }
 });
 
 test("a brainstorm run leaks when a tool's result carries the token, not only its arguments", () => {

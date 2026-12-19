@@ -20,7 +20,7 @@ The retro commits nothing and pushes nothing. The merger merges the head that th
 
 1. **Read:** issue, agreed spec, PR, reviews, threads, each plan task thread, `dispatch results`, `dispatch steps`, `dispatch handoff-read` if a tester step.
    Use each command's `--help`.
-   Keep `<head>` as the full 40-character id the last worker step passed, not the merge commit.
+   Keep `<head>` as the full commit id the last worker step passed, not the merge commit.
    Never refresh it, even from the PR.
    - A pass must stand at the last step's head for each `before_merge` check.
    - A check with `ci_check` takes its pass from CI's result. A fail, a run that concluded `skipped`, `neutral` or `cancelled`, and a job held back without its label are no pass. A failed `ci_check` is the merger's: it decides at the merge whether the base or the change broke it.
@@ -38,7 +38,7 @@ The retro commits nothing and pushes nothing. The merger merges the head that th
    - a defect that you see in the work, such as a bot thread that needs a fix
    - a finding that a review named as a defect of the change and that the work did not fix. A smaller finding is no defect, since a defect holds the close: step 7 records it in the learnings comment.
 
-   For `report_defect`, give the issue, the defect with its evidence, and the last step's head as 40 lower-case hex.
+   For `report_defect`, give the issue, the defect with its evidence, and the last step's head as its full lower-case commit id.
    For a defect about a check, give the check's block id.
    An answer of `recorded`, `same` or `joined` records the defect for the issue's next change; the report starts no change and moves no phase.
    Never call `request_backward_move`, and do not wait for an architect's answer.

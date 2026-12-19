@@ -5,4 +5,5 @@ go_library(
     srcs = ["buildversion.go"],
     importpath = "github.com/sjawhar/envoy/internal/buildversion",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/commitid"],
 )

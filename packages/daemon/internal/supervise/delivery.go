@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -628,9 +630,9 @@ type sentences struct{ abandoned, ended bool }
 // claim's issue's plan defines (Machine.reviewsRecordedHead), the roles whose launch records a
 // head — names the recorded head its process was launched at (Claim.ReviewLaunchHead, the commit
 // LEGION_REVIEW_HEAD names and the optional `legion review-read` helper reads), where that is a
-// full commit ID: a reviewer's task names it just before its two closing sentences, which
-// reviewround.Split finds, another task at its end, and the relaunch's record after its sentence,
-// so the process a head move started knows the head it reviews.
+// full commit ID (commitid.Valid): a reviewer's task names it just before its two closing
+// sentences, which reviewround.Split finds, another task at its end, and the relaunch's record
+// after its sentence, so the process a head move started knows the head it reviews.
 //
 // One case still sends a stale note: the previous release's upsert carries no out_of_memory
 // column, so if an image rollback takes a marked task back again for another end, the row keeps
@@ -644,7 +646,7 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	if c.Role == claim.RoleReviewer && !relaunch && !d.RoundNamed {
 		text += reviewround.Sentences("", 0)
 	}
-	if reviewround.IsHead(c.ReviewLaunchHead) {
+	if commitid.Valid(c.ReviewLaunchHead) {
 		recorded := "\n\n" + reviewround.LaunchHeadLabel + ": " + c.ReviewLaunchHead + "."
 		if relaunch {
 			text += recorded

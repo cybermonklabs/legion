@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -592,14 +593,17 @@ func TestFetchFailsWhatARealGitPrintsForAPermanentFailureAtOnce(t *testing.T) {
 // from the start: the daemon keeps every live issue pod's provisioning Secret fresh, whatever that
 // pod's fill has already done, and the kubelet rewrites the file projected from it in place. Against
 // a real git reaching the stand-in as github.com: a token file rewritten while an issue pod's fill
-// waits on the repository cache is the one its fetch presents, the stand-in taking that token alone;
-// and one rewritten during a retry's backoff is the one the retry presents. A read that fails, the
-// first one or a renewal, fails the fetch for a cause outside the issue's volume.
+// waits on the repository cache is the one its fetch presents, every transfer after the wait
+// presenting it alone, where the fill's read of the object format before the wait presented the
+// token as it stood then; and one rewritten during a retry's backoff is the one the retry presents.
+// A read that fails, the first one or a renewal, fails the fetch for a cause outside the issue's
+// volume.
 func TestFetchReadsTheProvisioningTokenAsItsFileStandsBeforeEveryTransfer(t *testing.T) {
 	t.Parallel()
 	t.Run("rewritten during the fill's wait on the repository cache", func(t *testing.T) {
 		t.Parallel()
-		github := fixturegit.NewGitHubStandIn(t, localBareRemote(t), false, "ghs_fresh")
+		github := fixturegit.NewGitHubStandIn(t, localBareRemote(t), false, "ghs_stale")
+		github.Accept("ghs_fresh")
 		served := &fakeCache{body: cacheTar(t, cacheOf(t, github.Remote)), notReady: 2}
 		pushRemoteBranch(t, github.Remote, "legion/WIDGETS-42", "newer.txt")
 		file := tokenFile(t, "ghs_stale")
@@ -612,7 +616,11 @@ func TestFetchReadsTheProvisioningTokenAsItsFileStandsBeforeEveryTransfer(t *tes
 		if served.healthAsked != 3 || served.tarAsked != 1 {
 			t.Fatalf("the fill asked /healthz %d and /tar %d times, want the cache streamed once after the wait", served.healthAsked, served.tarAsked)
 		}
-		github.TokensPresented(t, "ghs_fresh")
+		presented := github.Presented()
+		fresh := slices.Index(presented, "ghs_fresh")
+		if fresh <= 0 || slices.Contains(presented[fresh:], "ghs_stale") {
+			t.Fatalf("git presented %q, want the stale token on the read of the object format before the wait, then the rewritten one alone", presented)
+		}
 	})
 	t.Run("rewritten during a retry's backoff", func(t *testing.T) {
 		t.Parallel()
@@ -770,8 +778,8 @@ func TestFetchFillsTheCacheBareReadingNoConfigurationButItsOwn(t *testing.T) {
 	}
 	initialized := findCall(t, run.Calls(), "git", "init")
 	staging := initialized.Argv[len(initialized.Argv)-1]
-	if want := slices.Concat(isolatedGit, []string{"init", "--bare", "--quiet"}); !slices.Equal(initialized.Argv[:len(initialized.Argv)-1], want) || !strings.HasPrefix(staging, cache+cloneSuffix) {
-		t.Errorf("Fetch ran %q, want %q into a temporary sibling of %s", initialized.Argv, want, cache)
+	if want := slices.Concat(isolatedGit, []string{"init", "--bare", "--quiet", "--object-format=sha1"}); !slices.Equal(initialized.Argv[:len(initialized.Argv)-1], want) || !strings.HasPrefix(staging, cache+cloneSuffix) {
+		t.Errorf("Fetch ran %q, want %q into a temporary sibling of %s, in the remote's object format", initialized.Argv, want, cache)
 	}
 	fetch := findCall(t, run.Calls(), "git", "--git-dir="+staging, "fetch")
 	if want := slices.Concat(isolatedGit, []string{"-c", "gc.auto=0", "-c", "maintenance.auto=false", "--git-dir=" + staging, "fetch", "--no-tags", "--prune", "--quiet", "https://github.com/acme/widgets", "+refs/heads/main:refs/heads/main"}); !slices.Equal(fetch.Argv, want) {
@@ -1068,8 +1076,12 @@ func TestFetchReplacesACacheItDidNotWriteRunningNothingInIt(t *testing.T) {
 			}) {
 				t.Errorf("Fetch logged %q, want the planted cache removed and why", logged)
 			}
-			if calls := run.Calls()[before:]; len(calls) == 0 || !commandWith(calls[0].Argv, "git", "init", "--bare") {
-				t.Errorf("the Fetch after the plant ran %+v, want its first git the init of a fresh cache, and none in the planted one", calls)
+			// The first fill reads GitHub's listing in its temporary sibling, which is not yet a
+			// repository, and then makes the fresh cache there.
+			calls := run.Calls()[before:]
+			if len(calls) < 2 || !commandWith(calls[1].Argv, "git", "init", "--bare") || !strings.HasPrefix(calls[1].Argv[len(calls[1].Argv)-1], cache+cloneSuffix) ||
+				!commandWith(calls[0].Argv, "git", "--git-dir="+calls[1].Argv[len(calls[1].Argv)-1], "ls-remote") {
+				t.Errorf("the Fetch after the plant ran %+v, want its first gits the read of GitHub's HEAD and the init of a fresh cache beside the planted one, and none in it", calls)
 			}
 			if kept != "" {
 				if _, err := os.Lstat(kept); err != nil {
@@ -1083,6 +1095,109 @@ func TestFetchReplacesACacheItDidNotWriteRunningNothingInIt(t *testing.T) {
 				t.Errorf("the fresh cache's main is %s, want the remote's %s", got, want)
 			}
 		})
+	}
+}
+
+// A cache clone in the other object format than its remote's is replaced as a foreign one is:
+// a fetch into it would stop at git's refusal, so Fetch removes it, says why, and fills the cache
+// afresh in the remote's format from the one listing of GitHub it read, fetching nothing into the
+// old clone. The next Fetch keeps the cache it filled, in the remote's format.
+func TestACacheInTheOtherFormatIsReplaced(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ was, now string }{{"sha1", "sha256"}, {"sha256", "sha1"}} {
+		t.Run(tc.was+" to "+tc.now, func(t *testing.T) {
+			t.Parallel()
+			run := newFormatOrigin(t, tc.was).runner()
+			req := fetchRequest(t)
+			var logged []string
+			req.Log = func(line string) { logged = append(logged, line) }
+			if err := Fetch(context.Background(), run, req); err != nil {
+				t.Fatalf("the first Fetch: %v", err)
+			}
+			cache := filepath.Join(req.Root, "acme", "widgets.git")
+			origin := newFormatOrigin(t, tc.now)
+			run.remote = origin.remote
+			before := len(run.Calls())
+
+			if err := Fetch(context.Background(), run, req); err != nil {
+				t.Fatalf("the Fetch from the %s remote into the %s cache: %v", tc.now, tc.was, err)
+			}
+			if want := "the repository cache's acme/widgets is not one this fetch wrote (its object format is " + tc.was + ", and GitHub's is " + tc.now + "): removed; the cache is filled afresh"; !slices.Contains(logged, want) {
+				t.Errorf("Fetch logged %q, want %q", logged, want)
+			}
+			var listings, fetches int
+			for _, call := range run.Calls()[before:] {
+				switch {
+				case commandWith(call.Argv, "git", "--git-dir="+cache, "fetch"):
+					t.Errorf("Fetch fetched into the %s cache: %q", tc.was, call.Argv)
+				case slices.Contains(call.Argv, "ls-remote"):
+					listings++
+				case slices.Contains(call.Argv, "fetch"):
+					fetches++
+				}
+			}
+			if listings != 1 || fetches != 1 {
+				t.Errorf("Fetch read GitHub's refs %d times and fetched %d times, want one listing and one fetch", listings, fetches)
+			}
+			if got := strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+cache, "rev-parse", "--show-object-format")); got != tc.now {
+				t.Errorf("the cache's object format is %s, want the remote's %s", got, tc.now)
+			}
+			if got := strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+cache, "rev-parse", "refs/heads/main")); got != origin.head {
+				t.Errorf("the cache's main is %s, want the remote's %s", got, origin.head)
+			}
+
+			before = len(run.Calls())
+			if err := Fetch(context.Background(), run, req); err != nil {
+				t.Fatalf("the Fetch into the %s cache it filled: %v", tc.now, err)
+			}
+			for _, call := range run.Calls()[before:] {
+				if commandWith(call.Argv, "git", "init") {
+					t.Errorf("Fetch filled the %s cache afresh: %q", tc.now, call.Argv)
+				}
+			}
+		})
+	}
+}
+
+// A remote's listing names the branch its HEAD names, the commit on its HEAD line and its other
+// refs, and its object format is its HEAD's, or any ref's where it names no HEAD: a repository's
+// ids are all of its format. A listing with no id, an empty repository's, has no format, and a git
+// init and a jj git clone of it name none. An id of no format Legion works is refused, naming it.
+func TestARemoteListingNamesItsHeadAndFormat(t *testing.T) {
+	t.Parallel()
+	sha1, sha256 := strings.Repeat("a1", 20), strings.Repeat("b2", 32)
+	for _, tc := range []struct {
+		name, stdout   string
+		want           remoteListing
+		format         string
+		initArgs, hash []string
+	}{
+		{"a SHA-1 repository", "ref: refs/heads/main\tHEAD\n" + sha1 + "\tHEAD\n" + sha1 + "\trefs/heads/main\n",
+			remoteListing{Head: "refs/heads/main", HeadID: sha1, Refs: map[string]string{"refs/heads/main": sha1}}, "sha1", []string{"--object-format=sha1"}, nil},
+		{"a SHA-256 repository", "ref: refs/heads/main\tHEAD\n" + sha256 + "\tHEAD\n" + sha256 + "\trefs/heads/main\n",
+			remoteListing{Head: "refs/heads/main", HeadID: sha256, Refs: map[string]string{"refs/heads/main": sha256}}, "sha256", []string{"--object-format=sha256"}, []string{"--object-hash", "sha256"}},
+		{"a SHA-256 repository that names no HEAD", sha256 + "\trefs/heads/trunk\nref: refs/heads/trunk\trefs/remotes/origin/HEAD\n",
+			remoteListing{Refs: map[string]string{"refs/heads/trunk": sha256}}, "sha256", []string{"--object-format=sha256"}, []string{"--object-hash", "sha256"}},
+		{"an empty repository", "", remoteListing{Refs: map[string]string{}}, "", nil, nil},
+	} {
+		listing, err := parseRemoteListing(tc.stdout)
+		if err != nil || listing.Head != tc.want.Head || listing.HeadID != tc.want.HeadID || !maps.Equal(listing.Refs, tc.want.Refs) {
+			t.Errorf("%s: the listing reads as %+v (%v), want %+v", tc.name, listing, err, tc.want)
+		}
+		if format, ok := listing.Format(); format.Name() != tc.format || ok != (tc.format != "") {
+			t.Errorf("%s: the listing's format is %q (%t), want %q", tc.name, format.Name(), ok, tc.format)
+		}
+		if got := listing.objectFormatArgs(); !slices.Equal(got, tc.initArgs) {
+			t.Errorf("%s: git init takes %q, want %q", tc.name, got, tc.initArgs)
+		}
+		if got := listing.objectHashArgs(); !slices.Equal(got, tc.hash) {
+			t.Errorf("%s: jj git clone takes %q, want %q", tc.name, got, tc.hash)
+		}
+	}
+	for _, id := range []string{"abc123", sha256[:63], strings.ToUpper(sha1)} {
+		if listing, err := parseRemoteListing(id + "\trefs/heads/main\n"); err == nil || !strings.Contains(err.Error(), strconv.Quote(id)) {
+			t.Errorf("the listing of main at %q reads as %+v (%v), want a refusal naming it", id, listing, err)
+		}
 	}
 }
 
@@ -1991,6 +2106,15 @@ func cacheStream(url string, clock Clock, log func(string)) CacheStream {
 	return CacheStream{Repo: ghrepo.MustParse("acme/widgets"), URL: url, Token: testCacheToken, Log: log, Clock: clock}
 }
 
+// bareGitDirLike makes the bare repository gitDir in the object format of the repository remote,
+// as StreamCache's caller makes the git directory a cache stream fills, and answers gitDir.
+func bareGitDirLike(t *testing.T, gitDir, remote string) string {
+	t.Helper()
+	format := strings.TrimSpace(runSetup(t, filepath.Dir(gitDir), "git", "--git-dir="+remote, "rev-parse", "--show-object-format"))
+	runSetup(t, filepath.Dir(gitDir), "git", "init", "--bare", "--quiet", "--object-format="+format, gitDir)
+	return gitDir
+}
+
 // assertNoGitHubTransfer fails when run reached GitHub: a clone, a fetch or a read of GitHub's refs.
 func assertNoGitHubTransfer(t *testing.T, run *recordingRunner) {
 	t.Helper()
@@ -2015,7 +2139,7 @@ func TestStreamCacheWaitsForTheRepositoryCacheToBeReady(t *testing.T) {
 	url := served.serve(t)
 	clock := newTestClock()
 	var logged []string
-	gitDir := filepath.Join(t.TempDir(), "widgets.git")
+	gitDir := bareGitDirLike(t, filepath.Join(t.TempDir(), "widgets.git"), run.remote)
 
 	report, err := StreamCache(context.Background(), run, cacheStream(url, clock, func(line string) { logged = append(logged, line) }), gitDir)
 	if err != nil {
@@ -2042,6 +2166,26 @@ func TestStreamCacheWaitsForTheRepositoryCacheToBeReady(t *testing.T) {
 		if slices.Contains(call.Argv, "index-pack") {
 			t.Errorf("StreamCache indexed again a pack the cache streamed its index with: %q", call.Argv)
 		}
+	}
+}
+
+// The git directory a stream fills is its caller's, made in the format of the repository it
+// clones: a gitDir that is not there is refused, naming it, and nothing is made there, since no
+// git directory StreamCache made would know that format.
+func TestStreamCacheRefusesAGitDirThatIsNotThere(t *testing.T) {
+	t.Parallel()
+	run := newLocalRunner(t)
+	served := &fakeCache{body: cacheTar(t, cacheOf(t, run.remote))}
+	gitDir := filepath.Join(t.TempDir(), "widgets.git")
+	_, err := StreamCache(context.Background(), run, cacheStream(served.serve(t), newTestClock(), func(string) {}), gitDir)
+	if err == nil || !strings.Contains(err.Error(), gitDir) {
+		t.Fatalf("StreamCache into %s, which is not there = %v, want a refusal naming it", gitDir, err)
+	}
+	if _, err := os.Lstat(gitDir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("StreamCache made %s (%v), want nothing there", gitDir, err)
+	}
+	if served.tarAsked != 0 {
+		t.Errorf("StreamCache asked for the cache's tar %d times, want none", served.tarAsked)
 	}
 }
 
@@ -2136,7 +2280,13 @@ func TestStreamCacheRefusesARepositoryCacheItCannotUse(t *testing.T) {
 			if errors.Is(err, ErrOutsideVolume) {
 				t.Errorf("the fill = %v, want a failure of what the cache streamed, not one outside the volume (ErrOutsideVolume)", err)
 			}
-			assertNoGitHubTransfer(t, run)
+			// The one read of GitHub is the listing the clone's object format comes from, before
+			// the cache: nothing is fetched from GitHub.
+			for _, call := range run.Calls() {
+				if slices.Contains(call.Argv, GitHubURL(ghrepo.MustParse("acme/widgets"))) && !commandWith(call.Argv, "git", "ls-remote", "--symref") {
+					t.Errorf("the fill reached GitHub past its read of the object format: %q", call.Argv)
+				}
+			}
 			if entries, err := os.ReadDir(filepath.Dir(clone)); err != nil || len(entries) != 0 {
 				t.Errorf("the fill left %v (%v) where the clone goes, want nothing", entries, err)
 			}
@@ -2176,7 +2326,7 @@ func TestStreamCacheTakesNothingFromAnotherRepositorysCache(t *testing.T) {
 			clock := newTestClock()
 			stream := cacheStream(url, clock, func(string) {})
 			stream.Token = tc.token
-			gitDir := filepath.Join(t.TempDir(), "widgets.git")
+			gitDir := bareGitDirLike(t, filepath.Join(t.TempDir(), "widgets.git"), run.remote)
 
 			_, err := StreamCache(context.Background(), run, stream, gitDir)
 			if err == nil || !strings.Contains(err.Error(), url) || !strings.Contains(err.Error(), tc.says) {
@@ -2236,7 +2386,7 @@ func TestStreamCacheChecksPacksUnderLiteralRoots(t *testing.T) {
 						runSetup(t, sibling, "git", "clone", "--bare", "--quiet", "--no-local", run.remote, filepath.Join(sibling, "widgets.git"))
 					}
 					body := tc.body(t, run.remote)
-					gitDir := filepath.Join(root, "widgets.git")
+					gitDir := bareGitDirLike(t, filepath.Join(root, "widgets.git"), run.remote)
 					_, err := StreamCache(context.Background(), run, cacheStream((&fakeCache{body: body}).serve(t), newTestClock(), func(string) {}), gitDir)
 					if err == nil || !strings.Contains(err.Error(), tc.says) {
 						t.Fatalf("StreamCache = %v, want %q", err, tc.says)
@@ -2263,7 +2413,7 @@ func TestAPackWithoutItsIndexIsIndexedInThePod(t *testing.T) {
 			if sibling != "" {
 				runSetup(t, sibling, "git", "clone", "--bare", "--quiet", "--no-local", run.remote, filepath.Join(sibling, "widgets.git"))
 			}
-			gitDir := filepath.Join(root, "widgets.git")
+			gitDir := bareGitDirLike(t, filepath.Join(root, "widgets.git"), run.remote)
 			if _, err := StreamCache(context.Background(), run, cacheStream((&fakeCache{body: cacheTar(t, cache)}).serve(t), newTestClock(), func(string) {}), gitDir); err != nil {
 				t.Fatalf("StreamCache: %v", err)
 			}

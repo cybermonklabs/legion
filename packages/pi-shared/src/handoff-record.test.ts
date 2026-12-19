@@ -42,6 +42,10 @@ const TIP = "210d53a9d1b109df97fbb5dd5041d659dbab1323";
  * branch's tip `TIP`, so a report carrying it carries what the record says and not what jj
  * answered. */
 const HEAD = "9f2c81d4e6b70a35c9d8e1f4a2b6038d5c7e9a14";
+/** A head a record of a SHA-256 repository names: a commit id of 64 digits. */
+const HEAD_64 = "24cad8b4dbeabf4cddb5eafd08bb6f35c93bbbbab76561714b75ff8eb1f13da8";
+/** The commit a workspace of a SHA-256 repository stands on. */
+const STANDING_64 = "8accd64783894c6c0f3f89c649bd92d210eea3d5d339a8e738446388ec20862c";
 const REMOTE = 'remote_bookmarks(exact:"legion/LEGION-208", exact:"origin")';
 /** A handoff body as a file-backed role writes it: its stamps and the head its work was done
  * against, which `head` may be left out of or given any shape. */
@@ -58,19 +62,23 @@ function daemonFixture(name: string): Record<string, unknown> {
   );
 }
 
-/** A jj that answers the report's commands — the commit the workspace stands on, `STANDING`, and
- * the branch's tip at origin, `TIP`, when the branch carries `STANDING`, which it does unless
- * `pushed` is false — and records each call's args. `branch` is what the read of
- * `legion/LEGION-208@origin` alone answers: the commit the branch stands at, or `""` where the
- * branch is not on origin at all; a jj given none is asked no such read. */
-function fakeJj(pushed = true, branch?: string): { jj: JjRunner; calls: string[][] } {
+/** A jj that answers the report's commands — the commit the workspace stands on, `standing`
+ * (`STANDING` unless given), and the branch's tip at origin, `TIP`, when the branch carries
+ * `standing`, which it does unless `pushed` is false — and records each call's args. `branch` is
+ * what the read of `legion/LEGION-208@origin` alone answers: the commit the branch stands at, or
+ * `""` where the branch is not on origin at all; a jj given none is asked no such read. */
+function fakeJj(
+  pushed = true,
+  branch?: string,
+  standing = STANDING
+): { jj: JjRunner; calls: string[][] } {
   const calls: string[][] = [];
   const jj: JjRunner = async (args, cwd) => {
     expect(cwd).toBe(env.LEGION_WORKSPACE);
     calls.push([...args]);
     const revision = args[args.indexOf("-r") + 1];
-    if (revision === "@-") return STANDING;
-    if (revision === `${REMOTE} & ${STANDING}::`) return pushed ? TIP : "";
+    if (revision === "@-") return standing;
+    if (revision === `${REMOTE} & ${standing}::`) return pushed ? TIP : "";
     if (revision === REMOTE && branch !== undefined) return branch;
     throw new Error(`unexpected jj ${args.join(" ")}`);
   };
@@ -276,6 +284,25 @@ test("every file-backed role reports the head its phase's record names", async (
   }
 });
 
+test("a record whose head has 64 digits names that head", async () => {
+  for (const [phase, role] of [
+    ["planning", "planner"],
+    ["testing", "tester"],
+    ["reviewing", "reviewer"],
+  ] as const) {
+    const { jj, calls } = fakeJj();
+    const { latestHandoff } = recordingDispatch({ ...RECORD, body: body(HEAD_64) });
+    await expect(
+      findHandoffReport({ phase, completionPhase: phase, role, env, jj, latestHandoff })
+    ).resolves.toEqual({
+      commit: HEAD_64,
+      handoffId: RECORD.id,
+      handoffVersion: RECORD.version,
+    });
+    expect(calls).toEqual([]);
+  }
+});
+
 test("a record naming no head, or one of another shape, leaves those three without a commit", async () => {
   // The record is the worker's own text, so a body this cannot read is no exception: the
   // completion goes without a commit, and the daemon refuses a behind-entry one of theirs.
@@ -284,6 +311,9 @@ test("a record naming no head, or one of another shape, leaves those three witho
     body(HEAD.slice(0, 39)),
     body(HEAD.toUpperCase()),
     body(`${HEAD} `),
+    body(HEAD_64.slice(0, 63)),
+    body(`${HEAD_64}0`),
+    body(HEAD_64.toUpperCase()),
     body(42),
     body(null),
     '["head"]',
@@ -857,7 +887,7 @@ test("an implementer whose record names no readable head is refused naming what 
     const { latestHandoff } = recordingDispatch({ ...RECORD, body: text });
     await expect(findHandoffReport({ ...IMPLEMENTING, env, jj, latestHandoff })).rejects.toThrow(
       new Error(
-        'the newest implement handoff of LEGION-208 (version 3) names no head: write the handoff again with `head` set to the 40-character lower-case commit you pushed as `@-`, as `jj -R "$LEGION_WORKSPACE" log -r @- --no-graph -T commit_id` prints it once the push succeeded (`dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>`), then complete again'
+        'the newest implement handoff of LEGION-208 (version 3) names no head: write the handoff again with `head` set to the full lower-case commit id you pushed as `@-`, as `jj -R "$LEGION_WORKSPACE" log -r @- --no-graph -T commit_id` prints it once the push succeeded (`dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>`), then complete again'
       )
     );
     // Nothing of the workspace is read: the record is what has to change.
@@ -1013,6 +1043,31 @@ test("an implementer standing on the merged head of the branch GitHub deleted re
   expect(calls).toEqual([READ_STANDING, READ_CARRIED, READ_BRANCH]);
 });
 
+// A SHA-256 repository's pull request merges at a head of 64 digits, which the deleted-branch
+// exception keeps whole.
+test("a merged pull request's 64-digit head is kept, and an implementer standing on it reports it as its record names it", async () => {
+  const { jj, calls } = fakeJj(false, "", STANDING_64);
+  const { latestHandoff } = recordingDispatch({ ...RECORD, body: body(STANDING_64) });
+  await expect(
+    findHandoffReport({
+      ...IMPLEMENTING,
+      env,
+      jj,
+      latestHandoff,
+      pullRequest: { ...MERGED, head: STANDING_64 },
+    })
+  ).resolves.toEqual({
+    commit: STANDING_64,
+    handoffId: RECORD.id,
+    handoffVersion: RECORD.version,
+  });
+  expect(calls).toEqual([
+    READ_STANDING,
+    ["log", "-r", `${REMOTE} & ${STANDING_64}::`, "--no-graph", "-T", "commit_id"],
+    READ_BRANCH,
+  ]);
+});
+
 // No push to the deleted branch reaches the merged pull request, so the merged head is the
 // round's commit, whatever the record names: a workspace standing on another commit is told to
 // stand on that head.
@@ -1039,15 +1094,15 @@ test("an implementer standing on another commit than the merged head of its dele
 
 test("an implementer whose branch is not on origin and whose pull request has no merged head is refused naming the push", async () => {
   // No pull request, an open one and one closed without a merge, each at `@-`, and merged ones
-  // whose record holds no head or a head that is no commit's 40 lower-case hexadecimal
-  // characters: a branch not on origin is a push the round forgot, and the branch is not read
-  // again.
+  // whose record holds no head or a head that is no full lower-case commit id: a branch not on
+  // origin is a push the round forgot, and the branch is not read again.
   const cases: readonly LegionIssue["pullRequest"][] = [
     undefined,
     { ...MERGED, state: "open" },
     { ...MERGED, state: "closed" },
     { repo: MERGED.repo, number: MERGED.number, state: "merged" },
     { ...MERGED, head: STANDING.toUpperCase() },
+    { ...MERGED, head: STANDING_64.toUpperCase() },
     { ...MERGED, head: "HEAD; true" },
   ];
   for (const pullRequest of cases) {

@@ -140,3 +140,27 @@ func TestPersonOrdersBreakEqualAnswerTimesByEvent(t *testing.T) {
 		t.Fatalf("selected=%+v results=%+v", selected, results)
 	}
 }
+
+// An order names the head as GitHub spells a commit of its repository, 40 hexadecimal digits in a
+// SHA-1 repository and 64 in a SHA-256 one, in either case; a head of any other length is no order.
+func TestPersonOrdersReadAHeadOfEitherFormat(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		head, want string
+	}{
+		{strings.Repeat("a", 40), strings.Repeat("a", 40)},
+		{strings.Repeat("a", 64), strings.Repeat("a", 64)},
+		{strings.Repeat("A", 64), strings.Repeat("a", 64)},
+		{strings.Repeat("a", 63), ""},
+		{strings.Repeat("a", 65), ""},
+	} {
+		t.Run(tc.head, func(t *testing.T) {
+			candidate := orderCandidate("one", "7", "Next, despite the hold", at)
+			candidate.Question = strings.Replace(candidate.Question, strings.Repeat("a", 40), tc.head, 1)
+			selected, results := mergebot.SelectPersonOrders([]mergebot.PersonOrderCandidate{candidate})
+			if got := selected[7].Head; got != tc.want || (tc.want == "") != (results[0].Reason != "") {
+				t.Fatalf("the order's head = %q (results %+v), want %q", got, results, tc.want)
+			}
+		})
+	}
+}

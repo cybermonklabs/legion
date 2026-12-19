@@ -1,4 +1,5 @@
 import { type LegionStepRole, zodSchemaApi } from "@legion/contracts";
+import { COMMIT_ID } from "@legion/contracts/commit-id";
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract";
 import {
   LEGION_PHASE_BACKWARD_TARGETS,
@@ -112,15 +113,15 @@ const checkOpening = rfc3339String(
   "handoff_complete's check_opened_at is the RFC 3339 time, with seconds, its look task names"
 );
 
-/** The refusal of a `head` that is not the 40 lower-case hex characters of a full commit. */
+/** The refusal of a `head` that is not a full commit id in lower-case hex. */
 const DEFECT_HEAD_REFUSAL =
-  "report_defect's head is the 40-character lower-case commit the pull request's head stood at when you saw the defect";
+  "report_defect's head is the full lower-case commit id the pull request's head stood at when you saw the defect";
 
 /** `report_defect`'s `head`: the head of the pull request when the role saw the defect, as the
- * daemon takes it (`DEFECT_HEAD_REQUIRED`): a full commit in lower-case hex. A blank one is
+ * daemon takes it (`DEFECT_HEAD_REQUIRED`): a full commit id in lower-case hex. A blank one is
  * refused as missing alone (requiredString). */
 const defectHead = requiredString("report_defect", "head").refine(
-  (value) => value.trim() === "" || /^[0-9a-f]{40}$/.test(value),
+  (value) => value.trim() === "" || COMMIT_ID.test(value),
   { error: DEFECT_HEAD_REFUSAL }
 );
 
@@ -406,7 +407,7 @@ export const PHASE_OP_SENTENCES = {
     "A move to `step` goes to the one earlier step that runs as `step`. Where two do, `return_to` names the one, by its place in the task. ",
   reportDefect:
     "report_defect (`issue`, `defect`, `head`, and `check` where the defect is about a check) records a defect of the change of `issue`, found once its task's last step passed: " +
-    "`defect` says what is wrong, with its evidence, `head` is the 40-character lower-case commit the pull request's head stood at when you saw it, " +
+    "`defect` says what is wrong, with its evidence, `head` is the full lower-case commit id the pull request's head stood at when you saw it, " +
     "and `check` is the block id of the issue's check it is about; the answer is the defect's id, whether the daemon `recorded` it, found it the " +
     "`same` as one it holds or `joined` it to one, and `nextChange`, the change that will carry it, and the call moves no phase, so go on with your step. " +
     "The daemon refuses it before the issue's last step passed (DEFECT_BEFORE_LAST_STEP), from a role or an issue that may not report it " +
@@ -474,7 +475,7 @@ export function legionToolDescription(host: {
     "Dispatch issue with `dispatch handoff-write --issue <issue> --phase <plan|implement|test|review> --body-file <file>`. " +
     "This call reads from Dispatch the newest record your session wrote of the phase the daemon's record names for your claim's completion (`completionPhase`), the phase you work or, once the issue has moved on, the one your run left, " +
     "and reports it with `commit`, the head that record's body names " +
-    "(`head`, the 40-character lower-case commit the work it reports was done against); in implementing, the implementer's must be the commit its " +
+    "(`head`, the full lower-case commit id the work it reports was done against); in implementing, the implementer's must be the commit its " +
     "working copy stands on, `@-`, pushed to its task's branch at origin (`legion/<issue>@origin` for the task that holds the issue's own branch), so push the branch first; the merger's completion, a step of a role of the deployment or of the issue's plan, the completion of the phase retro, which a run that started before this release keeps before the merge, and a phase you left with no record of yours, or with an implement record naming no head, report the commit the working copy stands on. It " +
     "refuses, posting nothing, a record of the issue that names no `completionPhase` for your claim (upgrade the daemon where it is older than that key; a newer daemon names none where your claim runs no run of the issue), a planning, implementing, testing or reviewing phase you work with no record of yours, a Dispatch that does not answer, and, in implementing, an implement record naming no head, an " +
     "implementer's `@-` not yet on that branch at origin, or an implement record whose head is not that pushed `@-`, each naming the remedy. " +

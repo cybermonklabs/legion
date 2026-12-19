@@ -32,5 +32,8 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/tools/bazelci/bep",
     visibility = ["//visibility:public"],
-    deps = ["//tools/bazelci/execlog"],
+    deps = [
+        "//packages/envoy/commitid",
+        "//tools/bazelci/execlog",
+    ],
 )

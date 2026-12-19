@@ -5604,6 +5604,12 @@ Both are catalog-only `alter table` forms, so the migration reads no row at any 
 The release before it writes only roles of a-z and -, which the wider check takes, so the two run against it at once.
 Rolling back past it is an image rollback alone; once a row holds the empty role, the narrower check cannot be put back without refusing that row.
 
+Migration `20261218223150_commit_id_formats` widens the six checks that hold a commit, `check_results_commit_sha_check`, `spec_check_results_commit_sha_check`, `deploys_commit_sha_check`, `spec_check_run_reads_head_sha_check`, `check_states_head_sha_check` and `check_state_sets_head_sha_check`, from 40 lowercase hex digits to a full commit id of either object format Legion works, `commitid.Pattern` (`packages/envoy/commitid`), 40 digits for SHA-1 and 64 for SHA-256.
+Each check is dropped without `cascade` and added back under its own name `not valid`, so the migration reads no stored row: none can fail a check wider than the one it was written under.
+Each `alter table` is catalog-only and holds its table `ACCESS EXCLUSIVE` for the catalog write alone.
+The release before it writes only 40-digit commits, which the wider checks take, so the two run against it at once.
+Rolling back past it is an image rollback alone while no row holds a 64-digit commit; once one does, the narrower checks cannot be put back without refusing that row.
+
 Migration `20261125125702_after_merge_states` stores merge metadata, commit ancestry answers and deploys for result comparison.
 `pull_request_heads.merge_commit_sha` defaults to `''`, and `merged_at` is nullable.
 They hold the merge commit and GitHub's merge time.
@@ -6041,7 +6047,7 @@ A new table, as above.
 
 Migration `20261107234701_branch_commits` creates `branch_commits`, what Dispatch's GitHub App answered about one commit of one branch of one repository: whether that branch carries it.
 A result for an `after_merge` check stands at a commit on the branch the check's issue's pull request merged into or on the repository's default branch, and one for a `default_branch` check only at a commit on the repository's default branch, so the question the results read asks names a branch and the answer is kept under one; the answer is read when the results are read, never written by a push, so this cache keeps those reads off GitHub.
-Its primary key is `(repo, branch, sha)` — the repository, the branch as GitHub names it, and the 40-hex commit — with `on_branch`, GitHub's answer, and `checked_at`, when it was read.
+Its primary key is `(repo, branch, sha)` — the repository, the branch as GitHub names it, and the full commit id — with `on_branch`, GitHub's answer, and `checked_at`, when it was read.
 A yes is kept for good, since a rewrite of a branch does not undo that the work reached it, and a no is re-read after five minutes, on every branch alike, since a commit merges later.
 Recording a merged pull request writes one row of its own: the merge commit is on its base branch, which GitHub's merge proves and nothing can prove later (`delivery.UpsertPullRequestHead`): in a repository that deletes a branch when its pull request merges and merges by squash, no later compare read can show that commit on the base, and the default branch holds a squash of it instead.
 Merges recorded before this release get no such row and nothing backfills them, the merge commit being carried only by the merge event, and neither do merges a process of the release before this one records while the release rolls, since that build writes no `branch_commits` row; on 2026-11-08 no issue that merged into another base holds an `after_merge` result, so that set is empty.

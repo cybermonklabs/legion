@@ -78,7 +78,9 @@ PATH="${PATH#*:}" WINIT_GIT_STARTER=jj exec "$WINIT_REAL_JJ" ${pin:+"$pin"} "$@"
 // one write: who started it (WINIT_GIT_STARTER, "jj" for fakeJJ's children, else workspace-init),
 // GIT_CONFIG_COUNT, each GIT_CONFIG_KEY_<i>=GIT_CONFIG_VALUE_<i> pair in order, and its argv,
 // separated by tabs (gitConfigCalls). jj's own git children reach this git too: the runner hands jj
-// --config=git.executable-path=<this git>, and fakeJJ passes that flag on.
+// --config=git.executable-path=<this git>, and fakeJJ passes that flag on. The read of GitHub's
+// HEAD in no repository, the fill's read of the object format before its clone's git directory
+// exists, is mapped and recorded as the read in a repository is.
 const fakeGit = `#!/bin/sh
 if [ -n "$WINIT_GIT_CONFIG_LOG" ]; then
 	tab=$(printf '\t')
@@ -119,6 +121,11 @@ if [ "$2 $3 $4 $5" = "ls-remote --symref https://github.com/acme/widgets HEAD" ]
 	first="$1"
 	shift 5
 	GIT_ALLOW_PROTOCOL="$GIT_ALLOW_PROTOCOL:file" exec "$WINIT_REAL_GIT" "$first" ls-remote --symref "$WINIT_REMOTE" HEAD "$@"
+fi
+if [ "$1 $2 $3 $4" = "ls-remote --symref https://github.com/acme/widgets HEAD" ]; then
+	printf '%s %s\n' "$LEGION_PROVISIONING_TOKEN_FILE" "$(cat "$LEGION_PROVISIONING_TOKEN_FILE")" >> "$WINIT_CREDENTIAL_LOG"
+	shift 4
+	GIT_ALLOW_PROTOCOL="$GIT_ALLOW_PROTOCOL:file" exec "$WINIT_REAL_GIT" ls-remote --symref "$WINIT_REMOTE" HEAD "$@"
 fi
 exec "$WINIT_REAL_GIT" "$@"
 `
@@ -1658,7 +1665,8 @@ func TestWorkspaceInitProvisionStreamsANarrowedRepositoryCache(t *testing.T) {
 
 // A cache wait must not leave the GitHub transfer holding the token that provision read before the
 // wait. The first health answer is intentionally from an earlier cache release, without its narrow
-// capability; it rewrites the mounted token before the next ready answer.
+// capability; it rewrites the mounted token before the next ready answer. The fill's read of the
+// repository's object format, before the wait, presents the token as it stood then.
 func TestWorkspaceInitProvisionRenewsTheTokenAfterWaitingForTheCache(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
@@ -1686,8 +1694,11 @@ func TestWorkspaceInitProvisionRenewsTheTokenAfterWaitingForTheCache(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(credential), oldToken) || !strings.Contains(string(credential), newToken) {
-		t.Fatalf("GitHub credentials %q, want only the token minted after the cache wait", credential)
+	// The first line is the read of the object format; every transfer from GitHub after the wait
+	// presents the renewed token alone.
+	lines := strings.Split(strings.TrimSpace(string(credential)), "\n")
+	if len(lines) < 2 || !strings.HasSuffix(lines[0], " "+oldToken) || slices.ContainsFunc(lines[1:], func(line string) bool { return !strings.HasSuffix(line, " "+newToken) }) {
+		t.Fatalf("GitHub credentials %q, want the token read before the cache wait on the format read alone, and only the token minted after the wait from then on", credential)
 	}
 	if strings.Contains(stdout+stderr, oldToken) {
 		t.Fatalf("output exposed the token read before the cache wait: stdout %q stderr %q", stdout, stderr)
@@ -1771,7 +1782,8 @@ func TestWorkspaceInitProvisionSetsTrunkToTheDefaultBranch(t *testing.T) {
 // workspace.CacheWaitTimeout.
 func TestWorkspaceInitProvisionWritesNoURLCredentials(t *testing.T) {
 	t.Parallel()
-	v := newIssueVolume(t)
+	// A remote, whose listing gives the clone its object format before the fill waits on the cache.
+	v := newIssueVolume(t).withRemote(t, "main")
 	// An address nothing listens on, so every ask of the cache fails at its dial.
 	cache := testport.Refused(t)
 	v.provisionEnv()

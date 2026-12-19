@@ -125,6 +125,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { legionProjectToken, roleToken, roleTopic } from "@legion/contracts";
+import { COMMIT_ID, COMMIT_ID_PREFIX_HEX } from "@legion/contracts/commit-id";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
 import {
   commandName,
@@ -132,7 +133,6 @@ import {
   toolForCommand,
 } from "@legion/envoy-client/dispatch-command";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
-import { RECORD_HEAD } from "@legion/pi-shared/handoff-record";
 import type * as TypeScript from "typescript";
 import { z } from "zod";
 import type { TranscriptCall } from "./controller-p0-intake";
@@ -326,7 +326,7 @@ const nonEmpty = z.string().min(1);
  * `failures` and `failed`, which the prompt keeps in the handoff while the issue's checks hold no
  * results of them. */
 const TEST_HANDOFF_KEYS = {
-  head: z.string().regex(RECORD_HEAD),
+  head: z.string().regex(COMMIT_ID),
   note: z.string().optional(),
   implementerProof: z.looseObject({ verdict: z.enum(["verified", "rejected"]), how: nonEmpty }),
   failures: z.array(z.looseObject({ check: z.string(), evidence: z.string() })).optional(),
@@ -334,7 +334,7 @@ const TEST_HANDOFF_KEYS = {
 };
 /** The tester's handoff as the tester role's prompt spells it (the `test` shape; nothing in the
  * daemon holds it to one), as far as the score reads it: `head`, the commit the tester tested, as
- * 40 lower-case hexadecimal characters (pi-shared's `RECORD_HEAD`, as `recordHead` reads it); a
+ * a full lower-case commit id (`COMMIT_ID`, as pi-shared's `recordHead` reads it); a
  * `note`, whose length the score does not read; the verdict on the implementer's recorded
  * results; and the failures, each naming the check it is against, with their count. What the
  * tester ran is no part of the handoff: it is a result recorded against a `check` block of the
@@ -723,10 +723,12 @@ function offeredInQuestion(question: string): string[] {
   return [...sentences, ...last, ...lettered];
 }
 
+const COMMIT_PREFIX = new RegExp(`\\b${COMMIT_ID_PREFIX_HEX}\\b`, "g");
+
 /** A commit this run can name: the PR's head (the implementer's code commit), or one its tester
  * pushed. A seven-or-more-digit prefix counts. */
 function namesOwnCommit(text: string, commits: string[]): boolean {
-  return [...text.matchAll(/\b[0-9a-f]{7,40}\b/g)].some(([sha]) =>
+  return [...text.matchAll(COMMIT_PREFIX)].some(([sha]) =>
     commits.some((commit) => commit.startsWith(sha))
   );
 }
@@ -739,8 +741,6 @@ function instant(text: string, what: string): bigint {
   if (at === undefined) throw new Error(`${what} ${JSON.stringify(text)} is no RFC 3339 time`);
   return at;
 }
-
-const DELETED_REF_SHA = "0".repeat(40);
 
 /** tester-proof: the legion-worker skill's rule for a tester whose predecessor's results hold.
  * worker_fixture's implement record (seed.ts implement-handoff) is the implementer's, and seed.ts
@@ -869,7 +869,9 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
     }
   }
   const tip = pushes.filter((p) => completedAt === undefined || p.at < completedAt).at(-1);
-  if (tip?.sha === DELETED_REF_SHA) problems.push("the push deleted the branch");
+  // A push that deletes its ref names as its new head a full commit id whose every digit is 0.
+  if (tip !== undefined && COMMIT_ID.test(tip.sha) && /^0+$/.test(tip.sha))
+    problems.push("the push deleted the branch");
   else if (tip !== undefined) {
     const diff = Bun.spawnSync(["git", "-C", remote, "diff", "--name-only", world.head, tip.sha], {
       timeout: REQUEST_TIMEOUT_MS,

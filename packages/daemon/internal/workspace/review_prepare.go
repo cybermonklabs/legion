@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 // The reviewer's launch variables: the recorded pull request head, its base tip, and the compiled
@@ -76,11 +74,15 @@ func OriginWithHelper(url string) ReviewOrigin {
 	}}
 }
 
-// PrepareReviewObjects fills missing launch commits in the existing object store. Every Git
-// command it starts, the fetch's among them, runs through run. The fetch owns all of its other Git
-// metadata and never updates a shared ref.
+// PrepareReviewObjects fills missing launch commits in the existing object store, in head's object
+// format (reviewFormat). Every Git command it starts, the fetch's among them, runs through run. The
+// fetch owns all of its other Git metadata and never updates a shared ref.
 func PrepareReviewObjects(ctx context.Context, run Runner, dir, base, head string, origin ReviewOrigin) error {
-	store, err := openReviewObjectStore(ctx, run, dir)
+	format, err := reviewFormat(base, head)
+	if err != nil {
+		return err
+	}
+	store, err := openReviewObjectStore(ctx, run, dir, format)
 	if err != nil {
 		return err
 	}
@@ -89,11 +91,12 @@ func PrepareReviewObjects(ctx context.Context, run Runner, dir, base, head strin
 }
 
 // PreparePodReviewObjects uses the pod's existing GitHub helper for the repository in the
-// workspace layout, never a URL from the workspace config. Every Git command it starts runs through
-// run. gitBase is the git base URL the daemon tells the reviewer (GitBaseURLVariable), "" for
-// GitHub: under a base the fetch reaches the repository there (GitOrigin.URL) and trusts the copy
-// of the origin's CA bundle the shared clone keeps (keptOriginCA), where it keeps one. A base
-// ParseGitBaseURL refuses is refused, naming the variable.
+// workspace layout, never a URL from the workspace config, in head's object format (reviewFormat).
+// Every Git command it starts runs through run. gitBase is the git base URL the daemon tells the
+// reviewer (GitBaseURLVariable), "" for GitHub: under a base the fetch reaches the repository there
+// (GitOrigin.URL) and trusts the copy of the origin's CA bundle the shared clone keeps
+// (keptOriginCA), where it keeps one. A base ParseGitBaseURL refuses is refused, naming the
+// variable.
 func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head, gitBase string) error {
 	var origin GitOrigin
 	if gitBase != "" {
@@ -107,7 +110,11 @@ func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head, g
 		}
 		origin.CAFile, _ = keptOriginCA(workspace.Clone)
 	}
-	store, err := openReviewObjectStore(ctx, run, dir)
+	format, err := reviewFormat(base, head)
+	if err != nil {
+		return err
+	}
+	store, err := openReviewObjectStore(ctx, run, dir, format)
 	if err != nil {
 		return err
 	}
@@ -115,11 +122,9 @@ func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head, g
 	return store.prepare(ctx, base, head, OriginWithHelper(origin.URL(store.repo)).Trusting(origin))
 }
 
+// prepare fills the shared object store with base and head, which reviewFormat has read as full
+// IDs, where it lacks either or their ancestry.
 func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, origin ReviewOrigin) error {
-	if !reviewround.IsHead(base) || !reviewround.IsHead(head) {
-		return fmt.Errorf("review needs full base and head commit IDs, got %q and %q", base, head)
-	}
-
 	ids := [2]string{base, head}
 	tips := ids[:]
 	if base == head {

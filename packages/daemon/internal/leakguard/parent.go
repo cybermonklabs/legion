@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -32,20 +33,23 @@ type parentHistory struct {
 // or a tree that Git sends when asked for its id, regardless of the filter.
 // A pushed commit reached only by a missing tag is still read by the rules.
 // The walk can use tips already in the clone even if the fetch fails. The caller owns scratch removal.
+// The clone's object format is asked only once the lookup has found a public parent: the parent's
+// read and its scratch repository are SHA-1's, and a clone of any format with no public parent,
+// whose push reads nothing of one, writes no failure of the read.
 func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p parentHistory) {
 	p.consequence = "only the destination's tips count as held"
+	url, err := g.publicParentURL(ctx, slug)
+	if err != nil || url == "" {
+		p.readErr = err
+		return p
+	}
 	format, err := g.git(ctx, req.Dir, "rev-parse", "--show-object-format")
 	if err != nil {
 		p.readErr = fmt.Errorf("git rev-parse of the clone's object format: %w", err)
 		return p
 	}
-	if format = strings.TrimSpace(format); format != "sha1" {
-		p.readErr = fmt.Errorf("git rev-parse reports the clone's object format as %q, not sha1", format)
-		return p
-	}
-	url, err := g.publicParentURL(ctx, slug)
-	if err != nil || url == "" {
-		p.readErr = err
+	if format = strings.TrimSpace(format); format != commitid.SHA1.Name() {
+		p.readErr = fmt.Errorf("git rev-parse reports the clone's object format as %q, not %s", format, commitid.SHA1.Name())
 		return p
 	}
 	out, err := g.parentAdvertisement(ctx, url)
@@ -152,7 +156,7 @@ func (g *Guard) parentScratch(ctx context.Context, url string) (string, error) {
 	}
 	gitDir := "--git-dir=" + scratch
 	if _, err := g.runParentGit(ctx, url, "git init of the scratch repository", nil, gitDir,
-		"init", "--bare", "--quiet", "--object-format=sha1"); err != nil {
+		"init", "--bare", "--quiet", "--object-format="+commitid.SHA1.Name()); err != nil {
 		return scratch, err
 	}
 	config, err := os.OpenFile(filepath.Join(scratch, "config"), os.O_APPEND|os.O_WRONLY, 0)

@@ -30,6 +30,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -40,7 +41,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -1540,8 +1540,8 @@ func (r PullRequestReview) LegionSession() string {
 
 // LegionHead is the head the review says it read: the head field of the last Legion footer in the
 // review's body (lastLegionFooter). It is "" when the body carries no footer, the footer's JSON
-// cannot be parsed, it names no head, or the head it names is not spelled as a head is
-// (reviewround.IsHead) - a short SHA or a branch name names no commit, since only the whole of it
+// cannot be parsed, it names no head, or the head it names is no full commit id of either object
+// format (commitid.Valid) - a short SHA or a branch name names no commit, since only the whole of it
 // says which code was read.
 //
 // The workflow holds a review the review App submitted to this rather than to CommitID because
@@ -1551,7 +1551,7 @@ func (r PullRequestReview) LegionSession() string {
 // back to an earlier head cannot forge: no clock tells those heads apart.
 func (r PullRequestReview) LegionHead() string {
 	head := r.lastLegionFooter().Head
-	if !reviewround.IsHead(head) {
+	if !commitid.Valid(head) {
 		return ""
 	}
 	return head
@@ -2081,7 +2081,7 @@ type Push struct {
 	// runs under it (workflow's push). Empty where it is Repo.
 	BaseRepo string
 	// Before is the head the push replaced, After the head it left. A push that deleted the branch
-	// leaves no head: its After is record.NoCommit, which decodePush makes no fact.
+	// leaves no head: its After is the id of no commit (commitid.IsZero), which decodePush makes no fact.
 	Before string
 	After  string
 	// Pusher is the push's pusher login (the listener's `pusher`, GitHub's pusher.name).

@@ -898,7 +898,7 @@ describe("dispatchToolSpecs", () => {
     expect(refusal({})).toEqual([owner]);
     expect(refusal({ ...project, issue: "DSP-1" })).toEqual([owner]);
     const missingCommit =
-      "With project, the read needs commit, the 40-character lowercase hex commit whose results, or with reads whose CI-results run reads, it prints.";
+      "With project, the read needs commit, the full lowercase hex commit id whose results, or with reads whose CI-results run reads, it prints.";
     expect(refusal({ project: "ACME" })).toEqual([missingCommit]);
     expect(refusal({ project: "ACME", reads: true })).toEqual([missingCommit]);
     expect(

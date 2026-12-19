@@ -9,12 +9,13 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/legion/tools/models/internal/buildjob"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 )
 
-var fullCommit = regexp.MustCompile(`^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$`)
+var fullCommit = regexp.MustCompile("(?i)" + commitid.Pattern)
 
 func newJob(dir string, stdout io.Writer) *cobra.Command {
 	var opts buildjob.Options

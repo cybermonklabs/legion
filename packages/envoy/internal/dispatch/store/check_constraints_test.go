@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -141,14 +142,14 @@ var checkKinds = map[string]checkClass{
 
 	// Predicate probes use the same Go decision as the writer. Private decisions stay in-package.
 	"check_results.check_results_check":                    testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
-	"check_results.check_results_commit_sha_check":         testedIn("api.resultCommitSHA", "api.TestTheCheckRowsAgreeWithResultCommitSHA"),
+	"check_results.check_results_commit_sha_check":         testedBy("commitid.Pattern", commitIDRows("commit_sha")),
 	"check_results.check_results_excluded_check":           testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"check_results.check_results_failed_check":             testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"check_results.check_results_skipped_check":            testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"check_results.check_results_verdict_check":            testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"comment_deliveries.comment_deliveries_delivery_check": testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
 	"comment_mentions.comment_mentions_delivery_check":     testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
-	"deploys.deploys_commit_sha_check":                     testedIn("api.resultCommitSHA", "api.TestTheCheckRowsAgreeWithResultCommitSHA"),
+	"deploys.deploys_commit_sha_check":                     testedBy("commitid.Pattern", commitIDRows("commit_sha")),
 	"deploys.deploys_program_check":                        testedIn("api.deployProgram", "api.TestTheCheckRowsAgreeWithDeployProgram"),
 	"deploys.deploys_config_fingerprint_check":             testedIn("api.validDeployFingerprint", "api.TestTheCheckRowsAgreeWithDeployInput"),
 	"deploys.deploys_generation_check":                     testedIn("api.validDeployGeneration", "api.TestTheCheckRowsAgreeWithDeployInput"),
@@ -165,11 +166,14 @@ var checkKinds = map[string]checkClass{
 	"message_deliveries.message_deliveries_delivery_check":     testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
 	"message_deliveries.message_deliveries_urgency_check":      testedIn("api.validMessageUrgency", "api.TestTheCheckRowsAgreeWithValidMessageUrgency"),
 	"projects.projects_key_check":                              testedBy("contracts.ProjectKeyPattern", projectKeyRows),
-	"spec_check_results.spec_check_results_commit_sha_check":   testedIn("api.resultCommitSHA", "api.TestTheCheckRowsAgreeWithResultCommitSHA"),
+	"spec_check_results.spec_check_results_commit_sha_check":   testedBy("commitid.Pattern", commitIDRows("commit_sha")),
 	"spec_check_results.spec_check_results_attempt_check":      testedBy("oauthwire.ParseCIRun", ciRunNumberRows("attempt")),
 	"spec_check_results.spec_check_results_check_run_id_check": testedBy("oauthwire.ParseCIRun", ciRunNumberRows("check_run_id")),
 	"spec_check_results.spec_check_results_run_id_check":       testedBy("oauthwire.ParseCIRun", ciRunNumberRows("run_id")),
 	"spec_check_results.spec_check_results_verdict_check":      testedIn("api.validSpecCheckResultInput", "api.TestTheCheckRowsAgreeWithValidSpecCheckResultInput"),
+	"check_state_sets.check_state_sets_head_sha_check":         testedBy("commitid.Pattern", commitIDRows("head_sha")),
+	"check_states.check_states_head_sha_check":                 testedBy("commitid.Pattern", commitIDRows("head_sha")),
+	"spec_check_run_reads.spec_check_run_reads_head_sha_check": testedBy("commitid.Pattern", commitIDRows("head_sha")),
 	"access_groups.access_groups_name_check":                   testedBy("access.ValidGroupName", groupNameRows),
 	"check_results.check_results_role_check": {
 		kind: predicate, reason: "resultRoleOf reads the holder's role, which legionclaim.IsRole decides",
@@ -224,9 +228,7 @@ var checkKinds = map[string]checkClass{
 	"broker_revocations.broker_revocations_subject_check":                             canonicalText,
 	"check_result_retractions.check_result_retractions_reason_check":                  canonicalText,
 	"check_state_serials.check_state_serials_serial_check":                            numericInvariant,
-	"check_state_sets.check_state_sets_head_sha_check":                                onlySQL("the check states settler stores the head of a pull_request_heads or pull_request_former_heads row it read (subjectsOf, upsertCheckStateSet); no Go predicate checks the stored commit"),
 	"check_states.check_states_check_block_id_check":                                  canonicalText,
-	"check_states.check_states_head_sha_check":                                        onlySQL("the check states settler stores the head of a pull_request_heads or pull_request_former_heads row it read (subjectsOf, upsertCheckState); no Go predicate checks the stored commit"),
 	"check_states_owed.check_states_owed_failures_check":                              numericInvariant,
 	"ci_reconcile_passes.ci_reconcile_passes_ended_with_an_outcome":                   rowInvariant,
 	"comment_blocks.comment_blocks_check":                                             rowInvariant,
@@ -369,7 +371,6 @@ var checkKinds = map[string]checkClass{
 	"session_titles.session_titles_title_check":                                       canonicalText,
 	"session_titles_backfill.session_titles_backfill_singleton_check":                 singleton,
 	"spec_check_run_reads.spec_check_run_reads_attempt_check":                         numericInvariant,
-	"spec_check_run_reads.spec_check_run_reads_head_sha_check":                        onlySQL("specresults.claimRead writes the head commit its caller gives, and neither a refused read nor a recorded read with no rows checks it; its caller, delivery's CI-results reader, passes the commit GitHub names for the run, and no Go code checks it against the pattern, so no Go code decides the stored commit"),
 	"spec_check_run_reads.spec_check_run_reads_reason":                                onlySQL("the check pairs the outcome with the code, the reason and the result count, and holds the code to ^[A-Z][A-Z0-9_]*$ and the reason to non-empty text; specresults.RefuseRead writes the code and the words its caller gives, and no Go code applies the code pattern"),
 	"spec_check_run_reads.spec_check_run_reads_repository_check":                      canonicalText,
 	"spec_check_run_reads.spec_check_run_reads_results_check":                         numericInvariant,
@@ -460,6 +461,29 @@ func ciRunNumberRows(column string) func() []storetest.CheckRow {
 			rows = append(rows, storetest.CheckRow{Name: number, Values: map[string]any{column: value}, Go: err == nil})
 		}
 		return rows
+	}
+}
+
+// commitIDRows are the rows of a column a check holds to commitid.Pattern, each answered by
+// commitid.Valid: lower-case hex of every length from 0 to commitIDProbeDigits, and for each of the
+// two empty trees, written out here, that id, in upper case, with a g or a - in place of its last
+// digit and with a trailing newline. No row is read from commitid's table, so a length the table
+// drops or gains is probed all the same.
+func commitIDRows(column string) func() []storetest.CheckRow {
+	return func() []storetest.CheckRow {
+		const commitIDProbeDigits = 130
+		var values []string
+		for n := 0; n <= commitIDProbeDigits; n++ {
+			values = append(values, strings.Repeat("a", n))
+		}
+		for _, id := range []string{
+			"4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+			"6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+		} {
+			last := len(id) - 1
+			values = append(values, id, strings.ToUpper(id), id[:last]+"g", id[:last]+"-", id+"\n")
+		}
+		return storetest.StringCheckRows(column, commitid.Valid, values...)
 	}
 }
 

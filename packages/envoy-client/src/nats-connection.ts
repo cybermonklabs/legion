@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
+import { COMMIT_ID } from "@legion/contracts/commit-id";
 import { type ConnectionOptions, ErrorCode, type NatsConnection } from "nats";
 // Not part of nats.js's public surface; nats 2.29.x has them where its connection and server list
 // are. A move would fail the typecheck here, and the rows that dial real nats.js
@@ -41,9 +42,6 @@ export const NATS_MAX_PINGS_OUT = 2;
  */
 export const NATS_DIAL_TIMEOUT_MS = 10_000;
 
-/** A whole commit id: the only form of a build commit a connection name carries. */
-const FULL_COMMIT = /^[0-9a-f]{40}$/;
-
 /** A released package's version: three numbers, as the release workflow stamps it. */
 const RELEASE_VERSION = /^\d+\.\d+\.\d+$/;
 
@@ -66,7 +64,7 @@ export function clientBuild(
   } catch {
     // No stamp: a build that is no image's.
   }
-  if (FULL_COMMIT.test(stamp)) return `legion@${stamp}`;
+  if (COMMIT_ID.test(stamp)) return `legion@${stamp}`;
   if (release !== undefined && RELEASE_VERSION.test(release.version)) {
     return `${release.name}@${release.version}`;
   }

@@ -11,6 +11,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/fault",
+        "//packages/envoy/commitid",
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsurl",

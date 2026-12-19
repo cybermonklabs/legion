@@ -7,12 +7,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 // leftItsPhase says whether role's completion of a phase s's task has already left is recorded
@@ -211,13 +212,13 @@ const stepCommitStaysLog = "workflow: a review step's completion moves no review
 // stepCommitStays is why fact, a completion of a step of the type review whose role the issue's
 // plan defines, leaves the commit the step's phases row holds for its agent where it stands
 // (recordStepReview), and "" where fact moves it to the commit it names (recordReview). The
-// completion must name its commit as a head is spelled (reviewround.IsHead), as a review footer's
+// completion must name its commit as a full commit id (commitid.Valid), as a review footer's
 // head of another spelling names no commit, and it must be of the entry that stands: the selected
 // run holds the task of that entry (holdsTask, which a generation clear empties) and its entry is
 // the entry the completion carries (fact.Entry). A completion of entry 0 moves none.
 func stepCommitStays(fact intake.HandoffComplete, entry int64, holdsTask bool) string {
 	switch {
-	case !reviewround.IsHead(fact.Commit):
+	case !commitid.Valid(fact.Commit):
 		return "its commit is not spelled as a head is"
 	case !holdsTask:
 		return "the step's row holds no entry's task"

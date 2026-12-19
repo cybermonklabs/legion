@@ -1,0 +1,18 @@
+kind: Changed
+body: >-
+  The daemon takes a full commit id of either object format, 40 lower-case hex digits of a SHA-1
+  repository or 64 of a SHA-256 repository, wherever it checks a head: a review footer's head, a
+  reviewer's task sentences and launch head, a `check.state_changed` head, a push that deletes a
+  branch (no commit, every digit 0, in either format), a task branch's kept heads, the worker
+  shim's start-at-branch and workspace-read frames, the merged heads a workspace read leaves out,
+  `legion tree-waits`, `legion review-read` and the build a NATS connection name carries. Each
+  reads the form from `packages/envoy/commitid`. Migration `20261218221850_commit_id_formats`
+  widens the head checks of `defects` and `review_assignments` to either format; its way back
+  deletes its version row alone, since the release before reads and writes 40-digit heads, which
+  the wider checks take. `report_defect` and `assign_review` take a head of either format (daemon
+  API entry 20261218224358 `commit-id-formats`), and their refusals name a full commit id rather
+  than a count of digits. The reviewer's prompt asks for the full lower-case commit id in a
+  review's footer.
+time: 2026-12-18T22:46:04Z
+custom:
+    Issue: commit-id-formats

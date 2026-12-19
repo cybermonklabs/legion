@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
@@ -144,7 +146,7 @@ func TestReviewDiffTakesNoParentFromAForgedCommitGraph(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := openReviewObjectStore(t.Context(), run, f.ws.Dir)
+	store, err := openReviewObjectStore(t.Context(), run, f.ws.Dir, sha1Format)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +216,7 @@ func TestReviewMergeBaseIsNoOlderCommitWhereGitsListingMissesADominatedOne(t *te
 			t.Fatal(err)
 		}
 		listing := &reviewListingRunner{Runner: run, edit: edit}
-		store, err := openReviewObjectStore(t.Context(), listing, f.ws.Dir)
+		store, err := openReviewObjectStore(t.Context(), listing, f.ws.Dir, sha1Format)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -304,35 +306,56 @@ func TestReviewReadTakesOnlyTheParentsGitReads(t *testing.T) {
 	}
 }
 
+// Each format's commit headers are read with its IDs' length: the same cases hold for both. The
+// formats and their ids are written here rather than read from commitid's table, so a table that
+// drops a format, or changes its length, fails.
 func TestReviewCommitParentsAreTheLinesGitReads(t *testing.T) {
 	t.Parallel()
-	const (
-		tree     = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-		one      = "1111111111111111111111111111111111111111"
-		two      = "abcdef0123456789abcdef0123456789abcdef01"
-		identity = "author A <a@example.com> 1 +0000\ncommitter A <a@example.com> 1 +0000\n"
-	)
-	for _, tc := range []struct {
-		name, body string
-		want       []string
-	}{
-		{"a root", "tree " + tree + "\n" + identity + "\nroot\n", nil},
-		{"a merge", "tree " + tree + "\nparent " + one + "\nparent " + two + "\n" + identity + "\nmerge\n", []string{one, two}},
-		{"a parent header after the committer", "tree " + tree + "\nparent " + one + "\n" + identity + "parent " + two + "\n\nhead\n", []string{one}},
-		{"a parent in capitals", "tree " + tree + "\nparent " + strings.ToUpper(two) + "\n" + identity, []string{two}},
+	const identity = "author A <a@example.com> 1 +0000\ncommitter A <a@example.com> 1 +0000\n"
+	for _, ids := range []struct{ name, tree, one, two string }{
+		{
+			"sha1",
+			"4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+			"1111111111111111111111111111111111111111",
+			"abcdef0123456789abcdef0123456789abcdef01",
+		},
+		{
+			"sha256",
+			"6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+			"1111111111111111111111111111111111111111111111111111111111111111",
+			"abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+		},
 	} {
-		if got, err := reviewCommitParents(tc.name, []byte(tc.body)); err != nil || !slices.Equal(got, tc.want) {
-			t.Errorf("parents of %s = %v, %v; want %v", tc.name, got, err, tc.want)
+		format, ok := commitid.FormatNamed(ids.name)
+		if !ok {
+			t.Fatalf("commitid's table holds no format %s", ids.name)
 		}
-	}
-	for _, tc := range []struct{ name, body string }{
-		{"a commit that opens with its parent", "parent " + one + "\ntree " + tree + "\n" + identity},
-		{"a tree of no full ID", "tree " + tree[:39] + "\n" + identity},
-		{"a parent of no full ID", "tree " + tree + "\nparent " + one[:39] + "\n" + identity},
-		{"a parent line that ends the commit", "tree " + tree + "\nparent " + one + "\n"},
-	} {
-		if got, err := reviewCommitParents(tc.name, []byte(tc.body)); err == nil {
-			t.Errorf("parents of %s = %v, want a refusal", tc.name, got)
-		}
+		t.Run(ids.name, func(t *testing.T) {
+			t.Parallel()
+			tree, one, two := ids.tree, ids.one, ids.two
+			for _, tc := range []struct {
+				name, body string
+				want       []string
+			}{
+				{"a root", "tree " + tree + "\n" + identity + "\nroot\n", nil},
+				{"a merge", "tree " + tree + "\nparent " + one + "\nparent " + two + "\n" + identity + "\nmerge\n", []string{one, two}},
+				{"a parent header after the committer", "tree " + tree + "\nparent " + one + "\n" + identity + "parent " + two + "\n\nhead\n", []string{one}},
+				{"a parent in capitals", "tree " + tree + "\nparent " + strings.ToUpper(two) + "\n" + identity, []string{two}},
+			} {
+				if got, err := reviewCommitParents(format, tc.name, []byte(tc.body)); err != nil || !slices.Equal(got, tc.want) {
+					t.Errorf("parents of %s = %v, %v; want %v", tc.name, got, err, tc.want)
+				}
+			}
+			for _, tc := range []struct{ name, body string }{
+				{"a commit that opens with its parent", "parent " + one + "\ntree " + tree + "\n" + identity},
+				{"a tree of no full ID", "tree " + tree[:len(tree)-1] + "\n" + identity},
+				{"a parent of no full ID", "tree " + tree + "\nparent " + one[:len(one)-1] + "\n" + identity},
+				{"a parent line that ends the commit", "tree " + tree + "\nparent " + one + "\n"},
+			} {
+				if got, err := reviewCommitParents(format, tc.name, []byte(tc.body)); err == nil {
+					t.Errorf("parents of %s = %v, want a refusal", tc.name, got)
+				}
+			}
+		})
 	}
 }

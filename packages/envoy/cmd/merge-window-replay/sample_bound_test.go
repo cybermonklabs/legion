@@ -740,7 +740,7 @@ func TestCLIErrors(t *testing.T) {
 		{
 			name:    "sample bad base sha",
 			args:    []string{"sample", "--git", dummyGit, "--questions", badSHAPath, "--out", outPath},
-			wantSub: "not a 40-char lowercase hex commit SHA",
+			wantSub: "not a full lowercase hex commit id",
 		},
 		{
 			name:    "sample non-positive clean",

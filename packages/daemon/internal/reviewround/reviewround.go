@@ -23,6 +23,8 @@ package reviewround
 import (
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // CommitLabel labels the commit a reviewer's task names (record.PhaseRow.ReviewedHead). The
@@ -44,8 +46,8 @@ const EntryLabel = "Review entry"
 const LaunchHeadLabel = "Recorded review head"
 
 // none is what each of the reviewer's two sentences names where there is no value for it: no
-// commit, or no entry. A commit is 40 hexadecimal characters and an entry a number, so neither is
-// ever this word.
+// commit, or no entry. A commit is a full commit id in lower-case hex (commitid.Valid) and an
+// entry a number, so neither is ever this word.
 const none = "none"
 
 // anotherAgentLabel labels the commit another agent's review on the same task read, which a review
@@ -81,8 +83,8 @@ func Sentences(commit string, entry int64) string {
 // CommitSentence is the sentence " Last reviewed commit: <commit>.", naming commit as it is given.
 // It is the one place that sentence is written: the first of the reviewer's two (Sentences), and
 // alone the last sentence of a task of a review step of a role the deployment or the plan defines,
-// which the workflow writes only where that step's row holds a head (IsHead, workflow's
-// namingTheReviewRound).
+// which the workflow writes only where that step's row holds a full commit id (commitid.Valid,
+// workflow's namingTheReviewRound).
 func CommitSentence(commit string) string {
 	return " " + CommitLabel + ": " + commit + "."
 }
@@ -90,10 +92,10 @@ func CommitSentence(commit string) string {
 // Split is task cut before the sentences that end it: body, the text before them, and sentences,
 // the sentences exactly as they stand, with named true. It reads only two forms, each at the
 // task's very end with nothing after its last period. One is the reviewer's two sentences as
-// Sentences writes them: a commit spelled as a head is (IsHead, the spelling a review's Legion
-// footer must give for the record to keep it) or `none`, then an entry above 0 in digits or
+// Sentences writes them: a full commit id (commitid.Valid, the spelling a review's Legion footer
+// must give for the record to keep it) or `none`, then an entry above 0 in digits or
 // `none`. The other is the one sentence of a review step's commit alone, as CommitSentence writes
-// it, its commit spelled as a head is, never `none`. Any other task answers task whole, "" and
+// it, its commit a full commit id, never `none`. Any other task answers task whole, "" and
 // false, so a task whose earlier text quotes the words, a retry's reason among it, is never cut
 // there.
 func Split(task string) (body, sentences string, named bool) {
@@ -104,12 +106,12 @@ func Split(task string) (body, sentences string, named bool) {
 	}
 	rest := task[at+len(label):]
 	// The one sentence of a review step's commit alone, as CommitSentence writes it.
-	if commit, last := strings.CutSuffix(rest, "."); last && IsHead(commit) {
+	if commit, last := strings.CutSuffix(rest, "."); last && commitid.Valid(commit) {
 		return task[:at], task[at:], true
 	}
 	// The reviewer's two sentences.
 	commit, entry, ok := strings.Cut(rest, ". "+EntryLabel+": ")
-	if !ok || !(commit == none || IsHead(commit)) {
+	if !ok || !(commit == none || commitid.Valid(commit)) {
 		return task, "", false
 	}
 	entry, ok = strings.CutSuffix(entry, ".")
@@ -130,24 +132,6 @@ func Split(task string) (body, sentences string, named bool) {
 		return task, "", false
 	}
 	return task[:at], task[at:], true
-}
-
-// IsHead says whether commit is spelled as GitHub spells every head it reports: exactly 40
-// lowercase hexadecimal characters. Nothing shorter is compared with a head, since a prefix names
-// a commit only by chance. It is the one test of that spelling: the head a review's Legion footer
-// names is read through it (intake.PullRequestReview.LegionHead), and workflow's
-// namingTheReviewRound reads a deployment review step's recorded commit through it before calling
-// CommitSentence, so every commit either form writes is one Split reads back.
-func IsHead(commit string) bool {
-	if len(commit) != 40 {
-		return false
-	}
-	for _, c := range []byte(commit) {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
 }
 
 // MovedHeadFix is the clause that ends the failure of a reviewer's launch refused, past the bound

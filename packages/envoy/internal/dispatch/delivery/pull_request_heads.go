@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -100,7 +101,7 @@ type PullRequestHead struct {
 	// or state differs from the row's leaves the row unread, unless it says merged
 	// (headReadConflict).
 	FromEvent bool
-	// Before is the head a `synchronize` push replaced, the event's 40-hex `before`, and "" for
+	// Before is the head a `synchronize` push replaced, the event's `before` commit, and "" for
 	// every other write: an envelope of another action, the reconcile's refresh and a
 	// read-through, none of which names a push. A write that carries it records it as a former
 	// head of the pull request while the push belongs to the pull request's current open
@@ -2356,9 +2357,6 @@ func pushMergedNumber(subject string) int64 {
 	return number
 }
 
-// deletedRef is the `after` of a push that deleted its branch: GitHub's zero commit.
-const deletedRef = "0000000000000000000000000000000000000000"
-
 // LeaveClosedHeadsUnread leaves unread each open head row of repository whose close or merge a
 // branch push says may have happened without its `pull_request` event reaching Dispatch, and
 // answers how many rows it left unread:
@@ -2379,7 +2377,7 @@ const deletedRef = "0000000000000000000000000000000000000000"
 // it is, and so is a closed or merged one.
 func (a *Attributor) LeaveClosedHeadsUnread(ctx context.Context, pool *store.Pool, repository, branch, after, subject string) (int64, error) {
 	merged := pushMergedNumber(subject)
-	deleted := after == deletedRef
+	deleted := commitid.IsZero(after)
 	if merged == 0 && !deleted {
 		return 0, nil
 	}

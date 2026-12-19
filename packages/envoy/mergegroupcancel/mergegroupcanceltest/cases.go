@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/mergegroupcancel"
 )
 
@@ -70,7 +71,7 @@ func ReadCases(t testing.TB, path string) []Case {
 
 // queueBranch is the queue branch pattern of mergegroupcancel's DecideStarted, whose first group
 // is the branch's base.
-var queueBranch = regexp.MustCompile(`^gh-readonly-queue/(.+)/pr-([0-9]+)-[0-9a-f]{7,40}$`)
+var queueBranch = regexp.MustCompile(`^gh-readonly-queue/(.+)/pr-([0-9]+)-` + commitid.PrefixHex + `$`)
 
 // ParseRead reads git ls-remote's <sha>\t<ref> lines for removedRef and its base,
 // using the first line naming each exact refs/heads/ ref, as the bash decision

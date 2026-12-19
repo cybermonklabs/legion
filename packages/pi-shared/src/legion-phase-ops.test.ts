@@ -1962,6 +1962,8 @@ test("request_backward_move names the issue an architect returns from accepting,
 
 /** A report_defect call whose every field holds, at the head `HEAD_SEEN`. */
 const HEAD_SEEN = "3f2a9c41d0b7e6a85c1f4d2e9b0a7c6d5e4f3a2b";
+/** The head of a pull request of a SHA-256 repository: a commit id of 64 digits. */
+const HEAD_SEEN_64 = "f1e2b72baeb0fa3b9581bcf4d8776f8aee37929372634117ff3ff121ec9d42d8";
 const DEFECT_REPORT = {
   op: "report_defect",
   issue: "LEGION-208",
@@ -1973,9 +1975,9 @@ const DEFECT_REPORT = {
 const reportWithout = (field: keyof typeof DEFECT_REPORT): Record<string, unknown> =>
   Object.fromEntries(Object.entries(DEFECT_REPORT).filter(([name]) => name !== field));
 
-/** The refusal of a head that is not the 40 lower-case hex characters of a full commit. */
+/** The refusal of a head that is not a full commit id in lower-case hex. */
 const HEAD_REFUSAL =
-  "report_defect's head is the 40-character lower-case commit the pull request's head stood at when you saw the defect";
+  "report_defect's head is the full lower-case commit id the pull request's head stood at when you saw the defect";
 
 // The daemon takes a defect only with its issue, its text and the head it was seen at
 // (DEFECT_TEXT_REQUIRED, DEFECT_HEAD_REQUIRED), so the tool refuses a call that leaves one out, or
@@ -1994,6 +1996,9 @@ test("report_defect refuses each field it requires by name, and a head that is n
     [{ ...DEFECT_REPORT, head: `${HEAD_SEEN}0` }, HEAD_REFUSAL],
     [{ ...DEFECT_REPORT, head: "3f2a9c4" }, HEAD_REFUSAL],
     [{ ...DEFECT_REPORT, head: "g".repeat(40) }, HEAD_REFUSAL],
+    [{ ...DEFECT_REPORT, head: HEAD_SEEN_64.toUpperCase() }, HEAD_REFUSAL],
+    [{ ...DEFECT_REPORT, head: HEAD_SEEN_64.slice(0, 63) }, HEAD_REFUSAL],
+    [{ ...DEFECT_REPORT, head: `${HEAD_SEEN_64}0` }, HEAD_REFUSAL],
     [
       { ...DEFECT_REPORT, check: " " },
       "report_defect's check is the block id of one of the issue's checks",
@@ -2079,6 +2084,20 @@ test("report_defect mints a grant, posts the defect, its head and its check, and
       defect: DEFECT_REPORT.defect,
       head: HEAD_SEEN,
       check: "c-after",
+    },
+  });
+  // A SHA-256 repository's head, 64 digits, goes as it was given.
+  posted.length = 0;
+  await expect(
+    executePhaseOp(runtimeFor(implementer), { ...DEFECT_REPORT, head: HEAD_SEEN_64 })
+  ).resolves.toEqual(recorded);
+  expect(posted.at(-1)).toEqual({
+    route: "/legion/v1/defects/report",
+    body: {
+      grantId: "grant-for-one-command",
+      issue: "LEGION-208",
+      defect: DEFECT_REPORT.defect,
+      head: HEAD_SEEN_64,
     },
   });
 

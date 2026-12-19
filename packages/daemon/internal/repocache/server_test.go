@@ -204,9 +204,15 @@ func git(t *testing.T, dir string, args ...string) string {
 // newRemote is a bare remote whose default branch is main, holding one commit.
 func newRemote(t *testing.T) string {
 	t.Helper()
+	return newRemoteIn(t, "sha1")
+}
+
+// newRemoteIn is newRemote in the object format git's --object-format calls format.
+func newRemoteIn(t *testing.T, format string) string {
+	t.Helper()
 	root := t.TempDir()
 	remote := filepath.Join(root, "remote.git")
-	git(t, root, fixturegit.InitBare(remote, "main")[1:]...)
+	git(t, root, append(fixturegit.InitBare("", "main")[1:], "--object-format="+format, remote)...)
 	advance(t, remote, "seed")
 	return remote
 }
@@ -1064,6 +1070,7 @@ func TestAnIssuePodsWorkspaceInitStreamsItsCloneFromTheCache(t *testing.T) {
 	c := start(t, testOptions(t, run))
 	c.ready(t)
 	gitDir := filepath.Join(t.TempDir(), "widgets.git")
+	git(t, filepath.Dir(gitDir), "init", "--bare", "--quiet", "--object-format="+git(t, remote, "--git-dir="+remote, "rev-parse", "--show-object-format"), gitDir)
 	report, err := workspace.StreamCache(context.Background(), run, workspace.CacheStream{
 		Repo: ghrepo.MustParse("acme/widgets"), URL: c.url, Token: testCacheToken,
 		Log: func(string) {}, Clock: clock.Real(), Bound: workspace.FetchTimeout,
@@ -1148,6 +1155,7 @@ func TestAnIssuePodTakesNothingFromAnotherRepositorysCache(t *testing.T) {
 	otherCache.ready(t)
 	stream := func(cache *running, bearer string) (workspace.StreamReport, string, error) {
 		gitDir := filepath.Join(t.TempDir(), "widgets.git")
+		git(t, filepath.Dir(gitDir), "init", "--bare", "--quiet", "--object-format="+git(t, widgets, "--git-dir="+widgets, "rev-parse", "--show-object-format"), gitDir)
 		report, err := workspace.StreamCache(context.Background(), run, workspace.CacheStream{
 			Repo: ghrepo.MustParse("acme/widgets"), URL: cache.url, Token: bearer,
 			Log: func(string) {}, Clock: clock.Real(), Bound: workspace.FetchTimeout,

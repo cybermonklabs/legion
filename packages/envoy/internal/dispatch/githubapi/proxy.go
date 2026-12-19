@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -26,7 +27,7 @@ const Prefix = "/api/github/rest/"
 // the check runs of a commit (checks, which holds the commit), and the workflow runs of one commit
 // (runs). Each kind takes only the query reads names for it. The App can read more of a
 // repository than that, and none of the rest is shown anywhere.
-var readable = regexp.MustCompile(`^repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:(?<reference>pulls|issues)/[0-9]+|commits/(?<checks>[0-9A-Fa-f]{7,64})/check-runs|(?<runs>actions/runs))$`)
+var readable = regexp.MustCompile(`^repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:(?<reference>pulls|issues)/[0-9]+|commits/(?<checks>(?i:` + commitid.PrefixHex + `))/check-runs|(?<runs>actions/runs))$`)
 
 // The indexes of readable's groups, one for each kind of read.
 var (
@@ -39,8 +40,8 @@ var (
 var pageQuery = regexp.MustCompile(`^(per_page|page)=[0-9]+$`)
 
 // workflowRunsQuery is each parameter a workflow-runs read may carry, as sent: the commit's full
-// sha and the page. The read must name workflowRunsCommit.
-var workflowRunsQuery = regexp.MustCompile(`^(head_sha)=[0-9A-Fa-f]{40}$|^(per_page|page)=[0-9]+$`)
+// id, in either case, and the page. The read must name workflowRunsCommit.
+var workflowRunsQuery = regexp.MustCompile(`^(head_sha)=(?i:` + commitid.Hex + `)$|^(per_page|page)=[0-9]+$`)
 
 // workflowRunsCommit is the parameter that names the commit, which a workflow-runs read must carry.
 const workflowRunsCommit = "head_sha"

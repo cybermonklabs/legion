@@ -11,6 +11,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
+        "//packages/envoy/commitid",
     ],
 )
 

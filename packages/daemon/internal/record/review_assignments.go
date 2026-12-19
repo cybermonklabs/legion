@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // ReviewAssignment is the pull request an architect of Issue's tree assigned Issue's reviewer:
@@ -54,7 +54,7 @@ func (s *Postgres) PutReviewAssignment(ctx context.Context, tx pgx.Tx, assigned 
 		return errors.New("record a review assignment: it names the issue whose reviewer it assigns")
 	case strings.TrimSpace(assigned.Repo) == "" || assigned.Number <= 0 || assigned.OwnPullRequest < 0:
 		return fmt.Errorf("record the review assignment of %s: it names no pull request of a repository", assigned.Issue)
-	case !reviewround.IsHead(assigned.Head):
+	case !commitid.Valid(assigned.Head):
 		return fmt.Errorf("record the review assignment of %s: head %q is no full commit ID", assigned.Issue, assigned.Head)
 	case strings.TrimSpace(assigned.AssignedBy) == "" || assigned.AssignedAt.IsZero():
 		return fmt.Errorf("record the review assignment of %s: it names the architect that assigned it and when", assigned.Issue)

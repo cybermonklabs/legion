@@ -644,14 +644,15 @@ func TestAnAdoptionFrameRefusesABranchThatIsNoTasks(t *testing.T) {
 
 // The daemon is the one sender of a start at the branch, and the shim the one writer of its answer,
 // so a malformed one is a bug to name. The answer's two commits come from the role's jj, and the
-// daemon reads each as a commit id and nothing else (runtime.StartedAt).
+// daemon reads each as a commit id and nothing else (runtime.StartedAt); a SHA-256 repository's
+// 64-digit frames are TestAStartAtBranchFrameCarriesSHA256Heads's.
 func TestStartAtBranchFramesRefuseTheirMalformedForms(t *testing.T) {
-	commit := strings.Repeat("c", 40)
+	commit, sha256 := strings.Repeat("c", 40), strings.Repeat("d", 64)
 	for _, good := range []StartAtBranch{
 		{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: commit, TimeoutMs: 1},
 	} {
 		if err := good.Validate(); err != nil {
-			t.Fatalf("StartAtBranch.Validate %+v: %v", good, err)
+			t.Errorf("StartAtBranch.Validate %+v: %v", good, err)
 		}
 	}
 	for _, tc := range []struct {
@@ -662,11 +663,13 @@ func TestStartAtBranchFramesRefuseTheirMalformedForms(t *testing.T) {
 		{"no bookmark", StartAtBranch{ID: "s1", Base: "main", MergedHead: commit, TimeoutMs: 1}},
 		{"no base", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", MergedHead: commit, TimeoutMs: 1}},
 		{"a merged head that is no commit id", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: "main; rm -rf /", TimeoutMs: 1}},
+		{"a merged head of 63 digits", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: sha256[:63], TimeoutMs: 1}},
+		{"a merged head of 65 digits", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: sha256 + "d", TimeoutMs: 1}},
 		{"no merged head", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", TimeoutMs: 1}},
 		{"no timeout", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: commit}},
 	} {
 		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
-			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
+			t.Errorf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
 		}
 	}
 	for _, good := range []StartAtBranchResult{
@@ -674,7 +677,7 @@ func TestStartAtBranchFramesRefuseTheirMalformedForms(t *testing.T) {
 		{ID: "s1", Error: "Bookmark legion/ACME-1 is conflicted."},
 	} {
 		if err := good.Validate(); err != nil {
-			t.Fatalf("StartAtBranchResult %+v: Validate = %v", good, err)
+			t.Errorf("StartAtBranchResult %+v: Validate = %v", good, err)
 		}
 	}
 	for _, tc := range []struct {
@@ -685,10 +688,41 @@ func TestStartAtBranchFramesRefuseTheirMalformedForms(t *testing.T) {
 		{"a refusal with no reason", StartAtBranchResult{ID: "s1"}},
 		{"no commit before", StartAtBranchResult{ID: "s1", OK: true, At: commit}},
 		{"a commit after that is no commit id", StartAtBranchResult{ID: "s1", OK: true, From: commit, At: "main; rm -rf /"}},
+		{"a commit before of 63 digits", StartAtBranchResult{ID: "s1", OK: true, From: sha256[:63], At: sha256}},
+		{"a commit after of 65 digits", StartAtBranchResult{ID: "s1", OK: true, From: sha256, At: sha256 + "d"}},
 	} {
 		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
-			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
+			t.Errorf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
 		}
+	}
+}
+
+// A start at the branch of a SHA-256 repository names the merged pull request's final head in 64
+// digits, and the shim answers the commits its jj stood at before and after in 64 digits too. Each
+// frame validates and crosses the wire whole, so the start subtracts that head and the daemon reads
+// those commits as it does a SHA-1 repository's.
+func TestAStartAtBranchFrameCarriesSHA256Heads(t *testing.T) {
+	head, from, at := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	for name, sent := range map[string]Frame{
+		"the start":  StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: head, TimeoutMs: 30_000},
+		"its answer": StartAtBranchResult{ID: "s1", OK: true, Moved: true, From: from, At: at},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := sent.(interface{ Validate() error }).Validate(); err != nil {
+				t.Fatalf("Validate = %v, want none", err)
+			}
+			line, err := json.Marshal(sent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := Decode(line)
+			if err != nil {
+				t.Fatalf("decode %s: %v", line, err)
+			}
+			if !reflect.DeepEqual(got, sent) {
+				t.Fatalf("the frame decodes as %#v, want the %#v sent", got, sent)
+			}
+		})
 	}
 }
 
