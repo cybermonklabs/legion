@@ -762,28 +762,6 @@ var _ = AddCredentialCreationRows(map[string][]string{
 	"POST /api/v1/credential-requests/{id}/deny":      nil,
 })
 
-var _ = AddDecisionBlockExempt(map[string]string{
-	"POST /api/v1/issues/{key}/handoffs/{phase}": handoffRouteExemption,
-
-	// The five ask writes. The reason is one decision, recorded as "An ask's own question, its
-	// options and its answers are left alone" (dispatch://INFRA-1201/artifact/decisions-md): the
-	// same card is drawn for an ask block written in an ask's question, in an option's label,
-	// in an answer's text or in a resolution's reason, and none of those writes is refused,
-	// because an ask already reaches a person, so a block inside one is ugly rather than silent;
-	// because that wording is held by the ask's own check (validateAskWording, asks.go) and not
-	// by the body bound this rule sits beside; and because refusing a person's answer text would
-	// stop the one act this issue exists to protect.
-	"POST /api/v1/issues/{key}/asks":      "an ask's question and options are held by validateAskWording, and an ask block in an ask is left alone, as an ask's own wording is",
-	"POST /api/v1/artifacts/{id}/asks":    "an ask's question and options are held by validateAskWording, and an ask block in an ask is left alone, as an ask's own wording is",
-	"PATCH /api/v1/asks/{id}":             "an edit's question and options are held by validateAskWording against the ask as it will be stored, and an ask block in an ask is left alone, as an ask's own wording is",
-	"POST /api/v1/asks/{id}/answer":       "refusing a person's answer text would stop the one act this issue exists to protect; the text is held to contracts.DispatchEventBodyMax (ask_transitions.go)",
-	"POST /api/v1/asks/{id}/resolve":      "a resolution's reason is a person's or a session's own wording on an ask that already reached a person, left alone by the same decision (dispatch://INFRA-1201/artifact/decisions-md)",
-	"POST /api/v1/artifacts/{id}/reviews": reviewRouteExemption,
-	// The review that names the version its caller read answers an open approval request as the
-	// route above does, so it is left alone for the same reason.
-	"POST /api/v1/artifacts/{id}/versions/{number}/reviews": reviewRouteExemption,
-})
-
 var _ = AddDeletedRoutes(map[string]deletedRoute{
 	"GET /api/v1/artifacts/{id}":                             byID("v1", "", nil),
 	"PATCH /api/v1/artifacts/{id}":                           byID("v1", "", rename),

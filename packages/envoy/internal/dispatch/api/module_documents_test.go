@@ -181,12 +181,6 @@ var _ = AddGoingMutatingRoutesWithNoTool([]string{
 	"POST /api/v1/definitions",
 })
 
-var _ = AddDecisionBlockExempt(map[string]string{
-	// The /api/v2 review, which names the version its caller read in its body, left alone for its
-	// /api/v1 routes' reason.
-	"POST /api/v2/artifacts/{id}/reviews": reviewRouteExemption,
-})
-
 var _ = AddDeletedRoutes(map[string]deletedRoute{
 	"GET /api/v2/artifacts/{id}":                             byID("v2", "", nil),
 	"PATCH /api/v2/artifacts/{id}":                           byID("v2", "", rename),

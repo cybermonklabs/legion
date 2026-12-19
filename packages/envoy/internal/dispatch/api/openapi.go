@@ -1816,8 +1816,8 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape, facts Route
 		return nil, fmt.Errorf("%s %s answers bytes Dispatch does not model and names no "+
 			"content type for them (routeShape.OpaqueContentTypes)", route.Method, route.Pattern)
 	}
-	// The zero value names the type alone: only writeVersionedError builds an errorBody
-	// (TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters).
+	// The zero value names the type alone: only writeVersionedError builds an errorBody (the
+	// code-rule analyzer errorbody).
 	var plainBody errorBody
 	plain, err := e.schema(plainBody)
 	if err != nil {

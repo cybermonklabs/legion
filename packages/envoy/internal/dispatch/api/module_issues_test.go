@@ -18,6 +18,7 @@ var _ = moduleRoutes("dispatch-issues",
 	"DELETE /api/v2/issues/{key}/claim",
 	"DELETE /api/v2/issues/{key}/subscribers/{session_id}",
 	"GET /api/v1/issues/{key}/map",
+	"GET /api/v2/design-gate-changes",
 	"GET /api/v2/events/pages",
 	"GET /api/v2/handoffs/{id}",
 	"GET /api/v2/issues",
@@ -34,10 +35,12 @@ var _ = moduleRoutes("dispatch-issues",
 	"GET /api/v2/projects/{key}/near-copy-checks",
 	"GET /api/v2/settings/new-issue",
 	"PATCH /api/v2/issues/{key}",
+	"POST /api/v1/delivery-rank",
 	"POST /api/v1/issues/{key}/status-writes",
 	"POST /api/v1/projects/{key}/delivery-rank",
 	"POST /api/v1/settings/new-issue/_test",
 	"POST /api/v2/_test/settings/new-issue",
+	"POST /api/v2/delivery-rank",
 	"POST /api/v2/issues",
 	"POST /api/v2/issues/{key}/handoffs",
 	"POST /api/v2/issues/{key}/status-writes",
@@ -50,6 +53,7 @@ var _ = moduleRoutes("dispatch-issues",
 var _ = AddReadRowDrives(map[string]rowDrive{
 	"GET /api/v1/issues/{key}/map":                     {target: "/api/v1/issues/$issue/map", statement: issueMapReadStatement},
 	"GET /api/v2/issues/{key}/map":                     {target: "/api/v2/issues/$issue/map", statement: issueMapReadStatement},
+	"GET /api/v2/design-gate-changes":                  {target: "/api/v2/design-gate-changes?day=2026-12-07", statement: statementOf(`\bfrom\s+design_gate_changes\s+c\b`)},
 	"GET /api/v2/events/pages":                         {target: "/api/v2/events/pages?issue=$issue", statement: statementOf(`\bfrom\s+events\s+e\b`)},
 	"GET /api/v2/issues/{key}/handoffs":                {target: "/api/v2/issues/$issue/handoffs", statement: statementOf(`\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\b`)},
 	"GET /api/v2/issues/{key}/role-holder-session-set": {target: "/api/v2/issues/$issue/role-holder-session-set", statement: statementOf(`\bleft\s+join\s+issue_role_session_holders\b`)},
@@ -70,6 +74,7 @@ var _ = AddReadRowDriveCopies(map[string]driveCopy{
 })
 
 var _ = AddPostCalls(map[string]postCall{
+	"POST /api/v1/delivery-rank":                noObject, // Reads a rank order across projects; creates no object.
 	"POST /api/v1/projects/{key}/delivery-rank": noObject, // Reads a rank decision; creates no object.
 	"POST /api/v1/settings/new-issue/_test":     noObject,
 })
@@ -94,15 +99,12 @@ var _ = AddGoingMutatingRoutesWithNoTool([]string{
 	// The Legion daemon's marked status write: a status write its consumer tells by the UUID the
 	// write stores on its event, which no agent's command makes.
 	"POST /api/v1/issues/{key}/status-writes",
+	// A read sent as a POST: it answers the delivery rank of issues of several projects and
+	// writes nothing, so no tool of the catalogue performs it.
+	"POST /api/v1/delivery-rank",
 	// A read sent as a POST: the daemon asks it for its waiting line's order, and it writes
 	// nothing, so no tool of the catalogue performs it.
 	"POST /api/v1/projects/{key}/delivery-rank",
-})
-
-var _ = AddDecisionBlockExempt(map[string]string{
-	// The /api/v2 route of the handoff write, the same write with the phase in the body
-	// (route_api_v2_issues_{key}_handoffs+post.go), left alone for its /api/v1 route's reason.
-	"POST /api/v2/issues/{key}/handoffs": handoffRouteExemption,
 })
 
 var _ = AddDeletedRoutes(map[string]deletedRoute{
@@ -290,6 +292,22 @@ var _ = AddDueDateChecks([]dueDateCheck{
 		},
 	},
 })
+
+var _ = AddTourSteps("design-gate-changes", designGateChangesTourSteps)
+
+// designGateChangesTourSteps reads the design-gate changes of a day holding one change of the
+// toured issue, so the tour's contract holds a change's members to the committed document.
+func designGateChangesTourSteps() []tourStep {
+	return []tourStep{{
+		Method: http.MethodGet, Pattern: "/design-gate-changes", Status: http.StatusOK,
+		Setup: func(t *testing.T, tour *routeTour) tourRequest {
+			issue := tour.issue(t)
+			seedExec(t, tour.database, "a design-gate change of the toured issue",
+				`insert into design_gate_changes (issue, changed_at) values ($1, '2026-12-07T10:00:00Z')`, issue.Key)
+			return tourRequest{Query: url.Values{"day": {"2026-12-07"}}, As: tourPerson("alice")}
+		},
+	}}
+}
 
 var _ = AddTourSteps("issues", issuesTourSteps)
 
@@ -529,12 +547,21 @@ func logsIssuesTourSteps() []tourStep {
 
 var _ = AddTourSteps("projects-issues", projectsIssuesTourSteps)
 
-// projectsIssuesTourSteps are the route tour's steps of a project's delivery rank, of the near-copy
-// checks and of the new-issue settings.
+// projectsIssuesTourSteps are the route tour's steps of the delivery rank across projects and of a
+// project's, of the near-copy checks and of the new-issue settings.
 func projectsIssuesTourSteps() []tourStep {
 	alice := tourPerson("alice")
 	projectMissing := []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}}
 	return []tourStep{
+		{
+			Method: http.MethodPost, Pattern: "/delivery-rank", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				first, second := tour.project(t), tour.project(t)
+				lower := seedLegionIssue(t, tour.database, first, 1, "Issue lower on the board", "b", nil, "")
+				higher := seedLegionIssue(t, tour.database, second, 1, "Issue higher on the board", "a", nil, "")
+				return tourRequest{Body: deliveryRankOrderRequest{Issues: []string{lower, higher}}, As: alice}
+			},
+		},
 		{
 			Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {

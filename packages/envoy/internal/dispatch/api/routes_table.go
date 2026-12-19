@@ -85,6 +85,8 @@ const (
 	// ask access.CredentialCovers once they have read that project. Each answers a private project
 	// that the credential does not name, and a project that does not exist, with one answer at that
 	// one step: createIssueFrom 404 NOT_FOUND, and createGoingRequestFrom 404 PROJECT_NOT_FOUND.
+	// The delivery rank of issues of any projects (POST /api/v1/delivery-rank) is a read whose
+	// body names those issues, so there is no path object to resolve.
 	// withinProjectScope passes the row through by this class rather than by a name it compares.
 	ScopeProjectInBody WriteScope = "project-in-body"
 	// ScopeNoWrite is a row that writes nothing and reads no row: its answer is computed from
@@ -212,10 +214,9 @@ var (
 // its module's operation package and one binding in its module's handler package; its policy
 // comes from the operation or the module's defaults, and its entries go in the module's own test
 // files. A route still in this package keeps its route file here until its module moves: a file of
-// its own, route_<path>+<method>.go, named by the rule that
-// TestEachRouteIsDeclaredInTheFileItsNameNames holds, and that file holds one declaration,
-// `var _ = declareRoute(routeDecl{...})` for /api/v1 or
-// `var _ = declareRow(func(s *server) routeRow { ... })` for /api/v2 (for both, in a row file
+// its own, route_<path>+<method>.go, named by the rule that the code-rule analyzer routefiles
+// holds, and that file holds one declaration, `var _ = declareRoute(routeDecl{...})` for /api/v1
+// or `var _ = declareRow(func(s *server) routeRow { ... })` for /api/v2 (for both, in a row file
 // that states OfINFRA979: true), whose fields are every fact Dispatch knows of the route: two
 // changes that add different routes touch no file in common.
 // routeDecl is a /api/v1 route as /api/v2 began, or one another pull request merged into main

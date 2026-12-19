@@ -32,6 +32,7 @@ var _ = moduleRoutes("dispatch-deploys",
 	"GET /api/v2/merge-bot/shadow",
 	"GET /api/v2/merge-bot/staging",
 	"GET /api/v2/merge-bot/tree-checks",
+	"GET /api/v2/merge-window/decisions",
 	"GET /api/v2/repositories/{owner}/{repo}/forward-merge",
 	"GET /api/v2/settings/delivery",
 	"PATCH /api/v2/session-groups/{id}",
@@ -56,6 +57,8 @@ var _ = AddReadRowDrives(map[string]rowDrive{
 		statement: statementOf(`\bfrom\s+merge_bot_merges\b`)},
 	"GET /api/v2/merge-bot/tree-checks": {target: "/api/v2/merge-bot/tree-checks?repo=" + driveWindowRepo + "&day=2026-12-07",
 		statement: statementOf(`\bfrom\s+merge_bot_tree_checks\b`)},
+	"GET /api/v2/merge-window/decisions": {target: "/api/v2/merge-window/decisions?repo=" + driveWindowRepo + "&day=2026-12-07",
+		statement: statementOf(`\bfrom\s+merge_window_events\b`)},
 	"GET /api/v2/repositories/{owner}/{repo}/forward-merge": {
 		target:     "/api/v2/repositories/acme/widgets/forward-merge?base=main&from=1111111111111111111111111111111111111111&to=2222222222222222222222222222222222222222",
 		fromMemory: "the drive rig has no conflict worker configured, so the read answers read=false without touching Postgres",
@@ -177,6 +180,24 @@ func mergeBotTourSteps() []tourStep {
 		{Method: http.MethodGet, Pattern: "/merge-bot/journal", Status: http.StatusOK, Setup: day},
 		{Method: http.MethodGet, Pattern: "/merge-bot/shadow", Name: "configured repository", Status: http.StatusBadGateway, Setup: shadow},
 		{Method: http.MethodGet, Pattern: "/merge-bot/shadow", Name: "unserved repository", Status: http.StatusNotFound, Setup: unserved},
+	}
+}
+
+var _ = AddTourSteps("merge-window", mergeWindowTourSteps)
+
+// mergeWindowTourSteps reads the decision journal of a day holding one decided event, so the
+// tour's contract holds an event's members to the committed document.
+func mergeWindowTourSteps() []tourStep {
+	day := func(t *testing.T, tour *routeTour) tourRequest {
+		seedExec(t, tour.database, "a decided merge window event", `insert into merge_window_events
+			(repo, number, head, kind, source, source_id, event_at, decided_at, verdict, changed, holders, mergeable)
+			values ('cybermonklabs/legion', 7, 'h7', 'push', 'github', 'h7', '2026-12-07T10:00:00Z', '2026-12-07T10:00:05Z',
+				'held', true, '[{"number": 3, "head": "h3"}]', 'MERGEABLE')
+			on conflict do nothing`)
+		return tourRequest{Query: url.Values{"repo": {"cybermonklabs/legion"}, "day": {"2026-12-07"}}, As: tourPerson("alice")}
+	}
+	return []tourStep{
+		{Method: http.MethodGet, Pattern: "/merge-window/decisions", Status: http.StatusOK, Setup: day},
 	}
 }
 

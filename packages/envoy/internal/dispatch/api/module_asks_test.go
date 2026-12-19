@@ -85,16 +85,6 @@ var _ = AddGoingMutatingRoutesWithNoTool([]string{
 	"POST /api/v1/asks/{id}/rewrites",
 })
 
-var _ = AddDecisionBlockExempt(map[string]string{
-	// The /api/v2 routes of the ask writes, each left alone for its /api/v1 route's reason: the ask
-	// creates, the ask's edit, and its answer and its resolve (the states of one PUT).
-	"POST /api/v2/issues/{key}/asks":   "an ask's question and options are held by validateAskWording, and a decision block in an ask is left alone (dispatch://INFRA-1201/artifact/decisions-md)",
-	"POST /api/v2/artifacts/{id}/asks": "an ask's question and options are held by validateAskWording, and a decision block in an ask is left alone (dispatch://INFRA-1201/artifact/decisions-md)",
-	"PATCH /api/v2/asks/{id}":          "an edit's question and options are held by validateAskWording against the ask as it will be stored, and a decision block in an ask is left alone (dispatch://INFRA-1201/artifact/decisions-md)",
-	"PUT /api/v2/asks/{id}/state": "an answer's text and a resolution's reason are left alone, as POST /api/v1/asks/{id}/answer and " +
-		"/resolve leave them (dispatch://INFRA-1201/artifact/decisions-md)",
-})
-
 var _ = AddDeletedRoutes(map[string]deletedRoute{
 	"GET /api/v2/artifacts/{id}/asks":               byID("v2", "/asks", nil),
 	"POST /api/v2/artifacts/{id}/asks":              byID("v2", "/asks", fixed(walkAsk)),
