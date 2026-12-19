@@ -442,3 +442,23 @@ func tryWrite(pool *store.Pool, write func(pgx.Tx) error) error {
 	}
 	return tx.Commit(ctx)
 }
+
+// A priority node's readiness (AwaitNode) sets each try's bound before its row statement is parsed
+// (store.TryAlone). While a migration holds priority_nodes in access exclusive mode past one try,
+// the readiness's statement, which its connection has never prepared, waits at its parse; each try
+// ends at its bound, so no sample of the readiness's backend shows a transaction older than
+// storetest.HeldWaitTransactionBound, and the readiness ends once the table is let go.
+func TestANodesReadinessBoundsEachTryWhileItsStatementIsParsed(t *testing.T) {
+	// Not parallel: it checks storetest.HeldWaitTransactionBound across a held table.
+	database := storetest.Open(t)
+	single, pid := storetest.SingleConnectionBackend(t, database)
+	samples, err := storetest.HoldTablePastATry(t, database, "priority_nodes", pid, func() error {
+		return AwaitNode(context.Background(), single.Pool, "held")
+	})
+	if err != nil {
+		t.Fatalf("the readiness answered %v once priority_nodes was let go, want nil", err)
+	}
+	if samples.Longest >= storetest.HeldWaitTransactionBound {
+		t.Errorf("a readiness try kept its transaction open %v while priority_nodes was held, want under %v: it waited at its statement's parse outside its bound", samples.Longest, storetest.HeldWaitTransactionBound)
+	}
+}

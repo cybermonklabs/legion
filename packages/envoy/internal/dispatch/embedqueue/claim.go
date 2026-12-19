@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -68,11 +69,12 @@ const statementDeadline = 5 * time.Second
 const transactionBound = 4500 * time.Millisecond
 
 // boundSetting is the statement runWithin sends before the one it bounds: statement_timeout local
-// to the batch's implicit transaction, so the connection goes back to its pool with its own.
+// to the statement's transaction, so the connection goes back to its pool with its own.
 // writeBoundSetting is boundSetting with a lock_timeout of 1 ms beside it, for a write
-// (serverBound.lockTry). It ends every heavyweight lock wait the statement would make, so the
-// write is refused rather than waiting: a row another transaction holds, where the write takes its
-// rows without FOR UPDATE SKIP LOCKED (repairStaleIssues' update); a relation another transaction
+// (serverBound.lockTry), sent before the write is parsed (runBoundTransaction). It ends every
+// heavyweight lock wait the statement would make, so the write is refused rather than waiting: a
+// row another transaction holds, where the write takes its rows without FOR UPDATE SKIP LOCKED
+// (repairStaleIssues' update); a relation another transaction
 // holds, such as a table a migration alters, or the meaning vectors' default partition, which a
 // partition attach holds ACCESS EXCLUSIVE and the vector trigger reads only to delete the copy of a
 // source whose owner is gone; and pgvector's HNSW update page lock, which each HNSW insert takes in
@@ -154,10 +156,12 @@ var errLockRefused = errors.New("PostgreSQL refused the statement a lock it woul
 // rolledBackMessage is the message of the warning warnRolledBack writes.
 const rolledBackMessage = "dispatch embedqueue: a statement passed its server bound and rolled back"
 
-// batcher is what runWithin sends its batch on: the store's pool, or a transaction or connection a
-// test holds (querier).
+// batcher is what runWithin sends its statement on: the store's pool, or a transaction or
+// connection a test holds (querier). A bound that holds a lock_timeout begins a transaction on it
+// (Begin), which on a test's transaction is a savepoint.
 type batcher interface {
 	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
+	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
 // runBounded runs sql with args as a statement under the server's bound on a write (runWithin with
@@ -171,37 +175,38 @@ func runBounded(ctx context.Context, q batcher, read func(pgx.BatchResults) erro
 	return runWithin(ctx, q, writeBound, read, sql, args...)
 }
 
-// runWithin runs sql with args as a statement under bound: one batch of boundSetting and the
-// statement, so one Sync and one implicit transaction, whose statement read reads from results
-// once the setting's has been read. PostgreSQL starts the statement's timer at the statement's own
-// Bind, not at the setting's: it stops the timer as each Execute completes and starts it again at
-// the next message. A transaction_timeout (serverBound.transaction) runs from the setting's
-// Execute to the transaction's end, its commit included. The client waits bound's deadline. A
-// statement PostgreSQL ended at a bound while that deadline was live rolled back, and its error
-// carries errPassedBound beside PostgreSQL's own (SQLSTATE 57014, or 25P04, whose FATAL also ends
-// the session).
+// runWithin runs sql with args as a statement under bound, whose statement read reads from results.
+// A bound of boundSetting alone is one batch of the setting and the statement, so one Sync and one
+// implicit transaction. A bound that holds a lock_timeout (serverBound.lockTry) is a transaction
+// of its own: its setting in a round trip of its own after the BEGIN, then the statement, then the
+// commit, so the lock_timeout is in force when the statement is parsed. pgx describes a statement
+// its connection has not prepared in a round trip before the batch that runs it, outside that
+// batch's implicit transaction, and that parse takes the statement's table locks under the
+// session's own lock_timeout. PostgreSQL starts the statement's timer at the statement's own Bind,
+// not at the setting's: it stops the timer as each Execute completes and starts it again at the
+// next message. A transaction_timeout (serverBound.transaction) runs from the setting's Execute to
+// the transaction's end, its commit included. The client waits bound's deadline. A statement
+// PostgreSQL ended at a bound while that deadline was live rolled back, and its error carries
+// errPassedBound beside PostgreSQL's own (SQLSTATE 57014, or 25P04, whose FATAL also ends the
+// session).
 func runWithin(ctx context.Context, q batcher, bound serverBound, read func(pgx.BatchResults) error, sql string, args ...any) error {
 	ctx, cancel := context.WithTimeout(ctx, bound.deadline)
 	defer cancel()
-	batch := &pgx.Batch{}
-	switch {
-	case bound.copyLater:
-		batch.Queue(owedWriteBoundSetting, bound.timeout, bound.transaction)
-	case bound.transaction != "":
-		batch.Queue(transactionBoundSetting, bound.timeout, bound.transaction)
-	case bound.lockTry:
-		batch.Queue(writeBoundSetting, bound.timeout)
-	default:
+	var err error
+	if bound.lockTry {
+		err = runBoundTransaction(ctx, q, bound, read, sql, args...)
+	} else {
+		batch := &pgx.Batch{}
 		batch.Queue(boundSetting, bound.timeout)
-	}
-	batch.Queue(sql, args...)
-	results := q.SendBatch(ctx, batch)
-	_, err := results.Exec()
-	if err == nil {
-		err = read(results)
-	}
-	if closed := results.Close(); err == nil {
-		err = closed
+		batch.Queue(sql, args...)
+		results := q.SendBatch(ctx, batch)
+		_, err = results.Exec()
+		if err == nil {
+			err = read(results)
+		}
+		if closed := results.Close(); err == nil {
+			err = closed
+		}
 	}
 	var pgErr *pgconn.PgError
 	switch {
@@ -212,6 +217,43 @@ func runWithin(ctx context.Context, q batcher, bound serverBound, read func(pgx.
 		return fmt.Errorf("%w: %w", errLockRefused, err)
 	}
 	return err
+}
+
+// runBoundTransaction is runWithin of a bound that holds a lock_timeout: a transaction of its own
+// on q whose first statement after the BEGIN sets bound, then sql with args, read by read, then the
+// commit. It rolls back on any error.
+func runBoundTransaction(ctx context.Context, q batcher, bound serverBound, read func(pgx.BatchResults) error, sql string, args ...any) error {
+	tx, err := q.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		rollback, cancel := duty.LeaseCall()
+		defer cancel()
+		_ = tx.Rollback(rollback)
+	}()
+	switch {
+	case bound.copyLater:
+		_, err = tx.Exec(ctx, owedWriteBoundSetting, bound.timeout, bound.transaction)
+	case bound.transaction != "":
+		_, err = tx.Exec(ctx, transactionBoundSetting, bound.timeout, bound.transaction)
+	default:
+		_, err = tx.Exec(ctx, writeBoundSetting, bound.timeout)
+	}
+	if err != nil {
+		return err
+	}
+	batch := &pgx.Batch{}
+	batch.Queue(sql, args...)
+	results := tx.SendBatch(ctx, batch)
+	err = read(results)
+	if closed := results.Close(); err == nil {
+		err = closed
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // leftToClaim reports whether err, a bounded write's error (runWithin) while the caller's ctx is

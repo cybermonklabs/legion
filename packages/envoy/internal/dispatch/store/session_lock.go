@@ -174,10 +174,10 @@ func topLevelArguments(list string) ([]string, error) {
 	return args, nil
 }
 
-// sessionLockTryName is the statement that names the try sent with it in one batch
-// (WithHoldApplicationName): set_config's third argument makes application_name local to the
-// batch's transaction, so pg_stat_activity shows the name while the try waits and the
-// connection's own name again the moment the try ends, whatever it answers.
+// sessionLockTryName is the statement that names a try (WithHoldApplicationName): set_config's
+// third argument makes application_name local to the try's transaction, so pg_stat_activity shows
+// the name while the try waits and the connection's own name again the moment the try ends,
+// whatever it answers.
 const sessionLockTryName = `select set_config('application_name', $1, true)`
 
 // waitForSessionLockUntil is WaitForSessionLock, ending also at deadline where one is given: the

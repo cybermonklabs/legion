@@ -507,6 +507,44 @@ func SampleHeldWait(t testing.TB, database *store.Store, pid uint32) func() Held
 	return sampleHeldWaiters(t, heldWaitConnection(t, database), fmt.Sprintf("waiter %d", pid), "pid = $1", pid, lockwaittest.Waiting, true)
 }
 
+// TableHeldPastATry is how long HoldTablePastATry holds its table once the waiter queues: one
+// store.SessionLockTry and 750 ms more, past HeldWaitTransactionBound, so a waiter whose wait no
+// try's bound ends is seen with its transaction open past that bound.
+const TableHeldPastATry = store.SessionLockTry + 750*time.Millisecond
+
+// HoldTablePastATry holds table in access exclusive mode on a connection of its own, as a migration
+// does, starts wait on another goroutine, and once the backend pid queues behind the holder keeps
+// the table for TableHeldPastATry while it samples pid (SampleHeldWait), then lets it go. It
+// answers the samples and wait's answer. A statement pid's connection has never prepared waits at
+// its parse, which pgx sends in a round trip before the statement's batch, so a waiter whose try
+// bound is not yet in force there keeps that parse's transaction open for the whole hold, and one
+// whose bound is ends each try at it.
+func HoldTablePastATry(t testing.TB, database *store.Store, table string, pid uint32, wait func() error) (HeldWaitSamples, error) {
+	t.Helper()
+	ctx := context.Background()
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the holder of %s: %v", table, err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, "lock table "+table+" in access exclusive mode"); err != nil {
+		t.Fatalf("hold %s: %v", table, err)
+	}
+	answered := make(chan error, 1)
+	go func() { answered <- wait() }()
+	if err, early := WaitForQueuedBehind(t, holder, pid, answered); early {
+		t.Fatalf("the wait answered %v before it queued behind the holder of %s", err, table)
+	}
+	stop := SampleHeldWait(t, database, pid)
+	testwait.Quiet(t, "the wait's answer while "+table+" is held", answered, TableHeldPastATry,
+		"the wait answers only once the holder lets go, after this span: no state marks the tries it ends at their bound")
+	samples := stop()
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let %s go: %v", table, err)
+	}
+	return samples, testwait.Receive(t, "the wait once "+table+" was let go", answered)
+}
+
 // sampleHeldWaiters samples, every 50 ms on conn until the stop it answers runs, the backends of
 // conn's database for which match, a condition on a row of pg_stat_activity with argument as its
 // $1, holds (HeldWaitSamples.read): each one's transaction age, and the statement each that waits

@@ -164,26 +164,27 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/store/hold.go", "Pool.BeginHolding"}, Reason: "opens a transaction of the shared pool that takes ctx's commit step, after lock waits that write no row"},
 	// A held run of the shared pool (store.Pool.RunHolding, which api's writeHoldingCommentOwners
 	// calls). It waits for the steps' session-level advisory locks as BeginHolding does, and for
-	// each step's rows in tries on the same connection (waitForHeldRows: a batch of set_config and
-	// the step's wait statement, its own implicit transaction): lock bookkeeping, and for a comment
-	// list with no watermark row the row itself, made at the value a missing row reads as
-	// (commentWatermarkMade), which a repeat finds made and writes again as nothing. Each attempt
-	// then begins on that connection, takes the keys and the rows without waiting, and runs the
-	// attempt its caller passes - a function the walk follows from that call - in the transaction
-	// wrapped as store.Pool.begin wraps its own (trackedTx), with the commit step ctx carries. A
-	// TryWrite's busy statement is probed in a transaction the run rolls back (probeHeldInsert),
-	// which writes nothing that stays.
+	// each step's rows in tries on the same connection (waitForHeldRows: each try a transaction of
+	// its own whose first round trip sets the bounds, then the step's wait statement): lock
+	// bookkeeping, and for a comment list with no watermark row the row itself, made at the value a
+	// missing row reads as (commentWatermarkMade), which a repeat finds made and writes again as
+	// nothing. Each attempt then begins on that connection, takes the keys and the rows without
+	// waiting, and runs the attempt its caller passes - a function the walk follows from that call
+	// - in the transaction wrapped as store.Pool.begin wraps its own (trackedTx), with the commit
+	// step ctx carries. A TryWrite's busy statement is probed in a transaction the run rolls back
+	// (probeHeldInsert), which writes nothing that stays.
 	{Function: Function{"internal/dispatch/store/hold.go", "Pool.RunHolding"}, Reason: "runs its caller's attempt in a transaction of the shared pool that takes ctx's commit step, after lock and row waits that write no row but a missing comment watermark at the value it reads as"},
 	// The owner row wait a held attempt's retry makes once that attempt's transaction has ended
-	// (store.RetryHeld, through HoldRowsBusy.Wait and Pool.WaitForOwnerRows): one batch per try,
-	// its own implicit transaction, of lock_timeout and statement_timeout set local, the hold's
-	// application_name set local where it names one, and the row's lock - the owner's key selected
-	// at the no-key-update or the share level, one of a level's row locks (ownerLockLevel.rowLocks),
-	// which the try's end gives back. None of it writes a row. reportRowWait holds the function to
-	// that, in package store's own pass: its one pool statement is that SendBatch, every statement
-	// it queues reads as no write or is the row's statement, and package store sets that only from
-	// a level's row locks, each of which reads as no write.
-	{Function: Function{"internal/dispatch/store/ownerlock.go", "waitForOwnerRow"}, Reason: "waits for an owner row in a batch of set_config and a row lock, which writes no row"},
+	// (store.RetryHeld, through HoldRowsBusy.Wait and Pool.WaitForOwnerRows): one transaction per
+	// try, which it rolls back. Its first round trip, the one SendBatch on the connection, begins it
+	// and sets lock_timeout and statement_timeout local and the hold's application_name where it
+	// names one; the row's lock follows on the transaction - the owner's key selected at the
+	// no-key-update or the share level, one of a level's row locks (ownerLockLevel.rowLocks), which
+	// the try's end gives back. None of it writes a row. reportRowWait holds the function to that,
+	// in package store's own pass: its one pool statement is that SendBatch, every statement it
+	// queues reads as no write or is the row's statement, and package store sets that only from a
+	// level's row locks, each of which reads as no write.
+	{Function: Function{"internal/dispatch/store/ownerlock.go", "waitForOwnerRow"}, Reason: "waits for an owner row in a rolled-back transaction of set_config and a row lock, which writes no row"},
 	// A read of stored display trees (texttrees.Table.ReadKeys): each slice of at most a thousand
 	// keys is one batch, its own implicit transaction, of its statement_timeout set local and one
 	// select of text_trees, which writes no row.

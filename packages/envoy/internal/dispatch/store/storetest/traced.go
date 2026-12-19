@@ -55,6 +55,19 @@ func SingleConnection(t testing.TB, database *store.Store) *store.Store {
 	})
 }
 
+// SingleConnectionBackend is a SingleConnection store and the backend its one connection holds, so
+// a sampler watches the code under test's own backend (HoldTablePastATry).
+func SingleConnectionBackend(t testing.TB, database *store.Store) (*store.Store, uint32) {
+	t.Helper()
+	single := SingleConnection(t, database)
+	conn, err := single.Pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("take the single connection: %v", err)
+	}
+	defer conn.Release()
+	return single, conn.Conn().PgConn().PID()
+}
+
 // Traced opens a pool on pool's database whose every statement tracer sees, with params set on
 // each of its connections, closed after t ends. The lease and listener connections opened from its
 // configuration (store.Pool.Leases, store.Pool.Listener) are traced too. Only the code under test

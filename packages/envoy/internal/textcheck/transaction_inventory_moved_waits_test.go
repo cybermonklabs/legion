@@ -142,11 +142,11 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 		why: "its update of the head row by key is a try (store.TryWrite, lock_timeout 1 ms), and a held row rolls the stamp and its mark back for the next pass to give the head up again (givenUp); the mark inserts rows no other writer locks; no statement_timeout"}},
 	"internal/dispatch/architecture.(*Importer).markDue": {way: "Pool.Begin", bound: transactionBound{text: "none",
 		why: "one update of a repository branch's enabled sources, a try (store.TryWrite, lock_timeout 1 ms): a source row an import's write holds rolls it back, and readAtNextPass waits for that row outside it (store.Pool.WaitForRefusedTry) and writes again; no statement_timeout"}},
-	"internal/dispatch/store.(*Pool).TryExec": {way: "a batch sent with no begin (Pool.SendBatch)", bound: transactionBound{text: "none",
-		why: "one statement under a lock_timeout of 1 ms set for its batch's one transaction: the CI reconcile's head row writes (stampRead, keepExpiry, clearExpiry, advanceExpiry, leaveUnread, markDueWithoutBucket, which skips held rows), " +
+	"internal/dispatch/store.(*Pool).TryExec": {way: acquiredBegin, bound: transactionBound{text: "none",
+		why: "one statement under a lock_timeout of 1 ms set in its transaction's first round trip, before the statement is parsed (store.sendAlone): the CI reconcile's head row writes (stampRead, keepExpiry, clearExpiry, advanceExpiry, leaveUnread, markDueWithoutBucket, which skips held rows), " +
 			"the CI record watch's write of a put (writeRecord), and delivery's head row writes that take no head link read lock (MarkPullRequestHeadChecked, stampRefusedWindowHead, LeaveLinkedHeadsUnread, tryOweWindowReads, LeaveClosedHeadsUnread) " +
 			"refuse a held row at once and leave it for the next pass, the pull request's next event or, the watch's, the settle its mark starts; no statement_timeout"}},
-	"internal/dispatch/store.(*Pool).TryQueryRow": {way: "a batch sent with no begin (Pool.SendBatch)", bound: transactionBound{text: "none",
+	"internal/dispatch/store.(*Pool).TryQueryRow": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "TryExec of one statement that answers a row: the reconcile's leaveExpired, which leaves a held row for the next pass, and the snippet cache hit's mark of a file (GitHubSnippets.File), " +
 			"which reads the file unmarked beside a publication that holds its row; no statement_timeout"}},
 	"internal/dispatch/store.(GitHubSnippets).Publish": {way: acquiredBegin, bound: transactionBound{text: "none",

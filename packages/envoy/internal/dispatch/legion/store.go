@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -158,7 +159,7 @@ var errCursorMissing = errors.New("the Legion project has no cursor row")
 //
 //   - Each takes the project's setting and cursor rows as it begins (lockPosition), without
 //     waiting. Where another transaction holds either, the attempt rolls back and waits for them
-//     outside any transaction (awaitPosition), in tries of store.SessionLockTry each an implicit
+//     outside any transaction (awaitPosition), in tries of store.SessionLockTry each a
 //     transaction of its own, and the next attempt is made in the transaction's own order. A
 //     writer of the same project, of this build or of one before it, holds them while it writes,
 //     and one of a build before this one also while it waits for the observations' lock.
@@ -210,7 +211,7 @@ func beginObservations(ctx context.Context, pool *store.Pool, held bool) (pgx.Tx
 
 // positionReadiness is what awaitPosition waits for before a write of legion_observations is made
 // again after its position was held: the project's setting for share and its cursor for update,
-// in the order the write takes them, each given back as the try's implicit transaction ends.
+// in the order the write takes them, each given back as the try's transaction ends.
 var positionReadiness = []string{
 	`select 1 from legion_settings where project = $1 for share`,
 	`select 1 from legion_event_cursors where project = $1 for update`,
@@ -225,45 +226,45 @@ const startCursor = `
 	on conflict (project) do nothing`
 
 // awaitPosition waits for each readiness statement in turn, in the order the write takes their
-// rows, each in tries of its own: every try is one implicit transaction, bounded whole
-// (store.RowTryBound) by store.SessionLockTry, or what is left before ctx's deadline where that is
-// less, so a try ends at its own bound, never at ctx's, and neither sequential statements nor
-// sequential locks within one statement add up in one transaction. Readiness keeps no row: the
-// real attempt takes them again in its own order. A try that ends at either bound (55P03, 57014)
-// is followed by the next while ctx lasts.
+// rows, each in tries of its own on one connection of pool: every try is a transaction of its own,
+// bounded whole (store.RowTryBound) by store.SessionLockTry, or what is left before ctx's deadline
+// where that is less, set before the statement is parsed (store.TryAlone), so a try ends at its
+// own bound, never at ctx's, and neither sequential statements nor sequential locks within one
+// statement add up in one transaction. Readiness keeps no row: the real attempt takes them again
+// in its own order. A try that ends at either bound (55P03, 57014) is followed by the next while
+// ctx lasts.
 func awaitPosition(ctx context.Context, pool *store.Pool, project string, statements ...string) error {
-	deadline, bounded := ctx.Deadline()
-	for _, statement := range statements {
-		for {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			bound := store.SessionLockTry
-			if bounded {
-				left := time.Until(deadline)
-				if left <= 0 {
-					<-ctx.Done()
+	return pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
+		deadline, bounded := ctx.Deadline()
+		for _, statement := range statements {
+			for {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				bound := store.SessionLockTry
+				if bounded {
+					left := time.Until(deadline)
+					if left <= 0 {
+						<-ctx.Done()
+						return ctx.Err()
+					}
+					bound = min(bound, left)
+				}
+				err := store.TryAlone(ctx, conn, bound, statement, project)
+				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				bound = min(bound, left)
+				if store.TryEndedAtBound(err) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				break
 			}
-			try := &pgx.Batch{}
-			try.Queue(store.RowTryBound, strconv.FormatInt(store.StatementTimeout(bound).Milliseconds(), 10))
-			try.Queue(statement, project)
-			err := pool.SendBatch(ctx, try).Close()
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if store.TryEndedAtBound(err) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			break
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // scanSettings decodes one settingsColumns row.
@@ -361,7 +362,7 @@ var errSettingInserted = errors.New("another transaction is inserting the Legion
 // settingReadiness is what a write of a project's setting waits for outside its transaction before
 // it is made again after it found the setting's row or the cursor's held: the setting's row as the
 // write locks it, `for update`, and then the cursor's, in the order the write takes them, each given
-// back as its try's implicit transaction ends (awaitPosition).
+// back as its try's transaction ends (awaitPosition).
 var settingReadiness = []string{
 	`select 1 from legion_settings where project = $1 for update`,
 	`select 1 from legion_event_cursors where project = $1 for update`,

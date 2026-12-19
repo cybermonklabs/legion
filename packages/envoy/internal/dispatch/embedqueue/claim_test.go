@@ -260,7 +260,7 @@ func TestACommitChunkFailureKeepsEarlierChunksAndRetriesTheRest(t *testing.T) {
 
 // commitClock advances only after a commit statement ends, before its rows are resolved. That
 // makes the next renewal due without a wall-clock wait or a timer racing the database. A commit
-// statement goes in a batch with its bound (runBounded), so its end is the batch's.
+// statement goes in a batch of its own after its bound (runBounded), so its end is the batch's.
 type commitClock struct{ after func() }
 
 func (*commitClock) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
@@ -1814,5 +1814,31 @@ func TestABatchReadMovesTheHeadNoFurtherThanTheWritersTheReadBeforeItFound(t *te
 	}
 	if head := pendingHead(t, database); head.After(started.Add(-pendingHeadSlack)) {
 		t.Fatalf("after a batch read found a writer open since %v, the next batch read moved the pending head to %v, past its start less pendingHeadSlack", started, head)
+	}
+}
+
+// A write under the server's bound (runBounded) sets its 1 ms lock_timeout before its statement is
+// parsed (runBoundTransaction). While a migration holds embeddings in access exclusive mode, a
+// write the pool's connection has never prepared is refused (errLockRefused) far under a second,
+// not after waiting at its parse until the client's statementDeadline.
+func TestABoundWriteIsRefusedAtItsStatementsParse(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the holder: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, `lock table embeddings in access exclusive mode`); err != nil {
+		t.Fatalf("hold embeddings: %v", err)
+	}
+	started := time.Now()
+	err = runBounded(ctx, database.Pool, execResult, fmt.Sprintf(`update embeddings set content_hash = content_hash where false /* fresh %d */`, started.UnixNano()))
+	if took := time.Since(started); took >= store.SessionLockTry/4 {
+		t.Errorf("the write took %s beside the table's holder, want far under its %s deadline: it waited at its statement's parse outside its bound", took, statementDeadline)
+	}
+	if !errors.Is(err, errLockRefused) {
+		t.Errorf("the write beside the table's holder answered %v, want errLockRefused", err)
 	}
 }

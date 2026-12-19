@@ -101,27 +101,34 @@ func (b *claimBusy) Error() string {
 
 // claimEffect records in tx that the delivery ctx carries applied effect, and answers whether tx
 // is to write the effect: false where the delivery applied it before. A ctx with no delivery claims
-// nothing and answers true. In one batch, as separate statements, it saves the exact current
-// lock_timeout, sets claimLockTry, inserts the claim and restores the saved setting, so the
-// effect's later statements wait under the setting they had before the claim. Where another
-// transaction holds the claim, it answers *claimBusy after a wait of no more than the try. A
-// successful claim stays atomic with the effect. A busy claim makes the caller roll back the
-// entire effect transaction and wait outside it (retryClaim), and no caller sees it as a refusal.
+// nothing and answers true. It saves the exact current lock_timeout and sets claimLockTry in a
+// round trip of their own, so the bound is in force when the insert is parsed (pgx describes a
+// statement its connection has not prepared in a round trip before the batch that runs it, and
+// that parse takes the insert's table lock), then inserts the claim and restores the saved setting
+// in the next, so the effect's later statements wait under the setting they had before the claim.
+// Where another transaction holds the claim, it answers *claimBusy after a wait of no more than the
+// try. A successful claim stays atomic with the effect. A busy claim makes the caller roll back
+// the entire effect transaction and wait outside it (retryClaim), and no caller sees it as a
+// refusal.
 func claimEffect(ctx context.Context, tx pgx.Tx, effect string) (bool, error) {
 	delivery := deliveryIDOf(ctx)
 	if delivery == "" {
 		return true, nil
 	}
-	batch := &pgx.Batch{}
-	batch.Queue(claimSaveTimeout)
-	batch.Queue(claimSetTimeout, strconv.FormatInt(claimLockTry.Milliseconds(), 10))
+	bounds := &pgx.Batch{}
+	bounds.Queue(claimSaveTimeout)
+	bounds.Queue(claimSetTimeout, strconv.FormatInt(claimLockTry.Milliseconds(), 10))
+	err := tx.SendBatch(ctx, bounds).Close()
 	claimed := false
-	batch.Queue(claimInsert, delivery, effect).Exec(func(tag pgconn.CommandTag) error {
-		claimed = tag.RowsAffected() == 1
-		return nil
-	})
-	batch.Queue(claimRestoreTimeout)
-	err := tx.SendBatch(ctx, batch).Close()
+	if err == nil {
+		batch := &pgx.Batch{}
+		batch.Queue(claimInsert, delivery, effect).Exec(func(tag pgconn.CommandTag) error {
+			claimed = tag.RowsAffected() == 1
+			return nil
+		})
+		batch.Queue(claimRestoreTimeout)
+		err = tx.SendBatch(ctx, batch).Close()
+	}
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
@@ -192,19 +199,24 @@ func waitForClaim(ctx context.Context, pool *store.Pool, busy *claimBusy) error 
 }
 
 // probeClaim never commits, even when its insert succeeds. Its insert, and each lock that insert
-// waits for, is bounded by bound (waitForClaim). Its rollback finishes before waitForClaim begins
-// another probe or the effect is tried again.
+// waits for, is bounded by bound (waitForClaim), set in a round trip of its own before the insert
+// is parsed (claimEffect). Its rollback finishes before waitForClaim begins another probe or the
+// effect is tried again.
 func probeClaim(ctx context.Context, pool *store.Pool, busy *claimBusy, bound time.Duration) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	batch := &pgx.Batch{}
-	batch.Queue(claimSetTimeout, strconv.FormatInt(store.StatementTimeout(bound).Milliseconds(), 10))
-	batch.Queue(store.StatementTimeoutSetting(bound))
-	batch.Queue(claimInsert, busy.delivery, busy.effect)
-	return tx.SendBatch(ctx, batch).Close()
+	bounds := &pgx.Batch{}
+	bounds.Queue(claimSetTimeout, strconv.FormatInt(store.StatementTimeout(bound).Milliseconds(), 10))
+	bounds.Queue(store.StatementTimeoutSetting(bound))
+	if err := tx.SendBatch(ctx, bounds).Close(); err != nil {
+		return err
+	}
+	probe := &pgx.Batch{}
+	probe.Queue(claimInsert, busy.delivery, busy.effect)
+	return tx.SendBatch(ctx, probe).Close()
 }
 
 // effectClaimed reports whether the delivery ctx carries recorded effect before: false for a ctx

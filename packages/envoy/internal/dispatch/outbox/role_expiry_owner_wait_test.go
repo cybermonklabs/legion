@@ -136,3 +136,23 @@ func TestAHolderTransactionWaitsForThePublisherHoldsRowOutsideIt(t *testing.T) {
 		t.Fatalf("event %d has %d role.undelivered records once the hold's row was let go, want one", event.ID, records)
 	}
 }
+
+// The publisher hold's row wait (waitForPublisherHoldRow) sets each try's bound before its
+// statement is parsed (store.TryAlone). While a migration holds duty_holds in access exclusive mode
+// past one try, the wait's statement, which its connection has never prepared, waits at its parse;
+// each try ends at its bound, so no sample of the wait's backend shows a transaction older than
+// storetest.HeldWaitTransactionBound, and the wait ends once the table is let go.
+func TestThePublisherHoldsRowWaitBoundsEachTryWhileItsStatementIsParsed(t *testing.T) {
+	// Not parallel: it checks storetest.HeldWaitTransactionBound across a held table.
+	database := storetest.Open(t)
+	single, pid := storetest.SingleConnectionBackend(t, database)
+	samples, err := storetest.HoldTablePastATry(t, database, "duty_holds", pid, func() error {
+		return waitForPublisherHoldRow(context.Background(), Deps{Store: single})
+	})
+	if err != nil {
+		t.Fatalf("the wait answered %v once duty_holds was let go, want nil", err)
+	}
+	if samples.Longest >= storetest.HeldWaitTransactionBound {
+		t.Errorf("a try of the wait kept its transaction open %v while duty_holds was held, want under %v: it waited at its statement's parse outside its bound", samples.Longest, storetest.HeldWaitTransactionBound)
+	}
+}

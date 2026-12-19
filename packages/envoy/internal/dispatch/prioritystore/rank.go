@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
@@ -184,49 +184,43 @@ func LockNodeNowait(ctx context.Context, tx pgx.Tx, id string) error {
 // nodeLock locks the node row of the priority $1 names, whatever its state.
 const nodeLock = `select 1 from priority_nodes where kind = '` + KindPriority + `' and id = $1 for update`
 
-// Batcher is what AwaitNode sends its tries through: the pool.
-type Batcher interface {
-	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
-}
-
 // AwaitNode waits, with no transaction open, until no other transaction holds priority id's node
-// row: each try is one implicit transaction that locks the row and gives it back as it ends,
-// bounded whole by its own statement_timeout and lock_timeout (store.RowTryBound) of
-// store.SessionLockTry, or what is left before ctx's deadline where that is less, so a try ends at
-// its own bound, never at ctx's. A row statement can wait on a table lock, on a tuple lock behind
-// an earlier waiter and on each transaction that holds the row in turn, and lock_timeout bounds
-// each of those waits apart; statement_timeout bounds the whole try. A try Postgres ends at either
-// timeout (55P03 or 57014) is followed by the next while ctx lasts, from the back of the row's
-// queue.
-func AwaitNode(ctx context.Context, db Batcher, id string) error {
-	deadline, bounded := ctx.Deadline()
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		bound := store.SessionLockTry
-		if bounded {
-			left := time.Until(deadline)
-			if left <= 0 {
-				<-ctx.Done()
+// row, on one connection of pool: each try is a transaction of its own that locks the row and gives
+// it back as it ends, bounded whole by its own statement_timeout and lock_timeout
+// (store.RowTryBound) of store.SessionLockTry, or what is left before ctx's deadline where that is
+// less, set before the row statement is parsed (store.TryAlone), so a try ends at its own bound,
+// never at ctx's. A row statement can wait on a table lock, on a tuple lock behind an earlier
+// waiter and on each transaction that holds the row in turn, and lock_timeout bounds each of those
+// waits apart; statement_timeout bounds the whole try. A try Postgres ends at either timeout (55P03
+// or 57014) is followed by the next while ctx lasts, from the back of the row's queue.
+func AwaitNode(ctx context.Context, pool *store.Pool, id string) error {
+	return pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
+		deadline, bounded := ctx.Deadline()
+		for {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			bound := store.SessionLockTry
+			if bounded {
+				left := time.Until(deadline)
+				if left <= 0 {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				bound = min(bound, left)
+			}
+			err := store.TryAlone(ctx, conn, bound, nodeLock, id)
+			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			bound = min(bound, left)
-		}
-		try := &pgx.Batch{}
-		try.Queue(store.RowTryBound, strconv.FormatInt(store.StatementTimeout(bound).Milliseconds(), 10))
-		try.Queue(nodeLock, id)
-		err := db.SendBatch(ctx, try).Close()
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err == nil || !store.TryEndedAtBound(err) {
-			if err != nil {
-				return fmt.Errorf("wait for priority %s: %w", id, err)
+			if err == nil || !store.TryEndedAtBound(err) {
+				if err != nil {
+					return fmt.Errorf("wait for priority %s: %w", id, err)
+				}
+				return nil
 			}
-			return nil
 		}
-	}
+	})
 }
 
 // nextRank is the key of the first priority after previous, bounded above by next where the

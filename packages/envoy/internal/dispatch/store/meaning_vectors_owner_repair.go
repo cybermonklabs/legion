@@ -176,11 +176,11 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 // and whether that project has a partition of its own attached (meaning_vectors_partition_attached,
 // migration 20261216010614); one gone has none to wait for. For a project with none it records the
 // project on the entry (awaiting_partition), so that no pass takes the entry again before the
-// partition is attached. It is one statement, its own implicit transaction on conn, under
-// meaningVectorOwnerPartitionBounds: an entry another transaction holds answers 55P03.
+// partition is attached. It is one statement, a transaction of its own on conn whose first round
+// trip sets meaningVectorOwnerPartitionBounds, in force when the statement is parsed (sendAlone): an
+// entry another transaction holds, or a table a migration holds, answers 55P03.
 func meaningVectorOwnerPartition(ctx context.Context, conn *pgxpool.Conn, repair meaningVectorOwnerRepair) (project string, attached bool, err error) {
 	batch := &pgx.Batch{}
-	batch.Queue(meaningVectorOwnerPartitionBounds)
 	batch.Queue(`with owner as (
 		select o.project_key, public.meaning_vectors_partition_attached(o.project_key) as attached
 		  from public.meaning_vectors_owner($2::text, case when $2::text = 'issue' then $3::text else $3::text || '#' end) o
@@ -190,17 +190,13 @@ func meaningVectorOwnerPartition(ctx context.Context, conn *pgxpool.Conn, repair
 		  from owner where q.id = $1 and not owner.attached
 		returning q.id
 	)
-	select coalesce((select project_key from owner), ''), coalesce((select attached from owner), true)`, repair.id, repair.kind, repair.owner)
-	results := conn.SendBatch(ctx, batch)
-	if _, err := results.Exec(); err != nil {
-		_ = results.Close()
+	select coalesce((select project_key from owner), ''), coalesce((select attached from owner), true)`, repair.id, repair.kind, repair.owner).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&project, &attached)
+	})
+	if err := sendAlone(ctx, conn, true, func(bounds *pgx.Batch) { bounds.Queue(meaningVectorOwnerPartitionBounds) }, batch); err != nil {
 		return "", false, err
 	}
-	if err := results.QueryRow().Scan(&project, &attached); err != nil {
-		_ = results.Close()
-		return "", false, err
-	}
-	return project, attached, results.Close()
+	return project, attached, nil
 }
 
 // freeMeaningVectorOwnerKey gives back the repair's hold of its owner's key and conn: a hold the

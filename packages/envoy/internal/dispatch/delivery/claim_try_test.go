@@ -205,3 +205,52 @@ func TestBusyClaimProbesEndingAtTheirBoundKeepTheirPooledConnection(t *testing.T
 		t.Errorf("%d delivery runs 4107 stored, want the call's one", runs)
 	}
 }
+
+// TestAClaimTryIsRefusedAtItsInsertsParse: a claim try sets its 1 ms bound in a round trip of its
+// own, before its insert is parsed. While a migration holds applied_deliveries in access exclusive
+// mode, a try on a connection that has never prepared the insert answers *claimBusy far under the
+// transaction's own lock_timeout of 2 s, which an insert parsed before the bound would wait for.
+func TestAClaimTryIsRefusedAtItsInsertsParse(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	holder, _ := beginOn(t, database.Pool)
+	if _, err := holder.Exec(ctx, `lock table applied_deliveries in access exclusive mode`); err != nil {
+		t.Fatalf("hold applied_deliveries: %v", err)
+	}
+	tx, _ := beginOn(t, database.Pool)
+	if _, err := tx.Exec(ctx, `set local lock_timeout = '2s'`); err != nil {
+		t.Fatalf("set the transaction's own lock_timeout: %v", err)
+	}
+	started := time.Now()
+	claimed, err := claimEffect(withDeliveryID(ctx, "parsed-claim-try"), tx, effectRun)
+	took := time.Since(started)
+	if took >= store.SessionLockTry/4 {
+		t.Errorf("the try took %s beside the table's holder, want far under the transaction's own 2s: it waited at its insert's parse outside its bound", took)
+	}
+	var busy *claimBusy
+	if !errors.As(err, &busy) || claimed {
+		t.Errorf("the try beside the table's holder answered %t, %v; want *claimBusy", claimed, err)
+	}
+}
+
+// TestAClaimProbeBoundsEachTryWhileItsInsertIsParsed: a claim probe (waitForClaim) sets each try's
+// bound in a round trip of its own, before its insert is parsed. While a migration holds
+// applied_deliveries in access exclusive mode past one try, the probe's insert, which its
+// connection has never prepared, waits at its parse; each try ends at its bound, so no sample of
+// the probe's backend shows a transaction older than storetest.HeldWaitTransactionBound, and the
+// probe ends once the table is let go.
+func TestAClaimProbeBoundsEachTryWhileItsInsertIsParsed(t *testing.T) {
+	// Not parallel: it checks storetest.HeldWaitTransactionBound across a held table.
+	database := storetest.Open(t)
+	single, pid := storetest.SingleConnectionBackend(t, database)
+	samples, err := storetest.HoldTablePastATry(t, database, "applied_deliveries", pid, func() error {
+		return waitForClaim(context.Background(), single.Pool, &claimBusy{delivery: "parsed-claim-probe", effect: effectRun})
+	})
+	if err != nil {
+		t.Fatalf("the probe answered %v once applied_deliveries was let go, want nil", err)
+	}
+	if samples.Longest >= storetest.HeldWaitTransactionBound {
+		t.Errorf("a probe try kept its transaction open %v while applied_deliveries was held, want under %v: it waited at its insert's parse outside its bound", samples.Longest, storetest.HeldWaitTransactionBound)
+	}
+}

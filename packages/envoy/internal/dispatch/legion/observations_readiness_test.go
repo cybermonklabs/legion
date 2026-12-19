@@ -131,3 +131,24 @@ func TestPositionReadinessEndsAtItsCallersDeadline(t *testing.T) {
 		return acquired, acquired == 0
 	})
 }
+
+// TestPositionReadinessBoundsEachTryWhileItsStatementIsParsed: a readiness pass's try sets its
+// bound before its statement is parsed (store.TryAlone). While a migration holds legion_settings in
+// access exclusive mode past one try, the pass's statement, which its connection has never
+// prepared, waits at its parse; each try ends at its bound, so no sample of the pass's backend
+// shows a transaction older than storetest.HeldWaitTransactionBound, and the pass ends once the
+// table is let go.
+func TestPositionReadinessBoundsEachTryWhileItsStatementIsParsed(t *testing.T) {
+	// Not parallel: it checks HeldWaitTransactionBound across a held table.
+	database := storetest.Open(t)
+	pool, pid := oneConnectionPool(t, database)
+	samples, err := storetest.HoldTablePastATry(t, database, "legion_settings", pid, func() error {
+		return awaitPosition(context.Background(), pool, "INFRA", positionReadiness[0])
+	})
+	if err != nil {
+		t.Fatalf("the readiness pass answered %v once legion_settings was let go, want nil", err)
+	}
+	if samples.Longest >= storetest.HeldWaitTransactionBound {
+		t.Errorf("a readiness try kept its transaction open %v while legion_settings was held, want under %v: it waited at its statement's parse outside its bound", samples.Longest, storetest.HeldWaitTransactionBound)
+	}
+}

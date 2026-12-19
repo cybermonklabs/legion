@@ -866,7 +866,7 @@ func ownerRowsStanding(ctx context.Context, q OwnerLocker, owners []Owner) (map[
 // that another transaction holds, as TryOwnerLocks answers them (OwnerTry.Rows): it locks each row
 // as LockOwners locks it beside an earlier build, `for no key update`, which waits for that
 // build's writers and its Inbox's `for share` alike. Each row is waited for in tries, each one
-// implicit transaction of its own that locks that one row and gives it back when it ends, so the
+// transaction of its own that locks that one row and gives it back when it ends, so the
 // wait never holds a row while it waits for another (ownerRowWaits), and the rows are waited for
 // in the order a transaction takes them. Each try is bounded whole by its own statement_timeout of
 // SessionLockTry, or less where the caller's deadline is nearer (waitForOwnerRow). A writer that
@@ -920,22 +920,23 @@ func ownerRowWaits(owners []Owner, level *ownerLockLevel) []ownerRowLock {
 }
 
 // ownerRowTryStatementBound bounds an owner row try's row statement whole (waitForOwnerRow), set
-// local to the try's implicit transaction as sessionLockTryBound sets its lock_timeout, so the
-// session's own setting is back once the try ends. A row statement can wait on several locks in
-// turn - the table, the tuple behind an earlier waiter, then each transaction it finds holding the
-// row, one after another - and lock_timeout bounds each of those waits apart, starting again at
-// each; statement_timeout runs from the statement's start to its end.
+// local to the try's transaction as sessionLockTryBound sets its lock_timeout, so the session's
+// own setting is back once the try ends. A row statement can wait on several locks in turn - the
+// table, the tuple behind an earlier waiter, then each transaction it finds holding the row, one
+// after another - and lock_timeout bounds each of those waits apart, starting again at each;
+// statement_timeout runs from the statement's start to its end.
 const ownerRowTryStatementBound = `select set_config('statement_timeout', $1, true)`
 
-// waitForOwnerRow waits on conn for row, one owner's row, in tries. Each try is one batch and so
-// one implicit transaction: its lock_timeout and its statement_timeout, both set local to it, then
-// the row statement, whose lock the try's end gives back. Both bounds are SessionLockTry, or what
-// is left before ctx's deadline where that is less (at least a millisecond, since 0 turns a bound
-// off), so a try ends at its own bound, never at ctx's, which would close the connection. A try
-// that ends at either bound (55P03, 57014; a pg_cancel_backend of the try answers 57014 too) took
-// nothing, and the next try begins at once, from the back of the row's queue, while ctx lasts. It
-// answers nil once a try has taken the row, ctx's own error once ctx has ended, and any other
-// error as it is.
+// waitForOwnerRow waits on conn for row, one owner's row, in tries. Each try is a transaction of
+// its own that it rolls back: its first round trip begins it and sets its lock_timeout and its
+// statement_timeout, both local to it, and the row statement follows in a round trip of its own,
+// so both bounds are in force when that statement is parsed (sendAlone); the try's end gives the
+// row back. Both bounds are SessionLockTry, or what is left before ctx's deadline where that is
+// less (at least a millisecond, since 0 turns a bound off), so a try ends at its own bound, never at
+// ctx's, which would close the connection. A try that ends at either bound (55P03, 57014; a
+// pg_cancel_backend of the try answers 57014 too) took nothing, and the next try begins at once,
+// from the back of the row's queue, while ctx lasts. It answers nil once a try has taken the row,
+// ctx's own error once ctx has ended, and any other error as it is.
 func waitForOwnerRow(ctx context.Context, conn *pgxpool.Conn, name string, row ownerRowLock) error {
 	deadline, bounded := ctx.Deadline()
 	for {
@@ -952,14 +953,16 @@ func waitForOwnerRow(ctx context.Context, conn *pgxpool.Conn, name string, row o
 			bound = min(bound, left)
 		}
 		timeout := strconv.FormatInt(StatementTimeout(bound).Milliseconds(), 10)
-		batch := &pgx.Batch{}
-		batch.Queue(sessionLockTryBound, timeout)
-		batch.Queue(ownerRowTryStatementBound, timeout)
+		bounds := &pgx.Batch{}
+		bounds.BeginTx(pgx.TxOptions{})
+		bounds.Queue(sessionLockTryBound, timeout)
+		bounds.Queue(ownerRowTryStatementBound, timeout)
 		if name != "" {
-			batch.Queue(sessionLockTryName, name)
+			bounds.Queue(sessionLockTryName, name)
 		}
-		batch.Queue(row.statement, row.keys)
-		err := conn.SendBatch(ctx, batch).Close()
+		lock := &pgx.Batch{}
+		lock.Queue(row.statement, row.keys)
+		err := runAlone(ctx, conn.SendBatch(ctx, bounds), false, lock)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

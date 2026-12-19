@@ -59,15 +59,38 @@ func (w *changeWatch) QueryRow(ctx context.Context, sql string, args ...any) pgx
 // SendBatch sees a change sent under the server's bound (runBounded), a batch whose statement
 // takes the keys, as Exec and QueryRow see one sent alone.
 func (w *changeWatch) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	return w.send(ctx, w.querier, batch)
+}
+
+// Begin watches the batches of a transaction a change under a lock bound is sent in
+// (runBoundTransaction) as SendBatch watches one sent alone.
+func (w *changeWatch) Begin(ctx context.Context) (pgx.Tx, error) {
+	tx, err := w.querier.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return watchedTx{Tx: tx, watch: w}, nil
+}
+
+func (w *changeWatch) send(ctx context.Context, to batcher, batch *pgx.Batch) pgx.BatchResults {
 	changing := false
 	for _, query := range batch.QueuedQueries {
 		changing = w.changing(query.Arguments) || changing
 	}
-	results := w.querier.SendBatch(ctx, batch)
+	results := to.SendBatch(ctx, batch)
 	if changing {
 		return watchedResults{BatchResults: results, watch: w}
 	}
 	return results
+}
+
+type watchedTx struct {
+	pgx.Tx
+	watch *changeWatch
+}
+
+func (t watchedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	return t.watch.send(ctx, t.Tx, batch)
 }
 
 type watchedResults struct {
