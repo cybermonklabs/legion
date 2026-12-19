@@ -8,6 +8,6 @@ Only a test that starts no command from another goroutine, in a package whose te
 a file a command such as `cp` writes needs nothing.
 Each module's `internal/textcheck` holds its files to this with `testexec.RequireGuarded`, which fails on a directory with no `go.mod` or no test file.
 It does not read the test files of a package whose tests run one at a time, so a test there whose own goroutines start a command needs `testexec.WriteFile` by hand, as does a write in a form the guard does not see, and such a write in the code a deployment runs needs `programfile.Write`.
-A test of a place that writes such a file runs it with `testexec.RunsBeside`, which fails on a kernel that runs a file held open for writing, as gVisor does:
+A test of a place that writes such a file runs it with `testexec.RunsBeside`, which skips on a kernel that runs a file held open for writing, as gVisor does, and fails there under `GITHUB_ACTIONS`, whose runners run Linux:
 such a test needs a native Linux kernel.
 The package docs say the rest: `programfile.Write` the writer's contract, `testexec.Unguarded` the forms the guard names and misses and what it leaves out, and `testexec.RunsBeside` what it does on each kernel.
