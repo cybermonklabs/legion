@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // proofShaped matches what a bearer in a log line would look like: a JWS or JWT (base64url JSON,
@@ -34,7 +35,7 @@ var proofShaped = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}|[A-Za-z0-9_-]{16,}\.[
 // is pending, and the line still names the operator the login was signed with.
 func TestTheHelperLogsEveryChangeOfTheLauncherCredential(t *testing.T) {
 	t.Parallel()
-	var out syncBuffer
+	var out logtest.Buffer
 	f := newFakeBroker(t)
 	operator := operatorFile(t, "ada@example.com")
 	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operator, MachineFile: machineFilePath(t), HTTP: f.srv.Client(),

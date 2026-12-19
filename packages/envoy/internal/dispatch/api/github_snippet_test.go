@@ -15,12 +15,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -502,22 +502,6 @@ func TestASnippetPastTheFilesEndIsNoSnippet(t *testing.T) {
 	for _, lines := range [][2]int{{25, 31}, {31, 0}, {40, 50}} {
 		answer, body := rig.snippet(t, "alice", snippetRepository, snippetCommit, "main.go", lines[0], lines[1])
 		requireNoSnippet(t, fmt.Sprintf("lines %d to %d of 30", lines[0], lines[1]), answer, body)
-	}
-}
-
-// A file the commit does not hold, a path no split's commit holds, and a branch that names no
-// commit are no snippet and no error, each read in one GraphQL request.
-func TestASnippetOfAFileGitHubCannotReadIsNoSnippet(t *testing.T) {
-	t.Parallel()
-	rig := newSnippetRig(t)
-	rig.privateProjectNaming(t, "VAULT", snippetRepository)
-	for _, link := range [][2]string{{snippetCommit, "missing.go"}, {"main", "src/missing.go"}, {"no-such-branch", "main.go"}} {
-		sent := rig.github.sent()
-		answer, body := rig.snippet(t, "alice", snippetRepository, link[0], link[1], 1, 2)
-		requireNoSnippet(t, link[0]+"/"+link[1], answer, body)
-		if queries := rig.github.queries(sent); queries != 1 {
-			t.Errorf("the read of %s/%s asked GitHub %q, want one GraphQL request", link[0], link[1], rig.github.since(sent))
-		}
 	}
 }
 

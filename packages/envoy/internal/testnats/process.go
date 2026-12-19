@@ -20,8 +20,8 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // ProcessReady opens the line a helper process prints once it serves (StartProcess): what follows

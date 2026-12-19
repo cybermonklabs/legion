@@ -477,6 +477,7 @@ docs/rollbacks/sections/rolling-back-the-release-that-names-what-nothing-starts.
 docs/rollbacks/sections/rolling-back-the-release-that-reads-a-claim-again-after-the-store-refuses-its-write.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-runs-a-tasks-steps-in-any-order.md	no
+docs/rollbacks/sections/rolling-back-the-release-that-starts-a-role-on-its-first-message.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-takes-the-role-of-a-result-from-its-session.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-tells-an-architect-its-base-merged.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-tells-the-controller-of-a-start-that-waits-for-its-pod.md	no
@@ -1777,6 +1778,7 @@ docs/solutions/testing/a-schema-driven-feature-no-shipped-type-declares-is-prove
 docs/solutions/testing/a-scratch-rig-proof-of-an-actor-keyed-rule-sweeps-its-fixtures-identities-sends-a-human-only-route-its-exact-body-and-anchors-each-negative-on-the-applied-event-pr2619.md	no
 docs/solutions/testing/a-scratch-service-on-the-issue-volume-survives-a-container-replacement-but-does-not-restart-pr2163.md	no
 docs/solutions/testing/a-scratch-session-loads-a-plugin-by-its-package-root-not-its-entry-file-so-its-agents-directory-is-discovered-LEGION-663.md	no
+docs/solutions/testing/a-script-that-must-answer-a-signal-waits-in-the-wait-builtin-not-a-poll-bash-5-2-drops-sigint-during-a-command-substitution.md	no
 docs/solutions/testing/a-seed-template-keeps-no-row-a-sweep-acts-on-and-a-seed-step-probes-its-tools-before-it-drops-the-old-seed-pr2469.md	no
 docs/solutions/testing/a-self-check-prompt-change-is-measured-by-replaying-real-settles-through-the-hosts-side-turn.md	no
 sha256:3e32844cf91b61efcb4e135a2f50f29819db133346fa6ce249f230f88103a631	no
@@ -2095,9 +2097,7 @@ packages/contracts/README.md	no
 packages/contracts/fixtures/approval-readers/README.md	no
 packages/contracts/fixtures/classification/README.md	no
 packages/daemon/internal/dispatch/testdata/links/README.md	no
-packages/daemon/internal/githubtest/testdata/captured/README.md	no
 packages/daemon/internal/notify/testdata/publish/README.md	no
-packages/daemon/internal/repocache/fakegcs/testdata/README.md	no
 packages/dispatch/README.md	no
 packages/envoy-client/README.md	no
 packages/envoy/README.md	no
@@ -2109,6 +2109,7 @@ packages/envoy/deploy/README.md	no
 packages/envoy/infra/README.md	no
 packages/envoy/internal/cipher/identity/README.md	no
 packages/envoy/internal/cipher/proxyrules/lean/README.md	no
+packages/envoy/internal/cipher/secrets/testdata/google-tokeninfo/README.md	no
 packages/envoy/internal/dispatch/deliveryaudit/README.md	no
 packages/envoy/internal/dispatch/envoy/testdata/README.md	no
 packages/envoy/internal/dispatch/mergewindow/cancel/testdata/README.md	no

@@ -8,8 +8,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // The credential every bus connection presents is the one its environment names: an nkey seed, by
@@ -18,7 +18,7 @@ import (
 // naming both, since a process connects as one identity; none set is no credential.
 func TestCredentialResolution(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	dir := t.TempDir()
 	write := func(name, text string) string {
 		path := filepath.Join(dir, name)

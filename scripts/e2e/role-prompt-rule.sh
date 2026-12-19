@@ -9,19 +9,17 @@
 # implementer, tester, reviewer and merger of four more children) and the project's controller
 # (`controller: daemon`). The daemon then boots again under `controller: operator`, and the
 # checkout's `legion controller start` starts the operator's controller at a pseudo-terminal of the
-# driver's own. The five sub-owner compositions have no launch path at this head, so the driver
-# starts an Oh My Pi process for each itself and the run names that departure.
+# driver's own.
 #
 # For each process the driver reads its Oh My Pi's own command line from /proc/<pid>/cmdline, takes
 # the word after `--append-system-prompt`, the path of the prompt file, and reads that file: it must
 # hold the composition (from the driver's own snapshot of the rebuilt catalog) and the launch's own
-# parts after it, and the composed size is the file's bytes before those parts. A daemon-launched
-# pane's pid is the `legion worker-shim`'s, which starts Oh My Pi as a child, so the driver walks
-# /proc for that shim's child whose argv[0] is LEGION_OMP_PATH. The driver sends each workflow role
-# a task and reads the address the model receives; the child architect's names the root architect.
-# The last step prints each composition's process, prompt file bytes, composed bytes and what
-# started it. The driver is packages/daemon/internal/daemon/role_prompt_rule_live_test.go, which
-# this script builds with `-tags e2e`, over
+# parts after it. A daemon-launched pane's pid is the `legion worker-shim`'s, which starts Oh My Pi
+# as a child, so the driver walks /proc for that shim's child whose argv[0] is LEGION_OMP_PATH. The
+# driver sends each workflow role a task and reads the address the model receives; the child
+# architect's names the root architect. The driver is
+# packages/daemon/internal/daemon/role_prompt_rule_live_test.go, which this script builds with
+# `-tags e2e`, over
 # packages/daemon/internal/daemon/localruntime_live_test.go, the runtime that
 # starts a pane with no tmux. Each step prints `== <name>`, what it observed and `ok <name>`, or
 # `FAIL <name> at <assertion>`; the first that fails ends the run non-zero, naming it.

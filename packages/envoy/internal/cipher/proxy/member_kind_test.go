@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // TestAMemberKindReadTheCallerEndedIsNoDispatchFailure: the proxy's refusal of a call whose

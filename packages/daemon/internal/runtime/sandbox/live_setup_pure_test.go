@@ -38,9 +38,8 @@ import (
 //
 // git builds one helper list for a request from credential.helper and every credential.<url>.helper
 // whose URL matches it, in its read order (system, global, local, worktree, command), and an empty
-// value under any of those keys empties the list (gitcredentials(7);
-// TestGitCombinesBothHelperKeysInReadOrder and TestGitCredentialHelperURLForms hold the local git
-// to it). The script reads that list with `git config -z`, so a newline in a value cannot forge a
+// value under any of those keys empties the list (gitcredentials(7)). The script reads that list
+// with `git config -z`, so a newline in a value cannot forge a
 // record. An empty credential.helper or credential.https://github.com.helper resets the count. A
 // record under any other helper key, empty or not, and a helper key with no value at all, may
 // change what git runs for github.com, so each counts as one entry. helper_effective is the number

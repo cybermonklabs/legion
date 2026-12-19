@@ -15,10 +15,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // cancelEnvironment is the three DISPATCH_CANCEL_APP_* settings of a cancel App whose key is pem,

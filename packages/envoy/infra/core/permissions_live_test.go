@@ -29,6 +29,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
@@ -464,8 +466,8 @@ func startSplitServer(t *testing.T, image string) (string, natsServer, string) {
 // listener's own user elsewhere.
 func startSplitGrantServer(t *testing.T, image string, grant core.Permissions) (string, natsServer, string) {
 	t.Helper()
-	seed, public := testnats.User(t)
-	_, sessionKey := testnats.User(t)
+	seed, public := testnkeys.User(t)
+	_, sessionKey := testnkeys.User(t)
 	operatorSeed, operator := liveOperator(t)
 	session := core.SessionPermissions()
 	config, err := core.Authorization{Users: []core.User{
@@ -491,7 +493,7 @@ func buildEnvoyCommand(t *testing.T, name string) string {
 // and returns the user's seed, the server and its client URL.
 func startGrantServer(t *testing.T, image string, grant core.Permissions) (string, natsServer, string) {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	operatorSeed, operator := liveOperator(t)
 	config, err := core.Authorization{Users: []core.User{{
 		Name:      liveMachineID,
@@ -511,7 +513,7 @@ func startGrantServer(t *testing.T, image string, grant core.Permissions) (strin
 // it.
 func liveOperator(t *testing.T) (string, core.User) {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	everything := core.Rules{Allow: []string{">"}}
 	return seed, core.User{Name: "example-operator", NKey: public, Publish: &everything, Subscribe: &everything, HasSeed: true}
 }
@@ -585,7 +587,7 @@ type healthReading struct {
 	status int
 	body   string
 	err    error
-	output *cmdtest.LockedBuffer
+	output *logtest.Buffer
 }
 
 func (r healthReading) String() string {
@@ -619,7 +621,7 @@ func requireHealthy(t *testing.T, process *cmdtest.Process, port int, healthy fu
 // after the wait's last read.
 func requireFailedExitNeverHealthy(t *testing.T, process *cmdtest.Process, port int) {
 	t.Helper()
-	testwait.Until(t, "the listener to exit without answering healthy on /healthz", func() (*cmdtest.LockedBuffer, bool) {
+	testwait.Until(t, "the listener to exit without answering healthy on /healthz", func() (*logtest.Buffer, bool) {
 		select {
 		case <-process.Exited:
 			return process.Output, true

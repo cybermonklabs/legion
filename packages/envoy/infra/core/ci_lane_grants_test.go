@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -41,11 +42,11 @@ func TestOnlyDispatchAndTheWebhookListenerHostPublishOnTheCILane(t *testing.T) {
 		{name: "example-webhook", grant: core.WebhookListenerHostPermissions("example-webhook"), stored: true},
 		{name: "example-dispatch", grant: core.DispatchPermissions("example-dispatch"), stored: true},
 	}
-	adminSeed, adminKey := testnats.User(t)
+	adminSeed, adminKey := testnkeys.User(t)
 	everything := core.Rules{Allow: []string{">"}}
 	rendered := []core.User{{Name: "example-admin", NKey: adminKey, Publish: &everything, Subscribe: &everything, HasSeed: true}}
 	for _, u := range users {
-		u.seed, u.public = testnats.User(t)
+		u.seed, u.public = testnkeys.User(t)
 		rendered = append(rendered, core.User{Name: u.name, NKey: u.public, Publish: &u.grant.Publish, Subscribe: &u.grant.Subscribe, HasSeed: true})
 	}
 	config, err := core.Authorization{Users: rendered}.Render(nil)

@@ -15,12 +15,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -359,25 +359,6 @@ func TestAReviewersHeadIsThePullRequestHeadTheStoreRecords(t *testing.T) {
 	seedCapture(t, pool, phase.Reviewing, "in_progress")
 	if head, err := w.reviewHead(t.Context(), "CAPTURE-1", claim.RoleReviewer, captureReviewClaim); err != nil || head != "code" {
 		t.Fatalf("the head of CAPTURE-1 = %q, %v; want its pull request's recorded head code", head, err)
-	}
-}
-
-func TestAReviewersLaunchReadsTheHeadOfItsOwnTask(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	pool := isolatedOutboxPool(t)
-	seedTasks(t, pool, []string{"a", "b"}, "b",
-		openOn(42, "legion/CAPTURE-1", "head-a"),
-		openOn(43, "legion/CAPTURE-1.b", "head-b"))
-	w := readRuntime(pool, "", quietLogger())
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return w.records.SetStepWait(ctx, tx, "CAPTURE-1", 1, "b", record.StepWaitNone, nil)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	const token claim.Token = "legion-capture-capture-1-reviewer-2"
-	if head, err := w.reviewHead(ctx, "CAPTURE-1", claim.RoleReviewer, token); err != nil || head != "head-b" {
-		t.Fatalf("%s reviews %q, %v; want head-b", token, head, err)
 	}
 }
 

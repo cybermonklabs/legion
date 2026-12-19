@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // An edge listener's user, rendered natsgrant.Edge on a real server, writes through
@@ -39,8 +40,8 @@ func TestTheEdgeWritesSessionRecordsAndItsOwnDurablesAlone(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			seed, public := testnats.User(t)
-			_, admin := testnats.User(t)
+			seed, public := testnkeys.User(t)
+			_, admin := testnkeys.User(t)
 			quote := func(subjects []string) string {
 				out := make([]string, len(subjects))
 				for i, subject := range subjects {

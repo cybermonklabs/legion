@@ -19,10 +19,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -204,7 +206,7 @@ func graphQLAnswerOf(t *testing.T, rest pullAnswer, asked []int) (int, string) {
 // waits are cut to readRigWait and its reader runs until the test ends.
 type batchRig struct {
 	w       *workflowRuntime
-	logs    *syncBuffer
+	logs    *logtest.Buffer
 	queries atomic.Int32
 	rest    atomic.Int32
 	mu      sync.Mutex
@@ -213,7 +215,7 @@ type batchRig struct {
 
 func newBatchRig(t *testing.T, pool *store.Pool, answer func(query int32, asked []int, header http.Header) (int, string)) *batchRig {
 	t.Helper()
-	rig := &batchRig{logs: &syncBuffer{}}
+	rig := &batchRig{logs: &logtest.Buffer{}}
 	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/graphql" {
 			rig.rest.Add(1)

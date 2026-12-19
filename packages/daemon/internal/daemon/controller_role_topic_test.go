@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -56,7 +58,7 @@ func TestAControllerNoticeWaitsForALiveHolderOfTheControllerRoleThenGoesToItsRol
 	// The row's own key names the id the store gave it, which the row built above does not hold.
 	row.ID = noticeRowID(t, pool)
 	// At debug, since settle logs a row's second wait there (the wait's first attempt is at INFO).
-	var logged syncBuffer
+	var logged logtest.Buffer
 	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})), pool: pool, dispatchProject: "LEGION", records: records,
 		notices: notify.New(server.URL, ""), project: "legion", now: func() time.Time { return clock }}
 	attempt := func(what string) {
@@ -142,7 +144,7 @@ func TestAControllerNoticeWhoseHolderLapsesBeforeThePublishWaits(t *testing.T) {
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
-	var logged syncBuffer
+	var logged logtest.Buffer
 	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
 		notices: notify.New(server.URL, ""), project: "legion", now: func() time.Time { return clock }}
 	if err := runner.RunOnce(context.Background()); err != nil {
@@ -239,7 +241,7 @@ func TestAControllerNoticeWaitsWhileTheRolesLiveHolderIsNotTheRegisteredSession(
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
-	var logged syncBuffer
+	var logged logtest.Buffer
 	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
 		notices: notify.New(server.URL, ""), project: "legion", now: func() time.Time { return clock }}
 	if err := runner.RunOnce(context.Background()); err != nil {
@@ -279,7 +281,7 @@ func TestAControllerNoticeWithNoControllerRegisteredWaitsAtDebug(t *testing.T) {
 	if _, err := pool.Exec(context.Background(), "update outbox set attempts = $1", waitWarnAttempts); err != nil {
 		t.Fatalf("age the row to attempt %d: %v", waitWarnAttempts, err)
 	}
-	var logged syncBuffer
+	var logged logtest.Buffer
 	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})), pool: pool,
 		dispatchProject: "LEGION", records: records, notices: notify.New(server.URL, ""), project: "legion", now: func() time.Time { return clock }}
 	if err := runner.RunOnce(context.Background()); err != nil {

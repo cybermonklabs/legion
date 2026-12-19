@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -59,7 +59,7 @@ func (p *deadlinePassingOnTopic) PublishAsync(item contracts.Envelope) <-chan er
 // fallbackClaim and the next holder's pass would send the copy a second time.
 func TestAFallbackPassRecordsACopyWhoseAnswerOutlastedTheHoldsDeadline(t *testing.T) {
 	const sessionTopic = "notifications.agent.s1"
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	ctx := poolguard.WithTransactionTracking(context.Background())
@@ -123,7 +123,7 @@ func TestAFallbackPassWhoseHoldAnotherProcessTookRecordsNothing(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var logged lockedBuffer
+			var logged logtest.Buffer
 			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 			ctx := poolguard.WithTransactionTracking(context.Background())
@@ -168,7 +168,7 @@ func TestAFallbackPassWhoseHoldAnotherProcessTookRecordsNothing(t *testing.T) {
 // decide, and a settle or a release written beside that holder makes two writers of one row.
 func TestAFallbackPassWhoseHoldAnotherProcessTookBeforeItsClaimRecordsNothing(t *testing.T) {
 	const sessionTopic = "notifications.agent.s1"
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	ctx := poolguard.WithTransactionTracking(context.Background())
@@ -220,7 +220,7 @@ func (resumedPastTheDeadline) Deadline() time.Time { return passedDeadline }
 // (recordFallbackCopies).
 func TestAFallbackPassResumedPastItsHoldsDeadlineClaimsNothing(t *testing.T) {
 	const sessionTopic = "notifications.agent.s1"
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	ctx := poolguard.WithTransactionTracking(context.Background())
@@ -274,7 +274,7 @@ func TestAFallbackPassResumedPastItsHoldsDeadlineClaimsNothing(t *testing.T) {
 // hold while its copy was on the wire, whose own pass these rows are now.
 func TestAFallbackPassWhoseHoldLapsedBeforeItsClaimRecordsNothingBesideItsNextHolder(t *testing.T) {
 	const sessionTopic = "notifications.agent.s1"
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	ctx := poolguard.WithTransactionTracking(context.Background())

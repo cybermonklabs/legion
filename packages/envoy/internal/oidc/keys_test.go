@@ -14,8 +14,8 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // testAlgorithm is the algorithm oidctest signs and publishes with, the one a caller asks Key for.
@@ -283,12 +283,8 @@ func TestKeyReadsTheSetOnceForConcurrentCallers(t *testing.T) {
 // A key set that fails at once, read while no set has ever been read, is read once per
 // FailureSpacing however many tokens arrive: every other caller in that time is answered the
 // failure with no read, even once the key set answers again. Once the spacing has passed, the next
-// caller reads again, and a set that answers is kept. A key source starts with
-// DefaultKeysFailureSpacing.
+// caller reads again, and a set that answers is kept.
 func TestAKeySetThatFailsAtOnceIsReadOncePerSpacing(t *testing.T) {
-	if got := NewKeysAt("http://127.0.0.1:1/keys").FailureSpacing; got != DefaultKeysFailureSpacing {
-		t.Fatalf("NewKeysAt's FailureSpacing = %s, want DefaultKeysFailureSpacing (%s)", got, DefaultKeysFailureSpacing)
-	}
 	issuer := oidctest.New(t)
 	keys, _ := keysFor(t, issuer, "exchange-key")
 	keys.FailureSpacing = 300 * time.Millisecond

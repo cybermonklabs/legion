@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -621,7 +623,7 @@ func TestNoTrimmerRunsWithoutSettingsOrInTheControllersPod(t *testing.T) {
 		listener := listenForLauncher(t, token)
 		ctx, cancel := context.WithCancel(context.Background())
 		result := make(chan error, 1)
-		stderr := &lockedBuffer{}
+		stderr := &logtest.Buffer{}
 		go func() {
 			err := Run(ctx, Config{
 				Connect: "tcp://" + listener.Addr().String(), Token: token, Sandbox: "legion-legion-legion-208",
@@ -695,7 +697,7 @@ func TestTheCacheTrimmerRunsOnlyInTheContainersFirstProcess(t *testing.T) {
 		t.Errorf("the launcher's volume trim lines are %q, want %q alone", lines, off)
 	}
 
-	log := &roleLog{stderr: &lockedBuffer{}}
+	log := &roleLog{stderr: &logtest.Buffer{}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	select {

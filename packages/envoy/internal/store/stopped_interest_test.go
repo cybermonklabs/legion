@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const stoppedTestTopic = "notifications.github.acme.widgets.pr.3370.>"
@@ -210,7 +211,7 @@ func TestAReaperPassDeletesAndLogsARowItCannotStop(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	reg, kv := coldRegistry(t, conn)
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	reg.log = slog.New(slog.NewTextHandler(log, nil))
 	const refused, kept = "ses_stop_refused", "ses_stop_kept"
 	stale := reg.now().Add(-time.Hour).UnixMilli()

@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -21,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
@@ -168,7 +170,7 @@ func TestACustomReviewPodWaitIsLoggedOnceAcrossOtherRolesDecisions(t *testing.T)
 	t.Parallel()
 	deployment := planwords.Deployment{Roles: planwords.BuiltinRoles()}
 	deployment.Roles["critic"] = planwords.RoleDef{Name: "critic", Type: planwords.TypeReview}
-	logs := &testlog.Buffer{}
+	logs := &logtest.Buffer{}
 	pods := newReviewRolePods(madePods(belowReviewCommits("pod-a")), time.Now, slog.New(slog.NewJSONHandler(logs, nil)))
 	review := supervise.Claim{Token: mustClaimToken(t, podUpdateIssue, "critic"), Role: "critic", Issue: podUpdateIssue, State: supervise.StateReady}
 	if err := pods.waits(review, true, "row 1"); !errors.Is(err, wait.ErrWaiting) {

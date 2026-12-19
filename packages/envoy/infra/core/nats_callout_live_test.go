@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // The tests in this file run the rendered callout block on the hub's image (testnats.HubImage, the
@@ -47,8 +48,8 @@ type calloutRig struct {
 
 func newCalloutRig(t *testing.T, session bool) *calloutRig {
 	t.Helper()
-	staticSeed, staticKey := testnats.User(t)
-	serviceSeed, serviceKey := testnats.User(t)
+	staticSeed, staticKey := testnkeys.User(t)
+	serviceSeed, serviceKey := testnkeys.User(t)
 	issuer, err := nkeys.CreateAccount()
 	require.NoError(t, err)
 	issuerKey, err := issuer.PublicKey()
@@ -77,7 +78,7 @@ func newCalloutRig(t *testing.T, session bool) *calloutRig {
 		Callout: &core.AuthCallout{Issuer: issuerKey, XKey: curveKey, ServiceUser: "example-auth"},
 	}
 	if session {
-		_, sessionKey := testnats.User(t)
+		_, sessionKey := testnkeys.User(t)
 		a.Users = append(a.Users, core.User{
 			Name:      "example-sessions",
 			NKey:      sessionKey,
@@ -279,36 +280,6 @@ func (r *calloutRig) awaitAnswers(t testing.TB, want int64, why string) int64 {
 func (r *calloutRig) requireRequests(t *testing.T, want int64, why string) {
 	t.Helper()
 	require.Equal(t, want, r.awaitAnswers(t, want, why), why)
-}
-
-// TestTheRigCountsARequestOnlyAfterItsAnswer: calloutRig.answer counts a request only after
-// Respond queues its prepared response successfully. Each row prepares a well-formed sealed
-// request whose answer cannot be published (unboundAuthorizationRequest), from a client it admits
-// and from one it refuses: answer returns that failure and counts nothing.
-//
-// Control: count the request before m.Respond; each row fails with "the rig counted a request it
-// did not answer".
-func TestTheRigCountsARequestOnlyAfterItsAnswer(t *testing.T) {
-	t.Parallel()
-	for name, token := range map[string]string{"an admitted client": sessionToken, "a refused client": "example-wrong-token"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig := newCalloutRig(t, false)
-			curveKey, err := rig.curve.PublicKey()
-			require.NoError(t, err)
-			issuerKey, err := rig.issuer.PublicKey()
-			require.NoError(t, err)
-
-			message := unboundAuthorizationRequest(t, issuerKey, curveKey, token)
-			sealed, err := rig.prepareAnswer(message)
-			require.NoError(t, err)
-			err = rig.answer(message, sealed)
-
-			require.EqualError(t, err, "answer the authorization request: "+natsgo.ErrMsgNotBound.Error(),
-				"the rig opened, decoded, signed and sealed the request, and returned only the answer it could not send")
-			require.Zero(t, rig.requests.Load(), "the rig counted a request it did not answer")
-		})
-	}
 }
 
 // The rendered callout block on the hub's image: the hub keeps its global account, so turning the

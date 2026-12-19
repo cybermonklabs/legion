@@ -67,6 +67,9 @@ import (
 	"testing"
 	"time"
 
+	publicgithubtest "github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -249,7 +252,7 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig 
 		conflictsAtStart: map[string][]string{}, lasts: map[string]string{}, tested: map[string]string{},
 		changesAsked: map[string]int{}, ended: map[claim.Token]bool{}}
 	r.repo.Commit(t, "main", map[string]string{"x.txt": tasksMainLine}, "x.txt holds one line")
-	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: r.serveGitHub})
+	r.githubURL = publicgithubtest.Server(t, publicgithubtest.Spec{Handle: r.serveGitHub})
 	// Registered before the boot, so it runs after the daemon's stop and reads all it did.
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -272,7 +275,7 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig 
 func (r *tasksRig) boot() {
 	r.t.Helper()
 	if r.logs == nil {
-		r.logs, r.readClock = &syncBuffer{}, newSwitchClock(supervise.RealClock{})
+		r.logs, r.readClock = &logtest.Buffer{}, newSwitchClock(supervise.RealClock{})
 	}
 	if r.pod == nil {
 		r.pod = &tasksPod{Runtime: fake.NewRuntime(), rig: r, pods: map[string]string{}, copies: map[string]podCopy{}}

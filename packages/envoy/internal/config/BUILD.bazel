@@ -20,6 +20,6 @@ go_test(
     embed = [":config"],
     deps = [
         "//packages/envoy/consumernames",
-        "//packages/envoy/internal/fixtureenv",
+        "//packages/envoy/fixtureenv",
     ],
 )

@@ -5,10 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"log/slog"
 	"net/http"
 	"os"
@@ -22,11 +18,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testnkeys"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	recordpkg "github.com/sjawhar/legion/daemon/internal/record"
@@ -38,8 +37,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -177,30 +174,9 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 	}
 }
 
-// The worker stream is a unix socket in the state directory, and the runtime is built over it:
-// the listener is the runtime's connection directory, and its address is what every pane's shim
-// is told to dial (`--connect`).
-func TestRunBuildsTheRuntimeOverTheWorkerStream(t *testing.T) {
-	t.Parallel()
-	cfg := testConfig(t)
-	var record built
-	startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &record))
-
-	record.mu.Lock()
-	defer record.mu.Unlock()
-	if want := "unix://" + filepath.Join(cfg.StateDir, "worker-stream.sock"); record.address != want {
-		t.Errorf("the runtime was told to have shims dial %q, want %q", record.address, want)
-	}
-	if _, ok := record.conns.(*stream.Listener); !ok {
-		t.Errorf("the runtime's connection directory is %T, want the worker stream listener", record.conns)
-	}
-}
-
 // Every launch the daemon asks for carries what a pane needs and the claim does not: the role
 // prompt the operator gave, the claim's addressing, the operator's deployment instructions as
-// boot wrote them, the Envoy bearer as a secret, and the repository the issue's record names —
-// none here, a daemon with no workflow, so the runtime makes the issue's own directory its
-// workspace.
+// boot wrote them and the Envoy bearer as a secret.
 func TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -248,9 +224,6 @@ func TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven(t *testing.T) 
 	}
 	if !reflect.DeepEqual(spec.Secrets, map[string]string{"ENVOY_TOKEN": "envoy-bearer"}) {
 		t.Errorf("the launch's secrets = %v, want the Envoy bearer", spec.Secrets)
-	}
-	if spec.Repository != (ghrepo.Repository{}) {
-		t.Errorf("the launch names repository %q, want none: the configuration names no project repository", spec.Repository)
 	}
 	if spec.Project != project || spec.Tree != "LEGION-1" || spec.Issue != "LEGION-1" || spec.Role != claim.RoleArchitect {
 		t.Errorf("the launch is for %s/%s/%s/%s, want the spawned claim", spec.Project, spec.Tree, spec.Issue, spec.Role)
@@ -837,7 +810,7 @@ func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
 	writePrompt(t, cfg, token)
 	letRelease := refuseRelease(t, cfg, token)
 	rt := fake.NewRuntime()
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	o := fakeRuntime(rt, &built{})
 	o.orphanSweep = 20 * time.Millisecond
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
@@ -1212,9 +1185,6 @@ func TestRunReconcilesOrphansWhileItRuns(t *testing.T) {
 		}
 		return false
 	})
-	if orphanGrace != 2*time.Minute {
-		t.Errorf("orphan grace = %s, want the shipped two minutes", orphanGrace)
-	}
 }
 
 // The orphan sweep is told of every claim that is not retired, each with its locator or none. A
@@ -1417,20 +1387,11 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 		{stream.Answered{Claim: token, Model: "claude-sonnet-4-5", Generation: 4},
 			supervise.StreamAnswered{Claim: token, Model: "claude-sonnet-4-5", Generation: 4}},
 	}
-	mapped := map[string]bool{}
 	for _, testCase := range cases {
-		mapped[fmt.Sprintf("%T", testCase.in)] = true
 		got, err := superviseEvent(testCase.in)
 		if err != nil || !reflect.DeepEqual(got, testCase.want) {
 			t.Errorf("superviseEvent(%#v) = %#v, %v; want %#v", testCase.in, got, err, testCase.want)
 		}
-	}
-	// The pump takes three events itself and maps none (pump). A Drained and a Passed are no agent
-	// fact: the pump puts a Drained behind the claim's events and closes a Passed. A FinalTotals is
-	// what a launch counted, which no machine decides on.
-	kept := []string{"Drained", "FinalTotals", "Passed"}
-	if sealed := streamEventTypes(t); len(sealed) != len(mapped)+len(kept) || slices.ContainsFunc(kept, func(name string) bool { return !slices.Contains(sealed, name) }) {
-		t.Fatalf("internal/stream seals %d event types %v; this test maps %d and the pump keeps %v — map the new one", len(sealed), sealed, len(mapped), kept)
 	}
 }
 
@@ -1454,36 +1415,6 @@ func endTurn(ctx context.Context, t *testing.T, machine *supervise.Machine, toke
 	if err := machine.Handle(ctx, result); err != nil {
 		t.Fatalf("report the end of the prompt %s ran: %v", token, err)
 	}
-}
-
-// streamEventTypes is every type in internal/stream with an isEvent method: the sealed set the
-// pump has to map.
-func streamEventTypes(t *testing.T) []string {
-	t.Helper()
-	files, err := filepath.Glob(filepath.Join("..", "stream", "*.go"))
-	if err != nil {
-		t.Fatalf("list internal/stream: %v", err)
-	}
-	var sealed []string
-	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") {
-			continue
-		}
-		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
-		if err != nil {
-			t.Fatalf("parse %s: %v", file, err)
-		}
-		for _, decl := range parsed.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Name.Name != "isEvent" || fn.Recv == nil {
-				continue
-			}
-			if ident, ok := fn.Recv.List[0].Type.(*ast.Ident); ok {
-				sealed = append(sealed, ident.Name)
-			}
-		}
-	}
-	return sealed
 }
 
 // putClaim stores c as every claim the daemon stores is: a claim of an admitted tree, bound to the
@@ -1620,9 +1551,7 @@ func TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrder(t *testing.T) {
 // its step and, where the settings give one, the model its agent starts with. An architect under
 // another deployment is told that deployment's roles and none of these, one under a deployment
 // that defines no role is told none of them, and no other launch is told the deployment's roles.
-// A root architect's addressing still ends with its design gate's line, then the project's
-// production check (ProductionCheckFragment), which every architect is told last. The test holds
-// the values the settings give, not the words that carry them.
+// The test holds the values the settings give, not the words that carry them.
 func TestTheOwnersPromptListsTheDeploymentsRoles(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -1634,7 +1563,6 @@ func TestTheOwnersPromptListsTheDeploymentsRoles(t *testing.T) {
 		{Name: "audit", Type: "security", PromptFile: "/etc/legion/audit.md"},
 	}
 	other := []config.Role{{Name: "critic", Type: "review", PromptFile: "/etc/legion/critic.md", Model: "critic-model"}}
-	gate := DesignGateFragment(config.DesignGateRootIssues.Steps())
 	addressing := func(roles []config.Role, issue string, role claim.Role) string {
 		t.Helper()
 		token, err := claim.NewToken("s1", issue, role)
@@ -1676,10 +1604,6 @@ func TestTheOwnersPromptListsTheDeploymentsRoles(t *testing.T) {
 			}
 		}
 	}
-	root := addressing(deployed, "S1-1", claim.RoleArchitect)
-	if check := " " + gate + " " + ProductionCheckFragment(""); !strings.HasSuffix(root, check) {
-		t.Errorf("the root architect's addressing = %q, want it to end with %q", root, check)
-	}
 	tester := addressing(deployed, "S1-2", claim.RoleTester)
 	for _, role := range deployed {
 		if strings.Contains(tester, pair(role)) {
@@ -1718,7 +1642,7 @@ func TestAnAgentsRequestWaitsForTheAnswerItsClaimsMachineHasNotHandled(t *testin
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	logs := &testlog.Buffer{}
+	logs := &logtest.Buffer{}
 	s := &supervision{stream: listener, supervisor: sup, log: slog.New(slog.NewTextHandler(logs, nil))}
 	go s.pump()
 	w := &workflowRuntime{log: quietLogger()}

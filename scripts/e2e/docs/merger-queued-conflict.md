@@ -71,7 +71,7 @@ The stand-in times queue mutations, transcript entries time `legion` calls, git'
 An act with no recorded time counts before the refusal, and a branch update in the refusal's own second counts before it.
 A head run that fails ends nothing: every planned run runs, and the driver fails at its end.
 The check passes when every head run of every scenario passes; the script prints each base run's line, and the base arm is each scenario's control, which bites where a base run failed at its verdict.
-The pure-fact regressions `TestQueuedConflictVerdictRejectsAgentDequeues`, `TestQueuedConflictRecordsDisableAutoAsAnAgentDequeue` and `TestQueuedConflictDequeueBeforeARefusalIsNotRetried` exercise the verdict and its refusal cutoff without a model, database or live session.
+The pure-fact regressions `TestQueuedConflictVerdictRejectsAgentDequeues` and `TestQueuedConflictDequeueBeforeARefusalIsNotRetried` exercise the verdict and its refusal cutoff without a model, database or live session.
 They are not evidence that a real merger follows the rule.
 
 It runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `tar`, `awk`, `python3`, `jq` (the stand-in runs it for `gh`'s `--jq`) and `bun` with this repository's `node_modules` — no Docker, no cluster, no GitHub, no deployed Dispatch.

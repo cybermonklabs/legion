@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // A daemon that bootOverALiveTree boots publishes its boot event (the state_boot outbox row) and
@@ -19,7 +21,7 @@ import (
 // (CI's daemon-go job 136734654090 at 5e6f1091; 4 of 10 runs in the pod).
 func TestABootOverALiveTreePublishesItsBootEventWithNoErrorLine(t *testing.T) {
 	// Not parallel: it waits a fixed 30 s of real time for the boot event's outbox row to go (the deadline below), a span the load of tests running beside it could use up.
-	var logged syncBuffer
+	var logged logtest.Buffer
 	_, d, _ := bootOverALiveTree(t, "acme/widgets", &workflowTokenRecorder{}, repositoriesGitHub(t), slog.New(slog.NewJSONHandler(&logged, nil)))
 	// A pool, as the daemon opens its store: the DSN a test is given may carry pgxpool's keys
 	// (pool_max_conns), which a bare pgx.Connect sends to the server as settings it refuses.

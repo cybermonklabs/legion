@@ -13,9 +13,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // With only the role bucket missing, the interest watcher is still checked and rewatched: the
@@ -47,7 +47,7 @@ func TestAMissingRoleBucketLeavesTheInterestWatcherInEveryCheck(t *testing.T) {
 		t.Fatalf("delete the role bucket: %v", err)
 	}
 	missing := &missingBuckets{}
-	checkCopiedBuckets(context.Background(), logging.NewWithWriter("test-machine", &cmdtest.LockedBuffer{}), client.JS(), []string{bus.InterestBucket, bus.RoleClaimBucket}, missing)
+	checkCopiedBuckets(context.Background(), logging.NewWithWriter("test-machine", &logtest.Buffer{}), client.JS(), []string{bus.InterestBucket, bus.RoleClaimBucket}, missing)
 	if names := missing.list(); len(names) != 1 || names[0] != bus.RoleClaimBucket {
 		t.Fatalf("control: missing = %v, want [%s] alone", names, bus.RoleClaimBucket)
 	}

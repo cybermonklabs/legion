@@ -22,6 +22,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -34,7 +36,7 @@ import (
 // runtime, and the slots line prints that oldest time.
 func TestAHolderWhoseLaunchIsInTheRuntimeIsWorkingSinceItsStartWasQueued(t *testing.T) {
 	t.Parallel()
-	r := &p0StartLive{liveProof: newLiveProofOn(t, workflowNATS(t)), logs: &syncBuffer{}}
+	r := &p0StartLive{liveProof: newLiveProofOn(t, workflowNATS(t)), logs: &logtest.Buffer{}}
 	r.cfg.AdmissionCap = 1
 	rt := fake.NewRuntime()
 	rt.InPod = true
@@ -101,7 +103,7 @@ func TestAHolderWhoseLaunchIsInTheRuntimeIsWorkingSinceItsStartWasQueued(t *test
 // or before the moment its start row was queued, and that no holder reads idle.
 func TestAHolderWhoseLaunchTheRuntimeRefusesIsWorkingWhileItsStartWaitsToRetry(t *testing.T) {
 	t.Parallel()
-	r := &p0StartLive{liveProof: newLiveProofOn(t, workflowNATS(t)), logs: &syncBuffer{}}
+	r := &p0StartLive{liveProof: newLiveProofOn(t, workflowNATS(t)), logs: &logtest.Buffer{}}
 	r.cfg.AdmissionCap = 1
 	rt := fake.NewRuntime()
 	rt.InPod = true

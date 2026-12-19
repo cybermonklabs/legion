@@ -30,6 +30,6 @@ go_test(
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/redact",
-        "//packages/daemon/internal/testport",
+        "//packages/envoy/testport",
     ],
 )

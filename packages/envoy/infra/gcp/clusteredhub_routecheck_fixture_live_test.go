@@ -29,7 +29,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/routes"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // stagedServer is one server of a stagedHub: a nats-server named as a hub pod, on ports of its

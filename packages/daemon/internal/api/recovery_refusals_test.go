@@ -13,11 +13,12 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -1180,7 +1181,7 @@ func TestTheControllersFreshSessionLogsWhetherItStartedTheClaimAgain(t *testing.
 		t.Run(row.name, func(t *testing.T) {
 			// The server logs a start's end on a goroutine of its own (startUnderWay), which can
 			// still write while this test reads, so the log is one a writer and a reader may share.
-			var logged testlog.Buffer
+			var logged logtest.Buffer
 			h := compactHarnessLogging(t, nil, slog.New(slog.NewJSONHandler(&logged, nil)))
 			token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
 			if row.startAnswers {

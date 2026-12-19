@@ -752,10 +752,6 @@
       "uncached_seconds": 0.2,
       "uncached_runs": ["49384059347"]
     },
-    "//packages/daemon/internal/githubtest:githubtest_test": {
-      "uncached_seconds": 0.5,
-      "uncached_runs": ["49384059347"]
-    },
     "//packages/daemon/internal/intake:intake_test": {
       "uncached_seconds": 422.4,
       "uncached_runs": ["49384059347"]
@@ -874,10 +870,6 @@
     },
     "//packages/daemon/internal/registry:registry_test": {
       "uncached_seconds": 0.3,
-      "uncached_runs": ["49384059347"]
-    },
-    "//packages/daemon/internal/repocache/fakegcs:fakegcs_test": {
-      "uncached_seconds": 0.5,
       "uncached_runs": ["49384059347"]
     },
     "//packages/daemon/internal/repocache:repocache_test": {
@@ -1002,14 +994,6 @@
     },
     "//packages/daemon/internal/testpg:testpg_test": {
       "uncached_seconds": 2.5,
-      "uncached_runs": ["49384059347"]
-    },
-    "//packages/daemon/internal/testport:testport_test": {
-      "uncached_seconds": 0.1,
-      "uncached_runs": ["49384059347"]
-    },
-    "//packages/daemon/internal/testtmp:testtmp_test": {
-      "uncached_seconds": 0.1,
       "uncached_runs": ["49384059347"]
     },
     "//packages/daemon/internal/testtypes:testtypes_test": {
@@ -1764,10 +1748,6 @@
       "uncached_seconds": 276.6,
       "uncached_runs": ["49384059347"]
     },
-    "//packages/envoy/loadtest:loadtest_alone_test": {
-      "uncached_seconds": 0,
-      "uncached_runs": ["49384048764"]
-    },
     "//packages/envoy/loadtest:run_step_test": {
       "uncached_seconds": 29.5,
       "uncached_runs": ["49384059347"]
@@ -1943,10 +1923,6 @@
     "//packages/envoy/scripts:store_live_check_test": {
       "uncached_seconds": 2.3,
       "uncached_runs": ["49384059347"]
-    },
-    "//packages/envoy/testnatsstream:testnatsstream_test": {
-      "uncached_seconds": 0.1,
-      "uncached_runs": ["49384048764"]
     },
     "//packages/envoy:edited_migrations": {
       "uncached_seconds": 3.1,

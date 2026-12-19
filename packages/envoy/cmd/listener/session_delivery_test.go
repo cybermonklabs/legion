@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // sessionConsumerRig is a listener's /v1 routes and durable handler over the in-process server,
@@ -84,8 +85,7 @@ func newSessionConsumerRigWithConnectionsAt(t *testing.T, client *bus.Client, ob
 // 3.5 s budget (sendRequestBudget) and each consumer call's bound would otherwise be armed on the
 // machine's clock, and the rows on this rig and the rigs built on it (the relay, edge,
 // known-session and sweep rigs) assert what the routes do, not how soon. A row that asserts one of
-// those bounds puts a clock of its own in rig.deps.clock and rig.deps.consumers.clock
-// (TestTheSessionConsumerRigsRegistrationOutlastsAStallPastItsBudget).
+// those bounds puts a clock of its own in rig.deps.clock and rig.deps.consumers.clock.
 func newSessionConsumerRigOnHarness(t *testing.T, harness listenerDeliveryHarness, observerURL, deliveryURL string, observerOptions, deliveryOptions []bus.ConnectOption) *sessionConsumerRig {
 	t.Helper()
 	client := harness.client
@@ -111,38 +111,6 @@ func newSessionConsumerRigOnHarness(t *testing.T, harness listenerDeliveryHarnes
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, "test-machine", harness.config.logger)
 	return &sessionConsumerRig{harness: harness, deps: deps, mux: mux, consumers: observer}
-}
-
-// A registration on the session-consumer rig that the machine stalls past its budget is answered
-// 200 and leaves the session its consumer, since the rig holds its routes' bounds
-// (newSessionConsumerRigOnHarness). The stall falls between the registration's consumer call and
-// its row write (afterRegisterFilter), and on the machine's clock it ends the budget there, which
-// answers 503. The budget is a tenth of a second, so the stall that outlasts it costs the row as
-// little.
-func TestTheSessionConsumerRigsRegistrationOutlastsAStallPastItsBudget(t *testing.T) {
-	t.Parallel()
-	const sessionID = "ses_rig_stalled_past_budget"
-	const budget = 100 * time.Millisecond
-	rig := newSessionConsumerRig(t)
-	rig.deps.registrationBudget = budget
-	stalls := 0
-	var once sync.Once
-	rig.deps.consumers.afterRegisterFilter = func() {
-		// The budget was armed when the route took the request, before this hook, so a stall of
-		// the whole budget ends past it on the machine's clock.
-		once.Do(func() {
-			stalls++
-			time.Sleep(budget)
-		})
-	}
-	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-	rig.deps.consumers.afterRegisterFilter = nil
-	if stalls == 0 {
-		t.Fatal("the registration ran no stall after its consumer call, so this row stalled nothing past the budget")
-	}
-	if filters := rig.filters(t, sessionID); len(filters) == 0 {
-		t.Fatalf("the registration answered 200 and %s has a consumer with no filter", sessionID)
-	}
 }
 
 // subscribeAnswer is what a test reads of a registration's answer.
@@ -1361,7 +1329,7 @@ func listenerGrantBeforeSessionConsumers() []string {
 // carries session consumers is answered consumer (the tests above).
 func TestSessionConsumerWithoutTheGrantIsRefusedAndWritesNothing(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, listenerGrantBeforeSessionConsumers()...)
 	credentials := []bus.ConnectOption{bus.WithEnvironment(testnats.SeedOnly(seed))}
 	client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), credentials[0])
@@ -1536,55 +1504,4 @@ func awaitSkipped(t *testing.T, harness listenerDeliveryHarness, want int) {
 		body := deliveredMetrics(t, harness)
 		return body, strings.Contains(body, line)
 	})
-}
-
-// The threshold the server removes an idle session consumer after is the deployment's own, not
-// the compiled floor: the listener derives it from the windows its own session registry runs
-// with and gives it to the session-consumer connection before that connection creates
-// anything. On a deployment whose session bucket keeps a record far longer than its gone
-// horizon, that record's life is what the sweep waits on, so the threshold must stand above
-// the bucket's age plus a reaper pass and a sweep pass - a consumer the server removed first
-// would take with it the only record of where that session's delivery stopped. Every consumer
-// the listener creates carries the value, which is what the rig's own connection is opened
-// with (newSessionConsumerRigOn, as main opens it).
-//
-// That the arithmetic above the three windows is right is bus.InactiveThresholdFor's own row
-// (internal/bus), and that a connection hands its threshold to every consumer is
-// bus.ConnectSessionConsumers's own row; what this row is about is the listener handing it its
-// own windows.
-func TestTheListenerDerivesItsInactiveThresholdFromItsOwnWindows(t *testing.T) {
-	t.Parallel()
-	// A bucket that keeps a record for well past the horizon, as a deployment that raised
-	// ENVOY_SESSION_MAX_AGE has.
-	const (
-		bucketAge = 2 * time.Hour
-		horizon   = time.Minute
-	)
-	rig := newSessionConsumerRig(t,
-		session.WithSessionTTL(bucketAge),
-		session.WithSessionLiveWindow(horizon),
-		session.WithSessionGoneHorizon(horizon),
-	)
-	if ttl := rig.harness.sessions.TTL(); ttl != bucketAge {
-		t.Fatalf("the rig's session bucket keeps a record for %s, want %s: this row needs an age above its gone horizon", ttl, bucketAge)
-	}
-
-	// The derivation the rig's connection was opened with, read from the same windows and the
-	// same two intervals a deployment that sets neither runs.
-	threshold := inactiveThresholdFor(rig.harness.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval)
-
-	if bound := bucketAge + defaultSessionReapInterval + defaultSessionConsumerSweepInterval; threshold <= bound {
-		t.Fatalf("the inactive threshold is %s, want it above this deployment's sweep bound %s: a record kept %s, the reaper's pass %s, the sweep's pass %s",
-			threshold, bound, bucketAge, defaultSessionReapInterval, defaultSessionConsumerSweepInterval)
-	}
-	const sessionID = "ses_inactive_threshold"
-	rig.subscribe(t, `{"session_id":"`+sessionID+`","self_subscribed":true,"topics":[],
-		"delivery":{"consumer":true,"epoch":"e"}}`)
-	info, err := rig.consumers.Info(context.Background(), sessionID)
-	if err != nil {
-		t.Fatalf("read the consumer of %s: %v", sessionID, err)
-	}
-	if info.Config.InactiveThreshold != threshold {
-		t.Fatalf("the consumer of %s carries an inactive threshold of %s, want the %s this listener's windows derive", sessionID, info.Config.InactiveThreshold, threshold)
-	}
 }

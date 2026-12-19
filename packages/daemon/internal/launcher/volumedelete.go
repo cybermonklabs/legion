@@ -206,16 +206,6 @@ var trimDeleteLaunch = func(cover RoleCover, microVM bool) (argv, env []string, 
 	return argv, nil, nil
 }
 
-// VolumeTrimDeleteArgv is the command line trimDeleteLaunch runs one sweep's deleter with for
-// cover and microVM, which the test of `legion launcher volume-trim-delete` runs through that
-// command (cmd/legion): a flag written here that the command does not register would end every
-// sweep's deleter with its usage, and no case of this package can see that, since a test binary is
-// not `legion` and its cases re-enter their own helper instead.
-func VolumeTrimDeleteArgv(cover RoleCover, microVM bool) ([]string, error) {
-	argv, _, err := trimDeleteLaunch(cover, microVM)
-	return argv, err
-}
-
 // containedRemover is one sweep's deleter: the child process, the pipe its requests go down, the
 // pipe its answers come back on, and which descriptor of the child's each listed directory is.
 type containedRemover struct {
@@ -530,8 +520,7 @@ const volumeDeleteFirstFD = 3
 
 // saidBuffer is what the deleter wrote to its standard error, which the parent reads while the
 // child is still running: exec copies into it from a goroutine of its own, so the two meet under
-// one lock. It is this package's own and not the tests' lockedBuffer, which is an alias for a
-// test helper's buffer (launcher_test.go).
+// one lock. It is this package's own and not the tests' logtest.Buffer, which is a test helper.
 //
 // It keeps the first volumeDeleteSaidBytes of it and drops the rest, saying that it did
 // (trailing): what it keeps goes into errRemoverGone's text, and from there into the sweep's

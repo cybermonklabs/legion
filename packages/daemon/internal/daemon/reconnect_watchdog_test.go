@@ -14,6 +14,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -52,7 +54,7 @@ func (c *fakeConnStatus) set(connected bool, err error) {
 // own LastError, and none at all while connected.
 func TestReconnectWatchdogWarnsWhileDisconnectedNotWhileConnected(t *testing.T) {
 	t.Parallel()
-	logBuf := &syncBuffer{}
+	logBuf := &logtest.Buffer{}
 	log := slog.New(slog.NewTextHandler(logBuf, nil))
 	conn := &fakeConnStatus{connected: true}
 	w := &workflowRuntime{log: log, reconnectPollInterval: 5 * time.Millisecond, reconnectWarnEvery: 20 * time.Millisecond}
@@ -91,7 +93,7 @@ func TestReconnectWatchdogWarnsWhileDisconnectedNotWhileConnected(t *testing.T) 
 func TestReconnectWatchdogResetsAfterReconnecting(t *testing.T) {
 	t.Parallel()
 	const firstOutage, secondOutage = "nats: no servers available for connection", "connection refused"
-	logBuf := &syncBuffer{}
+	logBuf := &logtest.Buffer{}
 	log := slog.New(slog.NewTextHandler(logBuf, nil))
 	conn := &fakeConnStatus{connected: false, err: nats.ErrNoServers}
 	warnEvery := 1200 * time.Millisecond
@@ -147,7 +149,7 @@ var reconnectDowntimeRe = regexp.MustCompile(`downtime=(\S+)`)
 // pollHoldReleaseWith holds its own first warn for holdWarnAfter, then warn every warnEvery after.
 func TestReconnectWatchdogWarnsOnlyOnceDowntimeReachesWarnEvery(t *testing.T) {
 	t.Parallel()
-	logBuf := &syncBuffer{}
+	logBuf := &logtest.Buffer{}
 	log := slog.New(slog.NewTextHandler(logBuf, nil))
 	conn := &fakeConnStatus{connected: true}
 	warnEvery := 1200 * time.Millisecond

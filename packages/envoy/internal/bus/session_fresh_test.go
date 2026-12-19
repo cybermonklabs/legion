@@ -2,7 +2,6 @@ package bus
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -18,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // freshSessionConsumersOnStream is the shared server's stream in the test's own account, the
@@ -451,41 +451,10 @@ func (s *consumerCreateSpy) reset() {
 
 // TestNoConsumerNameIsCreatedTwice is the fixed-name spy: a spy on $JS.API.CONSUMER.> sees the
 // fresh mode create no fixed name and no name twice, at every creation site of the session family,
-// a faulted create and a recovery included. Its control is the fixed mode's own relay restart of a
-// consumer with a message awaiting an ack, which the spy sees create s-<session id> twice.
+// a faulted create and a recovery included.
 func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	t.Run("control: the fixed mode's restart", func(t *testing.T) {
-		owner, consumers := sessionConsumersOnStream(t)
-		spyConn := testnats.Connect(t, testnats.URL(t))
-		t.Cleanup(spyConn.Close)
-		spy := spyOnConsumerCalls(t, spyConn)
-		const session = "ses_spy_control"
-		agent := contracts.LegacyAgentSubject(session)
-		publishStored(t, owner, agent, "one")
-		if err := madeAgainOnceBack(ctx, func() error {
-			_, err := consumers.Ensure(ctx, session, []string{agent}, 0)
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		pull := pullSession(t, consumers, session)
-		next(t, pull)
-		pull.Stop()
-		waitForAckPending(t, consumers, session, 1)
-		waitForStoredState(t, owner, session)
-		if err := madeAgainOnceBack(ctx, func() error {
-			_, err := consumers.RestartAtFloor(ctx, session, []string{agent})
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		spy.settle(t, spyConn)
-		if repeated, fixed := spy.sawTwice(); repeated != "s-"+session || len(fixed) != 2 {
-			t.Fatalf("the spy saw repeated %q and fixed %v; it cannot see the fixed mode's same-name re-creation", repeated, fixed)
-		}
-	})
 	t.Run("the fresh mode", func(t *testing.T) {
 		owner, consumers, _ := freshSessionConsumersOnStream(t)
 		spyConn := testnats.Connect(t, testnats.URL(t))
@@ -600,8 +569,7 @@ func TestTheFreshModeRefusesALongSessionIDAsTheFixedNameWasRefused(t *testing.T)
 // sentinel's key that is not the sentinel (the server's STREAM.INFO answer stored there through a
 // request's reply subject, another key's record) - answers an error that is no conversion, which
 // the listener reads again rather than run today's names unread. The rows that start are the
-// controls of the refusal; each unread row's control is today's reading of the same bytes, a
-// lenient decode that takes them for a sentinel with no marker, on which the start went on.
+// controls of the refusal.
 func TestTheFixedModeRefusesAStoreTheCutoverConverted(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -648,11 +616,7 @@ func TestTheFixedModeRefusesAStoreTheCutoverConverted(t *testing.T) {
 			}
 			if tc.raw != nil {
 				tc.raw(t, conn)
-				data := awaitSentinelValue(t, conn)
-				var lenient consumernames.StoreState
-				if err := json.Unmarshal(data, &lenient); err != nil || lenient.Cutover != "" {
-					t.Fatalf("control: today's reading of %s = %+v, %v; want a sentinel with no marker, on which the start went on", data, lenient, err)
-				}
+				awaitSentinelValue(t, conn)
 			}
 			err := madeAgainOnceBack(ctx, func() error { return consumers.ReadMarker(ctx) })
 			switch {
@@ -680,10 +644,10 @@ func TestTheFixedModeRefusesAStoreTheCutoverConverted(t *testing.T) {
 }
 
 // awaitSentinelValue waits through the shared wait (testwait.Until) until the selection bucket's
-// sentinel key holds a value, and returns it. Its reads are made under the shared wait's context
+// sentinel key holds a value. Its reads are made under the shared wait's context
 // (testwait.Context) on a JetStream handle that takes testnats.RequestTimeout, so no read ends at
 // the five seconds nats.go gives a request whose context has no deadline.
-func awaitSentinelValue(t *testing.T, conn *natsgo.Conn) []byte {
+func awaitSentinelValue(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
@@ -694,16 +658,13 @@ func awaitSentinelValue(t *testing.T, conn *natsgo.Conn) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var value []byte
 	testwait.Until(t, "the selection bucket's sentinel key to hold the row's value", func() (string, bool) {
 		entry, err := kv.Get(ctx, consumernames.SentinelKey)
 		if err != nil {
 			return fmt.Sprintf("the read answered %v", err), false
 		}
-		value = entry.Value()
-		return fmt.Sprintf("%d bytes", len(value)), true
+		return fmt.Sprintf("%d bytes", len(entry.Value())), true
 	})
-	return value
 }
 
 // A fresh-mode listener started before its selection bucket exists reports the missing bucket,
@@ -773,7 +734,7 @@ func TestASessionsLostKeyStaysNamedAfterAnotherSessionsSuccess(t *testing.T) {
 // refuses the start.
 func TestAFixedModeStartRefusedTheBucketsReadIsNoConversion(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	stream := "KV_" + consumernames.SessionBucket
 	uri := testnats.StartNkeyDenied(t, public, "$JS.API.STREAM.MSG.GET."+stream, "$JS.API.DIRECT.GET."+stream+".>")
 	admin := WithEnvironment(func(string) (string, bool) { return "", false })

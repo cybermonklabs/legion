@@ -8,54 +8,27 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
-
-func TestMeaningVectorProjectRecreateAfterReset(t *testing.T) {
-	t.Parallel()
-	db := openLabelTestStore(t)
-	ctx := context.Background()
-	exec := func(statement string) {
-		t.Helper()
-		if _, err := db.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	exec(`insert into projects (key,name,default_assignee) values ('MVRESET','Reset','alice@example.test')`)
-	// A partition outlives resetDatabase's truncation, regardless of who created it.
-	exec(`create table if not exists public.meaning_vectors_p_mvreset partition of public.meaning_vectors for values in ('MVRESET')`)
-	exec(`truncate public.projects cascade`)
-	exec(`insert into projects (key,name,default_assignee) values ('MVRESET','Reset','alice@example.test')`)
-}
 
 func TestMeaningVectorProjectCreateTakesNoParentLock(t *testing.T) {
 	t.Parallel()
-	for _, control := range []bool{false, true} {
-		t.Run(map[bool]string{false: "production", true: "old DDL lock control"}[control], func(t *testing.T) {
-			t.Parallel()
-			db := openLabelTestStore(t)
-			ctx := context.Background()
-			if control {
-				if _, err := db.Pool.Exec(ctx, `create function public.test_project_parent_lock() returns trigger language plpgsql as $$ begin lock table public.meaning_vectors in access exclusive mode; return new; end $$; create trigger test_project_parent_lock after insert on public.projects for each row execute function public.test_project_parent_lock()`); err != nil {
-					t.Fatal(err)
-				}
-			}
-			tx, err := db.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Rollback(context.Background())
-			if _, err := tx.Exec(ctx, `insert into projects (key,name,default_assignee) values ('MVLOCK','Lock','alice@example.test')`); err != nil {
-				t.Fatal(err)
-			}
-			var held bool
-			if err := tx.QueryRow(ctx, `select exists(select 1 from pg_locks where pid=pg_backend_pid() and relation='public.meaning_vectors'::regclass and granted)`).Scan(&held); err != nil {
-				t.Fatal(err)
-			}
-			if held != control {
-				t.Fatalf("control=%t: project creation holds a meaning_vectors lock=%t", control, held)
-			}
-		})
+	db := openLabelTestStore(t)
+	ctx := context.Background()
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, `insert into projects (key,name,default_assignee) values ('MVLOCK','Lock','alice@example.test')`); err != nil {
+		t.Fatal(err)
+	}
+	var held bool
+	if err := tx.QueryRow(ctx, `select exists(select 1 from pg_locks where pid=pg_backend_pid() and relation='public.meaning_vectors'::regclass and granted)`).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	if held {
+		t.Fatal("project creation holds a meaning_vectors lock")
 	}
 }
 

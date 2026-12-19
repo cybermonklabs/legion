@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // The rows of this file are callers of the request helpers, each made where the hold
@@ -524,7 +525,7 @@ func TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss(t *testin
 	t.Run("KeyValue.watchRefused's release", func(t *testing.T) {
 		t.Parallel()
 		named := watchRefusalCreate("named", "$KV."+watchRefusalBucket+".allowed")
-		seed, public := testnats.User(t)
+		seed, public := testnkeys.User(t)
 		hold := testnats.StartReplyHold(t, testnats.StartNkeyDenied(t, public, named))
 		t.Cleanup(hold.Restore)
 		reads := make(chan error, 4)

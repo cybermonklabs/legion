@@ -50,6 +50,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -124,7 +126,7 @@ func TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive(t *testing.T) 
 	r.front.proxy.Transport = p.publishes
 	// The rig's recording log keeps no record's level, so the daemon's log also goes, as JSON,
 	// to a buffer the log step reads (step_models_live_test.go's boot does the same).
-	p.levels = &syncBuffer{}
+	p.levels = &logtest.Buffer{}
 	r.daemon = newRecordingLog(slog.New(slog.NewMultiHandler(r.daemon.inner, slog.NewJSONHandler(p.levels, nil))))
 	r.boot()
 	r.step("the-merger-the-architect-and-the-controller-hold-their-roles", p.rolesHeld)
@@ -143,7 +145,7 @@ type refusalProof struct {
 	key                           string
 	merger, architect, controller claim.Token
 	publishes                     *rigPublishes
-	levels                        *syncBuffer
+	levels                        *logtest.Buffer
 
 	mu  sync.Mutex
 	sup *supervisor

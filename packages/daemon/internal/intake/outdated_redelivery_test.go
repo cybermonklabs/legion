@@ -17,13 +17,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -111,7 +112,7 @@ type outdatedRig struct {
 	t       *testing.T
 	pool    *pgxpool.Pool
 	records record.Store
-	logs    *testlog.Buffer
+	logs    *logtest.Buffer
 
 	mu     sync.Mutex
 	handed []string
@@ -159,7 +160,7 @@ func runOutdatedPrepared(t *testing.T, prepare func(context.Context, intake.Disp
 	pool := testpg.ClonePool(t, "legion_intake_outdated_test")
 	js := testnats.JetStream(t)
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
-	r := &outdatedRig{t: t, pool: pool, logs: &testlog.Buffer{}, held: map[int64]int{}}
+	r := &outdatedRig{t: t, pool: pool, logs: &logtest.Buffer{}, held: map[int64]int{}}
 	log := slog.New(slog.NewJSONHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	records, _, _, handlers := daemonHandlers(outdatedProject, 10, log)
 	r.records = records
@@ -505,7 +506,7 @@ func TestAnOlderTodoOfAnUnrecordedChildUnderALiveTreeRecordsNoChild(t *testing.T
 // handlers in its order for project, and answers each one's Result.OutdatedBy.
 func applyThroughTheDaemonsHandlers(t *testing.T, pool *pgxpool.Pool, project string, facts ...intake.Fact) []int64 {
 	t.Helper()
-	_, _, _, handlers := daemonHandlers(project, 10, slog.New(slog.NewTextHandler(&testlog.Buffer{}, nil)))
+	_, _, _, handlers := daemonHandlers(project, 10, slog.New(slog.NewTextHandler(&logtest.Buffer{}, nil)))
 	var answers []int64
 	for i, fact := range facts {
 		result, err := intake.ApplyFact(context.Background(), testpg.Counted(pool), "dispatch", fmt.Sprintf("fact-%d", i), fact, handlers...)
@@ -526,7 +527,7 @@ func TestAMarkSentWithAnIssueEventIsNotTrusted(t *testing.T) {
 	t.Parallel()
 	const key = "ACME-51"
 	pool := testpg.ClonePool(t, "legion_intake_outdated_test")
-	_, _, _, handlers := daemonHandlers(outdatedProject, 10, slog.New(slog.NewTextHandler(&testlog.Buffer{}, nil)))
+	_, _, _, handlers := daemonHandlers(outdatedProject, 10, slog.New(slog.NewTextHandler(&logtest.Buffer{}, nil)))
 	var marks []int64
 	recorder := markRecorder(func(fact intake.DispatchIssue) { marks = append(marks, fact.OutdatedBy) })
 	event := intake.DispatchIssue{Key: key, Seq: 5, Type: "issue.updated", Status: "todo", Title: key, Rank: "M",

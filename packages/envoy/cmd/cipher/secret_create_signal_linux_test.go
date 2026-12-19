@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // TestCreateSignalHelper is the process the tests below signal. It creates on GCP's fake Secret
@@ -230,7 +231,7 @@ type createProcess struct {
 	t       *testing.T
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
-	out     *syncWriter
+	out     *logtest.Buffer
 	waited  chan struct{}
 	waitErr error
 }
@@ -249,7 +250,7 @@ func startCreate(t *testing.T, cmd *exec.Cmd, env ...string) *createProcess {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &createProcess{t: t, cmd: cmd, stdin: stdin, out: &syncWriter{}, waited: make(chan struct{})}
+	p := &createProcess{t: t, cmd: cmd, stdin: stdin, out: &logtest.Buffer{}, waited: make(chan struct{})}
 	cmd.Stdout, cmd.Stderr = p.out, p.out
 	started := make(chan error, 1)
 	go func() {

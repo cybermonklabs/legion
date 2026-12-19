@@ -21,12 +21,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -67,7 +68,7 @@ type outcomeRig struct {
 	admission *Admission
 	timer     *owedTimer
 	clock     *clocktest.Fake
-	logs      *testlog.Buffer
+	logs      *logtest.Buffer
 }
 
 func newOutcomeRig(t *testing.T) *outcomeRig {
@@ -79,7 +80,7 @@ func newOutcomeRig(t *testing.T) *outcomeRig {
 	admission := quiet(t, 1)
 	clock := clocktest.New(fixedNow)
 	admission.now = clock.Now
-	logs := &testlog.Buffer{}
+	logs := &logtest.Buffer{}
 	admission.log = slog.New(slog.NewJSONHandler(logs, nil))
 	r := &outcomeRig{direct: direct, faulted: faulted, shared: sharedTurn{Pool: store.NewPool(direct), turns: faulted}, fault: fault,
 		admission: admission, timer: timed(admission), clock: clock, logs: logs}

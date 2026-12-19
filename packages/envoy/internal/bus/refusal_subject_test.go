@@ -11,23 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
-
-// testnats.SeedOnly, the one seed lookup of the module's tests, names the seed by a string of its
-// own, because testnats cannot import this package. It must answer under the variable a connect
-// reads (NkeySeedEnvVar), and an empty seed is none, as an unset variable is.
-func TestTheTestsSeedLookupAnswersTheBusSeedVariable(t *testing.T) {
-	t.Parallel()
-	if seed, ok := testnats.SeedOnly("SUAEXAMPLE")(NkeySeedEnvVar); !ok || seed != "SUAEXAMPLE" {
-		t.Fatalf("testnats.SeedOnly answered %q, %v under %s, want the seed it holds", seed, ok, NkeySeedEnvVar)
-	}
-	if _, ok := testnats.SeedOnly("")(NkeySeedEnvVar); ok {
-		t.Fatalf("testnats.SeedOnly answered an empty seed under %s, want none", NkeySeedEnvVar)
-	}
-	if _, ok := testnats.SeedOnly("SUAEXAMPLE")(nkeySeedFileVariable); ok {
-		t.Fatalf("testnats.SeedOnly answered under %s, want the seed variable alone", nkeySeedFileVariable)
-	}
-}
 
 // deniedRelayedClient starts a server whose one user may publish to anything but deny
 // (testnats.StartNkeyDenied), and returns a connection to it as its admin, who may do anything, and
@@ -44,7 +29,7 @@ func deniedRelayedClient(t *testing.T, dropped string, deny ...string) (*nats.Co
 // JetStream requests wait to the test's give-up (answered) unless options set a wait of their own.
 func deniedRelayedClientWith(t *testing.T, options []ConnectOption, dropped string, deny ...string) (*nats.Conn, *Client, *testnats.UnansweredRelay) {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	uri := testnats.StartNkeyDenied(t, public, deny...)
 	admin, err := nats.Connect(uri)
 	if err != nil {

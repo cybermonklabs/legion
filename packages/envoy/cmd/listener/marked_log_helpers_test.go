@@ -3,7 +3,7 @@ package main
 import (
 	"io"
 
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // markedLog is a log a test reads from a mark: Reset marks the end of what is logged so far, Read

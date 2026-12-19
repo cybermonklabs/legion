@@ -23,7 +23,7 @@ var (
 	ownServerPostgres string
 	// ownServerErr is why TestMain made no untouched data directory, which ownServer reports to each
 	// test that asks it for a server: a serverUnavailable, naming a missing program or a root
-	// process, skips the test (testdb.SkipOutsideCI), and any other error, such as initdb's with
+	// process, skips the test (testskip.SkipOutsideCI), and any other error, such as initdb's with
 	// what it wrote, or a timing line of initdb's that could not be appended, fails it.
 	ownServerErr error
 )

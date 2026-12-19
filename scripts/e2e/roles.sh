@@ -9,7 +9,7 @@
 # database of its own, boots the whole daemon with dispatch_url at it over three issues of one
 # project, plays each role's pane over the daemon's worker stream and its routes, and reads with
 # the real `dispatch` CLI (packages/envoy-client/bin/dispatch.ts under bun) as a person of the
-# project. GitHub is a fake API the daemon reads on its own (internal/githubtest), and each wait is
+# project. GitHub is a fake API the daemon reads on its own (packages/envoy/githubtest), and each wait is
 # internal/testwait's. Each check prints `== <name>`, what it observed and `ok <name>`; the first
 # that fails ends the run non-zero, naming it:
 #   - checker-defined: the settings load in the driver's process (config.Load of the file that

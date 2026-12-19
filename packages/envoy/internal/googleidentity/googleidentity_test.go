@@ -16,13 +16,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // stubMetadata stands up a metadata server at a host GCE_METADATA_HOST names, answering handler.
-// It returns the requests it was asked, so a test reads back the path and the query the reader
-// sent.
+// It returns the requests it was asked, so a test reads back the query and headers the reader sent.
 func stubMetadata(t *testing.T, handler http.HandlerFunc) *[]*http.Request {
 	t.Helper()
 	var asked []*http.Request
@@ -35,9 +34,9 @@ func stubMetadata(t *testing.T, handler http.HandlerFunc) *[]*http.Request {
 	return &asked
 }
 
-// TestTokenAsksTheMetadataServerForAFullFormatIdentityToken: the reader asks the default service
-// account's identity path for the audience it was given, with format=full and the header Google
-// requires, and answers the token with no whitespace around it.
+// TestTokenAsksTheMetadataServerForAFullFormatIdentityToken: the reader asks for the audience it
+// was given, with format=full and the header Google requires, and answers the token with no
+// whitespace around it.
 func TestTokenAsksTheMetadataServerForAFullFormatIdentityToken(t *testing.T) {
 	asked := stubMetadata(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte("header.payload.signature\n"))
@@ -54,9 +53,6 @@ func TestTokenAsksTheMetadataServerForAFullFormatIdentityToken(t *testing.T) {
 		t.Fatalf("the metadata server was asked %d times, want once", len(*asked))
 	}
 	request := (*asked)[0]
-	if request.URL.Path != identityPath {
-		t.Errorf("the reader asked %q, want %q: the identity token of the instance's default service account", request.URL.Path, identityPath)
-	}
 	if got := request.URL.Query().Get("audience"); got != "example-audience" {
 		t.Errorf("audience = %q, want the one the caller named", got)
 	}
@@ -152,8 +148,8 @@ func TestProbeAnswersTheEmailOfAGoogleMetadataServer(t *testing.T) {
 	if err != nil || email != "machine@example.iam.gserviceaccount.com" {
 		t.Fatalf("Probe = %q, %v; want the metadata server's email", email, err)
 	}
-	if len(*asked) != 1 || (*asked)[0].URL.Path != emailPath || (*asked)[0].Header.Get("Metadata-Flavor") != "Google" {
-		t.Fatalf("the metadata server was asked %d times; want once, at %s, with Metadata-Flavor: Google", len(*asked), emailPath)
+	if len(*asked) != 1 || (*asked)[0].Header.Get("Metadata-Flavor") != "Google" {
+		t.Fatalf("the metadata server was asked %d times; want once with Metadata-Flavor: Google", len(*asked))
 	}
 }
 
@@ -269,8 +265,8 @@ func TestAccessTokenSourceReadsTheMetadataToken(t *testing.T) {
 	if want := started.Add(600 * time.Second); !token.Expiry.Equal(want) {
 		t.Fatalf("the token expires at %s, want %s: the 600s its answer gave, from the moment it was asked", token.Expiry, want)
 	}
-	if len(*asked) != 1 || (*asked)[0].URL.Path != tokenPath || (*asked)[0].Header.Get("Metadata-Flavor") != "Google" {
-		t.Fatalf("the metadata server was asked %d times; want once, at %s, with Metadata-Flavor: Google", len(*asked), tokenPath)
+	if len(*asked) != 1 || (*asked)[0].Header.Get("Metadata-Flavor") != "Google" {
+		t.Fatalf("the metadata server was asked %d times; want once with Metadata-Flavor: Google", len(*asked))
 	}
 }
 

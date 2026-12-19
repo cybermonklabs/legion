@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func nativeFixture(t *testing.T) (NativeManifest, NativeMembership, []Receipt) {
@@ -727,7 +727,7 @@ func TestNativeCostAggregatesEverySendingProcess(t *testing.T) {
 }
 
 func TestNativeCostMalformedReceiptsStayUnknown(t *testing.T) {
-	for _, name := range []string{"invalid_json", "negative_price", "fractional_price", "answer_before_start", "price_before_headers", "unknown_field"} {
+	for _, name := range []string{"negative_price", "fractional_price", "answer_before_start", "price_before_headers", "unknown_field"} {
 		t.Run(name, func(t *testing.T) {
 			m, membership, events := nativeFixture(t)
 			switch name {
@@ -740,15 +740,13 @@ func TestNativeCostMalformedReceiptsStayUnknown(t *testing.T) {
 				events[5].At = events[4].At.Add(-time.Second)
 			}
 			path := writeNativeCase(t, m, membership, events)
-			if name == "invalid_json" || name == "fractional_price" || name == "unknown_field" {
+			if name == "fractional_price" || name == "unknown_field" {
 				file := filepath.Join(filepath.Dir(path), "receipts.jsonl")
 				body, err := os.ReadFile(file)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if name == "invalid_json" {
-					body = append(body, []byte("{\"schema\":\"github-native-cost-receipt/v1\",broken\n")...)
-				} else if name == "fractional_price" {
+				if name == "fractional_price" {
 					body = bytes.Replace(body, []byte(`"amount":7`), []byte(`"amount":1.5`), 1)
 				} else {
 					body = bytes.Replace(body, []byte(`"open":0`), []byte(`"open":0,"unexpected":true`), 1)

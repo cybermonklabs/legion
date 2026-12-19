@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 
+	publicgithubtest "github.com/sjawhar/envoy/githubtest"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -24,7 +26,7 @@ func commenting(t *testing.T, g *githubtest.GitRepo) (api string, comments, requ
 	t.Helper()
 	var mu sync.Mutex
 	var bodies, seen []string
-	api = githubtest.Server(t, githubtest.Spec{
+	api = publicgithubtest.Server(t, publicgithubtest.Spec{
 		Record: func(r *http.Request) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -46,7 +48,7 @@ func commenting(t *testing.T, g *githubtest.GitRepo) (api string, comments, requ
 				return
 			}
 			if !g.Handler(w, r) {
-				githubtest.Unexpected(t, w, r)
+				publicgithubtest.Unexpected(t, w, r)
 			}
 		},
 	})

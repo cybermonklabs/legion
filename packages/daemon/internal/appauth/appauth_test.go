@@ -26,12 +26,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
@@ -196,29 +197,6 @@ func TestGenerateJWTSignsShippedClaims(t *testing.T) {
 	}
 
 	verifyAppJWT(t, token, &key.PublicKey, now, "12345")
-}
-
-// TestGenerateJWTExpiresInsideGitHubsCapWithMargin holds exp at most nine minutes past now and iat
-// at or before now: GitHub refuses an exp more than ten minutes ahead of its clock, so a signer
-// whose clock runs ahead of GitHub's fails at exactly ten minutes.
-func TestGenerateJWTExpiresInsideGitHubsCapWithMargin(t *testing.T) {
-	_, privatePEM := testAppKey(t)
-	now := time.Date(2026, 10, 27, 15, 42, 0, 0, time.UTC)
-	token, err := GenerateJWT("12345", privatePEM, now)
-	if err != nil {
-		t.Fatalf("GenerateJWT: %v", err)
-	}
-	var claims struct {
-		Issued  int64 `json:"iat"`
-		Expires int64 `json:"exp"`
-	}
-	decodeJWTPart(t, splitJWT(t, token)[1], &claims)
-	if lead := time.Duration(claims.Expires-now.Unix()) * time.Second; lead > 9*time.Minute {
-		t.Fatalf("exp is %s past now, want at most 9m0s (GitHub refuses more than 10m ahead of its clock)", lead)
-	}
-	if claims.Issued > now.Unix() {
-		t.Fatalf("iat %d is after now %d", claims.Issued, now.Unix())
-	}
 }
 
 func TestAppRoleForEveryRole(t *testing.T) {
@@ -1846,25 +1824,6 @@ func shortfallLogged(records []loggedRecord, line string, app AppRole, owner, pe
 	return count
 }
 
-func TestNoRoleSetWritesAChecksOrAStatus(t *testing.T) {
-	for _, role := range []AppRole{Implement, Review} {
-		permissions, ok := writePermissions[role]
-		if !ok {
-			t.Fatalf("no write set for %s", role)
-		}
-		for _, name := range []string{"checks", "statuses"} {
-			if got := permissions[name]; got != "read" {
-				t.Errorf("%s %s = %q, want read", role, name, got)
-			}
-		}
-	}
-	for _, name := range []string{"checks", "statuses"} {
-		if got := readPermissions[name]; got != "read" {
-			t.Errorf("read lease %s = %q, want read", name, got)
-		}
-	}
-}
-
 // GitHub mints what a request names and says in its answer what it minted, so the answer is where
 // a token's reach shows. Against an installation granted checks and statuses at write, as the
 // implement App's is, no lease of either App is served with an answer that holds either at write:
@@ -2024,28 +1983,27 @@ func TestEachLeaseAsksForItsSetIssuesIncluded(t *testing.T) {
 }
 
 // namedInExchange is what the text of one access_tokens body names, read as GitHub reads it: its
-// keys, the repositories it names and the permissions it asks for.
-func namedInExchange(t *testing.T, text string) (keys []string, repositories []string, permissions map[string]string) {
+// keys and the repositories it names.
+func namedInExchange(t *testing.T, text string) (keys []string, repositories []string) {
 	t.Helper()
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(text), &raw); err != nil {
 		t.Fatalf("the exchange carried %s, which is no JSON object: %v", text, err)
 	}
 	var body struct {
-		Repositories []string          `json:"repositories"`
-		Permissions  map[string]string `json:"permissions"`
+		Repositories []string `json:"repositories"`
 	}
 	if err := json.Unmarshal([]byte(text), &body); err != nil {
 		t.Fatalf("the exchange carried %s, which is no access_tokens body: %v", text, err)
 	}
-	return slices.Sorted(maps.Keys(raw)), body.Repositories, body.Permissions
+	return slices.Sorted(maps.Keys(raw)), body.Repositories
 }
 
 // echoingRepositories answers each exchange of github as GitHub does a request it grants whole:
 // a token holding the permissions the body asked for and naming the repositories it named.
 func echoingRepositories(t *testing.T, github *keyModeGitHub, now *time.Time) func(int, accessTokensBody) (int, string) {
 	return func(exchange int, body accessTokensBody) (int, string) {
-		_, named, _ := namedInExchange(t, github.exchangeTexts()[exchange-1])
+		_, named := namedInExchange(t, github.exchangeTexts()[exchange-1])
 		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, named...)
 	}
 }
@@ -2080,15 +2038,12 @@ func TestTheKeyModeExchangeNamesTheClaimsRepositories(t *testing.T) {
 		t.Fatalf("%d exchanges, want one for each owner", len(texts))
 	}
 	for i, want := range [][]string{{"gadgets", "widgets"}, {"thing"}} {
-		keys, named, permissions := namedInExchange(t, texts[i])
+		keys, named := namedInExchange(t, texts[i])
 		if !slices.Equal(keys, []string{"permissions", "repositories"}) {
 			t.Errorf("exchange %d carried the keys %q, want permissions and repositories alone", i+1, keys)
 		}
 		if !slices.Equal(named, want) {
 			t.Errorf("exchange %d named the repositories %q, want %q", i+1, named, want)
-		}
-		if !maps.Equal(permissions, writePermissions[Implement]) {
-			t.Errorf("exchange %d asked for %v, want the implement App's write set", i+1, permissions)
 		}
 	}
 

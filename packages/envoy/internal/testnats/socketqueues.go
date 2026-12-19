@@ -5,14 +5,14 @@ package testnats
 import (
 	"fmt"
 	"net"
-	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testport"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 // noSocketQueues is why RequireSocketQueues skips a row, or fails it in CI.
@@ -22,8 +22,8 @@ const noSocketQueues = "this kernel reports no socket queues in /proc/net/tcp, s
 // write is stalled for good (stalledForGood). When this kernel reports no socket queues there, as
 // gVisor's does not, it skips the row outside CI and fails it under GITHUB_ACTIONS, on one line
 // naming why: the job that must run these rows runs on a kernel that reports them, so a CI runner
-// that does not is broken, never a green job with the proof gone from it. The rule is the daemon's
-// role-namespace tests' (skipOutsideCI). A row calls it first, on the test's own goroutine, since
+// that does not is broken, never a green job with the proof gone from it. The rule is the public
+// testskip.SkipOutsideCI helper's. A row calls it first, on the test's own goroutine, since
 // HoldStalledWrite may run on a hook's goroutine, where a skip would end the hook rather than the
 // test. The kernel is read once per test binary (probeSocketQueues).
 func RequireSocketQueues(t *testing.T) {
@@ -35,10 +35,7 @@ func RequireSocketQueues(t *testing.T) {
 	if socketQueues.reported {
 		return
 	}
-	if os.Getenv("GITHUB_ACTIONS") == "true" {
-		t.Fatal(noSocketQueues)
-	}
-	t.Skip(noSocketQueues)
+	testskip.SkipOutsideCI(t, "%s", noSocketQueues)
 }
 
 // socketQueues is probeSocketQueues' one answer for the test binary.

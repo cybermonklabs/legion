@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 // TestMain runs the bot's tests that record, each on a database of its own (storetest.Open), four
@@ -21,6 +21,6 @@ func requireDatabaseInCI(t *testing.T) {
 	t.Helper()
 	from := os.Getenv(storetest.DatabaseURLFromEnv)
 	if (from == "" || os.Getenv(from) == "") && os.Getenv(storetest.DatabaseURLEnv) == "" {
-		testdb.SkipOutsideCI(t, "set %s or a populated variable named by %s to run this test", storetest.DatabaseURLEnv, storetest.DatabaseURLFromEnv)
+		testskip.SkipOutsideCI(t, "set %s or a populated variable named by %s to run this test", storetest.DatabaseURLEnv, storetest.DatabaseURLFromEnv)
 	}
 }

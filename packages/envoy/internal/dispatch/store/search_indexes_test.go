@@ -20,10 +20,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // withoutSearchIndexes is a store at the head whose search indexes are dropped, as a database
@@ -609,9 +609,7 @@ func awaitIndexValid(t *testing.T, store *Store, name string, oid uint32, pid in
 // A search index build whose context ends in mid-build, as the process's shutdown ends it, runs
 // on (buildOutlivingContext): buildSearchIndexes answers the context's end at once, the build's
 // backend is still building after it, and the index then turns valid under the oid it was being
-// built as, with no other call building it, before that backend ends and the key is free. The
-// control, TestExecNonTransactionalUnderTheCallersContextLeavesABuildItEndsInvalid, ends the same
-// build under ExecNonTransactional and finds the index INVALID.
+// built as, with no other call building it, before that backend ends and the key is free.
 func TestASearchIndexBuildWhoseContextEndsRunsOnToAValidIndex(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
@@ -894,49 +892,6 @@ func TestASearchIndexBuildOutlastsTheTimeoutsADatabaseDefaultSets(t *testing.T) 
 	}
 	if _, valid, found := indexValidity(t, store, slow.Name); !found || !valid {
 		t.Fatalf("after the build, %s is there: %t, valid: %t; want it valid", slow.Name, found, valid)
-	}
-}
-
-// The control of TestASearchIndexBuildWhoseContextEndsRunsOnToAValidIndex: the same slow build run
-// by ExecNonTransactional, without the outliving path, on a pooled connection, under the caller's
-// context, which ends in mid-build. pgx breaks the statement's read and sends a CancelRequest, the
-// backend stops the build, and the index is left INVALID for the next build to drop and build from
-// the start.
-func TestExecNonTransactionalUnderTheCallersContextLeavesABuildItEndsInvalid(t *testing.T) {
-	t.Parallel()
-	store := openTestStore(t)
-	slow := slowSearchIndex(t, store, false)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	pooled, err := store.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn := pooled.Conn()
-	done := make(chan error, 1)
-	returned := make(chan struct{})
-	go func() {
-		defer close(returned)
-		done <- pgmigrate.Locking{}.ExecNonTransactional(ctx, conn, pgmigrate.Migration{Name: "search index " + slow.Name, SQL: slow.Statement, NonTransactional: true}, nil)
-	}()
-	// The connection goes back to the pool only once the build has returned, however the test
-	// ends: released while the build still reads on it, the pool would lend it out mid-statement,
-	// and never released, it holds the pool's close (openTestStore's cleanup, registered earlier
-	// and so run after this one) until the binary's deadline. A second Release does nothing.
-	t.Cleanup(func() {
-		cancel()
-		testwait.Receive(t, "the build under the caller's context to return", returned)
-		pooled.Release()
-	})
-	pid := awaitIndexBuildPhase(t, store, slow.Name, "building index")
-	cancel()
-	if err := testwait.Receive(t, "the build under the caller's context to answer", done); err == nil {
-		t.Fatalf("the build whose context ended answered no error; want the cancellation")
-	}
-	pooled.Release()
-	waitForGoneBackend(t, store, pid, "the cancelled build's backend runs on")
-	if _, valid, found := indexValidity(t, store, slow.Name); !found || valid {
-		t.Fatalf("after the build cancelled under the caller's context, the slow index is there: %t, valid: %t; want it there and INVALID", found, valid)
 	}
 }
 

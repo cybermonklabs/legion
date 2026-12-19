@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/envconf"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // environment is a program's own read of its environment, as os.LookupEnv and Dispatch's

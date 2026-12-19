@@ -34,19 +34,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
-
-// logBuffer is a log sink the server's goroutines may write while the test reads it.
-type logBuffer = logtest.Buffer
 
 // captureLog sends the default logger's lines to a buffer for the test's lifetime, as the
 // deployment's own logger writes them: a text handler, the one cmd/dispatch installs.
-func captureLog(t *testing.T) *logBuffer {
+func captureLog(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	logged := &logBuffer{}
+	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
 	return logged
 }
@@ -55,13 +52,13 @@ func captureLog(t *testing.T) *logBuffer {
 // a text handler, the one cmd/dispatch installs. A test hands the logger to the server it reads
 // the lines of (testServerOptions.logger, Deps.Logger), so the buffer holds that server's lines
 // and no other test's, and the test runs beside the others.
-func serverLog() (*logBuffer, *slog.Logger) {
-	logged := &logBuffer{}
+func serverLog() (*logtest.Buffer, *slog.Logger) {
+	logged := &logtest.Buffer{}
 	return logged, slog.New(slog.NewTextHandler(logged, nil))
 }
 
 // accessLines are the access-log lines a buffer holds, in order.
-func accessLines(t *testing.T, logged *logBuffer) []string {
+func accessLines(t *testing.T, logged *logtest.Buffer) []string {
 	t.Helper()
 	return accesslogtest.Lines(logged.String())
 }
@@ -162,7 +159,7 @@ func TestARefusedRequestIsLoggedWithNoCaller(t *testing.T) {
 
 // oneAccessLogLine is the one access-log line logged holds past its first before lines (a count
 // accessLines read before the request was sent), failing the test on none or more than one.
-func oneAccessLogLine(t *testing.T, logged *logBuffer, before int) string {
+func oneAccessLogLine(t *testing.T, logged *logtest.Buffer, before int) string {
 	t.Helper()
 	lines := accessLines(t, logged)[before:]
 	if len(lines) != 1 {
@@ -453,7 +450,7 @@ var inboxFieldNames = []string{"inbox_dismissed", "inbox_state", "inbox_page", "
 // requestLineSince is the line of the one request a row sent: the one access-log line logged
 // gained past its first before lines, naming the row's method and route. A request that wrote no
 // line, more than one, or the line of another route fails t.
-func requestLineSince(t *testing.T, logged *logBuffer, before int, method, route string) string {
+func requestLineSince(t *testing.T, logged *logtest.Buffer, before int, method, route string) string {
 	t.Helper()
 	lines := accessLines(t, logged)[before:]
 	if len(lines) != 1 {
@@ -1491,7 +1488,7 @@ var searchKeyShape = regexp.MustCompile(`^[0-9a-f]{16}$`)
 // must be 16 hex characters. A search that is not answered 200, that writes no line or more than
 // one, or whose line names no key fails the test, and so does a search with as_of that is not
 // answered at a cut (Dispatch-As-Of).
-func sendSearch(t *testing.T, handler http.Handler, logged *logBuffer, path string, query url.Values, trees bool) (line, key string) {
+func sendSearch(t *testing.T, handler http.Handler, logged *logtest.Buffer, path string, query url.Values, trees bool) (line, key string) {
 	t.Helper()
 	before := len(accessLines(t, logged))
 	request := aliceSearch(context.Background(), path, query.Encode())
@@ -1682,7 +1679,7 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 }
 
 // requireSearchWarning checks the warning that belongs to the request identified by key.
-func requireSearchWarning(t *testing.T, logged *logBuffer, message, key, shape string) {
+func requireSearchWarning(t *testing.T, logged *logtest.Buffer, message, key, shape string) {
 	t.Helper()
 	for line := range strings.SplitSeq(logged.String(), "\n") {
 		if !strings.Contains(line, `msg="`+message+`"`) {

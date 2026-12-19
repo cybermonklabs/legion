@@ -17,7 +17,9 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -25,7 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -62,7 +63,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		defer admin.Close()
 		stream := createDaemonNotificationStream(t, js)
 
-		first := connectDaemonGrant(t, uri, daemonSeed, &syncBuffer{})
+		first := connectDaemonGrant(t, uri, daemonSeed, &logtest.Buffer{})
 		for _, name := range []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer} {
 			if _, err := stream.Consumer(t.Context(), name); err != nil {
 				t.Fatalf("the first daemon creates %s: %v", name, err)
@@ -70,7 +71,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		}
 		first.closeNATS()
 
-		logs := &syncBuffer{}
+		logs := &logtest.Buffer{}
 		restarted := connectDaemonGrant(t, uri, daemonSeed, logs)
 		defer restarted.closeNATS()
 		conn := restarted.conn.Load()
@@ -156,7 +157,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		defer admin.Close()
 		createDaemonNotificationStream(t, js)
 
-		logs := &syncBuffer{}
+		logs := &logtest.Buffer{}
 		cfg := daemonGrantConfig(uri)
 		attempt, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
@@ -186,7 +187,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 	})
 }
 
-func grantLogger(logs *syncBuffer) *slog.Logger {
+func grantLogger(logs *logtest.Buffer) *slog.Logger {
 	return slog.New(slog.NewTextHandler(logs, nil))
 }
 
@@ -203,7 +204,7 @@ func daemonGrantConfig(uri string) config.Config {
 // boot's read of the records (heardAtBoot), and a stand-in GitHub names it, as preparing the
 // Dispatch fixture's todo issue reads it. Its Dispatch (grantDispatch) stores the event of that
 // fixture, which the daemon reads back before it applies it.
-func grantWorkflow(t *testing.T, logs *syncBuffer) *workflowRuntime {
+func grantWorkflow(t *testing.T, logs *logtest.Buffer) *workflowRuntime {
 	t.Helper()
 	repos := newRepositories("CAPTURE", ghrepo.Renames{})
 	repos.fill(ghrepo.MustParse("sjawhar/legion"))
@@ -244,7 +245,7 @@ func (d *grantDispatch) IssueEvent(ctx context.Context, key string, id int64) (j
 	return d.events.readOr(ctx, key, id, d.outboxDispatch.IssueEvent)
 }
 
-func connectDaemonGrant(t *testing.T, uri, seed string, logs *syncBuffer) *workflowRuntime {
+func connectDaemonGrant(t *testing.T, uri, seed string, logs *logtest.Buffer) *workflowRuntime {
 	t.Helper()
 	cfg := daemonGrantConfig(uri)
 	w := grantWorkflow(t, logs)

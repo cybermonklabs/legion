@@ -36,6 +36,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -363,7 +365,7 @@ func (b *bootBrokerHop) handler(target string) http.Handler {
 type bootProcess struct {
 	name        string
 	command     *exec.Cmd
-	output      *syncBuffer
+	output      *logtest.Buffer
 	done        chan struct{}
 	err         error
 	diagnostics *bootDiagnostics
@@ -379,7 +381,7 @@ type bootProcess struct {
 func bootStartProcess(t *testing.T, diagnostics *bootDiagnostics, sidecar *int, dir, name, binary string, args, env []string) *bootProcess {
 	t.Helper()
 	log := bootEvidenceFile(t, dir, name+".log")
-	p := &bootProcess{name: name, output: &syncBuffer{}, done: make(chan struct{}), diagnostics: diagnostics}
+	p := &bootProcess{name: name, output: &logtest.Buffer{}, done: make(chan struct{}), diagnostics: diagnostics}
 	p.command = exec.Command(binary, args...)
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")

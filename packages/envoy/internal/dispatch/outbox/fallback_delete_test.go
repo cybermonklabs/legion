@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -188,7 +188,7 @@ func TestAFallbackPassPublishesNoCopyOfACommentItsAuthorDeleted(t *testing.T) {
 			} else {
 				atClaim.Arm(commit)
 			}
-			var logged lockedBuffer
+			var logged logtest.Buffer
 			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 			_, failed, _ := bareOutbox(deps, holdingProcess(t, database)).publishFallbackCopies(ctx, unfenced{})
@@ -292,7 +292,7 @@ func TestAFallbackPassPublishesNoCopyHeldAfterItsCommentWasDeleted(t *testing.T)
 				t.Fatalf("the scan's held row is settled=%v published=%v before any pass, want it unsettled: the delete never saw it",
 					row.settled, row.published)
 			}
-			var logged lockedBuffer
+			var logged logtest.Buffer
 			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 			_, failed, _ := bareOutbox(deps, holdingProcess(t, database)).publishFallbackCopies(ctx, unfenced{})

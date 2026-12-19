@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // The operator's records copy, on the operator's connection
@@ -32,8 +33,8 @@ import (
 // nats.go fails no request that waits for its reply when its connection drops, and the copy waits
 // out its own bound, requestTimeout, and fails at the loss's assertion.
 func TestARecordsCopyWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
-	adminSeed, adminKey := testnats.User(t)
-	operatorSeed, operatorKey := testnats.User(t)
+	adminSeed, adminKey := testnkeys.User(t)
+	operatorSeed, operatorKey := testnkeys.User(t)
 	config := "jetstream {}\nauthorization {\n  users = [\n    " +
 		userEntry(adminKey, natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}) + "\n    " +
 		userEntry(operatorKey, natsgrant.Operator(natsgrant.OperatorPhaseReleased)) + "\n  ]\n}\n"

@@ -22,10 +22,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -67,7 +69,7 @@ type replayBoot struct {
 	pool  *store.Pool
 	board *liveDispatch
 	js    jetstream.JetStream
-	logs  *syncBuffer
+	logs  *logtest.Buffer
 	rt    *fake.Runtime
 	built *built
 	d     *daemon
@@ -99,7 +101,7 @@ func newReplayBoot(t *testing.T) *replayBoot {
 	pool := isolatedOutboxPool(t)
 	recordOutboxWrites(t, pool)
 	natsURL := workflowNATS(t)
-	b := &replayBoot{t: t, pool: pool, js: workflowJetStream(t, natsURL), logs: &syncBuffer{}, shownLinks: map[string][]string{}, heldReads: map[string]string{}}
+	b := &replayBoot{t: t, pool: pool, js: workflowJetStream(t, natsURL), logs: &logtest.Buffer{}, shownLinks: map[string][]string{}, heldReads: map[string]string{}}
 	b.gh = newReplayGitHub(t)
 	b.cfg = workflowConfigOn(t, natsURL, func(t *testing.T, project string) string {
 		b.board = newLiveDispatch(t, project)

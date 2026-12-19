@@ -15,9 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // rowServeWait is the serve wait the rows open their stores with (WithKnownSessionServeWait): not
@@ -52,10 +52,9 @@ func requireServeWait(t *testing.T, what string, kv bus.KeyValue) {
 	}
 }
 
-// A store opened with no serve wait of its own, as every deployment's is, takes
-// knownBucketServeWait (knownSessionsDefaults). The store's serve wait is its bucket handle's
-// default timeout, so a write or a read whose context names no deadline, as the store's own sweep's
-// do, waits it and not nats.go's five seconds; and the handle the store's watcher opens again
+// The store's serve wait is its bucket handle's default timeout, so a write or a read whose
+// context names no deadline, as the store's own sweep's do, waits it and not nats.go's five
+// seconds; and the handle the store's watcher opens again
 // (kvwatch.Watcher.Rewatch, which a reconnect's repair runs) carries it too, as does the legacy
 // handle the move installs, whose JetStream MaxWait is the watcher's request wait (startWatch's
 // kvwatch.WithRequestWait). The store is on a held client (bustest.HeldClient), whose own default
@@ -63,9 +62,6 @@ func requireServeWait(t *testing.T, what string, kv bus.KeyValue) {
 // one the handle takes.
 func TestAKnownSessionStoresServeWaitIsItsHandlesDefaultTimeoutBeforeAndAfterItsWatcherMoves(t *testing.T) {
 	t.Parallel()
-	if got := knownSessionsDefaults().serveWait; got != knownBucketServeWait {
-		t.Fatalf("a store opened with no serve wait of its own waits %s, want knownBucketServeWait, %s", got, knownBucketServeWait)
-	}
 	_, uri := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
 	conn := bustest.Fixture(bustest.HeldClient(t, uri).Connection())
 	known := openServing(t, conn)

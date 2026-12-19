@@ -8,9 +8,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // openWatchedRegistry opens a session registry whose KV watcher has finished its initial scan.
@@ -64,7 +64,7 @@ func TestStopWatchIsFinal(t *testing.T) {
 		t.Fatalf("wait for the session cache: %v", err)
 	}
 
-	var logs lockedWriter
+	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
 	registry.StopWatch()
@@ -89,5 +89,3 @@ func TestStopWatchIsFinal(t *testing.T) {
 		t.Fatalf("a watcher armed after StopWatch logged an error when the drain ended it:\n%s", logs.String())
 	}
 }
-
-type lockedWriter = logtest.Buffer

@@ -39,7 +39,7 @@ go_test(
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/notify/publishfixture",
-        "//packages/daemon/internal/testport",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/testport",
     ],
 )

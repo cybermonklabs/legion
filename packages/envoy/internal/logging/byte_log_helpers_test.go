@@ -1,6 +1,6 @@
 package logging
 
-import "github.com/sjawhar/envoy/internal/logtest"
+import "github.com/sjawhar/envoy/logtest"
 
 // byteLog is a log a test reads as bytes. Bytes takes a snapshot without exposing the buffer's
 // storage.

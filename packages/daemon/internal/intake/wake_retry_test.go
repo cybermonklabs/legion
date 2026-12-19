@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // A handler's RetryLater that is Waiting is an expected wait, not a failure: the workflow returns
@@ -29,7 +31,7 @@ func TestAWaitingRetryIsNakedAfterItsDelayAtInfo(t *testing.T) {
 		{name: "a retry that does not wait", waiting: false, level: "WARN", line: "retryable intake processing failure"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			logs := &lockedBuffer{}
+			logs := &logtest.Buffer{}
 			retry := &RetryLater{After: 30 * time.Second, Waiting: tc.waiting,
 				Err: errors.New("the agent_message wake for session-1 finds INFRA-12's implementer in a release")}
 			handler := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, retry })
@@ -70,7 +72,7 @@ func TestAWaitingRetryIsNakedAfterItsDelayAtInfo(t *testing.T) {
 // the doubled nak delay, 64 s, which is longer than its 30 s.
 func TestAWaitingRetryWaitsItsOwnDelayAtEveryDelivery(t *testing.T) {
 	t.Parallel()
-	spec, err := normalizedSpec(wakeSpec(&lockedBuffer{}))
+	spec, err := normalizedSpec(wakeSpec(&logtest.Buffer{}))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -145,7 +145,6 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
     "//packages/daemon/internal/runtime/tmux:testdata/launch_spec_names.txt",  # keep
     "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
-    "//packages/daemon/internal/stream:files_any_go_but_all_any_test_go",  # keep
     "//packages/daemon/internal/supervise:all_files",  # keep
     "//packages/daemon/internal/workflow:all_files",  # keep
     "//packages/envoy/githubrate:all_files",  # keep
@@ -383,17 +382,13 @@ go_test(
         "//packages/daemon/internal/testenvoy",
         "//packages/daemon/internal/testgolden",
         "//packages/daemon/internal/testkernel",
-        "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testnats",
-        "//packages/daemon/internal/testnkeys",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/claimseed",
         "//packages/daemon/internal/testpg/pgplan",
         "//packages/daemon/internal/testpg/testdb",
-        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testrank",
         "//packages/daemon/internal/testrollback",
-        "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
@@ -403,10 +398,13 @@ go_test(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubtest",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenfd",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/logtest",
         "//packages/envoy/natsgrant",
         "//packages/envoy/poolguard",
         "//packages/envoy/roleholder",
@@ -416,8 +414,11 @@ go_test(
         "//packages/envoy/testexec",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsstream",
+        "//packages/envoy/testnkeys",
         "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
+        "//packages/envoy/testport",
+        "//packages/envoy/testtmp",
         "//packages/envoy/testtransport",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
@@ -716,9 +717,6 @@ with_tools_test(
         "//:bazel_pins",
         "//packages/claude-envoy:tree",
         "//packages/envoy/cmd/dispatch:dispatch_test_plain",
-        "//scripts:e2e/step-models-check.sh",
-        "//scripts/e2e/lib:dispatch-read.sh",
-        "//scripts/e2e/lib:step-models-check.ts",
     ],
     deadline = _STEP_MODELS_CHAIN_DEADLINE,
     # Its live tests take testnats' pool, the target's nats_jetstream service; its Postgres is the

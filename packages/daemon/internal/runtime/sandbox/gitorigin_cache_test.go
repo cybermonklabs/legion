@@ -12,6 +12,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -293,7 +295,7 @@ func TestACachePodFollowsTheGitOriginAndItsBundle(t *testing.T) {
 		t.Cleanup(served.Close)
 		live := cachePod(cacheRepo, "uid-pod-old", "uid-cache", testImage, corev1.PodRunning)
 		live.Spec.ServiceAccountName, live.Status.PodIP = otherAccount, "10.0.0.5"
-		logs := &logBuffer{}
+		logs := &logtest.Buffer{}
 		g := newRig(t, append(cacheWrittenUnder(t, atGitOrigin(originBase, originBundle)), live), withLog(logs), withOptions(gitHub),
 			withCacheDial((&podNetwork{routes: map[string]string{"10.0.0.5:8418": served.Listener.Addr().String()}}).dial))
 		g.clearActions()

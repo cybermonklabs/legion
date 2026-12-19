@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // recordedHolds is what file holds: the boxes, each with the thumbprint of the sign-in it stands

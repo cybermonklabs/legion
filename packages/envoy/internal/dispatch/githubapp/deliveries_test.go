@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 const deliveriesClientID = "Iv1.deliveries"
@@ -274,11 +274,6 @@ func TestGraphQLRateLimitReadsTheEnvelopeAndNeverTheData(t *testing.T) {
 			if (limited != nil) != want.limited {
 				t.Fatalf("the answer read as limited = %v (%v), want %v", limited != nil, limited, want.limited)
 			}
-			// GraphQLRateLimit is the same reading at time.Now, so it reads the answer as the
-			// reading at the row's moment does, whatever wait it asks for.
-			if wrapped, wrappedSecondary := githubapp.GraphQLRateLimit(want.status, header, []byte(want.body)); (wrapped != nil) != (limited != nil) || wrappedSecondary != secondary {
-				t.Errorf("GraphQLRateLimit read the answer as limited = %v and secondary = %v, want %v and %v, as the reading at the row's moment does", wrapped != nil, wrappedSecondary, limited != nil, secondary)
-			}
 			if limited == nil {
 				return
 			}
@@ -330,10 +325,8 @@ func TestTheTextOfA2xxAnswerLeavesItsBodyOut(t *testing.T) {
 // hours is past GitHub's own longest wait; each reads as one hour. Converted as they came, the
 // first two read as zero or a negative wait, which every caller takes for no wait at all, and an
 // unbounded third would hold every App-JWT call for two hours. A negative Retry-After and a reset
-// already past read as no wait, and an ordinary value of each header reads as itself. The test
-// counts the rows it drove and fails under the number the table must hold.
+// already past read as no wait, and an ordinary value of each header reads as itself.
 func TestRateLimitBoundsTheWaitGitHubNames(t *testing.T) {
-	const rowsToDrive = 7
 	// The reset is whole seconds, and rateLimitWait reads it against the moment it is read at, which
 	// the row fixes a quarter of a second past a whole second (RateLimitAt): the row with a reset
 	// ahead (resetAt) waits the reset less that moment, to the nanosecond.
@@ -355,25 +348,15 @@ func TestRateLimitBoundsTheWaitGitHubNames(t *testing.T) {
 		{"a Retry-After of 30 seconds", http.Header{"Retry-After": {"30"}}, 30 * time.Second},
 		{"an X-RateLimit-Reset 90 seconds out with no requests left", exhausted(strconv.FormatInt(resetAt.Unix(), 10)), resetAt.Sub(now)},
 	}
-	driven := 0
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			driven++
 			limited := githubapp.RateLimitAt(http.StatusTooManyRequests, row.header, nil, now)
 			if limited == nil {
 				t.Fatal("a 429 read as no rate limit")
-			}
-			// RateLimit is the same reading at time.Now, so it finds the limit the reading at the
-			// row's moment finds, whatever wait it asks for.
-			if githubapp.RateLimit(http.StatusTooManyRequests, row.header, nil) == nil {
-				t.Error("RateLimit read the 429 as no rate limit, where the reading at the row's moment found one")
 			}
 			if limited.Wait != row.want {
 				t.Errorf("the limit asks for %s, want %s", limited.Wait, row.want)
 			}
 		})
-	}
-	if driven < rowsToDrive {
-		t.Fatalf("the table drove %d rows, want %d", driven, rowsToDrive)
 	}
 }

@@ -335,7 +335,7 @@ func xidHoldThread() (release func(), held bool) {
 //
 // On every machine, it makes every page of the execution tracer's memory present
 // (MADV_POPULATE_WRITE, which faults each page in writable and writes nothing to it): the trace's
-// buffers and the blocks of its tables (xidTracerRanges, through xidFindTracerMemory). The tracer
+// buffers and the blocks of its tables (xidTracerRanges). The tracer
 // writes events from the measured thread inside every gap, and the first write to a page is a page
 // fault, which takes the page table's lock; another thread of the process may hold it, and on a
 // loaded machine one fault waited 11.3 ms for it on the thread's CPU (xidTrace.warm). Only that
@@ -363,8 +363,6 @@ func xidHoldThread() (release func(), held bool) {
 // side, which rule 2 weighs the gaps against (XidWindow.StatementTime, XidWindow.Violations), so
 // it can also hide a window that breaks rule 2: a 4 ms gap against 1 ms of statements breaks that
 // rule and not XidMaxGap, and 5 ms of fault time inside those statements takes the breach away.
-// What shows a populate that made nothing present is the burst test, which fails naming the pages
-// this search found (TestTheTracersEventsInAWindowTouchNoFreshPage).
 func xidHoldWindowMemory() (unheld string) {
 	balancing := xidNUMABalancing()
 	tracing := xidMappedBeforeTrace.Load() != nil
@@ -392,7 +390,7 @@ func xidHoldWindowMemory() (unheld string) {
 			}
 		}
 	}
-	tracer := xidFindTracerMemory(maps)
+	tracer := xidTracerRanges(maps)
 	for _, r := range tracer {
 		// What madvise answers is not read, so a refusal is not reported: what a page left
 		// unmade costs a window is in this function's comment, on both sides of rule 2.
@@ -415,11 +413,6 @@ func xidHoldWindowMemory() (unheld string) {
 // it. The thread-clock probe asks it before any trace starts, so its answer is of NUMA balancing
 // alone there (xidThreadClocksUnavailable).
 func xidHoldMemory() bool { return xidHoldWindowMemory() == "" }
-
-// xidFindTracerMemory finds the execution tracer's memory in a read of /proc/self/maps for the
-// hold (xidHoldWindowMemory): xidTracerRanges, in a variable so that the test of a BEGIN that finds
-// none can plant that (TestABeginThatFindsNoTracerMemoryIsUnknown).
-var xidFindTracerMemory = xidTracerRanges
 
 // xidTracerRange is an address range of the execution tracer's memory, or, in
 // xidMappedBeforeTrace, of anything the process had mapped.

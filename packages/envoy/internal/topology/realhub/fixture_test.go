@@ -27,11 +27,12 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testnkeys"
+	"github.com/sjawhar/envoy/testport"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -137,7 +138,7 @@ func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 	for _, row := range grants {
 		require.Empty(t, row.grant.PublishDeny, "StaticUser cannot render a deny list")
 		require.Empty(t, row.grant.SubscribeDeny, "StaticUser cannot render a deny list")
-		seed, public := testnats.User(t)
+		seed, public := testnkeys.User(t)
 		path := filepath.Join(h.dir, row.name+".seed")
 		require.NoError(t, os.WriteFile(path, []byte(seed), 0o600))
 		h.seeds[row.name] = path

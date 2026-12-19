@@ -424,9 +424,8 @@ func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
 		update refs set source_seq = `+refsID+`
 		where `+unstampedRefs("$1", "$2"), refsArgs...)
 	_, unstamped, held := unstampedBlockRefs(fromKind, fromID, "$1")
-	// Each statement names its table in its own text, block_refs for a document and tables.refs
-	// for an item, which is where the registers of the projected tables' writers find it (docs'
-	// TestTheIndexPassesAreStoreWritersAndNoRepairExists, api's TestNoProjectionRowIsWrittenWithoutTheStore).
+	// The document's statement names block_refs in its own text, which is where the register of the
+	// projected tables' writers finds it (docs' TestTheIndexPassesAreStoreWritersAndNoRepairExists).
 	switch {
 	case !held:
 		return

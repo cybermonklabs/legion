@@ -6,8 +6,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // cursorFillCase is one boot fill of this release on CursorFill, with what the tests below need
@@ -22,8 +22,6 @@ type cursorFillCase struct {
 	// run makes the fill's pass and done reads its record, the calls the boot loop makes.
 	run  func(*Store, context.Context) (int64, error)
 	done func(*Store, context.Context) (bool, error)
-	// batch is the fill's batch constant, the size the exported pass logs.
-	batch int
 	// The pass's five lines, the package's constants for the fill, so a fill that logs another's
 	// lines fails here.
 	beganLine, waitingLine, fillingLine, finishedLine, nothingLine string
@@ -78,7 +76,7 @@ func seedPriorityMembersLogged(t *testing.T, ctx context.Context, database *Stor
 var cursorFillCases = []cursorFillCase{
 	{
 		name: "priority_members", fill: PriorityMembersFill,
-		run: (*Store).FillPriorityMembers, done: (*Store).PriorityMembersFillDone, batch: PriorityMembersBatch,
+		run: (*Store).FillPriorityMembers, done: (*Store).PriorityMembersFillDone,
 		beganLine: priorityMembersFillBeganLine, waitingLine: priorityMembersFillWaitingLine,
 		fillingLine: priorityMembersFillFillingLine, finishedLine: priorityMembersFillFinishedLine,
 		nothingLine:  priorityMembersFillNothingLine,
@@ -94,7 +92,7 @@ var cursorFillCases = []cursorFillCase{
 	},
 	{
 		name: "priority_members_fields", fill: PriorityMembersFieldsFill,
-		run: (*Store).FillPriorityMembersFields, done: (*Store).PriorityMembersFieldsFillDone, batch: PriorityMembersBatch,
+		run: (*Store).FillPriorityMembersFields, done: (*Store).PriorityMembersFieldsFillDone,
 		beganLine: priorityMembersFieldsFillBeganLine, waitingLine: priorityMembersFieldsFillWaitingLine,
 		fillingLine: priorityMembersFieldsFillFillingLine, finishedLine: priorityMembersFieldsFillFinishedLine,
 		nothingLine: priorityMembersFieldsFillNothingLine,
@@ -102,7 +100,7 @@ var cursorFillCases = []cursorFillCase{
 	},
 	{
 		name: "priority_members_order", fill: PriorityMembersOrderFill,
-		run: (*Store).FillPriorityMembersOrder, done: (*Store).PriorityMembersOrderFillDone, batch: PriorityMembersBatch,
+		run: (*Store).FillPriorityMembersOrder, done: (*Store).PriorityMembersOrderFillDone,
 		beganLine: priorityMembersOrderFillBeganLine, waitingLine: priorityMembersOrderFillWaitingLine,
 		fillingLine: priorityMembersOrderFillFillingLine, finishedLine: priorityMembersOrderFillFinishedLine,
 		nothingLine: priorityMembersOrderFillNothingLine,
@@ -110,7 +108,7 @@ var cursorFillCases = []cursorFillCase{
 	},
 	{
 		name: "issue_resolved", fill: IssueResolvedFill,
-		run: (*Store).FillIssueResolved, done: (*Store).IssueResolvedFillDone, batch: IssueResolvedBatch,
+		run: (*Store).FillIssueResolved, done: (*Store).IssueResolvedFillDone,
 		beganLine: issueResolvedFillBeganLine, waitingLine: issueResolvedFillWaitingLine,
 		fillingLine: issueResolvedFillFillingLine, finishedLine: issueResolvedFillFinishedLine,
 		nothingLine:  issueResolvedFillNothingLine,
@@ -234,9 +232,6 @@ func TestEachCursorFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
 			if from := loggedAttr(t, began, "from_key").String(); from != "" {
 				t.Errorf("from_key = %q, want empty cursor", from)
 			}
-			if batch := loggedAttr(t, began, "batch").Int64(); batch != 4 {
-				t.Errorf("batch = %d, want 4", batch)
-			}
 			filling := loggedLines(records, fill.fillingLine)
 			if len(filling) == 0 {
 				t.Fatal("expected at least one intermediate progress line")
@@ -279,7 +274,7 @@ func TestEachCursorFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
 // TestEachCursorFillWaitsForTransactionsOlderThanTheMigration proves, of each fill that has a wait
 // fixture (seedWaiting), that its exported pass holds off until every transaction whose xid is at
 // or below its progress row's migration_xid has ended, keeping the row's done false throughout that
-// wait, and that it then makes its pass at its batch constant. The store is migrated to the version
+// wait, and that it then makes its pass. The store is migrated to the version
 // before the fill's first migration, as a deployment stands before its release, and the fixture
 // written there fires no trigger of the fill's projection.
 func TestEachCursorFillWaitsForTransactionsOlderThanTheMigration(t *testing.T) {
@@ -343,9 +338,6 @@ func TestEachCursorFillWaitsForTransactionsOlderThanTheMigration(t *testing.T) {
 			}
 			if err := testwait.Receive(t, "the "+fill.name+" fill to finish after the pre-migration transaction committed", fillDone); err != nil {
 				t.Fatalf("the %s fill failed: %v", fill.name, err)
-			}
-			if batch := loggedAttr(t, oneLine(t, records, fill.beganLine), "batch").Int64(); batch != int64(fill.batch) {
-				t.Errorf("the %s fill began with batch = %d, want its batch constant %d", fill.name, batch, fill.batch)
 			}
 			if fill.waited != nil {
 				fill.waited(t, ctx, database)

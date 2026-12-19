@@ -84,10 +84,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{"DISPATCH_PPROF_PORT": "65536"}, "DISPATCH_PPROF_PORT")
 	},
 	"DISPATCH_MAX_LIVE_ROOMS": func(t *testing.T) {
-		documentCapReachesTheService(t, "DISPATCH_MAX_LIVE_ROOMS", func(rooms, _ int) int { return rooms })
+		documentCapReachesTheService(t, "DISPATCH_MAX_LIVE_ROOMS")
 	},
 	"DISPATCH_MAX_DOC_CONNECTIONS": func(t *testing.T) {
-		documentCapReachesTheService(t, "DISPATCH_MAX_DOC_CONNECTIONS", func(_, connections int) int { return connections })
+		documentCapReachesTheService(t, "DISPATCH_MAX_DOC_CONNECTIONS")
 	},
 	"DISPATCH_SERVER_URL": func(t *testing.T) {
 		if cfg, err := envoyJSON(t, map[string]string{"DISPATCH_SERVER_URL": "https://from-the-table.example"}); err != nil || cfg.Dispatch.ServerURL != "https://from-the-table.example" {

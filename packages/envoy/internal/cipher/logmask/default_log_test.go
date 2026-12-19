@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // slogsOwnHandler is the handler slog's default logger has until something sets one, which writes
@@ -35,20 +35,6 @@ func keepTheDefaults(t *testing.T) {
 			log.SetFlags(flags)
 		}
 	})
-}
-
-// TestSlogsOwnHandlerWritesThroughTheLogPackage: slogsOwnHandler is slog's own handler, the one
-// that writes each record through the log package, which is what SetDefault must leave the log
-// package alone for.
-func TestSlogsOwnHandlerWritesThroughTheLogPackage(t *testing.T) {
-	keepTheDefaults(t)
-	var out logtest.Buffer
-	log.SetOutput(&out)
-	log.SetFlags(0)
-	slog.New(slogsOwnHandler).Info("a line of slog's own handler")
-	if !strings.Contains(out.String(), "INFO a line of slog's own handler") {
-		t.Fatalf("slogsOwnHandler wrote %q to the log package; want its line there, as slog's own handler writes it", out.String())
-	}
 }
 
 // TestSetDefaultLeavesTheLogPackageAloneForSlogsOwnHandler: given slog's own handler, which writes

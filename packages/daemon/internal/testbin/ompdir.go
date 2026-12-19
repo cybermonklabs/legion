@@ -3,7 +3,7 @@ package testbin
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/envoy/testtmp"
 )
 
 // OMPDir is a fresh directory of the test's own, removed when the test ends, for every path a test

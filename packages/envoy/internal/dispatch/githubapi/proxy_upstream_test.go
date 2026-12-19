@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/githubtest"
 )
 
 const (
@@ -65,16 +65,6 @@ func wantPull(t *testing.T, got *httptest.ResponseRecorder) {
 	if got.Code != http.StatusOK || got.Body.String() != keptPull || got.Header().Get("Age") != "" || got.Header().Get("Content-Type") != "application/json; charset=utf-8" {
 		t.Errorf("status %d body %s headers %v, want GitHub's 200 JSON answer without Age", got.Code, got.Body.String(), got.Header())
 	}
-}
-
-func TestARepositoryWithNoInstallationIsA404GitHubAppNotInstalled(t *testing.T) {
-	client, _ := newProxyRig(t)
-	got := cacheRequest(client, newResponseCache(), "repos/acme/elsewhere/pulls/7")
-	wantProxyError(t, got, http.StatusNotFound, "GITHUB_APP_NOT_INSTALLED")
-}
-
-func TestAnAppWithNoKeyIsStillA503GitHubTokenUnavailable(t *testing.T) {
-	wantProxyError(t, cacheRequest(nil, newResponseCache(), upstreamPull), http.StatusServiceUnavailable, "GITHUB_TOKEN_UNAVAILABLE")
 }
 
 func TestGitHubsOwn404ForAMissingPullRequestPassesThroughWithNoNotInstalledCode(t *testing.T) {

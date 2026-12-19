@@ -14,7 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/store"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // pageIssuer is the identity provider of every approval-page session these tests sign in.

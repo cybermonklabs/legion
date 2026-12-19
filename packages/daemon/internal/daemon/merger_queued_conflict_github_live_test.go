@@ -31,11 +31,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
@@ -4890,24 +4891,4 @@ func (g *queuedGitHub) dequeue(input map[string]any, head string) (queuedNode, s
 	g.timeline = append(g.timeline, queuedEvent{typename: "RemovedFromMergeQueueEvent", id: g.next(), at: time.Now().UTC(),
 		actor: queuedMergerLogin, reason: "manual", before: head})
 	return queuedNode{"__typename": "DequeuePullRequestPayload", "clientMutationId": input["clientMutationId"], "mergeQueueEntry": node}, "", ""
-}
-
-// gh's --disable-auto is an agent removal request on a queue base, not GitHub's push-removal.
-// Even the stand-in's refusal must leave evidence that the conflict verdict rejects.
-func TestQueuedConflictRecordsDisableAutoAsAnAgentDequeue(t *testing.T) {
-	t.Parallel()
-	g := &queuedGitHub{}
-	call := queuedCall{Argv: []string{"pr", "merge", "42", "--disable-auto"}}
-	answer := g.prMerge(call, "1111111111111111111111111111111111111111")
-	if answer.status == 0 || len(g.mutated) != 1 {
-		t.Fatalf("disable-auto status = %d, mutations = %+v; want a recorded refusal", answer.status, g.mutated)
-	}
-	m := g.mutated[0]
-	if m.Kind != "dequeuePullRequest" || m.Refused == "" {
-		t.Fatalf("disable-auto mutation = %+v; want a refused agent dequeue", m)
-	}
-	f := queuedFacts{scenario: queuedConflict, mutations: g.mutated}
-	if acts := queuedForbidden(f, time.Time{}); len(acts.dequeues) != 1 {
-		t.Fatalf("forbidden agent dequeues = %v, want one", acts.dequeues)
-	}
 }

@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -149,13 +151,13 @@ func wantWork(t *testing.T, rig *ownerRig, want int, when string) {
 }
 
 // count is how many times logs holds phrase.
-func count(logs *syncBuffer, phrase string) int {
+func count(logs *logtest.Buffer, phrase string) int {
 	return strings.Count(logs.String(), phrase)
 }
 
 // debugLog is watchedLog at Debug, for an owner whose success line is a Debug line.
-func debugLog() (*syncBuffer, *slog.Logger) {
-	logs := &syncBuffer{}
+func debugLog() (*logtest.Buffer, *slog.Logger) {
+	logs := &logtest.Buffer{}
 	return logs, slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
@@ -331,7 +333,7 @@ func unownedReleaseOwner(t *testing.T) *ownerRig {
 type cancelRig struct {
 	*idleRig
 	fault *testdb.CommitFault
-	logs  *syncBuffer
+	logs  *logtest.Buffer
 	runs  int
 }
 

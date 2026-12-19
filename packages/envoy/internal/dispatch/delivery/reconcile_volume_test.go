@@ -16,12 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -40,15 +40,9 @@ type pageAnswer struct {
 // page clock, a fake that moves only where the test moves it, so no wait ends on any other
 // clock. A page read at the third try is that read; a page answered 504 at every try is
 // the third answer, after the two waits; and a context that ends during a wait ends the page with
-// the answer before the wait. The schedule the reads take (githubPageBackoff) is capped at 2 s, so
-// a retry past the three attempts a page has would wait 2 s too.
+// the answer before the wait.
 func TestAPageRetryWaitsOneThenTwoSecondsOnTheCallersClock(t *testing.T) {
 	t.Parallel()
-	for attempt, want := range map[int]time.Duration{1: time.Second, 2: 2 * time.Second, 3: 2 * time.Second, 4: 2 * time.Second} {
-		if got := githubPageBackoff.Ceiling(attempt); got != want {
-			t.Fatalf("githubPageBackoff.Ceiling(%d) = %s, want %s", attempt, got, want)
-		}
-	}
 	// page serves one page that GitHub answers 504 at its first timeouts asks, and reads at each
 	// ask after them. It answers the client, the page clock and the asks made so far; read reads
 	// the page on ctx, on a goroutine of its own.

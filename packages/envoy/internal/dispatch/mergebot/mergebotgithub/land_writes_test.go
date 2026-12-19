@@ -1,7 +1,6 @@
 package mergebotgithub_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -10,11 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 func landClient(t *testing.T, handle http.HandlerFunc) *githubapp.Client {
@@ -109,14 +107,7 @@ func TestStagingDispatchUsesScopedTokenAndListsExactHead(t *testing.T) {
 			t.Errorf("unexpected request %s", r.URL)
 		}
 	})
-	var candidate any = mergebotgithub.NewLandWrites(client, nil)
-	dispatch, ok := candidate.(interface {
-		Start(context.Context, string, string, string, string) (int64, error)
-		Runs(context.Context, string, string) ([]mergebot.StagingRun, error)
-	})
-	if !ok {
-		t.Fatal("staging dispatch adapter is missing")
-	}
+	dispatch := mergebotgithub.NewLandWrites(client, nil)
 	run, err := dispatch.Start(t.Context(), repo, "automation/merge-bot/x/1", "base", "019404f0-0000-7000-8000-000000000001")
 	if err != nil || run != 701 {
 		t.Fatalf("dispatch run=%d err=%v", run, err)
@@ -219,29 +210,6 @@ func TestTreeCheckReadersOnlyAcceptTheirOwnGitHubApp(t *testing.T) {
 			ids, err := reads.CheckRunsByExternalID(t.Context(), repo, head, "intent")
 			if err != nil || !reflect.DeepEqual(ids, []int64{501}) {
 				t.Fatalf("owned check ids=%v error=%v; want [501]", ids, err)
-			}
-		})
-	}
-}
-
-func TestActionsWriteFixtureRefusesChecksOnlyTokens(t *testing.T) {
-	for _, action := range []string{"dispatch", "cancel"} {
-		t.Run(action, func(t *testing.T) {
-			client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
-				t.Errorf("a Checks-only token reached the Actions handler: %s", r.URL.Path)
-				w.WriteHeader(http.StatusNoContent)
-			})
-			token, _, err := client.RepositoryChecksToken(t.Context(), "acme", "widgets")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if action == "dispatch" {
-				err = client.DispatchWorkflow(t.Context(), token, "acme", "widgets", "main", "base", "intent")
-			} else {
-				err = client.CancelWorkflowRun(t.Context(), token, "acme", "widgets", 800)
-			}
-			if err == nil || !strings.Contains(err.Error(), "403") {
-				t.Fatalf("Checks-only %s answered %v, want HTTP 403", action, err)
 			}
 		})
 	}

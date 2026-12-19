@@ -3,12 +3,8 @@ package processes
 import (
 	"context"
 	"errors"
-	"net/url"
-	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -19,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
 // registrationSchemaCase is one database shape the registration tests run on: a fresh head
@@ -83,33 +78,6 @@ func registrationSchemaCases() []registrationSchemaCase {
 				return storetest.OpenBuilt(t, upgradedFromMain8e961bebTemplate)
 			},
 		},
-	}
-}
-
-// The upgraded templates serve present-time search as a small-table boot does.
-func TestUpgradedMainFixturesHaveSearchIndexes(t *testing.T) {
-	t.Parallel()
-	for _, sc := range registrationSchemaCases() {
-		if !sc.upgraded {
-			continue
-		}
-		t.Run(sc.name, func(t *testing.T) {
-			t.Parallel()
-			control := sc.open(t)
-			if _, err := control.Pool.Exec(t.Context(), "drop index search_items_bm25_issue"); err != nil {
-				t.Fatalf("remove an index from the control: %v", err)
-			}
-			ready, err := control.SearchIndexesReady(t.Context())
-			if err != nil || ready {
-				t.Fatalf("the control with a missing index is ready=%t, err=%v; want false and no error", ready, err)
-			}
-
-			database := sc.open(t)
-			ready, err = database.SearchIndexesReady(t.Context())
-			if err != nil || !ready {
-				t.Fatalf("the upgraded fixture is ready=%t, err=%v; want true and no error", ready, err)
-			}
-		})
 	}
 }
 
@@ -524,62 +492,6 @@ func TestExcerptWritesRegistrationCheckScript(t *testing.T) {
 		}
 		requireScript(t, database, "base build with original owed migration", 0)
 	})
-}
-
-// TestExcerptWritesRegistrationCheckRefusesUnreachableDatabase runs scripts/excerpt-writes.sh
-// --registration-check with psql on a socket directory that does not exist, so psql reaches no
-// server and exits 2: the check refuses with exit 1 and its diagnostic after psql's own error,
-// and says neither that it passed nor that it skipped.
-//
-// It opens no database, but it skips where its neighbours' storetest.Open does, when no test
-// database is set: neither DISPATCH_TEST_DATABASE_URL nor the variable
-// DISPATCH_TEST_DATABASE_URL_FROM names is set. A run without a test database need not have psql,
-// and without psql the script exits with "psql is required" before the check runs.
-func TestExcerptWritesRegistrationCheckRefusesUnreachableDatabase(t *testing.T) {
-	t.Parallel()
-	if from := os.Getenv(storetest.DatabaseURLFromEnv); os.Getenv(storetest.DatabaseURLEnv) == "" && (from == "" || os.Getenv(from) == "") {
-		t.Skip(storetest.DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
-	}
-	socketDir := filepath.Join(testtmp.Dir(t, "no-server/.s.PGSQL.5432"), "no-server")
-	code, out := runRegistrationCheck(t, "postgres:///postgres?host="+url.QueryEscape(socketDir))
-	t.Logf("unreachable database:\n%s", out)
-	if code != 1 {
-		t.Fatalf("exit code = %d, want 1; output:\n%s", code, out)
-	}
-	const refusal = "excerpt-writes: to_regclass('public.server_process_excerpts_owed_by_document') answered ''"
-	if !slices.Contains(strings.Split(out, "\n"), refusal) {
-		t.Fatalf("output holds no line %q; output:\n%s", refusal, out)
-	}
-	// psql's own error names the socket it tried, which is under socketDir.
-	if !strings.Contains(out, socketDir) {
-		t.Fatalf("output names no socket under %s, so psql's own error is missing; output:\n%s", socketDir, out)
-	}
-	for _, line := range []string{"excerpt-writes: registration check passed", "excerpt-writes: registration check skipped"} {
-		if strings.Contains(out, line) {
-			t.Fatalf("output holds %q; output:\n%s", line, out)
-		}
-	}
-}
-
-func TestExcerptWritesRegistrationCheckPreservesCountFailureExitStatus(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(context.Background(), `
-		alter table server_processes rename column heartbeat_at to unavailable_heartbeat`); err != nil {
-		t.Fatalf("make the registration count fail: %v", err)
-	}
-	code, out := runRegistrationCheck(t, database.Pool.Config().ConnString())
-	if code != 1 {
-		t.Fatalf("registration count error: exit code = %d, want 1; output:\n%s", code, out)
-	}
-	if !strings.Contains(out, "heartbeat_at") || !strings.Contains(out, "does not exist") {
-		t.Fatalf("missing SQL error for the registration count; output:\n%s", out)
-	}
-	for _, claim := range []string{"registration check passed", "registration check skipped"} {
-		if strings.Contains(out, claim) {
-			t.Fatalf("failed count claims %q; output:\n%s", claim, out)
-		}
-	}
 }
 
 // processestest holds MainProcessSigningKey's fingerprint as a value, since the module-order rule

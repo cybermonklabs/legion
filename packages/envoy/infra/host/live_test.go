@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // The live tests apply Pulumi YAML programs with the pulumi CLI against this machine's Docker. Each
@@ -270,7 +271,7 @@ func TestLiveAdoptionPreviewsClean(t *testing.T) {
 
 func TestLiveSeedReachesNATS(t *testing.T) {
 	image := pulumitest.HeldPortImage(t)
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	natsURL := testnats.StartNkeyAuthorized(t, public)
 	// No listener creates a bucket it copies, so the server holds them before the seeded listener
 	// starts, which waits for them and answers 503 meanwhile. The server admits only the seed's

@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The real-process harness the memory tests (memory_test.go) drive Dispatch through: a test
@@ -150,7 +151,7 @@ type memoryServer struct {
 	base    string
 	// output and exited are the process's (cmdtest.Process): its combined output, and closed
 	// once it has exited and released its connections.
-	output        *cmdtest.LockedBuffer
+	output        *logtest.Buffer
 	exited        <-chan struct{}
 	waitCtx       context.Context
 	idle          int64

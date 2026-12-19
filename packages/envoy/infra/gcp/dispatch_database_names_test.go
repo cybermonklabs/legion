@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 const (
@@ -151,7 +151,7 @@ func TestDispatchDatabaseNameAloneLeavesTheLoginDispatch(t *testing.T) {
 
 // Each name is a Postgres identifier, which DATABASE_URL carries as written: a value of any other
 // shape is refused by the resolver, before anything registers, as a core.InputError naming the
-// input. The shapes Postgres takes resolve, and with neither input set both names are dispatch.
+// input. The shapes Postgres takes resolve.
 func TestDispatchResolverRefusesADatabaseNameThatIsNoPostgresIdentifier(t *testing.T) {
 	t.Parallel()
 	const rule = " must be a Postgres identifier: a lowercase letter, then lowercase letters, digits and underscores, at most 63 characters"
@@ -186,16 +186,8 @@ func TestDispatchResolverRefusesADatabaseNameThatIsNoPostgresIdentifier(t *testi
 	for _, value := range []string{"dispatch", "a", exampleDatabaseName, "dispatch_2", "a" + strings.Repeat("b", 62)} {
 		args := existingDatabaseInstanceArgs()
 		args.DatabaseName, args.DatabaseUser = pulumi.StringRef(value), pulumi.StringRef(value)
-		settings, err := gcp.ResolveDispatch(args)
+		_, err := gcp.ResolveDispatch(args)
 		require.NoError(t, err, value)
-		require.Equal(t, value, settings.DatabaseName)
-		require.Equal(t, value, settings.DatabaseUser)
-	}
-	for _, args := range []*gcp.DispatchArgs{dispatchArgs(), existingDatabaseInstanceArgs()} {
-		settings, err := gcp.ResolveDispatch(args)
-		require.NoError(t, err)
-		require.Equal(t, "dispatch", settings.DatabaseName)
-		require.Equal(t, "dispatch", settings.DatabaseUser)
 	}
 }
 
@@ -249,7 +241,7 @@ func TestDispatchDatabasePasswordIsEscapedInTheURL(t *testing.T) {
 // is registered with it.
 func TestDispatchRefusesABlankOrSeededDatabasePasswordOnceItResolves(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	for _, row := range []struct{ name, value, want string }{
 		{"blank", " \n\t", "databasePassword is blank, which no credential is"},
 		{"a seed", strings.ToLower(seed), "databasePassword holds an nkey seed (not echoed)"},

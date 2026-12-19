@@ -17,8 +17,8 @@ const noted = new Set<string>();
  * `refusal(root)` answers why the caller's longest socket path under a directory made in `root`
  * would not fit, or `undefined` when it fits; the caller measures that path itself, its directory's
  * name as `mkdtemp` makes it (six `X` for the random part) included. The answer is `tmpdir()` when
- * that fits, and otherwise `/tmp`, for the socket path's length alone, as the Go modules'
- * `internal/testtmp` does; `what` names the caller in the note that says so on stderr, once per
+ * that fits, and otherwise `/tmp`, for the socket path's length alone, as the Go package
+ * `packages/envoy/testtmp` does; `what` names the caller in the note that says so on stderr, once per
  * process. It throws, naming both refusals, when neither fits.
  *
  * It registers no test hook, so a harness that runs outside `bun test` (the Dispatch e2e pool,

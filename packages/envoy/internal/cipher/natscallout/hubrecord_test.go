@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // hubRefusals is the subject a callout server publishes the auth error event of each connection it
@@ -72,7 +73,7 @@ type hubRecord struct {
 // server's auth error events.
 func newHubRecordUser(t *testing.T) (testnats.StaticUser, string) {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	return testnats.StaticUser{NKey: public, Publish: []string{"_INBOX.>"}, Subscribe: []string{authSubject, hubRefusals, hubAnswers}}, seed
 }
 

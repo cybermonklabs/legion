@@ -980,16 +980,10 @@ func checkLegionRoleFiles(root string, ships func(string) bool, note, fail func(
 	}
 }
 
-// legionRoleFiles is checkLegionRoleFiles on this checkout, as a check of the run.
-func (r *roleProfileRun) legionRoleFiles(c *roleProfileCheck) {
-	checkLegionRoleFiles(r.root, roleProfileShips(r.t, r.root), c.note, c.fail)
-}
-
 // Each of Legion's own role files is a short map from kinds of issue to workflow skills that ship,
 // with rules of the repository's own, and sends the role to no other file to learn its job: the
-// static part of c-repo-roles, which the role-profile proofs also run as a check of their own
-// (legions-own-role-files-map-kinds-of-issue-to-skills-and-send-to-no-other-file). It needs the
-// checkout's node_modules (`bun install`), which hold the community skills.
+// static part of c-repo-roles. It needs the checkout's node_modules (`bun install`), which hold the
+// community skills.
 func TestLegionsOwnRoleFilesMapKindsOfIssueToSkills(t *testing.T) {
 	t.Parallel()
 	root := os.Getenv(testbuild.RootEnv)

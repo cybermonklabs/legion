@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // emptyDirections are the two grants that open a direction: one with no publish allow list and
@@ -118,7 +119,7 @@ func TestAnEmptyAllowListIsRefused(t *testing.T) {
 func requireAnEmptyPublishListRefused(t *testing.T, start func(testnats.CalloutKeys, ...testnats.StaticUser) string) {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
-	readerSeed, readerKey := testnats.User(t)
+	readerSeed, readerKey := testnkeys.User(t)
 	url := start(keys, testnats.StaticUser{NKey: readerKey, Publish: []string{"_INBOX.>"}, Subscribe: []string{"secret.>"}})
 	reader, err := testnats.ConnectSeed(t, url, readerSeed)
 	require.NoError(t, err)

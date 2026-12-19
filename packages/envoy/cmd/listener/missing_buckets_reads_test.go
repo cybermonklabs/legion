@@ -11,9 +11,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // A bucket the monitor found missing stays missing until a read finds it present: a read that
@@ -35,7 +35,7 @@ func TestABucketStaysMissingThroughAFailedReadUntilAReadFindsIt(t *testing.T) {
 	if err := js.DeleteKeyValue(bus.SessionBucket); err != nil {
 		t.Fatalf("delete the session bucket: %v", err)
 	}
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	logger := logging.NewWithWriter("test-machine", logs)
 	missing := &missingBuckets{}
 	buckets := listenerCopiedBuckets(false)
@@ -54,7 +54,7 @@ func TestABucketStaysMissingThroughAFailedReadUntilAReadFindsIt(t *testing.T) {
 	if reads := readBuckets(context.Background(), closedJS, buckets); len(reads.unread) != len(buckets) {
 		t.Fatalf("control: through a closed connection %d of %d reads failed, want every one", len(reads.unread), len(buckets))
 	}
-	logs = &cmdtest.LockedBuffer{}
+	logs = &logtest.Buffer{}
 	checkCopiedBuckets(context.Background(), logging.NewWithWriter("test-machine", logs), closedJS, buckets, missing)
 	if got := missing.list(); !slices.Equal(got, []string{bus.SessionBucket}) {
 		t.Fatalf("after a read that failed, missing = %v, want [%s] still", got, bus.SessionBucket)
@@ -67,7 +67,7 @@ func TestABucketStaysMissingThroughAFailedReadUntilAReadFindsIt(t *testing.T) {
 	if _, err := js.CreateKeyValue(&config); err != nil {
 		t.Fatalf("create the session bucket again: %v", err)
 	}
-	logs = &cmdtest.LockedBuffer{}
+	logs = &logtest.Buffer{}
 	checkCopiedBuckets(context.Background(), logging.NewWithWriter("test-machine", logs), js, buckets, missing)
 	if got := missing.list(); len(got) != 0 {
 		t.Fatalf("after a read found the bucket, missing = %v, want none", got)
@@ -102,7 +102,7 @@ func TestTheBucketReadsRunTogetherAndEndWithTheirContext(t *testing.T) {
 	buckets := listenerCopiedBuckets(true)
 	missing := &missingBuckets{}
 	missing.observe(bucketReads{missing: []string{bus.SessionBucket}})
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {

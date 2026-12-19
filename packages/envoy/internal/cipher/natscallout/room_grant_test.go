@@ -16,13 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	sharedSeed, sharedKey := testnats.User(t)
-	hostSeed, hostKey := testnats.User(t)
+	sharedSeed, sharedKey := testnkeys.User(t)
+	hostSeed, hostKey := testnkeys.User(t)
 	shared, host := natsgrant.SessionPattern(), natsgrant.Host("example-host-a")
 	url := testnats.StartWithCallout(t, keys,
 		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},

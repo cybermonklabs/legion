@@ -21,6 +21,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -256,7 +258,7 @@ func TestADeclinedReleaseNamesItsCommitsAndTheMergedHeadsItsReadWasSent(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newIdleRig(t)
-			var logs syncBuffer
+			var logs logtest.Buffer
 			rig.runner.log = slog.New(slog.NewJSONHandler(&logs, nil))
 			if tc.merged {
 				recordMergeSnapshot(t, rig.pool, rig.issues, rig.issue.Key, 7, snapshotHead)

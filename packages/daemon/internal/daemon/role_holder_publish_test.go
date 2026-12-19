@@ -17,6 +17,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -379,7 +381,7 @@ func TestTheReadyOfAClaimOfAnotherProjectsIssueQueuesNoRolePublication(t *testin
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	var logs syncBuffer
+	var logs logtest.Buffer
 	w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatchProject: gatePublishProject, log: jsonLogger(&logs)}
 	const theirs = "OTHERPROJECT-9"
 	// The other project's daemon is sending its issue's publication: it holds the row's lease.
@@ -800,7 +802,7 @@ func TestRoleHoldersExecutorRetriesARefusal(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
 	r := newRoleHoldersRig(t)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	// At DEBUG, since the router's 404 meets the row at its second attempt, where a wait logs DEBUG.
 	r.runner.log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	r.seedClaim(issue, claim.RoleTester, "ses-1", supervise.StateWorking, time.Minute)
@@ -887,7 +889,7 @@ func TestARoleHoldersPublicationWaitsForADispatchThatHasNoRouteForIt(t *testing.
 	t.Parallel()
 	const issue = "LEGION-208"
 	r := newRoleHoldersRig(t)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	r.runner.log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	r.seedClaim(issue, claim.RoleTester, "ses-1", supervise.StateWorking, time.Minute)
 

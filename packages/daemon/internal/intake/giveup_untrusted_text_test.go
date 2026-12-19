@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
@@ -59,7 +61,7 @@ func TestAMessageWhoseSubjectOrEventIDIsNoStorableTextIsRecordedAndGivenUp(t *te
 			pool := migratedPool(t)
 			registerCaptureController(t, pool)
 			now := base
-			logs := &lockedBuffer{}
+			logs := &logtest.Buffer{}
 			run := productionRun(t, pool, logs, func() time.Time { return now })
 			run.spec.ReadDispatchEvent = feed.read
 			seq := uint64(900 + i)

@@ -23,8 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // closedByClientLine is the one line accesslog.ClosedByClient writes for a request its client
@@ -32,9 +32,9 @@ import (
 const closedByClientLine = `level=DEBUG msg="dispatch: request closed by its client"`
 
 // captureDebugLog is captureLog with debug lines kept, so a test reads the closed request's line.
-func captureDebugLog(t *testing.T) *logBuffer {
+func captureDebugLog(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	logged := &logBuffer{}
+	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	return logged
 }
@@ -42,7 +42,7 @@ func captureDebugLog(t *testing.T) *logBuffer {
 // handlerErrorLines are the lines a buffer holds that writeHandlerError wrote for a failure: the
 // closed request's debug line, writeHandlerError's own ERROR line, and any ERROR line naming a
 // cancel.
-func handlerErrorLines(logged *logBuffer) (closed, failures []string) {
+func handlerErrorLines(logged *logtest.Buffer) (closed, failures []string) {
 	for _, line := range strings.Split(logged.String(), "\n") {
 		switch {
 		case strings.Contains(line, closedByClientLine):
@@ -55,7 +55,7 @@ func handlerErrorLines(logged *logBuffer) (closed, failures []string) {
 	return closed, failures
 }
 
-func errorLines(logged *logBuffer) []string {
+func errorLines(logged *logtest.Buffer) []string {
 	return errorLinesIn(logged.String())
 }
 
@@ -71,7 +71,7 @@ func errorLinesIn(logged string) []string {
 }
 
 // routeLines are the request lines a buffer holds for method and route.
-func routeLines(t *testing.T, logged *logBuffer, method, route string) []string {
+func routeLines(t *testing.T, logged *logtest.Buffer, method, route string) []string {
 	t.Helper()
 	var lines []string
 	for _, line := range accessLines(t, logged) {
@@ -83,7 +83,7 @@ func routeLines(t *testing.T, logged *logBuffer, method, route string) []string 
 }
 
 // oneRouteLine is the one request line logged holds for method and route; any other count fails t.
-func oneRouteLine(t *testing.T, logged *logBuffer, method, route string) string {
+func oneRouteLine(t *testing.T, logged *logtest.Buffer, method, route string) string {
 	t.Helper()
 	named := routeLines(t, logged, method, route)
 	if len(named) != 1 {

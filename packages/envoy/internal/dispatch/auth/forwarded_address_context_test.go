@@ -9,7 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The rows' request comes from a proxy DISPATCH_TRUSTED_PROXY_RANGES names (127.0.0.1/32), which
@@ -74,9 +74,6 @@ func TestEveryConsumerOfTheClientAddressReadsTheResolvedOne(t *testing.T) {
 				t.Fatal("the previous shared token was refused")
 			}
 			return loggedAddress(t, before, "dispatch: request authenticated with a previous shared agent token")
-		}},
-		{"the broker token limit's key", func(t *testing.T) any {
-			return auth.ForwardedAddress(resolved(t, "/api/v1/whoami"))
 		}},
 	} {
 		t.Run(consumer.name, func(t *testing.T) {

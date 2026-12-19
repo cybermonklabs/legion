@@ -18,6 +18,22 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+// tmuxPlaceWire is the ten-member place object, written once on this side of the wire. The same
+// literal is parsed through the Agent contract in packages/contracts/src/dispatch-api.test.ts
+// ("carries a session's whole tmux place"). Keep the two literals identical.
+const tmuxPlaceWire = `{` +
+	`"socket":"/tmp/tmux-1000/default",` +
+	`"server_pid":"4242",` +
+	`"session_name":"legion",` +
+	`"window_id":"@7",` +
+	`"window_index":3,` +
+	`"window_name":"infra-883",` +
+	`"pane_id":"%12",` +
+	`"pane_index":1,` +
+	`"layout":"a1b2,180x44,0,0,7",` +
+	`"zoomed":true` +
+	`}`
+
 // The full agents list must keep listener fields and heartbeat ordering independently of the
 // states read's smaller, heartbeat-stable representation.
 func TestTheAgentsListStillAnswersAsBefore(t *testing.T) {

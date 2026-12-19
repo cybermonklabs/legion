@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -27,7 +29,7 @@ func TestTheBootsStalePluginPassHoldsTheBootForOneBoundWhateverTheFleet(t *testi
 		ended = append(ended, ctx.Err())
 		return "", fmt.Errorf("the role %s of the plan of %s: %w", role, issue, ctx.Err())
 	}
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	s := stalePassSupervision(t, logs, hung)
 	s.claims = staleProbers(t, 2)
 

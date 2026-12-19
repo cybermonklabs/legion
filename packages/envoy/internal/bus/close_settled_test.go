@@ -7,9 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 const (
@@ -72,7 +73,7 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 		{
 			name: "an ensure of the stream the grant refuses",
 			server: func(t *testing.T) (string, func(string) (string, bool)) {
-				seed, public := testnats.User(t)
+				seed, public := testnkeys.User(t)
 				grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", jsAPI("INFO"), jsAPI("STREAM.CREATE", Stream))
 				return grant.URL, testnats.SeedOnly(seed)
 			},

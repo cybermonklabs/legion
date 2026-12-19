@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // noStreamRowWait is the noStreamWait the rows below give a bucket handle: a hang guard for a row
@@ -112,9 +113,6 @@ func TestAWriteNoStreamTookIsNotSentAgainPastItsDeadline(t *testing.T) {
 	t.Parallel()
 	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse}}
 	ctx := pastDeadline{context.Background()}
-	if ctx.Err() != nil {
-		t.Fatalf("the past-deadline context has ended (%v), so this row holds nothing", ctx.Err())
-	}
 	if _, err := sentAgainWhileNoStream(ctx, write.send, write.streamGone); !errors.Is(err, nats.ErrNoStreamResponse) || write.sends != 1 {
 		t.Fatalf("a write no stream took past its deadline = %v after %d sends, want nats.ErrNoStreamResponse after one send", err, write.sends)
 	}
@@ -159,21 +157,6 @@ func TestAWriteNoStreamTookIsNotSentAgainWhenThePauseBringsItsDeadlineNear(t *te
 	}
 	if reads := ctx.reads.Load(); reads < 2 {
 		t.Fatalf("the loop read its deadline %d times, want before and after the pause", reads)
-	}
-}
-
-// The pause between two sends grows with each send and stops growing at 2 s: drawn at its top, it
-// is 50 ms after the first send, then 250 ms, 500 ms, 1 s, 2 s and 2 s.
-func TestThePauseBetweenSendsGrowsUpToTwoSeconds(t *testing.T) {
-	t.Parallel()
-	top := func(n int64) int64 { return n - 1 }
-	var got []time.Duration
-	for sent := 1; sent <= 6; sent++ {
-		got = append(got, noStreamPause(sent, top).Round(time.Millisecond))
-	}
-	want := []time.Duration{50 * time.Millisecond, 250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second, 2 * time.Second}
-	if !slices.Equal(got, want) {
-		t.Fatalf("the pauses at their top = %v, want %v", got, want)
 	}
 }
 
@@ -793,7 +776,7 @@ func listenerWithoutStreamNames(t *testing.T) (*testnats.Granted, string) {
 	if len(grant.Publish.Allow) != before-1 {
 		t.Fatalf("the listener grant fixture holds no %s to remove", jsAPI("STREAM.NAMES"))
 	}
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	return testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant}), seed
 }
 

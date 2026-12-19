@@ -66,10 +66,10 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/daemon/internal/fault",
-        "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg/commitfixture",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/logtest",
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",

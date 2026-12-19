@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -139,7 +141,7 @@ func TestABootWaitsOutARateLimitOnTheAppKeyProofAndServesAfterTheReset(t *testin
 	calls, clock := limitCalls()
 	var reset atomic.Int64
 	tokens, _ := appTokensWith(t, discoveredOnAcme, spentUntil(clock.Now, 3*time.Second, &reset, keyProofRead))
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	if err := bootsOn(t, workflowConfig(t, workflowNATS(t)), tokens, calls, 60*time.Second, slog.New(slog.NewJSONHandler(logs, nil))); err != nil {
 		t.Fatalf("boot = %v, want it to wait out GitHub's rate limit on the key proof and serve after the reset", err)
 	}
@@ -176,7 +178,7 @@ func TestABootWaitsOutARateLimitNamedOnlyByItsMessageOnTheAppKeyProof(t *testing
 		_, _ = io.WriteString(w, `{"message":"API rate limit exceeded for installation ID 7.","status":"403"}`)
 		return true
 	})
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	started := clock.Now()
 	if err := bootsOn(t, workflowConfig(t, workflowNATS(t)), tokens, calls, 90*time.Second, slog.New(slog.NewJSONHandler(logs, nil))); err != nil {
 		t.Fatalf("boot = %v, want it to wait out the rate limit GitHub's message names and serve", err)
@@ -199,7 +201,7 @@ func TestABootWaitsOutARateLimitOnTheAppLoginsRead(t *testing.T) {
 	calls, clock := limitCalls()
 	var reset atomic.Int64
 	tokens, _ := appTokensWith(t, discoveredOnAcme, spentUntil(clock.Now, 3*time.Second, &reset, func(r *http.Request) bool { return r.URL.Path == "/app" }))
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	if err := bootsOn(t, workflowConfig(t, workflowNATS(t)), tokens, calls, 60*time.Second, slog.New(slog.NewJSONHandler(logs, nil))); err != nil {
 		t.Fatalf("boot = %v, want it to wait out GitHub's rate limit on the logins read and serve after the reset", err)
 	}
@@ -225,7 +227,7 @@ func TestABootWaitsOutARateLimitOnATokenCommandsAppRead(t *testing.T) {
 	tokens := commandTokens(t, spentUntil(clock.Now, 3*time.Second, &reset, func(r *http.Request) bool {
 		return r.URL.Path == "/graphql" && r.Header.Get("Authorization") == "token ghs_implement_any_write"
 	}))
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	if err := bootsOn(t, workflowConfig(t, workflowNATS(t)), tokens, calls, 60*time.Second, slog.New(slog.NewJSONHandler(logs, nil))); err != nil {
 		t.Fatalf("boot = %v, want it to wait out GitHub's rate limit on the released token's App read and serve after the reset", err)
 	}
@@ -243,7 +245,7 @@ func TestABootWaitsOutARateLimitOnATokenCommandsAppRead(t *testing.T) {
 // stop. The test fails if ready does not hold within within, if run returns before the stop, or if
 // it returns an error after it. With calls on a clock of the test's own (limitCalls), each line
 // carries that clock's time (clockedLogger).
-func bootStoppedWhen(t *testing.T, cfg config.Config, tokens appauth.Source, calls *appCallBounds, logs *syncBuffer, within time.Duration, ready func(logs string) bool) time.Duration {
+func bootStoppedWhen(t *testing.T, cfg config.Config, tokens appauth.Source, calls *appCallBounds, logs *logtest.Buffer, within time.Duration, ready func(logs string) bool) time.Duration {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -338,7 +340,7 @@ func TestABootWaitsAsLongAsGitHubAsksAtMostTheMaximum(t *testing.T) {
 				_, _ = io.WriteString(w, `{"message":"You have exceeded a secondary rate limit."}`)
 				return true
 			})
-			logs := &syncBuffer{}
+			logs := &logtest.Buffer{}
 			if err := bootsOn(t, workflowConfig(t, workflowNATS(t)), tokens, calls, 60*time.Second, clockedLogger(logs, clock)); err != nil {
 				t.Fatalf("boot = %v, want it to wait out GitHub's Retry-After and serve", err)
 			}
@@ -398,7 +400,7 @@ func TestABootWaitsOneMinuteThenTwoForRefusalsOfOneCallThatNameNoTime(t *testing
 		_, _ = io.WriteString(w, `{"message":"Too many requests."}`)
 		return true
 	})
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	took := bootStoppedWhen(t, workflowConfig(t, workflowNATS(t)), tokens, calls, logs, 90*time.Second, func(logs string) bool {
 		return strings.Count(logs, rateLimitWaitLine) >= 2
 	})
@@ -449,7 +451,7 @@ func TestABootEndsWhenItsRateLimitWaitsReachTheirBound(t *testing.T) {
 		spentLimit(w, clock.Now().Add(10*time.Second).Unix())
 		return true
 	})
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	// The clock starts once the test holds its NATS server and its database: workflowNATS waits for
 	// a server of the package's pool, which every test holding one at the same moment delays, and
 	// that wait is no part of the start the bound ends.
@@ -488,7 +490,7 @@ func TestABootStoppedWhileItWaitsOutARateLimitEndsAtOnce(t *testing.T) {
 	calls := quickAppMints()
 	var reset atomic.Int64
 	tokens, _ := appTokensWith(t, discoveredOnAcme, spentUntil(time.Now, time.Minute, &reset, keyProofRead))
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	var waitSeen time.Time
 	took := bootStoppedWhen(t, workflowConfig(t, workflowNATS(t)), tokens, calls, logs, 30*time.Second, func(logs string) bool {
 		if !strings.Contains(logs, rateLimitWaitLine) {

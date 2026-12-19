@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // startStubEmbed starts a stub on a loopback port and gives back what an operator has: the https

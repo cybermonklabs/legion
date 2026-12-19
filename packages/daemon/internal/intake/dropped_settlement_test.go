@@ -14,6 +14,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -192,7 +194,7 @@ func settlementEnvelope(t *testing.T, id string, payload map[string]any) []byte 
 // cut, there, failing the row by its nak (deliveredMessage) before the binary's own timeout
 // would. The progress keeper reports nothing: it ticks at a third of the window (spec.AckWait/3
 // in consume.go), and each handling here ends long before that.
-func dropConsumer(t *testing.T, logs *lockedBuffer) (context.Context, ConsumerSpec, *issueNames, *RecentKeys[string]) {
+func dropConsumer(t *testing.T, logs *logtest.Buffer) (context.Context, ConsumerSpec, *issueNames, *RecentKeys[string]) {
 	t.Helper()
 	spec := consumerSpec(logs)
 	spec.AckWait = testwait.Remaining(t)
@@ -224,7 +226,7 @@ func consumeDropped(ctx context.Context, message jetstream.Msg, spec ConsumerSpe
 // and the consumer acknowledges it with no line.
 func TestAConsumedSettlementTheDecoderRefusesLogsOneLine(t *testing.T) {
 	t.Parallel()
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	ctx, spec, names, dropped := dropConsumer(t, logs)
 	payload := settlementPayload([]record.AttemptRun{{Name: "build", ID: 1}, {Name: "unit", ID: 2}}, []string{"unit"}, nil)
 	payload["failed"] = map[string]any{"count": 2, "checks": []string{"unit"}}
@@ -273,7 +275,7 @@ func TestAConsumedSettlementTheDecoderRefusesLogsOneLine(t *testing.T) {
 func TestAConsumedSettlementOfAnUnrecordedPullRequestIsKeptOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	ctx, spec, names, dropped := dropConsumer(t, logs)
 	settlement := func(generation int) map[string]any {
 		payload := settlementPayload([]record.AttemptRun{{Name: "build", ID: 1}}, nil, nil)

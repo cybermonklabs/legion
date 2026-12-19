@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -135,7 +136,7 @@ func TestATestDatabaseLogIsKeptAndOneThatCannotBeMadeOnlyLogs(t *testing.T) {
 	t.Cleanup(func() { testPGInterval = 15 * time.Second })
 	serve := func(rolesDir string) string {
 		t.Helper()
-		log := &lockedBuffer{}
+		log := &logtest.Buffer{}
 		ctx, cancel := context.WithCancel(context.Background())
 		done := serveTestPG(ctx, Config{RolesDir: rolesDir, TestPostgres: true}, &roleLog{stdout: log, stderr: log}, &pidGuard{})
 		cancel()
@@ -187,7 +188,7 @@ func TestATestDatabaseThatCannotStartOnlyLogs(t *testing.T) {
 	// The log is read here while the script's output is still being copied into it: cmd.Wait
 	// returns at WaitDelay with that copy goroutine still running, so the buffer the roleLog
 	// writes through must be one that holds its own lock against this read.
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := serveTestPG(ctx, Config{RolesDir: t.TempDir(), TestPostgres: true}, &roleLog{stdout: log, stderr: log}, &pidGuard{})
 	t.Cleanup(func() { cancel(); <-done })
