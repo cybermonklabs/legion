@@ -718,7 +718,8 @@ export function claudeTimelineRow(
 const TURN_END_STOP_REASONS: Readonly<Record<string, true>> = { end_turn: true, refusal: true }
 
 /** The words of the rows Claude Code 2.1.310 writes as a row of their own where a turn is stopped
- *  (its interrupt markers, binary byte 239365186); its other markers are the result of a call. */
+ *  (its interrupt markers, the list at binary byte 239365300); its other markers are the result of
+ *  a call. */
 const INTERRUPT_ROWS: Readonly<Record<string, true>> = {
   "[Request interrupted by user]": true,
   "[Request interrupted by user for tool use]": true,
