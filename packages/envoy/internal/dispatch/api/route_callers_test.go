@@ -466,7 +466,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		route  string
 		cases  []callerCase
 	}
-	readers := &server{deps: Deps{ProjectRepositoryReaders: []string{listedReader}}}
+	readers := &server{deps: Deps{ProjectRepositoryReaders: []ServiceSubject{{Subject: listedReader}}}}
 	var gated []gatedRoute
 	for _, rule := range rules {
 		gated = append(gated, gatedRoute{readers, rule.route, rule.cases})

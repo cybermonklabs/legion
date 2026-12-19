@@ -92,10 +92,10 @@ const (
 	// session, so it is no callerOwnSession rule.
 	callerFollower
 	// callerProjectRepositoryReader admits a verified service-account token that acts for no
-	// person and whose subject Deps.ProjectRepositoryReaders (DISPATCH_PROJECT_REPOSITORY_READERS)
-	// names (readsProjectRepositories), refusing every other credential 403
-	// PROJECT_REPOSITORY_READER_REQUIRED. It is the rule of the read of a project's repositories,
-	// which the secrets broker makes with its own workload's token.
+	// person and whose subject and issuer an entry of Deps.ProjectRepositoryReaders
+	// (DISPATCH_PROJECT_REPOSITORY_READERS) names (readsProjectRepositories), refusing every other
+	// credential 403 PROJECT_REPOSITORY_READER_REQUIRED. It is the rule of the read of a project's
+	// repositories, which the secrets broker makes with its own workload's token.
 	callerProjectRepositoryReader
 	// callerServiceAlone admits the two credentials that name a service, no person and no project
 	// (provesServiceAlone): a verified service-account token, and the broker token of an account
@@ -225,7 +225,7 @@ func (kind callerKind) facts() callerKindFacts {
 			lateGate: (*server).gatePathSession}
 	case callerProjectRepositoryReader:
 		return callerKindFacts{name: "callerProjectRepositoryReader", auth: "any", code: apicode.ProjectRepositoryReaderRequired,
-			message: "only a verified service-account token whose subject DISPATCH_PROJECT_REPOSITORY_READERS lists reads a project's repositories",
+			message: "only a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names reads a project's repositories",
 			refuses: func(s *server, _ *http.Request, actor model.Actor, _ bool) bool {
 				return !readsProjectRepositories(actor, s.deps.ProjectRepositoryReaders)
 			}}
@@ -554,8 +554,9 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 //     comes before anything is recorded, so no run of a going request is stored and no quota is
 //     spent on an answer that nobody could read.
 //   - callerProjectRepositoryReader refuses every credential but a verified service-account token
-//     that acts for no person and whose subject Deps.ProjectRepositoryReaders names
-//     (readsProjectRepositories), 403 PROJECT_REPOSITORY_READER_REQUIRED.
+//     that acts for no person and whose subject and issuer an entry of
+//     Deps.ProjectRepositoryReaders names (readsProjectRepositories), 403
+//     PROJECT_REPOSITORY_READER_REQUIRED.
 //   - callerServiceAlone refuses every credential but the two provesServiceAlone admits, 403
 //     SERVICE_CALLER_REQUIRED, naming no project.
 //   - callerUnscoped refuses a credential that names one project (callerProject) 403

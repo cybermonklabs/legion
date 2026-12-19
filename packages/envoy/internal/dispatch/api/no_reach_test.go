@@ -481,7 +481,7 @@ func threeBadRequests(t *testing.T) {
 		dashboardAssets:          holdingSourceMap(storedSourceMapName),
 		ciStamps:                 stampedCIStamps{},
 		oidc:                     issuer.verifier(t),
-		projectRepositoryReaders: []string{projectRepositoryReader},
+		projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
 	})
 	reader := issuer.mintAs(t, projectRepositoryReader)
 	// The production table: a test hook is mounted only where Deps.TestHooksEnabled is set, and
@@ -822,6 +822,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/events/pages":          url.Values{"issue": {owned.issue}}.Encode(),
 		"GET /api/v2/merge-bot/staging":     url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
 		"GET /api/v2/merge-bot/tree-checks": url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
+		"GET /api/v2/merge-bot/journal":     url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
 		"GET /api/v2/repositories/{owner}/{repo}/forward-merge": url.Values{
 			"base": {"main"},
 			"from": {"1111111111111111111111111111111111111111"},

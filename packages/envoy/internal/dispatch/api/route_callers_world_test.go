@@ -250,7 +250,7 @@ var callerQuiet = slog.New(slog.DiscardHandler)
 
 // callerProjectRepositoryReaders is Deps.ProjectRepositoryReaders of every world: the subject of
 // the secrets broker's workload, which reads a project's repositories.
-var callerProjectRepositoryReaders = []string{projectRepositoryReader}
+var callerProjectRepositoryReaders = []ServiceSubject{{Subject: projectRepositoryReader}}
 
 // newCallerReads is the reads' world of server: the read drive's server and seed (newDriveRig,
 // driveWorld.seed) on a server of the setting, signing in by cookie and behind iap too, verifying

@@ -352,7 +352,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		testHooks: true, oidc: issuer.verifier(t), projectRepositoryReaders: []string{projectRepositoryReader},
+		testHooks: true, oidc: issuer.verifier(t), projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
 	})
 	reader := issuer.mintAs(t, projectRepositoryReader)
 	mounted := len(served.routeIndex) + len(served.routeIndexV2)
