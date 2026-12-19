@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/eventidtest"
 )
 
 // eventIDCatalogOffences reads the schema the migrations build, in no spelling at all, for what
@@ -25,11 +26,16 @@ import (
 // 2559, pg_get_serial_sequence 1665), in pg_catalog and still in the fixed pg_language.dat oid
 // 12 (internal); every other function of one of those names or oids, or in language oid 12
 // (internal) or 13 (c) with one of their C functions as its source, is named. A function whose
-// SET clause gives standard_conforming_strings, backslash_quote or client_encoding a value is named
-// too: PL/pgSQL reads its body under that value when it runs, so the migration guard, which reads
-// with libpg_query's fixed ones (eventidtest's textReadingSettings), cannot have read what runs.
-// It answers one row per offence, and a row also when events.id has no nextval('events_id_seq')
-// default, since the read would then see nothing.
+// SET clause gives one of eventidtest.TextReadingSettings ($1) a value is named too: PL/pgSQL reads
+// its body under that value when it runs, so the migration guard, which reads with libpg_query's
+// fixed ones, cannot have read what runs. So is a function of the name of set_config,
+// pg_reload_conf or lo_export, or with one of their C functions as its source, that is not
+// Postgres's own (pg_proc.dat: set_config 2078, pg_reload_conf 2621, lo_export 765): each changes
+// a setting by a name, or a file, that no text shows. And so is a function in a language other
+// than sql and plpgsql (internal, c, plpython3u, plperlu) that neither initdb made (an oid below
+// 16384, FirstNormalObjectId) nor an extension owns, in pg_catalog too: the migration guard reads
+// no such body, which can run SQL it computes. It answers one row per offence, and a row also when
+// events.id has no nextval('events_id_seq') default, since the read would then see nothing.
 const eventIDCatalogOffences = `
 	with own as (
 		select ad.oid from pg_attrdef ad join pg_attribute a on a.attrelid = ad.adrelid and a.attnum = ad.adnum
@@ -62,14 +68,29 @@ const eventIDCatalogOffences = `
 		|| ' sets ' || split_part(c.setting, '=', 1) || ', under which PostgreSQL reads its body otherwise than the migration guard'
 	from pg_proc p join pg_namespace n on n.oid = p.pronamespace
 		cross join lateral unnest(p.proconfig) as c(setting)
-	where lower(split_part(c.setting, '=', 1)) in ('standard_conforming_strings', 'backslash_quote', 'client_encoding')
+	where lower(split_part(c.setting, '=', 1)) = any($1)
+	union all
+	select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')'
+		|| ' is a function of the name or code of set_config, pg_reload_conf or lo_export that is not Postgres''s own'
+	from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+	where (p.proname in ('set_config', 'pg_reload_conf', 'lo_export')
+			or (p.prolang in (12, 13) and p.prosrc in ('set_config_by_name', 'pg_reload_conf', 'be_lo_export')))
+		and not (n.nspname = 'pg_catalog' and p.prolang = 12
+			and (p.proname, p.oid) in (values ('set_config'::name, 2078::oid), ('pg_reload_conf', 2621), ('lo_export', 765)))
+	union all
+	select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')'
+		|| ' is in language ' || l.lanname || ', whose body the migration guard does not read'
+	from pg_proc p join pg_namespace n on n.oid = p.pronamespace join pg_language l on l.oid = p.prolang
+	where l.lanname not in ('sql', 'plpgsql') and p.oid >= 16384
+		and not exists (select 1 from pg_depend d
+			where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
 	union all
 	select 'events.id has no nextval(''events_id_seq'') default: this check reads nothing'
 	where not exists (select 1 from own)`
 
 func readEventIDCatalogOffences(ctx context.Context, t *testing.T, db *Pool) []string {
 	t.Helper()
-	rows, err := db.Query(ctx, eventIDCatalogOffences)
+	rows, err := db.Query(ctx, eventIDCatalogOffences, eventidtest.TextReadingSettings)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +114,11 @@ func readEventIDCatalogOffences(ctx context.Context, t *testing.T, db *Pool) []s
 // by its name alone: its body need not name the sequence to draw from it (currval(text) calling
 // nextval($1::regclass)), and a call elsewhere resolves to it, bare or, for one a superuser made in
 // pg_catalog or put in place of Postgres's own, as pg_catalog's (store.LatestEventID names
-// pg_catalog's).
+// pg_catalog's). The other rows name what the migration guard cannot have read: a function whose
+// SET clause changes how its body reads, one that imitates set_config, pg_reload_conf or
+// lo_export, and one in a language other than sql or plpgsql that no extension owns. Each is
+// removed, not excused: the SET clause dropped, the imitation renamed, the body rewritten in sql
+// or plpgsql.
 func TestOnlyTheEventsIDDefaultDrawsFromItsSequence(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
@@ -101,10 +126,14 @@ func TestOnlyTheEventsIDDefaultDrawsFromItsSequence(t *testing.T) {
 
 	if offences := readEventIDCatalogOffences(ctx, t, store.Pool); len(offences) > 0 {
 		t.Fatalf("the migrated schema lets an event id be drawn, or an event row be written, outside an "+
-			"insert into events:\n\t%s\nLet only events.id's default draw from events_id_seq, keep events a "+
-			"plain table with no child or partition, and define no function of a sequence function's name "+
-			"but Postgres's own: the safe horizon dates a writer by the RowExclusiveLock its insert takes on "+
-			"events (events/horizon.go).", strings.Join(offences, "\n\t"))
+			"insert into events, or holds a function the migration guard cannot have read:\n\t%s\nLet only "+
+			"events.id's default draw from events_id_seq, keep events a plain table with no child or "+
+			"partition, and define no function of a sequence function's, set_config's, pg_reload_conf's or "+
+			"lo_export's name or code but Postgres's own. Give no function a SET clause of "+
+			"standard_conforming_strings, backslash_quote or client_encoding, and write each function that "+
+			"no extension owns in sql or plpgsql: the safe horizon dates a writer by the RowExclusiveLock its "+
+			"insert takes on events (events/horizon.go), and the migration guard reads each body under "+
+			"PostgreSQL's default settings.", strings.Join(offences, "\n\t"))
 	}
 }
 

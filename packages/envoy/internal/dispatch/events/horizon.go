@@ -31,11 +31,16 @@
 // to every later statement, or it rolled back and g is a gap for good.
 //
 // Online event writers draw each event id through the insert's column default. The migrated
-// catalog has no other dependency on events_id_seq, no child or partition of events, and no
-// replacement of Postgres's sequence functions
-// (store.TestOnlyTheEventsIDDefaultDrawsFromItsSequence). Migration SQL is parsed for draws,
-// sequence/default changes, direct event-id writes that omit a column list or write id, tables
-// derived from events and unreadable dynamic SQL
+// catalog has no other dependency on events_id_seq, no child or partition of events, no
+// replacement of Postgres's sequence functions or of set_config, pg_reload_conf and lo_export, no
+// function whose SET clause changes how its body reads, and no function outside an extension in a
+// language other than sql or plpgsql (store.TestOnlyTheEventsIDDefaultDrawsFromItsSequence).
+// Migration SQL is parsed for draws, sequence/default changes, direct event-id writes that omit a
+// column list or write id, tables derived from events and unreadable dynamic SQL; and, since it is
+// read under PostgreSQL's default settings, for any change of a setting that decides how SQL text
+// reads, or of a setting no literal names (a computed set_config, a write of pg_settings or of
+// another catalog, COPY TO a server file, pg_reload_conf), COPY with PROGRAM, and an extension
+// other than btree_gin, pg_textsearch and vector
 // (store.TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault). Go statements must keep the same
 // writer invariant and id-draw rule. The Go insert guard (api.TestOnlyTheBrokerInsertsEvents)
 // counts INSERT spelling, not COPY or UPDATE; Go review also covers indirect writer forms

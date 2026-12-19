@@ -31,7 +31,7 @@ func migrationEventIDOffences(path, sql string) []string {
 		case eventidtest.SequenceFunctionNamed:
 			offences = append(offences, at+"names "+finding.Name+", where no call shows the sequence it draws from: "+finding.Statement)
 		case eventidtest.TextReadingSetting:
-			offences = append(offences, at+"names "+finding.Name+", a setting under which PostgreSQL reads SQL text otherwise than this guard: "+finding.Statement)
+			offences = append(offences, at+"may set a setting under which PostgreSQL reads SQL text otherwise than this guard ("+finding.Name+"): "+finding.Statement)
 		case eventidtest.SequenceAlter:
 			offences = append(offences, at+finding.Name+" of the events id sequence or default: "+finding.Statement)
 		case eventidtest.DynamicSQL:
@@ -72,7 +72,9 @@ func TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault(t *testing.T) {
 		t.Fatalf("a migration draws an event id or runs unreadable SQL:\n\t%s\n"+
 			"Let the insert's default draw every event id (events.Broker.Append): the safe horizon dates a "+
 			"writer by the RowExclusiveLock its insert takes before the default draws (events/horizon.go), "+
-			"and an id drawn any other way is held where the lock table cannot show it.", strings.Join(offences, "\n\t"))
+			"and an id drawn any other way is held where the lock table cannot show it. Change a setting only "+
+			"by its literal name, and never standard_conforming_strings, backslash_quote or client_encoding: "+
+			"this guard reads SQL text under PostgreSQL's default settings.", strings.Join(offences, "\n\t"))
 	}
 	t.Logf("read %d migration files", read)
 }
