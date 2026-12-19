@@ -36,8 +36,8 @@
 -- beforehand, a tie inserts into session_owners, and a tie re-keys a file's parties alone, a write
 -- that `for key share` does not wait on. Every writer takes the session lock before a file's row,
 -- store's owner row locks among them, so a placement that holds the lock and waits on a file's row
--- never waits on a writer that waits on the lock. The key-fill driver's repair pass (plan ledger
--- H96) is the backstop for a document's or an issue's move alone.
+-- never waits on a writer that waits on the lock. No route moves a document or an issue today; a
+-- route that adds one takes this lock pattern and its own re-key in the pull request that adds it.
 --
 -- dispatch_rekey_session_events runs both re-keys. Each trigger's argument names the column of the
 -- written row that holds the session's id. The triggers here fire on agent_sessions after a session's
