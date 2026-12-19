@@ -64,7 +64,7 @@ func landClientForApp(t *testing.T, slug string, handle http.HandlerFunc) *githu
 		}
 	}})
 	_, pem := githubtest.Key(t)
-	c, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.land", PEM: pem}, base)
+	c, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.land", PEM: pem}, base, ownTransport(t))
 	if err != nil {
 		t.Fatal(err)
 	}
