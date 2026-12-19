@@ -1,21 +1,21 @@
 {
-  "sha": "1d39054622c9b9df404205f0374e5a843037f40b",
-  "url": "https://api.github.com/repos/cybermonklabs/legion/git/trees/1d39054622c9b9df404205f0374e5a843037f40b",
+  "sha": "f0564188f6926925c9068e5745cfd469c88bb144",
+  "url": "https://api.github.com/repos/cybermonklabs/legion/git/trees/f0564188f6926925c9068e5745cfd469c88bb144",
   "tree": [
     {
       "path": "architecture",
       "mode": "040000",
       "type": "tree",
-      "sha": "b9cd6903a520339d15d2da9ebd32067d3ff943fd",
-      "url": "https://api.github.com/repos/cybermonklabs/legion/git/trees/b9cd6903a520339d15d2da9ebd32067d3ff943fd"
+      "sha": "d1b3ab50a6843b13983b454ca1be358182cd4b96",
+      "url": "https://api.github.com/repos/cybermonklabs/legion/git/trees/d1b3ab50a6843b13983b454ca1be358182cd4b96"
     },
     {
       "path": "ci-checks.yaml",
       "mode": "100644",
       "type": "blob",
-      "sha": "f374666f63ddb42c107ab04f42ece6f328d37ad0",
-      "size": 132,
-      "url": "https://api.github.com/repos/cybermonklabs/legion/git/blobs/f374666f63ddb42c107ab04f42ece6f328d37ad0"
+      "sha": "b7d271c7a75e98d7bf4fbb1b31b7ea0ff6768447",
+      "size": 88,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/git/blobs/b7d271c7a75e98d7bf4fbb1b31b7ea0ff6768447"
     }
   ],
   "truncated": false

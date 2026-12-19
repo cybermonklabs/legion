@@ -1116,9 +1116,9 @@ func TestAHeldOlderDefaultBranchReadNeverReplacesANewerOne(t *testing.T) {
 
 // dispatchListingCommit is the commit of cybermonklabs/legion whose .dispatch listing
 // testdata/dispatch-tree.json holds, captured with
-// `gh api 'repos/cybermonklabs/legion/git/trees/9414e66675b8aed9ce7e3dd48e8b834ba04db6bd:.dispatch'`:
+// `gh api 'repos/cybermonklabs/legion/git/trees/356ddbc14ba7eba9e32677044dfd9ece1dbf700b:.dispatch'`:
 // a commit that holds .dispatch/ci-checks.yaml.
-const dispatchListingCommit = "9414e66675b8aed9ce7e3dd48e8b834ba04db6bd"
+const dispatchListingCommit = "356ddbc14ba7eba9e32677044dfd9ece1dbf700b"
 
 // GitHub's own listing of .dispatch, served as GitHub answered it, passes the importer's keep rule
 // (isDispatchEntry) with the architecture subtree, whose id is the id of that commit's
@@ -1155,8 +1155,8 @@ func TestGitHubsDispatchListingNamesTheArchitectureSubtreeAndTheMap(t *testing.T
 		got = append(got, entry{name: file.Name, sha: file.SHA, size: file.Size})
 	}
 	want := []entry{
-		{name: archSubdirName, sha: "b9cd6903a520339d15d2da9ebd32067d3ff943fd"},
-		{name: cichecks.FileName, sha: "f374666f63ddb42c107ab04f42ece6f328d37ad0", size: 132},
+		{name: archSubdirName, sha: "d1b3ab50a6843b13983b454ca1be358182cd4b96"},
+		{name: cichecks.FileName, sha: "b7d271c7a75e98d7bf4fbb1b31b7ea0ff6768447", size: 88},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the .dispatch listing kept %+v, want %+v", got, want)
