@@ -1,7 +1,7 @@
 # The preview's serving pod (README.md, "Serve"): it restores the tree one build-job.yaml run
 # archived, checks the archive's SHA-256, and runs packages/dispatch/preview/serve-pod.sh from it.
-# It installs and builds nothing. serve.sh fills each @NAME@, dry-runs it on the server and
-# creates it on the MultiKueue manager. @AUTHKEY@ is a one-use, pre-authorized, ephemeral
+# It installs and builds nothing. serve.sh fills each name between at signs, dry-runs it on the
+# server and creates it on the MultiKueue manager. AUTHKEY is a one-use, pre-authorized, ephemeral
 # Tailscale key that serve.sh mints for this Job and revokes once the node has joined.
 apiVersion: batch/v1
 kind: Job
@@ -34,7 +34,7 @@ spec:
       automountServiceAccountToken: false
       activeDeadlineSeconds: 21600
       terminationGracePeriodSeconds: 30
-      securityContext: {runAsUser: 1001, runAsGroup: 1001, fsGroup: 1001}
+      securityContext: {runAsNonRoot: true, runAsUser: 1001, runAsGroup: 1001, fsGroup: 1001, seccompProfile: {type: RuntimeDefault}}
       # On demand: a person reviews on this pod for hours, and a Spot reclaim would end the review.
       nodeSelector:
         cloud.google.com/compute-class: build-nosandbox
@@ -75,6 +75,7 @@ spec:
           echo "PREVIEW-RESTORED commit=$COMMIT object=$ARCHIVE_OBJECT generation=$ARCHIVE_GENERATION at=$(date -u +%FT%TZ)"
           exec bash /work/legion/packages/dispatch/preview/serve-pod.sh
         volumeMounts: [{name: work, mountPath: /work}]
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
         resources:
           requests: {cpu: "2", memory: 4Gi, ephemeral-storage: 2Gi}
           limits: {cpu: "2", memory: 4Gi, ephemeral-storage: 2Gi}
