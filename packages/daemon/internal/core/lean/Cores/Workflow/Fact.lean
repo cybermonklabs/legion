@@ -686,14 +686,14 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   another issue's branch (`engine_phase_start.go:151-170`, `steps.go:563-575`). Go rewrites the running steps in the
   same write (`moveTask`, `workflow/line.go:559-563`). The joined head of a task that implements nothing it keeps, or
   writes as the head its pass records (`SetJoinedHeads` beside `SetPassedHead`, `engine_transition.go:150-158`, never
-  empty, `record/attestations.go:248`). **Named gap (kind G): no move of a task out of its join wait.** Its trigger is
-  the owner's sign-off of a task whose acceptance is its first step, before its join (ClassifyJoinWait 2026-12-19,
-  `origin/infra-6532/classify-join-wait` 949fac16, trigger (1)): unreachable today, `acceptedRoleOn` fails it
-  (`engine_acceptance.go:327-333`, `:329-330`), reachable on a plan that does not attest once LEGION's sign-off change
-  a83289d2 lands, where the move leaves the joined head empty. LEGION ruled 11:10:53Z: `signOffRefusal` refuses a
-  sign-off while the task waits for the join of its needs, writing no sign-off mark; this premise goes by its theorem
-  when that change merges. The review handler's triggers are `reviewHandler`'s. The route showing the old move breaks
-  `JoinedHeadKept` is `JoinedHead.joinWaitMove_breaks` (`ProgressJoinedHead.lean`). -/
+  empty, `record/attestations.go:248`). It moves no task that waits for its join (a Go guard): the one trigger of
+  Go's `transition` that reaches such a task (FactNext's `JoinWaitMove.md`; ClassifyJoinWait 2026-12-19,
+  `origin/infra-6532/classify-join-wait` 949fac16, trigger (1)) is the owner's sign-off, which `signOffRefusal`
+  refuses while the task waits for the join of its needs, writing no sign-off mark (LEGION 2026-12-19 11:10:53Z;
+  `infra-6532/signoff-joined-head` c262bfa7: `SignOffRules.join_wait_refused`, `sign_off_rule`; the sign-off the copy
+  moves stands with no wait, `signsOff_not_joining`). The review handler's triggers (2a), (2b) are `reviewHandler`'s.
+  The route showing the move out of a join wait breaks `JoinedHeadKept` is `JoinedHead.joinWaitMove_breaks`
+  (`ProgressJoinedHead.lean`). -/
   | engineMove (s : State) (i : Nat) (t : Task) (merger : Bool) (ra : List AgentOccupant) : i < s.tasks.length →
       t = { taskAt s i with «at» := t.«at», state := t.state, wait := t.wait, pass := t.pass,
                             passedHead := t.passedHead, joinedHead := t.joinedHead, joinUnqueued := false } →

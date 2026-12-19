@@ -6,15 +6,17 @@ import Cores.Workflow.ProgressHeads
 The owner's sign-off of a task that implements nothing, at the acceptance that is its last recording place, writes the
 task's joined head as its passed head (LEGION 2026-12-19 06:55:33Z, `SignOffRules.passHead_signOff`). That head must not
 be empty: `acceptance_releases` (`ProgressRelease.lean`) took it as a premise. `JoinedHeadKept s` gives it: on a plan
-that attests, a task that implements nothing, whose last step place is an acceptance (`LastAccept`), past place 0, has
-a joined head, or waits for its first join (its join wait, with no run of its own).
+that attests, a task that implements nothing, whose last step place is an acceptance (`LastAccept`), past place 0 and
+not ended, has a joined head, or waits for its first join (its join wait, with no run of its own) (`jg_of_kept`).
 
 The field holds because Go joins a task before it runs (`moveTask`, `workflow/line.go:532-546`, `joinsNeeds` `:617-619`;
 every task with no implementer has a need, `noImplementer`, `plan/validate_steps.go:99-108`), takes only a join answer
-that names a head (`requeueJoin`, `workflow/task_copy.go:100, 108-110`), and keeps or writes a non-empty joined head with
-a passed head (`engine_transition.go:150-158`). The copy's writes carry these as premises (`Fact.lean`, ProgressProof's
-ruling (B), 2026-12-19). Two moves out of a join wait remain named gaps of kind G (`EngineWrite.engineMove`,
-`EngineWrite.reviewHandler`): the routes below show what each would break.
+that names a head (`requeueJoin`, `workflow/task_copy.go:100, 108-110`), keeps or writes a non-empty joined head with
+a passed head (`engine_transition.go:150-158`), and moves no task out of its join wait but through the review handler
+(the sign-off refused while the task waits for its join, LEGION 11:10:53Z, `SignOffRules.join_wait_refused`). The
+copy's writes carry these as premises (`Fact.lean`, ProgressProof's ruling (B), 2026-12-19); each route below shows
+what its premise excludes. One move out of a join wait remains a named gap of kind G: the review handler's request for
+changes on a task waiting for its first join (`fj_moves`, SHARED; LEGION's fix of 11:30:16Z, FirstJoinRejoin).
 -/
 
 namespace Workflow
@@ -160,14 +162,12 @@ def stayedState : State := { moveWrite fjState 1 stayed false with runningAgents
 end Routes
 
 open Routes in
-/-- **Route of `engineMove`'s gap (`(taskAt s i).wait ≠ WaitJoin`).** Without the gap, `engineMove` takes `x` out of its
-first join wait where it stands (the move that stays, `EngineMoveAhead`'s first case): every other premise holds, and
-`x`, waiting for nothing with no joined head at its review, breaks `JG`. The owner's sign-off of an acceptance-first task
-before its join (ClassifyJoinWait's trigger (1)) is refused on a plan that attests by the head premises already: it moves
-past the acceptance, so the head the move keeps must be recorded (`HeadRecordedAt`), and the head it may write there is
-the joined head, empty; on a plan that does not attest `JG` asks nothing. Go's `transition` reaches a task that waits for
-its join only through that sign-off and the review handler (ClassifyJoinWait 2026-12-19), so the gap is a guard for
-every other trigger of the move. -/
+/-- **Route of `engineMove`'s join-wait guard (`(taskAt s i).wait ≠ WaitJoin`).** Without it, `engineMove` takes `x`
+out of its first join wait where it stands (the move that stays, `EngineMoveAhead`'s first case): every other premise
+holds, and `x`, waiting for nothing with no joined head at its review, breaks `JG`. The guard is Go's: the one trigger
+of `transition` that reaches a task waiting for its join is the owner's sign-off (ClassifyJoinWait 2026-12-19, trigger
+(1)), refused while the task waits for the join of its needs (LEGION 11:10:53Z; `SignOffRules.join_wait_refused`,
+`sign_off_rule`, c262bfa7); the review handler's triggers are `EngineWrite.reviewHandler`'s. -/
 theorem joinWaitMove_breaks :
     1 < fjState.tasks.length ∧
       stayed = { taskAt fjState 1 with «at» := stayed.«at», state := stayed.state, wait := stayed.wait,
