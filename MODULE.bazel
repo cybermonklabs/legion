@@ -959,6 +959,16 @@ source_manifest_archive(
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(go_work = "//:go.work")
 
+# The same SDK again, under a name of its own, for the worker image's Go layer
+# (packages/daemon/image/downloads), which ships its whole tree. A second tag, so the first keeps
+# the repository name every Go action reads its SDK from, and stays the default toolchain, since
+# from_file tags register in order.
+go_sdk.from_file(
+    name = "worker_go_sdk",
+    go_work = "//:go.work",
+)
+use_repo(go_sdk, "worker_go_sdk")
+
 # go vet's analyzers on each compile of a package of the modules go vet covers (bazel/go/vet.bzl,
 # VET_MODULES). Every other Go package, external ones included, is analyzed only for the facts
 # the vetted packages import, as go vet does with a package's dependencies.
