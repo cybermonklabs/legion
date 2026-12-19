@@ -100,7 +100,7 @@ type connWatch struct {
 // watchConnection reads the client's connection for a request about to go out on it, its reconnect
 // count, and that connection's life (lifeOf). The event channel is taken before the connection is
 // read, so an event between the two is seen. The life is taken only once the drain has taken every
-// report nats.go sent before the count was read (connLife.settle): nats.go reports a drop to the
+// report nats.go sent before the count was read (connLife.settled): nats.go reports a drop to the
 // drain's listener under its connection lock before it reconnects, and counts the reconnect under
 // that lock, so a drop whose reconnect the count has seen ends the life before the watch takes it,
 // and the request, which goes out on the connection that came back, keeps the life of that
@@ -118,8 +118,7 @@ func (c *Client) watchConnection() connWatch {
 	if watch.conn = c.Connection(); watch.conn != nil {
 		life := lifeOf(watch.conn)
 		watch.reconnects = watch.conn.Stats().Reconnects
-		life.settle()
-		watch.life = life.current()
+		watch.life = life.settled()
 	}
 	return watch
 }
