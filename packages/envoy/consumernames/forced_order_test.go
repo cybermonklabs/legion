@@ -119,6 +119,12 @@ func (r *protocolRig) heldConsumer(t *testing.T, name string, seqs []uint64) for
 // to be applied.
 const protocolLed = 60 * time.Second
 
+// preferredAnswersUnled bounds anEnsureWhoseHeldCandidateReadsAbsent's read of its held candidate
+// while every vote of the candidate's group is held: nats-server v2.15.4's preferred member of a
+// new group with no leader answers the consumer's info only until the group's node is
+// lostQuorumInterval old (jetstream_api.go:5729, raft.go:333), and no member answers it after.
+const preferredAnswersUnled = 10 * time.Second
+
 type pullReadiness struct {
 	Server   string
 	Leader   string
@@ -408,18 +414,32 @@ func anEnsureWhoseHeldCandidateReadsAbsent(t *testing.T, r *protocolRig, seqs []
 	const logical = "ses-unled"
 	names := r.live.names("p1")
 	held, fresh := "", ""
+	var votes []*testnats.Hold
 	names.cfg.Reserved = func(ctx context.Context, _ string, op Op) error {
 		if held == "" {
 			held = op.Candidate
 			return nil
 		}
 		fresh = op.Candidate
+		group := ""
 		for _, hold := range holds {
 			event := hold.Reached(t)
 			t.Logf("held %s", event)
 			if event.Consumer != held {
 				t.Fatalf("a hold parked the apply of %s, want the first candidate %s's on every member", event.Consumer, held)
 			}
+			if group == "" {
+				group = event.Group
+			}
+			if event.Group == "" || event.Group != group {
+				t.Fatalf("the apply of %s gives it the Raft group %q, want the one group %q on every member", held, event.Group, group)
+			}
+		}
+		// No member has made the held candidate's Raft group while its apply is parked, so these
+		// holds are armed before the group's first vote: one on each copy but the candidate's, which
+		// keeps the group from electing a leader until they are released.
+		for range holds[1:] {
+			votes = append(votes, r.Hooks.Hold(testnats.VoteRequest, testnats.RaftGroup(group)))
 		}
 		if _, err := r.live.js.Consumer(ctx, testStream, held); !errors.Is(err, jetstream.ErrConsumerNotFound) {
 			t.Fatalf("control: the info of the held candidate %s when %s was reserved = %v, want %v", held, fresh, err, jetstream.ErrConsumerNotFound)
@@ -427,6 +447,23 @@ func anEnsureWhoseHeldCandidateReadsAbsent(t *testing.T, r *protocolRig, seqs []
 		for _, hold := range holds {
 			hold.Release()
 		}
+		for _, vote := range votes {
+			t.Logf("held %s", vote.Reached(t))
+		}
+		// Control: the order run 50493234252 fell into, its test-arm64 leg 11 hung on. While the
+		// group has no leader its preferred member answers the held candidate's info
+		// (jsConsumerInfoRequest, nats-server v2.15.4 jetstream_api.go:5725-5741), and no member
+		// answers its delete (processClusterDeleteConsumer, jetstream_cluster.go:8279-8283).
+		answer, cancel := context.WithTimeout(ctx, preferredAnswersUnled)
+		defer cancel()
+		consumer, err := r.readConsumer(answer, testnats.NewReadLimit(), held)
+		if err != nil {
+			t.Fatalf("control: the info of the held candidate %s while its group's votes are held = %v, want an answer with no leader", held, err)
+		}
+		if info := consumer.CachedInfo(); led(r.live.conn, info) {
+			t.Fatalf("control: the held candidate %s answered led by %s while its group's votes are held, want no leader", held, info.Cluster.Leader)
+		}
+		t.Logf("control: the held candidate %s answered with no leader while its group's votes are held", held)
 		return nil
 	}
 	r.AwaitEveryCopyStored(t, r.live.conn, testStream)
