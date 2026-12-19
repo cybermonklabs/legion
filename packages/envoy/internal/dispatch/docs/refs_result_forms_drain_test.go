@@ -105,6 +105,8 @@ func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheResultFormsQu
 		"refs_decisions_forms_owed":      decisionsFormsOwedRows(t, database),
 		"refs_store_forms_owed":          storeFormsOwedRows(t, database),
 		"refs_result_forms_owed":         resultFormsOwedRows(t, database),
+		"refs_one_source_owed":           oneSourceOwedRows(t, database),
+		"refs_one_source_seed_owed":      oneSourceSeedOwedRows(t, database),
 		"refs_decisions_forms_seed_owed": decisionsFormsSeedOwedRows(t, database),
 	} {
 		if len(owed) != 0 {

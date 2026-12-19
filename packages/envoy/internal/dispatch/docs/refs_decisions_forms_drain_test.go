@@ -262,6 +262,8 @@ func TestTheBootstrapQueueRestoresTextStoredBeforeTheReleaseAndClearsTheLiveRowT
 		"refs_forms_owed":                formsOwedRows(t, database),
 		"refs_store_forms_owed":          storeFormsOwedRows(t, database),
 		"refs_result_forms_owed":         resultFormsOwedRows(t, database),
+		"refs_one_source_owed":           oneSourceOwedRows(t, database),
+		"refs_one_source_seed_owed":      oneSourceSeedOwedRows(t, database),
 		"refs_decisions_forms_owed":      decisionsFormsOwedRows(t, database),
 		"refs_decisions_forms_seed_owed": decisionsFormsSeedOwedRows(t, database),
 	} {
@@ -278,21 +280,47 @@ func TestTheBootstrapQueueRestoresTextStoredBeforeTheReleaseAndClearsTheLiveRowT
 // the last.
 func TestTheFormsDutyStopsReadingTheBootstrapQueueOnceItIsEmpty(t *testing.T) {
 	t.Parallel()
+	requireTheDutyStopsReadingABootstrapQueueOnceItIsEmpty(t, refs.RefsDecisionsFormsSeedOwed)
+}
+
+// bootstrapDrainOf is the one drain of drains over queue, which must be a one-shot drain.
+func bootstrapDrainOf(t *testing.T, drains []*formsDrain, queue refs.OwedQueue) *formsDrain {
+	t.Helper()
+	var found *formsDrain
+	for _, drain := range drains {
+		if drain.queue == queue {
+			if found != nil {
+				t.Fatalf("the duty drains %s twice", queue.Table())
+			}
+			found = drain
+		}
+	}
+	if found == nil || !found.oneShot {
+		t.Fatalf("the duty's drain of %s is %#v, want a one-shot drain of that bootstrap queue", queue.Table(), found)
+	}
+	return found
+}
+
+// requireTheDutyStopsReadingABootstrapQueueOnceItIsEmpty is
+// TestTheFormsDutyStopsReadingTheBootstrapQueueOnceItIsEmpty for the bootstrap queue queue, which
+// only its seed migration writes, run through the duty's own drains (newFormsDrains).
+func requireTheDutyStopsReadingABootstrapQueueOnceItIsEmpty(t *testing.T, queue refs.OwedQueue) {
+	t.Helper()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	oweGoneDocuments := func(count int) {
 		t.Helper()
 		if _, err := database.Pool.Exec(ctx, `
-			insert into refs_decisions_forms_seed_owed (kind, id) select 'artifact', gen_random_uuid() from generate_series(1, $1::int)
+			insert into `+queue.Table()+` (kind, id) select 'artifact', gen_random_uuid() from generate_series(1, $1::int)
 		`, count); err != nil {
-			t.Fatalf("owe the bootstrap queue %d gone documents: %v", count, err)
+			t.Fatalf("owe %s %d gone documents: %v", queue.Table(), count, err)
 		}
 	}
 	oweGoneDocuments(blockIndexDocumentBatch + 1)
 	drains := newFormsDrains()
-	seed := drains[len(drains)-1]
-	if seed.queue != refs.RefsDecisionsFormsSeedOwed || !seed.oneShot {
-		t.Fatalf("the duty's last drain is %#v, want the one-shot drain of the bootstrap queue", seed)
+	seed := bootstrapDrainOf(t, drains, queue)
+	if last := drains[len(drains)-1]; !last.oneShot {
+		t.Fatalf("the duty's last drain is %#v, want a one-shot drain of a bootstrap queue", last)
 	}
 
 	if wait := service.refsFormsTick(ctx, drains); wait != blockIndexStep || seed.done {
@@ -306,22 +334,23 @@ func TestTheFormsDutyStopsReadingTheBootstrapQueueOnceItIsEmpty(t *testing.T) {
 	if wait := service.refsFormsTick(ctx, drains); wait != BlockIndexReconcileInterval {
 		t.Fatalf("the tick asks to wait %v after the drain was done, want %v", wait, BlockIndexReconcileInterval)
 	}
-	if owed := decisionsFormsSeedOwedRows(t, database); len(owed) != 1 {
-		t.Fatalf("the bootstrap queue holds %v after a tick that should not read it, want the row written after the drain was done", owed)
+	if owed := owedRowsOf(t, database, queue.Table()); len(owed) != 1 {
+		t.Fatalf("%s holds %v after a tick that should not read it, want the row written after the drain was done", queue.Table(), owed)
 	}
 
 	failing := newFormsDrains()
-	failing[len(failing)-1].cursor = refs.Owed{Queue: refs.RefsDecisionsFormsSeedOwed, Kind: "artifact", ID: "not-a-uuid", EnqueuedAt: time.Now()}
-	if _, err := database.Pool.Exec(ctx, `delete from refs_decisions_forms_seed_owed`); err != nil {
-		t.Fatalf("empty the bootstrap queue: %v", err)
+	failed := bootstrapDrainOf(t, failing, queue)
+	failed.cursor = refs.Owed{Queue: queue, Kind: "artifact", ID: "not-a-uuid", EnqueuedAt: time.Now()}
+	if _, err := database.Pool.Exec(ctx, `delete from `+queue.Table()); err != nil {
+		t.Fatalf("empty %s: %v", queue.Table(), err)
 	}
 	service.refsFormsTick(ctx, failing)
-	if failing[len(failing)-1].done {
-		t.Fatal("a pass of the bootstrap queue that failed ended its drain, want it read again")
+	if failed.done {
+		t.Fatalf("a pass of %s that failed ended its drain, want it read again", queue.Table())
 	}
-	failing[len(failing)-1].cursor = refs.Owed{}
+	failed.cursor = refs.Owed{}
 	service.refsFormsTick(ctx, failing)
-	if !failing[len(failing)-1].done {
-		t.Fatal("a pass of the bootstrap queue that ran and found it empty did not end its drain")
+	if !failed.done {
+		t.Fatalf("a pass of %s that ran and found it empty did not end its drain", queue.Table())
 	}
 }

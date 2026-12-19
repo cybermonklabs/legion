@@ -3392,7 +3392,7 @@ A process that finds it held tries again
 Outside these classes, the document compaction sweep (lease `document-compaction`) runs every hour from a tick at start whether or not NATS is configured.
 The display tree fill (lease `text-tree-fill`, `texttreefill.Run`) runs every hour from a tick at start and holds its lease for a whole pass, which stores a tree for every stored text that has none at this build's display-parser version.
 The outbox's publish scan is woken, never periodic (`outbox.Run`), and settlement resumption runs every minute.
-The block index reconciliation (lease `block-index`) and the reference forms drain (lease `refs-forms-result`, `docs.Service.RunRefsFormsReconciliation`) each run every 30 s, or every 2 s while one of their batches is full.
+The block index reconciliation (lease `block-index`) and the reference forms drain (lease `refs-forms-one-source`, `docs.Service.RunRefsFormsReconciliation`) each run every 30 s, or every 2 s while one of their batches is full.
 The repair of closed and reopened issues' asks (lease `issue-ask-repair`, Database migrations below) runs every 10 minutes after its boot pass.
 The leased loops record their passes and periods in `duty_passes`.
 The per-feature listeners (the delivery live hub, the event stream relay and the events outbox) keep their own connections and keep-alive pings.
@@ -5304,7 +5304,7 @@ A complete index settles a source's row only after indexing the source's whole t
 When a physical document removal settles these queues, it does so after deleting the document's reference rows and before deleting the document's row.
 A write that leaves the source's blocks for later settles nothing of this queue: `rebuild-refs`' re-index of each source, and a document version with no rendering, leave the source owed until this release's own block index of it, which a process of the previous release may otherwise take and write without these forms.
 So only a delete by a build that does not settle the queue, or a write of this release that left the blocks to its block index, leaves a source owed.
-The server drains the queue itself, in a duty of its own (`docs.Service.RunRefsFormsReconciliation`, lease `refs-forms-result`, `packages/envoy/AGENTS.md`), so the edges of these forms in text stored before this release, or rewritten by the release before it, appear with no edit and no command run.
+The server drains the queue itself, in a duty of its own (`docs.Service.RunRefsFormsReconciliation`, lease `refs-forms-one-source`, `packages/envoy/AGENTS.md`), so the edges of these forms in text stored before this release, or rewritten by the release before it, appear with no edit and no command run.
 
 Migration `20261126040000_refs_decisions_forms_owed` creates `refs_decisions_forms_owed (kind, id, enqueued_at)`, the queue of text owed an index with the reading of an issue's Decisions page this release adds
 — `dispatch://CORE-45/decisions` and the page's own link, `/issues/CORE-45/decisions` on the deployment's origin, which both name the issue, whose decision nodes the page reads —
@@ -5353,7 +5353,7 @@ The one table it writes is `20261126040000`'s, which holds no row at deploy, and
 The duty that drains `refs_forms_owed` drains both queues too, one pass of each in a tick, the forms queue first, the live queue next and the bootstrap queue last, each with a cursor, a memo of the documents it found live ahead and a log line of its own (`queue=`);
 the tick waits 2 s when any pass was full and 30 s otherwise, and a pass that fails or is full never keeps another from running.
 Only the seed migration writes the bootstrap queue, so the first pass that runs without an error and leaves it empty ends its drain, which logs that once and reads the queue no more for the life of the process; a database whose seed found no text costs the duty that one read and count.
-Its lease is `refs-forms-result`, which no earlier build takes: the paragraph of the result forms queue's relay migration, `20261211023100_refs_forms_result_relay_trigger`, below says why.
+Its lease is `refs-forms-one-source`, which no earlier build takes: the paragraph of the one source queue's relay migration, `20261219031706_refs_forms_one_source_relay_trigger`, below says why.
 The duty reserves the one connection of the lease pool the forms drain holds (`refs forms` in `cmd/dispatch/startup_leases.go`), so the pool is no larger.
 During a roll a process of the release before still drains `refs_forms_owed` with the grammar it knows, so each row it takes is relayed here and indexed again by this build, which costs work and loses nothing.
 A row is re-indexed only while it holds the `enqueued_at` it was listed with, under the source's owner lock (`refs.StillOwed`, `docs.Service.indexOwedDocument`), so a write that lands between the listing and the lock leaves the row for the next pass.
@@ -5374,7 +5374,7 @@ This release clears the row in the statement that follows its delete from `refs_
 Where a physical document removal clears the store-forms queue, its delete shares the statement that clears the reference backoff and the relayed queues, adding no statement there either.
 The shared settlement order is described in [reference settlement](../../internal/dispatch/refs/refs.go) and [item indexing](../../internal/dispatch/refs/item_blocks.go).
 The duty that drains `refs_forms_owed` drains this queue too, one pass in each tick after the live queue of the Decisions page and before its bootstrap queue, with a cursor, a memo of the documents it found live ahead and a log line of its own (`queue=refs_store_forms_owed`), and it indexes each document with this build's own pass (`docs.drainFormsDocument`).
-The duty's current lease, `refs-forms-result`, differs from `refs-forms-decisions` and `refs-forms`, the leases of older builds that predate this store queue.
+The duty's current lease, `refs-forms-one-source`, differs from `refs-forms-decisions` and `refs-forms`, the leases of older builds that predate this store queue.
 A process of either older build serves a period of its own forms duty without draining this store queue.
 Under a shared name, this build's process would find that period served and skip its pass.
 So in a roll forward or back, the queue would wait while such a process kept serving each period first.
@@ -5400,12 +5400,40 @@ It inserts each deleted row into `refs_result_forms_owed` only while its source 
 `ON CONFLICT (kind, id) DO NOTHING` keeps an already-owed row's `enqueued_at`.
 This build clears its relayed row in the statement after the delete from `refs_forms_owed`, in the existing statement that clears the Decisions and store forms queues (`refs.queueSettleSourceOwed`, `ItemIndexing.queueRecordIndexed` and `refs.settleRelayedFormsStatement`); where a physical document removal clears those queues, it clears this one in the same statement.
 The statement order matters because the relay fires at the end of the first statement: a delete beside it in a common table expression would run before the relay.
-The duty drains this queue once per tick, after the store forms queue and before the Decisions page's bootstrap queue, indexing documents with this build's own pass (`docs.newFormsDrains`, `docs.drainFormsDocument`).
-Its lease is `refs-forms-result`: the release before uses `refs-forms-store` and drains the store queue but not this result queue, while older builds use `refs-forms-decisions` or `refs-forms` and leave more queues owed.
-Sharing a lease would let an earlier build serve the period without draining the result queue and make this build skip its pass (`docs.RefsFormsLease`, `duty.Exclusive`).
+The duty drains this queue once per tick, after the store forms queue and before the one source queue, indexing documents with this build's own pass (`docs.newFormsDrains`, `docs.drainFormsDocument`).
+The release that brought it ran the duty under `refs-forms-result`: the release before it used `refs-forms-store` and drained the store queue but not this result queue, while older builds use `refs-forms-decisions` or `refs-forms` and leave more queues owed.
+Sharing a lease would let an earlier build serve the period without draining the result queue and make this build skip its pass (`docs.RefsFormsLease`, `duty.Exclusive`); the one source queue's relay migration below gives the lease the duty takes now.
 After a rollback to the release before the relay keeps writing result-queue rows that build cannot clear, for a later build that drains them.
 `create trigger` takes `SHARE ROW EXCLUSIVE` on `refs_forms_owed`, alone in this migration's transaction, so it can wait for the table's writers and hold writes behind it until commit, under the runner's lock timeout.
 The migration rewrites no stored row.
+
+Migration `20261219031705_refs_one_source_owed` creates the two queues of text owed an index by the rule that gives each mention one source (INFRA-7366's R2): `refs_one_source_owed (kind, id, enqueued_at)`, the live queue, and `refs_one_source_seed_owed`, the bootstrap queue, each with the columns, the check and the primary key of `refs_result_forms_owed` and an ordered-drain index (`refs_one_source_owed_enqueued`, `refs_one_source_seed_owed_enqueued`).
+This release indexes a mention written inside an ask block once, under the document: an ask a document block holds indexes only its answer (`refs.AskIndexedText`), and a document reads no reference in the `selected` or `answer` value of an old ask opener (`refs.DocumentIndexed`).
+It indexes no key and no `#id` written bare in code (`text.Indexed`).
+The release before indexes both, so its index of a text writes an edge this release would not write.
+The queues are their own because the release before drains `refs_forms_owed` and every queue a delete from it relays into, and settles a source's row of each as soon as it has indexed the text by its own rule, so a write it makes during the roll leaves no row there for this release to find.
+It creates two tables and their indexes, touches no row and takes no existing table's lock, and the release before neither reads nor writes them.
+
+Migration `20261219031706_refs_forms_one_source_relay_trigger` creates the function `refs_one_source_relay` and attaches `refs_forms_owed_one_source_relay`, an `AFTER DELETE` statement trigger on `refs_forms_owed` with the deleted rows in `gone`, as `20261211023100` does.
+Every write of any build to a comment, an ask, an issue message or a document version owes `refs_forms_owed` its source (`20261117025901`-`20261117025904`), so the release before's settle of each text it writes during the roll is relayed here, where that release leaves it.
+It inserts each deleted row only while its source still exists, a message only while it has an issue, and `ON CONFLICT (kind, id) DO NOTHING` keeps an already-owed row's `enqueued_at`.
+This build clears its relayed row in the statement after the delete from `refs_forms_owed`, as the last delete of `refs.settleRelayedFormsStatement`, beside its clear of the bootstrap row; `refs.ForgetDocument` and `rebuild-refs`' orphan sweep clear both queues too.
+The duty drains the live queue once per tick, after the result forms queue, and the bootstrap queue last of all, after the Decisions page's, each indexing documents with this build's own pass (`docs.newFormsDrains`, `docs.drainFormsDocument`).
+Its lease is `refs-forms-one-source`, which no earlier build takes: the release before runs its forms duty under `refs-forms-result` and drains every queue but these two, and older builds use `refs-forms-store`, `refs-forms-decisions` or `refs-forms` and leave more queues owed.
+Under a shared lease a period that a process of an earlier build served would make this build skip its pass (`docs.RefsFormsLease`, `duty.Exclusive`), and beside such a process, in a roll forward or back, these queues would wait.
+After a rollback to the release before the relay keeps writing rows that build cannot clear, for a later build that drains them.
+`create trigger` takes `SHARE ROW EXCLUSIVE` on `refs_forms_owed`, alone in this migration's transaction, under the runner's lock timeout, and the migration rewrites no stored row.
+
+Migration `20261219031707_refs_one_source_seed` owes `refs_one_source_seed_owed` each text stored before this release whose edges the rule can change, so the stored edges converge with no command run:
+every ask a document block holds (`block_id`);
+every document whose latest markdown version holds `:::` and a `selected=` or an `answer=`, the two tests `refs.DocumentIndexed` makes before it scans any block;
+and every comment, ask, issue message and document whose text holds a code marker, a backtick, `~~~`, four spaces in a row or a tab (an ask's options and answer read as the JSON text of their columns, where a tab is written `\t`).
+Each test is a superset of the texts whose edges move, and the drain writes a text whose edges the rule leaves as they are as it was (`TestTheRefsOneSourceSeedOwesTheTextWhoseEdgesItsRuleCanChange`).
+It writes the bootstrap queue and no other table, in one `insert … select … on conflict do nothing`: a seed into the live queue would hold a row for every text it owes uncommitted until it commits and make every writer of the release before whose settle the relay copies there wait for it, and could deadlock with one (`40P01`), which the runner does not retry (`20261126040600`'s reason).
+It runs after the relay, so no write is between a seed that has read it and a relay that has not begun, and in a migration of its own, holding `ACCESS SHARE` on `asks`, `comments`, `messages` and `artifact_versions` and `ROW EXCLUSIVE` on the queue it writes.
+A source in both queues is indexed once: a complete index clears its row of each.
+Only the seed writes the bootstrap queue, so the duty's first pass that runs without an error and leaves it empty ends its drain for the life of the process.
+The convergence is held by `TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun`: edges stored by the rule before, owed through this migration's own text and the relay, come out of one tick of the duty with one edge and one backlink for a key a block ask's question cites, no edge for a key written bare in code, and the edges of an address written in a fenced block kept, and its controls show the old edges staying without the seed or without the relay.
 
 Migration `20261102110000_artifact_document_roles` gives `artifacts` a nullable `role`, `verification` for the document an issue holds as `verification.md` and `plan` for its `plan.md`, null for every other document.
 The upload route sets it from the slug when it creates the row and never changes it, as `is_primary` never changes, and the Verification and Plan tabs find their document by it rather than by reading names back.

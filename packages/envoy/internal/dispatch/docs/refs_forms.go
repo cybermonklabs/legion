@@ -12,17 +12,18 @@ import (
 )
 
 // RefsFormsLease names the lease one pass of the forms duty runs under
-// (RunRefsFormsReconciliation). The duty drains five queues: refs_forms_owed,
-// refs_decisions_forms_owed, refs_store_forms_owed, refs_result_forms_owed and
-// refs_decisions_forms_seed_owed. No earlier build takes this lease. The release before runs its
-// forms duty under refs-forms-store and drains every queue but refs_result_forms_owed. Older
-// builds can run under refs-forms-decisions or refs-forms and leave more of these queues owed.
-// Each settles refs_forms_owed, and the relays of that settle write work only this build finishes.
+// (RunRefsFormsReconciliation). The duty drains seven queues: refs_forms_owed,
+// refs_decisions_forms_owed, refs_store_forms_owed, refs_result_forms_owed,
+// refs_one_source_owed, refs_decisions_forms_seed_owed and refs_one_source_seed_owed. No earlier
+// build takes this lease. The release before runs its forms duty under refs-forms-result and
+// drains every queue but the two of the one source rule. Older builds can run under
+// refs-forms-store, refs-forms-decisions or refs-forms and leave more of these queues owed. Each
+// settles refs_forms_owed, and the relays of that settle write work only this build finishes.
 // Under a shared lease, a period a process of an earlier build served would skip this build's
 // pass (duty.Exclusive). Beside such a process, in a roll forward or back, the queues it does not
 // drain would then wait. A previous build can also hold the block index lease without draining
 // these queues.
-const RefsFormsLease = "refs-forms-result"
+const RefsFormsLease = "refs-forms-one-source"
 
 // RefsFormsTick is what one pass of the forms drain did (ReconcileRefsForms).
 type RefsFormsTick struct {
@@ -63,10 +64,17 @@ type RefsFormsTick struct {
 // every text already stored when the seed ran; the store forms queue, refs_store_forms_owed
 // (refs.RefsStoreFormsOwed, migrations 20261206140000-20261206140100), of every source an older build
 // indexed and settled without the addresses of a node the store names by its own id
-// (`dispatch://lens/<uuid>` and the forms beside it); and the result forms queue,
+// (`dispatch://lens/<uuid>` and the forms beside it); the result forms queue,
 // refs_result_forms_owed (refs.RefsResultFormsOwed, migrations 20261211023000-20261211023100), of
-// every source the release before indexed and settled without reading `dispatch://result/<uuid>`.
-// A row stays owed until a build that reads those forms has indexed that text itself.
+// every source an older build indexed and settled without reading `dispatch://result/<uuid>`; and
+// the two queues of the rule that gives each mention one source (migrations
+// 20261219031705-20261219031707): the live queue, refs_one_source_owed (refs.RefsOneSourceOwed),
+// of every source the release before this one indexed and settled reading a mention inside an ask
+// block under the ask as well as the document, a mention in an old ask opener's answer under the
+// document, or a key or a `#id` written bare in code as an edge, and the bootstrap queue,
+// refs_one_source_seed_owed (refs.RefsOneSourceSeedOwed), of every text already stored when the
+// seed ran whose edges that rule can change. A row stays owed until a build that reads those forms,
+// and that rule, has indexed that text itself.
 //
 // The live queue's drain indexes each document with this build's own pass at the version it
 // stands at (drainFormsDocument), so it also states the typed facts of a version the release
@@ -83,7 +91,7 @@ type RefsFormsTick struct {
 // then every blockIndexStep while a batch of any queue is full and every
 // BlockIndexReconcileInterval once none is, until ctx ends, as the block-index pass is paced
 // (duty.RunLeasedAfterEachPass). A tick is one pass of each queue, the forms queue first and the
-// bootstrap queue last, so a row the older release relays while the first pass runs is listed by
+// bootstrap queues last, so a row the older release relays while the first pass runs is listed by
 // the passes after it. Each queue keeps the block index's two pieces of state across its passes:
 // the keyset cursor each pass starts from, and the documents its passes found live ahead
 // (formsLiveAhead), apart from the others', since a cursor is a row of one queue's order. The
@@ -109,6 +117,7 @@ type formsDrain struct {
 	// oneShot says nothing writes the queue after its migration, so a pass that finds it empty is
 	// the last: done is then set, and the tick reads the queue no more.
 	// kept for one release: decisions-ref-repair
+	// kept for one release: one-source-ref-repair
 	oneShot bool
 	done    bool
 }
@@ -119,12 +128,16 @@ func newFormsDrain(queue refs.OwedQueue) *formsDrain {
 
 // newFormsDrains is the drains of the forms duty, in the order a tick runs them: the forms queue,
 // the live queue of the Decisions page's reading, the store forms queue, the result forms queue,
-// and the Decisions page's bootstrap queue, which only the seed migration writes and which the
-// duty stops reading once a pass finds it empty.
+// the live queue of the one source rule, and the two bootstrap queues, the Decisions page's and
+// the one source rule's, which only their seed migrations write and which the duty stops reading
+// once a pass finds each empty.
 func newFormsDrains() []*formsDrain {
 	// kept for one release: decisions-ref-repair
 	seed := newFormsDrain(refs.RefsDecisionsFormsSeedOwed)
 	seed.oneShot = true
+	// kept for one release: one-source-ref-repair
+	oneSourceSeed := newFormsDrain(refs.RefsOneSourceSeedOwed)
+	oneSourceSeed.oneShot = true
 	return []*formsDrain{
 		newFormsDrain(refs.RefsFormsOwed),
 		// kept for one release: decisions-ref-repair
@@ -133,8 +146,12 @@ func newFormsDrains() []*formsDrain {
 		newFormsDrain(refs.RefsStoreFormsOwed),
 		// kept for one release: result-forms-ref-repair
 		newFormsDrain(refs.RefsResultFormsOwed),
+		// kept for one release: one-source-ref-repair
+		newFormsDrain(refs.RefsOneSourceOwed),
 		// kept for one release: decisions-ref-repair
 		seed,
+		// kept for one release: one-source-ref-repair
+		oneSourceSeed,
 	}
 }
 
@@ -146,6 +163,7 @@ func (s *Service) refsFormsTick(ctx context.Context, drains []*formsDrain) time.
 	wait := BlockIndexReconcileInterval
 	for _, drain := range drains {
 		// kept for one release: decisions-ref-repair
+		// kept for one release: one-source-ref-repair
 		if drain.done {
 			continue
 		}
@@ -180,6 +198,7 @@ func (s *Service) formsDrainPass(ctx context.Context, drain *formsDrain) bool {
 	}
 	drain.cursor = tick.Cursor
 	// kept for one release: decisions-ref-repair
+	// kept for one release: one-source-ref-repair
 	if drain.oneShot && err == nil && tick.OwedTexts == 0 && !tick.Full {
 		drain.done = true
 		s.log().Info("dispatch: refs forms index found its bootstrap queue empty, which only its migration writes, and reads it no more",
@@ -189,7 +208,8 @@ func (s *Service) formsDrainPass(ctx context.Context, drain *formsDrain) bool {
 }
 
 // ReconcileRefsForms runs one pass over queue, refs.RefsFormsOwed, refs.RefsDecisionsFormsOwed,
-// refs.RefsStoreFormsOwed, refs.RefsResultFormsOwed or refs.RefsDecisionsFormsSeedOwed: it lists at
+// refs.RefsStoreFormsOwed, refs.RefsResultFormsOwed, refs.RefsOneSourceOwed,
+// refs.RefsDecisionsFormsSeedOwed or refs.RefsOneSourceSeedOwed: it lists at
 // most blockIndexItemBatch rows of it past after, in the queue's order, oldest first
 // (refs.ListOwedAfter), and drains each in a transaction of its own. A comment, an ask or an issue
 // message goes through refs.ReindexOwed, which re-indexes its text with this build's grammar and
@@ -365,8 +385,9 @@ func (drained formsDocumentDrain) count(tick *RefsFormsTick) {
 }
 
 // drainFormsDocument drains one `artifact` row of a forms queue (refs_forms_owed,
-// refs_decisions_forms_owed, refs_store_forms_owed, refs_result_forms_owed or
-// refs_decisions_forms_seed_owed), source, by indexing the document itself, at document's latest
+// refs_decisions_forms_owed, refs_store_forms_owed, refs_result_forms_owed, refs_one_source_owed,
+// refs_decisions_forms_seed_owed or refs_one_source_seed_owed), source, by indexing the document
+// itself, at document's latest
 // version (latestDocumentVersion), through the index the block index writes a document with
 // (indexOwedDocument, indexRenderedVersion): its own mentions, the mentions its blocks hold and the
 // excerpt each shows, read with this build's grammar and recorded by the record rule (refs.RecordExcerpts).
@@ -385,18 +406,19 @@ func (drained formsDocumentDrain) count(tick *RefsFormsTick) {
 // owed as the block index leaves it, for the settlement that writes its next version, and
 // remembered in liveAhead as the block index remembers one; a version an older build writes then
 // owes the row again (migration 20261117025904, and the relays of migrations 20261126040100,
-// 20261206140100 and 20261211023100 once that build settles it), and one this build writes indexes
+// 20261206140100, 20261211023100 and 20261219031706 once that build settles it), and one this
+// build writes indexes
 // the document and settles it.
 //
 // A document that is gone, or holds no markdown version, owes no text and is owed no block index:
 // its row is settled while it holds the enqueued_at it was listed with. An older build's removal
 // of a document deletes its edges, which owes the first queue the document (migration
-// 20261117025906), and its settle of that queue relays the row into the live Decisions, store forms
-// and result forms queues only while the document's own row stands, so a removal leaves at worst a
-// row this settles as gone.
+// 20261117025906), and its settle of that queue relays the row into the live Decisions, store
+// forms, result forms and one source queues only while the document's own row stands, so a
+// removal leaves at worst a row this settles as gone.
 //
 // So is a retired document (retired, artifact_retirements, read by latestDocumentVersion), counted
-// as gone, whatever its read would be, in whichever of the five queues its row stands, and
+// as gone, whatever its read would be, in whichever of the seven queues its row stands, and
 // whatever liveAhead remembers of it (ReconcileRefsForms reads the retirement before the memo): the
 // block index's owed-document pass leaves a retired document out and writes nothing for it
 // (owedDocuments, indexOwedDocument), so it is neither owed a block index here (oweDocumentIndex)
@@ -404,9 +426,9 @@ func (drained formsDocumentDrain) count(tick *RefsFormsTick) {
 // retired document that holds block rows or an indexed version, from its latest version, and
 // settles the window marker of one with neither, writing nothing else for it (windowDocument).
 // The settle of a refs_forms_owed row relays it into refs_decisions_forms_owed,
-// refs_store_forms_owed and refs_result_forms_owed, and the passes over those queues, which the
-// duty runs after this one in the same tick (refsFormsTick), settle the relayed rows here again,
-// and relay nothing. A retirement that commits after latestDocumentVersion's read
+// refs_store_forms_owed, refs_result_forms_owed and refs_one_source_owed, and the passes over
+// those queues, which the duty runs after this one in the same tick (refsFormsTick), settle the
+// relayed rows here again, and relay nothing. A retirement that commits after latestDocumentVersion's read
 // goes on to indexOwedDocument, whose check under the owner's lock writes nothing, so the row stays
 // owed for a later pass, which reads the retirement and settles it here; the debt
 // oweDocumentIndex marked on the document's row then stays, and no reader of the block index's

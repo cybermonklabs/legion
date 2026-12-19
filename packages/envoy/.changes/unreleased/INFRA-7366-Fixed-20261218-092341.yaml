@@ -1,5 +1,5 @@
 kind: Fixed
-body: 'A mention written inside a document''s ask block makes one reference edge and a backlink count of one, owned by the document: the ask itself indexes only its answer''s own words. A document version that still carries an ask''s answer in its opener (`selected=`, `answer=`) indexes no reference in those words, which are the ask''s. Run `dispatch rebuild-refs` after this release ships to bring the edges stored before it to the same shape.'
+body: 'A mention written inside a document''s ask block makes one reference edge and a backlink count of one, owned by the document: the ask itself indexes only its answer''s own words. A document version that still carries an ask''s answer in its opener (`selected=`, `answer=`) indexes no reference in those words, which are the ask''s. The server brings the edges stored before this release to the same shape by itself (`refs_one_source_seed_owed`).'
 time: 2026-12-18T09:23:41.229856048Z
 custom:
     Issue: INFRA-7366

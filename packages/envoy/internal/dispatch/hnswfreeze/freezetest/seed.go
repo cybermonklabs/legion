@@ -147,6 +147,7 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 			not exists(select from refs_forms_owed) and not exists(select from refs_decisions_forms_owed)
 			and not exists(select from refs_decisions_forms_seed_owed) and not exists(select from refs_store_forms_owed)
 			and not exists(select from refs_result_forms_owed)
+			and not exists(select from refs_one_source_owed) and not exists(select from refs_one_source_seed_owed)
 			and not exists(select from search_items_queue) and not exists(select from search_coverage_deltas),
 			exists(select from search_coverage_filled),
 			exists(select from text_tree_rebuild where version=$1 and done)`, pmdoc.DisplayTreeVersionNow()).Scan(&cursors, &queues, &coverage, &tree); err != nil {
