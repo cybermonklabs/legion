@@ -127,6 +127,7 @@ def main():
     args = parser.parse_args()
 
     groups_file = HERE / "test_groups.bzl"
+    build = (HERE / "BUILD.bazel").read_text()
     no_database = sorted(set(bzl_names(groups_file.read_text(), "NO_DATABASE", r"\n\]")))
     apart = set(no_database) | set(bzl_names(build, "DISPATCH_CLI", r"\]"))
     every = listed(args.list)
