@@ -87,8 +87,13 @@ Job's spec. The node carries `tag:ghost-wispr`. The tailnet policy lets members'
 22), dev boxes and routed pods (443) and another subnet, the call pools' (443), reach that tag.
 `preview-proxy.ts` answers only a member's own device, which `tailscale serve` names in
 `Tailscale-User-Login`, and refuses every other request 403 `MEMBER_DEVICE_ONLY`, since the dev
-sign-in takes any login. A tag of the preview's own needs a change of the tailnet policy in
-theorem-labs/agent-infra's `root/`.
+sign-in takes any login. Tailscale documents both halves of that header
+([Tailscale Serve, "Identity headers"](https://tailscale.com/kb/1312/serve)): Serve removes the
+header from an incoming request, so a client cannot send its own, and does not fill it for
+traffic from a tagged device, so a `tag:devbox` box, a routed pod and the call pools never carry
+it. A machine a member signed in as themselves, untagged, is that member's own device and passes.
+`e2e/__tests__/preview-proxy.test.ts` holds the proxy's half. A tag of the preview's own needs a
+change of the tailnet policy in theorem-labs/agent-infra's `root/`.
 
 The copy reaches the harness by `kubectl port-forward` to local port 8766, past the proxy: the
 server answers only its own `Host`, `127.0.0.1:8766`, so any other local port is answered 421
