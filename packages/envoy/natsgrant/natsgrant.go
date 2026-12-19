@@ -703,6 +703,7 @@ func DispatchDurables() []string {
 // has the deployment's grant and is outside this rule.
 func Dispatch(machineID string) Permissions {
 	listener := publishing(listenerGrant(machineID), dispatchLane, ciLane)
+	listener = publishing(listener, githubLane)
 	publish := listener.Publish
 	for _, durable := range DispatchDurables() {
 		publish = append(publish,
