@@ -16,18 +16,21 @@ import (
 //   - GitHub's lane: the user of the listener that receives GitHub's webhook (WebhookListener,
 //     WebhookListenerHost). That listener's webhook route and its CI summary loop publish every
 //     GitHub event. The Legion daemon applies a merge and a deciding review from an event there.
-//   - The CI lane (contracts.CITopicPrefix): the same user. That listener's webhook route
-//     publishes each workflow_job and workflow_run delivery there, and the CI events stream
-//     (topology.CIEventsStream) stores it.
+//   - The CI lane (contracts.CITopicPrefix): the same user, and Dispatch's on each repository's
+//     repair subject. That listener's webhook route publishes each workflow_job, workflow_run and
+//     check_run delivery there; Dispatch publishes its repair and backfill answers on
+//     notifications.ci.<owner>.<repo>.repair (contracts.GithubCIRepair, internal/dispatch/lanerepair);
+//     the CI events stream (topology.CIEventsStream) stores each.
 //
 // No other program publishes any of the three. A listener without GitHub's webhook publishes
 // neither GitHub's lane nor the CI lane, and Dispatch asks GitHub to send a missed delivery again
-// rather than publish it itself. So the deny refuses a direct publish on each lane by a session on
-// a host. A caller of a listener's /v1/messages/publish publishes with the listener's user, so the
-// deny covers that caller too, except on the listener whose user publishes that lane: the one
-// beside envoy-dispatch, which shares Dispatch's user, and the webhook listener. No grant can
-// refuse that caller there, so the publish route refuses a topic under each lane by name on every
-// listener, and publishes nothing (cmd/listener/api.go, publisherLanes).
+// rather than publish it on GitHub's lane itself. So the deny refuses a direct publish on each
+// lane by a session on a host. A caller of a listener's /v1/messages/publish publishes with the
+// listener's user, so the deny covers that caller too, except on the listener whose user publishes
+// that lane: the one beside envoy-dispatch, which shares Dispatch's user, and the webhook listener.
+// No grant can refuse that caller there, so the publish route refuses a topic under each lane by
+// name on every listener, and publishes nothing, and both routes refuse each source a publisher
+// alone writes (cmd/listener/publisher_lanes.go, publisherLanes and publisherSources).
 // The deny is in PublishDeny, so a hub's static user (packages/envoy/infra/core renders it) and a
 // connection the auth service admits (internal/cipher/natscallout encodes it) both carry it.
 //
@@ -54,8 +57,8 @@ const (
 // WebhookListener is the grant of the listener that receives GitHub's webhook (its ENVOY_WEBHOOKS
 // names github), as machine machineID: Listener as webhookListener changes it for the stores
 // topology declares. That listener's webhook route and CI summary loop publish every GitHub event,
-// and its webhook route each workflow_job and workflow_run delivery on the CI lane; no other
-// listener may. The set still denies Dispatch's lane. The auth service answers a service of the
+// and its webhook route each workflow_job, workflow_run and check_run delivery on the CI lane; no
+// other listener may. The set still denies Dispatch's lane. The auth service answers a service of the
 // kind webhook-listener with it (internal/cipher/natscallout).
 func WebhookListener(machineID string) Permissions {
 	return webhookListener(Listener(machineID), topology.Declared())

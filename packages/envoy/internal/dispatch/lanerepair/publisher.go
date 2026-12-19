@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,10 +31,11 @@ var publishWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second
 
 // Read reads o once, its calls to GitHub counted under callerKind (githubrate.WithCaller): it
 // mints o's repository's installation token, reads the CI events stream's last sequence and epoch
-// as the read's boundary, reads o with Readers[o.Kind], and removes output.text from each check
-// run it answers. It publishes nothing. A token GitHub refused to mint answers one Answer of phase
-// contracts.RepairPhaseToken with GitHub's status and no body. An error is a read with no answer
-// to publish: no reader for o's kind, the stream's info unread, or no answer from GitHub.
+// as the read's boundary, and reads o with Readers[o.Kind]. It publishes nothing, and keeps each
+// answer as GitHub gave it: Publish removes a check run's output.text when it publishes it. A
+// token GitHub refused to mint answers one Answer of phase contracts.RepairPhaseToken with
+// GitHub's status and no body. An error is a read with no answer to publish: no reader for o's
+// kind, the stream's info unread, or no answer from GitHub.
 func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read, error) {
 	reader, ok := p.Readers[o.Kind]
 	if !ok {
@@ -62,18 +64,25 @@ func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read
 	if err != nil {
 		return Read{}, err
 	}
+	r.Answers = answers
+	return r, nil
+}
+
+// withoutCheckRunText removes output.text from each check run of answers that carries a body
+// (withoutOutputText), in place: no reader of the record keeps it (plan D8), and without it an
+// answer fits the hub's payload. An answer that is no JSON object is an error, which names repo.
+func withoutCheckRunText(answers []Answer, repo string) error {
 	for i := range answers {
 		if answers[i].Kind != contracts.GithubCheckRun || len(answers[i].Body) == 0 {
 			continue
 		}
 		body, err := withoutOutputText(answers[i].Body)
 		if err != nil {
-			return Read{}, fmt.Errorf("lanerepair: check run %d of %s: %w", answers[i].ID, o.Repo, err)
+			return fmt.Errorf("lanerepair: check run %d of %s: %w", answers[i].ID, repo, err)
 		}
 		answers[i].Body = body
 	}
-	r.Answers = answers
-	return r, nil
+	return nil
 }
 
 // mintStatus is the HTTP status GitHub answered a token mint it refused with, and false where the
@@ -119,8 +128,13 @@ func (p *Publisher) Repair(ctx context.Context, o Object, f Fields, callerKind s
 
 // Publish is PublishRead's publish on subject, for a caller that fills r itself: the backfill,
 // with the boundary and epoch it read when it started a head, its read time and its answers, so its
-// contracts.RepairColdStart answers carry an ordinary read's members.
+// contracts.RepairColdStart answers carry an ordinary read's members. Every check run it publishes
+// is without output.text (withoutCheckRunText), whoever read it; r itself is left as it was.
 func (p *Publisher) Publish(ctx context.Context, subject string, r Read, f Fields) ([]bus.StoredAck, error) {
+	r.Answers = slices.Clone(r.Answers)
+	if err := withoutCheckRunText(r.Answers, r.Object.Repo); err != nil {
+		return nil, err
+	}
 	inputs := r.inputs(f, newID())
 	acks := make([]bus.StoredAck, len(inputs))
 	next := 0

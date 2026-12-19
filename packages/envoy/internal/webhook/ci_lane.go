@@ -33,10 +33,10 @@ type githubOptions struct {
 
 // WithCILane has GitHubHandler publish each CI-lane delivery, workflow_job, workflow_run or
 // check_run, of every action, on lane, the CI lane, and count each in counted by its event, its
-// action and its result (ciLaneStored and the other results below). A workflow_job or a
-// workflow_run is published after the GitHub lane's publish; a check_run after the CI record folds
-// it, the publish tried ciLaneFoldedTries times. A nil lane leaves the route as it is without the
-// option.
+// action and its result (ciLaneStored and the other results below). A check_run the CI record takes
+// (one that names a pull request) is published after the record folds it; every other delivery,
+// a check_run that names no pull request among them, after the GitHub lane's publish. A check_run's
+// publish is tried ciLaneFoldedTries times. A nil lane leaves the route as it is without the option.
 func WithCILane(lane CILane, counted *metrics.Counter) GitHubOption {
 	return func(o *githubOptions) {
 		o.ciLane = lane
@@ -98,9 +98,10 @@ const ciLaneFoldedTries = 3
 // before its third.
 var ciLanePause = 250 * time.Millisecond
 
-// ciLaneFolded reports whether the route folds a delivery of event into the CI record before its
-// CI-lane publish: check_run. A workflow_job or a workflow_run is published once, after the GitHub
-// lane's publish, as before.
+// ciLaneFolded reports whether the route tries a CI-lane publish of event ciLaneFoldedTries times:
+// check_run, which the CI record folds before the publish when the run names a pull request, so a
+// 503 would only fold it again. A check_run that names none is published after the GitHub lane's
+// publish, as a workflow_job or a workflow_run is, and tried the same three times.
 func ciLaneFolded(event string) bool { return event == contracts.GithubCheckRun }
 
 // publishCILane takes a CI-lane delivery of event, workflow_job, workflow_run or check_run, of any
