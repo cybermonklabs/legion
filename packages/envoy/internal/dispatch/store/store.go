@@ -215,7 +215,7 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 // its startup message (applySessionSettings): every pool PoolConfig configures, Open's shared pool
 // among them, and so every pool Pool.separate copies from its configuration and every connection
 // opened from Pool.Config (the server process registry's pool, the migration runner's lock watch,
-// the test helpers' pools), and every connection opened from ConnConfig (CheckVersions,
+// the test helpers' pools), and every connection opened from ConnConfig (migrationversions.CheckVersions,
 // the measurements of benchtime, the reads of horizontest.Dialed). Sent at startup, a setting is
 // the session's default rather than a SET: `discard all` (pgmigrate.ResetSession) and `reset all`
 // keep it, and it replaces whatever the connection string sets for the same name.
@@ -257,7 +257,7 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 
 // ConnConfig is the configuration of one connection of its own on the Dispatch database
 // databaseURL names, carrying sessionSettings as every connection of a PoolConfig pool does: for a
-// connection that is not opened from a Store's Pool.Config, as CheckVersions' is.
+// connection that is not opened from a Store's Pool.Config, as migrationversions.CheckVersions' is.
 func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {

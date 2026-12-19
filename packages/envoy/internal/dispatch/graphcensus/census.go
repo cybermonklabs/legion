@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/migrationversions"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -380,7 +381,7 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 // storeAbsence says why the database tx reads is no store this build can census, "" where it is
 // one. Every read of a kind is written against the schema this build's migrations leave, so the
 // census reads the store only over a database that records every migration this binary embeds
-// (store.UnappliedMigrations): the release before this one, or its parent's, may hold a store of
+// (migrationversions.UnappliedMigrations): the release before this one, or its parent's, may hold a store of
 // its own - graph_nodes and the rest - without the tables and columns a later migration adds, and
 // a census taken there before the rollout migrates it would fail at the first statement that names
 // one. graph_nodes missing is said first, since then no store exists at all.
@@ -392,7 +393,7 @@ func storeAbsence(ctx context.Context, tx pgx.Tx) (string, error) {
 	if missing {
 		return "graph_nodes does not exist", nil
 	}
-	unapplied, err := store.UnappliedMigrations(ctx, tx)
+	unapplied, err := migrationversions.UnappliedMigrations(ctx, storeVersions(), tx)
 	if err != nil {
 		return "", fmt.Errorf("read which of this build's migrations the database has applied: %w", err)
 	}
@@ -403,6 +404,15 @@ func storeAbsence(ctx context.Context, tx pgx.Tx) (string, error) {
 		return fmt.Sprintf("this build's migration %d is not applied", unapplied[0]), nil
 	default:
 		return fmt.Sprintf("this build's migration %d is not applied, nor %d after it", unapplied[0], len(unapplied)-1), nil
+	}
+}
+
+func storeVersions() migrationversions.Schema {
+	return migrationversions.Schema{
+		Migrations:   store.Migrations(),
+		VersionTable: store.VersionTable,
+		DSNSetting:   store.DSNSetting,
+		ConnConfig:   store.ConnConfig,
 	}
 }
 

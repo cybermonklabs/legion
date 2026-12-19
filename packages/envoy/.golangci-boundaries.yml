@@ -1346,6 +1346,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/migrationversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/peoplestore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/projectowners$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
@@ -1559,6 +1560,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
             - github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest$
             - github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay$
+            - github.com/sjawhar/envoy/internal/dispatch/store/migrationversions$
             - github.com/sjawhar/envoy/internal/dispatch/store/peoplestore$
             - github.com/sjawhar/envoy/internal/dispatch/store/projectowners$
             - github.com/sjawhar/envoy/internal/dispatch/store/storetest$
@@ -1735,6 +1737,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/migrationversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/peoplestore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/projectowners$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
@@ -1960,6 +1963,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/migrationversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/peoplestore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/projectowners$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
@@ -2013,6 +2017,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/store/dpopreplay/**.go'
             - '**/packages/envoy/internal/dispatch/store/peoplestore/**.go'
             - '**/packages/envoy/internal/dispatch/store/projectowners/**.go'
+            - '**/packages/envoy/internal/dispatch/store/migrationversions/**.go'
             - '**/packages/envoy/internal/dispatch/store/migrations/**.go'
             - '**/packages/envoy/internal/dispatch/asof/**.go'
             - '**/packages/envoy/poolguard/**.go'
@@ -2568,6 +2573,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/store/dpopreplay/**.go'
             - '**/packages/envoy/internal/dispatch/store/peoplestore/**.go'
             - '**/packages/envoy/internal/dispatch/store/projectowners/**.go'
+            - '**/packages/envoy/internal/dispatch/store/migrationversions/**.go'
             - '**/packages/envoy/internal/dispatch/store/migrations/**.go'
             - '**/packages/envoy/internal/dispatch/asof/**.go'
             - '**/packages/envoy/poolguard/**.go'
@@ -2736,6 +2742,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/store/dpopreplay/**.go'
             - '**/packages/envoy/internal/dispatch/store/peoplestore/**.go'
             - '**/packages/envoy/internal/dispatch/store/projectowners/**.go'
+            - '**/packages/envoy/internal/dispatch/store/migrationversions/**.go'
             - '**/packages/envoy/internal/dispatch/store/migrations/**.go'
             - '**/packages/envoy/internal/dispatch/asof/**.go'
             - '**/packages/envoy/poolguard/**.go'

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/migrationversions"
 )
 
 // census is `envoy-dispatch census --store`, reading DATABASE_URL and writing nothing:
@@ -110,7 +111,7 @@ func storeCensus(ctx context.Context, databaseURL string, sizing, verbose bool, 
 
 // versions is `envoy-dispatch versions`: what schema_migrations, on the database DATABASE_URL
 // names, records of each version against the migrations this binary embeds, and what this
-// binary's next boot would do with each row (store.CheckVersions), written to out. It reads in a
+// binary's next boot would do with each row (migrationversions.CheckVersions), written to out. It reads in a
 // read-only transaction and migrates nothing, so a deployment runs it, as a one-off task of the
 // image it means to roll out, before it rolls the service. Exit 0 when every recorded version has
 // a file of this image and the next boot refuses none, 1 when one has no file, a row would be
@@ -120,7 +121,7 @@ func versions(ctx context.Context, databaseURL string, out, errOut io.Writer) in
 		fmt.Fprintln(errOut, "versions: DATABASE_URL is required")
 		return 2
 	}
-	check, err := store.CheckVersions(ctx, databaseURL)
+	check, err := migrationversions.CheckVersions(ctx, storeVersions(), databaseURL)
 	if err != nil {
 		fmt.Fprintf(errOut, "versions: %v\n", err)
 		return 2
@@ -130,6 +131,15 @@ func versions(ctx context.Context, databaseURL string, out, errOut io.Writer) in
 		return 1
 	}
 	return 0
+}
+
+func storeVersions() migrationversions.Schema {
+	return migrationversions.Schema{
+		Migrations:   store.Migrations(),
+		VersionTable: store.VersionTable,
+		DSNSetting:   store.DSNSetting,
+		ConnConfig:   store.ConnConfig,
+	}
 }
 
 // readDecisionsCensus reads what the decisions step's third phase still owes
