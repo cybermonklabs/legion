@@ -66,7 +66,7 @@ The root `go.work` uses `./tools` beside the daemon and Envoy modules, so the im
 The go-modules stage copies `tools/go.mod` and `tools/go.sum` and drops only `./packages/envoy/infra` from its copy of `go.work`.
 Its one `go mod download` then serves `legion-carry` too, before the stage removes the version lists and the checksum database cache.
 On 2026-12-09 every requirement of `tools/go.mod` was also a requirement of `packages/daemon/go.mod` or `packages/envoy/go.mod` at the same version, so the tools module added no module to that download.
-`.github/scripts/check-go-work-sum.sh` holds the root `go.work.sum` and each used module's `go.sum` to what a download in the root workspace needs, and each module's `go.mod` to the workspace's resolution.
+`.github/scripts/check-go-work-sum.sh` holds the root `go.work.sum` and each used module's `go.sum` to what a download needs in the root workspace and in this stage's workspace (the root `go.work` less each module that the `go work edit -dropuse` flags in this stage's RUN lines drop, which the check reads from the Dockerfile), and each module's `go.mod` to the root workspace's resolution.
 The go-notices stage reads the carry's licenses in `/src/tools` under the same `go.work`, and the go stage builds it there with `CGO_ENABLED=0`.
 
 The go-source stage copies only `tools/moves/cmd` and `tools/moves/internal` from tools.

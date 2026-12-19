@@ -2140,20 +2140,48 @@ steps:
       AGENT_SECRETS_MACHINE_AUDIENCE: <the broker's BROKER_EXCHANGE_GITHUB_AUDIENCE>
 ```
 
+`dispatch read`, `search`, `artifact`, `doc-edit` and `whoami` also run where no host is found
+(`commandHost`), as `dispatch api` does: the command table marks each `hostless`
+(`DispatchCommand.hostless`, `dispatch-commands/table.ts`), and `dispatch --help` names them.
+A program a systemd timer starts runs them so, on a device login of its own
+(`dispatch login --device`, then `AGENT_SECRETS_MACHINE_IDENTITY=device-login`) or any other
+credential above. Each reads Dispatch from the environment alone and no envoy.json
+(`unhostedDispatch`), and acts as the session `DISPATCH_SESSION_ID` names, which a broker trade
+names too; its writes name that session and no host. `dispatch artifact` and `dispatch doc-edit` write,
+and Dispatch refuses a write whose actor names another session than the credential proves
+(`ACTOR_SESSION_MISMATCH`), so where `DISPATCH_SESSION_ID` is unset, or blank as Go's `TrimSpace`
+reads it, each exits 2 before anything is sent, its dry run too:
+`dispatch <command> was not called: DISPATCH_SESSION_ID names no session. …`. Each
+runs every check of its own as it does under a host: `dispatch artifact` refuses an upload under a
+name its owner holds, and `dispatch whoami` refuses a call that names no session. With no Dispatch
+or no credential set, each exits 2 with `dispatch <command> was not called: no Dispatch is set; …`,
+naming those variables and not the host. It keeps no session's state: no ledger line, no memory of
+an ask it followed, and no file. With no host the output is never cut, so
+no long output is written to a file, and a result that shows pictures writes none of them: in place
+of their `- picture:` lines, one line says how many are not written to a file, and the result's
+`Pictures:` section names each one's address. As for `dispatch api`, only a refusal made before a
+credential is resolved goes to the ledger of the session the environment names: a usage error the
+flags or the missing credential make. A refusal made after it goes to none, the same in a call and
+in its dry run: the call's own check of its arguments, its dry run's question to Dispatch, and
+Dispatch's refusals.
+Every other command refuses to run with no host, with the usage error below.
+
 `runDispatchCli` (`dispatch-cli.ts`) runs one call per process, or for `dispatch proxy` one proxy
 for the life of its command. The rest of this paragraph is not about `dispatch login` (above),
 which reads no host, no session and no envoy.json. The host plugin sets `DISPATCH_HOST` (`omp` or
 `claude`) and the session's id (`CLAUDE_CODE_SESSION_ID` under Claude Code, where claude-envoy's
 QA override `ENVOY_SESSION_ID` wins as it does on the
 session's claim; `DISPATCH_SESSION_ID` elsewhere); with either missing the command exits 2
-naming it, and an empty variable counts as unset. `DISPATCH_SESSION_TITLE`, or the session
+naming it, unless it also runs with no host (above), and an empty variable counts as unset.
+`DISPATCH_SESSION_TITLE`, or the session
 directory's `title` file, names the session on what it writes. It resolves Dispatch from the
 envoy.json its session's plugin chose (above): with Dispatch off it prints `dispatch: <notice>` for
 nothing configuring it or a file turning it off, and `dispatch: dispatch config: <error>` for what
 could not be read or used, each exiting 2. `DISPATCH_HOST` unset with
 `CLAUDE_CODE_CHILD_SESSION=1` is host `claude`. stdout carries what
 the model reads: the result, one `- picture: <path>` line per image (written under the session
-directory), the follow notice the first time a call follows an ask, and every refusal. It exits 0
+directory; with no host, the line above in their place), the follow notice the first time a call
+follows an ask, and every refusal. It exits 0
 on success. It exits 1 when Dispatch refused the call, Dispatch failed, the command could
 not reach Dispatch, its trade for a token at the secrets broker failed, or Dispatch kept no answer
 for a call that writes nothing. It exits 2 on a usage error or on a session or configuration it

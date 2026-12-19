@@ -299,6 +299,10 @@ This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-re
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-wakes-a-role-on-a-followed-topic.md`](rollbacks/sections/rolling-back-the-release-that-wakes-a-role-on-a-followed-topic.md#rolling-back-the-release-that-wakes-a-role-on-a-followed-topic).
 
+#### Rolling back the release that wakes a root architect its own exit stopped
+
+This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-wakes-a-root-architect-its-own-exit-stopped.md`](rollbacks/sections/rolling-back-the-release-that-wakes-a-root-architect-its-own-exit-stopped.md#rolling-back-the-release-that-wakes-a-root-architect-its-own-exit-stopped).
+
 #### Rolling back the release whose experiment sets how each issue is done
 
 This section is a file of its own: [`docs/rollbacks/20261123165139_experiment_assignment_plan.md`](rollbacks/20261123165139_experiment_assignment_plan.md#rolling-back-the-release-whose-experiment-sets-how-each-issue-is-done).

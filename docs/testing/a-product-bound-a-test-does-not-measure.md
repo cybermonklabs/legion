@@ -21,6 +21,11 @@ A test that measures an issuer's answer, not these bounds, must not mistake a sl
   It delegates `WithTimeout` to `testwait.BoundArm` while preserving every other operation of `c`.
   The sign-in membership fixtures use it because `Membership.Confirm` otherwise ends refresh at its own 15 s bound before the armed flow can read the answer.
 
+- A test that publishes the events a process consumes, as the listener publishes them, does not measure the bus's publish bound either.
+  `bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` and `bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` hold each publish's bound (`publishBound`, 5 s on the wall clock) to the give-up: `Publish` and a core publish arm it on the client's clock, and a stored publish on the acknowledgement clock.
+  `cmd/dispatch`'s `connectEventPublisher` and `cmd/listener`'s `eventPublisherBounds`, which its `connectPublisher` takes, give a client these options; the client of the process under test never takes them, since its bounds are what its tests measure.
+  A raw nats.go JetStream publish takes `natsgo.Context(testwait.Context(t))`, or its JetStream context `testnats.MaxWait(t)`, in place of the 5 s or 10 s wait it would otherwise have.
+
 - An earlier parent cancellation or deadline still wins.
   Under `-timeout 0`, the arm adds no deadline; the supplied context can still end the call.
   An unset or nil arm leaves production bounds unchanged.

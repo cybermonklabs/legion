@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
@@ -661,6 +662,121 @@ func TestAnAirlockRefusalNamesItsClient(t *testing.T) {
 				if row.presented == "" && strings.Contains(written, hash[:16]) {
 					t.Errorf("the written line names a password that is no placeholder by its hash: %s", written)
 				}
+			}
+		})
+	}
+}
+
+// TestAnAirlockRefusalOfAnEndedGrantNamesItsSessionAndWhy: a password whose grant the broker still
+// holds a row of, but which is not live (requests.EndedGrant), is refused 407 GRANT_NOT_LIVE in
+// ErrGrantNotLive's words, as every ended grant is, and its refusal line names what that row says:
+// the grant as placeholder_grant, its enrollment's session and runtime, why the grant is not live
+// (not_live), when that end came (ended_at) and who revoked it (revoked_by), where someone did,
+// beside the start of the password's hash. A connection whose grant ended after it opened names
+// the grant as its caller, as before, and why it ended beside it. The answer names none of the
+// row: a command reads the same 407 as before. A password no row holds names none of it either,
+// the control.
+//
+// The named revert: drop the ended grant from refuseRead's call (c.ended), and the CONNECT rows
+// name no grant, session or end; drop it from serveBound's, and the open connection's row names no
+// end.
+func TestAnAirlockRefusalOfAnEndedGrantNamesItsSessionAndWhy(t *testing.T) {
+	endedAt := time.Date(2026, 12, 18, 2, 21, 0, 0, time.UTC)
+	const (
+		endedGrant   = "grant-00000009"
+		endedSession = "session-00000009"
+		endedRuntime = "runtime-00000009"
+		revoker      = "session:enrollment-00000009"
+	)
+	revoked := &requests.EndedGrant{GrantID: endedGrant, SessionID: endedSession, RuntimeID: endedRuntime,
+		Why: requests.GrantRevoked, At: endedAt, RevokedBy: revoker}
+	expired := &requests.EndedGrant{GrantID: endedGrant, SessionID: endedSession, RuntimeID: endedRuntime,
+		Why: requests.GrantExpired, At: endedAt}
+	connect := func(t *testing.T, r *rig, why error) proxyAnswer {
+		r.grants.refuseConnection(workerPlaceholder, why)
+		return connectAnswer(t, r, net.JoinHostPort(boundHost, "443"), basic(workerPlaceholder))
+	}
+	secondCall := func(t *testing.T, r *rig, why error) proxyAnswer {
+		client := r.client(workerPlaceholder)
+		if first, body := r.get(client, "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+workerPlaceholder); first.StatusCode != http.StatusOK {
+			t.Fatalf("the first call answered %d %q; want 200", first.StatusCode, body)
+		}
+		r.grants.refuseConnection(workerPlaceholder, why)
+		return answeredBy(r.get(client, "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+workerPlaceholder))
+	}
+	presented := placeholder.Hash(workerPlaceholder)[:16]
+	for _, row := range []struct {
+		name  string
+		why   error
+		drive func(t *testing.T, r *rig, why error) proxyAnswer
+		// named is each field the line names, with its value as fmt.Sprint writes it; absent is
+		// each field it must not name.
+		named  map[string]string
+		absent []string
+		// endedAt says the line names ended_at, as endedAt.
+		endedAt bool
+	}{
+		{
+			name: "a CONNECT of a placeholder whose grant its session revoked", why: revoked, drive: connect,
+			named: map[string]string{
+				"caller": "", "placeholder_grant": endedGrant, "session": endedSession, "runtime": endedRuntime,
+				"not_live": requests.GrantRevoked, "revoked_by": revoker, "placeholder_sha256_prefix": presented,
+			},
+			endedAt: true,
+		},
+		{
+			name: "a CONNECT of a placeholder whose grant expired", why: expired, drive: connect,
+			named: map[string]string{
+				"caller": "", "placeholder_grant": endedGrant, "session": endedSession, "runtime": endedRuntime,
+				"not_live": requests.GrantExpired, "placeholder_sha256_prefix": presented,
+			},
+			absent: []string{"revoked_by"}, endedAt: true,
+		},
+		{
+			name: "the second call of a connection whose grant was revoked after the first", why: revoked, drive: secondCall,
+			named: map[string]string{
+				"caller": boundCaller, "session": testSession, "runtime": testRuntime,
+				"not_live": requests.GrantRevoked, "revoked_by": revoker,
+			},
+			absent: []string{"placeholder_grant", "placeholder_sha256_prefix"}, endedAt: true,
+		},
+		{
+			name: "a CONNECT of a placeholder no row holds", why: requests.ErrGrantNotLive, drive: connect,
+			named:  map[string]string{"caller": "", "placeholder_sha256_prefix": presented},
+			absent: []string{"placeholder_grant", "session", "runtime", "not_live", "ended_at", "revoked_by"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRig(t, Options{})
+			got := row.drive(t, r, row.why)
+			if got.status != http.StatusProxyAuthRequired || !strings.Contains(got.body, requests.ErrGrantNotLive.Error()) {
+				t.Fatalf("the refusal answered %d %q, want 407 in ErrGrantNotLive's words", got.status, got.body)
+			}
+			for _, held := range []string{endedGrant, endedSession, endedRuntime, revoker} {
+				if strings.Contains(got.body, held) {
+					t.Errorf("the answer names %q, which the line names and the answer does not: %q", held, got.body)
+				}
+			}
+			records := linesNaming(r.logs.refusals(), got.id())
+			if len(records) != 1 {
+				t.Fatalf("the refusal wrote %d records naming its answer id, want 1: %v", len(records), r.logs.refusals())
+			}
+			fields := records[0].fields
+			if fields["code"] != codeGrantNotLive {
+				t.Errorf("the record's code is %v, want %s: %v", fields["code"], codeGrantNotLive, fields)
+			}
+			for field, want := range row.named {
+				if fmt.Sprint(fields[field]) != want {
+					t.Errorf("the record's %s is %v, want %q: %v", field, fields[field], want, fields)
+				}
+			}
+			for _, field := range row.absent {
+				if value, named := fields[field]; named {
+					t.Errorf("the record names %s %v, want none: %v", field, value, fields)
+				}
+			}
+			if at, _ := fields["ended_at"].(time.Time); row.endedAt && !at.Equal(endedAt) {
+				t.Errorf("the record's ended_at is %v, want %v: %v", fields["ended_at"], endedAt, fields)
 			}
 		})
 	}

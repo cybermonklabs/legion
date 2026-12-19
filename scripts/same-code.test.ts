@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { chmod, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 
+import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { gitBinary } from "@legion/test-fixtures/version-control-tools";
@@ -9,6 +10,10 @@ import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 import { firstDifference } from "./same-code";
 
 const SCRIPT = resolve(import.meta.dir, "same-code.ts");
+
+// bun is read once, here, before any HOME of the test's own: a mise shim under such a HOME
+// refuses to run.
+const BUN = hostTool("bun") ?? process.execPath;
 
 const scratch = temporaryDirectories("same-code");
 
@@ -24,10 +29,16 @@ interface Repository {
 async function repository(): Promise<Repository> {
   const directory = scratch();
   const gitPath = await gitBinary(directory);
+  // The checker runs `git`, so a bin directory of the test's own, first on its PATH, holds the
+  // git the test runs and nothing else.
+  const bin = join(scratch(), "bin");
+  await mkdir(bin);
+  await symlink(gitPath, join(bin, "git"));
   const env = {
     ...process.env,
     ...versionControlEnvironment(scratch()),
-    PATH: `${dirname(gitPath)}:${process.env.PATH ?? ""}`,
+    PATH: `${bin}:${process.env.PATH ?? ""}`,
+    BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
     GIT_AUTHOR_NAME: "t",
     GIT_AUTHOR_EMAIL: "t@example.test",
     GIT_COMMITTER_NAME: "t",
@@ -62,7 +73,7 @@ async function commitFile(
 }
 
 function sameCode(repo: Repository, from: string, to: string) {
-  return Bun.spawnSync(["bun", SCRIPT, from, to], { cwd: repo.directory, env: repo.env });
+  return Bun.spawnSync([BUN, SCRIPT, from, to], { cwd: repo.directory, env: repo.env });
 }
 
 const goBefore = `package demo
@@ -250,6 +261,14 @@ const readByTheToolchain: [string, string, string, string][] = [
   ],
   ["a Python coding declaration removed", "p.py", "# -*- coding: latin-1 -*-\nx = 1\n", "x = 1\n"],
   [
+    "a Gazelle # keep: with its reason removed",
+    "BUILD.bazel",
+    'go_library(\n    deps = [\n        "//a",  # keep: the generator cannot see it\n    ],\n)\n',
+    'go_library(\n    deps = [\n        "//a",\n    ],\n)\n',
+  ],
+  ["a Python # noqa removed", "p.py", "import os  # noqa: F401\n", "import os\n"],
+  ["a Python # type: ignore removed", "p.py", "x: int = 'a'  # type: ignore\n", "x: int = 'a'\n"],
+  [
     "a TSX {/* @ts-expect-error */} removed",
     "x.tsx",
     "export const a = (\n  <div>\n    {/* @ts-expect-error a wrong prop */}\n    <span wrong />\n  </div>\n);\n",
@@ -313,6 +332,19 @@ const onlyComments: [string, string, string, string][] = [
     "BUILD.bazel",
     'go_library(\n    deps = [\n        "//a",  # we keep this one\n    ],\n)\n',
     'go_library(\n    deps = [\n        "//a",\n    ],\n)\n',
+  ],
+  [
+    "a Bazel comment that starts with keep",
+    "BUILD.bazel",
+    'go_library(\n    deps = [\n        "//a",  # keep it beside b\n    ],\n)\n',
+    'go_library(\n    deps = [\n        "//a",\n    ],\n)\n',
+  ],
+  ["a YAML comment that starts with keep", "ci.yaml", "# keep the job short\nx: 1\n", "x: 1\n"],
+  [
+    "a YAML comment that says shellcheck",
+    "ci.yaml",
+    "# shellcheck runs in its own job\nx: 1\n",
+    "x: 1\n",
   ],
   [
     "a Python comment naming coding past the second line",

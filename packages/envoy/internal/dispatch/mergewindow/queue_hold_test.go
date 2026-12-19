@@ -85,26 +85,27 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 		for _, row := range []struct {
 			name   string
 			change func(*mergewindow.PullRequest)
+			title  string
 		}{
 			{"queued true, unapproved", func(p *mergewindow.PullRequest) {
 				queued(p)
 				p.Unread = []string{mergewindow.UnreadQueue}
-			}},
+			}, "Not judged: the queue of #2"},
 			{"queued false, unapproved", func(p *mergewindow.PullRequest) {
 				p.Approvals = nil
 				p.Unread = []string{mergewindow.UnreadQueue}
-			}},
+			}, "Not judged: the queue of #2"},
 			{"queued false, approved and ready at lower rank", func(p *mergewindow.PullRequest) {
 				p.Unread = []string{mergewindow.UnreadQueue}
-			}},
+			}, "Not judged: the queue of #2"},
 			{"queued true, unread trunk", func(p *mergewindow.PullRequest) {
 				queued(p)
 				p.BaseRef, p.StackKnown = "feature", false
-			}},
+			}, "Not judged: the stack of #2"},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				s := window(pull(1, issueRank(1, "ACME", "A")), pull(2, issueRank(3, "ACME", "A"), row.change))
-				requireKind(t, mergewindow.Evaluate(s, answer(s, conflicting...)).Heads, 1, mergewindow.NotJudged, "Not judged: the state of #2")
+				requireKind(t, mergewindow.Evaluate(s, answer(s, conflicting...)).Heads, 1, mergewindow.NotJudged, row.title)
 				requireKind(t, mergewindow.Evaluate(s, answer(s)).Heads, 1, mergewindow.Free, freeTitle(1))
 			})
 		}
@@ -128,9 +129,9 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 			kind  mergewindow.VerdictKind
 			title string
 		}{
-			{"conflicts only with the queued head", conflictEdges(headOf(1), "q2"), mergewindow.NotJudged, "Not judged: the state of #2"},
+			{"conflicts only with the queued head", conflictEdges(headOf(1), "q2"), mergewindow.NotJudged, "Not judged: the queue of #2"},
 			{"conflicts with neither head", nil, mergewindow.Free, freeTitle(1)},
-			{"conflicts only with the head row's head", conflicting, mergewindow.NotJudged, "Not judged: the state of #2"},
+			{"conflicts only with the head row's head", conflicting, mergewindow.NotJudged, "Not judged: the queue of #2"},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				requireKind(t, mergewindow.Evaluate(s, answer(s, row.edges...)).Heads, 1, row.kind, row.title)
@@ -147,7 +148,7 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 				t.Fatalf("Needed = %+v; want questions against both %s and q2", mergewindow.Needed(above), headOf(2))
 			}
 			requireKind(t, mergewindow.Evaluate(above, answer(above, conflicting...)).Heads, 1, mergewindow.Held, "Held by #2", 2)
-			requireKind(t, mergewindow.Evaluate(above, answer(above, conflictEdges(headOf(1), "q2")...)).Heads, 1, mergewindow.NotJudged, "Not judged: the state of #2")
+			requireKind(t, mergewindow.Evaluate(above, answer(above, conflictEdges(headOf(1), "q2")...)).Heads, 1, mergewindow.NotJudged, "Not judged: the queue of #2")
 		})
 		t.Run("an entry not in the queue whose queue place is unread with no queue head", func(t *testing.T) {
 			s := window(pull(1, issueRank(1, "ACME", "A")), pull(2, issueRank(3, "ACME", "A"), func(p *mergewindow.PullRequest) {
@@ -194,7 +195,7 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 			// while #3 alone does.
 			s := stacked(movedTo(headOf(4)))
 			verdicts := mergewindow.Evaluate(s, answer(s, edge{headOf(3), headOf(4)})).Heads
-			requireKind(t, verdicts, 3, mergewindow.NotJudged, "Not judged: the state of #2")
+			requireKind(t, verdicts, 3, mergewindow.NotJudged, "Not judged: the queue of #2")
 			requireKind(t, verdicts, 4, mergewindow.Free, freeTitle(4))
 		})
 		t.Run("a queue head at a stacked subject's lower layer", func(t *testing.T) {
@@ -220,8 +221,8 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 				t.Fatalf("Needed = %+v; want %+v", mergewindow.Needed(s), want)
 			}
 			verdicts := mergewindow.Evaluate(s, answer(s, edge{headOf(3), "q2"})).Heads
-			requireKind(t, verdicts, 3, mergewindow.NotJudged, "Not judged: the state of #2")
-			requireKind(t, verdicts, 4, mergewindow.NotJudged, "Not judged: the state of #2")
+			requireKind(t, verdicts, 3, mergewindow.NotJudged, "Not judged: the queue of #2")
+			requireKind(t, verdicts, 4, mergewindow.NotJudged, "Not judged: the queue of #2")
 		})
 	})
 	t.Run("an unread queue place on a read trunk that is not the default branch", func(t *testing.T) {
@@ -245,7 +246,7 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 				p.Unread = []string{mergewindow.UnreadQueue}
 			}),
 		)
-		requireKind(t, mergewindow.Evaluate(s, nil).Heads, 1, mergewindow.NotJudged, "Not judged: the state of #2")
+		requireKind(t, mergewindow.Evaluate(s, nil).Heads, 1, mergewindow.NotJudged, "Not judged: the queue of #2")
 	})
 	t.Run("a queued or queue-unread entry with an empty head gives no new success and emits no empty protected head", func(t *testing.T) {
 		for _, row := range []struct {

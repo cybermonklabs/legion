@@ -3138,9 +3138,10 @@ func TestDispatchBrokerAndAppLeaveTheOtherWorkloadsUnchanged(t *testing.T) {
 
 // Dispatch verifies a caller's projected ServiceAccount token with DISPATCH_OIDC_ISSUER and
 // DISPATCH_OIDC_AUDIENCE, and refuses to boot holding one of the two alone
-// (internal/oidc.ConfigFromEnv), so the component renders the pair whole or not at all: without
+// (internal/oidc.PairFromEnv), so the component renders the pair whole or not at all: without
 // an audience neither variable, with one both, the issuer this component's own cluster unless
-// oidcIssuer names another. azureIssuer is that cluster's issuer, the value the
+// oidcIssuer names another, or names each cluster Dispatch trusts as Dispatch's <name>=<issuer URL>
+// entries, which render as given. azureIssuer is that cluster's issuer, the value the
 // serviceAccountIssuer output carries for these arguments.
 func TestDispatchRendersTheServiceAccountVerifierWhole(t *testing.T) {
 	t.Parallel()
@@ -3161,6 +3162,13 @@ func TestDispatchRendersTheServiceAccountVerifierWhole(t *testing.T) {
 				a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, dispatchOidcIssuer
 			},
 			issuer: dispatchOidcIssuer, admits: dispatchOidcAudience,
+		},
+		{
+			name: "an audience with named issuers, one for each cluster",
+			edit: func(a *gcp.DispatchArgs) {
+				a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, "other="+dispatchOidcIssuer+",own="+azureIssuer
+			},
+			issuer: "other=" + dispatchOidcIssuer + ",own=" + azureIssuer, admits: dispatchOidcAudience,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -3190,6 +3198,32 @@ func TestDispatchRefusesAnOidcIssuerWithNoAudience(t *testing.T) {
 	require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: oidcAudience is required when oidcIssuer is set")
 	requireInputError(t, err, "oidcAudience")
 	require.ElementsMatch(t, []string{gcpProviderType, randomProviderType, tailscaleProviderType}, m.Types())
+}
+
+// oidcIssuer takes Dispatch's named entries, each URL held to an https issuer URL as one bare
+// oidcIssuer is. The resolver refuses, naming oidcIssuer and before the component registers
+// anything, the lists Dispatch would refuse at boot, by the entry's own refusal and without the
+// value, where a credential could be pasted: a name Dispatch refuses, a bare URL beside named
+// entries, and an entry whose URL holds a made-up token in its query, which the refusal does not
+// print. An entry whose URL is not https, which Dispatch would read but the component holds to the
+// hub listener's shape, is refused by its place and name, without its URL.
+func TestDispatchRefusesAnOidcIssuerListDispatchWouldRefuse(t *testing.T) {
+	t.Parallel()
+	const token = "madeUpIssuerToken0123456789"
+	for value, want := range map[string]string{
+		"Other=" + dispatchOidcIssuer + ",own=" + azureIssuer:                     "oidcIssuer entry 1 must be <name>=<issuer URL>",
+		dispatchOidcIssuer + ",own=" + azureIssuer:                                "oidcIssuer entry 1 gives its issuer no name beside other entries",
+		"other=" + dispatchOidcIssuer + "?token=" + token + ",own=" + azureIssuer: "oidcIssuer entry 1 cannot be read: it holds a query or a fragment",
+		"other=http://oidc.internal.example,own=" + azureIssuer:                   "oidcIssuer entry 1, other, must be an https URL with a host and no user, query or fragment",
+	} {
+		args := dispatchArgs()
+		args.OidcAudience, args.OidcIssuer = dispatchOidcAudience, value
+		m, err := runDispatch(t, args, true)
+		require.ErrorContains(t, err, want)
+		require.NotContains(t, err.Error(), token, "the refusal prints the token in the entry's query")
+		requireInputError(t, err, "oidcIssuer")
+		require.ElementsMatch(t, []string{gcpProviderType, randomProviderType, tailscaleProviderType}, m.Types())
+	}
 }
 
 // requireOptionalEnv fails unless env carries name with want, or, with want "", carries no name at

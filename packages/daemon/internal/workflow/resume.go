@@ -177,20 +177,13 @@ func (e *Engine) takeBootLinks(ctx context.Context, tx pgx.Tx, fact intake.Daemo
 	var updated []string
 	for _, key := range slices.Sorted(maps.Keys(boot.Issues)) {
 		booted := boot.Issues[key]
-		issue, err := e.store.Issue(ctx, tx, key)
+		took, err := e.takeLinksOfRead(ctx, tx, key, booted, false, true)
 		if err != nil {
 			return err
 		}
-		if issue == nil || !InWorkflow(*issue) {
-			continue
+		if took {
+			updated = append(updated, key)
 		}
-		if booted.Seq != 0 && booted.Seq < issue.LastDispatchSeq {
-			continue
-		}
-		if _, err := e.takeLinks(ctx, tx, *issue, booted.Links, false); err != nil {
-			return err
-		}
-		updated = append(updated, key)
 	}
 	if err := e.settleRoundsAfter(ctx, tx, func(ctx context.Context) error {
 		for _, r := range boot.Reads {
@@ -236,6 +229,66 @@ func (e *Engine) takeBootLinks(ctx context.Context, tx pgx.Tx, fact intake.Daemo
 		}
 	}
 	return nil
+}
+
+// TakeRead applies to a record what a Dispatch event of its issue applies past the sequence fence
+// (dispatchIssue, engine_dispatch.go:108-208) that the issue reconcile's listing path does not,
+// from the row that reconcile read: the links the row showed (takeLinks, with the reads of new
+// links queued) and the refresh of a request that waits for its merge read, which any newer event
+// of the issue refreshes (pendingRequestEvent, merge_read.go:467-475). The listing records the
+// row's sequence, which fences the very events this carries, so without it a link a person added
+// and the wait that person's link ends would both be lost until the issue's next event or the next
+// boot.
+//
+// It runs for every record that took the read's sequence, in the workflow or out of it, as the
+// event path does: a root at done whose request waits for its merge read is out of the workflow,
+// and a person's link of the merged pull request is what ends that wait. A record the daemon does
+// not hold, one admission held behind the read, and one a newer event moved past take nothing. The
+// movement mark, the ancestors' read and the status moves stay with the listing and admission,
+// which the listing documents.
+func (e *Engine) TakeRead(ctx context.Context, tx pgx.Tx, read intake.DispatchIssue) error {
+	issue, err := e.store.Issue(ctx, tx, read.Key)
+	if err != nil || issue == nil {
+		return err
+	}
+	// Only a record that took this read's sequence takes what the read carries. A record still
+	// behind it is one admission held for the Dispatch consumer to catch up (admit's applySummary
+	// with hold): the events the stream holds for it apply after this, and each names the links
+	// whole as of its own sequence, so links taken from a later read here would be set back by an
+	// older event and judged for its merge in between (takeLinks, judgeMergeWait). A record past
+	// it took a newer event, which carried its own.
+	if read.Seq == 0 || issue.LastDispatchSeq != read.Seq {
+		return nil
+	}
+	if err := e.pendingRequestEvent(ctx, tx, *issue, read); err != nil {
+		return err
+	}
+	if !read.LinksKnown {
+		return nil
+	}
+	// The refresh above may have written the issue's row, so its record is read again below.
+	_, err = e.takeLinksOfRead(ctx, tx, read.Key, intake.IssueLinks{Seq: read.Seq, Links: read.Links}, true, false)
+	return err
+}
+
+// takeLinksOfRead is the one body TakeRead and takeBootLinks share for a read's links: it answers
+// whether it wrote them as key's. inWorkflowOnly is the boot's rule, which reads the links of the
+// issues it resumes.
+func (e *Engine) takeLinksOfRead(ctx context.Context, tx pgx.Tx, key string, read intake.IssueLinks, queueReads bool, inWorkflowOnly bool) (bool, error) {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil {
+		return false, err
+	}
+	if issue == nil || inWorkflowOnly && !InWorkflow(*issue) {
+		return false, nil
+	}
+	if read.Seq != 0 && read.Seq < issue.LastDispatchSeq {
+		return false, nil
+	}
+	if _, err := e.takeLinks(ctx, tx, *issue, read.Links, queueReads); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // suspendedOwner is a claim that owns its issue's unfinished phase in a running tree and stands

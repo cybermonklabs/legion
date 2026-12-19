@@ -325,9 +325,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			value.CheckLook != 0 || value.News || value.NeedsSlot || value.RetroWake) {
 			return fmt.Errorf("a supervise retro run names a start of a role of the issue with no phase, no entry and no look, for neither news nor a slot nor a wake of the root architect")
 		}
-		if value.RetroWake && (value.Op != "start" || value.Role != claim.RoleArchitect || value.WakeKind == "" || value.Phase != "" ||
-			value.Entry != 0 || value.CheckLook != 0 || value.News || value.NeedsSlot) {
+		if value.RetroWake && !plainArchitectWake(value) {
 			return fmt.Errorf("a supervise retro wake names a start of the architect with a wake kind and no phase, no entry, no look and no retro run, for neither news nor a slot")
+		}
+		if value.ExitWake && (!plainArchitectWake(value) || value.RetroRun != 0 || value.RetroWake || value.FirstMessage) {
+			return fmt.Errorf("a supervise exit wake names a start of the architect with a wake kind and no phase, no entry, no look and no retro run, for neither news nor a slot nor a retro's finding nor a first message's start")
 		}
 		if value.Awaiting != nil && (value.Op != "start" || value.Role != claim.RoleArchitect || value.Task != "" || value.Phase != "" || value.Kept != nil) {
 			return fmt.Errorf("a supervise start that carries an answered wait is an architect's start with no task, no phase and no kept decisions")
@@ -832,4 +834,12 @@ func validAgentDecision(kind NoticeKind, decision *AgentDecision) error {
 // `production_check` setting takes (tester). An architect's look is refused.
 func worksCheck(role claim.Role) bool {
 	return role == claim.RoleImplementer || role == claim.RoleTester
+}
+
+// plainArchitectWake says whether value is a start of the architect with a wake kind and no phase,
+// no entry and no look, for neither news nor a slot: the shape a retro's wake
+// (SuperviseRequest.RetroWake) and an exit's wake (SuperviseRequest.ExitWake) each take.
+func plainArchitectWake(value SuperviseRequest) bool {
+	return value.Op == "start" && value.Role == claim.RoleArchitect && value.WakeKind != "" && value.Phase == "" &&
+		value.Entry == 0 && value.CheckLook == 0 && !value.News && !value.NeedsSlot
 }
