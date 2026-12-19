@@ -525,6 +525,21 @@ def closed_egress_contract():
         _require(CLOSED_EGRESS in tags and "no-sandbox" in tags and "external" not in tags, "%s lost closed-egress or no-sandbox, or is external though cacheable, got %r" % (name, tags))
     _require(not native.existing_rule("closed_egress_go_shared_part_test_inner"), "closed_egress_go_shared_part_test compiled a binary of its own")
 
+    # With no deadline, no tool and no image, closed-egress alone wraps a go_test: its public test is
+    # with-tools.sh itself, never the bare Go test, which would join no cgroup.
+    go_test(
+        name = "closed_egress_go_plain_test",
+        srcs = ["pipeline_test.go"],
+        args = ["-test.run", "^TestFixedServiceVariables$$"],
+        env = closed_go_env,
+        tags = ["no-sandbox", CLOSED_EGRESS],
+        cacheable = True,
+    )
+    plain_closed = native.existing_rule("closed_egress_go_plain_test")
+    _require(plain_closed["kind"] == "sh_test" and str(plain_closed["srcs"][0]).endswith("//bazel/tools:with-tools.sh"), "a closed-egress go_test with no deadline, tool or image does not run under with-tools.sh, got a %s of %r" % (plain_closed["kind"], plain_closed.get("srcs")))
+    _require(plain_closed["env"].get("LEGION_WRAPPED_TEST") == "$(rlocationpath :closed_egress_go_plain_test_inner)", "closed_egress_go_plain_test does not run its inner under with-tools.sh, got %r" % (plain_closed["env"].get("LEGION_WRAPPED_TEST"),))
+    _require(plain_closed["env"].get("LEGION_TEST_CLOSED_EGRESS") == "true" and "LEGION_TEST_NET_CGROUP" in plain_closed["env_inherit"], "closed_egress_go_plain_test does not join the closed cgroup or does not key on it")
+
     for what, tags, cacheable, joins, refused in [
         ("a no-sandbox cacheable test whose runner joins", ["no-sandbox", CLOSED_EGRESS], True, True, ""),
         ("a test without closed-egress, whatever its runner", ["no-sandbox"], False, False, ""),

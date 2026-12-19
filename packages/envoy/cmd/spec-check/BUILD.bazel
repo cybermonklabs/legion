@@ -11,6 +11,11 @@ OTHER_GROUP = [
     "TestWriteDirChangesAllOrNone",
 ]
 
+# The test whose subject is this machine's /dev/shm and /dev: whether /dev/shm is a mount point
+# and whether the process may write /dev. spec-check_mount_point_test runs it.
+# keep
+MOUNT_POINT = ["TestWriteDirRefusesAMountPointWhoseParentItMayNotWrite"]
+
 go_library(
     name = "spec-check_lib",
     srcs = [
@@ -111,10 +116,11 @@ go_test(
         "state_refusal_test.go",
         "state_test.go",
     ],
-    # Every test but OTHER_GROUP's, which spec-check_groups_test runs.
+    # Every test but OTHER_GROUP's, which spec-check_groups_test runs, and MOUNT_POINT's, which
+    # spec-check_mount_point_test runs.
     args = [
         "-test.skip",
-        anchored(OTHER_GROUP),
+        anchored(OTHER_GROUP + MOUNT_POINT),
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":spec-check",  # keep
@@ -193,9 +199,9 @@ go_test(
 # the runner's user and groups, which LEGION_ID_USER holds (the real and effective uid and gid and
 # the groups, .github/scripts/platform-identity.sh), so they are in its key, and as root and as
 # another user the rows differ (TestSameOwnerAsksForWhatTheProcessMayGive). They call print and
-# writeDir in the process and read only temporary directories, so it names no tool and no built
-# command (env), and it runs in the cgroup whose egress CI closes (closed-egress), so its result is
-# cached (cacheable).
+# writeDir in the process and read only temporary directories of their own, so it names no tool and
+# no built command (env), and it runs in the cgroup whose egress CI closes (closed-egress), so its
+# result is cached (cacheable).
 # keep
 go_test_part(
     name = "spec-check_groups_test",
@@ -209,6 +215,23 @@ go_test_part(
     env_inherit = ["LEGION_ID_USER"],
     tags = [
         "closed-egress",
+        "no-sandbox",
+        "x86_64",
+    ],
+)
+
+# MOUNT_POINT, outside the sandbox, and external: its subject is this machine's /dev/shm, a mount
+# point the process may write in a /dev it may not, which no input of a key holds.
+# keep
+go_test_part(
+    name = "spec-check_mount_point_test",
+    of = "spec-check_test",
+    args = [
+        "-test.run",
+        anchored(MOUNT_POINT),
+    ],
+    env = {},
+    tags = [
         "no-sandbox",
         "x86_64",
     ],

@@ -135,7 +135,7 @@ A local run sets none of them, so such a test inherits nothing there.
 A `no-sandbox` test that drops `external` with `cacheable` carries the tag `closed-egress`, so it reaches no address outside its declared inputs.
 `with-tools.sh` joins the cgroup whose egress the test Docker's setup closes (`LEGION_TEST_NET_CGROUP`), as it does for a requires-docker test, before it runs the test, so the test and every process it starts reach the test Docker's networks and, on loopback, TCP ports of the local port range alone.
 It names that cgroup, and the kernel's `/proc/self/cgroup` record of its process, on standard error, so the test's log shows the cgroup the test ran in.
-`with_tools_test`, `tool_harness_test`, `bun_test` and the Go tests of `bazel/go/defs.bzl` (`go_test`, `go_test_part`, a shared part, `go_tagged_test`) take the tag, with no tools and no images if need be, and add `LEGION_TEST_NET_CGROUP` to the test's `env_inherit`, so the cgroup is in its key; a shell harness that needs it is a `tool_harness_test`, not a `harness_test`.
+`with_tools_test`, `tool_harness_test`, `bun_test` and the Go tests of `bazel/go/defs.bzl` (`go_test`, `go_test_part`, a shared part, `go_tagged_test`) take the tag, with no tools and no images if need be, and add `LEGION_TEST_NET_CGROUP` to the test's `env_inherit`, so the cgroup is in its key; a shell harness that needs it is a `tool_harness_test`, not a `harness_test`, and a Go test with services, which runs in the sandbox, takes none.
 Every other macro refuses the tag, and so does each of these for a test without `no-sandbox` or without `cacheable` (`closed_egress_refusal` in `bazel/sh/defs.bzl`, which `bazel/go/testdata/wrapped/contract.bzl` holds the macros to).
 `.github/scripts/ci-targets/targets.py` gives a leg that holds such a test the test Docker, whose setup makes the cgroup, and refuses the tag in the browser class, whose legs start no test Docker.
 Under `CI=true` a closed-egress test that finds no `LEGION_TEST_NET_CGROUP` fails before it runs; a local run goes on, with its network open.
@@ -149,7 +149,7 @@ There is no `--run_under` wrapper.
 The Go `go_test`, `go_test_part` and `go_tagged_test` macros accept `tools = [...]`, and so do the Bun `bun_test` and `bun_script_test` (`bazel/bun/defs.bzl`), which then run `bazel/bun/runner.sh` under `with-tools.sh` with the target's deadline around both.
 Tools, a deadline, a database-skip check and a build tag compose around one inner Go test.
 With tools and a check, the runner invokes `deadline.sh` → `with-tools.sh` → `wrapper.sh` → the inner binary, then the check; the deadline bounds tool setup, the binary and the check together.
-Without a deadline or tools, their runner is omitted.
+Without a deadline, their runner is omitted; without tools, images or `closed-egress`, `with-tools.sh` is.
 A wrapped inner carries `ci-inner` and `manual`, so graph selection and wildcards do not run it alone.
 Run attributes belong to the public test; the inner also keeps the original user's `env`, its arguments, data, build constraints and visibility for source collectors.
 The public test sets `GO_TEST_RUN_FROM_BAZEL=1`, which rules_go's go_test sets only for its own run, so the binary changes to its package's directory.

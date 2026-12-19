@@ -50,7 +50,8 @@ unless it selects its own; tools and checks are per target.
 
 go_test also declares, in a module go vet covers, the test's vet twin (bazel/go/vet.bzl, vet_twin).
 
-A wrapped go_test: a test with services, tools, a deadline, a check or a tag, and go_tagged_test.
+A wrapped go_test: a test with services, tools, images, closed-egress, a deadline, a check or a
+tag, and go_tagged_test.
 Its public label runs the go_test `<name>_inner`, the inner test: the same go_test, tagged
 ci-inner and manual, so no
 wildcard and no selection names it, and only its public test runs it (bazel/test-inventory.sh
@@ -61,7 +62,7 @@ args too, inert as only its public test runs it, so a reader of a go_test's args
 (.github/scripts/go_name_lists.py) still finds each part's list of tests; with shared_inner it
 keeps none, and a go_test_part with shared runs the same inner, compiled and linked once, with args
 of its own (the wrapper names the inner in its args, or in LEGION_WRAPPED_TEST when it runs tools,
-and that reader reads either).
+loads images or joins the closed cgroup, and that reader reads either).
 - deadline: the hard outer deadline, in whole seconds (//bazel/sh:defs.bzl, deadline_test): the
   public test runs the inner, setup and cleanup included, under //bazel/sh:deadline.sh, is tagged
   deadline:<seconds>, and takes the shortest timeout category that covers it. The inner gets no
@@ -282,9 +283,16 @@ _PUBLIC_ATTRS = ["env", "env_inherit", "size", "timeout", "shard_count", "flaky"
 _SHARED_ATTRS = ["env", "visibility"]
 _TAGGED_TESTS = "//tools/bazelci/cmd/tagged-tests"
 
+def _closed_egress_services_check(name, tags, services):
+    """Fails a Go test tagged closed-egress that starts services: a service owner runs in the
+    sandbox under block-network, and closed-egress is a no-sandbox test's (bazel/sh/defs.bzl)."""
+    if CLOSED_EGRESS in tags and services:
+        fail("go_test %s: a service owner runs in the sandbox under block-network, in a network namespace of its own, so it takes no %s, which is a no-sandbox test's" % (_label(name), CLOSED_EGRESS))
+
 def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], job_services = [], images = [], inherited = [], keep_inner_args = True):
     """Declare one public test; its inner Go test is never independently selected."""
     docker_images_check("go_test " + _label(name), tags, images, services)
+    _closed_egress_services_check(name, tags, services)
     env = attrs.get("env", {})
     env_inherit = attrs.get("env_inherit", [])
     if "env_inherit" in inherited:
@@ -528,6 +536,8 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
     given_images = _image_inheritance(public) if images == None else images
     if no_deadline and given_images:
         fail("%s: deadline = 0 makes a part the Go test binary itself, which loads no images: give it images = [] (its base %s loads %s), or a deadline" % (name, of, ", ".join(given_images)))
+    if no_deadline and CLOSED_EGRESS in part_tags:
+        fail("%s: deadline = 0 makes a part the Go test binary itself, which joins no closed cgroup: drop %s (its base %s or its tags give it), or give it a deadline" % (name, CLOSED_EGRESS, of))
     if not given_images:
         part_tags = without_docker(part_tags)
     given_services = part_services(services, part_tags, of_services)
@@ -584,6 +594,7 @@ def _shared_part(name, of, public, build, args, data, deadline, tools, cacheable
     of_services, of_job_services = _service_inheritance(public)
     given_services = part_services(services, tags, of_services)
     given_job_services = (of_job_services if job_services == None else job_services) if given_services else (job_services or [])
+    _closed_egress_services_check(name, tags, given_services)
     if not given_services and "external" in test_tags(tags, cacheable = cacheable, joins = CLOSED_EGRESS in tags):
         env_inherit = with_job_urls(
             [key for key in env_inherit if key not in env],

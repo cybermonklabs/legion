@@ -709,7 +709,7 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
 Service JSON must be well-formed Unicode: invalid UTF-8 and unpaired UTF-16 surrogate escapes are refused before decoding can replace them.
 
 These keys invalidate inputs but confer no cache eligibility.
-The `cacheable` argument of the Go macros, shell `harness_test` and `step_test`, `with_tools_test` and `bun_test` opts a target out of the `external` that `no-sandbox` or `local` adds; the full-lane and pull-request browser shards and the machine watch's harness (`//.github/scripts:disk_watch_test`) use it.
+The `cacheable` argument of the Go macros, shell `harness_test` and `step_test`, `with_tools_test` and `bun_test` opts a target out of the `external` that `no-sandbox` or `local` adds; the full-lane and pull-request browser shards, the machine watch's harness (`//.github/scripts:disk_watch_test`) and spec-check's other-group rows (`//packages/envoy/cmd/spec-check:spec-check_groups_test`) use it.
 A `no-sandbox` test that so drops `external` and reads no address outside its inputs carries `closed-egress` too, which runs it in the test Docker's closed cgroup (`docs/testing/running-tests-with-bazel.md#a-test-outside-the-sandbox-with-its-network-closed`).
 It never lifts the `external` of a target that reads the network (`requires-network`) or a job's server (`job_services`, which a part of such a target takes too).
 A test of a job's server keeps `external` until its target starts that server itself.

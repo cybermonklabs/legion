@@ -29,9 +29,9 @@ import (
 // directory that the process may not write. A link that the system refuses is no fault: the run
 // copies kept.yaml with its mode. The control changes the three files in one step and keeps each
 // other entry: the same inode for README, kept.yaml, the subdirectory and the file in it, and the
-// same target for the link. A row that needs a user who is not root, a second group or /dev/shm
-// skips where the process cannot make its state, and fails in the CI job, which makes each state
-// (skipOutsideCI).
+// same target for the link. A row that needs a user who is not root or a second group skips where
+// the process cannot make its state, and fails in the CI job, which makes each state
+// (skipOutsideCI). The row of a mount point is TestWriteDirRefusesAMountPointWhoseParentItMayNotWrite.
 func TestWriteDirChangesAllOrNone(t *testing.T) {
 	t.Parallel()
 	files := map[string][]byte{"a.yaml": []byte("a before\n"), "b.yaml": []byte("b before\n"), "kept.yaml": []byte("kept\n")}
@@ -168,23 +168,6 @@ func TestWriteDirChangesAllOrNone(t *testing.T) {
 		}
 		unchanged(t, dir, before, ino)
 	})
-	// A mount point whose parent the process may not write, as a spec directory mounted into a
-	// container: the line names the way out of the mount point, since a parent that the
-	// process may write would meet the refusal of the exchange next. /dev/shm is such a directory
-	// on Linux, for each user but root; writable reads it and changes nothing.
-	t.Run("a mount point whose parent the process may not write", func(t *testing.T) {
-		t.Parallel()
-		const dir = "/dev/shm"
-		mount, parent := new(syscall.Stat_t), new(syscall.Stat_t)
-		if os.Geteuid() == 0 || syscall.Stat(dir, mount) != nil || syscall.Stat(filepath.Dir(dir), parent) != nil || mount.Dev == parent.Dev || syscall.Access(filepath.Dir(dir), 2) == nil {
-			skipOutsideCI(t, dir+" is no mount point that this process may write in a parent that it may not")
-		}
-		want := "print builds the directory that takes the place of " + dir + " beside it, in /dev, and this process may not write there (write /dev: permission denied): " +
-			dir + " is a mount point, which print cannot put another directory in the place of: " + mountPointWayOut
-		if err := writable(dir); err == nil || err.Error() != want {
-			t.Fatalf("writable(%s): %v, want %q", dir, err, want)
-		}
-	})
 	// A directory whose group this process may give the new directory, and whose giving the system
 	// refuses, is refused with the way out: an owner that the process may not give never reaches
 	// lchown (mayGive). The process gives the parent one of its other groups and the set-group-ID
@@ -312,6 +295,25 @@ func TestWriteDirChangesAllOrNone(t *testing.T) {
 			t.Errorf("the lock of the new directory: %v, want it held by the run", err)
 		}
 	})
+}
+
+// A mount point whose parent the process may not write, as a spec directory mounted into a
+// container: the line names the way out of the mount point, since a parent that the process may
+// write would meet the refusal of the exchange next. /dev/shm is such a directory on Linux, for
+// each user but root; writable reads it and changes nothing. Its subject is this machine's
+// /dev/shm and /dev, which no input of a key holds, so spec-check_mount_point_test runs it alone.
+func TestWriteDirRefusesAMountPointWhoseParentItMayNotWrite(t *testing.T) {
+	t.Parallel()
+	const dir = "/dev/shm"
+	mount, parent := new(syscall.Stat_t), new(syscall.Stat_t)
+	if os.Geteuid() == 0 || syscall.Stat(dir, mount) != nil || syscall.Stat(filepath.Dir(dir), parent) != nil || mount.Dev == parent.Dev || syscall.Access(filepath.Dir(dir), 2) == nil {
+		skipOutsideCI(t, dir+" is no mount point that this process may write in a parent that it may not")
+	}
+	want := "print builds the directory that takes the place of " + dir + " beside it, in /dev, and this process may not write there (write /dev: permission denied): " +
+		dir + " is a mount point, which print cannot put another directory in the place of: " + mountPointWayOut
+	if err := writable(dir); err == nil || err.Error() != want {
+		t.Fatalf("writable(%s): %v, want %q", dir, err, want)
+	}
 }
 
 // writeKilledRecord writes beside the spec directory the record that a run of print writes before
