@@ -40,10 +40,10 @@
 # makes the image's root comparable, writes the tree into <out>, an empty or absent directory, and
 # compares it with <committed>. The owners and modes are the listings', so a harness that cannot
 # give a file another owner writes them as listing lines; the content is <root>'s. It:
-# - empties /etc/machine-id and deletes the files under /var/cache/fontconfig and
-#   /var/cache/ldconfig/aux-cache: each is random, or keyed by inode or mtime, and is regenerated
-#   where it is missing, so no two runs would write it alike; and writes one fixed id into a
-#   regular /var/lib/dbus/machine-id, where dbus's postinst writes a random one;
+# - writes one fixed id into a regular /etc/machine-id and /var/lib/dbus/machine-id, in place, so
+#   each keeps its mode, where systemd's and dbus's postinsts write a random one; and deletes the
+#   files under /var/cache/fontconfig and /var/cache/ldconfig/aux-cache, each keyed by inode or
+#   mtime and regenerated where it is missing, so no two runs would write it alike;
 # - sets the last change of each /etc/shadow and /etc/shadow- line that holds one to the day of the
 #   root line, the base's own, since useradd and the install scripts write the day they run;
 # - writes effects.mtree, a line for each path of the listing that no package ships (no path of the
@@ -69,9 +69,10 @@ set -eu
 
 time=1672560000
 contents=packages/daemon/image/postinst
-# Fixed, so that two runs write the same tree; valid, since a dbus client reads this id first and
-# fails on none, and the emptied /etc/machine-id gives it none.
-dbus_machine_id=6c6567696f6e2d776f726b65722d6964
+# Fixed, so that two runs write the same tree; a valid id, since a dbus client reads
+# /var/lib/dbus/machine-id, then /etc/machine-id, fails on finding none, and no container of the
+# image writes either.
+machine_id=6c6567696f6e2d776f726b65722d6964
 
 fail_input() {
   echo "postinst-parity: $1" >&2
@@ -174,12 +175,11 @@ normalize() {
       cat "$scratch/shadow" > "$n_file"
     done
   fi
-  if [ -f "$n_root/etc/machine-id" ] && [ ! -L "$n_root/etc/machine-id" ]; then
-    : > "$n_root/etc/machine-id"
-  fi
-  if [ -f "$n_root/var/lib/dbus/machine-id" ] && [ ! -L "$n_root/var/lib/dbus/machine-id" ]; then
-    echo "$dbus_machine_id" > "$n_root/var/lib/dbus/machine-id"
-  fi
+  for n_file in "$n_root/etc/machine-id" "$n_root/var/lib/dbus/machine-id"; do
+    if [ -f "$n_file" ] && [ ! -L "$n_file" ]; then
+      echo "$machine_id" > "$n_file"
+    fi
+  done
   if [ -d "$n_root/var/cache/fontconfig" ]; then
     find "$n_root/var/cache/fontconfig" -mindepth 1 -delete
   fi

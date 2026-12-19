@@ -100,7 +100,7 @@ dpkg_db(
 genrule(
     name = "dpkg_status",
     srcs = [":dpkg_db"],
-    outs = ["dpkg_status"],
+    outs = ["dpkg_status.txt"],
     cmd = "$(BSDTAR_BIN) -xOf $< ./var/lib/dpkg/status > $@",
     target_compatible_with = _LINUX_AMD64,
     toolchains = ["@bsd_tar_toolchains//:resolved_toolchain"],
@@ -149,7 +149,7 @@ cacerts(
 genrule(
     name = "pgdg_controls",
     srcs = [row + "//:control" for row in _PGDG_ROWS],
-    outs = ["pgdg_controls"],
+    outs = ["pgdg_controls.txt"],
     cmd = "\n".join(["set -e", "exec > $@"] + [
         "$(BSDTAR_BIN) -xOf $(execpath %s//:control) ./control; echo" % row
         for row in _PGDG_ROWS

@@ -179,7 +179,7 @@ _CLOSURE_LIBC6_VERSIONS = sorted({versions[0]: None for versions in _CLOSURE_LIB
 genrule(
     name = "fixture_base_status",
     srcs = ["testdata/base-status.in"],
-    outs = ["fixture_base_status"],
+    outs = ["fixture_base_status.txt"],
     cmd = """awk -v version='%s' '
   $$0 == "Package: libc6" { libc6 = 1 }
   $$0 == "" { libc6 = 0 }
