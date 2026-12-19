@@ -49,7 +49,7 @@ whole command is `bunx playwright test --config e2e/playwright.config.ts` from
 `packages/dispatch`, and `e2e/global-setup.ts` starts one stack — what the update above calls a
 lane — per Playwright worker. `DISPATCH_E2E_WORKERS` is gone and a run asks for more workers
 with `--workers <n>`; `DISPATCH_E2E_PG_BIN` is unchanged, and each stack's data lives in a
-`worker-<i>` directory under the run's own temporary directory. To start one stack by hand and
+`pg-<i>` directory under the run's own temporary directory. To start one stack by hand and
 read its variables, use `bun e2e/harness-up.ts`.
 
 A `packages/dispatch` change is proved by driving the dashboard — the real Go server, the
