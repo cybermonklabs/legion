@@ -18,7 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -337,6 +339,13 @@ const issueResolvedJoin = `left join listed_resolved res on res.issue_key = i.ke
 // after them. /api/v1 passes issueListFilters and issuePriorityFilterTerms, /api/v2
 // issueListFiltersV2 and issuePriorityFilterTermsV2, so the two versions run one statement shape.
 func issueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances bool, source issueListingSource) string {
+	return orderedIssueListingQuery(filters, priorityTerms, parameters, pinned, paged, readAdvances, source, issueListOrder, "")
+}
+
+// orderedIssueListingQuery is issueListingQuery in order, over the issue aliased `i`. pageFilters,
+// where not empty, makes the paged text read its page straight from issues in order, through an
+// index of that order, with no `filtered` term to sort (rankListingTextsOf).
+func orderedIssueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances bool, source issueListingSource, order, pageFilters string) string {
 	parameter := parameters + 1
 	pinnedJoin := ""
 	if pinned {
@@ -371,20 +380,24 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 		select p.key, true as in_page from page p
 		union all
 		select (select f.key from filtered f limit 1), false where not exists (select 1 from page)
-	)`, issueListOrder, parameter, parameter+1)
+	)`, order, parameter, parameter+1)
 		columns = "(select count(*) from filtered) as total, listed.in_page,\n\t       " + columns
+	}
+	filteredTerms := reads.filtered(filters, rowColumns, pinnedJoin) + pageTerms
+	if paged && pageFilters != "" {
+		filteredTerms, columns = indexedPageTerms(filters, pageFilters, pinnedJoin, order, parameter, issueSummaryColumns(advancesColumns, values))
 	}
 	terms := reads.valueTerms
 	if readAdvances {
 		terms = reads.advancesTerms + `, ` + terms
 	}
-	return `with recursive ` + reads.filterTerms + `, ` + priorityTerms + `, ` + reads.filtered(filters, rowColumns, pinnedJoin) + pageTerms + `, subjects as (
+	return `with recursive ` + reads.filterTerms + `, ` + priorityTerms + `, ` + filteredTerms + `, subjects as (
 		select key from ` + rows + `
 	), ` + reads.walk + terms + `
 	select ` + columns + `
 	from ` + from + `
 	` + issueSummaryJoins(readAdvances, values, issueMovedJoin) + `
-	order by ` + issueListOrder + `
+	order by ` + order + `
 `
 }
 
@@ -951,7 +964,7 @@ func issueSummaryColumnsWithMoved(advances, moved string, values listingValues) 
 	       ` + advances + `,
 	       ` + moved + `,
 	       ` + values.priorityColumns + `,
-	       i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
+	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, i.created_by, i.created_at,
 	       coalesce(spec.id, ''),
 	       ` + issueClaimColumns + `,
 	       case when i.closed_at is null then coalesce(open_asks.total, 0) else 0 end,
@@ -1317,6 +1330,11 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
+	order := strings.TrimSpace(query.Get("order"))
+	if order != "" && order != issuelist.SortStatus && order != issuelist.SortRank {
+		writeError(w, r, apicode.InvalidQuery, "order must be status or rank")
+		return
+	}
 	pinned := query.Get("pinned") == "true"
 	login := ""
 	if pinned {
@@ -1439,7 +1457,25 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var listQuery string
+	var listed *routeRoster
+	var argument []byte
 	switch {
+	case order == issuelist.SortRank:
+		source := listingAtCut
+		if !atCut {
+			source = s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
+		}
+		scope := rankScopeOneProject
+		if project == "" {
+			scope = rankScopeAll
+		}
+		var ok bool
+		if listQuery, listed, argument, ok = s.rankListing(w, r, rankListingsV1[scope], pinned, page != nil, source, routeStatus); !ok {
+			return
+		}
+		if listed != nil { // the page is cut in SQL with the filter (rankListing)
+			inSQL, routeStatus = true, ""
+		}
 	case atCut && inSQL:
 		listQuery = listIssuesPageQueryAtCut
 	case atCut:
@@ -1451,7 +1487,10 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if inSQL {
 		arguments = append(arguments, page.limit, page.offset)
 	}
-	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus)
+	if argument != nil {
+		arguments = append(arguments, argument)
+	}
+	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, listed)
 	if !ok {
 		return
 	}
@@ -1474,7 +1513,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 // row otherwise - finished as finishIssueListing finishes them. It writes a refusal itself and
 // answers false.
 func (s *server) readIssueListing(
-	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus string,
+	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus string, listed *routeRoster,
 ) ([]model.IssueSummary, int, bool) {
 	var issues []model.IssueSummary
 	total := 0
@@ -1488,7 +1527,7 @@ func (s *server) readIssueListing(
 		s.writeHandlerError(w, r, err)
 		return nil, 0, false
 	}
-	issues, ok := s.finishIssueListing(w, r, issues, inSQL, routeStatus)
+	issues, ok := s.finishIssueListing(w, r, issues, inSQL, routeStatus, listed)
 	return issues, total, ok
 }
 
@@ -1498,7 +1537,7 @@ func (s *server) readIssueListing(
 // stood then. A route_status read cuts its page itself from what is left, since that filter runs
 // here, after the read. It writes a refusal itself and answers false.
 func (s *server) finishIssueListing(
-	w http.ResponseWriter, r *http.Request, issues []model.IssueSummary, inSQL bool, routeStatus string,
+	w http.ResponseWriter, r *http.Request, issues []model.IssueSummary, inSQL bool, routeStatus string, listed *routeRoster,
 ) ([]model.IssueSummary, bool) {
 	var err error
 	if _, atCut := asof.CutFrom(r.Context()); atCut {
@@ -1515,7 +1554,9 @@ func (s *server) finishIssueListing(
 	} else if issueSummariesRouted(issues) {
 		judged := routeStatus != "" && routeStatus != model.RouteUnknown
 		var roster routeRoster
-		if judged {
+		if listed != nil { // the roster the statement judged the page's route_status by (rankListing)
+			roster = *listed
+		} else if judged {
 			// A filter for a judged state cannot be cut from an answer it could not read: a failed
 			// read of the stored answer is the database's failure and is answered as one, and only
 			// a listener that did not answer is the listener's.
@@ -1889,6 +1930,10 @@ func writeIssueSummaryJSON(w *entryJSON, issue *model.IssueSummary) {
 	w.moment(issue.ClosedAt)
 	w.out = append(w.out, `,"last_seq":`...)
 	w.out = strconv.AppendInt(w.out, int64(issue.LastSeq), 10)
+	if issue.RankRevision != nil {
+		w.out = append(w.out, `,"rank_revision":`...)
+		w.out = strconv.AppendInt(w.out, *issue.RankRevision, 10)
+	}
 	w.out = append(w.out, `,"primary_artifact_id":`...)
 	w.out = appendJSONString(w.out, issue.PrimaryArtifactID)
 	w.out = append(w.out, `,"open_asks":`...)
@@ -1920,7 +1965,7 @@ func (r *issueSummaryRow) targets(leading ...any) []any {
 	targets := append(leading, &r.issue.Key, &r.issue.Title, &r.issue.Status, &r.issue.Priority, &r.issue.Rank, &r.issue.Labels, &r.issue.Parent, &r.issue.BlockedBy)
 	targets = append(targets, r.advances.targets()...)
 	targets = append(targets, &r.issue.MovedAt, &r.movedBy, &r.issue.ResolvedPriority, &r.issue.PriorityFrom)
-	targets = append(targets, &r.issue.Assignee, &r.issue.Route, &r.issue.UpdatedAt, &r.issue.LastSeq, &r.createdBy, &r.issue.CreatedAt, &r.issue.PrimaryArtifactID)
+	targets = append(targets, &r.issue.Assignee, &r.issue.Route, &r.issue.UpdatedAt, &r.issue.LastSeq, &r.issue.RankRevision, &r.createdBy, &r.issue.CreatedAt, &r.issue.PrimaryArtifactID)
 	targets = append(targets, r.claim.targets()...)
 	targets = append(targets, &r.issue.OpenAsks)
 	targets = append(targets, r.progress.targets()...)
@@ -2047,7 +2092,7 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 // count, and on an issue many documents cite the count is most of the read's database time.
 //
 // Each batch's results are closed before anything else reads: a batch holds its connection until
-// then, and a second connection taken while it is held is the nesting store.ErrNestedAcquire exists
+// then, and a second connection taken while it is held is the nesting poolguard.ErrNestedAcquire exists
 // to stop. The pool would not refuse it here: store.Pool.SendBatch checks the request's mark when
 // the batch is sent but sets none while the batch is open, so no callback below reads the database.
 // The route's reach is read after both (routeRosterOrUnknown), and only for an issue with a route:
@@ -2419,26 +2464,56 @@ func (s *server) loadIssue(ctx context.Context, q queryer, key string) (model.Is
 // no issue carries has no entry.
 func (s *server) loadIssues(ctx context.Context, q queryer, keys []string) (map[string]model.Issue, error) {
 	issues := make(map[string]model.Issue, len(keys))
+	err := readIssueRows(ctx, q, issueRowsStatement, keys, func(issue model.Issue) { issues[issue.Key] = issue })
+	return issues, err
+}
+
+// loadIssueEventPayloads reads the payload of an issue.updated on each issue of keys, which names
+// each key once, as newIssueEventPayload builds one that moves no reference: the issue as
+// loadIssues reads it, with its ancestors. It reads every issue and every chain in one statement
+// (issueEventRowsStatement), rather than a read and an ancestor walk per issue, for a write that
+// appends an event on each of many issues that no one descent links (appendRankRunEvents). A key
+// no issue carries has no entry.
+func loadIssueEventPayloads(ctx context.Context, q queryer, keys []string) (map[string]model.IssueEventPayload, error) {
+	payloads := make(map[string]model.IssueEventPayload, len(keys))
+	var ancestors []string
+	err := readIssueRows(ctx, q, issueEventRowsStatement, keys, func(issue model.Issue) {
+		payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
+		// A root's chain is the empty array, which issueAncestors answers as [], never null.
+		payload.Ancestors = ancestors
+		if payload.Ancestors == nil {
+			payload.Ancestors = []string{}
+		}
+		payloads[issue.Key] = payload
+	}, &ancestors)
+	return payloads, err
+}
+
+// readIssueRows runs statement, issueRowsStatement or a form of it with more columns after the
+// external links, over keys, and hands each issue it answers to each, once its row is scanned, its
+// links decoded and the columns after them scanned into extra.
+func readIssueRows(ctx context.Context, q queryer, statement string, keys []string, each func(model.Issue), extra ...any) error {
 	if len(keys) == 0 {
-		return issues, nil
+		return nil
 	}
-	rows, err := q.Query(ctx, issueRowsStatement, keys)
+	rows, err := q.Query(ctx, statement, keys)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
+	var links []byte
+	columns := append([]any{&links}, extra...)
 	for rows.Next() {
-		var links []byte
-		issue, _, err := scanIssueRow(rows, &links)
+		issue, _, err := scanIssueRow(rows, columns...)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if err := json.Unmarshal(links, &issue.ExternalLinks); err != nil {
-			return nil, fmt.Errorf("decode the external links of %s: %w", issue.Key, err)
+			return fmt.Errorf("decode the external links of %s: %w", issue.Key, err)
 		}
-		issues[issue.Key] = issue
+		each(issue)
 	}
-	return issues, rows.Err()
+	return rows.Err()
 }
 
 // issueRowStatement reads one issue with its progress, $1 its key; scanIssueRow decodes it. It
@@ -2478,6 +2553,14 @@ func issueRowStatementAt(ctx context.Context) string {
 var issueRowsStatement = issueRowSelect(`select unnest($1::text[]) as key`, `,
 		       `+issueRowLinksColumn, `i.key = any($1::text[])`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
 
+// issueEventRowsStatement is issueRowsStatement with each issue's ancestors after its external
+// links, parent first up to the root (refs.IssueAncestorsTerm over the issue's parent, the one
+// ancestor walk), so a write that appends an event on each of many issues reads every payload,
+// chains included, in one statement (loadIssueEventPayloads).
+var issueEventRowsStatement = issueRowSelect(`select unnest($1::text[]) as key`, `,
+		       `+issueRowLinksColumn+`,
+		       `+refs.IssueAncestorsTerm("i.parent_key"), `i.key = any($1::text[])`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
+
 // issueRowLinksColumn is the external links of the issue aliased `i` as one JSON array, in the
 // order issueExternalLinksStatement reads them, '[]' for none: the column issueRowsStatement,
 // issueChildrenStatement and its form at a cut (issueChildrenSelect) and the architecture tree's
@@ -2508,7 +2591,7 @@ func issueRowSelect(subjects, links, where, advances, components, progress strin
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + aliasedVerificationRole + `), ''),
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + aliasedPlanRole + `), ''),
 		       coalesce((select a.id::text ` + refs.DecisionsDocumentOf("i.key", atCut) + `), ''), -- kept for one release: compat-objects
-		       i.last_seq, ` + issueClaimColumns + `,
+		       i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, ` + issueClaimColumns + `,
 		       ` + issueProgressColumns + `,
 		       ` + issueComponentsColumns + `,
 		       ` + refs.IssueRepoColumns + `, to_char(i.due_date, 'YYYY-MM-DD')` + links + `
@@ -2570,14 +2653,11 @@ func issueBlocksSelect(from string) string {
 const issueCommentCountStatement = `select count(*) from comments where issue_key = $1`
 
 // issuePullRequestStatement reads the pull request pull_request_heads attributes to an issue, $1
-// its key: the open one with the highest number first (GitHub's numbers rise), else the one that
-// merged last by merged_at, with rows that have no merged_at after all rows that have one and the
-// higher number first on a tie, else the closed one with the highest number. This is the order
-// delivery.NewestPullRequestHead takes for open and merged rows, with the merged order written as
-// newestMergeFirst in delivery/merges.go, so the header and the results read name the same
-// pull request. An edit of a pull request that merged earlier moves its event_at past a later
-// merge, so event_at is not used. Open and closed rows order by number alone: upsertHeadRow writes
-// merged_at only for merged rows.
+// its key: an open one first, else a merged one, else a closed one, and within each state the
+// order of delivery.NewestMergeFirst. Open and closed rows hold no merged_at (upsertHeadRow writes
+// it only for merged rows), so they order by the highest number, then the repository. Open and
+// merged rows are thus in delivery.NewestPullRequestHead's order, so the header and the results
+// read name the same pull request.
 //
 // It answers no row for an issue none is attributed to. Its filter is the leading column of
 // pull_request_heads_issue_head (issue_key, head_sha), and an issue's rows are its handful of
@@ -2585,7 +2665,7 @@ const issueCommentCountStatement = `select count(*) from comments where issue_ke
 const issuePullRequestStatement = `
 		select repo, number, state, url from pull_request_heads
 		where issue_key = $1
-		order by case state when 'open' then 0 when 'merged' then 1 else 2 end, merged_at desc nulls last, number desc
+		order by case state when 'open' then 0 when 'merged' then 1 else 2 end, ` + delivery.NewestMergeFirst + `
 		limit 1
 	`
 
@@ -2623,7 +2703,7 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 	targets = append(targets, &issue.ResolvedPriority, &issue.PriorityFrom)
 	targets = append(targets,
 		&issue.Assignee, &issue.Route, &createdBy, &issue.CreatedAt, &issue.UpdatedAt, &issue.ClosedAt,
-		&issue.PrimaryArtifactID, &issue.VerificationArtifactID, &issue.PlanArtifactID, &issue.DecisionsArtifactID, &issue.LastSeq,
+		&issue.PrimaryArtifactID, &issue.VerificationArtifactID, &issue.PlanArtifactID, &issue.DecisionsArtifactID, &issue.LastSeq, &issue.RankRevision,
 	)
 	targets = append(targets, claim.targets()...)
 	targets = append(targets, progress.targets()...)

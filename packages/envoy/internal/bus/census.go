@@ -396,8 +396,8 @@ func (s *SessionConsumers) StoredSubjects(ctx context.Context, from, through uin
 	}
 }
 
-// ConsumerList is the stream's consumers as one paged read of the consumer list gave them
-// (SessionConsumers.ListConsumers).
+// ConsumerList is the stream's consumers as one paged read of the consumer list whose pages add
+// up gave them (listConsumers, SessionConsumers.ListConsumers).
 type ConsumerList struct {
 	// Consumers holds the info of each consumer the server read, each once: its name, its durable
 	// name (Config.Durable, empty for one made with Name alone), Created, its filters
@@ -471,24 +471,18 @@ func (s *SessionConsumers) ReadSelections(ctx context.Context, list ConsumerList
 }
 
 // ListConsumers reads every consumer of the stream with the paged consumer list (listConsumers,
-// 256 consumers a page), keeping the names the server reports missing or offline. A page the
-// server refuses, or that does not come, fails the whole read: no list is returned that a page
-// left out of.
+// 256 consumers a page), from one read whose pages add up, each consumer once, keeping the names
+// that read's pages report missing or offline. Each page is a raw request of the caller census,
+// not gated, and what it returns one operation of that caller (listConsumerPage). A page the
+// server refuses, or that does not come, fails the whole read, and so does a list that does not
+// add up in consumerListReads reads: no list is returned that a page left out of, and its caller
+// acts on no list.
 //
 // A consumer's absence from the list is no proof that it was deleted, and only ConsumerGone is.
-// The server counts each page's consumers from the read's offset in name order, so a consumer made
-// or deleted during the read, whose name sorts before a page's offset, moves the names after it by
-// one: the read then holds one of them twice, which it keeps once, or leaves one out.
+// A read that adds up holds every consumer the stream held all through it, and a consumer made or
+// deleted during the read may be in it or not.
 func (s *SessionConsumers) ListConsumers(ctx context.Context) (ConsumerList, error) {
-	var list ConsumerList
-	missing, offline, err := s.listConsumers(ctx, func(info *jetstream.ConsumerInfo) {
-		list.Consumers = append(list.Consumers, info)
-	})
-	if err != nil {
-		return ConsumerList{}, err
-	}
-	list.Missing, list.Offline = missing, offline
-	return list, nil
+	return s.consumerList(ctx, CallerCensus, false)
 }
 
 // The JetStream error codes of a consumer the server holds and does not run (nats-server v2.15.1

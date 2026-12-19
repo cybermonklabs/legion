@@ -505,7 +505,7 @@ func TestArtifactRoutesResolveUUIDsAndIssueScopedSlugs(t *testing.T) {
 	} {
 		t.Run("invalid UUID "+route.name, func(t *testing.T) {
 			response := dispatchRequest(t, handler, route.method, "/api/v1/artifacts/"+upload.Artifact.Slug+route.suffix, route.body, "alice")
-			if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"ARTIFACT_NOT_FOUND"`) {
+			if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"`+notFoundCodeOf(route.suffix)+`"`) {
 				t.Fatalf("invalid UUID %s: status=%d body=%s", route.name, response.Code, response.Body.String())
 			}
 		})
@@ -759,8 +759,8 @@ func TestDocumentRoutesRejectAmbiguousFilenameWithSlugChoices(t *testing.T) {
 // An upload whose name is an existing artifact's slug on the same owner is that artifact's next
 // version, for an issue's, a project's and an agent's conversation's uploads alike. Minting a
 // second artifact there (`plan-md-2`, named `plan-md`) would leave `plan-md` naming two documents,
-// one by its slug and one by its name, and a delete keeps a document's row and its name held
-// (deleteArtifactAs), so the two would stand for good.
+// one by its slug and one by its name, and a document an upload made holds a version, which no
+// route removes (removeArtifact takes only an untouched document), so the two would stand for good.
 func TestAnUploadNamedAfterAnArtifactsSlugIsItsNextVersion(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
@@ -1033,11 +1033,22 @@ func TestArtifactIDRoutesValidateBeforeDatabaseUse(t *testing.T) {
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			response := dispatchRequest(t, mux, route.method, "/api/v1/artifacts/not-a-uuid"+route.suffix, route.body, "alice")
-			if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"ARTIFACT_NOT_FOUND"`) {
+			if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"`+notFoundCodeOf(route.suffix)+`"`) {
 				t.Fatalf("invalid UUID %s: status=%d body=%s", route.name, response.Code, response.Body.String())
 			}
 		})
 	}
+}
+
+// notFoundCodeOf is the code a route under /api/v1/artifacts/{id} answers an id that names no
+// document with: ARTIFACT_TEXT_NOT_FOUND from the text read, whose ARTIFACT_NOT_FOUND a page of
+// legion-envoy-v36.7.0 reads as an order to delete its saved typing (getArtifactText), and
+// ARTIFACT_NOT_FOUND from every other.
+func notFoundCodeOf(suffix string) string {
+	if suffix == "/text" {
+		return "ARTIFACT_TEXT_NOT_FOUND"
+	}
+	return "ARTIFACT_NOT_FOUND"
 }
 
 // sentUpload is what a test upload's sender reads back: its answer, and whether the server read

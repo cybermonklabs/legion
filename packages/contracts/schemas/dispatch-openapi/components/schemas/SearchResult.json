@@ -57,6 +57,12 @@
         "type"
       ],
       "type": "object"
+    },
+    "snippet_tree_task_comments": {
+      "items": {
+        "type": "integer"
+      },
+      "type": "array"
     }
   },
   "required": [

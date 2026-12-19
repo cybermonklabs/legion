@@ -17,6 +17,7 @@ go_library(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/testcleanup",
         "//packages/envoy/testcheckout",
         "@com_github_go_jose_go_jose_v4//:go-jose",
     ],
@@ -32,5 +33,6 @@ go_test(
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/testcleanup",
     ],
 )

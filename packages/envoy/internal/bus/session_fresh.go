@@ -71,6 +71,19 @@ func (r clientRequester) Request(ctx context.Context, msg *nats.Msg) (reply *nat
 	return r.client.requestConfirmedMsg(ctx, CallerKV, msg)
 }
 
+// ConnRequester is a consumernames.Requester over Conn, a connection no bus client owns, through
+// the request helper's form for such a connection (RequestConfirmedMsgOnConn): a read or write of
+// the selection bucket whose reply a drop of Conn lost answers ErrRequestLostWithConnection at
+// that drop, and one Conn's user may not make returns ErrPublishDenied at once. The operator's
+// create-bucket (consumernames.CreateSessionBucket) and a reader of the selection records on an
+// admin's connection take it.
+type ConnRequester struct{ Conn *nats.Conn }
+
+// Request implements consumernames.Requester.
+func (r ConnRequester) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+	return RequestConfirmedMsgOnConn(ctx, r.Conn, msg)
+}
+
 // sessionNamesServer is the session consumers as consumernames.Server.
 type sessionNamesServer struct{ s *SessionConsumers }
 
@@ -539,7 +552,10 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			}
 		}
 		startSeq := ackFloor(info) + 1
-		passedOver := s.passedOverBy(ctx, name, info, filters, startSeq)
+		passedOver, err := s.passedOverBy(ctx, name, info, filters, startSeq)
+		if err != nil {
+			return SessionConsumerStart{}, err
+		}
 		replaced, err := s.fresh.names.Replace(ctx, sel, startSeq, create)
 		if errors.Is(err, consumernames.ErrConflict) {
 			if conflicts++; conflicts <= consumernames.MaxConflicts {
@@ -660,7 +676,7 @@ func (s *SessionConsumers) SessionConsumerSets(ctx context.Context) (map[string]
 		return sets, nil
 	}
 	sets := map[string][]*jetstream.ConsumerInfo{}
-	err := s.eachListedConsumer(ctx, CallerSessionConsumers, true, nil, func(info *jetstream.ConsumerInfo) {
+	err := s.eachListedConsumer(ctx, CallerSessionConsumers, true, func(info *jetstream.ConsumerInfo) {
 		if sessionID := freshSessionOf(info); sessionID != "" {
 			sets[sessionID] = append(sets[sessionID], info)
 		}

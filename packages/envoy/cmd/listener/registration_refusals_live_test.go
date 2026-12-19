@@ -63,7 +63,7 @@ func TestEachRegistrationRefusalCountsItsCause(t *testing.T) {
 		{name: "an open listener and an edge listener beside it", causes: []registrationRefusal{
 			refusedHostNotAllowed, refusedContentTypeNotJSON, refusedMethod, refusedBodyTooLarge, refusedInvalidJSON,
 			refusedSessionIDMissing, refusedPort, refusedNotRequested, refusedInvalidSessionID,
-			refusedCallerAddressMissing, refusedEdgeCredential, refusedTokenNotAdmitted, refusedTopicNotInProject,
+			refusedCallerAddressMissing, refusedProxiedWithoutBrokerToken, refusedEdgeCredential, refusedTokenNotAdmitted, refusedTopicNotInProject,
 			refusedRepositoryNotInProject, refusedRepositoriesUnknown, refusedEdgeReleaseFailed,
 		}, run: openAndEdgeRefusals},
 		{name: "a listener under the stub broker", causes: []registrationRefusal{
@@ -461,7 +461,8 @@ func openAndEdgeRefusals(t *testing.T, binary string, rows *refusalRows) {
 		})
 		return token
 	}
-	edge := startEdgeListenerProcess(t, binary, uri, "refusals-edge", edgeProject, broker.Server.URL, edgeAccountToken, "ENVOY_PROXY_PORT=0")
+	edge := startEdgeListenerProcess(t, binary, uri, "refusals-edge", edgeProject, broker.Server.URL, edgeAccountToken, "ENVOY_PROXY_PORT=0",
+		trustedProxyRangesEnvVar+"="+trustedProxyRange.String())
 	edge.waitHealthy(t)
 	proxyAddr, _ := soleRecord(t, edge.Output.Lines(`"msg":"envoy-listener PROXY listening"`))["addr"].(string)
 	edgeOrigin := listenerOrigin(edge.port)
@@ -475,8 +476,21 @@ func openAndEdgeRefusals(t *testing.T, binary string, rows *refusalRows) {
 			t.Fatal(err)
 		}
 		status, answer := readProxyTestResponse(t, conn)
-		requireAnswer(t, "a registration from Google's proxies forwarding no caller", status, answer, http.StatusBadRequest, edgeForwardedFor)
+		requireAnswer(t, "a registration from Google's proxies forwarding no caller", status, answer, http.StatusBadRequest, forwardedForHeader)
 		return oneRefusal(refusedCallerAddressMissing)
+	})
+	rows.row(t, refusedProxiedWithoutBrokerToken, func(t *testing.T) map[registrationRefusal]int {
+		// Through the PROXY port from a proxy of ENVOY_TRUSTED_PROXY_RANGES, which forwards its
+		// caller, with no credential at all.
+		conn := dialLive(t, proxyAddr)
+		body := consumerRegistration("ses_refused_proxied", "epoch-1")
+		if _, err := fmt.Fprintf(conn, "PROXY TCP4 10.129.0.7 203.0.113.10 40101 9020\r\nPOST %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n%s: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s",
+			subscribeRoute, proxyAddr, forwardedForHeader, forwardedFor("198.51.100.20"), len(body), body); err != nil {
+			t.Fatal(err)
+		}
+		status, answer := readProxyTestResponse(t, conn)
+		requireAnswer(t, "a registration through a trusted proxy with no broker token", status, answer, http.StatusUnauthorized, trustedProxyRangesEnvVar)
+		return oneRefusal(refusedProxiedWithoutBrokerToken)
 	})
 	rows.row(t, refusedEdgeCredential, func(t *testing.T) map[registrationRefusal]int {
 		status, body := postRegistration(t, edgeOrigin, http.MethodPost, consumerRegistration("ses_refused_bearer", "epoch-1"), bearer(listenerTestToken))

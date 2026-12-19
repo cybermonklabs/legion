@@ -93,6 +93,44 @@
 # wait if used. Completed gh calls own it sequentially: each clears it, then a permanent answer
 # writes one fixed word. The last completed gh decides it. Current callers neither background
 # gh nor use a nested wait. Traced run-list stderr is buffered until gh ends.
+#
+# What it reports, and when it warns. The answer of each call gh_wait_reset reads as one status
+# and its headers (a traced `gh api` call without --paginate; not gh run list, not an answer split
+# over several requests: those stay unread here as for the rate decisions above) carries GitHub's
+# X-RateLimit-Resource, -Limit, -Remaining, -Used and -Reset headers. The helper keeps them with
+# the answer's time (its Date, else this host's clock) and the budget the call spent, and sends no
+# request to learn them. The budget:
+#   app-installation-<id>  the App installation a job names, for a call whose token (GH_TOKEN,
+#                          else GITHUB_TOKEN) equals the one it names:
+#                            GH_READ_APP_INSTALLATION  the installation's id;
+#                            GH_READ_APP_TOKEN         its token, compared in memory and written
+#                                                      nowhere;
+#   actions-token          the repository's Actions token: the token of a call in a job of GitHub
+#                          Actions (GITHUB_ACTIONS=true) that names no App, since a job that gives
+#                          gh another token names it;
+#   UNKNOWN                any other call: no token, no Actions job, or a token other than the
+#                          App's a job names. Never the Actions token.
+# A call whose Remaining is below the threshold writes one line, once per budget, resource and
+# reset in a job (marked under RUNNER_TEMP; outside a job, once in a script run):
+#   gh-read.sh: rate warning: budget=<b> resource=<r> remaining=<n> limit=<n> used=<n>
+#     threshold=<n> reset=<UTC> at=<UTC>
+# The threshold is 20% of the limit, rounded up, or GH_READ_WARN_PERCENT per cent of it where a
+# job sets that higher (a whole number; above 100 counts as 100, anything else as unset): a lower
+# setting still warns below 20%. Each script run keeps its answers under RUNNER_TEMP (TMPDIR
+# outside a job) and, when it ends, writes one line for each budget, resource and UTC hour of
+# their time: the answer with the lowest Remaining.
+#   gh-read.sh: rate report: budget=<b> resource=<r> hour=<UTC hour> lowest_remaining=<n>
+#     limit=<n> used=<n> threshold=<n> reset=<UTC> at=<UTC>
+# Both lines, one line each, go to the stderr the script run had when it sourced this file, so
+# no caller's stdout or exit status changes, and a caller that reads gh's stderr does not read
+# them. The script run is the shell that first sources this file: its subshells and command
+# substitutions add their answers to its own, another source in it changes nothing, and the gh
+# the helper puts first on PATH reports nothing. Its EXIT trap writes the report, and callers set
+# or replace an EXIT trap after sourcing this file, so the file defines `trap`: it passes every
+# call to the builtin, and then, in the script run's shell alone, puts the report back in front of
+# the EXIT command the call left, which runs after it with the $? the shell exits with. An EXIT
+# trap set before sourcing is kept the same way, a subshell's own among them. A script run that
+# ends in exec, or first sources this file inside its EXIT trap, writes no report.
 
 # Seconds the deadline must leave after the reset: the repeated call and what the step does after
 # it run in that time. A gh call takes about a second and a paginated read a few.
@@ -113,6 +151,7 @@ gh_wait_reset() {
   dir=$(mktemp -d) || return 1
   _gh_read_shim "$dir"
   _gh_read_run "$dir" "$@" || status=$?
+  _gh_read_note "$dir" || :
   kind=$(_gh_read_refusal "$status" "$dir")
   if [ -n "$kind" ]; then
     case $kind in
@@ -159,6 +198,7 @@ gh_wait_reset() {
       fi
       status=0
       _gh_read_run "$dir" "$@" || status=$?
+      _gh_read_note "$dir" || :
       if [ -n "$(_gh_read_refusal "$status" "$dir")" ]; then
         if [ "$kind" = budget ] && [ "$reset" -gt 0 ]; then
           failure="the API budget is still spent after the wait for its reset at $(_gh_read_utc "$reset"); re-run the job once GitHub's rate_limit route shows it back"
@@ -228,7 +268,7 @@ _gh_read_shim() {
   [ -n "$real" ] || real=$(type -P gh) || return 0
   mkdir -p "$1/bin" || return 0
   printf '%s\n' "$real" > "$1/gh"
-  printf '#!/usr/bin/env bash\nsource %q && _gh_read_gh %q "$@"\n' "$_GH_READ_SOURCE" "$1/answer" > "$1/bin/gh"
+  printf '#!/usr/bin/env bash\n_GH_READ_SHIM=yes\nsource %q && _gh_read_gh %q "$@"\n' "$_GH_READ_SOURCE" "$1/answer" > "$1/bin/gh"
   chmod +x "$1/bin/gh"
 }
 
@@ -269,7 +309,7 @@ _gh_read_gh() {
   if [ "${1:-}" = api ]; then
     traced=yes
     for arg in "$@"; do
-      [ "$arg" != --paginate ] || opaque=yes
+      case $arg in --paginate | --paginate=*) opaque=yes ;; esac
     done
   elif [ "${1:-} ${2:-}" = "run list" ] && [ -n "${GH_READ_PERMANENT:-}" ]; then
     traced=yes
@@ -315,6 +355,7 @@ _gh_read_gh() {
   if [ -n "$opaque" ] || [ "$parsed" -eq 3 ]; then
     echo "unread $budgets" > "$answer"
   fi
+  _gh_read_observe "$answer"
   rm -f "$trace" "$answer.body" "$answer.evidence"
   return "$status"
 }
@@ -693,3 +734,204 @@ _gh_read_stat_after_comm() {
 }
 
 _gh_read_utc() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
+
+# _gh_read_observe <answer file>: in the helper's gh, once the answer is decided. An answer read
+# as one status and its headers, with the five rate headers whole, adds a line to rate beside the
+# answer file: its time (Date, else this host's clock), its budget, its resource, limit,
+# remaining, used and reset, and the threshold in force (the header).
+_gh_read_observe() {
+  local answer=$1 code='' line name value limit='' remaining='' used='' reset='' resource=''
+  local date='' at='' percent=${GH_READ_WARN_PERCENT:-}
+  [ -s "$answer" ] || return 0
+  {
+    IFS= read -r code
+    IFS= read -r line
+    while IFS= read -r line; do
+      name=${line%%:*}
+      value=${line#*:}
+      value=${value%$'\r'}
+      value=${value#"${value%%[! ]*}"}
+      case ${name,,} in
+        x-ratelimit-limit) limit=$value ;;
+        x-ratelimit-remaining) remaining=$value ;;
+        x-ratelimit-used) used=$value ;;
+        x-ratelimit-reset) reset=$value ;;
+        x-ratelimit-resource) resource=$value ;;
+        date) date=$value ;;
+      esac
+    done
+  } < "$answer" || return 0
+  [[ $code =~ ^[0-9]{3}$ && $limit =~ ^[1-9][0-9]{0,8}$ && $remaining =~ ^(0|[1-9][0-9]{0,8})$ &&
+    $used =~ ^(0|[1-9][0-9]{0,8})$ && $reset =~ ^[1-9][0-9]{0,11}$ && $resource =~ ^[A-Za-z0-9_]+$ ]] ||
+    return 0
+  if [ -z "$date" ] || ! at=$(date -u -d "$date" +%s 2> /dev/null) || ! [[ $at =~ ^[0-9]+$ ]]; then
+    at=$(date +%s)
+  fi
+  while [[ $percent == 0?* ]]; do percent=${percent#0}; done
+  if ! [[ $percent =~ ^[0-9]+$ ]]; then
+    percent=20
+  elif [ "${#percent}" -gt 3 ] || [ "$percent" -gt 100 ]; then
+    percent=100
+  elif [ "$percent" -lt 20 ]; then
+    percent=20
+  fi
+  printf '%s %s %s %s %s %s %s %s\n' "$at" "$(_gh_read_budget)" "$resource" "$limit" "$remaining" \
+    "$used" "$reset" "$(((limit * percent + 99) / 100))" >> "${answer%/answer}/rate"
+}
+
+# _gh_read_budget: the budget this gh's token spends, as the header names it. xtrace is off here,
+# so no trace prints a token.
+_gh_read_budget() {
+  local -
+  set +x
+  local token=${GH_TOKEN:-${GITHUB_TOKEN:-}}
+  if [ -n "${GH_READ_APP_INSTALLATION:-}${GH_READ_APP_TOKEN:-}" ]; then
+    if [ -n "$token" ] && [ "$token" = "${GH_READ_APP_TOKEN:-}" ] &&
+      [[ ${GH_READ_APP_INSTALLATION:-} =~ ^[0-9]+$ ]]; then
+      echo "app-installation-$GH_READ_APP_INSTALLATION"
+    else
+      echo UNKNOWN
+    fi
+  elif [ -n "$token" ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
+    echo actions-token
+  else
+    echo UNKNOWN
+  fi
+}
+
+# _gh_read_note <dir>: after each run of a command: adds the answers its gh calls kept (<dir>/rate)
+# to the script run's, and warns for each below its threshold, once per budget, resource and reset
+# in the job. A mark that cannot be made never silences a warning: only one that exists does.
+_gh_read_note() {
+  local rate=$1/rate marks mark at budget resource limit remaining used reset threshold
+  [ -s "$rate" ] || return 0
+  [ -z "${_GH_READ_RUN:-}" ] || cat "$rate" 2> /dev/null >> "$_GH_READ_RUN/answers"
+  marks=${RUNNER_TEMP:+$RUNNER_TEMP/gh-read-warned}
+  marks=${marks:-${_GH_READ_RUN:+$_GH_READ_RUN/warned}}
+  [ -z "$marks" ] || mkdir -p "$marks" 2> /dev/null
+  while read -r at budget resource limit remaining used reset threshold; do
+    [ "$remaining" -lt "$threshold" ] || continue
+    mark=$marks/$budget.$resource.$reset
+    if [ -n "$marks" ] && ! mkdir "$mark" 2> /dev/null && [ -d "$mark" ]; then
+      continue
+    fi
+    printf 'gh-read.sh: rate warning: budget=%s resource=%s remaining=%s limit=%s used=%s threshold=%s reset=%s at=%s\n' \
+      "$budget" "$resource" "$remaining" "$limit" "$used" "$threshold" "$(_gh_read_utc "$reset")" \
+      "$(_gh_read_utc "$at")" >&"${_GH_READ_LOG:-2}"
+  done < "$rate"
+  rm -f "$rate"
+}
+
+# _gh_read_report: the script run's EXIT trap (the header): its report, once, from its own shell
+# alone. Returns the $? it was called with, for the caller's EXIT command after it.
+_gh_read_report() {
+  local status=$?
+  if [ "$BASHPID" = "${_GH_READ_OWNER:-}" ] && [ -z "${_GH_READ_REPORTED:-}" ]; then
+    _GH_READ_REPORTED=yes
+    _gh_read_report_lines || :
+  fi
+  return "$status"
+}
+
+_gh_read_report_lines() {
+  local run=${_GH_READ_RUN:-} hour budget resource remaining limit used threshold reset at
+  [ -n "$run" ] || return 0
+  if [ -s "$run/answers" ]; then
+    # The first answer of the lowest Remaining in each budget, resource and hour.
+    while read -r hour budget resource remaining limit used threshold reset at; do
+      printf 'gh-read.sh: rate report: budget=%s resource=%s hour=%s lowest_remaining=%s limit=%s used=%s threshold=%s reset=%s at=%s\n' \
+        "$budget" "$resource" "$(date -u -d "@$hour" +%Y-%m-%dT%H:00Z)" "$remaining" "$limit" "$used" \
+        "$threshold" "$(_gh_read_utc "$reset")" "$(_gh_read_utc "$at")" >&"${_GH_READ_LOG:-2}"
+    done < <(awk '{
+        hour = int($1 / 3600) * 3600
+        key = $2 " " $3 " " hour
+        if (!(key in low) || $5 + 0 < low[key]) {
+          low[key] = $5 + 0
+          row[key] = hour " " $2 " " $3 " " $5 " " $4 " " $6 " " $8 " " $7 " " $1
+        }
+      }
+      END { for (key in row) print row[key] }' "$run/answers" | LC_ALL=C sort -k1,1n -k2,2 -k3,3)
+  fi
+  rm -rf "$run"
+}
+
+# _gh_read_exit <action>: this shell's EXIT trap: the report, then <action> (none when empty) with
+# the $? the shell exits with. The condition keeps errexit off the report's status, and each branch
+# starts with that status as $?.
+_gh_read_exit() {
+  if [ -z "$1" ]; then
+    builtin trap -- '_gh_read_report || :' EXIT
+  else
+    builtin trap -- "if _gh_read_report; then
+$1
+else
+$1
+fi" EXIT
+  fi
+}
+
+# _gh_read_held <trap -p output>: sets _GH_READ_ACTION to the EXIT command that output sets, with
+# a trap _gh_read_exit set taken back to the command it wrapped, so that a trap saved with
+# `trap -p` and set again is wrapped once.
+_gh_read_held() {
+  local -a words=()
+  local head=$'if _gh_read_report; then\n' mid=$'\nelse\n' tail=$'\nfi' action='' inner size
+  # trap -p quotes its output to be read back as shell words: `trap -- '<command>' EXIT`.
+  [ -z "$1" ] || eval "words=($1)"
+  [ "${#words[@]}" -lt 3 ] || action=${words[2]}
+  size=$(((${#action} - ${#head} - ${#mid} - ${#tail}) / 2))
+  if [ "$action" = '_gh_read_report || :' ]; then
+    action=''
+  elif [ "$size" -ge 0 ]; then
+    inner=${action:${#head}:size}
+    [ "$head$inner$mid$inner$tail" != "$action" ] || action=$inner
+  fi
+  _GH_READ_ACTION=$action
+}
+
+# The trap callers set. The builtin reads their words, whatever their form; then, in the script
+# run's own shell, the EXIT command they leave gets the report put back in front of it (the header
+# says why). A trap already wrapped is wrapped again the same, so the call changes nothing more.
+trap() {
+  local status=0 held
+  # shellcheck disable=SC2064 # the caller's own words, passed on as they came
+  builtin trap "$@" || status=$?
+  if [ "$BASHPID" = "${_GH_READ_OWNER:-}" ] && [ -z "${_GH_READ_REPORTED:-}" ]; then
+    held=$(builtin trap -p EXIT)
+    _gh_read_held "$held"
+    _gh_read_exit "$_GH_READ_ACTION"
+  fi
+  return "$status"
+}
+
+# _gh_read_begin: makes this shell the script run: its answers' directory, the stderr its lines go
+# to, and its EXIT trap, set around the EXIT command this shell already holds. A subshell prints
+# its parent's traps, which it does not run, until it changes a trap of its own, so a subshell
+# first resets a signal that no trap names: that changes no handler, and what still prints is its
+# own. With no such signal left, it keeps none.
+_gh_read_begin() {
+  local held all probe='' sig
+  _GH_READ_OWNER=$BASHPID _GH_READ_SHELL=$$ _GH_READ_REPORTED='' _GH_READ_LOG=''
+  _GH_READ_RUN=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh-read-run.XXXXXX" 2> /dev/null) ||
+    _GH_READ_RUN=''
+  exec {_GH_READ_LOG}>&2 || _GH_READ_LOG=''
+  held=$(builtin trap -p EXIT)
+  if [ -n "$held" ] && [ "$BASHPID" != "$$" ]; then
+    all=$'\n'$(builtin trap -p)$'\n'
+    for sig in USR2 USR1 SYS; do
+      [[ $all == *" SIG$sig"$'\n'* ]] || { probe=$sig; break; }
+    done
+    if [ -n "$probe" ]; then
+      builtin trap - "$probe"
+      [ "$(builtin trap -p EXIT)" = "$held" ] || held=''
+    else
+      held=''
+    fi
+  fi
+  _gh_read_held "$held"
+  _gh_read_exit "$_GH_READ_ACTION"
+}
+
+if [ -z "${_GH_READ_SHIM:-}" ] && { [ -z "${_GH_READ_OWNER:-}" ] || [ "${_GH_READ_SHELL:-}" != "$$" ]; }; then
+  _gh_read_begin
+fi

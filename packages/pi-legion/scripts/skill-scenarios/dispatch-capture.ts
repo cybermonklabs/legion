@@ -3,7 +3,8 @@
  * `captureDispatch`): each read the case names, and each read `follow` names from the answers held,
  * read on the broker's read-only token cut at the case's time or with `as_of` in its query
  * (`captureMode`), each answer held to the cut it names, and each read Dispatch serves no answer of
- * at a cut named with the code of its refusal (`notServedAtTheCut`).
+ * at a cut named with the code of its refusal (`notServedAtTheCut`); and its reads of the present,
+ * at no cut, of routes that keep no history (`presentRead`).
  */
 import { DISPATCH_AS_OF_TOKEN_NOT_SERVED } from "@legion/contracts/dispatch-api-constants";
 import {
@@ -111,6 +112,48 @@ async function notServedAtTheCut(response: Response): Promise<string | undefined
   return refusal.success && refusal.data.code === code ? code : undefined;
 }
 
+/** Dispatch's address and credential for the stage's reads (`captureMode`): in the default mode
+ * the broker's read-only token cut at `asOf`, or with no cut where `asOf` is undefined; with
+ * `SKILL_REBUILD_AS_OF=query` the session's own credential, since each read then names its cut in
+ * its own query. */
+function stageCredentials(
+  env: Environment,
+  asOf: string | undefined
+): Promise<DispatchCredentials> {
+  return resolveDispatch(
+    captureMode(env) === "query"
+      ? env
+      : {
+          ...env,
+          AGENT_SECRETS_SESSION: env.AGENT_SECRETS_SESSION ?? env.DISPATCH_SESSION_ID,
+          DISPATCH_BROKER_TOKEN_FILE: undefined,
+          DISPATCH_BROKER_DPOP_KEY_FILE: undefined,
+          DISPATCH_TOKEN_BROKER_READ: "1",
+          DISPATCH_TOKEN_BROKER_AS_OF: asOf,
+          PERSON_SIGNIN_TRADE: "off",
+        },
+    process.cwd()
+  );
+}
+
+/** A read's status and body as Dispatch answered it. */
+export type PresentAnswer = { status: number; body: string };
+
+/**
+ * `route` read at production Dispatch in the present, at no cut, as the capture reads a plans read
+ * (captureDispatch): on the broker's read-only token with no cut, or, with
+ * `SKILL_REBUILD_AS_OF=query`, on the session's own credential with no `as_of`. The stage reads the
+ * routes that keep no history this way: a document version's time and the daemon's recorded
+ * observations (catch-up-capture.ts). An outage fails the read; any other answer is the caller's
+ * to judge.
+ */
+export async function presentRead(env: Environment, route: string): Promise<PresentAnswer> {
+  const { url, credential } = await stageCredentials(env, undefined);
+  const response = await dispatchGet(credential, fetch, `${url}${route}`);
+  if (outage(response.status)) throw new Error(`Dispatch GET ${route} answered ${response.status}`);
+  return { status: response.status, body: await response.text() };
+}
+
 /**
  * Each path read at production Dispatch at the case's time `at`, then each path `follow` names from
  * the answers held, until it names none unread. By default the reads go on the broker's read-only
@@ -142,27 +185,12 @@ export async function captureDispatch(
   const cut = parseInstant(at);
   if (cut === undefined) throw new Error("the case's time is not an RFC 3339 instant");
   const query = captureMode(env) === "query";
-  const resolve = (asOf: string | undefined) =>
-    resolveDispatch(
-      query
-        ? env
-        : {
-            ...env,
-            AGENT_SECRETS_SESSION: env.AGENT_SECRETS_SESSION ?? env.DISPATCH_SESSION_ID,
-            DISPATCH_BROKER_TOKEN_FILE: undefined,
-            DISPATCH_BROKER_DPOP_KEY_FILE: undefined,
-            DISPATCH_TOKEN_BROKER_READ: "1",
-            DISPATCH_TOKEN_BROKER_AS_OF: asOf,
-            PERSON_SIGNIN_TRADE: "off",
-          },
-      process.cwd()
-    );
-  const atCut = await resolve(at);
+  const atCut = await stageCredentials(env, at);
   // The broker's token with no cut is traded only for a plans read, at the first one.
   let present: DispatchCredentials | undefined;
   const capture = async (route: string): Promise<CapturedRead | UncapturedRead> => {
     const plans = PLANS_ROUTE.test(route);
-    if (plans && !query) present ??= await resolve(undefined);
+    if (plans && !query) present ??= await stageCredentials(env, undefined);
     const { url, credential } = plans && present !== undefined ? present : atCut;
     const sent = plans
       ? withQueryMember(route, "until", at)

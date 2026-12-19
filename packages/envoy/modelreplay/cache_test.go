@@ -2,12 +2,14 @@ package modelreplay
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -45,6 +47,54 @@ func writeProgram(t *testing.T, path, content string) {
 	}
 	if err := testexec.WriteFile(path, []byte(content), 0o755); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// replaceProgram puts content at path as a new file, written beside it and renamed over it. A
+// program the test ran can still be running from path, as an evaluator Quint started can be after
+// the Quint call returns, and the kernel refuses to open a running program for writing (ETXTBSY);
+// a rename replaces only the name.
+func replaceProgram(t *testing.T, path, content string) {
+	t.Helper()
+	next := path + ".next"
+	writeProgram(t, next, content)
+	if err := os.Rename(next, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReplaceProgramReplacesARunningProgram(t *testing.T) {
+	t.Parallel()
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "tool")
+	copyExecutable(t, sleep, path)
+	running := exec.Command(path, "60")
+	if err := running.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = running.Process.Kill()
+		_ = running.Wait()
+	})
+	// The replacement can meet ETXTBSY only where the kernel refuses to open a running program for
+	// writing; gVisor, for one, lets it open.
+	if file, err := os.OpenFile(path, os.O_WRONLY, 0); err == nil {
+		_ = file.Close()
+		t.Skip("this kernel opens a running program for writing, so no replacement here can meet ETXTBSY")
+	} else if !errors.Is(err, syscall.ETXTBSY) {
+		t.Fatal(err)
+	}
+	const replacement = "#!/bin/sh\nexit 29\n"
+	replaceProgram(t, path, replacement)
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != replacement {
+		t.Fatalf("%s holds %d bytes after the replacement, want the %d-byte script", path, len(got), len(replacement))
 	}
 }
 

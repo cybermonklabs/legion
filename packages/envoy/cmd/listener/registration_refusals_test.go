@@ -172,7 +172,7 @@ func TestAMissingConsumerDiscoveryCannotRestoreAStoppedRelaysGauge(t *testing.T)
 	relays := &sessionRelays{delivery: &sessionDelivery{consumerCounts: counts}, logger: logging.NewWithWriter("test", &strings.Builder{})}
 	done := make(chan relayOutcome, 1)
 	go func() {
-		_, _, outcome := relays.restartFailed(held, stopped, bus.ErrSessionConsumerNotFound)
+		_, _, outcome := relays.restartFailed(held, &relayRun{sessionID: stopped}, bus.ErrSessionConsumerNotFound)
 		done <- outcome
 	}()
 	testwait.Receive(t, "restartFailed to read an uncanceled run", read)

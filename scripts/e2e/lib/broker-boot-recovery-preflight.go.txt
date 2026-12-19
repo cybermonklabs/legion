@@ -1,0 +1,158 @@
+//go:build e2e
+
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/cipher"
+)
+
+func TestBrokerBootRecoveryPacingPreflight(t *testing.T) {
+	t.Parallel()
+	mode := os.Getenv("BROKER_BOOT_RECOVERY_PACING")
+	if mode != "paced" && mode != "unpaced" && mode != "historical" {
+		t.Fatalf("pacing preflight: unknown mode %q", mode)
+	}
+	if bootRecoveryCandidate != (mode != "historical") {
+		t.Fatal("pacing preflight: adapter accounting does not match the registrar")
+	}
+	for _, binding := range []bool{false, true} {
+		name := "reconnect"
+		if binding {
+			name = "binding"
+		}
+		t.Run(name, func(t *testing.T) {
+			var calls atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/oauth/exchange/pod-sessions" || r.Header.Get("Authorization") != "Bearer fixture-daemon" {
+					t.Error("pacing preflight: unexpected registration route or identity")
+					http.Error(w, "unexpected registration", http.StatusBadRequest)
+					return
+				}
+				var body struct {
+					PodToken   string `json:"pod_token"`
+					Session    string `json:"session"`
+					Thumbprint string `json:"thumbprint"`
+					Generation int64  `json:"generation"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.PodToken != "fixture-pod" || body.Thumbprint != "fixture-key" {
+					t.Error("pacing preflight: invalid registration body")
+					http.Error(w, "invalid registration", http.StatusBadRequest)
+					return
+				}
+				calls.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				if err := json.NewEncoder(w).Encode(map[string]any{
+					"pod_uid": "fixture-pod", "session": body.Session, "thumbprint": body.Thumbprint,
+					"generation": body.Generation, "expires_at": time.Now().Add(24 * time.Hour),
+				}); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer server.Close()
+			tokenFile := filepath.Join(t.TempDir(), "registrar-token")
+			if err := os.WriteFile(tokenFile, []byte("fixture-daemon"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			client := &cipher.Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile,
+				Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+			now := time.Now().Round(0)
+			type timer struct {
+				wait time.Duration
+				fire func()
+			}
+			var timers [2]timer
+			taken := 0
+			for i, session := range []string{"fixture-one", "fixture-two"} {
+				in := bootRecoveryRegistration{pod: "fixture-pod", session: session, thumbprint: "fixture-key",
+					incarnation: "fixture-incarnation", marker: "fixture-incarnation", generation: 1,
+					ready: now.Add(-2 * time.Hour), bound: time.Second,
+					token: func(context.Context) (string, error) { return "fixture-pod", nil },
+					now:   func() time.Time { return now }, taken: func() { taken++ },
+					classified: func(got bool) {
+						if want := binding || mode == "historical"; got != want {
+							t.Errorf("pacing preflight: binding=%t, want %t", got, want)
+						}
+					},
+					after: func(wait time.Duration, fire func()) func() bool {
+						timers[i] = timer{wait, fire}
+						return func() bool { return true }
+					},
+				}
+				if binding {
+					in.marker = ""
+					in.ready = now
+				}
+				stop, err := bootRecoveryKeep(context.Background(), client, in)
+				if stop != nil {
+					defer stop()
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			fire := func(i int, wait time.Duration) {
+				t.Helper()
+				if timers[i].fire == nil || timers[i].wait != wait {
+					t.Fatalf("pacing preflight: timer %d waits %s, want %s", i, timers[i].wait, wait)
+				}
+				f := timers[i].fire
+				timers[i] = timer{}
+				f()
+			}
+			if mode == "paced" && !binding {
+				if got := calls.Load(); got != 1 {
+					t.Fatalf("pacing preflight: reconnect sent %d writes before its turn, want 1", got)
+				}
+				now = now.Add(20 * time.Millisecond)
+				fire(1, 20*time.Millisecond)
+			}
+			if got := calls.Load(); got != 2 {
+				t.Fatalf("pacing preflight: first writes=%d, want 2", got)
+			}
+			now = now.Add(cipher.RegistrationRenewal)
+			fire(0, cipher.RegistrationRenewal)
+			fire(1, cipher.RegistrationRenewal)
+			if mode == "paced" {
+				if got := calls.Load(); got != 3 {
+					t.Fatalf("pacing preflight: renewal sent %d writes before its turn, want 3", got)
+				}
+				now = now.Add(20 * time.Millisecond)
+				fire(1, 20*time.Millisecond)
+			}
+			if got := calls.Load(); got != 4 {
+				t.Fatalf("pacing preflight: writes after renewal=%d, want 4", got)
+			}
+			if mode != "historical" && taken != 2 {
+				t.Fatalf("pacing preflight: taken=%d, want 2", taken)
+			}
+			bad := bootRecoveryRegistration{pod: "fixture-pod", session: "fixture-invalid", generation: 1,
+				incarnation: "fixture-invalid", ready: time.Now(), bound: time.Second,
+				token: func(context.Context) (string, error) { return "fixture-pod", nil },
+				now:   func() time.Time { return now }, classified: func(bool) {},
+				after: func(time.Duration, func()) func() bool {
+					t.Error("pacing preflight: invalid thumbprint was scheduled again")
+					return func() bool { return true }
+				},
+			}
+			stop, err := bootRecoveryKeep(context.Background(), client, bad)
+			if stop != nil {
+				defer stop()
+			}
+			if !cipher.IsPermanent(err) || calls.Load() != 4 {
+				t.Fatalf("pacing preflight: empty thumbprint error=%v, HTTP writes=%d", err, calls.Load())
+			}
+		})
+	}
+}

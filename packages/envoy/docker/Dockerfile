@@ -35,6 +35,7 @@ COPY packages/pi-envoy/package.json packages/pi-envoy/package.json
 COPY packages/pi-legion/package.json packages/pi-legion/package.json
 COPY packages/pi-shared/package.json packages/pi-shared/package.json
 COPY packages/claude-envoy/package.json packages/claude-envoy/package.json
+COPY packages/design/package.json packages/design/package.json
 COPY packages/dispatch/package.json packages/dispatch/package.json
 COPY packages/dispatch/e2e/package.json packages/dispatch/e2e/package.json
 COPY packages/proof-editor/package.json packages/proof-editor/package.json
@@ -48,10 +49,12 @@ COPY docs/site/package.json docs/site/package.json
 # more: packages/dispatch, packages/contracts, packages/proof-editor, and the root workspace,
 # which supplies what scripts/third-party-notices.ts imports (that script is imported by
 # packages/dispatch/web/vite.config.ts). Every manifest is still copied above: the lockfile
-# resolves against all of them. Each pattern begins with ./ because Bun reads a pattern
-# without one as a package name, and the three packages are named @sjawhar/dispatch,
-# @legion/contracts and @legion/proof-editor. Remove `--filter './'` and `bun run build:web`
-# below fails with `Cannot find package 'spdx-expression-parse'`.
+# resolves against all of them. packages/design, a workspace dependency of packages/dispatch, is
+# linked with no filter of its own: the SPA reads only its theme stylesheet, which imports
+# nothing. Each pattern begins with ./ because Bun reads a pattern without one as a package name,
+# and the three packages are named @legion/dispatch-web, @legion/contracts and
+# @legion/proof-editor. Remove `--filter './'` and `bun run build:web` below fails with
+# `Cannot find package 'spdx-expression-parse'`.
 # --frozen-lockfile stays immediately after install:
 # .github/scripts/check-bun-workspace-manifests.sh matches `bun install --frozen-lockfile`, and a
 # flag written between the two takes this install out of that check's sight, silently.
@@ -69,6 +72,9 @@ RUN bun install --frozen-lockfile --ignore-scripts \
 COPY packages/contracts packages/contracts
 COPY packages/dispatch packages/dispatch
 COPY packages/proof-editor packages/proof-editor
+# The SPA's stylesheet imports the design language's theme (packages/dispatch/web/src/styles.css,
+# `@import "@legion/design/theme.css"`).
+COPY packages/design packages/design
 # The SPA compiles in the document schema manifest the server embeds (web/src/features/doc/schema.ts).
 COPY packages/envoy/internal/dispatch/pmdoc/schema/blocks.json packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
 # The SPA build writes dist/THIRD_PARTY_NOTICES.txt with this (packages/dispatch/web/vite.config.ts).
@@ -95,10 +101,12 @@ ENV GOPROXY=https://proxy.golang.org|direct
 # The direct fallback uses Git, which the Alpine Go image does not include.
 RUN apk add --no-cache git
 
-# The image's third-party notices: go-licenses (pinned in go-third-party-notices.sh) is built in a
+# The image's third-party notices: go-licenses (built from tools/pinned/go-licenses, whose go.mod
+# and go.sum go-third-party-notices.sh finds at /usr/local/tools/pinned/go-licenses) is built in a
 # layer of its own, before the module files, so neither a source change nor a dependency bump
 # rebuilds it.
 COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
+COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
 RUN go-third-party-notices.sh --install
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
 RUN go mod download
@@ -134,10 +142,10 @@ RUN mkdir -p /out \
 # that connects to NATS names after its connection's name (internal/buildversion's commit;
 # legacy-subjects-gate.sh reads it from the hub's census of connections). The release workflow
 # passes its own github.sha, for the image it publishes and for the smoke image it tests first.
-# Left empty — a local compose or hand build, and the pull-request lane's smoke image, which
-# publishes nothing to match — envoy-dispatch reports null, envoy-broker names `(devel)`, and no
-# connection names a build; anything else must be a full commit sha, so no placeholder is ever
-# reported as a commit.
+# Left empty — a local compose or hand build, and CI's smoke image (//packages/envoy:smoke_image),
+# which publishes nothing to match — envoy-dispatch reports null, envoy-broker names `(devel)`,
+# and no connection names a build; anything else must be a full commit sha, so no placeholder is
+# ever reported as a commit.
 ARG LEGION_COMMIT=
 RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \
       echo "LEGION_COMMIT must be a full 40-character commit sha or empty, got '$LEGION_COMMIT'" >&2; exit 1; \
