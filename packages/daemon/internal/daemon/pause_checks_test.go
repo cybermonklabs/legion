@@ -81,6 +81,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	q := "Q" + randomSuffix(t)
 	qRow := r.enqueue(q+"-1", record.SuperviseRequest{Op: "start", Tree: q + "-1", Role: claim.RoleImplementer, Generation: 1,
 		Task: "Q's own start.", WakeKind: pods.WakeRoleMessage})
+	trace := r.traced()
 	r.boot()
 	if known, err := r.st.PutClaimActivity(r.ctx, A, 1, claim.SessionActivity{At: now,
 		BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"async-job"}}}); err != nil || !known {
@@ -138,7 +139,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	r.awaitState(controller, supervise.StateWorking, "the controller's task is delivered while the project is paused")
 
 	// Ten minutes in, no deadline has cut A's or D's turn off.
-	r.advance(10 * time.Minute)
+	r.advanceTicked(trace, 10*time.Minute)
 	for _, token := range []claim.Token{A, D} {
 		if c := r.claim(token); c.State != supervise.StateWorking {
 			t.Fatalf("%s is %s ten minutes into the pause, want its turn still running: no deadline cuts it off", token, c.State)
@@ -179,7 +180,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	}
 
 	// Twenty minutes more: F's backstop comes due, and every timer the turns' ends armed fires.
-	r.advance(20 * time.Minute)
+	r.advanceTicked(trace, 20*time.Minute)
 
 	// D keeps its task, and the supervisor sends it nowhere.
 	if later := r.claim(D); later.Pending == nil || later.Pending.Task != d.Pending.Task {
@@ -339,6 +340,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	}
 	queued := r.issue(roles + 1)
 	queuedArchitect := r.token(queued, claim.RoleArchitect)
+	trace := r.traced()
 	r.boot()
 
 	testwait.Eventually(t, "the boot to hand role 92 its phase's task", func() bool { return r.claim(worker(unfinished)).Pending != nil })
@@ -494,7 +496,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	for first := true; first || r.clock.Now().Before(resumedAt.Add(20*time.Minute)); first = false {
 		if !first {
 			r.clock.advance(30 * time.Second)
-			r.awaitWakeTick(r.clock.Now())
+			r.awaitWakeTick(trace, r.clock.Now())
 		}
 		state := r.state()
 		notStranded(state.StrandedClaims)
@@ -682,6 +684,7 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 	r.seed(r.root(issues[2], phase.Implementing), r.running(issues[2], claim.RoleImplementer, supervise.StateIdle))
 	r.seed(r.root(issues[3], phase.Implementing), r.running(issues[3], claim.RoleImplementer, supervise.StateReady))
 	r.seed(r.root(issues[4], phase.Implementing), r.unfinished(issues[4], claim.RoleImplementer))
+	trace := r.traced()
 	r.boot()
 
 	testwait.Eventually(t, "the boot to hand T its phase's task", func() bool { return r.claim(T).Pending != nil })
@@ -759,7 +762,7 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 	for _, token := range []claim.Token{H, T, R} {
 		r.awaitLaunch(token, before[token]+1)
 	}
-	r.advance(time.Minute)
+	r.advanceTicked(trace, time.Minute)
 	launched := 0
 	for _, token := range []claim.Token{H, T, R} {
 		got := len(r.rt.launchesOf(token)) - before[token]
@@ -811,6 +814,7 @@ func TestPauseKeepsThePods(t *testing.T) {
 	r.seed(r.root(pods[5], phase.Implementing), inPodRound(r.running(pods[5], claim.RoleImplementer, supervise.StateIdle), opened),
 		inPodRound(r.running(pods[5], claim.RoleArchitect, supervise.StateWorking), opened))
 	r.rt.ScriptWorkspaceWork(pods[0], runtime.WorkspaceWork{Changed: true})
+	trace := r.traced()
 	r.boot()
 
 	pause := r.pauseProject()
@@ -857,8 +861,8 @@ func TestPauseKeepsThePods(t *testing.T) {
 	}
 
 	// Past the idle period and past the rounds' bound, with the project paused.
-	r.advance(pauseRigPodUpdateGrace + time.Minute)
-	r.advance(pauseRigIdleMinutes * time.Minute)
+	r.advanceTicked(trace, pauseRigPodUpdateGrace+time.Minute)
+	r.advanceTicked(trace, pauseRigIdleMinutes*time.Minute)
 	deleted, read := r.rt.podReads()
 	if !slices.Equal(deleted, []string{pods[4]}) || len(read) != 0 {
 		t.Fatalf("while the project is paused the runtime deleted the pods of %v and read the workspaces of %v, want pod 5's deletion alone",
@@ -903,8 +907,8 @@ func TestPauseKeepsThePods(t *testing.T) {
 	if resumed.Pause.ID != pause.ID {
 		t.Fatalf("the resume ended pause %d, want %d", resumed.Pause.ID, pause.ID)
 	}
-	r.advance(pauseRigIdleMinutes*time.Minute + time.Minute)
-	r.advance(time.Minute)
+	r.advanceTicked(trace, pauseRigIdleMinutes*time.Minute+time.Minute)
+	r.advanceTicked(trace, time.Minute)
 	wantDeleted := []string{pods[2], pods[3], pods[4]}
 	testwait.Eventually(t, "the post-pause pass to release both unused clean pods", func() bool {
 		deleted, read = r.rt.podReads()
