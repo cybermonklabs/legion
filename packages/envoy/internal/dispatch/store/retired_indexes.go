@@ -329,23 +329,47 @@ func readRetirementState(ctx context.Context, conn *pgx.Conn, index retiredIndex
 // dropRetiredIndex drops next, an index of index's table, on conn through the runner's concurrent
 // drop (pgmigrate.Locking.ExecIndexDrop), logging its start, as next.what says, and its end with how
 // long it took. A lock wait that timed out answers ErrIndexRetirementDeferred joined to the runner's
-// *pgmigrate.LockTimeoutError. beforeCheck, when a test sets it, runs on the drop's session just
-// before the drop is sent.
+// *pgmigrate.LockTimeoutError.
+//
+// Its last check of the catalog runs on the drop's own session once ExecIndexDrop has set it up,
+// just before the drop is sent (the IndexDrop's Before): where an index build of the table is then
+// in progress, or next is no longer owed (a rebuild finished it, or another session dropped it), it
+// sends no drop and answers ErrIndexRetirementDeferred, naming why, for a later try. One round trip,
+// the drop's own, is left between that check and the drop's snapshot; a build that starts in it,
+// or one that waits for the table's lock behind another session, which
+// pg_stat_progress_create_index lists only once it holds that lock, can still meet the drop.
+// beforeCheck, when a test sets it, runs at the start of that check.
 func dropRetiredIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking, index retiredIndex, next retirementDrop, beforeCheck func(context.Context, string)) error {
 	qualified := index.qualified(next.name)
-	started := time.Now()
-	slog.Info(indexRetirementDropLine, "index", qualified, "as", next.what)
+	var started time.Time
 	drop := pgmigrate.IndexDrop{Name: "index retirement " + qualified, Schema: index.schema, Index: next.name,
-		Before: func(ctx context.Context, _ *pgx.Conn) error {
+		Before: func(ctx context.Context, session *pgx.Conn) error {
 			if beforeCheck != nil {
 				beforeCheck(ctx, qualified)
 			}
+			state, err := readRetirementState(ctx, session, index)
+			if err != nil {
+				return err
+			}
+			if len(state.builds) != 0 {
+				return fmt.Errorf("%w: %s waits while an index build of %s is in progress (%s)",
+					ErrIndexRetirementDeferred, qualified, index.qualifiedTable(), strings.Join(state.builds, "; "))
+			}
+			if !slices.ContainsFunc(state.owed(index), func(owed retirementDrop) bool { return owed.name == next.name }) {
+				return fmt.Errorf("%w: %s is no longer owed a drop by the last check before it (a rebuild finished it, or another session dropped it)",
+					ErrIndexRetirementDeferred, qualified)
+			}
+			started = time.Now()
+			slog.Info(indexRetirementDropLine, "index", qualified, "as", next.what)
 			return nil
 		}}
 	if err := locking.ExecIndexDrop(ctx, conn, drop, nil); err != nil {
 		var timedOut *pgmigrate.LockTimeoutError
 		if errors.As(err, &timedOut) {
 			return deferredRetirementError(err)
+		}
+		if errors.Is(err, ErrIndexRetirementDeferred) {
+			return err
 		}
 		return fmt.Errorf("drop the retired index %s: %w", qualified, err)
 	}
