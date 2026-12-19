@@ -730,7 +730,12 @@ def visitReads (tasks : List Task) («to» : String) : Nat → String → List S
 def reads (tasks : List Task) («from» «to» : String) : Bool :=
   (visitReads tasks «to» ((tasks.map fun u => u.needs.length).sum + 2) «from» []).1
 
-def containsAttestationHeads (s : State) (t : Task) : Bool := Id.run do
+def merges (t : Task) : Bool :=
+  t.line.any fun step => step.phase == Merging
+
+/-- The loop of Go's `containsAttestationHeads`: `t`'s join holds the head at which each of its inputs was attested by
+an attester that does not read `t` (`record.StoredPlan.NeededAttestationHeads`). -/
+def heldAttestationHeads (s : State) (t : Task) : Bool := Id.run do
   let inputs := implementationInputs s.tasks t
   for a in s.evidence do
     if !inputs.contains a.task || a.verdict != VerdictPass || reads s.tasks a.attester t.id then
@@ -743,10 +748,21 @@ def containsAttestationHeads (s : State) (t : Task) : Bool := Id.run do
       return false
   return true
 
+/-- Go's `containsAttestationHeads`, the attestation-head fence: a task that implements or merges must hold, in its own
+head, the heads at which its inputs were attested by attesters that do not read it (`heldAttestationHeads`); a task
+that does neither has no head of its own to hold and passes (R7; LEGION's decision of 2026-12-18 08:34Z, #10082, on
+ProgressProof's exclusion `MissingAttestationHead`: two sibling testers of one input, neither reading the other, each
+waited for the other's head forever). The merge task, the plan's one sink, holds each tester's head through its
+joins, so its fence keeps the check. The fence alone is scoped: the inputs a read of `t`'s head compares
+(`readInputs`, through `neededAttestationHeads`) stay as main's record gives them, so the read the loader reads back
+(`readCompared`) still stands for them. -/
+def containsAttestationHeads (s : State) (t : Task) : Bool :=
+  !(implements t || merges t) || heldAttestationHeads s t
+
 /-- Go's `neededAttestationHeads`, main's `record.StoredPlan.NeededAttestationHeads` (`record/attestations.go:207-224`
 at 22fa0ba1): the heads at which `t`'s implementation inputs passed their attestation by an attester that does not
 read `t`, each under its key `attestation:<input>:<attester>:<position>`, in key order: the inputs whose heads
-`containsAttestationHeads` asks `t`'s join to hold. -/
+`heldAttestationHeads` asks `t`'s join to hold. -/
 def neededAttestationHeads (s : State) (t : Task) : List Input := Id.run do
   let inputs := implementationInputs s.tasks t
   let mut heads : List Input := []
@@ -872,9 +888,6 @@ def finishRounds : Nat → Stepping → Stepping
 
 def finishAttested (st : Stepping) : Stepping :=
   finishRounds (st.s.tasks.length + 1) st
-
-def merges (t : Task) : Bool :=
-  t.line.any fun step => step.phase == Merging
 
 def doneState (s : State) (t : Task) : TaskState :=
   if s.attests && !merges t then TaskPassed else TaskDone

@@ -2601,8 +2601,52 @@ func TestLean_UnmergedHeads_Witness_controls(t *testing.T) {
 }
 
 var witnessesSiblingTesters = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.SiblingTesters",
-	"Workflow.Witnesses.SiblingTesters.route_stalls")
+	"Workflow.Witnesses.SiblingTesters.route_finishes",
+	"Workflow.Witnesses.SiblingTesters.sD_finishes")
 
-func TestLean_Witnesses_SiblingTesters_route_stalls(t *testing.T) {
-	witnessesSiblingTesters.Check(t, "Workflow.Witnesses.SiblingTesters.route_stalls")
+func TestLean_Witnesses_SiblingTesters_route_finishes(t *testing.T) {
+	witnessesSiblingTesters.Check(t, "Workflow.Witnesses.SiblingTesters.route_finishes")
+}
+
+func TestLean_Witnesses_SiblingTesters_sD_finishes(t *testing.T) {
+	witnessesSiblingTesters.Check(t, "Workflow.Witnesses.SiblingTesters.sD_finishes")
+}
+
+var attestHeadScope = leanlink.NewTheorems("../../lean", "Cores.Workflow.AttestHeadScope",
+	"Workflow.AttestHeadScope.fence_scope",
+	"Workflow.AttestHeadScope.fence_kept",
+	"Workflow.AttestHeadScope.complete_iff_of_scope",
+	"Workflow.AttestHeadScope.tester_finishes",
+	"Workflow.AttestHeadScope.readFound_scope")
+
+func TestLean_AttestHeadScope_fence_scope(t *testing.T) {
+	attestHeadScope.Check(t, "Workflow.AttestHeadScope.fence_scope")
+}
+
+func TestLean_AttestHeadScope_fence_kept(t *testing.T) {
+	attestHeadScope.Check(t, "Workflow.AttestHeadScope.fence_kept")
+}
+
+func TestLean_AttestHeadScope_complete_iff_of_scope(t *testing.T) {
+	attestHeadScope.Check(t, "Workflow.AttestHeadScope.complete_iff_of_scope")
+}
+
+func TestLean_AttestHeadScope_tester_finishes(t *testing.T) {
+	attestHeadScope.Check(t, "Workflow.AttestHeadScope.tester_finishes")
+}
+
+func TestLean_AttestHeadScope_readFound_scope(t *testing.T) {
+	attestHeadScope.Check(t, "Workflow.AttestHeadScope.readFound_scope")
+}
+
+var faultsSiblingHeadsWait = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SiblingHeadsWait",
+	"Workflow.Faults.SiblingHeadsWait.control",
+	"Workflow.Faults.SiblingHeadsWait.refutes")
+
+func TestLean_Faults_SiblingHeadsWait_control(t *testing.T) {
+	faultsSiblingHeadsWait.Check(t, "Workflow.Faults.SiblingHeadsWait.control")
+}
+
+func TestLean_Faults_SiblingHeadsWait_refutes(t *testing.T) {
+	faultsSiblingHeadsWait.Check(t, "Workflow.Faults.SiblingHeadsWait.refutes")
 }
