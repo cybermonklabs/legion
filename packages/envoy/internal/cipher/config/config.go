@@ -717,12 +717,25 @@ type Config struct {
 	// dev-<name> account is one person's own, so it may list no registered service among its
 	// requesters.
 	ServiceAccountSecrets map[string]string
+	// BROKER_KMS_APP_SECRETS: the one Cloud KMS key version each github-app-kms agent secret may
+	// have the broker sign the App's JSON Web Token with, whitespace-separated
+	// <SECRET NAME>=<key version> entries, such as
+	// github.legion=projects/acme/locations/us-central1/keyRings/github-apps/cryptoKeys/legion/cryptoKeyVersions/1,
+	// keyed by the stored secret's name (secrets.GitHubApp.KMSKeyVersions, which the broker fills
+	// from it). Neither field of such a secret's value is secret, so a stored value alone choosing
+	// the key version would let whoever may create an agent secret copy the App's value into a
+	// secret of their own and have the broker sign as the App for it. A release signs only where
+	// this binding and the stored value name the same version; either missing or the two
+	// disagreeing is refused with secrets.ErrMintNotBound, logged class=binding, before anything
+	// is signed, and the policy refuses such a secret value-malformed at its first read. Unset, no
+	// github-app-kms secret is bound and none is served.
+	KMSAppSecrets map[string]string
 	// BROKER_GITHUB_APP_OPERATIONS, BROKER_GITHUB_APP_REPOSITORIES: the App each caller of POST
 	// /v1/github/app-operations makes its operations as, and the repositories each account's
 	// operations may name. BROKER_GITHUB_APP_OPERATIONS is whitespace-separated
 	// <caller>=<SECRET NAME>:<App id> entries, such as dispatch=WIDGETS_APP:123456. The caller is
 	// a name of BROKER_API_ACCOUNTS that holds App operations (api.AppOperationsOf): dispatch or
-	// legion-daemond, each named once. The secret is the stored github-app
+	// legion-daemond, each named once. The secret is the stored github-app or github-app-kms
 	// secret the operations are signed as, by its agent-secret name, never a profile's; the App id
 	// is the App that secret's value must name, a run of digits, so a value rewritten to name
 	// another App makes no operation (503 APP_BINDING_MISMATCH). These are the
@@ -1748,6 +1761,38 @@ func parseServiceAccountSecrets(setting, value string) (map[string]string, error
 	return bindings, nil
 }
 
+// parseKMSAppSecrets reads setting's whitespace-separated <SECRET NAME>=<key version> entries, the
+// deployment's binding of each github-app-kms agent secret to the one Cloud KMS key version the
+// broker may sign with for it, and answers them keyed by secret name, as
+// parseServiceAccountSecrets does its own. The name is held to policy.NameToSlug and the version
+// to secrets.ValidKMSKeyVersion, the rule the value's decoder applies, so a binding never names a
+// version no value can hold. It refuses, naming setting and the whole entry text: an entry not of
+// that form, a name that is no agent-secret name, a version that is no key version's full name,
+// and one secret named twice. No entries answer nil, as an unset setting does.
+func parseKMSAppSecrets(setting, value string) (map[string]string, error) {
+	var bindings map[string]string
+	for _, text := range strings.Fields(value) {
+		name, version, ok := strings.Cut(text, "=")
+		if !ok {
+			return nil, fmt.Errorf("%s must be <SECRET NAME>=<Cloud KMS key version> entries, such as github.legion=projects/<project>/locations/<location>/keyRings/<key ring>/cryptoKeys/<key>/cryptoKeyVersions/<number>, got %q", setting, text)
+		}
+		if _, err := policy.NameToSlug(name); err != nil {
+			return nil, fmt.Errorf("%s names the secret %q, which is %w, got %q: write the name a session asks for, such as github.legion, not the secret's store id or its slug", setting, name, err, text)
+		}
+		if !secrets.ValidKMSKeyVersion(version) {
+			return nil, fmt.Errorf("%s must bind each secret to a Cloud KMS key version's full name, projects/<project>/locations/<location>/keyRings/<key ring>/cryptoKeys/<key>/cryptoKeyVersions/<number>, got %q", setting, text)
+		}
+		if bound, twice := bindings[name]; twice {
+			return nil, fmt.Errorf("%s names the secret %s twice, bound already to %s, got %q; each secret is bound to one key version, so name it once", setting, name, bound, text)
+		}
+		if bindings == nil {
+			bindings = map[string]string{}
+		}
+		bindings[name] = version
+	}
+	return bindings, nil
+}
+
 // scopeAppRepositories reads setting's whitespace-separated <account>=<pattern>[,<pattern>…]
 // entries and gives each account of accounts, written as BROKER_API_ACCOUNTS writes it, the
 // repositories its App operations may name (api.Account.Repositories), each pattern owner/name or
@@ -1814,7 +1859,7 @@ func parseAppOperations(setting, value string) (map[string]appops.Binding, error
 			return nil, fmt.Errorf("%s names the caller %q, which makes no App operation, got %q", setting, caller, text)
 		}
 		if _, err := policy.NameToSlug(source); err != nil {
-			return nil, fmt.Errorf("%s names the secret %q, which is %w, got %q: write the agent-secret name of the github-app secret, such as WIDGETS_APP", setting, source, err, text)
+			return nil, fmt.Errorf("%s names the secret %q, which is %w, got %q: write the agent-secret name of the github-app or github-app-kms secret, such as WIDGETS_APP", setting, source, err, text)
 		}
 		if appID == "" || strings.ContainsFunc(appID, func(r rune) bool { return r < '0' || r > '9' }) {
 			return nil, fmt.Errorf("%s must give each caller's App id as a run of digits, got %q", setting, text)
@@ -3309,6 +3354,9 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.ServiceAccountSecrets, err = parseServiceAccountSecrets("BROKER_SERVICE_ACCOUNT_SECRETS", getenv("BROKER_SERVICE_ACCOUNT_SECRETS")); err != nil {
+		return Config{}, err
+	}
+	if cfg.KMSAppSecrets, err = parseKMSAppSecrets("BROKER_KMS_APP_SECRETS", getenv("BROKER_KMS_APP_SECRETS")); err != nil {
 		return Config{}, err
 	}
 	if cfg.AppOperations, err = parseAppOperations("BROKER_GITHUB_APP_OPERATIONS", getenv("BROKER_GITHUB_APP_OPERATIONS")); err != nil {
