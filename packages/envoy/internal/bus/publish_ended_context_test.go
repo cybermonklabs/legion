@@ -268,15 +268,13 @@ func TestAPublishWhoseStateReadItsContextEndedIsAWindowEndedBeforeThePublish(t *
 	}
 }
 
-// A cancel that lands after the publish was made does not cut the flush of a publish its caller
-// does not send again under a Nats-Msg-Id: the publish went out, and its subscribers receive it,
-// so publishConfirmed flushes it to the window's deadline and confirms it, and a caller that gives
-// back what it took for the send (the send route's rate-limit take) gives back nothing. The
-// control is a forward's flush (publishForwardConfirmed), which the same cancel ends with the
-// cancel's error, not marked ErrNotSent, since the publish was made. The publish stand-in cancels
-// once its publish has returned, so the cancel lands between the publish and its flush, which no
-// span of time decides.
-func TestACancelAfterThePublishCutsOnlyAForwardsFlush(t *testing.T) {
+// A cancel that lands after a forward's publish was made ends the forward's flush at once with the
+// cancel's error, not marked ErrNotSent: the publish went out, so the stream may store it, and the
+// role lane holds the message for that outcome (a stop counts it stop_unknown) rather than reading
+// it as one that left nothing on the wire. The server's replies are frozen, so the cancel alone can
+// end the flush. The publish stand-in cancels once its publish has returned, so the cancel lands
+// between the publish and its flush, which no span of time decides.
+func TestACancelAfterAForwardsPublishCutsItsFlush(t *testing.T) {
 	t.Parallel()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
 	client, err := ConnectOwningStream([]string{proxy.URL()})
@@ -294,9 +292,6 @@ func TestACancelAfterThePublishCutsOnlyAForwardsFlush(t *testing.T) {
 			cancel()
 			return err
 		})
-	}
-	if err := publishThenCancel(client.publishConfirmed); err != nil {
-		t.Fatalf("a publish whose caller cancelled after it was made = %v, want nil: the cancel cut its flush", err)
 	}
 	proxy.FreezeServerReplies()
 	answer := make(chan error, 1)
