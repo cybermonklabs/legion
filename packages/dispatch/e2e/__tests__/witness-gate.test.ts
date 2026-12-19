@@ -62,7 +62,19 @@ class FakeEnd implements WireEnd {
 function opened(wire = new DocWire("A", () => 1_000)) {
   const page = new FakeEnd();
   const server = new FakeEnd();
-  return { connection: wire.connect(page, server), page, server, wire };
+  return { connection: wire.connect(page, () => server), page, server, wire };
+}
+
+/** A connection through `wire` whose dial counts each time the gate opens its server end. */
+function dialled(wire: DocWire) {
+  const page = new FakeEnd();
+  const server = new FakeEnd();
+  const dials = { count: 0 };
+  const connection = wire.connect(page, () => {
+    dials.count += 1;
+    return server;
+  });
+  return { connection, dials, page, server };
 }
 
 const bytesOf = (message: Buffer) => message.toString("base64");
@@ -312,4 +324,67 @@ test("a harness sever closes every open link with 1012, never a server refusal, 
   expect(reconnected.server.sent).toEqual([typed]);
   expect(first.server.sent).toEqual([]);
   expect(second.server.sent).toEqual([]);
+});
+
+test("held both ways and kept off the server, the page's next link dials no server until the gate reaches the server, then the release sends what the page wrote", () => {
+  const wire = new DocWire("B", () => 2_000);
+  wire.hold("out");
+  wire.hold("in");
+  wire.keepOffServer();
+  const away = dialled(wire);
+  const typed = update("typed while away");
+  away.connection.pageFrame(typed);
+  expect(away.dials.count).toBe(0);
+  expect(wire.queued("out")).toMatchObject([{ connection: "B#1", fate: "queued" }]);
+  expect(() => wire.release("out")).toThrow("off the server");
+  expect(wire.holding("out")).toBe(true);
+  expect(wire.reachServer()).toEqual(["B#1"]);
+  expect(away.dials.count).toBe(1);
+  expect(away.server.sent).toEqual([]);
+  const relayed = update("sent once the server holds the link");
+  away.connection.serverFrame(relayed);
+  expect(wire.queued("in")).toMatchObject([{ connection: "B#1", fate: "queued" }]);
+  expect(wire.release("out")).toBe(1);
+  expect(away.server.sent).toEqual([typed]);
+  expect(wire.release("in")).toBe(1);
+  expect(away.page.sent).toEqual([relayed]);
+  // Once the gate reached the server, a link the page opens dials it at once.
+  const later = dialled(wire);
+  expect(later.dials.count).toBe(1);
+  const after = update("after");
+  later.connection.pageFrame(after);
+  expect(later.server.sent).toEqual([after]);
+  expect(wire.reachServer()).toEqual([]);
+});
+
+test("a link kept off the server that closes, or that the harness severs, is never dialled; keeping links off needs both directions held", async () => {
+  const wire = new DocWire("B", () => 2_000);
+  wire.hold("out");
+  expect(() => wire.keepOffServer()).toThrow("holds both ways");
+  wire.hold("in");
+  wire.keepOffServer();
+  const left = dialled(wire);
+  left.connection.pageFrame(update("never sent"));
+  left.connection.pageClosed(1000, "the page left");
+  const severed = dialled(wire);
+  expect(await wire.sever()).toBe(1);
+  expect(severed.page.closed).toEqual([{ code: 1012, reason: "witness transport blip" }]);
+  expect(wire.closes).toMatchObject([
+    { by: "page", connection: "B#1", unsent: 1 },
+    { by: "harness", connection: "B#2", unsent: 0 },
+  ]);
+  expect(wire.reachServer()).toEqual([]);
+  expect(left.dials.count + severed.dials.count).toBe(0);
+});
+
+test("a Stateless message decodes with the text it carries, strictly", () => {
+  const start = frame(5, (encoder) => writeVarString(encoder, "dispatch.answer_start"));
+  expect(decodeFrame(start)).toEqual({
+    document: DOCUMENT,
+    kind: "stateless",
+    text: "dispatch.answer_start",
+  });
+  expect(decodeFrame(Buffer.concat([start, Buffer.from([0])]))).toMatchObject({
+    kind: "malformed",
+  });
 });

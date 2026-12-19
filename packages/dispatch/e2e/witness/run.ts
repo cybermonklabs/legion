@@ -65,7 +65,7 @@ import { restoreProcesses, startProcess, stopProcess } from "../process-control"
 import { type Browser, type BrowserContext, expect, type TestInfo } from "../test";
 import { placeOf, surfaceBlocks } from "./blocks";
 import { ordersOf, type WitnessStep, type Writer } from "./cases";
-import { type DocWire, updateOf, type WireFrame } from "./doc-wire";
+import { answerTaking, type DocWire, summariseUpdate, updateOf, type WireFrame } from "./doc-wire";
 import {
   expectationOf,
   holdsWord,
@@ -305,7 +305,8 @@ async function releaseInOrder(driving: Driving): Promise<void> {
       return;
     }
     case "b-offline":
-      await offlineTypist(driving);
+    case "b-away":
+      await offlineTypist(driving, order === "b-away");
       return;
     case "both-local":
       await bothLocal(driving);
@@ -336,14 +337,29 @@ async function releaseInOrder(driving: Driving): Promise<void> {
  *  replacement reaches the room; releasing B out lets the handshake begin, then the room's
  *  SyncStep2 carrying that replacement must be queued on B's new connection before B takes it.
  *  B answers the room's SyncStep1 only once its incoming frames are released, so its append is
- *  awaited after that release, not before it. */
-async function offlineTypist(driving: Driving): Promise<void> {
+ *  awaited after that release, not before it.
+ *
+ *  `away` (`b-away`) keeps B's reconnect off the server until B's process's room holds A's
+ *  replacement, so the room relays B none of it and B takes it only in the answer to its
+ *  SyncStep1. ygo writes that answer as Updates and a closing SyncStep2, and the delete of what
+ *  A's copy replaces names clocks of a client whose every struct B holds, so it rides in the
+ *  SyncStep2: B must take A's copy in one message and that delete in a later one. */
+async function offlineTypist(driving: Driving, away: boolean): Promise<void> {
   const page = driving.pages.get("B");
   if (page === undefined) throw new Error("the offline order needs page B");
+  const api = driving.run.steps.some(({ step }) => step.writer === "api");
+  if (away && api) throw new Error("the away order needs page A's held step, not the API's");
   const previous = page.wire.current();
+  if (away) page.wire.keepOffServer();
   const severed = await page.wire.sever();
   if (severed === 0) throw new Error("the offline order severed no open connection of B");
-  note(driving, "severed B's connections while its step was held", { previous, severed });
+  note(
+    driving,
+    away
+      ? "severed B's connections while its step was held, keeping its reconnect off the server"
+      : "severed B's connections while its step was held",
+    { previous, severed }
+  );
   await expect
     .poll(() => page.wire.current(), {
       message: "B reconnected while its frames stayed held both ways",
@@ -353,10 +369,25 @@ async function offlineTypist(driving: Driving): Promise<void> {
   if (!page.wire.holding("out") || !page.wire.holding("in")) {
     throw new Error("B's reconnect was not held both ways");
   }
-  if (driving.run.steps.some(({ step }) => step.writer === "api")) await apiStep(driving);
+  if (api) await apiStep(driving);
   else {
     await releaseAndAppend(driving, "A");
     release(driving, "A", "in");
+  }
+  const replacement = driving.held.get("A") ?? [];
+  if (away) {
+    if (replacement.length === 0) throw new Error("A's hold queued no update for B's room to hold");
+    const room = probeOf(driving, "B");
+    await expect
+      .poll(() => holdsAll(room, replacement), {
+        message: "B's process's room held A's replacement before B's reconnect reached it",
+        timeout: remaining(driving, 30_000),
+      })
+      .toBe(true);
+    note(driving, "B's process's room held A's replacement, so B's reconnect reached the server", {
+      dialled: page.wire.reachServer(),
+      process: room.process,
+    });
   }
   release(driving, "B", "out");
   await expect
@@ -376,10 +407,27 @@ async function offlineTypist(driving: Driving): Promise<void> {
       }
     )
     .toBe(true);
-  note(driving, "B's reconnect queued the room's SyncStep2", {
-    connection: page.wire.current(),
-    capture: "packages/proof-editor/tests/fixtures/structural-carry/K-tab-b-offline-1-process.json",
-  });
+  const connection = page.wire.current();
+  if (away) {
+    const taking = answerTaking(
+      page.wire.queued("in"),
+      connection ?? "",
+      replacement.map(summariseUpdate)
+    );
+    note(driving, "B's reconnect queued the room's answer", { connection, ...taking });
+    if (taking.copyAt < 0 || taking.deleteAt <= taking.copyAt) {
+      throw new Error(
+        "B did not take A's copy in one message and the delete of what it replaces in a later " +
+          `one: the copy in message ${taking.copyAt}, the delete in message ${taking.deleteAt}`
+      );
+    }
+  } else {
+    note(driving, "B's reconnect queued the room's SyncStep2", {
+      connection,
+      capture:
+        "packages/proof-editor/tests/fixtures/structural-carry/K-tab-b-offline-1-process.json",
+    });
+  }
   release(driving, "B", "in");
   note(
     driving,

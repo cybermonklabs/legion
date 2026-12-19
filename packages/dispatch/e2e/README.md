@@ -1169,6 +1169,16 @@ After A's Tab reaches the room, the harness releases B's outgoing frames, waits 
 The room's SyncStep1 lets B send its unsent text back; the room's SyncStep2 brings the replacement to B, where it must be carried.
 Its captured frames are `packages/proof-editor/tests/fixtures/structural-carry/K-tab-b-offline-1-process.json`, which the row `carries through a captured SyncStep2` replays.
 That directory's README gives the capture filter; keep its `step` field and never-sent frames.
+In that order the room relays A's Tab to B's held reconnect before it answers B's SyncStep1, so B takes the copy and the delete of the item it replaces in one message.
+
+`K-tab-delete-word-no-marker-limit` runs `b-away` instead, and only where b serves the previous release.
+`DocWire.keepOffServer()` keeps B's reconnect off the server until B's process's room holds A's Tab, and `reachServer()` then dials it, so the room relays B nothing and B takes the Tab only in the answer to its SyncStep1.
+ygo writes that answer as Updates and a closing SyncStep2, and the delete of the item A's copy replaces names clocks of the seed's client, whose every struct B holds, so it rides in the SyncStep2, after the Update that brings A's copy, whatever the answer's size.
+The order records each message of the answer, with its bytes and what it inserts and deletes, and each Stateless message B's connection was sent (`answerTaking`, `e2e/witness/doc-wire.ts`), and fails the row unless the copy comes in an earlier message than the delete.
+This release's page reads the answer as one arrival from the answer-start Stateless message that heads it, and a process of the previous release writes none.
+So in `@typist-on-b` B reads the two messages apart, as `main` does, and A's copy brings back the KDROP B cut: the spec's compatibility limit, which the row asserts as `main`'s result (`noMarkerLimit` in `witness/cases.ts`, class `lost as at main`), `K-tab-delete-word`'s as measured at the merge base.
+In `@replacer-on-b` B takes the answer of a, which this release heads with the answer-start message, and the row asserts KDROP cut.
+The case has no rollback row and no writer-alone controls of its own: its sequence is `K-tab-delete-word`'s, whose controls run on one build.
 
 `gestures.ts` tries a step's producers in order, reading each candidate's own settled tree on a fresh document and in a fresh writer context.
 The record keeps each attempted producer's tree and the reason it did not make the step.
@@ -1213,7 +1223,7 @@ Single-writer controls keep their default placement and run on one process and o
 
 With `DISPATCH_E2E_BINARY_B` set, b serves the previous release's server, and the file registers only `@typist-on-b`, `@replacer-on-b`, `@api-b` and `@rollback` rows.
 Every page is this release's, loaded from a, and no list-type replace or move by the API goes to b: no requirement covers what a page of the previous release shows or does, and the previous server's results for those two API writes are read from that release's code, not asserted by a row.
-Each of the first three asserts the result its case asserts on one build, while b's server applies and relays the frames of the page or the API it serves, the carry's among them.
+Each of the first three asserts the result its case asserts on one build, while b's server applies and relays the frames of the page or the API it serves, the carry's among them, but for `K-tab-delete-word-no-marker-limit b-away @typist-on-b`, which asserts `main`'s result (above).
 
 `mainResults` in `witness/expectations.ts` keeps the words `main` lost in each case, order and process count that the witness's recorded runs at `main` hold, with each source record.
 A merge-base row with such a record asserts exactly those losses on every judged surface, and the placement measured at the merge base.
@@ -1284,7 +1294,7 @@ DISPATCH_E2E_WITNESS=1 DISPATCH_E2E_WITNESS_MERGE_BASE=1 DISPATCH_E2E_PROCESSES=
 
 Set `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` to the build's source and `DISPATCH_E2E_WITNESS_HARNESS_COMMIT` to the harness commit in every Job.
 `webDistOf("a")` honours `DISPATCH_E2E_SERVER_WEB_DIST`, so records name the dist actually served.
-The preservation witness inventory is 590 rows on one process, 975 on two of one build, and 442 across builds: 174 rows of `@typist-on-b`, 116 of `@replacer-on-b`, 14 of `@api-b` and 138 rollback rows, one for each structural case and order but `both-local`, whose two rooms need pages on two processes.
+The preservation witness inventory is 590 rows on one process, 975 on two of one build, and 444 across builds: 175 rows of `@typist-on-b`, 117 of `@replacer-on-b`, 14 of `@api-b` and 138 rollback rows, one for each structural case and order but `both-local`, whose two rooms need pages on two processes, and but the no-marker limit.
 Two-process variants add 294 rows to the 679 defaults.
 Observer/store-gate controls are included in those totals and must pass before collection.
 The two-process file also defines fourteen reporter rows in witness mode, described below.

@@ -2,8 +2,9 @@
  *
  *  Every page runs this release. In a cross-build run (`DISPATCH_E2E_BINARY_B` on two processes)
  *  b serves the previous release's server: a row that puts a page's socket or the API there asserts
- *  its one-build result, and a rollback row reads through b alone what this release stored, so no
- *  row asserts what a page of the previous release does.
+ *  its one-build result, but for the no-marker limit (`WitnessCase.noMarkerLimit`), and a rollback
+ *  row reads through b alone what this release stored, so no row asserts what a page of the
+ *  previous release does.
  *  A page promoter of this release removes matching duplicate runs (R2).
  *
  *  mainResults keeps the losses the witness child recorded at main, separate from knownLoss's
@@ -182,8 +183,9 @@ export const doubledHeader: PlacementExpectation = {
  *  - `lost as at main`: exactly the words `main` lost, on every surface the judge read; or, where
  *    the case names `main`'s measured result (`WitnessCase.atMergeBase`), or the merge base's
  *    records give one (`measuredAtMergeBase`), exactly its losses and its placement: at the merge
- *    base, and in every run of a case this release leaves as `main` gives it
- *    (`WitnessCase.keepsMainResult`);
+ *    base, in every run of a case this release leaves as `main` gives it
+ *    (`WitnessCase.keepsMainResult`), and in the row of the no-marker limit whose reconnecting page
+ *    takes b's answer (`WitnessCase.noMarkerLimit`);
  *  - `deletion control`: the same delete as with the change: its placement, its deleted words, and
  *    no word a step deletes on purpose standing anywhere;
  *  - `typed-word loss asserted; rest recorded`: the marker-only producer's page-before-api row at
@@ -276,14 +278,16 @@ export function rowExpectation(row: RowPlace): RowExpectation {
   if (witnessCase.expected === "not producible") {
     return { class: "not producible", why: "the live schema cannot produce the step" };
   }
-  const { keepsMainResult } = witnessCase;
-  const keptAtMain = keepsMainResult === undefined ? undefined : witnessCase.atMergeBase?.[order];
-  if (keepsMainResult !== undefined && keptAtMain !== undefined) {
+  const keptWhy =
+    witnessCase.keepsMainResult ??
+    (!row.mergeBase && topology.name === "typist-on-b" ? witnessCase.noMarkerLimit : undefined);
+  const keptAtMain = keptWhy === undefined ? undefined : witnessCase.atMergeBase?.[order];
+  if (keptWhy !== undefined && keptAtMain !== undefined) {
     return {
       class: "lost as at main",
       namedLosses: keptAtMain.lost,
       placement: keptAtMain.placement,
-      why: keepsMainResult,
+      why: keptWhy,
     };
   }
   const placement = witnessCase.placement?.[order];

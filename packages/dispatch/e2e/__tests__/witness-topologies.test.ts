@@ -591,9 +591,16 @@ test("variant reports and record files do not collide, and default names stay un
 
 test("the witness inventory runs every structural order in its applicable topologies", () => {
   const one = witnessCases.reduce((sum, entry) => sum + ordersOf(entry, 1).length, 0);
-  const two = witnessCases.reduce((sum, entry) => sum + ordersOf(entry, 2).length, 0);
+  const two = witnessCases.reduce(
+    (sum, entry) =>
+      sum + (topologiesOf(entry, 2).includes("default") ? ordersOf(entry, 2).length : 0),
+    0
+  );
   const variants = witnessCases.reduce(
-    (sum, entry) => sum + ordersOf(entry, 2).length * (topologiesOf(entry, 2).length - 1),
+    (sum, entry) =>
+      sum +
+      ordersOf(entry, 2).length *
+        topologiesOf(entry, 2).filter((name) => name !== "default").length,
     0
   );
   const crossBuild: Record<string, number> = {};
@@ -608,12 +615,54 @@ test("the witness inventory runs every structural order in its applicable topolo
   );
   expect({ controls: witnessControls.length, crossBuild, one, rollback, two, variants }).toEqual({
     controls: 315,
-    crossBuild: { "api-b": 14, "replacer-on-b": 116, "typist-on-b": 174 },
+    crossBuild: { "api-b": 14, "replacer-on-b": 117, "typist-on-b": 175 },
     one: 273,
     rollback: 138,
     two: 364,
     variants: 294,
   });
+});
+
+test("the no-marker limit runs only where b serves the previous release, with no rollback row: B's answer from b reads main's result, KDROP back, and B's answer from a keeps KDROP cut", () => {
+  const limit = named("K-tab-delete-word-no-marker-limit");
+  const word = named("K-tab-delete-word");
+  expect({ seed: limit.seed, steps: limit.steps }).toEqual({ seed: word.seed, steps: word.steps });
+  expect(ordersOf(limit, 1)).toEqual([]);
+  expect(ordersOf(limit, 2)).toEqual(["b-away"]);
+  expect(topologiesOf(limit, 2)).toEqual([]);
+  expect(topologiesOf(limit, 2, true)).toEqual(["typist-on-b", "replacer-on-b"]);
+  expect(rollsBack(limit, "b-away")).toBe(false);
+  expect(topologyOf(limit, 2, "typist-on-b").writers).toEqual({ A: "a", B: "b" });
+  expect(topologyOf(limit, 2, "replacer-on-b").writers).toEqual({ A: "b", B: "a" });
+  // The merge base has no carry, so no order changes main's result: K-tab-delete-word's, as
+  // measured in every order it ran.
+  for (const order of ordersOf(word, 2)) {
+    expect(limit.atMergeBase?.["b-away"], order).toEqual(
+      measuredAtMergeBase.get(`${word.id} ${order}`)
+    );
+  }
+  const cut = fixture("witness-K-nested").pm_json;
+  const back: DocumentJSON = JSON.parse(
+    JSON.stringify(cut).replace('"KTARGET"', '"KTARGET KDROP"')
+  );
+  for (const [variant, mergeBase, wantedClass] of [
+    ["typist-on-b", false, "lost as at main"],
+    ["replacer-on-b", false, "preserved"],
+    ["typist-on-b", true, "lost as at main"],
+    ["replacer-on-b", true, "lost as at main"],
+  ] as const) {
+    const row = { ...plan(limit.id, "b-away", variant), mergeBase };
+    const wanted = rowExpectation(row);
+    const where = `${variant} ${mergeBase}`;
+    expect(wanted.class, where).toBe(wantedClass);
+    const [passes, fails] = wantedClass === "preserved" ? [cut, back] : [back, cut];
+    expect(resultFailures(wanted, judged(limit, passes)), where).toEqual([]);
+    expect(misplaced(passes, wanted), where).toEqual([]);
+    expect(
+      [...resultFailures(wanted, judged(limit, fails)), ...misplaced(fails, wanted)],
+      where
+    ).not.toEqual([]);
+  }
 });
 
 test("a measured result with duplicates holds every surface to exactly those duplicates", () => {

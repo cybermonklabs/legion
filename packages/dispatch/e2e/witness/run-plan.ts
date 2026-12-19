@@ -14,6 +14,8 @@ export const orderHow: Readonly<Record<OrderId, string>> = {
   "b-first": "release B's held frames, wait for B's process's append, then release A's",
   "b-offline":
     "B steps with its frames held both ways; sever B's connections, which leaves its held frames never sent, and wait for B to reconnect, still held; release A's frames and wait for A's process's append, or make the API write; then release B's outgoing frames, wait for the room's SyncStep2 on B's new connection, release B's incoming frames and wait for B's process's append",
+  "b-away":
+    "B steps with its frames held both ways; keep B's new connections off the server and sever its connections, which leaves its held frames never sent; release A's frames, wait for A's process's append and for B's process's room to hold them, then connect B's reconnect to the server, release B's outgoing frames, wait for the room's SyncStep2 on B's new connection, require that its answer brought A's copy in one message and the delete of what the copy replaces in a later one, release B's incoming frames and wait for B's process's append",
   "both-local":
     "take the document's advisory lock on a dedicated database session, release both outgoing frame queues, prove each room's state vector and delete set equal the seed's with every update its own writer's release sent, and record both comparisons and whether the other writer's updates are a deletion-only overlap, assert the stored head is unchanged, then commit the lock-holder transaction and release incoming frames",
   "page-before-api":
@@ -153,12 +155,14 @@ const previousReleaseApiLimits: Readonly<Partial<Record<WitnessStep["edit"]["kin
  *  and `api-b` where the API writes. Where b serves the previous release (`crossBuild`), such a
  *  case runs only where a page of this release meets b's server: `typist-on-b` where a page types
  *  beside the structural edit, `replacer-on-b` where a page makes it, and `api-b` where the API
- *  writes, unless an API write is one of `previousReleaseApiLimits`. */
+ *  writes, unless an API write is one of `previousReleaseApiLimits`. A case that stands for the
+ *  limit of a page beside that release (`noMarkerLimit`) runs only there. */
 export function topologiesOf(
   witnessCase: WitnessCase,
   processes: 1 | 2,
   crossBuild = false
 ): TopologyName[] {
+  if (witnessCase.noMarkerLimit !== undefined && !crossBuild) return [];
   if (processes === 1 || witnessCase.placement === undefined) {
     return crossBuild ? [] : ["default"];
   }
@@ -189,9 +193,15 @@ export function topologiesOf(
 
 /** Whether `witnessCase` in `order` has a rollback row in a cross-build run: a case that names
  *  where its text stands, in every order but `both-local`, whose two rooms need pages on two
- *  processes while a rollback row runs every page on a. */
+ *  processes while a rollback row runs every page on a. A case that stands for the limit of a page
+ *  beside the previous release (`noMarkerLimit`) has none: its rows read how b answers a page,
+ *  and a rollback row puts no page on b. */
 export function rollsBack(witnessCase: WitnessCase, order: OrderId): boolean {
-  return witnessCase.placement !== undefined && order !== "both-local";
+  return (
+    witnessCase.placement !== undefined &&
+    witnessCase.noMarkerLimit === undefined &&
+    order !== "both-local"
+  );
 }
 
 /** Where `name` puts each writer on `processes` processes (`topologyNames`). */

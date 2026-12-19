@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { Y } from "@legion/proof-editor/sync-wire";
 import {
   createEncoder,
+  type Encoder,
   toUint8Array,
   writeVarString,
   writeVarUint,
@@ -9,7 +10,13 @@ import {
 } from "lib0/encoding";
 
 import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
-import { decodeFrame, updateOf, type WireFrame } from "../witness/doc-wire";
+import {
+  answerTaking,
+  decodeFrame,
+  summariseUpdate,
+  updateOf,
+  type WireFrame,
+} from "../witness/doc-wire";
 import {
   containsUpdate,
   contentUpdates,
@@ -37,6 +44,34 @@ function held(update: Uint8Array, at = 1): WireFrame {
     page: "A",
     phase: "held",
   };
+}
+
+/** A frame connection `connection` of page B was sent, held: message `type`, then what `fields`
+ *  writes. */
+function toB(connection: string, type: number, fields: (encoder: Encoder) => void): WireFrame {
+  const encoder = createEncoder();
+  writeVarString(encoder, "the-document");
+  writeVarUint(encoder, type);
+  fields(encoder);
+  const bytes = Buffer.from(toUint8Array(encoder));
+  return {
+    at: 1,
+    bytes: bytes.toString("base64"),
+    connection,
+    direction: "in",
+    frame: decodeFrame(bytes),
+    page: "B",
+    phase: "held",
+  };
+}
+
+/** A sync message of sub-type `subtype` (0 a state vector, 1 a SyncStep2, 2 an update) carrying
+ *  `payload`, which connection `connection` of page B was sent. */
+function syncToB(payload: Uint8Array, subtype: 0 | 1 | 2, connection = "B#2"): WireFrame {
+  return toB(connection, 0, (encoder) => {
+    writeVarUint(encoder, subtype);
+    writeVarUint8Array(encoder, payload);
+  });
 }
 
 /** The update one local transaction emits, including its authored-mark formatting. */
@@ -90,6 +125,12 @@ function itemText(doc: Y.Doc, index: number): Y.XmlText {
 /** A Tab of KTARGET as the editor writes it: a fresh copy of the item in a list nested in
  *  KFIRST's item, and the original item deleted with everything it holds. */
 function tabTarget(doc: Y.Doc): void {
+  copyTarget(doc);
+  element(doc, "bullet_list").delete(1, 1);
+}
+
+/** The copy `tabTarget` writes, a fresh item KTARGET in a list nested in KFIRST's item. */
+function copyTarget(doc: Y.Doc): void {
   const paragraph = new Y.XmlElement("paragraph");
   paragraph.insert(0, [new Y.XmlText("KTARGET")]);
   const copy = new Y.XmlElement("list_item");
@@ -98,7 +139,6 @@ function tabTarget(doc: Y.Doc): void {
   nested.insert(0, [copy]);
   const first = item(doc, 0);
   first.insert(first.length, [nested]);
-  element(doc, "bullet_list").delete(1, 1);
 }
 
 /** The state a room observer holds once `updates` reach its room: applied to a document that
@@ -316,5 +356,51 @@ test("both-local's own-only state takes every update the writer's hold releases,
     expect(exactStateOf(room, [seed, ...content]).stateVector.equal).toBe(false);
   } finally {
     writer.destroy();
+  }
+});
+
+test("a reconnect's answer as ygo cuts it brings A's copy in an Update and the delete of the item it replaces in the SyncStep2, while a relay before the answer brings both in one message", () => {
+  const seed = baseline("witness-K-bullet");
+  const a = docOf([seed]);
+  try {
+    const copy = changed(a, () => copyTarget(a));
+    const removal = changed(a, () => element(a, "bullet_list").delete(1, 1));
+    const tab = Y.mergeUpdates([copy, removal]);
+    const step = [summariseUpdate(tab)];
+    const frames = [
+      syncToB(copy, 2, "B#1"),
+      syncToB(Y.encodeStateVector(a), 0),
+      toB("B#2", 5, (encoder) => writeVarString(encoder, "dispatch.answer_start")),
+      syncToB(copy, 2),
+      syncToB(removal, 1),
+      syncToB(removal, 2),
+    ];
+    const cut = answerTaking(frames, "B#2", step);
+    expect({
+      copyAt: cut.copyAt,
+      deleteAt: cut.deleteAt,
+      stateless: cut.stateless,
+      steps: cut.messages.map((message) => message.step),
+    }).toEqual({
+      copyAt: 0,
+      deleteAt: 1,
+      stateless: ["dispatch.answer_start"],
+      steps: ["update", "step2"],
+    });
+    expect(cut.messages[0]?.deletes).toEqual([]);
+    expect(cut.messages[1]?.inserts).toEqual([]);
+    // `b-offline`: B's reconnect joined the room before A's Tab did, so the room relayed the Tab
+    // to it, copy and delete in one message, before the answer.
+    const relayed = answerTaking(
+      [syncToB(tab, 2), syncToB(copy, 2), syncToB(removal, 1)],
+      "B#2",
+      step
+    );
+    expect({ copyAt: relayed.copyAt, deleteAt: relayed.deleteAt }).toEqual({
+      copyAt: 0,
+      deleteAt: 0,
+    });
+  } finally {
+    a.destroy();
   }
 });

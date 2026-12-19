@@ -8,14 +8,17 @@
  *  too. Install it with `installDocWire` before the page's first navigation: only sockets opened
  *  afterwards are routed.
  *
- *  `DocWire` is the gate itself, written against two ends that send and close (`WireEnd`), so
- *  `e2e/__tests__/witness-gate.test.ts` drives each line of its state table against a fake
- *  socket pair. Each direction is in one of three states: forwarding (never held), holding, and
- *  released. A frame's phase is its direction's: `baseline` before any hold, `held` when the hold
- *  queued it, `released` when the release sent it, `after-merge` after the release, and `reload`
- *  on a connection opened after the harness reloaded the page. The holds are the page's, so a
- *  connection the page opens while one is in force is held too; a frame still queued when its
- *  connection closes is recorded as never sent.
+ *  `DocWire` is the gate itself, written against a page end that sends and closes (`WireEnd`) and
+ *  a dial that opens the server end, so `e2e/__tests__/witness-gate.test.ts` drives each line of
+ *  its state table against a fake socket pair. Each direction is in one of three states:
+ *  forwarding (never held), holding, and released. A frame's phase is its direction's: `baseline`
+ *  before any hold, `held` when the hold queued it, `released` when the release sent it,
+ *  `after-merge` after the release, and `reload` on a connection opened after the harness reloaded
+ *  the page. The holds are the page's, so a connection the page opens while one is in force is
+ *  held too; a frame still queued when its connection closes is recorded as never sent. While
+ *  both directions are held, the gate can also keep the connections the page opens off the
+ *  server (`keepOffServer`), so the server holds no socket of the page and relays it nothing
+ *  until the gate dials them (`reachServer`).
  *
  *  Each frame is decoded strictly (`decodeFrame`): the sync, update and authentication messages
  *  through `@legion/proof-editor/sync-wire`'s framing, every field bounded by the frame, and no
@@ -90,6 +93,8 @@ export type DecodedFrame =
   | { readonly kind: "awareness"; readonly document: string; readonly bytes: number }
   | { readonly kind: "query-awareness"; readonly document: string }
   | { readonly kind: "sync-status"; readonly document: string; readonly applied: boolean }
+  /** A Hocuspocus Stateless message and the text it carries. */
+  | { readonly kind: "stateless"; readonly document: string; readonly text: string }
   | { readonly kind: "other"; readonly document: string; readonly type: number }
   | { readonly kind: "malformed"; readonly reason: string };
 
@@ -204,6 +209,11 @@ export function decodeFrame(message: string | Uint8Array): DecodedFrame {
         finished(decoder, "a sync-status message");
         return { applied, document, kind: "sync-status" };
       }
+      case MessageType.Stateless: {
+        const text = readText(decoder);
+        finished(decoder, "a stateless message");
+        return { document, kind: "stateless", text };
+      }
       default:
         return { document, kind: "other", type };
     }
@@ -233,6 +243,68 @@ export interface WireFrame {
    *  the queue, from 0. */
   fate?: "queued" | "released" | "never sent";
   readonly place?: number;
+}
+
+/** One sync message a connection was sent, as an order's events name it. */
+export interface AnswerMessage {
+  readonly step: "step2" | "update";
+  readonly bytes: number;
+  readonly inserts: readonly InsertedRange[];
+  readonly deletes: readonly DeletedRange[];
+}
+
+/** How a page took another writer's step on one connection: each sync message the connection was
+ *  sent up to and including its first SyncStep2, which ends the room's answer to the page's
+ *  SyncStep1; each Stateless message it was sent by then; and the first of those sync messages
+ *  that carries a struct the step inserts (`copyAt`) and the first that names every range the
+ *  step deletes (`deleteAt`), -1 where none does. */
+export interface AnswerTaking {
+  readonly messages: readonly AnswerMessage[];
+  readonly stateless: readonly string[];
+  readonly copyAt: number;
+  readonly deleteAt: number;
+}
+
+/** How the page took `step`, another writer's updates, from the frames `frames` holds that
+ *  `connection` was sent (`AnswerTaking`). */
+export function answerTaking(
+  frames: readonly WireFrame[],
+  connection: string,
+  step: readonly UpdateSummary[]
+): AnswerTaking {
+  const messages: AnswerMessage[] = [];
+  const stateless: string[] = [];
+  for (const { connection: on, direction, frame } of frames) {
+    if (on !== connection || direction !== "in") continue;
+    if (frame.kind === "stateless") stateless.push(frame.text);
+    if (frame.kind !== "sync" || frame.step === "step1") continue;
+    const { bytes, deletes, inserts } = frame.payload;
+    messages.push({ bytes, deletes, inserts, step: frame.step });
+    if (frame.step === "step2") break;
+  }
+  const inserted = step.flatMap(({ inserts }) => inserts);
+  const deleted = step.flatMap(({ deletes }) => deletes);
+  const copyAt = messages.findIndex(({ inserts }) =>
+    inserts.some((range) =>
+      inserted.some(
+        (own) => own.client === range.client && range.from < own.to && own.from < range.to
+      )
+    )
+  );
+  const deleteAt =
+    deleted.length === 0
+      ? -1
+      : messages.findIndex(({ deletes }) =>
+          deleted.every((own) =>
+            deletes.some(
+              (range) =>
+                range.client === own.client &&
+                range.clock <= own.clock &&
+                own.clock + own.length <= range.clock + range.length
+            )
+          )
+        );
+  return { copyAt, deleteAt, messages, stateless };
 }
 
 /** One close of a connection: by the side that closed it, or the harness's sever, which is never
@@ -293,7 +365,10 @@ interface Queued {
 interface Link {
   readonly id: string;
   readonly page: WireEnd;
-  readonly server: WireEnd;
+  /** Opens the server end, once: when the page opens the link, or at `reachServer` for a link
+   *  the wire kept off the server, which has no server end until then. */
+  readonly dial: () => WireEnd;
+  server: WireEnd | undefined;
   readonly reload: boolean;
   open: boolean;
 }
@@ -327,6 +402,7 @@ export class DocWire {
   private readonly links: Link[] = [];
   private reloading = false;
   private harnessNavigations = 0;
+  private offServer = false;
 
   constructor(
     readonly page: string,
@@ -353,6 +429,32 @@ export class DocWire {
     this.state[direction] = "holding";
   }
 
+  /** Keeps each link the page opens from now off the server: the page's end opens, and the server
+   *  end is dialled only at `reachServer`, so the server holds no socket of the page and relays it
+   *  nothing meanwhile. Both directions must be held, so that what the page writes waits in the
+   *  hold. */
+  keepOffServer(): void {
+    if (!this.holding("out") || !this.holding("in")) {
+      throw new Error(
+        `${this.page}'s wire keeps a link off the server only while it holds both ways`
+      );
+    }
+    this.offServer = true;
+  }
+
+  /** Dials the server end of each open link kept off the server, and of each later link as the
+   *  page opens it. Answers the links it dialled. */
+  reachServer(): string[] {
+    this.offServer = false;
+    const dialled: string[] = [];
+    for (const link of this.links) {
+      if (!link.open || link.server !== undefined) continue;
+      link.server = link.dial();
+      dialled.push(link.id);
+    }
+    return dialled;
+  }
+
   /** Closes each open link with 1012 on the page side and records it as a harness close, never a
    *  server refusal. The server end is a real browser WebSocket, which cannot send 1012, so it is
    *  closed without a code (as `sendable` requires). Marking the link closed before either end is
@@ -362,19 +464,26 @@ export class DocWire {
     const links = this.links.filter((link) => link.open);
     const options = { code: 1012, reason: "witness transport blip" };
     for (const link of links) this.closed(link, "harness", options.code, options.reason);
-    await Promise.all(links.flatMap((link) => [link.page.close(options), link.server.close({})]));
+    await Promise.all(links.flatMap((link) => [link.page.close(options), link.server?.close({})]));
     return links.length;
   }
 
   /** Sends what `direction`'s hold queued, in order, each logged `released` with its place, and
    *  forwards that direction from then on. A frame of a connection that closed meanwhile was
-   *  recorded as never sent at the close. Answers how many frames it sent. */
+   *  recorded as never sent at the close. Answers how many frames it sent. The outgoing frames
+   *  wait while the wire keeps links off the server, which has no end to take them. */
   release(direction: Direction): number {
+    if (direction === "out" && this.offServer) {
+      throw new Error(
+        `${this.page}'s outgoing frames were released while its links were off the server`
+      );
+    }
     this.state[direction] = "released";
     let sent = 0;
     for (const [place, item] of this.queues[direction].splice(0).entries()) {
       if (!item.connection.open) continue;
       const to = direction === "out" ? item.connection.server : item.connection.page;
+      if (to === undefined) throw new Error(`${item.connection.id} has no server end`);
       to.send(item.message);
       item.entry.fate = "released";
       this.log(item.connection, direction, item.message, "released", place);
@@ -402,14 +511,16 @@ export class DocWire {
     this.navigations.push({ at: this.clock(), by, page: this.page, url });
   }
 
-  /** Routes one connection the page opened, between its page end and its server end. */
-  connect(page: WireEnd, server: WireEnd): WireConnection {
+  /** Routes one connection the page opened, between its page end and the server end `dial`
+   *  opens, which it dials now unless the wire keeps links off the server (`keepOffServer`). */
+  connect(page: WireEnd, dial: () => WireEnd): WireConnection {
     const link: Link = {
+      dial,
       id: `${this.page}#${this.links.length + 1}`,
       open: true,
       page,
       reload: this.reloading,
-      server,
+      server: this.offServer ? undefined : dial(),
     };
     this.links.push(link);
     return {
@@ -467,7 +578,9 @@ export class DocWire {
       this.queues[direction].push({ connection: link, entry, message });
       return;
     }
-    (direction === "out" ? link.server : link.page).send(message);
+    const to = direction === "out" ? link.server : link.page;
+    if (to === undefined) throw new Error(`${link.id} has no server end`);
+    to.send(message);
   }
 
   private closed(
@@ -503,7 +616,7 @@ export class DocWire {
     if (by === "server") {
       void link.page.close({ ...coded, ...why });
     } else if (by === "page") {
-      void link.server.close(sendable(code) ? { code, ...why } : {});
+      void link.server?.close(sendable(code) ? { code, ...why } : {});
     }
   }
 }
@@ -513,15 +626,20 @@ export class DocWire {
 export async function installDocWire(page: Page, label: string): Promise<DocWire> {
   const wire = new DocWire(label);
   await page.routeWebSocket(/\/ws\/doc\//u, (route) => {
-    const server = route.connectToServer();
     const connection = wire.connect(
       { close: (options) => route.close(options), send: (message) => route.send(message) },
-      { close: (options) => server.close(options), send: (message) => server.send(message) }
+      () => {
+        const server = route.connectToServer();
+        server.onMessage((message) => connection.serverFrame(message));
+        server.onClose((code, reason) => connection.serverClosed(code, reason));
+        return {
+          close: (options) => server.close(options),
+          send: (message) => server.send(message),
+        };
+      }
     );
     route.onMessage((message) => connection.pageFrame(message));
-    server.onMessage((message) => connection.serverFrame(message));
     route.onClose((code, reason) => connection.pageClosed(code, reason));
-    server.onClose((code, reason) => connection.serverClosed(code, reason));
   });
   page.on("domcontentloaded", () => wire.navigated(page.url()));
   return wire;

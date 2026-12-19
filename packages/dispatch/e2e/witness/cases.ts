@@ -77,7 +77,10 @@ export type Writer = "A" | "B" | "api";
  *  - `b-offline`: B steps with its frames held both ways, its connections are severed so those
  *    frames are never sent, and it reconnects still held; the other writer's step reaches the
  *    room; then B's frames are released, so B's text reaches the room in its reconnect's
- *    SyncStep2 and the other writer's step reaches B in the room's. */
+ *    SyncStep2 and the other writer's step reaches B in the room's;
+ *  - `b-away`: the same, but B's reconnect reaches the server only once B's process's room holds
+ *    the other writer's step, so the room relays B none of it and B takes it only in the answer
+ *    to its SyncStep1, which ygo writes as Updates and a closing SyncStep2. */
 export type OrderId =
   | "a-first"
   | "b-first"
@@ -85,7 +88,8 @@ export type OrderId =
   | "api-while-held"
   | "page-before-api"
   | "alone"
-  | "b-offline";
+  | "b-offline"
+  | "b-away";
 
 /** The edit a step makes, which a page writer's own tree must show once a producer ran before the
  *  run takes that producer (`editShown`, `step-edits.ts`), and which names what an agent's write
@@ -351,6 +355,14 @@ export interface WitnessCase {
   /** Where set, why this release leaves the case as `main` gives it: every row asserts `main`'s
    *  measured result (`atMergeBase`). */
   readonly keepsMainResult?: string;
+  /** Where set, why a page of this release that takes its reconnect's answer from a process of the
+   *  previous release reads it as `main` reads it: this release's page reads the answer's messages
+   *  as one arrival from the answer-start message that heads it, and that process writes no such
+   *  message, so the page reads each message alone. The case runs only where b serves that
+   *  release, with no rollback row (`topologiesOf`, `rollsBack`), and its row whose reconnecting
+   *  page has its socket on b (`typist-on-b`) asserts `main`'s measured result (`atMergeBase`);
+   *  its other rows assert the change's. */
+  readonly noMarkerLimit?: string;
 }
 
 /** What `main` does with the edits `WitnessCase.asAtMain` names. */
@@ -2280,10 +2292,41 @@ const lineCases: readonly WitnessCase[] = [
   ...listKindCases,
 ];
 
-/** The cases of lines 1 to 5, the variants of lines 3 and 5 last. */
+/** K-tab-delete-word with B away while A's Tab reaches the room (`b-away`): B takes the Tab only in
+ *  its reconnect's answer, A's copy in an Update and the delete of the item it replaces in the
+ *  closing SyncStep2. B on b, in `@typist-on-b`, reads those two messages apart, and A's copy
+ *  brings back the KDROP B cut, as at `main`. `main` has no carry, so no order changes its result:
+ *  K-tab-delete-word's, as measured in every order it ran. B on a, in `@replacer-on-b`, reads the
+ *  two messages as one arrival, and its row holds KDROP cut. */
+const noMarkerLimitCase: WitnessCase = {
+  atMergeBase: {
+    "b-away": {
+      lost: [],
+      placement: inIntroDocument(
+        itemTwo(nestedList, [placed("KTARGET"), placed("KDROP")], "KTARGET KDROP")
+      ),
+    },
+  },
+  className: "list-kind-and-tab",
+  expected: "no loss",
+  fixture: dropSeed.fixture,
+  id: "K-tab-delete-word-no-marker-limit",
+  line: 5,
+  noMarkerLimit:
+    "the no-marker compatibility limit: B takes its reconnect's answer from the previous release, which heads it with no answer-start message, so B reads A's copy and the delete of the item it replaces apart, as main does, and KDROP comes back as at main",
+  orders: { oneProcess: [], twoProcesses: ["b-away"] },
+  placement: { "b-away": itemTwo(nestedList, untouchedTarget) },
+  seed: dropSeed.name,
+  steps: [tabTarget, cutDropWord],
+  uses: [],
+};
+
+/** The cases of lines 1 to 5, the variants of lines 3 and 5, then the limit of a page of this
+ *  release beside a process of the previous release. */
 export const witnessCases: readonly WitnessCase[] = [
   ...lineCases,
   ...scenarios.map((scenario) => scenario.case),
+  noMarkerLimitCase,
 ];
 
 /** The document a whole table's or a whole list's delete leaves of its seed: Intro alone. */

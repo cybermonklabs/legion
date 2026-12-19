@@ -245,7 +245,7 @@ test("line 6: each writer alone for each sequence of lines 1 to 5, and a whole-c
       )
     ),
     ...witnessCases
-      .filter((entry) => entry.line > 1)
+      .filter((entry) => entry.line > 1 && entry.noMarkerLimit === undefined)
       .flatMap((entry) => entry.steps.map((step) => `control:${entry.id}:${step.writer}-alone`)),
     ...KINDS.flatMap((kind) =>
       ["delete-item-node", "delete-item-api"].map(
@@ -271,6 +271,19 @@ test("line 6: each writer alone for each sequence of lines 1 to 5, and a whole-c
     marks: [{ mark: "strong", word: "DELTA" }],
     words: ["ALPHA", "BRAVO", "CHARLIE", "DELTA"],
   });
+  // A limit beside the previous release runs only where b serves that release, where no control
+  // runs (`concurrent-witness.multiprocess.e2e.ts`); its sequence is a case's of its line, whose
+  // writers' controls are among those above.
+  for (const limit of witnessCases.filter((entry) => entry.noMarkerLimit !== undefined)) {
+    const same = witnessCases.find(
+      (entry) =>
+        entry.noMarkerLimit === undefined &&
+        entry.line === limit.line &&
+        entry.seed === limit.seed &&
+        JSON.stringify(entry.steps) === JSON.stringify(limit.steps)
+    );
+    expect({ id: limit.id, same: same?.id }).toEqual({ id: limit.id, same: "K-tab-delete-word" });
+  }
 });
 
 test("only the two-paragraph request and its writer-alone controls expect a schema result", () => {
