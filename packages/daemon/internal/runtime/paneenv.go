@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/pgdsn"
 
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
@@ -177,7 +178,11 @@ func urlPassword(value string) bool {
 // not configured with. A value that is a URL carrying a password, in its userinfo or in its query,
 // is refused too: a pane variable is a value on tmux's command line, which every process on the
 // host can read, and a secret reaches a pane as a file. The reason names the variable's role and
-// never the value.
+// never the value. The one exception is a proxy variable that names the secrets broker's airlock
+// (airlockProxyNames, cipheraddr.NamesAirlockProxy): its password is the grant `agent-secrets`
+// opened for the role, and a pane's git and gh need that proxy, since only the airlock swaps the
+// placeholder they carry for the real token (a placeholder sent past it is a token GitHub refuses
+// 401). `legion gh` keeps the same proxy for the same reason (leakguard.TokenChildKeeps).
 func PaneVariableRefusal(name, value string) string {
 	switch {
 	case slices.Contains(SessionPlacingNames, name):
@@ -198,11 +203,15 @@ func PaneVariableRefusal(name, value string) string {
 			return "it points at the launch secret " + secret + ", which the runtime hands every launch as a file of the launch's own"
 		}
 	}
-	if urlPassword(value) {
+	if urlPassword(value) && !(slices.Contains(airlockProxyNames, name) && cipheraddr.NamesAirlockProxy(value)) {
 		return "its value is a URL carrying a password: a secret reaches a pane as a file (provider_keys), never as a value on tmux's command line"
 	}
 	return ""
 }
+
+// airlockProxyNames are the proxy variables `agent-secrets NAME -- command` sets to the airlock's
+// URL, the only names whose value may be a URL carrying a password in a pane (PaneVariableRefusal).
+var airlockProxyNames = []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"}
 
 // UnderPaneData is whether file stands below one of dirs, the directories a pane keeps its own
 // data in (PaneDataDirsNamer): the registration rule's one reading of "under" (supervise's

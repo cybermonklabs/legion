@@ -3395,6 +3395,70 @@ scored_attempt forward-only head retro-defect 1`,
     );
   });
 
+  // Catches: a path check whose scripted model never plays, every launch a rig error naming
+  // `standin-script.json was never written`: the model stand-in reads its script beside its own
+  // log, in the run's service logs ($evidence, route_scored_model), so forward_script must write it
+  // there and not into the run's own directory, which the agent under test can write.
+  test("forward_script writes the path check's script beside the stand-in's log, not into the run's directory", () => {
+    const run = freshDir("forward-script-run");
+    const evidence = freshDir("forward-script-logs");
+    writeFileSync(path.join(run, "daemon-request.json"), JSON.stringify({ issue: "ACME-1" }));
+    writeFileSync(path.join(run, "ready.json"), JSON.stringify({ head: "c0ffee" }));
+    const written = bash(
+      `${defs("forward_script")}\nR=$1 evidence=$2 path_check_defect='a scripted defect'\nforward_script`,
+      [run, evidence]
+    );
+    expect({ code: written.code, stderr: written.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(existsSync(path.join(run, "standin-script.json"))).toBe(false);
+    const script = JSON.parse(readFileSync(path.join(evidence, "standin-script.json"), "utf8"));
+    expect(script.calls.map((call: { input: { op: string } }) => call.input.op)).toEqual([
+      "report_defect",
+      "handoff_complete",
+    ]);
+    expect(script.calls[0].input).toEqual({
+      op: "report_defect",
+      issue: "ACME-1",
+      defect: "a scripted defect",
+      head: "c0ffee",
+    });
+  });
+
+  // Catches: a stored run whose pack holds the path check's script twice, the run's own copy, which
+  // the agent under test can write, beside the service logs' copy the rig wrote: the script is a
+  // member of the run's service logs (run_log_members), so the pack takes it from there alone.
+  test("a pack holds the path check's script once, the service logs' copy, never the run directory's", () => {
+    const store = plantStore();
+    const pod = freshDir("store-standin-script");
+    const name = "forward-only-retro-defect-head-1";
+    const id = "0123456789abcdef";
+    const dir = path.join(pod, "runs", id);
+    const logs = path.join(pod, "run-logs", id);
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(logs, { recursive: true });
+    writeFileSync(path.join(dir, "standin-script.json"), '{"calls":"the agent wrote this"}\n');
+    writeFileSync(path.join(logs, "standin-script.json"), '{"calls":"the rig wrote this"}\n');
+    writeFileSync(path.join(dir, "row.json"), JSON.stringify({ outcome: "scored", run: name }));
+    mkdirSync(path.join(pod, "maps", "runs"), { recursive: true });
+    mkdirSync(path.join(pod, "maps", "built-from"), { recursive: true });
+    symlinkSync(`../../runs/${id}`, path.join(pod, "maps", "runs", name));
+    writeFileSync(path.join(pod, "maps", "built-from", name), "checkout /checkouts/head\n");
+    const stored = bash(
+      `${defs("note", "fail")}\n${storeRunDefs()}\nwork=$1 maps=$1/maps\nstore_scored_run "$2"`,
+      [pod, name],
+      { RT_STORE: store.bin }
+    );
+    expect({ code: stored.code, stderr: stored.stderr }).toEqual({ code: 0, stderr: "" });
+    const pack = path.join(store.bucket, "runs", `${name}.tar.gz`);
+    expect(members(pack)).toEqual(
+      [`${name}/`, `${name}/built-from`, `${name}/row.json`, `${name}/standin-script.json`].sort()
+    );
+    const script = Bun.spawnSync(["tar", "-xzOf", pack, `${name}/standin-script.json`]);
+    expect({ code: script.exitCode, text: script.stdout.toString() }).toEqual({
+      code: 0,
+      text: '{"calls":"the rig wrote this"}\n',
+    });
+  });
+
   // Catches: a pack that follows a link of the run's tree. find lists the run's regular files and
   // directories, and a process still running can swap a listed file for a link to a credential
   // before tar packs it; a tar that follows every listed path (--dereference) then packs and
@@ -4326,6 +4390,29 @@ esac
     expect({ code: scored.code, stderr: scored.stderr }).toEqual({ code: 0, stderr: "" });
     expect(scored.stdout.split("\n")).toContain("PATH OK d-planted");
     expect(scored.pathChecks).toBe("called\n");
+    expect(scored.env).toBe("world=retro-defect check=1 control= model=standin-report\n");
+  });
+
+  // A loaded CI runner stalled the writer of the world list (#10293's merge group, run
+  // 50323650154): grep -q took the first world and left, and the writer's next line met a pipe with
+  // no reader, so under pipefail the check refused a world it had just listed. The planted printf,
+  // a bash function the script inherits, writes the list's first line and stalls before the rest.
+  test("--world takes a world of its label however slowly the label's worlds are written", () => {
+    const stalledList = String.raw`() {
+  if [ "$1" = '%s\n' ] && [ "$2" = retro-defect ] && [ "$#" -gt 2 ]; then
+    builtin printf '%s\n' "$2" || return
+    sleep 0.3
+    shift 2
+    builtin printf '%s\n' "$@"
+  else
+    builtin printf "$@"
+  fi
+}`;
+    const scored = plantedJob().run(
+      ["forward-only", "head", "--world", "retro-defect", "--count", "1", "--path-check"],
+      { SKILL_SCENARIOS_MODEL: "standin-report", "BASH_FUNC_printf%%": stalledList }
+    );
+    expect({ code: scored.code, stderr: scored.stderr }).toEqual({ code: 0, stderr: "" });
     expect(scored.env).toBe("world=retro-defect check=1 control= model=standin-report\n");
   });
 

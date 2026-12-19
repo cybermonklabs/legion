@@ -69,12 +69,12 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
     exact absurd hk (by decide)
   · rcases hwd with ⟨-, hgen, -⟩ | ⟨word, hc, -⟩
     · exact absurd hgen (by decide)
-    · rcases hc with ⟨-, ⟨g, hg, hk, -⟩ | ⟨g, hg, hk, -⟩ | ⟨hst, -⟩⟩
+    · rcases hc with ⟨-, ⟨g, hg, hk, -⟩ | ⟨g, hg, hk, -⟩ | ⟨t, ht, -, hps, -⟩⟩
       · rcases hk with hk | hk
         · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectOweTask) g hg hk
         · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectAwaitAgent) g hg hk
       · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectTakeMerge) g hg hk
-      · exact absurd hst (by decide)
+      · exact (by decide : ∀ t ∈ waiting.tasks, t.pullState ≠ PullRequestMerged) t ht hps
   · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectAwaitAgent) g hg hk
   · exact absurd hr (by decide)
 

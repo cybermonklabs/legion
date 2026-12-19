@@ -26,7 +26,7 @@
 //
 // The state is the core's own tables, which the core's adapter loads for an event's subject and to
 // which it writes the difference to the next state. Beside them the runner keeps three tables
-// (store migration 20261217002203_core_runner):
+// (store migration 20261217084903_core_runner):
 //
 //   - core_subjects: per subject, the runner time of its last apply and the last effect id its state
 //     minted. Its row is the lock every apply of the subject takes.
@@ -55,8 +55,11 @@
 //     first sweep after a boot runs every row that came due while the daemon was down, so such a
 //     point is delivered once, at that run's runner time, carrying the time it was due.
 //  4. One transaction. Apply locks the subject, reads the key, loads the state, runs the step, writes
-//     the next state, carries each carried effect into its durable queue, keeps each kept one, stores
-//     the subject's time and last minted id and the spent key, and commits. A Core that is a Settler
+//     the next state and the subject's time and last minted id, deletes each kept effect the event
+//     names or an effect settles and keeps each kept one, then carries each carried effect into its
+//     durable queue, stores the spent key, and commits. Every kept effect is stored before the first
+//     carrier runs, so an apply of the same subject a carrier makes in the transaction loads the
+//     kept effects of the whole step beside the state it wrote. A Core that is a Settler
 //     opens its fact before the load and settles it after the last carrier, in the same
 //     transaction. It joins a transaction already open on ctx (store.Transact). An error anywhere
 //     rolls back everything of the apply.

@@ -65,7 +65,6 @@ docs/kubernetes/selecting-the-store.md	no
 docs/kubernetes/session-store.md	no
 docs/kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md	no
 docs/kubernetes/the-controller.md	no
-docs/kubernetes/the-controllers-own-dispatch-credential-controller_only_exchange.md	no
 docs/kubernetes/the-daemons-kubernetes-request-rate.md	no
 docs/kubernetes/the-daemons-own-dispatch-credential-dispatch_token_broker.md	no
 docs/kubernetes/the-daemons-own-envoy-credential-no-envoy_token_file.md	no
@@ -481,6 +480,7 @@ docs/rollbacks/sections/rolling-back-the-release-that-takes-the-role-of-a-result
 docs/rollbacks/sections/rolling-back-the-release-that-tells-an-architect-its-base-merged.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-tells-the-controller-of-a-start-that-waits-for-its-pod.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-wakes-a-role-on-a-followed-topic.md	no
+docs/rollbacks/sections/rolling-back-the-release-that-wakes-a-root-architect-its-own-exit-stopped.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-writes-an-acceptance-before-it-records-it.md	no
 docs/rollbacks/sections/rolling-back-the-release-whose-cap-counts-issues.md	no
 docs/rollbacks/sections/rolling-back-the-release-whose-check-report-names-its-check.md	no

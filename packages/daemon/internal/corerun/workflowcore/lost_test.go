@@ -20,7 +20,7 @@ func TestAStepOfARoleTheDeploymentLostLoadsAsThePlanWritesIt(t *testing.T) {
 		_, err := tx.Exec(ctx, `update plan_steps set role = 'gone-role' where issue = $1 and position = 3`, issueKey)
 		return err
 	})
-	line := r.load(workflow.NewRestart(0)).Tasks[0].Line
+	line := r.load(workflow.Event{}).Tasks[0].Line
 	if len(line) < 3 || line[2].Role != "gone-role" {
 		t.Fatalf("the line reads %+v, want step 3 read with its role gone-role", line)
 	}

@@ -948,6 +948,7 @@ theorem KeepsStarts.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Han
   ok_unfold [Workflow.returnWork]
   repeat' keeps_step
 
+<<<<<<< HEAD
 theorem KeepsStarts.clearReruns {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
     KeepsStarts a (clearReruns x ti) := by
   ok_unfold [Workflow.clearReruns]
@@ -980,6 +981,21 @@ theorem KeepsStarts.waitOnGitHub {a x : Stepping} {ti : Nat} (h : KeepsStarts a 
   repeat' keeps_step
 
 theorem KeepsStarts.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : String} {at' : Core.Time}
+||||||| merged common ancestors
+theorem KeepsStarts.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time}
+=======
+theorem KeepsStarts.endHold {a x : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : KeepsStarts a x) :
+    KeepsStarts a (endHold x ti reason w) := by
+  ok_unfold [Workflow.endHold]
+  repeat' keeps_step
+
+theorem KeepsStarts.applyOnMain {a x : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff} {n : Notice}
+    {w : StepRecord} {head : String} (h : KeepsStarts a x) : KeepsStarts a (applyOnMain x at' ti c n w head) := by
+  ok_unfold [Workflow.applyOnMain]
+  repeat' keeps_step
+
+theorem KeepsStarts.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time}
+>>>>>>> 878283a50af5fc793522643ba590656f08b0221d
     {c : Handoff} {n : Notice} {w : StepRecord} (h : KeepsStarts a x) :
     KeepsStarts a (settleRound x ti row by_ at' c n w) := by
   ok_unfold [Workflow.settleRound]
@@ -1082,22 +1098,14 @@ theorem reachAt_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepp
   | ite _ _ iha ihb => exact keeps_ite iha ihb
 
 theorem keptBy_report (s : State) (t : Core.Time) (r : Report) : KeptBy s (report s t r) := by
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]
     exact keptBy_refuse (KeepsStarts.refl _) rfl
-  · rw [report_appliedSame h]
-    exact keptBy_same rfl
-  · rw [report_changedRetry h]
-    exact keptBy_refuse (KeepsStarts.refl _) rfl
-  · rw [report_writeFailed h]
-    exact keptBy_refuse (KeepsStarts.refl _) rfl
   · rw [report_noRun h]
-    rcases servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
-      with h1 | ⟨code, w, h1⟩
-    · rw [h1]
-      exact keptBy_same rfl
-    · rw [h1]
-      exact keptBy_refuse (KeepsStarts.refl _) rfl
+    obtain ⟨code, w, h1⟩ :=
+      servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
+    rw [h1]
+    exact keptBy_refuse (KeepsStarts.refl _) rfl
   · obtain ⟨w, hw⟩ := report_stale (t := t) h
     rw [hw]
     exact keptBy_refuseSpent (KeepsStarts.refl _) rfl

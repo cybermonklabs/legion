@@ -10,8 +10,9 @@ issue's branch is no merge of the task's work (v105). Each case is read on the c
 
 The fixture: a plan that attests; `a` implements and is done at `head-a`; `m` implements, needs `a`, merges, and waits
 for attestation at its implementing place 1, before its merge at place 2, its implementer's row completed at `h`, its
-pass at `h`; the read of `h` stands, and lacks `a` (`lackingRead`) or holds it (`holdingRead`). The issue's pull request,
-which the move into the merge reads, is `m`'s own pull request #7 in the state its case names.
+pass at `h`; the read of `h` stands, it compared `a@head-a`, and it lacks `a` (`lackingRead`) or holds it
+(`holdingRead`). The issue's pull request, which the move into the merge reads, is `m`'s own pull request #7 in the
+state its case names.
 
 - `merged_lacking_moves`: `m`'s pull request merged to main, the read lacking `a`: the gate lets `m` through, and its
   merge takes the merge already made: `m` is verifying at its merge, the phase-finished notice, `take_merge` of #7 and
@@ -22,11 +23,12 @@ which the move into the merge reads, is `m`'s own pull request #7 in the state i
 - `issue_base_lacking_returns`: `m`'s pull request merged into another issue's branch, the read lacking `a`: no merge
   of `m`'s work (v105), so the settle returns `m` as in `open_lacking_returns`, and it does not stand as merged.
 - `merged_unread_moves`: `m`'s pull request merged to main and no read of `h`: `m` stands as merged at the gate whatever
-  a read would find, so it moves as in `merged_lacking_moves`; the read of `h` is still asked first, as wherever the
-  gate is read (LEGION 2026-12-15 22:33Z).
+  a read would find, so it moves as in `merged_lacking_moves`, and no read of `h` is asked: no read of its head can send
+  merged work back (main's `mergeAttested`, `workflow/attestation.go:867-871` at cybermonklabs/legion#9982's 22fa0ba1).
 - `merged_lacking_moves` meets the loader's contract (`MergedGate.GatePullLoaded`, LEGION 2026-12-17 05:01Z: a
-  `Settle` loads the own pull request of a task at its merge's gate). The same gate with no pull request loaded, the
-  contract broken, owes the merger instead: `Faults/MergedGateUnloaded.lean`'s `unloaded_owes_merger`.
+  `Settle` loads the own pull request of a task at its merge's gate). The same gate with no pull request loaded takes
+  the same merge, since the move reads `m`'s own pull request (LEGION 2026-12-18 01:51Z):
+  `Witnesses/MergedGateUnloaded.lean`'s `unloaded_takes_merge`.
 - `issue_base_passed_returns`: #9982's `c`, passed with its read lacking `a`, its pull request merged into another
   issue's branch: it does not stand as on main (v105), so the settle returns it, where `read_lacking_input_keeps_passed`
   leaves `c` whose pull request merged to main.
@@ -45,12 +47,13 @@ def lackingRead : List Input := [{ key := "head:m", head := "h" }]
 def holdingRead : List Input := [{ key := "a", head := "head-a" }, { key := "head:m", head := "h" }]
 
 /-- `m` at the merge's gate, with the record `inputs`, its own pull request in state `pull` at `h`, merged into another
-issue's branch where `intoBase`. -/
+issue's branch where `intoBase`. A read of `h`, where `inputs` holds one, compared `a@head-a`. -/
 def mTask (inputs : List Input) (pull : String) (intoBase : Bool) : Task :=
   { (default : Task) with
     id := "m", «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"], passedHead := "h",
     joinedHead := "h", joinedInputs := inputs, pullState := pull, pullHead := "h",
-    pullMergedIntoIssueBase := intoBase, line := [implStep, mergeStep] }
+    pullMergedIntoIssueBase := intoBase, pullRepo := "o/r", pullNumber := 7, line := [implStep, mergeStep],
+    readCompared := carried, readComparedKnown := true }
 
 /-- `m`'s own pull request #7 as the issue's. -/
 def mPull (pull : String) (intoBase : Bool) : PullRequest :=
@@ -72,8 +75,9 @@ def mergedLacking : State := atGate lackingRead PullRequestMerged false (mPull P
 /-- `m`'s pull request merged to main, the read holding `a`. -/
 def mergedHolding : State := atGate holdingRead PullRequestMerged false (mPull PullRequestMerged false)
 
-/-- What the start of a returned `m` carries: its own head as the head that failed. -/
-def mFailed : FailedInput := { (default : FailedInput) with task := "m", place := 1, input := "m", head := "h" }
+/-- What the start of a returned `m` carries: its own head as the head that failed, and the input `a@head-a` it lacks. -/
+def mFailed : FailedInput :=
+  { (default : FailedInput) with task := "m", place := 1, input := "m", head := "h", lacking := carried }
 
 def mergedLackingOut : State × List Effect := step mergedLacking (NewSettle 100)
 
@@ -124,8 +128,7 @@ def mergedUnreadOut : State × List Effect :=
 theorem merged_unread_moves :
     (mergedUnreadOut.1.tasks.getD 1 default).«at» = 2 ∧
     (mergedUnreadOut.1.tasks.getD 1 default).state = TaskVerifying ∧
-    mergedUnreadOut.2.map (·.kind) = [EffectReadInputs, EffectNotice, EffectTakeMerge, EffectEndStep] ∧
-    (mergedUnreadOut.2.getD 0 default).inputs = { task := "m", attempt := 0, position := 1, entry := 1 } := by
+    mergedUnreadOut.2.map (·.kind) = [EffectNotice, EffectTakeMerge, EffectEndStep] := by
   decide +kernel
 
 /-- #9982's `c`, passed with its read lacking `a`, its pull request merged into another issue's branch. -/

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -28,7 +29,7 @@ import (
 // so the obligation stays open as it does when a start cannot deliver. The daemon's clock is an
 // hourClock, which the test moves past the work point, or the real clock where the case measures
 // how soon after its due time a point is delivered; the points are due on the runner's time, which
-// is that clock, and the outbox reads the same clock (workflowRuntime.newOutbox).
+// is that clock, and the outbox's core-point lane reads the same clock (workflowRuntime.newOutbox).
 
 // obligationSweepWait is how long a running daemon has to deliver a work point once a moved clock
 // is past it: the outbox's sweep interval (outboxLease, half a minute), which wakes the point's lane
@@ -41,8 +42,9 @@ const obligationSweepWait = time.Minute + 30*time.Second
 // stand in for the point's delivery.
 const bootOnlySweepPeriod = 24 * time.Hour
 
-// runnerAllowance is the runner's allowance r: each point is delivered within r of its due time.
-const runnerAllowance = 10 * time.Second
+// runnerAllowance is the runner's allowance r (the composed step's Limits.Runner, which the
+// production runner steps under): each point is delivered within r of its due time.
+var runnerAllowance = time.Duration(coredaemon.DefaultLimits().Runner) * time.Millisecond
 
 // obligationSweepRig is the walk of stepRecordsRig up to the planner's completion, with the
 // implementer's starts held and every outbox row the database writes recorded (recordOutboxWrites),
@@ -194,7 +196,7 @@ func (r *obligationSweepRig) queuedWorkPoints() int {
 // pointLane runs the core-point lane of r's issue once, as the daemon's outbox runs it
 // (outbox.drain over record.LaneCorePoint's kinds), through an outbox built as openWorkflow builds
 // the daemon's own (workflowRuntime.newOutbox) on a runtime whose one clock reads now: the
-// engine's, the workflow core runner's and the outbox's.
+// engine's, the workflow core runner's and the outbox's core-point lane's.
 func pointLane(r *stepRecordsRig, now func() time.Time) {
 	r.t.Helper()
 	engine := workflow.New(r.records, workflow.Config{Project: r.cfg.Project, Repositories: testRepositories,

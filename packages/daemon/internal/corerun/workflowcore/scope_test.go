@@ -27,15 +27,14 @@ func (r *rig) openRunClaim(role string) string {
 // A report that names no task is read on the task of its claim's run as the engine's completion
 // reads it, the run's entry 0 among them, and that run, holding no entry, fences no entry the
 // report names (intake.EntryFence): the implementer's completion is taken. Its task's pull request
-// stands open, since an implementer's completion that no pull request lets move is refused
-// (HANDOFF_NO_PULL_REQUEST).
+// stands open at the report's commit.
 func TestAReportIsReadOnItsClaimsRunWhatEverItsEntry(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Implementing, nil)
 	token := r.openRunClaim("implementer")
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c2"})
 	report := workflow.Report{Key: "handoff:LEGION-208:7:7:7:implementer:implementing::5:c2:", Claim: token, Role: "implementer",
-		Generation: 7, Serving: 7, Entry: 5, Commit: "c2", Body: `{"head":"c2"}`, Write: workflow.WriteWritten, Record: "rec-implement",
+		Generation: 7, Serving: 7, Entry: 5, Commit: "c2", Body: `{"head":"c2"}`, Record: "rec-implement",
 		Version: 1, Session: "ses-implementer"}
 	got := r.apply(report.Key, workflow.NewReport(0, report))
 	if answer := workflowcore.AnswerOf(got); answer != (workflowcore.Answer{}) || !got.Spent {
@@ -50,8 +49,7 @@ func TestAReportIsReadOnItsClaimsRunWhatEverItsEntry(t *testing.T) {
 // An issue with no plan rows is its one task "" on today's line (the engine's noPlanScope), so
 // its implementer's completion is read on that task and taken. GitHub's pull request of the
 // completion could not be read and the record's stands open at another head, so the completion is
-// held where it is (a run with no plan rows starts no step), not refused as one no pull request
-// lets move (HANDOFF_NO_PULL_REQUEST).
+// held where it is (a run with no plan rows starts no step).
 func TestAnIssueWithNoPlanRowsIsItsOneTask(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Implementing, nil)
@@ -66,7 +64,7 @@ func TestAnIssueWithNoPlanRowsIsItsOneTask(t *testing.T) {
 		return nil
 	})
 	report := workflow.Report{Key: "handoff:LEGION-208:7:7:7:implementer:implementing::0:c2:", Claim: token, Role: "implementer",
-		Generation: 7, Serving: 7, Commit: "c2", Body: `{"head":"c2"}`, Write: workflow.WriteWritten, Record: "rec-implement",
+		Generation: 7, Serving: 7, Commit: "c2", Body: `{"head":"c2"}`, Record: "rec-implement",
 		Version: 1, Session: "ses-implementer", GitHubUnread: true}
 	s := r.load(workflow.NewReport(0, report))
 	if len(s.Tasks) != 1 || s.Tasks[0].ID != "" || len(s.Tasks[0].Line) != len(phase.Order) || s.Tasks[0].At != 2 {

@@ -33,15 +33,6 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let mut st : Stepping := { s, effects := [], «at» }
   if r.returnTo < 0 then
     return refuse st 400 "INVALID_RETURN_TO" (invalidReturnToWords r.returnTo)
-  let (a, ok) := appliedOf s.applied r.key
-  if ok then
-    if a.report == r.body then
-      return (s, [])
-    return refuse st 409 "HANDOFF_RETRY_CHANGED" (retryChangedWords s.issue)
-  if r.write == WriteKeyReused then
-    return refuse st 409 "HANDOFF_RETRY_CHANGED" (retryChangedWords s.issue)
-  else if r.write == WriteFailed then
-    return refuse st 502 "DISPATCH_WRITE_FAILED" (writeFailedWords s.issue)
   if r.serving == 0 then
     let (ti, found) := taskIndex s.tasks r.task
     if found then
@@ -175,7 +166,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   else if phase == Implementing then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
       st := tellPullRequestAtAnotherHead st t r.commit pr
-    else if letsImplementationMove pr then
+    else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if phase == Testing || phase == StepPhase then
     if phase == StepPhase then

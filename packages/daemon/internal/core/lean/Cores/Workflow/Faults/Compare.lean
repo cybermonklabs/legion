@@ -19,15 +19,6 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
   let mut st : Stepping := { s, effects := [], «at» }
   if r.returnTo < 0 then
     return refuse st 400 "INVALID_RETURN_TO" (invalidReturnToWords r.returnTo)
-  let (a, ok) := appliedOf s.applied r.key
-  if ok then
-    if a.report == r.body then
-      return (s, [])
-    return refuse st 409 "HANDOFF_RETRY_CHANGED" (retryChangedWords s.issue)
-  if r.write == WriteKeyReused then
-    return refuse st 409 "HANDOFF_RETRY_CHANGED" (retryChangedWords s.issue)
-  else if r.write == WriteFailed then
-    return refuse st 502 "DISPATCH_WRITE_FAILED" (writeFailedWords s.issue)
   if r.serving == 0 then
     let (ti, found) := taskIndex s.tasks r.task
     if found then
@@ -160,7 +151,7 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
       st := tellPullRequestAtAnotherHead st t r.commit pr
     else if rerun then
       st := rerunPassed st ti place worked
-    else if letsImplementationMove pr then
+    else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if phase == Testing || phase == StepPhase then
     if phase == StepPhase then
@@ -209,7 +200,7 @@ def enterReadyMovedBack (st : Stepping) (t : Task) (step : LineStep) (claim : St
   st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
   if step.phase == Merging && takesMergeNow st.s t then
     return takeMerge st t step claim ended
-  if step.phase == Merging && st.s.pullRequest.state == PullRequestMerged && st.s.pullRequest.mergedIntoIssueBase then
+  if step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase then
     return tellEnded st ended
   let entry := max (highestEntry st.s.runs step.role) (roleEntry st.s.entries step.role) + 1
   st := { st with s.runs := putRun st.s.runs { (default : Run) with task := t.id, place := t.«at», role := step.role,
@@ -221,10 +212,10 @@ def enterReadyMovedBack (st : Stepping) (t : Task) (step : LineStep) (claim : St
     report := carried, reason, failed, fromAgentWait := fromAgent }
   st := rememberRunningAgent st t step claim
   st := tellEnded st ended
-  if step.phase == Merging && st.s.pullRequest.state == PullRequestMerged && !st.s.pullRequest.mergedIntoIssueBase then
+  if step.phase == Merging && onMainByOwnPullRequest t then
     let effect : Effect := { (default : Effect) with
       kind := EffectTellCloseHolds
-      merge := { repo := st.s.pullRequest.repo, number := st.s.pullRequest.number } }
+      merge := { repo := t.pullRepo, number := t.pullNumber } }
     st := (emit st effect).2
   return st
 
@@ -366,9 +357,9 @@ def settleAttestationsMovedBack (st : Stepping) : Stepping := Id.run do
   for t in settled.tasks do
     let (ti, _) := taskIndex st.s.tasks t.id
     let (_, ready) := joinInputs settled.tasks t
-    if !implements t && !onMain t && ready &&
+    if !implements t && ready &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-        !joinedCurrent settled.tasks t then
+        !joinedCurrent settled.tasks t && t.«at» != 0 then
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»
@@ -378,7 +369,7 @@ def settleAttestationsMovedBack (st : Stepping) : Stepping := Id.run do
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-    if !implements t && !onMain t && (rejected || !joinedCurrent settled.tasks t) then
+    if !implements t && (rejected || !joinedCurrent settled.tasks t) then
       st := rejoinAttester st ti
       continue
     if step.phase == Reviewing && !onMain t &&
@@ -412,7 +403,7 @@ def pullRequestEventMovedBack (s : State) («at» : Core.Time) (p : PullRequestE
     return (st.s, [])
   let pr := p.pullRequest
   if row.commit == pr.head then
-    if !s.lingers && letsImplementationMove pr then
+    if !s.lingers && appliesImplementation pr then
       let (word, _) := handoffOf Implementing
       st := { st with s.movedAt := «at» }
       let (entry, _) := entryRun s.runs t.id row.place Implementer
@@ -428,15 +419,6 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
   let mut st : Stepping := { s, effects := [], «at» }
   if r.returnTo < 0 then
     return refuse st 400 "INVALID_RETURN_TO" (invalidReturnToWords r.returnTo)
-  let (a, ok) := appliedOf s.applied r.key
-  if ok then
-    if a.report == r.body then
-      return (s, [])
-    return refuse st 409 "HANDOFF_RETRY_CHANGED" (retryChangedWords s.issue)
-  if r.write == WriteKeyReused then
-    return refuse st 409 "HANDOFF_RETRY_CHANGED" (retryChangedWords s.issue)
-  else if r.write == WriteFailed then
-    return refuse st 502 "DISPATCH_WRITE_FAILED" (writeFailedWords s.issue)
   if r.serving == 0 then
     let (ti, found) := taskIndex s.tasks r.task
     if found then
@@ -570,7 +552,7 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
       st := tellPullRequestAtAnotherHead st t r.commit pr
     else if rerun then
       st := rerunPassed st ti place worked
-    else if letsImplementationMove pr then
+    else if appliesImplementation pr then
       st := moveOnMovedBack st ti carried ended worked
   else if phase == Testing || phase == StepPhase then
     if phase == StepPhase then

@@ -184,11 +184,10 @@ each issue's pod (every role of it alike) and the image probe's.
   Give a role of the deployment its model in the settings, as `roles.<name>.model`: Legion lists that model, and compares the `model` of a role block with the listed models.
   A model that only a role's Oh My Pi overlay names is neither compared nor listed; the step record shows the model that each session ran.
 
-- **The pace of the wakes the daemon causes** is off unless a deployment sets `worker_wakes_per_minute` in `legion.yaml`.
-  With no key, or a value of 0, every wake leaves when it is due.
-  A positive rate bounds the wakes the daemon causes a minute: the role processes it starts and the tasks and notices it queues to wake a session that already runs (`internal/wakepace`).
-  `worker_wake_burst` (1 by default) is how many wakes may leave at once before that rate holds the next one back.
-  A deployment sets its rate from a measurement of its own waves of wakes; the rate is per daemon.
+- **The pace of the wakes the daemon causes** is the operator's, as two top-level `legion.yaml` keys:
+  `worker_wakes_per_minute` (8 by default) and `worker_wake_burst` (1 by default), a token bucket over the role processes the daemon starts and the tasks and notices it queues to wake a session that already runs (`internal/wakepace`), as [The daemon's Kubernetes request rate](#the-daemons-kubernetes-request-rate) is one over its requests to the API server.
+  Each wake has its session read its whole context again, which the provider charges as uncached input:
+  a mean of 576,083 tokens, a median of 493,636 and a ninetieth percentile of 1,327,888, measured over the 261 sessions one roll woke in a single moment on 2026-11-04.
   The rate is a ceiling and not the rate a wave keeps:
   each wake waits its turn and then a random part of up to one interval more, so a long wave sustains about two thirds of the rate.
   The pod-update round rate is a separate bound: `pod_update_rounds_per_minute` bounds new rounds, not wakes ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
@@ -200,8 +199,7 @@ each issue's pod (every role of it alike) and the image probe's.
   The second holds every other paced wake: a resume by rule, the relaunch of a role whose pod was replaced under it, a stale-plugin relaunch, the catch-up that a start writes in place of a launch, and a later start of the merger in `merging`, such as one for a merge forward or a CI settlement.
   At each turn of the bucket the pacing lets out the wake at the head of the first queue, except that while both queues hold wakes the turn after three first-queue wakes in a row goes to the head of the second, so the second queue keeps one turn in four.
   No two wakes are let out in one turn, so the queues change the order of a wave and never its rate.
-  Each queue is ordered by the rank admission reads of the wake's issue (`Rank`, `issueRank` in `internal/daemon/owed_work.go`): the priority Dispatch resolves the issue to, P0 first and an issue of none after P3, then its board rank, or the board rank alone where the project's stored rank decision says `board_rank_alone`; wakes of one rank keep the order they joined in, and a wake whose rank the daemon could not read goes after every ranked one.
-  The share between the queues reads no rank: a first-queue wake of a low rank still goes ahead of a second-queue wake of a high one.
+  An issue's numeric priority gives no wake a preference.
   A wake carries a message when its `start` row's wake kind is `role_message`, `agent_message` or `followed_topic`, or when the Envoy listener reports such a wake for its claim while the wake waits, whatever the claim's state.
   The daemon stores that mark on the claim (`claims.message_mark_at`) in the transaction that set it, and the mark stands until the role's next turn, so a restart keeps it and the boot places that claim's relaunch in the first queue.
   Envoy keeps a role's message for one hour, and with one queue a wake that was raised behind a restart's backlog could wait longer than that, so the role came back to nothing (dispatch://INFRA-5682).
@@ -221,11 +219,12 @@ each issue's pod (every role of it alike) and the image probe's.
     A let-out that wins the race with the suspension or stop spends the position.
 
     The kept place is memory-only and ends at the next let-out or ready agent.
-    A daemon restart instead restores launches in the rank of their issues and, within one rank, in the order of their owed work.
+    A daemon restart instead restores launches in the existing order of their owed work.
     An operator's direct retry of a launch that still waits runs immediately, without a paced turn.
 
-  - A start that waits 10 minutes from when it was first owed (`claims.start_owed_since`) leaves the pacing then, outside the rate, whatever waits ahead of it (`startOwedBound`, `internal/supervise/wake_place.go`), and the daemon logs `supervise: an owed start waited past its bound in the wake pacing; it runs now, outside the rate` at warning level with the claim, its `issue` and how long it `waited`.
-    At a boot this lets out at once every restored launch first owed more than 10 minutes before.
+  - The pacing reads no rank.
+    Where shared effective delivery rank orders a queue, the saved sequence orders only launches of equal rank in that queue.
+    A launch of higher effective delivery rank goes first there.
 
 - **A waiting wake's due time and the lines that explain it** are the pacing's estimate and the daemon's log.
   A waiting wake holds a place in its queue and no moment of its own, so each `dueAt` of `wakesWaiting` is the pacing's estimate, at the read, of the moment it lets that place out, as the queues stand.
@@ -258,14 +257,8 @@ each issue's pod (every role of it alike) and the image probe's.
     A waiting launch an operator's retry or task runs before its turn names its `dueAtJoin` and a negative `laterThanDue`.
     A message wake that the pacing lets out more than 45 minutes after its mark writes its `supervise: wake ran` line as a warning, with `lateForMessage`.
 
-  - A `catch-up` names `row` right after `claim`: the outbox row the pacing held, which for a copy that a re-hold queued is the row it copies.
-    A `catch-up` that waited names the same wait fields, `laterThanDue` counted to the moment the outbox publishes it.
+  - A `catch-up` that waited names the same wait fields, `laterThanDue` counted to the moment the outbox publishes it.
     It names `letOutAt` but no `joinedAt`, since its notice records no join.
-
-  - At its start, the daemon writes `wake: restored a held catch-up into the pacing` for each held catch-up that its restore gives a place in the pacing, or, with no rate set, makes due at once.
-    The line names the `row`, its `issue` and `heldFrom`, the moment the row's hold began.
-    It comes before `legion daemon started`, and the catch-up's `supervise: wake ran` line names the same `row`, so a reader of a restart's log can tell the wakes the restart inherited from the ones it caused.
-    A row that a newer catch-up dropped before its join writes none.
 
 - **The merger's start after an architect's sign-off** is the one start of the merger that its sign-off puts in the first queue.
   The owner's sign-off is recorded on the acceptance's step (`step_starts.sign_off_generation`), and the task's first move into `merging` at that run's generation takes it, also where GitHub already merged the pull request, so that move's start of the merger, and no later one, is marked.
@@ -429,7 +422,7 @@ each issue's pod (every role of it alike) and the image probe's.
   a change of a project's mode, and turning the block on at all, reach only the trees opened after the change, and a child handed over out of such a tree is never drawn for either, since the hand-over gives it that tree's answer whether it is a draw or none.
   A root out of a tree the daemon never opened — one with no lifecycle row, whose work never ran — takes no answer with it, so its own first open draws it like any other new tree.
   The hand-over decides both, in the transaction that records it, so which of the two roots is promoted first changes nothing.
-  An operator's spawn whose tree has no issue record records no draw and runs without memory; nothing is refused and no record is invented.
+  An operator's spawn whose tree has no issue record reads no random source and records no draw, so a failing random source refuses nothing; the tree runs without memory and no record is invented.
 
 - **What a memory-group role is given.**
   In a pod its launch builds, its `PI_CONFIG_FILES` is the `pod.env` value, then its own files (`role_config_files`), then the project's memory overlays, which outrank both;
@@ -795,7 +788,6 @@ each issue's pod (every role of it alike) and the image probe's.
   Unset, no pod carries the token, no role is told either variable, and the name, the path and both variables stay the operator's (the variables a launch spec's too), so a deployment that never sets it runs exactly as before the key existed.
   The token is a volume of the pod, fixed when the pod is created, so turning the key on, or moving its audience, reads as drift of every enrolled issue pod (`agent-secrets-exchange`), which its update round replaces; until then a role started in such a pod is told no identity, so its sessions keep the credential they had rather than fail every trade on a file that is not there.
   Turning the key off replaces no pod: the next generation of each role is told no identity, though its pod still mounts the token until it is replaced.
-  [`controller_only_exchange`](the-controllers-own-dispatch-credential-controller_only_exchange.md#the-controllers-own-dispatch-credential-controller_only_exchange) without `dispatch_token_broker` keeps the token, and the registrations below, to the controller's pod.
 
   - With the key set, the daemon also registers each role's session for the pod it runs in, which the broker's exchange requires of a pod whose account's exchange entry fixes no session: it posts the pod's own token for the broker's audience (the one the shim's hello carries, or the one the shim reads again), the session name and the thumbprint of the role's own key (the one its shim's hello names) to the broker's `POST /v1/oauth/exchange/pod-sessions`, under its own ServiceAccount token as the bearer, the credential that route's class checks.
 

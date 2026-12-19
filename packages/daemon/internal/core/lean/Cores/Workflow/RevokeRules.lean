@@ -561,7 +561,7 @@ theorem returnAttested_meets (st : Stepping) (ti : Nat) (c : Handoff) (hC : Rows
     (entry := (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
       (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry) himp
   have key := Rows.forIn_prefix (failedFor st ti)
-    (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (failedFor st ti))
+    (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti))
     (fun id p => pure (ForInStep.yield (returnInputStep p (st.s.tasks.getD ti default)
       (rowAt st.s.rows (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
         (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role) c id)))

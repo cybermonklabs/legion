@@ -54,7 +54,7 @@ func TestStepAgreesWithLean_UnrelatedMootFault(t *testing.T) {
 		faulted[len(faulted)-1].Moot.Subject != subject {
 		t.Fatalf("fault did not append the unrelated task's moot: %+v", faulted)
 	}
-	d, err := compareWithLean(leancopy.Copy, goCore{bad, workflow.Recorded}, s, []workflow.Event{e}, nil)
+	d, err := compareWithLean(leancopy.Copy, bad, s, []workflow.Event{e}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

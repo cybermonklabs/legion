@@ -1,21 +1,27 @@
 import Cores.Workflow.MergedNeverBackStep
+import Cores.Workflow.Faults.OnMainOutside
 
 /-!
-# MergedSentBack: three steps that send merged work back or take a failure of main, refuted by the guarantee
+# MergedSentBack: three steps that send work on main back or take a failure of main, refuted by the guarantee
 
-Each plant is `Workflow.step` except at one input, where it answers as the copy did before LEGION's rule of 2026-12-17
-22:52Z (INFRA-3570: no step changes a task whose own pull request merged to main, except to close it). Its answer is the
-copy's own answer on the same input with the merge taken away, the merge then written back into the answer: the same
-trick as `RevokeOnMain.skipOut`.
+Each plant is `Workflow.step` except at one input, where it answers as the copy did before LEGION's rules of
+2026-12-17 22:52Z and 2026-12-18 00:51Z (INFRA-3570: no step changes a task whose work is on main, except to close it).
+Its answer is the copy's own answer on the same input with the on-main fact taken away, the fact then written back
+into the answer: the same trick as `RevokeOnMain.skipOut`.
 
 - `returnsMerged` (the model-coverage report's row 7): `b` implements, its own pull request merged to main, and its own
   tester fails it. The plant returns `b` to its implementation step, place 1, its count of returns 1.
-- `rejoinsMerged` (the stale-join rejoin): `i` implements nothing, passed, its own pull request merged to main, and its
-  join of `a` went stale when `a` passed again at `a2`. The plant's settle rejoins `i`: running, a join asked, its count
-  of returns 1.
-- `dropsMainFailure` (R7's refusal): `t`'s tester fails naming `a` and `c`, each on main by its own pull request. The plant
-  takes the report and does nothing: no refusal. It sends nothing back, so only the refusal half of the guarantee
-  (`MergedFailureRefused`) refutes it.
+- `rejoinsMerged` (the stale-join rejoin), a control since LEGION's decision of 2026-12-18 20:16Z: `i` implements
+  nothing, passed, its own pull request merged to main, and its join of `a` went stale when `a` passed again at `a2`.
+  The plant's settle rejoins `i`: running, a join asked, its count raised. The decision made that rejoin the rule, as
+  main's engine has it (`workflow/attestation.go:672-677` at 689380f4): the plant's answer is now the copy's own, and
+  it meets the guarantee, `i` not sent back from its rejoin (`rejoins_control`).
+- `dropsMainFailure` (R7's refusal): `t`'s tester fails naming `a` and `c`, each on main by its own pull request. The
+  plant takes the report and does nothing: no refusal. It sends nothing back, so only the refusal half of the
+  guarantee (`MergedFailureRefused`) refutes it.
+- `returnsOutside` (`Faults/OnMainOutside`, SeveralMerges' trace): `a` is done and a person merged its branch to main
+  outside its own pull request, which stays open (`passedHeadOnMain`); `t`'s tester fails naming `a`. The plant reads
+  "on main" as the own pull request alone, so `a` goes back to its implementation step, its count of returns 1.
 
 Each input meets the one contract the statement reads (`Rows.Contract`). Each `fires` theorem is the control that the
 plant's answer fails the half of the guarantee that refutes it; each `copy_` theorem is the control that the copy's own
@@ -51,7 +57,7 @@ def attesterFail (task : String) (place : Int64) (head : String) (inputs : List 
     Report :=
   { (default : Report) with
     key := task ++ "-fail", claim := cTester, role := Tester, task, generation := 3, serving := 3, entry := 1,
-    commit := head, verdict := VerdictFail, summary := "tests fail", body := failBody, write := WriteWritten,
+    commit := head, verdict := VerdictFail, summary := "tests fail", body := failBody,
     record := "rec-" ++ task, version := 1, session := "s-tester", failedTasks := failed,
     read := { task := task, position := place, entry := 1, attempt := 1, head := head, inputs := inputs } }
 
@@ -89,7 +95,7 @@ theorem returns_at : returnsMerged (ownTester PullRequestMerged) testerEvent = r
 
 /-- The plant fires: it sends `b` back to place 1, its count of returns 1, its pull request merged. -/
 theorem returns_fires :
-    onMainByOwnPullRequest ((ownTester PullRequestMerged).tasks.getD 0 default) = true ∧
+    onMain ((ownTester PullRequestMerged).tasks.getD 0 default) = true ∧
     (returnsOut.1.tasks.getD 0 default).«at» = 1 ∧ (returnsOut.1.tasks.getD 0 default).pass = 1 ∧
     (returnsOut.1.tasks.getD 0 default).state = TaskRunning ∧
     ¬ NoneSentBack (ownTester PullRequestMerged) returnsOut := by
@@ -145,24 +151,16 @@ def rejoinsMerged (s : State) (e : Event) : State × List Effect :=
 theorem rejoins_at : rejoinsMerged (staleJoin PullRequestMerged) settleEvent = rejoinsOut := by
   simp only [rejoinsMerged, and_self, ↓reduceIte]
 
-/-- The plant fires: its settle takes `i`'s pass: running, a new join asked, its count of returns 1. -/
-theorem rejoins_fires :
-    onMainByOwnPullRequest ((staleJoin PullRequestMerged).tasks.getD 1 default) = true ∧
+/-- **Control of LEGION's 2026-12-18 20:16Z rule**, the plant `rejoins_refuted` refuted before it: the copy's settle
+rejoins the merged `i`, as the plant does, so the plant's answer is the copy's own; `i` runs, waits for its join, its
+count raised, and it meets the guarantee: it implements nothing and is not sent back from its rejoin. -/
+theorem rejoins_control :
+    onMain ((staleJoin PullRequestMerged).tasks.getD 1 default) = true ∧
+    rejoinsOut = step (staleJoin PullRequestMerged) settleEvent ∧
     (rejoinsOut.1.tasks.getD 1 default).state = TaskRunning ∧ (rejoinsOut.1.tasks.getD 1 default).wait = WaitJoin ∧
-    (rejoinsOut.1.tasks.getD 1 default).pass = 1 ∧ ¬ NoneSentBack (staleJoin PullRequestMerged) rejoinsOut := by
+    (rejoinsOut.1.tasks.getD 1 default).pass = 1 ∧ NoneSentBack (staleJoin PullRequestMerged) rejoinsOut ∧
+    RejoinedNotBack ((staleJoin PullRequestMerged).tasks.getD 1 default) (rejoinsOut.1.tasks.getD 1 default) := by
   decide +kernel
-
-/-- The copy's settle leaves `i` passed. -/
-theorem copy_keeps_stale :
-    NoneSentBack (staleJoin PullRequestMerged) (step (staleJoin PullRequestMerged) settleEvent) ∧
-    ((step (staleJoin PullRequestMerged) settleEvent).1.tasks.getD 1 default).state = TaskPassed := by
-  decide +kernel
-
-theorem rejoins_refuted : ¬ StepMergedNeverBack rejoinsMerged := by
-  intro h
-  have hn := (h _ settleEvent staleJoin_contract).1
-  rw [rejoins_at] at hn
-  exact rejoins_fires.2.2.2.2 hn
 
 /-! ## R7's refusal: a failure that names only merged work -/
 
@@ -208,12 +206,13 @@ def dropsMainFailure (s : State) (e : Event) : State × List Effect :=
 theorem drops_at : dropsMainFailure mainFailure mainFailureEvent = dropsOut := by
   simp only [dropsMainFailure, and_self, ↓reduceIte]
 
-/-- The plant fires: the report is judged and current, its failure names `a` and `c`, both merged to main, and the
-plant neither refuses it nor sends any task back. -/
+/-- The plant fires: the report is judged and current, it is no late review, its failure names `a` and `c`, both
+merged to main, and the plant neither refuses it nor sends any task back. -/
 theorem drops_fires :
     Workflow.Judged mainFailure tReport ∧ Workflow.Current mainFailure tReport ∧
+    Case.late mainFailure tReport = false ∧
     failureNames mainFailure tReport = ["a", "c"] ∧
-    (∀ id ∈ failureNames mainFailure tReport, onMainByOwnPullRequest (taskOf mainFailure.tasks id).1 = true) ∧
+    (∀ id ∈ failureNames mainFailure tReport, onMain (taskOf mainFailure.tasks id).1 = true) ∧
     NoneSentBack mainFailure dropsOut ∧ dropsOut.2 = [] := by
   decide +kernel
 
@@ -227,22 +226,66 @@ theorem copy_refuses_main :
 
 theorem drops_refuted : ¬ StepMergedNeverBack dropsMainFailure := by
   intro h
-  obtain ⟨hJ, hC, hn, hall, -, hnil⟩ := drops_fires
-  have hR := (h _ mainFailureEvent mainFailure_contract).2 rfl hJ hC
+  obtain ⟨hJ, hC, hl, hn, hall, -, hnil⟩ := drops_fires
+  have hR := (h _ mainFailureEvent mainFailure_contract).2 rfl hJ hC hl
     (by show failureNames mainFailure tReport ≠ []; rw [hn]; decide) hall
   rw [drops_at] at hR
   obtain ⟨-, f, hf, -⟩ := hR
   rw [hnil] at hf
   exact absurd hf (by simp)
 
+/-! ## A person's merge outside the own pull request (`Faults/OnMainOutside`) -/
+
+open Workflow.Faults.OnMainOutside in
+theorem outside_contract : Rows.Contract onMainCase := by
+  unfold Rows.Contract Rows.ImplementsAtSteps
+  decide +kernel
+
+open Workflow.Faults.OnMainOutside in
+/-- The copy's answer with `a`'s outside merge unknown, `a`'s fact written back: "on main" read as the own pull request
+alone. -/
+def outsideOut : State × List Effect :=
+  let o := step ownPullCase (NewReport 200 failsA)
+  ({ o.1 with tasks := o.1.tasks.map fun t => if t.id == "a" then { t with passedHeadOnMain := true } else t }, o.2)
+
+open Workflow.Faults.OnMainOutside in
+def returnsOutside (s : State) (e : Event) : State × List Effect :=
+  if s = onMainCase ∧ e = NewReport 200 failsA then outsideOut else step s e
+
+open Workflow.Faults.OnMainOutside in
+theorem outside_at : returnsOutside onMainCase (NewReport 200 failsA) = outsideOut := by
+  simp only [returnsOutside, and_self, ↓reduceIte]
+
+open Workflow.Faults.OnMainOutside in
+/-- The plant fires: `a`, on main by the outside merge alone, goes back to its implementation step, running, its count
+of returns 1. -/
+theorem outside_fires :
+    onMain (onMainCase.tasks.getD 0 default) = true ∧
+    onMainByOwnPullRequest (onMainCase.tasks.getD 0 default) = false ∧
+    (outsideOut.1.tasks.getD 0 default).state = TaskRunning ∧ (outsideOut.1.tasks.getD 0 default).pass = 1 ∧
+    ¬ NoneSentBack onMainCase outsideOut := by
+  decide +kernel
+
+open Workflow.Faults.OnMainOutside in
+/-- The copy refuses the failure (FAILED_INPUTS_ON_MAIN) and keeps `a`. -/
+theorem copy_keeps_outside :
+    NoneSentBack onMainCase (step onMainCase (NewReport 200 failsA)) ∧
+    (step onMainCase (NewReport 200 failsA)).2.map (fun f => (f.kind, f.refuse.code)) =
+      [(EffectRefuse, "FAILED_INPUTS_ON_MAIN")] := by
+  decide +kernel
+
+theorem outside_refuted : ¬ StepMergedNeverBack returnsOutside := by
+  intro h
+  have hn := (h _ (NewReport 200 OnMainOutside.failsA) outside_contract).1
+  rw [outside_at] at hn
+  exact outside_fires.2.2.2.2 hn
+
 /-- info: 'Workflow.Faults.MergedSentBack.returns_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returns_refuted
 /-- info: 'Workflow.Faults.MergedSentBack.copy_keeps_own' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms copy_keeps_own
-/-- info: 'Workflow.Faults.MergedSentBack.rejoins_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rejoins_refuted
-/-- info: 'Workflow.Faults.MergedSentBack.copy_keeps_stale' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms copy_keeps_stale
+/-- info: 'Workflow.Faults.MergedSentBack.rejoins_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms rejoins_control
 /-- info: 'Workflow.Faults.MergedSentBack.drops_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms drops_refuted
 /-- info: 'Workflow.Faults.MergedSentBack.copy_refuses_main' depends on axioms: [propext, Classical.choice, Quot.sound]
@@ -250,5 +293,10 @@ theorem drops_refuted : ¬ StepMergedNeverBack dropsMainFailure := by
 #guard_msgs in #print axioms copy_refuses_main
 /-- info: 'Workflow.Faults.MergedSentBack.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control
+/-- info: 'Workflow.Faults.MergedSentBack.outside_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms outside_refuted
+/-- info: 'Workflow.Faults.MergedSentBack.copy_keeps_outside' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms copy_keeps_outside
 
 end Workflow.Faults.MergedSentBack

@@ -56,12 +56,28 @@ func returnsLacking(s State, t Task) bool {
 }
 
 // rejoinsUnread says whether the settle's last pass rejoins task t of s (rejoinAttester: a new join,
-// its own step runs again): the plan attests, the tree does not linger, t's work is not on main
-// (onMain: it stands as on main and holds no task), t passed, implements nothing, and cannot be read
-// (unreadable; LEGION's decision of 2026-12-17 08:05Z). INFRA-3570.
+// its own step runs again): the plan attests, the tree does not linger, t's work is not on main (it
+// stands as on main and holds no task), t passed, or merges and waits for attestation at the merge's
+// gate, implements nothing, and cannot be read (unreadable; LEGION's decision of 2026-12-17 08:05Z;
+// main's returnLacking, workflow/attestation.go:774 and :800-804 at cybermonklabs/legion#9982's
+// 22fa0ba1, which joins again such a task at its gate too). INFRA-3570.
 func rejoinsUnread(s State, t Task) bool {
-	return s.Attests && !s.Lingers && !onMain(t) && t.State == TaskPassed && !implements(t) &&
-		unreadable(s, t)
+	return s.Attests && !s.Lingers && !onMain(t) &&
+		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && merges(t)) &&
+		!implements(t) && unreadable(s, t)
+}
+
+// lackingWhy is what the return of t of s carries to its implementer, as the task u the stepping holds
+// of its id, and as main's returnLacking words its start (workflow/attestation.go:787-808 at
+// cybermonklabs/legion#9982's 22fa0ba1). Where its head's read lacks inputs (readLacksInput), its
+// joined head and each input that head does not contain (lackingInputs), which the start names for its
+// implementer to merge; else no read can serve it (unreadable): its passed head, marked as having no
+// run in this generation (Unread).
+func lackingWhy(s State, t, u Task) FailedInput {
+	if readLacksInput(s, t) {
+		return FailedInput{Task: t.ID, Place: t.At, Input: t.ID, Head: u.JoinedHead, Lacking: lackingInputs(s, t)}
+	}
+	return FailedInput{Task: t.ID, Place: t.At, Input: t.ID, Head: u.PassedHead, Unread: true}
 }
 
 // returnLacking is the settle's last pass: each task of the state the pass begins with that the pass
@@ -89,7 +105,7 @@ func (st *stepping) returnLacking() {
 		}
 		u := st.s.Tasks[ii]
 		if place := lastImplementation(u); returnsLacking(s0, t) && place != 0 {
-			st.returnInput(ii, place, FailedInput{Task: t.ID, Place: t.At, Input: t.ID, Head: u.PassedHead}, Handoff{})
+			st.returnInput(ii, place, lackingWhy(s0, t, u), Handoff{})
 		} else if rejoinsUnread(s0, t) {
 			st.rejoinAttester(ii)
 		}

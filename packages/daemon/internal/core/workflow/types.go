@@ -190,6 +190,22 @@ type Task struct {
 	// effect's id); 0 where none is open. INFRA-6532 spec R7, revised 2026-12-19: the round's obligation is open
 	// only while the round runs unanswered (the copy's Task.round; the Go behaviour is LEGION's port).
 	Round int64
+	// ReadCompared is the inputs the read of the task's own head compared, in key order, where the
+	// loader can name them (ReadComparedKnown). Main's engine (cybermonklabs/legion#9982, 22fa0ba1)
+	// writes beside a read's answer the key read:<task>, the digest of the inputs that read compared
+	// (record.StoredPlan.ReadInputs: the join's inputs and the heads at which its inputs were
+	// attested), and a read stands only while that digest names the inputs the task needs now
+	// (record.StoredPlan.ReadStands). The record keeps only the digest, so the loader reads it back:
+	// where the record's read:<task> is the digest of the task's ReadInputs at load, it sets these to
+	// those inputs and ReadComparedKnown; otherwise to none and not known. The core compares them
+	// with the inputs the task needs at each point of the step (readStands).
+	ReadCompared []Input
+	// ReadComparedKnown says ReadCompared names the inputs the read of the task's own head compared.
+	ReadComparedKnown bool
+	// PullRepo and PullNumber name the task's own pull request: the merge its move into merging takes
+	// (takeMerge) and the one whose close's holds that move tells (EffectTellCloseHolds).
+	PullRepo   string
+	PullNumber int64
 }
 
 type LineStep struct {
@@ -304,7 +320,6 @@ const (
 	EventReport    EventKind = "report"
 	EventDelivered EventKind = "delivered"
 	EventWorkPoint EventKind = "work_point"
-	EventRestart   EventKind = "restart"
 	// EventSettle runs the core's settle pass over the issue's own loaded state after a legacy fact
 	// has decided it: the attestation settle, the end of the issue's own runs that are over, the
 	// release of its own retro held for children once nothing holds it, and the join of its own tasks
@@ -357,17 +372,6 @@ type WorkPoint struct {
 	Episode int64
 }
 
-// Write is the outcome of the completion route's write of a report's handoff record, made before
-// the fact.
-type Write string
-
-const (
-	WriteNone      Write = ""
-	WriteWritten   Write = "written"
-	WriteKeyReused Write = "key_reused"
-	WriteFailed    Write = "failed"
-)
-
 type Report struct {
 	Key          string
 	Claim        string
@@ -383,7 +387,6 @@ type Report struct {
 	ReturnTo     int64
 	FailedTasks  []string
 	Body         string
-	Write        Write
 	Record       string
 	Version      int64
 	Session      string
@@ -409,23 +412,15 @@ func NewWorkPoint(at core.Time, kind, subject string, episode int64) Event {
 	return Event{Kind: EventWorkPoint, At: at, Point: WorkPoint{Kind: kind, Subject: subject, Episode: episode}}
 }
 
-func NewRestart(at core.Time) Event {
-	return Event{Kind: EventRestart, At: at}
-}
-
 // NewSettle runs the settle pass over the issue's loaded state after a legacy fact decided it.
 func NewSettle(at core.Time) Event {
 	return Event{Kind: EventSettle, At: at}
 }
 
-// NewSettleStart runs the settle before a start of task's step at place (the engine's settleStart):
-// it ends the issue's own runs that are over, the run of that place among them.
-func NewSettleStart(at core.Time, task string, place int64) Event {
-	return Event{Kind: EventSettleStart, At: at, Starting: StartPlace{Task: task, Place: place}}
-}
-
-// NewSettleStartAgain is NewSettleStart before a start that runs the run of entry and role again
-// at place (the engine's startAgainAt).
+// NewSettleStartAgain runs the settle before a start of task's step at place (the engine's
+// settleStart): it ends the issue's own runs that are over, the run of that place among them. entry
+// and role are those of the run the start runs again at place (the engine's startAgainAt), 0 and ""
+// for a start of a new entry.
 func NewSettleStartAgain(at core.Time, task string, place, entry int64, role string) Event {
 	return Event{Kind: EventSettleStart, At: at, Starting: StartPlace{Task: task, Place: place, Entry: entry, Role: role}}
 }

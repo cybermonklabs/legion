@@ -25,7 +25,7 @@ func TestReturnWhileWaitingForAttestationOwesTheReturnPlaceOnly(t *testing.T) {
 		},
 	}
 	report := workflow.Report{Key: "tester-1", Claim: "t", Role: workflow.Tester, Task: "a", Generation: 3, Serving: 3,
-		Entry: 1, Commit: "h2", Verdict: workflow.VerdictFail, Body: "{}", Write: workflow.WriteWritten,
+		Entry: 1, Commit: "h2", Verdict: workflow.VerdictFail, Body: "{}",
 		Record: "rec", Version: 1, Session: "s"}
 
 	next, effects := workflow.Step(state, workflow.NewReport(200, report))

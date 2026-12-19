@@ -29,6 +29,7 @@ def RunEntryNamesRun (s : State) : Prop :=
   ∀ r₁ ∈ s.openRuns, ∀ r₂ ∈ s.openRuns, 0 < r₁.entry → r₁.task = r₂.task → r₁.role = r₂.role →
     r₁.entry = r₂.entry → r₁ = r₂
 
+<<<<<<< HEAD
 /-- S3: `p` is a step of an input task of id `id` whose pass an ended approval makes stale, with the testing steps
 (`stalePlaces`, read on the input state `s`: no step changes a plan's attests or its tasks before an approval ends). -/
 def StaleIn (s : State) (id : String) (p : Int64) : Prop :=
@@ -43,16 +44,38 @@ def RerunsFrom (s : State) (original t : Task) : Prop :=
 answers (`List.getD _ _ default`): empty line, empty id, and no round (INFRA-6532 spec R7 revised 2026-12-19; only
 `openRound` writes a round other than the task's own or 0, and only to a task whose round stands, so with a line). Since
 S3 its reruns come from the input task's too (`RerunsFrom`). -/
+||||||| merged common ancestors
+/-- A task's identity and line come from the input, unless it is the empty task a lookup that finds nothing
+answers (`List.getD _ _ default`): empty line, empty id. -/
+=======
+/-- A task's identity, line and own pull request (`pullState`, `pullMergedIntoIssueBase`, which no step writes) come
+from the input, unless it is the empty task a lookup that finds nothing answers (`List.getD _ _ default`): empty line,
+empty id. The own pull request is what the move into a merge reads (`takesMergeAtMove s t`, LEGION's decision of
+2026-12-18 01:51Z). -/
+>>>>>>> 878283a50af5fc793522643ba590656f08b0221d
 def Linked (s : State) (t : Task) : Prop :=
+<<<<<<< HEAD
   t.line = [] ∧ t.id = "" ∧ t.round = 0 ∨
     ∃ original ∈ s.tasks, original.id = t.id ∧ original.line = t.line ∧ RerunsFrom s original t
+||||||| merged common ancestors
+  t.line = [] ∧ t.id = "" ∨ ∃ original ∈ s.tasks, original.id = t.id ∧ original.line = t.line
+=======
+  t.line = [] ∧ t.id = "" ∨ ∃ original ∈ s.tasks, original.id = t.id ∧ original.line = t.line ∧
+    original.pullState = t.pullState ∧ original.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase
+>>>>>>> 878283a50af5fc793522643ba590656f08b0221d
 
 def LinesFrom (s : State) (tasks : List Task) : Prop :=
   ∀ t ∈ tasks, Linked s t
 
 theorem lines_refl (s : State) : LinesFrom s s.tasks := by
   intro t ht
+<<<<<<< HEAD
   exact Or.inr ⟨t, ht, rfl, rfl, fun _ hp => Or.inl hp⟩
+||||||| merged common ancestors
+  exact Or.inr ⟨t, ht, rfl, rfl⟩
+=======
+  exact Or.inr ⟨t, ht, rfl, rfl, rfl, rfl⟩
+>>>>>>> 878283a50af5fc793522643ba590656f08b0221d
 
 theorem linked_getD {s : State} {tasks : List Task} (h : LinesFrom s tasks) (i : Nat) :
     Linked s (tasks.getD i default) := by
@@ -152,6 +175,7 @@ theorem linked_reruns {s : State} {t u : Task} (h : Linked s t) (hid : u.id = t.
 /-- A task written from a linked one with its id and line, its reruns as they were or left behind (a return out of the
 merge, Q2). -/
 theorem linked_of_fields {s : State} {t u : Task} (h : Linked s t)
+<<<<<<< HEAD
     (hid : u.id = t.id) (hline : u.line = t.line)
     (hrr : u.reruns = t.reruns ∨ u.reruns = [] := by first | exact Or.inl rfl | exact Or.inr rfl)
     (hround : u.round = t.round ∨ u.round = 0 := by first | exact Or.inl rfl | exact Or.inr rfl) : Linked s u :=
@@ -159,6 +183,18 @@ theorem linked_of_fields {s : State} {t u : Task} (h : Linked s t)
     rcases hrr with hrr | hrr
     · exact Or.inl (hrr ▸ hp)
     · rw [hrr] at hp; simp at hp) hround
+||||||| merged common ancestors
+    (hid : u.id = t.id) (hline : u.line = t.line) : Linked s u := by
+  rcases h with ⟨h, h'⟩ | ⟨original, hm, hi, hl⟩
+  · exact Or.inl ⟨hline.trans h, hid.trans h'⟩
+  · exact Or.inr ⟨original, hm, hi.trans hid.symm, hl.trans hline.symm⟩
+=======
+    (hid : u.id = t.id) (hline : u.line = t.line) (hps : u.pullState = t.pullState := by rfl)
+    (hpm : u.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase := by rfl) : Linked s u := by
+  rcases h with ⟨h, h'⟩ | ⟨original, hm, hi, hl, hp1, hp2⟩
+  · exact Or.inl ⟨hline.trans h, hid.trans h'⟩
+  · exact Or.inr ⟨original, hm, hi.trans hid.symm, hl.trans hline.symm, hp1.trans hps.symm, hp2.trans hpm.symm⟩
+>>>>>>> 878283a50af5fc793522643ba590656f08b0221d
 
 theorem linked_forIn {α : Type} {s : State} (xs : List α) (t : Task) (f : α → Task → Task)
     (h : Linked s t) (hf : ∀ a t, Linked s t → Linked s (f a t)) :
@@ -173,11 +209,29 @@ theorem linked_merging {s : State} {t : Task} {place : Int64} (h : Linked s t)
     (hm : (stepAt t place).1.phase = Merging) :
     ∃ original ∈ s.tasks, original.id = t.id ∧
       (stepAt original place).1.phase = Merging ∧ (stepAt original place).1.role = (stepAt t place).1.role := by
+<<<<<<< HEAD
   rcases h with ⟨hl, -, -⟩ | ⟨original, ho, hi, hl, -⟩
+||||||| merged common ancestors
+  rcases h with ⟨hl, -⟩ | ⟨original, ho, hi, hl⟩
+=======
+  rcases h with ⟨hl, -⟩ | ⟨original, ho, hi, hl, -, -⟩
+>>>>>>> 878283a50af5fc793522643ba590656f08b0221d
   · unfold stepAt at hm
     split at hm <;> simp only [hl, List.getD_nil] at hm <;> exact absurd hm (by decide)
   · have hs : stepAt original place = stepAt t place := by simp only [stepAt, hl]
     exact ⟨original, ho, hi, by rw [hs]; exact hm, by rw [hs]⟩
+
+/-- `linked_merging`, with the input task's own pull request, which is the task's. -/
+theorem linked_merging_pull {s : State} {t : Task} {place : Int64} (h : Linked s t)
+    (hm : (stepAt t place).1.phase = Merging) :
+    ∃ original ∈ s.tasks, original.id = t.id ∧
+      (stepAt original place).1.phase = Merging ∧ (stepAt original place).1.role = (stepAt t place).1.role ∧
+      original.pullState = t.pullState ∧ original.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase := by
+  rcases h with ⟨hl, -⟩ | ⟨original, ho, hi, hl, hp1, hp2⟩
+  · unfold stepAt at hm
+    split at hm <;> simp only [hl, List.getD_nil] at hm <;> exact absurd hm (by decide)
+  · have hs : stepAt original place = stepAt t place := by simp only [stepAt, hl]
+    exact ⟨original, ho, hi, by rw [hs]; exact hm, by rw [hs], hp1, hp2⟩
 
 /-- Two tasks of a list with distinct ids and one id are one task. -/
 theorem eq_of_ids_nodup : ∀ {l : List Task} {a b : Task}, (l.map (·.id)).Nodup → a ∈ l → b ∈ l →
@@ -195,7 +249,13 @@ theorem eq_of_ids_nodup : ∀ {l : List Task} {a b : Task}, (l.map (·.id)).Nodu
 theorem role_named {s : State} {t : Task} (h : Linked s t) (place : Int64) :
     RoleNamed s t.id place (stepAt t place).1.role := by
   intro hn T hT hid _
+<<<<<<< HEAD
   rcases h with ⟨-, h0, -⟩ | ⟨original, ho, hi, hl, -⟩
+||||||| merged common ancestors
+  rcases h with ⟨-, h0⟩ | ⟨original, ho, hi, hl⟩
+=======
+  rcases h with ⟨-, h0⟩ | ⟨original, ho, hi, hl, -, -⟩
+>>>>>>> 878283a50af5fc793522643ba590656f08b0221d
   · exact absurd (hid.trans h0) (hn.2 T hT)
   · have hTo : T = original := eq_of_ids_nodup hn.1 hT ho (hid.trans hi.symm)
     subst hTo
@@ -225,10 +285,27 @@ def RejectedAttestationPlaceCandidate (s : State) (r : Report) (task : String) (
     decisionHeld (Case.row s r).decision = true ∧
     ∃ input ∈ s.tasks, input.id = task ∧ revocable input = true ∧ place = lastImplementation input
 
+/-- A pull request event can enter the task it names at the place after its own (a held completion's move), or, where
+the pull request is merged or closed, at its own place again (LEGION 2026-12-18 16:29Z and 17:48Z: a pull request
+closed without merging, or merged at another head than the held completion's commit, ends the hold as a refusal and
+enters the place again). It reads no row, so it is exact only together with the pull request statement
+`PullRequestEventRule` (`PullRequestRules.lean`), which fixes the whole answer, and the added entry is pinned by
+`HeldCompletion.hold_ends_rule`, which gives `PullRequestRules.refused` as the answer exactly where the pull request
+is closed, or merged at another head than the held completion's commit (`PullRequestRules.SettledAt`), and
+`HeldCompletion.refused_entry`, which states that answer whole as the entry of the task at its own place
+(`endHold`). Without the added disjunct this is the candidate before those rulings. -/
 def PullRequestPlaceCandidate (s : State) (p : PullRequestEvent) (task : String) (place : Int64) : Prop :=
   let selected := taskIndex s.tasks p.task
   let source := s.tasks.getD selected.1 default
+<<<<<<< HEAD
   ownPullRequest s p.pullRequest = true ∧ selected.2 = true ∧ task = source.id ∧ place = source.«at» + 1
+||||||| merged common ancestors
+  p.own = true ∧ selected.2 = true ∧ task = source.id ∧ place = source.«at» + 1
+=======
+  p.own = true ∧ selected.2 = true ∧ task = source.id ∧
+    (place = source.«at» + 1 ∨
+      (p.pullRequest.state = PullRequestMerged ∨ p.pullRequest.state = PullRequestClosed) ∧ place = source.«at»)
+>>>>>>> 878283a50af5fc793522643ba590656f08b0221d
 
 def WaitingAttestationPlaceCandidate (s : State) (task : String) (place : Int64) : Prop :=
   s.attests = true ∧ s.lingers = false ∧
@@ -319,12 +396,23 @@ def RoundEntry (s : State) (p : PullRequestEvent) (task : String) (_place : Int6
 
 /-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
 report's own moves and returns, its returned inputs and the tasks its settle moves on; a pull request
+<<<<<<< HEAD
 event's move of the task it reaches, and since S3 every place of the task whose round it settles (`RoundEntry`) with
 the inputs that round's return gives back (`InputReturnEntry`, as a report's); a held start started; the start an `AwaitAgent` hands
 over; a `Settle`'s moves of the tasks waiting for attestation, its releases of held tasks, and its returns of passed
 tasks whose own head's read lacks an input; and since S3, at a report, a pull request event or a `Settle`, a stale
 step's run again at its own place (`RerunEntry`). The S3 entries are the restatement INFRA-6532 S3's owner approved
 on 2026-12-18 (LEGION 2026-12-17 23:31Z points 1-3, R13; spec v109 R27). -/
+||||||| merged common ancestors
+event's move of the task it reaches; a held start started; the start an `AwaitAgent` hands over; and a
+`Settle`'s moves of the tasks waiting for attestation, its releases of held tasks, and its returns of passed tasks
+whose own head's read lacks an input. -/
+=======
+event's move of the task it reaches, or a merge's entry of it again at its place; a held start started; the start an
+`AwaitAgent` hands over; and a
+`Settle`'s moves of the tasks waiting for attestation, its releases of held tasks, and its returns of passed tasks
+whose own head's read lacks an input. -/
+>>>>>>> 878283a50af5fc793522643ba590656f08b0221d
 def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
   e.kind = EventReport ∧ Taken s e.report ∧
       (ReportEntry s e.report task place ∨ InputReturnEntry s task place ∨
