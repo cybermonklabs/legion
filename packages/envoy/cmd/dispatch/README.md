@@ -45,6 +45,8 @@ Each heading from here to "Build and run" is a section this README held, at the 
 
 ### [The one removal of a queue's tail](../../../../docs/site/src/content/docs/dispatch/server/merge-window.md#the-one-removal-of-a-queues-tail)
 
+### [The decision journal](../../../../docs/site/src/content/docs/dispatch/server/merge-window.md#the-decision-journal)
+
 ## [Merge-group cancel](../../../../docs/site/src/content/docs/dispatch/server/merge-group-cancel.md)
 
 ## [CI reconcile](../../../../docs/site/src/content/docs/dispatch/server/ci-reconcile.md)

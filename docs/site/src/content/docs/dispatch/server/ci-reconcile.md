@@ -249,12 +249,12 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Set Dispatch and the listener to the same verdict App so both accept `tester` and `architect` check runs from the same App.
 
 - **CI record fields across releases.**
-  Each check keeps optional `app_id` and `merge_window` fields, a settlement claim keeps an optional `id`, and the record keeps optional `settled_hash`, the last published settlement's snapshot.
-  The writer takes a check's App from its observation and keeps its `merge_window` mark only while `check_run_id` is unchanged.
+  Each check keeps optional `app_id`, `merge_window` and `merge_bot` fields, a settlement claim keeps an optional `id`, and the record keeps optional `settled_hash`, the last published settlement's snapshot.
+  The writer takes a check's App from its observation and keeps its `merge_window` and `merge_bot` marks only while `check_run_id` is unchanged.
   A claim keeps its `id` while it stands.
-  A CI change that re-arms the head clears `settled_hash`, as does a change to an existing record's snapshot, with one exception: a `merge-window` run the listener marks as the merge window's own, in place of no run or of an earlier marked run, is left out of the snapshot (`State.snapshot`), and on a settled head it re-arms the record but keeps the verified `settled_hash`.
+  A CI change that re-arms the head clears `settled_hash`, as does a change to an existing record's snapshot, with two exceptions: a `merge-window` run the listener marks as the merge window's own, in place of no run or of an earlier marked run, is left out of the snapshot (`State.snapshot`), and on a settled head it re-arms the record but keeps the verified `settled_hash`; a `merge-bot` run the listener marks as the merge bot's own is left out of the snapshot too, and re-arms nothing, a settled head included.
   Restoring `app_id` alone writes the App without changing the generation, claim, quiet period or settled hash.
-  Only the listener marks a run (`ENVOY_MERGE_WINDOW_APP_ID`); Dispatch's writer keeps a stored mark and sets none.
+  Only the listener marks a run (`ENVOY_MERGE_WINDOW_APP_ID`, `ENVOY_MERGE_BOT_APP_ID`); Dispatch's writer keeps a stored mark and sets none.
   The listener gives a verify claim a random `id` when it takes the claim (`ClaimSettlement`), and sets `settled_hash` only when it publishes a verified settlement, or settles a verified snapshot again (`MarkSettled`).
 
 - With `ENVOY_CI_VERIFY=on` on the listener, a head's settlement is published only after a GitHub read that began after the listener asked for one (`packages/envoy/internal/cistore/verify.go`, `cireconcile.Reconciler.Verify`).
@@ -347,6 +347,15 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A window run first found by Dispatch after a lost webhook is ordinary and can re-arm the head once.
   An otherwise unchanged observation of that run from a later webhook preserves the absent mark and does not re-arm the record merely to restore it.
   Changes to its timestamp, status, conclusion or URL still re-arm the record as ordinary observations.
+
+- Only the listener may first mark a run as the merge bot's own, as it marks the window's.
+  The run must be named `merge-bot`, and its App must match the listener's `ENVOY_MERGE_BOT_APP_ID`; the listener logs `merge bot run marked` with the head and the run id.
+  The run passes on a head only after the head's group passed, and a group takes only approved heads, so no settlement waits on it: a marked run is left out of the snapshot, takes no claim away, writes no request, and settles no settled head again (`cistore.Store.applyCheckRun`).
+  A settlement published for another change still names it.
+  With `ENVOY_MERGE_BOT_APP_ID` unset, the listener marks no such run, and every writer preserves the stored mark for the same `CheckRunID`, as for the window's.
+  A listener or Dispatch replica of an earlier release drops `merge_bot` at its next write of the record, after which the run counts as ordinary: it re-arms a settled head, which is published again naming the run.
+  So set `ENVOY_MERGE_BOT_APP_ID` in an apply of its own, after every listener and Dispatch replica runs this release, and unset it before rolling Dispatch or the listener below this release.
+  A Verification check cannot take a run named `merge-bot` or `merge-window` as its CI proof: Dispatch refuses such a `ci_check` with `400 INVALID_CI_CHECK` on every API write, and settlement removes it from a browser's write and from a stored document with a `block.invalid` event (`docs.CICheckRule`, `contracts.SelfDependentCheck`); until then the check is an ordinary one, never proved by that run.
 
 - The listener writes one request for each verify claim's ID and generation and never writes it again, so Dispatch's answer counts however long it takes without the listener adding GitHub reads by rewriting a waiting request.
   A claim that runs out keeps its request only while its ID survives: refresh and takeover preserve that ID, and a restarted listener adopts a stored request only with the same nonempty ID and generation.
