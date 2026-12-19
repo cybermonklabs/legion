@@ -16,11 +16,16 @@ import (
 // about, and judges a question at heads of that format; a question whose commits are of the other
 // format is refused, naming both. Each subtest's origin is a bare repository of its format, with
 // one base on main and three heads on it: one that edits the line a protected head edits, and one
-// that edits a line five lines away from it.
+// that edits a line five lines away from it. The formats are named here rather than read from
+// commitid's table, so a table that drops one fails.
 func TestTheConflictWorkerJudgesASHA256Repository(t *testing.T) {
 	t.Parallel()
-	for format := range commitid.Formats() {
-		t.Run(format.Name(), func(t *testing.T) {
+	for _, name := range []string{"sha1", "sha256"} {
+		format, ok := commitid.FormatNamed(name)
+		if !ok {
+			t.Fatalf("commitid's table holds no format %s", name)
+		}
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			origin := newFormatOrigin(t, format)
 			gitDir := t.TempDir()

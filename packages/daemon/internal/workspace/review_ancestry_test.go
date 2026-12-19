@@ -306,12 +306,17 @@ func TestReviewReadTakesOnlyTheParentsGitReads(t *testing.T) {
 	}
 }
 
-// Each format's commit headers are read with its IDs' length: the same cases hold for both.
+// Each format's commit headers are read with its IDs' length: the same cases hold for both. The
+// formats are named here rather than read from commitid's table, so a table that drops one fails.
 func TestReviewCommitParentsAreTheLinesGitReads(t *testing.T) {
 	t.Parallel()
 	const identity = "author A <a@example.com> 1 +0000\ncommitter A <a@example.com> 1 +0000\n"
-	for format := range commitid.Formats() {
-		t.Run(format.Name(), func(t *testing.T) {
+	for _, name := range []string{"sha1", "sha256"} {
+		format, ok := commitid.FormatNamed(name)
+		if !ok {
+			t.Fatalf("commitid's table holds no format %s", name)
+		}
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			tree := format.EmptyTree()
 			one := strings.Repeat("1", format.HexLength())
