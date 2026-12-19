@@ -211,6 +211,11 @@ structure GroupReport where
   verdict : String
   returnTo : Int64
   report : String
+  role : String := ""
+  record : String := ""
+  version : Int64 := 0
+  session : String := ""
+  summary : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 structure Task where
@@ -270,6 +275,7 @@ structure Run where
   phase : Phase
   reviewType : Bool
   beforeWait : Bool
+  startHead : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ReviewRead` (`review.go`). -/
@@ -355,6 +361,7 @@ structure Owe where
   failed : FailedInput
   resent : Bool
   fromAgentWait : Bool := false
+  groupReports : List GroupReport := []
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.AgentOccupant`: a task of the record's running-step snapshot, the place of the step it runs, and the
