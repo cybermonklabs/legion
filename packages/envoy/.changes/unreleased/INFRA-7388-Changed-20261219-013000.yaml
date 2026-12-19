@@ -29,7 +29,9 @@ body: |-
     belongs to.
   - Runs that no rule decides, such as passing and failing runs of two workflow files, or two jobs
     of one name that disagree, read `ambiguous` (state `no_result`, no derived result). The detail
-    names each run with its workflow file and URL.
+    names each run with its workflow file and URL, and the recovery: a `workflows` entry for runs
+    of two or more workflow files, distinct job names or a new head for two runs of the name in
+    one attempt, and a new head where earlier attempts are not recorded.
   - A competing run not yet completed holds the name `not_completed`.
   The facts come from the listener's CI record, and the results read sends GitHub no request for
   them and lists no workflow runs. At an open pull request's current head, a check whose GitHub
@@ -38,8 +40,9 @@ body: |-
   needed. A check whose record's runs are not whole reads `unread` in the stored state. Where a
   writer's results read lists a GitHub Actions run whose suite has no run in the record at an
   open pull request's current head, it asks the reconcile for a whole read
-  (`pull_request_heads.ci_read_whole_sha`), in one statement. A read-only caller's read stores
-  nothing.
+  (`pull_request_heads.ci_read_whole_sha`), every such head of the read in one statement
+  (`delivery.RequestCIWholeReads`), as the settler asks for every head of a settle. A read-only
+  caller's read stores nothing.
   While a release rolls, a process of the build before this one decides as before.
 time: 2026-12-19T01:30:00Z
 custom:
