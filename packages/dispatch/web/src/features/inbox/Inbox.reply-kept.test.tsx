@@ -1152,8 +1152,8 @@ test("beside the list, the reader's own Dismiss from the column's head takes an 
     const { pane } = await reads.change(user);
     await user.click(within(pane).getByRole("button", { name: /^Dismiss/ }));
     await waitFor(() => expect(dismisses).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(rowIds()).toEqual([NEXT]), { timeout: 2000 });
-    await waitFor(() => expect(selectedIds()).toEqual([NEXT]), { timeout: 2000 });
+    await waitFor(() => expect(rowIds()).toEqual([NEXT]));
+    await waitFor(() => expect(selectedIds()).toEqual([NEXT]));
     const next = screen.getByTestId("inbox-pane");
     expect(within(next).getByTestId(`ask-${NEXT}`)).toBeTruthy();
     expect(within(next).queryByRole("button", { name: "Cancel" })).toBeNull();

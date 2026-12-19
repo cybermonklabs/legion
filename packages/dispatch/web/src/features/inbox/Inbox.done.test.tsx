@@ -1548,7 +1548,7 @@ test("in Done, Change answer open with the focus in its box and nothing typed ke
     expect(address()).toBe(at);
 
     await user.click(within(pane).getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(address()).toBe("/?item=ask-1&show=done"), { timeout: 2000 });
+    await waitFor(() => expect(address()).toBe("/?item=ask-1&show=done"));
   } finally {
     unmount();
     width();
