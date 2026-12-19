@@ -433,6 +433,9 @@ func suggestionOutcomePass(ctx context.Context, pool *store.Pool, horizon *event
 	if err != nil {
 		return time.Time{}, err
 	}
+	if err := pool.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&safe); err != nil {
+		return time.Time{}, err
+	}
 	settlesIn, err := sweepSuggestionOutcomePages(ctx, pool, safe, schedule.page, schedule.settle)
 	if err != nil {
 		return time.Time{}, err
