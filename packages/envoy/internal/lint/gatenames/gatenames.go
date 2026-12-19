@@ -144,6 +144,8 @@ type Citation struct {
 	Site report.Site
 	// at is the citation's position where its file is one of the pass's own files.
 	at token.Pos
+	// ignored is whether the citation is in a file the pass's build leaves out.
+	ignored bool
 }
 
 func run(pass *analysis.Pass, tsGateNames map[string]string) error {
@@ -158,7 +160,7 @@ func run(pass *analysis.Pass, tsGateNames map[string]string) error {
 	}
 	switch pass.Pkg.Path() {
 	case apiPackage:
-		source, tests, external, err := citations(pass)
+		source, tests, external, ignoredNames, err := citations(pass)
 		if err != nil {
 			return err
 		}
@@ -166,7 +168,7 @@ func run(pass *analysis.Pass, tsGateNames map[string]string) error {
 		if !slices.ContainsFunc(pass.Files, func(file *ast.File) bool { return isTest(pass.Fset.File(file.Pos()).Name()) }) {
 			return nil
 		}
-		if err := judge(pass, tests, names, tsGateNames, "api's test build"); err != nil {
+		if err := judge(pass, tests, names, ignoredNames, tsGateNames, "api's test build"); err != nil {
 			return err
 		}
 		if len(source)+len(tests) == 0 {
@@ -176,7 +178,7 @@ func run(pass *analysis.Pass, tsGateNames map[string]string) error {
 			report.Absence(pass, token.NoPos, "no package of api's test build declares a refuse… or within… name, so the rule could hold no citation to one")
 		}
 	case externalPackage:
-		_, _, own, err := citations(pass)
+		_, _, own, _, err := citations(pass)
 		if err != nil {
 			return err
 		}
@@ -186,7 +188,7 @@ func run(pass *analysis.Pass, tsGateNames map[string]string) error {
 				own = append(own, fact.External...)
 			}
 		}
-		return judge(pass, own, names, tsGateNames, "api_test")
+		return judge(pass, own, names, nil, tsGateNames, "api_test")
 	case rootPackage:
 		var fact cited
 		found := false
@@ -199,7 +201,7 @@ func run(pass *analysis.Pass, tsGateNames map[string]string) error {
 			report.Absence(pass, token.NoPos, "cmd/dispatch imports no package api carrying its citations, so the refuse… and within… names the comments of api's non-test files cite are judged nowhere")
 			return nil
 		}
-		return judge(pass, fact.Citations, names, tsGateNames, "cmd/dispatch")
+		return judge(pass, fact.Citations, names, nil, tsGateNames, "cmd/dispatch")
 	}
 	return nil
 }
@@ -237,11 +239,16 @@ func declaredNames(pass *analysis.Pass) []string {
 	return slices.Compact(names)
 }
 
-// judge reports each citation whose name names neither holds nor tsGateNames admits. It fails on
-// a citation whose site it cannot place in a file of the module.
-func judge(pass *analysis.Pass, citations []Citation, names []string, tsGateNames map[string]string, reach string) error {
+// judge reports each citation whose name names neither holds nor tsGateNames admits; a citation
+// in a file the build leaves out may also name one of ignoredNames, the names the files the build
+// leaves out declare, which the build that compiles that file holds (a !race file of a race build,
+// say). It fails on a citation whose site it cannot place in a file of the module.
+func judge(pass *analysis.Pass, citations []Citation, names, ignoredNames []string, tsGateNames map[string]string, reach string) error {
 	for _, citation := range citations {
 		if _, found := slices.BinarySearch(names, citation.Name); found {
+			continue
+		}
+		if citation.ignored && slices.Contains(ignoredNames, citation.Name) {
 			continue
 		}
 		if _, admitted := tsGateNames[citation.Name]; admitted {
@@ -261,8 +268,10 @@ func judge(pass *analysis.Pass, citations []Citation, names []string, tsGateName
 
 // citations is each citation of the pass's .go files and of those the build leaves out, each in
 // the order of the files' names and their lines, apart by the package a file belongs to: api's
-// non-test files, its test files of package api, and its test files of package api_test.
-func citations(pass *analysis.Pass) (source, tests, external []Citation, err error) {
+// non-test files, its test files of package api, and its test files of package api_test; and
+// ignoredNames, the refuse… or within… names the top-level declarations of the files the build
+// leaves out start with.
+func citations(pass *analysis.Pass) (source, tests, external []Citation, ignoredNames []string, err error) {
 	type file struct {
 		name string
 		// lines is the file's line table where it is one of the pass's own files.
@@ -283,7 +292,7 @@ func citations(pass *analysis.Pass) (source, tests, external []Citation, err err
 		}
 	}
 	if directory == "" {
-		return nil, nil, nil, nil
+		return nil, nil, nil, nil, nil
 	}
 	for _, name := range pass.IgnoredFiles {
 		if strings.HasSuffix(name, ".go") {
@@ -295,12 +304,15 @@ func citations(pass *analysis.Pass) (source, tests, external []Citation, err err
 	for _, file := range files {
 		content, err := pass.ReadFile(file.name)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("gatenames: read %s: %w", file.name, err)
+			return nil, nil, nil, nil, fmt.Errorf("gatenames: read %s: %w", file.name, err)
 		}
 		// The build fails on no file it leaves out, so one whose package clause does not parse
 		// stays api's rather than failing the rule.
 		if file.lines == nil {
-			if syntax, err := parser.ParseFile(clauses, file.name, content, parser.PackageClauseOnly); err == nil {
+			if syntax, err := parser.ParseFile(clauses, file.name, content, parser.SkipObjectResolution); err == nil {
+				file.clause = syntax.Name.Name
+				ignoredNames = append(ignoredNames, topLevelNames(syntax)...)
+			} else if syntax, err := parser.ParseFile(clauses, file.name, content, parser.PackageClauseOnly); err == nil {
 				file.clause = syntax.Name.Name
 			}
 		}
@@ -322,12 +334,42 @@ func citations(pass *analysis.Pass) (source, tests, external []Citation, err err
 				}
 				if file.lines != nil {
 					citation.at = file.lines.LineStart(index+1) + token.Pos(match[2])
+				} else {
+					citation.ignored = true
 				}
 				*into = append(*into, citation)
 			}
 		}
 	}
-	return source, tests, external, nil
+	return source, tests, external, ignoredNames, nil
+}
+
+// topLevelNames is the refuse… or within… name each top-level declaration of file starts with.
+func topLevelNames(file *ast.File) []string {
+	var names []string
+	add := func(ident *ast.Ident) {
+		if name := declaredName.FindString(ident.Name); name != "" {
+			names = append(names, name)
+		}
+	}
+	for _, declaration := range file.Decls {
+		switch declaration := declaration.(type) {
+		case *ast.FuncDecl:
+			add(declaration.Name)
+		case *ast.GenDecl:
+			for _, spec := range declaration.Specs {
+				switch spec := spec.(type) {
+				case *ast.ValueSpec:
+					for _, name := range spec.Names {
+						add(name)
+					}
+				case *ast.TypeSpec:
+					add(spec.Name)
+				}
+			}
+		}
+	}
+	return names
 }
 
 // isTest is whether the file named name is a test file.

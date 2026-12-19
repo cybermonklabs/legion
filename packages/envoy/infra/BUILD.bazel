@@ -170,7 +170,6 @@ filegroup(
         "//packages/envoy/infra/gcp:gcp_natslive_test_inner",
         "//packages/envoy/infra/gcp:gcp_test_inner",
         "//packages/envoy/infra/host",
-        "//packages/envoy/infra/host:host_pulumilive_test_inner",
         "//packages/envoy/infra/host:host_test_inner",
         "//packages/envoy/infra/host/heldportwrapper",
         "//packages/envoy/infra/host/heldportwrapper:heldportwrapper_test_inner",

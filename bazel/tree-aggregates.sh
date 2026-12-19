@@ -130,7 +130,9 @@ patterns=()
 for dir in "${GO_TREES[@]}" "${VET_TREES[@]}"; do
   patterns+=("//$dir/...")
 done
-if ! "$bazel" query --output=label_kind "kind(\"go_library|go_binary|go_test\", set(${patterns[*]}))" \
+# A go_test_part compiles its base test's sources again under a name of its own (bazel/go/defs.bzl),
+# so the lists leave it out: its base test's archive holds the same files.
+if ! "$bazel" query --output=label_kind "kind(\"go_library|go_binary|go_test\", set(${patterns[*]})) except attr(generator_function, \"^go_test_part\$\", set(${patterns[*]}))" \
   > "$scratch/go-targets" 2> "$scratch/query.err"; then
   echo "::error::bazel query of the Go packages under ${GO_TREES[*]} ${VET_TREES[*]} failed, so each go_tree_srcs' and go_vet_targets' list is unknown:" >&2
   cat "$scratch/query.err" >&2

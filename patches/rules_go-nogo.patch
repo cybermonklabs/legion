@@ -1,6 +1,6 @@
 diff -r a/go/tools/builders/nogo.go b/go/tools/builders/nogo.go
 --- a/go/tools/builders/nogo.go	2026-12-19 13:56:07.694799275 +0000
-+++ b/go/tools/builders/nogo.go	2026-12-19 13:56:26.354701398 +0000
++++ b/go/tools/builders/nogo.go	2026-12-19 15:32:49.633048528 +0000
 @@ -5,6 +5,7 @@
  	"errors"
  	"flag"
@@ -32,12 +32,20 @@ diff -r a/go/tools/builders/nogo.go b/go/tools/builders/nogo.go
  	var goSrcs []string
  	haveCgo := false
  	for _, src := range srcs.goSrcs {
-@@ -86,10 +103,10 @@
+@@ -86,10 +103,18 @@
  		return err
  	}
  
 -	return runNogo(workDir, nogoPath, goSrcs, ignoreSrcs, facts, factsOnly, importPath, importcfgPath, goVersion, outFactsPath, outPath)
-+	return runNogo(workDir, nogoPath, goSrcs, ignoreSrcs, ignoredSrcs, facts, factsOnly, importPath, importcfgPath, goVersion, outFactsPath, outPath)
++	// The analyzers see the package under its package path (-p, the importmap), as the compiler
++	// does and as go vet does: an external test package's import path is its package's, and its
++	// package path ends in _test, so a rule that judges a package by its path does not judge the
++	// external test package's files as that package's.
++	nogoPackagePath := packagePath
++	if nogoPackagePath == "" {
++		nogoPackagePath = importPath
++	}
++	return runNogo(workDir, nogoPath, goSrcs, ignoreSrcs, ignoredSrcs, facts, factsOnly, nogoPackagePath, importcfgPath, goVersion, outFactsPath, outPath)
  }
  
 -func runNogo(workDir string, nogoPath string, srcs, ignores []string, facts []archive, factsOnly bool, packagePath, importcfgPath, goVersion, outFactsPath, outDirPath string) error {
@@ -45,7 +53,7 @@ diff -r a/go/tools/builders/nogo.go b/go/tools/builders/nogo.go
  	if len(srcs) == 0 {
  		// emit_compilepkg expects a nogo facts file, even if it's empty.
  		err := os.WriteFile(outFactsPath, nil, 0o666)
-@@ -116,6 +133,9 @@
+@@ -116,6 +141,9 @@
  	for _, ignore := range ignores {
  		args = append(args, "-ignore", ignore)
  	}
