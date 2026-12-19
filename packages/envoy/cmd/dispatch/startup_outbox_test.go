@@ -145,7 +145,7 @@ func appendMessage(t *testing.T, database *store.Store, key string) model.Event 
 	if err != nil {
 		t.Fatalf("begin the event's transaction: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	event, err := events.NewBroker().Append(ctx, tx, model.Event{
 		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.Message{ID: uuid.NewString(), IssueKey: new(key), Body: "for the role"},
