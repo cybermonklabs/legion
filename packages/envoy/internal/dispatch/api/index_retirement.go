@@ -36,7 +36,7 @@ func runIndexRetirementOn(ctx context.Context, c clock.Clock, retire func(contex
 	select {
 	case <-ctx.Done():
 		return
-	case <-serving:
+	default:
 	}
 	started := time.Now()
 	for {
