@@ -279,6 +279,22 @@ test("an element put into the page again since its paint out of view gets no cre
   ).toEqual({ missing: [{ element: "moved", reason: INBOX_OPEN_MISSING.beforeInsertion }] });
 });
 
+// An element's entering-view records last the whole watch: one from before its latest paint out
+// of view shows nothing of that paint, and its frame is not the frame that moved it in again.
+test("an element that entered the view before its latest paint out of view gets no credit from that entering", () => {
+  expect(
+    endWithMoves(
+      [
+        OUT_OF_VIEW,
+        paint("moved", 335, { intersectionRect: EMPTY, paintTime: 325 }),
+        inTheMovingFrame("inserted"),
+      ],
+      ["moved"],
+      { inserted: { moved: 322 } }
+    )
+  ).toEqual({ missing: [{ element: "moved", reason: INBOX_OPEN_MISSING.paintedOutOfView }] });
+});
+
 test("a credit makes the end later or leaves it, never earlier than a valid entry", () => {
   const entry = inTheMovingFrame("inserted");
   const credited = [{ element: "moved", enteredAt: 320, entry }];
