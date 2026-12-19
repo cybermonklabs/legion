@@ -6627,7 +6627,8 @@ An id the catalogue holds is refused, exit 1, and nothing is written; every serv
 ### Pausing and resuming the meaning vector fill
 
 `envoy-dispatch meaning-fill [status | resume [--backup-ref <backup identifier and time>] | pause]` reads or changes the meaning vector fill's progress row, `meaning_vectors_fill`, against `DATABASE_URL`, and migrates nothing; the usage text, with each operation's rule and the exit codes, is in the command (`meaning_fill.go`), and `internal/dispatch/store/README.md` has the procedure of the first fill.
-Every rule is the store's (`store.RecordBackupAndResumeMeaningVectorsFill`, `ResumeMeaningVectorsFill`, `PauseMeaningVectorsFill`): each locks the row, decides from what it read and writes in the same transaction, and a refusal writes nothing and exits 1 naming the state it found and the next step.
+Every refusal by the row is the store's (`store.RecordBackupAndResumeMeaningVectorsFill`, `ResumeMeaningVectorsFill`, `PauseMeaningVectorsFill`): each change locks the row, decides from what it read and writes in the same transaction, and a refusal writes nothing and exits 1 naming the state it found and the next step.
+A blank `--backup-ref` is refused, exit 1, before any statement runs, and a `--backup-ref` value that starts with `-` or a second `--backup-ref` is a usage error of the command, exit 2.
 
 ### Converting a pre-mortem
 

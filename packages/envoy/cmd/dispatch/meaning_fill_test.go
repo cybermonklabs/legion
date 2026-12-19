@@ -36,7 +36,6 @@ func (row meaningFillRow) String() string {
 // requiring a backup, and recording none.
 var awaitingBackup = meaningFillRow{Paused: true, RequiresBackup: true}
 
-// startedWith is awaitingBackup after a first start that recorded reference.
 func startedWith(reference string) meaningFillRow {
 	return meaningFillRow{RequiresBackup: true, BackupRef: new(reference)}
 }
@@ -172,14 +171,13 @@ func (rig meaningFillRig) awaitQueued(holder pgx.Tx, application string, answere
 	})
 }
 
-// lock begins a transaction that holds the progress row's lock until the caller ends it.
 func (rig meaningFillRig) lock() pgx.Tx {
 	rig.t.Helper()
 	holder, err := rig.database.Pool.Begin(rig.ctx)
 	if err != nil {
 		rig.t.Fatal(err)
 	}
-	rig.t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	rig.t.Cleanup(func() { _ = holder.Rollback(rig.ctx) })
 	if _, err := holder.Exec(rig.ctx, `select 1 from meaning_vectors_fill where singleton for update`); err != nil {
 		rig.t.Fatal(err)
 	}
