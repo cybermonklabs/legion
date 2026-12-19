@@ -5,7 +5,9 @@ In CI, a Go test target that needs a Postgres starts its own, in one of the form
 The test legs' `services:` Postgres in `.github/workflows/ci.yaml` serves the `external` non-Go tests that still read it: the pgvector-textsearch row of `.github/ci-images.yaml` (PostgreSQL 18.6 with pgvector and `pg_textsearch` 1.5.1 preloaded).
 18 is Cloud SQL's major too.
 On a development box, start that image with the three lines the daemon's skip message prints (`testdb.SkipMessage`, `packages/daemon/internal/testpg/testdb/testdb.go`):
-a daemon test skips with it where `LEGION_TEST_PG_DSN` is unset, which `go test -v` shows, and its `docker run` line names the image by digest.
+under `go test`, a daemon test skips with it where `LEGION_TEST_PG_DSN` is unset, which `go test -v` shows, and its `docker run` line names the image by digest.
+Under Bazel the same test fails instead (`testdb.RequireUnderBazel`, which `Template.Clone`, `PlainDatabase` and each test that reads the variable itself call before they skip): every daemon target whose tests need Postgres starts its own, so there a missing `LEGION_TEST_PG_DSN` is a target that lost its server, and a skip would report the target passed with the test not run.
+The broker rigs of `internal/cipher`, `internal/dispatch` and `internal/daemon` fail the same way when `BROKER_TEST_DATABASE_URL`, which the same service sets, is unset.
 
 In a Legion pod with a test database, `LEGION_TEST_PG_DSN` names the pod's own PostgreSQL 18 with `pgvector` and `pg_textsearch` 1.5.1
 ([A test database in the pod](../kubernetes.md#a-test-database-in-the-pod)).

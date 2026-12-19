@@ -2,7 +2,9 @@
 // LEGION_TEST_PG_DSN names, dropped when the test ends, so no test sees another's rows; ways to
 // reach it across a network's delay (Delayed) or through a proxy that holds or cuts a commit's
 // reply (CommitFaults); and a pool whose transactions are cancelled between two statements
-// (CancelAfterScan). A test is skipped without that Postgres: there is nothing to run against.
+// (CancelAfterScan). Without that Postgres a test is skipped under go test, since there is nothing
+// to run against, and failed under Bazel, whose targets start the server they need
+// (RequireUnderBazel).
 // TableRows and ChangedTables (rows.go) read every table of a database's current schema whole, so
 // a test can say which tables a write changed, a row changed in place among them, or that it
 // changed none.
@@ -60,6 +62,20 @@ const SkipMessage = "LEGION_TEST_PG_DSN is unset. Use an isolated database, neve
 	"  port=$(docker port legion-pg 5432/tcp | head -1 | sed 's/.*://')\n" +
 	"  LEGION_TEST_PG_DSN=postgres://legion:legion@127.0.0.1:$port/legion go test ./..."
 
+// RequireUnderBazel fails t where it runs as a Bazel test (TEST_SRCDIR, which Bazel sets for every
+// test it runs) and LEGION_TEST_PG_DSN is unset; anywhere else it does nothing. Every daemon test
+// target whose tests need Postgres starts its own server (services = ["postgres"]), which sets the
+// variable, so under Bazel a missing one is a target that lost its server, and a skip would report
+// the target passed with the test not run. Each skip for a missing LEGION_TEST_PG_DSN calls it
+// first: Template.Clone, PlainDatabase, and the tests that read the variable themselves. Under go
+// test they still skip, with SkipMessage or a message of their own.
+func RequireUnderBazel(t testing.TB) {
+	t.Helper()
+	if os.Getenv("TEST_SRCDIR") != "" && os.Getenv(dsnName) == "" {
+		t.Fatalf("%s is unset in a Bazel test: its target gives it a Postgres server (services = [\"postgres\"] in the BUILD.bazel), so the target has lost that server, and a skip would report this test passed with nothing run", dsnName)
+	}
+}
+
 // Database is the URL of a new, empty database named <prefix>_<random>, dropped at the test's end,
 // for a pgx pool to open: store.Open, pgxpool, or a daemon's postgres_dsn. A pool opened on it
 // holds the pool_max_conns LEGION_TEST_PG_DSN sets, or testpool.PoolConns where it sets no size
@@ -83,6 +99,7 @@ func PlainDatabase(t testing.TB, prefix string) string {
 	t.Helper()
 	dsn := os.Getenv("LEGION_TEST_PG_DSN")
 	if dsn == "" {
+		RequireUnderBazel(t)
 		t.Skip(SkipMessage)
 	}
 	database, drop, err := create(dsn, prefix)

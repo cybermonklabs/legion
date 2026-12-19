@@ -76,6 +76,7 @@ func Copy(t testing.TB, source string) string {
 	ctx := context.Background()
 	server := os.Getenv("LEGION_TEST_PG_DSN")
 	if server == "" {
+		testdb.RequireUnderBazel(t)
 		t.Skip(testdb.SkipMessage)
 	}
 	parsed, err := url.Parse(source)

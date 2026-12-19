@@ -46,6 +46,7 @@ func (s *Template) Clone(t testing.TB, prefix string) string {
 	}
 	dsn := os.Getenv("LEGION_TEST_PG_DSN")
 	if dsn == "" {
+		RequireUnderBazel(t)
 		t.Skip(SkipMessage)
 	}
 	s.once.Do(func() { s.err = s.prepare(dsn) })
