@@ -14,7 +14,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -81,6 +83,11 @@ func (d *claimReleaseDispatch) ReleaseClaim(_ context.Context, key string) error
 		return nil
 	}
 	return d.answer(len(d.released) - 1)
+}
+
+// SetStatusAtKeyed is this stand-in's own SetStatusAt too, for the same reason SetStatusAt is.
+func (d *claimReleaseDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
 }
 
 // SetStatusAt is the write the outbox's status row makes in this release (record.StatusWrite's
@@ -186,7 +193,7 @@ func openTreeUnderOperator(t *testing.T, pool *store.Pool) {
 	if err != nil {
 		t.Fatalf("the project token of LEGION: %v", err)
 	}
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := record.NewStore().OpenTreeLifecycle(ctx, tx, token, claimTree, treelifecycle.AuthorityOperator)
 		return err
 	}); err != nil {
@@ -507,9 +514,9 @@ var claimReleaseShapes = []claimReleaseShape{
 // whatever its shape, is ridden out and the next attempt releases the claim. A wait records
 // nothing, and a release leaves no entry.
 func testReleaseClaimAnswers(t *testing.T) {
-	// A claim release's backoff climbs to record.RetryBackoffMost, so one advance of the cap brings
+	// A claim release's backoff climbs to fault.BackoffMost, so one advance of the cap brings
 	// every attempt but the one the hour ends on due again.
-	const capped = record.RetryBackoffMost
+	const capped = fault.BackoffMost
 	for _, shape := range claimReleaseShapes {
 		for _, tc := range []struct {
 			name string
@@ -659,7 +666,7 @@ func testReleaseClaimLane(t *testing.T) {
 	runLanes(t, runner, clock)
 
 	commitRows(t, pool, runner.records, "release", mustOutboxRow(t, claimIssue, record.ClaimRelease{}, clock.Now()))
-	backoff := record.RetryBackoff(0)
+	backoff := fault.Backoff(0)
 	testwait.Eventually(t, "the release waited on its holder and its lane armed the backoff", func() bool {
 		live, _ := clock.armed(backoff)
 		return live == 1 && len(client.releases()) == 1

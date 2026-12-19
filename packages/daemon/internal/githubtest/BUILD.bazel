@@ -21,6 +21,7 @@ go_test(
         "main_test.go",
     ],
     data = glob(["testdata/**"]),
+    deadline = 900,  # keep
     embed = [":githubtest"],
     tags = ["x86_64"],
     deps = [

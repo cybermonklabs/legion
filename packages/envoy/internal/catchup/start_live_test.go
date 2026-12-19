@@ -157,13 +157,6 @@ func TestTheServiceWaitsForCatchupRetirementsAndNeverCreatesIt(t *testing.T) {
 	requireNoConsumerCreate(t, "the service started on "+topology.CatchupRetirementsDurable, proxy.TakeSubjects(t))
 }
 
-// The service refuses to start on a durable catchup-retirements that is not the one it takes the
-// partition owners' retirement requests through, a pull durable that takes an explicit
-// acknowledgement of each and filters on notifications.envoy.retire.* alone: one whose filter is
-// another, one with a second filter, a push durable and one that takes an acknowledgement of all.
-// Each refusal names the durable, and the service is then unhealthy, /healthz and /readyz each
-// answering 503; its connections, which reach the cluster through a proxy that records every
-// subject they publish on, send no consumer create or update, and the durable is left as it was.
 func TestStartRefusesACatchupRetirementsDurableThatDiffers(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -181,6 +174,15 @@ func TestStartRefusesACatchupRetirementsDurableThatDiffers(t *testing.T) {
 		}},
 		{"an acknowledgement of all", func(config *natsgo.ConsumerConfig) {
 			config.AckPolicy = natsgo.AckAllPolicy
+		}},
+		{"MaxAckPending 2", func(config *natsgo.ConsumerConfig) {
+			config.MaxAckPending = 2
+		}},
+		{"AckWait 10s", func(config *natsgo.ConsumerConfig) {
+			config.AckWait = 10 * time.Second
+		}},
+		{"MaxDeliver 5", func(config *natsgo.ConsumerConfig) {
+			config.MaxDeliver = 5
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -214,10 +216,11 @@ func TestStartRefusesACatchupRetirementsDurableThatDiffers(t *testing.T) {
 				t.Fatalf("read the durable %s: %v", topology.CatchupRetirementsDurable, err)
 			}
 			if got := info.Config; got.FilterSubject != differing.FilterSubject || !slices.Equal(got.FilterSubjects, differing.FilterSubjects) ||
-				got.DeliverSubject != differing.DeliverSubject || got.AckPolicy != differing.AckPolicy {
-				t.Errorf("after the refused start the durable %s filters on %q %q, delivers to %q and takes acknowledgement %v; want it as made, %q %q, %q and %v",
-					topology.CatchupRetirementsDurable, got.FilterSubject, got.FilterSubjects, got.DeliverSubject, got.AckPolicy,
-					differing.FilterSubject, differing.FilterSubjects, differing.DeliverSubject, differing.AckPolicy)
+				got.DeliverSubject != differing.DeliverSubject || got.AckPolicy != differing.AckPolicy ||
+				got.MaxAckPending != differing.MaxAckPending || got.AckWait != differing.AckWait || got.MaxDeliver != differing.MaxDeliver {
+				t.Errorf("after the refused start the durable %s filters on %q %q, delivers to %q, takes acknowledgement %v and has MaxAckPending %d, AckWait %s and MaxDeliver %d; want it as made, %q %q, %q, %v, %d, %s and %d",
+					topology.CatchupRetirementsDurable, got.FilterSubject, got.FilterSubjects, got.DeliverSubject, got.AckPolicy, got.MaxAckPending, got.AckWait, got.MaxDeliver,
+					differing.FilterSubject, differing.FilterSubjects, differing.DeliverSubject, differing.AckPolicy, differing.MaxAckPending, differing.AckWait, differing.MaxDeliver)
 			}
 		})
 	}
@@ -275,6 +278,9 @@ func TestTheStartRefusesAnEffectiveBurstAbove2000(t *testing.T) {
 			catchup.AnswerCredentialsFileSetting + "=" + seedFile("answer.seed"),
 			catchup.StoreCredentialsFileSetting + "=" + seedFile("store.seed"),
 			catchup.ContextCapSetting + "=2",
+			catchup.NotificationsSoftLimitSetting + "=1048576",
+			catchup.ReadingAgeSetting + "=2s",
+			catchup.WriterBytesSetting + "=65536",
 		}, sender...)
 	}
 	rate := func(n int) string { return bus.SenderMessagesPerMinuteEnvVar + "=" + strconv.Itoa(n) }

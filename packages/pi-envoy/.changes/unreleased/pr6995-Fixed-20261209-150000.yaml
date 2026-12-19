@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+    The Dispatch live view draws the rows of an Oh My Pi session in the order the session wrote
+    them. Dispatch orders rows by their time (`at`) alone, and two rows of one time by a digest of
+    their ids, so it drew two rows the session wrote in one millisecond in digest order. Each row's
+    time is now its own time or a millisecond after the row before it in the transcript, whichever
+    is later, live, in a replay, in an earlier page and after a restart. A tool result stands at
+    that place too, and a row the transcript holds with no time stands a millisecond after the row
+    before it instead of being left out. A row the view showed before the session wrote it to its
+    transcript moves to that time once the transcript holds it, and moves after a row the transcript
+    takes meanwhile before that row is shown, so no two rows share a time. A report the session
+    never writes, such as a `!` command's output, stands just before the next row's time. The time a
+    row shows can be a few milliseconds later than the time the session stamped on it.
+time: 2026-12-09T15:00:00Z
+custom:
+    Issue: pr6995

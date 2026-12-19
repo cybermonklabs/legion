@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When two merged pull requests have the same merge time and number, Dispatch orders their
+  merge ranks by repository. The newest merge selected across repositories no longer depends on
+  the database's row order for that tie.
+time: 2026-12-15T02:03:44Z
+custom:
+  Issue: INFRA-3570

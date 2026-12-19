@@ -1,9 +1,87 @@
+load(":defs.bzl", "bun_test")
+
 exports_files(
     [
+        "build.sh",
         "finalize-cyclic-bins.mjs",
+        "install-key.ts",
+        "output.sh",
         "runner.sh",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The TypeScript compiler's module, lib/typescript.js, of the declared install (@bun_checkout): one
+# file, so a build action that parses TypeScript (packages/dispatch/e2e/import-closure.bzl) holds
+# it and not the whole install, and its key follows the version bun.lock resolves. The install's
+# node_modules/typescript is a link into Bun's store, whose target the second read extracts.
+genrule(
+    name = "typescript",
+    srcs = ["@bun_checkout//:install.tar"],
+    outs = ["typescript.js"],
+    cmd = """
+work=$$(mktemp -d)
+trap 'rm -rf "$$work"' EXIT
+tar -xf $< -C "$$work" --occurrence=1 node_modules/typescript
+if [ -L "$$work/node_modules/typescript" ]; then
+  tar -xf $< -C "$$work" --occurrence=1 "node_modules/$$(readlink "$$work/node_modules/typescript")/lib/typescript.js"
+fi
+cp -L "$$work/node_modules/typescript/lib/typescript.js" $@
+""",
+    visibility = ["//visibility:public"],
+)
+
+# A Bun target with services and tools, as defs.bzl writes one (service.test.ts says what each row
+# holds): it runs in the sandbox under block-network, reads the URLs of its own postgres and nats
+# services, connects to that postgres with Bun's own SQL client, runs the declared jj, finds what
+# its `before`, a script with a command substitution and a variable, wrote, and reads its copy's git
+# index, built from its declared source files.
+bun_test(
+    name = "service_test",
+    srcs = ["service.test.ts"],
+    before = 'printf "%s %s\\n" "$(printf ran)" "$LEGION_TEST_NATS_URL" > bazel/bun/before.out',
+    deadline = 300,
+    git_index = True,
+    install = False,
+    script = None,
+    services = [
+        "nats",
+        "postgres_bun",
+    ],
+    tools = ["jj"],
+)
+
+# A git_index target with a deadline and no services (git-index-deadline.test.ts): its test is
+# deadline.sh's, so its copy holds deadline.sh, which its tracked list names.
+bun_test(
+    name = "git_index_deadline_test",
+    srcs = ["git-index-deadline.test.ts"],
+    deadline = 120,
+    git_index = True,
+    install = False,
+    script = None,
+)
+
+# runner.sh's copy of a target's files (runner.test.ts says what each row holds): a runfile-only
+# file stays out of the copy when its kind, which the target's rule takes from Bazel, is generated,
+# and one that is a source file, or of no known kind, is refused, link or real file.
+bun_test(
+    name = "runner_test",
+    srcs = ["runner.test.ts"],
+    data = ["runner.sh"],
+    install = False,
+    script = None,
+)
+
+# The install key //:bun_install_key writes (install-key.test.ts says what each row holds): a
+# manifest edit the install does not read leaves it as it was, each input the install reads changes
+# it, and a read of an undeclared file fails.
+bun_test(
+    name = "install_key_test",
+    srcs = ["install-key.test.ts"],
+    data = ["install-key.ts"],
+    install = False,
+    script = None,
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

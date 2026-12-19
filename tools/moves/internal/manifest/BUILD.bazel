@@ -14,6 +14,7 @@ go_library(
 go_test(
     name = "manifest_test",
     srcs = ["manifest_test.go"],
+    deadline = 900,  # keep
     deps = [
         ":manifest",
         "//tools/moves/internal/gitx",

@@ -11,7 +11,6 @@ import (
 	"go/types"
 	"io"
 	"maps"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -20,7 +19,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/testtypes"
-	"github.com/sjawhar/legion/daemon/internal/textcheck/claimwalk"
 )
 
 // helperName is the one function of this package that opens a transaction: inTransaction, whose
@@ -50,6 +48,67 @@ var connMethods = []string{"Close", "IsClosed"}
 // with no composite literal, conversion or selector the check reads.
 var refusedImports = []string{"reflect", "unsafe"}
 
+// driverPackage identifies the database driver packages whose calls can send statements.
+func driverPackage(path string) bool {
+	return path == "github.com/jackc/pgx/v5" || strings.HasPrefix(path, "github.com/jackc/pgx/v5/") ||
+		path == "database/sql" || path == "database/sql/driver"
+}
+
+// allowedDriverMethods names methods that run no statement resolving a server name.
+// Each key uses the type that declares the method.
+var allowedDriverMethods = []string{
+	"github.com/jackc/pgx/v5.Conn.Close",
+	"github.com/jackc/pgx/v5.Conn.IsClosed",
+	"github.com/jackc/pgx/v5.Conn.PgConn",
+	"github.com/jackc/pgx/v5.Tx.Commit",
+	"github.com/jackc/pgx/v5.Tx.Rollback",
+	"github.com/jackc/pgx/v5.Row.Scan",
+	"github.com/jackc/pgx/v5.Rows.Next",
+	"github.com/jackc/pgx/v5.Rows.Scan",
+	"github.com/jackc/pgx/v5.Rows.Close",
+	"github.com/jackc/pgx/v5.Rows.Err",
+	"github.com/jackc/pgx/v5/pgconn.CommandTag.RowsAffected",
+	"github.com/jackc/pgx/v5/pgconn.MultiResultReader.Close",
+	"github.com/jackc/pgx/v5/pgconn.ResultReader.Close",
+	"github.com/jackc/pgx/v5/pgxpool.Conn.Release",
+	"database/sql.Tx.Commit",
+	"database/sql.Tx.Rollback",
+	"database/sql.Row.Scan",
+	"database/sql.Rows.Close",
+}
+
+// driverConstructors names functions that parse connection settings or open a connection with its
+// startup packet alone. They send no SQL and are permitted only in the connection constructor.
+var driverConstructors = []string{
+	"github.com/jackc/pgx/v5.Connect",
+	"github.com/jackc/pgx/v5.ConnectConfig",
+	"github.com/jackc/pgx/v5.ParseConfig",
+	"database/sql.Open",
+}
+
+// declaringType gives the declaring type's path-qualified key and display name. An unnamed
+// interface receiver uses selection's receiver when one is available.
+func declaringType(method *types.Func, selection *types.Selection) (key, name string) {
+	signature := method.Type().(*types.Signature)
+	if signature.Recv() == nil {
+		return "", ""
+	}
+	receiver := signature.Recv().Type()
+	if _, ok := types.Unalias(receiver).(*types.Interface); ok && selection != nil {
+		receiver = selection.Recv()
+	}
+	pointer := ""
+	if p, ok := types.Unalias(receiver).(*types.Pointer); ok {
+		receiver, pointer = p.Elem(), "*"
+	}
+	named, ok := types.Unalias(receiver).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil {
+		return "", ""
+	}
+	object := named.Obj()
+	return object.Pkg().Path() + "." + object.Name(), pointer + object.Pkg().Name() + "." + object.Name()
+}
+
 // place is where statementsOutside found a statement can run outside the helper, and what runs.
 type place struct {
 	pos  token.Pos
@@ -61,9 +120,9 @@ type place struct {
 // it. A place is:
 //
 //   - a call of, or a method value taken from, a method or a function of a driver package
-//     (claimwalk.DriverPackage) outside the helper's own body and the bodies of pinned's methods,
-//     unless claimwalk.AllowedDriverMethods names the method, or claimwalk.DriverConstructors
-//     names the function and it is in the constructor's body;
+//     (driverPackage) outside the helper's own body and the bodies of pinned's methods, unless
+//     allowedDriverMethods names the method, or driverConstructors names the function and it is
+//     in the constructor's body;
 //   - a pinned built, by a composite literal or a conversion, outside the helper's body, since
 //     only the transaction the helper pinned may be one, and a Conn built outside the
 //     constructor's body, since only the connection the constructor opened may be one. What is
@@ -213,11 +272,11 @@ func statementsOutside(fset *token.FileSet, files []*ast.File, info *types.Info,
 			continue
 		}
 		method, ok := selection.Obj().(*types.Func)
-		if !ok || method.Pkg() == nil || !claimwalk.DriverPackage(method.Pkg().Path()) {
+		if !ok || method.Pkg() == nil || !driverPackage(method.Pkg().Path()) {
 			continue
 		}
-		key, name := claimwalk.DeclaringType(method, selection)
-		if slices.Contains(claimwalk.AllowedDriverMethods, key+"."+method.Name()) {
+		key, name := declaringType(method, selection)
+		if slices.Contains(allowedDriverMethods, key+"."+method.Name()) {
 			continue
 		}
 		if inAny(bodies, selector.Pos()) {
@@ -228,10 +287,10 @@ func statementsOutside(fset *token.FileSet, files []*ast.File, info *types.Info,
 	}
 	for ident, object := range info.Uses {
 		function, ok := object.(*types.Func)
-		if !ok || function.Pkg() == nil || !claimwalk.DriverPackage(function.Pkg().Path()) || function.Type().(*types.Signature).Recv() != nil {
+		if !ok || function.Pkg() == nil || !driverPackage(function.Pkg().Path()) || function.Type().(*types.Signature).Recv() != nil {
 			continue
 		}
-		if within(constructorBody, ident.Pos()) && slices.Contains(claimwalk.DriverConstructors, function.Pkg().Path()+"."+function.Name()) {
+		if within(constructorBody, ident.Pos()) && slices.Contains(driverConstructors, function.Pkg().Path()+"."+function.Name()) {
 			continue
 		}
 		if inAny(bodies, ident.Pos()) {
@@ -374,7 +433,7 @@ func driverTypes(pkg *types.Package) []types.Type {
 			return
 		}
 		seen[imported] = true
-		if claimwalk.DriverPackage(imported.Path()) {
+		if driverPackage(imported.Path()) {
 			scope := imported.Scope()
 			for _, name := range scope.Names() {
 				typeName, ok := scope.Lookup(name).(*types.TypeName)
@@ -480,8 +539,8 @@ func wanted(fset *token.FileSet, file *ast.File) []string {
 // helper builds one; Connect and ConnectURL hand their caller a Conn, whose connection only the
 // helper, the constructor and Conn's Close and IsClosed reach, and only the constructor builds
 // one. So outside the helper's body and pinned's methods no method or function of pgx's or
-// database/sql's packages is called, or taken as a value, but the few claimwalk.AllowedDriverMethods,
-// each named with its type, and claimwalk.DriverConstructors in the constructor's body;
+// database/sql's packages is called, or taken as a value, but the few allowedDriverMethods,
+// each named with its type, and driverConstructors in the constructor's body;
 // no pinned or Conn is built elsewhere, by a literal, a conversion or a value of its struct type
 // written out, and no field of
 // either is reached elsewhere; Conn exports and embeds no field; no interface the package declares
@@ -499,14 +558,18 @@ func wanted(fset *token.FileSet, file *ast.File) []string {
 // comments mark and none of the calls inside their helper, and it must find statements inside the
 // helper in each, or it read nothing.
 func TestNoStatementRunsOutsideTheHelper(t *testing.T) {
+	t.Parallel()
 	t.Run("this package", func(t *testing.T) {
-		entries, err := os.ReadDir(".")
+		t.Parallel()
+		// It globs *.go, the only files it reads: a Go test's data holds no BUILD file or document
+		// of its package (bazel/go/defs.bzl, test_files).
+		names, err := filepath.Glob("*.go")
 		if err != nil {
 			t.Fatal(err)
 		}
 		var files []string
-		for _, entry := range entries {
-			if name := entry.Name(); strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") {
+		for _, name := range names {
+			if !strings.HasSuffix(name, "_test.go") {
 				files = append(files, name)
 			}
 		}
@@ -546,6 +609,7 @@ func TestNoStatementRunsOutsideTheHelper(t *testing.T) {
 	// shape with the connection pgx.Connect answers, which must type-check, so the refusal is the
 	// Conn's and no fault of the shape.
 	t.Run("the connection cannot leave the package", func(t *testing.T) {
+		t.Parallel()
 		shapes := map[string]string{
 			"held as another package's interface": `conn, err := OPEN(ctx, dsn)
 	if err != nil {
@@ -570,7 +634,7 @@ func TestNoStatementRunsOutsideTheHelper(t *testing.T) {
 	err = store.Transact(ctx, conn, func(context.Context, pgx.Tx) error { return nil })
 	return nil, err`,
 		}
-		const refusal = "does not implement store.TxPool (missing method BeginTx)"
+		const refusal = "does not implement an interface (missing method BeginTx)"
 		for _, name := range slices.Sorted(maps.Keys(shapes)) {
 			for _, opener := range []string{"pgx.Connect", "ompsessions.ConnectURL"} {
 				err := typeCheckSource(t, strings.Replace(outsider, "BODY", strings.ReplaceAll(shapes[name], "OPEN", opener), 1),
@@ -578,7 +642,7 @@ func TestNoStatementRunsOutsideTheHelper(t *testing.T) {
 				switch {
 				case opener == "pgx.Connect" && err != nil:
 					t.Errorf("control: %s, with pgx.Connect's connection, does not type-check: %v", name, err)
-				case opener == "ompsessions.ConnectURL" && (err == nil || !strings.Contains(err.Error(), refusal)):
+				case opener == "ompsessions.ConnectURL" && (err == nil || !strings.Contains(err.Error(), "*ompsessions.Conn does not implement ") || !strings.Contains(err.Error(), "(missing method BeginTx)")):
 					t.Errorf("%s, with ConnectURL's connection: the type check answered %v, want it refused: %s", name, err, refusal)
 				default:
 					t.Logf("%s, with %s's connection: %v", name, opener, err)
@@ -596,6 +660,7 @@ func TestNoStatementRunsOutsideTheHelper(t *testing.T) {
 	}
 	for _, fixture := range fixtures {
 		t.Run("control "+filepath.Base(fixture), func(t *testing.T) {
+			t.Parallel()
 			fset, parsed, info, pkg := typeCheck(t, "fixture", []string{fixture},
 				"github.com/jackc/pgx/v5/pgxpool", "database/sql", "github.com/sjawhar/legion/daemon/internal/store")
 			if helperOf(pkg) == nil {

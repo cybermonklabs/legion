@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -51,7 +52,7 @@ func TestADurableRecordNamingAnotherOwnersConsumerIsRefused(t *testing.T) {
 			if _, err := r.client.SelectionStore().Write(ctx, consumernames.DurableKey(r.durable), consumernames.Record{Current: name, Start: 1}, 0); err != nil {
 				t.Fatal(err)
 			}
-			sub, err := startListenerSubscription(r.client, r.durable, func(msg *natsgo.Msg) { _ = msg.Ack() })
+			sub, err := startListenerSubscription(t.Context(), r.client, r.durable, func(msg *natsgo.Msg) { _ = msg.Ack() })
 			if sub != nil {
 				t.Cleanup(func() { _ = sub.Unsubscribe() })
 			}
@@ -119,7 +120,7 @@ func TestAPrecreatedDurableCandidateIsAdoptedOnlyAsTheListenerCreatesIt(t *testi
 			if _, err := r.client.SelectionStore().Write(ctx, consumernames.DurableKey(r.durable), consumernames.Record{Start: 1, Op: op}, 0); err != nil {
 				t.Fatal(err)
 			}
-			sub, err := startListenerSubscription(r.client, r.durable, func(msg *natsgo.Msg) { _ = msg.Ack() })
+			sub, err := startListenerSubscription(t.Context(), r.client, r.durable, func(msg *natsgo.Msg) { _ = msg.Ack() })
 			if sub != nil {
 				t.Cleanup(func() { _ = sub.Unsubscribe() })
 			}
@@ -244,7 +245,7 @@ func TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *t
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := js.Publish("notifications.team.durable-candidate", []byte("the payload")); err != nil {
+				if _, err := js.Publish("notifications.team.durable-candidate", []byte("the payload"), natsgo.Context(testwait.Context(t))); err != nil {
 					t.Fatal(err)
 				}
 				candidate := r.durable + "~PRECREATEDUPDATABLE"
@@ -263,7 +264,7 @@ func TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *t
 					if err != nil {
 						t.Fatal(err)
 					}
-					if err := correctListenerDurable(r.client, info, bus.StreamSubjects()); err != nil {
+					if err := correctListenerDurable(t.Context(), r.client, info, bus.StreamSubjects()); err != nil {
 						t.Fatal(err)
 					}
 					sub, err = r.client.Subscribe("", handler, natsgo.Bind(bus.Stream, candidate), natsgo.ManualAck())
@@ -272,7 +273,7 @@ func TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *t
 					if _, err := r.client.SelectionStore().Write(ctx, consumernames.DurableKey(r.durable), consumernames.Record{Start: 1, Op: op}, 0); err != nil {
 						t.Fatal(err)
 					}
-					sub, err = startListenerSubscription(r.client, r.durable, handler)
+					sub, err = startListenerSubscription(t.Context(), r.client, r.durable, handler)
 					if tc.refused != "" {
 						if !errors.Is(err, errListenerDurableRefused) || !errors.Is(err, consumernames.ErrUnexpectedConsumer) ||
 							!strings.Contains(err.Error(), candidate) || !strings.Contains(err.Error(), tc.refused) {

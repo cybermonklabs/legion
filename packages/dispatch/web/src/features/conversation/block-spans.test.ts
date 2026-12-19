@@ -255,6 +255,9 @@ test("a CR LF body's offsets move into the textarea's LF value", () => {
   ).toBeUndefined();
 });
 
+// Save sends the edit trimmed, as the build before this one does, so each carried start moves
+// back by the whitespace before the first block: that build makes a save this page kept again
+// from its record, trimmed, with the ids the record keeps.
 test("the carried starts move back by the whitespace the save trims", () => {
   const typed = edit(
     spansOf(twoBlocks, ["b1", "Alpha"], ["b2", "Beta"]),
@@ -334,7 +337,7 @@ test("a save carries the ids followed from the read its If-Match names, and none
   expect({
     anotherRead: editBlocks('"5"', followed, twoBlocks),
     noneFollowed: editBlocks('"4"', undefined, twoBlocks),
-    thatRead: editBlocks('"4"', followed, `${twoBlocks}\n`),
+    thatRead: editBlocks('"4"', followed, twoBlocks),
   }).toEqual({
     anotherRead: undefined,
     noneFollowed: undefined,
@@ -343,4 +346,22 @@ test("a save carries the ids followed from the read its If-Match names, and none
       { from: 7, id: "b2" },
     ],
   });
+});
+
+// Save sends the edit trimmed, as the build before this one does, so the ids it carries start
+// where their blocks' words start in the trimmed text: the indented code and the blank line the
+// reader put before them lose the whitespace that opens them, and the starts move back by it.
+test("a save carries ids at offsets into the edit trimmed, the whitespace before its words left out", () => {
+  const pasted = edit(
+    spansOf(twoBlocks, ["b1", "Alpha"], ["b2", "Beta"]),
+    twoBlocks,
+    { end: 0, start: 0 },
+    "\n    code\n1) b  \n\n",
+    "insertFromPaste"
+  );
+  expect(pasted.value).toBe("\n    code\n1) b  \n\nAlpha\n\nBeta");
+  expect(editBlocks('"4"', { etag: '"4"', ...pasted }, pasted.value.trim())).toEqual([
+    { from: 13, id: "b1" },
+    { from: 20, id: "b2" },
+  ]);
 });

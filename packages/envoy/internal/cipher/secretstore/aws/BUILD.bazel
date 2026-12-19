@@ -56,6 +56,7 @@ go_test(
         "source_recorded_test.go",
         "store_test.go",
     ],
+    check = "//packages/envoy/scripts:database_skips_check",
     data = glob(["testdata/**"]),
     embed = [":aws"],
     deps = [

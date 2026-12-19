@@ -63,12 +63,13 @@ import { MentionComposer } from "../conversation/MentionComposer";
 import { placeInView } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { AgentName } from "../refs/AgentName";
-import { agentsQuery } from "../refs/agent-registry";
+import { registeredAgent, useAgentStates } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type DwellRef, useDwell } from "../shell/useDwell";
@@ -81,7 +82,7 @@ import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRe
 import { AskCard } from "./AskCard";
 import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
-import { threadOwner } from "./list-row";
+import { threadDocument, threadOwner } from "./list-row";
 import { ThreadOn } from "./ThreadOn";
 
 /** One message of a thread, whatever route it was read from. A flattened view model, so the two
@@ -161,6 +162,7 @@ function ThreadTurnView({
       </p>
       <div className={textPrimaryOnSurfaceMuted}>
         <PostBody
+          taskComments={WHOLE_TEXT}
           deleted={turn.deleted}
           markdown={turn.body}
           source={textSourceOf(turn.kind, turn.id, turn.issue)}
@@ -639,7 +641,7 @@ function AskThreadBody({
         ask={read.data.ask}
         initialThread={read.data}
         key={read.data.ask.id}
-        owner={thread.document}
+        owner={threadDocument(thread)}
         thread="inline"
         threadOn={threadOwner(thread)}
         unread={unreadWrites(thread, read.data.replies ?? [])}
@@ -697,8 +699,8 @@ function AgentThreadBody({
     ...options,
     queryFn: () => timing.read((press) => api.listAgentMessages(sessionId, press)),
   });
-  const live = useQuery(agentsQuery());
-  const agent = live.data?.find((candidate) => candidate.session_id === sessionId);
+  const live = useAgentStates({ sessions: [sessionId] });
+  const agent = registeredAgent(live.agents, sessionId);
   const sendKey = threadSendKey(thread.thread_id);
   const hold = useSending(sendKey);
   // Read before the loading branches, because the mark below is a hook: the thread's own

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,7 +45,7 @@ func TestSignedSlackObjectsWithoutExactCaseStringEventIDStoreUnderBodyToken(t *t
 			rig, _ := realReceiver(t, nil)
 			store, err := receiver.NATSStore(rig.JS)
 			require.NoError(t, err)
-			checked := false
+			var readBack atomic.Bool
 			served := newRouteRig(t, func(c *receiver.Config) {
 				c.Store = storeOps{Store: store, publish: func(ctx context.Context, msg *nats.Msg) (bool, error) {
 					duplicate, err := store.Publish(ctx, msg)
@@ -58,13 +59,13 @@ func TestSignedSlackObjectsWithoutExactCaseStringEventIDStoreUnderBodyToken(t *t
 					if !bytes.Equal(read.Body, row.Body) {
 						return false, errors.New("stored body differs")
 					}
-					checked = true
+					readBack.Store(true)
 					return duplicate, nil
 				}}
 			})
-			answer := served.serve(intaketest.SlackRequest(t, "/webhook/slack", row.Body, time.Now()))
+			answer, readBackFirst := served.serveAfter(intaketest.SlackRequest(t, "/webhook/slack", row.Body, time.Now()), &readBack)
 			require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
-			require.True(t, checked, "2xx must follow storage and whole readback")
+			require.True(t, readBackFirst, "2xx must follow storage and whole readback")
 			require.EqualValues(t, 1, rig.Stored(t))
 			msg := intaketest.Take(t, rig.JS, delivery.Slack, 1)[0]
 			d, err := delivery.Read(testnats.Context(t), msg, nil)
@@ -99,6 +100,9 @@ func TestSlackStringFieldsKeepExactCaseAndLastValue(t *testing.T) {
 		{name: "different case does not overwrite", body: `{"type":"event_callback","Type":"url_verification","event_id":"exact","Event_ID":"other"}`, event: "event_callback", sender: "exact"},
 		{name: "escaped keys and strings", body: `{"ty\u0070e":"event\u005fcallback","event\u005fid":"escaped\u002did"}`, event: "event_callback", sender: "escaped-id"},
 		{name: "unknown nested values", body: `{"type":"event_callback","event_id":"nested","extra":{"array":[null,123,true,{"type":"url_verification"}]}}`, event: "event_callback", sender: "nested"},
+		{name: "type with edge white space is stored without its event", body: `{"type":" event_callback","event_id":"EvProbe1"}`, sender: "EvProbe1"},
+		{name: "type with a line break is stored without its event", body: `{"type":"a\nb","event_id":"EvProbe2"}`, sender: "EvProbe2"},
+		{name: "type above a header block is stored without its event", body: `{"type":"` + strings.Repeat("t", 70<<10) + `","event_id":"EvProbe3"}`, sender: "EvProbe3"},
 		{name: "challenge absent", body: `{"type":"url_verification"}`, verify: true},
 		{name: "challenge wrong case", body: `{"type":"url_verification","Challenge":"private"}`, verify: true},
 		{name: "challenge null", body: `{"type":"url_verification","challenge":null}`, verify: true},

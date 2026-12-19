@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,6 +68,7 @@ type routeRig struct {
 	store    *recordingStore
 	logs     *logtest.Buffer
 	registry *metrics.Registry
+	receiver *receiver.Receiver
 	handler  http.Handler
 }
 
@@ -89,7 +90,7 @@ func newRouteRig(t *testing.T, change func(*receiver.Config)) *routeRig {
 	}
 	served, err := receiver.New(config)
 	require.NoError(t, err, "start the receiver")
-	rig.handler = served.Handler()
+	rig.receiver, rig.handler = served, served.Handler()
 	return rig
 }
 
@@ -98,6 +99,43 @@ func (r *routeRig) serve(request *http.Request) *httptest.ResponseRecorder {
 	answer := httptest.NewRecorder()
 	r.handler.ServeHTTP(answer, request)
 	return answer
+}
+
+// answerWatch is a recorder that calls began once, at the handler's first status, byte or flush:
+// the moment a real server can start sending the answer.
+type answerWatch struct {
+	*httptest.ResponseRecorder
+	began func()
+	once  sync.Once
+}
+
+func (w *answerWatch) WriteHeader(code int) {
+	w.once.Do(w.began)
+	w.ResponseRecorder.WriteHeader(code)
+}
+
+func (w *answerWatch) Write(b []byte) (int, error) {
+	w.once.Do(w.began)
+	return w.ResponseRecorder.Write(b)
+}
+
+func (w *answerWatch) WriteString(s string) (int, error) {
+	w.once.Do(w.began)
+	return w.ResponseRecorder.WriteString(s)
+}
+
+func (w *answerWatch) Flush() {
+	w.once.Do(w.began)
+	w.ResponseRecorder.Flush()
+}
+
+// serveAfter answers request in-process and reports whether done held when the answer began. A
+// handler that starts its answer early and finishes the work before it returns reports false.
+func (r *routeRig) serveAfter(request *http.Request, done *atomic.Bool) (answer *httptest.ResponseRecorder, doneFirst bool) {
+	watch := &answerWatch{ResponseRecorder: httptest.NewRecorder()}
+	watch.began = func() { doneFirst = done.Load() }
+	r.handler.ServeHTTP(watch, request)
+	return watch.ResponseRecorder, doneFirst
 }
 
 // badlySigned is, for each route, a request of body to path whose signature is not the one the
@@ -177,9 +215,12 @@ func TestEveryIntakeRouteChecksItsSignatureBeforeItParses(t *testing.T) {
 // the request. A signed request carries intaketest's App hook, so its refusal is counted under
 // that hook; one refused before its signature is checked is counted under receiver.UnverifiedHook.
 type provocation struct {
-	status    int
-	signed    bool
-	configure func(*receiver.Config, *recordingStore)
+	status int
+	signed bool
+	// server sends the request to a receiver.Server over the network, where net/http itself
+	// answers before any handler runs.
+	server    bool
+	configure func(*testing.T, *receiver.Config, *recordingStore)
 	request   func(t *testing.T, route delivery.Route, path string) *http.Request
 }
 
@@ -214,10 +255,20 @@ func eventBody(t *testing.T, route delivery.Route) []byte {
 }
 
 // publishing is a configuration whose store answers each publish with err.
-func publishing(err error) func(*receiver.Config, *recordingStore) {
-	return func(_ *receiver.Config, store *recordingStore) {
+func publishing(err error) func(*testing.T, *receiver.Config, *recordingStore) {
+	return func(_ *testing.T, _ *receiver.Config, store *recordingStore) {
 		store.publish = func(context.Context, *nats.Msg) (bool, error) { return false, err }
 	}
+}
+
+// refusingStream is a configuration whose store is the real one of a rig whose delivery stream
+// nats-server refuses each delivery to (refuseEveryDelivery).
+func refusingStream(t *testing.T, config *receiver.Config, _ *recordingStore) {
+	rig := intaketest.NewRig(t)
+	refuseEveryDelivery(t, rig)
+	store, err := receiver.NATSStore(rig.JS)
+	require.NoError(t, err)
+	config.Store = store
 }
 
 // provocations makes each reason of receiver.Reasons once on a route. A reason added to the list
@@ -225,10 +276,10 @@ func publishing(err error) func(*receiver.Config, *recordingStore) {
 var provocations = map[receiver.Reason]provocation{
 	receiver.FullStore:    {status: http.StatusServiceUnavailable, signed: true, configure: publishing(receiver.ErrStoreFull)},
 	receiver.StoreTimeout: {status: http.StatusServiceUnavailable, signed: true, configure: publishing(context.DeadlineExceeded)},
-	receiver.StoreError:   {status: http.StatusServiceUnavailable, signed: true, configure: publishing(errors.New("the stream answered an error"))},
+	receiver.StoreError:   {status: http.StatusServiceUnavailable, signed: true, configure: refusingStream},
 	receiver.NoRoom: {
 		status: http.StatusServiceUnavailable,
-		configure: func(config *receiver.Config, _ *recordingStore) {
+		configure: func(_ *testing.T, config *receiver.Config, _ *recordingStore) {
 			config.BodyBudget, config.RoomWait = 64<<10, time.Millisecond
 		},
 		request: func(t *testing.T, route delivery.Route, path string) *http.Request {
@@ -249,6 +300,15 @@ var provocations = map[receiver.Reason]provocation{
 			return signedRequest(t, route, path, []byte("null"))
 		},
 	},
+	receiver.Malformed: {
+		status: http.StatusExpectationFailed, server: true,
+		request: func(t *testing.T, route delivery.Route, path string) *http.Request {
+			// net/http answers an Expect other than 100-continue 417 before any handler runs.
+			request := signedRequest(t, route, path, eventBody(t, route))
+			request.Header.Set("Expect", "x-intake-test")
+			return request
+		},
+	},
 	receiver.TooLarge: {
 		status: http.StatusRequestEntityTooLarge,
 		request: func(t *testing.T, route delivery.Route, path string) *http.Request {
@@ -264,6 +324,15 @@ var provocations = map[receiver.Reason]provocation{
 		request: func(t *testing.T, route delivery.Route, path string) *http.Request {
 			request := signedRequest(t, route, path, eventBody(t, route))
 			request.Method = http.MethodGet
+			return request
+		},
+	},
+	receiver.HeadersTooLarge: {
+		status: http.StatusRequestHeaderFieldsTooLarge, server: true,
+		request: func(t *testing.T, route delivery.Route, path string) *http.Request {
+			// Twice the receiver's bound and its net/http read slop, so only the bound refuses it.
+			request := signedRequest(t, route, path, eventBody(t, route))
+			request.Header.Set("X-Padding", strings.Repeat("p", 128<<10))
 			return request
 		},
 	},
@@ -294,18 +363,28 @@ func TestEveryRefusalReasonIsCountedAndLogged(t *testing.T) {
 				rig := newRouteRig(t, func(config *receiver.Config) {
 					store = config.Store.(*recordingStore)
 					if provoke.configure != nil {
-						provoke.configure(config, store)
+						provoke.configure(t, config, store)
 					}
 				})
-				request := signedRequest(t, route.Route, route.Path, eventBody(t, route.Route))
+				path := route.Path
+				if provoke.server {
+					address := serveOnReceiverServer(t, rig, clock.Real())
+					path = "http://" + address + route.Path
+				}
+				request := signedRequest(t, route.Route, path, eventBody(t, route.Route))
 				if provoke.request != nil {
-					request = provoke.request(t, route.Route, route.Path)
+					request = provoke.request(t, route.Route, path)
 				}
 				before := time.Now()
-				answer := rig.serve(request)
-				require.Equal(t, provoke.status, answer.Code, "the refusal %s answered %d %s", reason, answer.Code, answer.Body.String())
-				if reason == receiver.NoRoom {
-					require.Equal(t, "1", answer.Header().Get("Retry-After"), "a refusal for want of room carries Retry-After: 1")
+				if provoke.server {
+					code := intaketest.Send(t, request)
+					require.Equal(t, provoke.status, code, "the refusal %s answered %d", reason, code)
+				} else {
+					answer := rig.serve(request)
+					require.Equal(t, provoke.status, answer.Code, "the refusal %s answered %d %s", reason, answer.Code, answer.Body.String())
+					if reason == receiver.NoRoom {
+						require.Equal(t, "1", answer.Header().Get("Retry-After"), "a refusal for want of room carries Retry-After: 1")
+					}
 				}
 
 				hook := receiver.UnverifiedHook
@@ -332,13 +411,16 @@ func TestEveryRefusalReasonIsCountedAndLogged(t *testing.T) {
 				if route.Route == delivery.GitHub || !provoke.signed {
 					require.Equal(t, hook, line["hook"], "the line's hook: %v", line)
 				}
-				if route.Route == delivery.GitHub {
+				switch {
+				case provoke.server:
+					require.Empty(t, line["sender_id"], "a request net/http refused before its handler has no sender's id read")
+				case route.Route == delivery.GitHub:
 					require.Equal(t, senderID(route.Route), line["sender_id"], "the line's sender id: %v", line)
-				} else if reason == receiver.BadRequest {
+				case reason == receiver.BadRequest:
 					require.Equal(t, expectedBodyToken([]byte("null")), line["sender_id"])
-				} else if provoke.signed {
+				case provoke.signed:
 					require.Equal(t, senderID(route.Route), line["sender_id"])
-				} else {
+				default:
 					require.Empty(t, line["sender_id"], "pre-body or unverified Slack requests have no receipt identity")
 				}
 				written, _ := line["time"].(string)
@@ -353,7 +435,7 @@ func TestEveryRefusalReasonIsCountedAndLogged(t *testing.T) {
 			body := []byte(`{"type":"app_rate_limited","team_id":"TTEST"}`)
 			provoke := provocations[reason]
 			rig := newRouteRig(t, func(config *receiver.Config) {
-				provoke.configure(config, config.Store.(*recordingStore))
+				provoke.configure(t, config, config.Store.(*recordingStore))
 			})
 			answer := rig.serve(intaketest.SlackRequest(t, "/webhook/slack", body, time.Now()))
 			require.Equal(t, provoke.status, answer.Code)

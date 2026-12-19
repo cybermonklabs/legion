@@ -25,9 +25,9 @@ var errIncompleteSubjectList = errors.New("the stream's subject list did not add
 // StreamIDMetadataKey metadata it carries, empty for a stream that carries none), when it was
 // created, the first and last sequences it holds, its stored bytes (Bytes), its configuration
 // metadata (Metadata), the largest message it takes (MaxMessageSize, 0 or less for the server's
-// max payload), whether it allows a per-message TTL (Nats-TTL), and, for a read under a filter,
-// the count of messages it holds on each subject under that filter. A bucket's status is its
-// stream's, KV_<bucket>.
+// max payload), whether it allows a per-message TTL (Nats-TTL), the streams it sources (Sources),
+// and, for a read under a filter, the count of messages it holds on each subject under that filter.
+// A bucket's status is its stream's, KV_<bucket>.
 type StreamStatus struct {
 	ID               string
 	Created          time.Time
@@ -37,7 +37,15 @@ type StreamStatus struct {
 	Metadata         map[string]string
 	MaxMessageSize   int32
 	AllowsMessageTTL bool
+	Sources          []StreamSource
 	Subjects         map[string]uint64
+}
+
+// StreamSource is one stream a stream sources, and the durable consumer it sources through, ""
+// for a source that names none.
+type StreamSource struct {
+	Name     string
+	Consumer string
 }
 
 // streamStatusPage is one STREAM.INFO answer StreamStatus reads: the page of the stream's subject
@@ -49,6 +57,12 @@ type streamStatusPage struct {
 		MaxMsgSize  int32             `json:"max_msg_size"`
 		AllowMsgTTL bool              `json:"allow_msg_ttl"`
 		Metadata    map[string]string `json:"metadata"`
+		Sources     []struct {
+			Name     string `json:"name"`
+			Consumer *struct {
+				Name string `json:"name"`
+			} `json:"consumer,omitempty"`
+		} `json:"sources"`
 	} `json:"config,omitempty"`
 }
 
@@ -149,6 +163,14 @@ func streamStatusPageAt(ctx context.Context, conn *nats.Conn, stream, filter str
 
 // status is the StreamStatus page holds, with no subjects.
 func (page *streamStatusPage) status() StreamStatus {
+	var sources []StreamSource
+	for _, source := range page.Config.Sources {
+		consumer := ""
+		if source.Consumer != nil {
+			consumer = source.Consumer.Name
+		}
+		sources = append(sources, StreamSource{Name: source.Name, Consumer: consumer})
+	}
 	return StreamStatus{
 		ID:               page.Config.Metadata[StreamIDMetadataKey],
 		Created:          page.Created,
@@ -158,10 +180,12 @@ func (page *streamStatusPage) status() StreamStatus {
 		Metadata:         page.Config.Metadata,
 		MaxMessageSize:   page.Config.MaxMsgSize,
 		AllowsMessageTTL: page.Config.AllowMsgTTL,
+		Sources:          sources,
 	}
 }
 
-// ConsumerState is what one durable's leader answers of it: its acknowledgement wait, the count of
+// ConsumerState is what one durable's leader answers of it: its acknowledgement wait, its limits on
+// pending acknowledgements (MaxAckPending) and deliveries per message (MaxDeliver), the count of
 // messages under its filter it has yet to deliver (Pending), the stream sequences of the last
 // message it delivered (Delivered) and of the last below which every message is acknowledged
 // (AckFloor), and how it delivers: whether its readers pull from it (Pull), which they do from a
@@ -170,6 +194,8 @@ func (page *streamStatusPage) status() StreamStatus {
 // filter_subjects in the order its configuration lists them, none for a durable of no filter.
 type ConsumerState struct {
 	AckWait        time.Duration
+	MaxAckPending  int
+	MaxDeliver     int
 	Pending        uint64
 	Delivered      uint64
 	AckFloor       uint64
@@ -223,6 +249,8 @@ func (c *Client) ConsumerState(ctx context.Context, stream, durable string) (Con
 	}
 	return ConsumerState{
 		AckWait:        info.Config.AckWait,
+		MaxAckPending:  info.Config.MaxAckPending,
+		MaxDeliver:     info.Config.MaxDeliver,
 		Pending:        info.NumPending,
 		Delivered:      info.Delivered.Stream,
 		AckFloor:       info.AckFloor.Stream,

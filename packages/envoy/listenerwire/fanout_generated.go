@@ -97,6 +97,9 @@ type WakeReport struct {
 	// The reporter's own clock in epoch milliseconds, which the daemon measures a wake against, since
 	// the stream's store time is the NATS server's clock.
 	At int64 `json:"at"`
+	// A role_message report's mark that the listener stored the role message's copy before it
+	// reported, as its sweep's report of a kept lane does; fan-out's reports carry none.
+	Kept bool `json:"kept,omitempty"`
 	// The logical identity of the service that reports, such as envoy-fanout, on a report of a service
 	// other than the listener; the listener's reports carry none.
 	Service string `json:"service,omitempty"`

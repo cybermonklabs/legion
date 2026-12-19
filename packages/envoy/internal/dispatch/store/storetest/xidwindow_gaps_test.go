@@ -14,15 +14,17 @@ import (
 )
 
 // These tests are of the rig's judgment of gaps, which the race build does not make, so they are
-// out of it: envoy-go's alone unit (envoy-go/alone) runs them in storetest_alone_test, the
-// package whole without the race detector (go_name_lists.py holds that a plain unit runs each).
+// out of it: //packages/envoy/internal/dispatch/store/storetest:storetest_alone_test runs them,
+// the package without the race detector, and storetest_host_test and storetest_quota_test, also
+// plain, the host and quota rows among them (go_name_lists.py holds that a plain target runs
+// each).
 
 // A Linux build does not promise a schedstat file: gVisor exposes neither /proc/self/schedstat
 // nor /proc/thread-self/schedstat. Nor does it promise that a thread, or the process's memory, can
 // be held out of NUMA balancing: a container's seccomp profile may refuse get_mempolicy,
 // set_mempolicy or mbind. Where the probe cannot do one of these, the rig follows its race build
 // and judges window shape alone, rather than fail every Measure before it starts - unless the run
-// sets XidRequireGapsEnv, as the CI jobs that judge gaps do, where Measure fails and names what
+// sets XidRequireGapsEnv, as the CI targets that judge gaps do, where Measure fails and names what
 // the probe could not do.
 //
 // The readable row proves a build whose probe reads the clocks and holds the thread still judges

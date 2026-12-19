@@ -6,7 +6,7 @@ From `packages/envoy`, run this command to regenerate all five fixtures:
 bash internal/bus/testdata/acks/capture.sh
 ```
 
-The script builds `natsd` against `github.com/nats-io/nats-server/v2 v2.15.1`, as pinned in [`go.mod`](../../../../go.mod).
+The script builds `natsd` against the `github.com/nats-io/nats-server/v2` that [`go.mod`](../../../../go.mod) pins, v2.15.4 at this writing; the fixtures here were captured on v2.15.1.
 It starts a fresh JetStream server and reads its client port from its log.
 The script runs the following command with that port:
 

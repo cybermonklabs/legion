@@ -59,7 +59,7 @@ func (s *server) getDeliveryMeasures(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, deliveryMeasuresCompute(settings, population, from, to, time.Now().UTC()))
+	WriteJSON(w, http.StatusOK, deliveryMeasuresCompute(settings, population, from, to, s.clock().Now().UTC()))
 }
 
 // measuresPRs is the derived pull requests that pass the search and facets, as the measures

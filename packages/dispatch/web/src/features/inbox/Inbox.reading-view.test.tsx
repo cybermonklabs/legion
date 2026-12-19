@@ -37,6 +37,7 @@ import type { rumMark } from "../../lib/rum";
 import { PRESS_LIMIT_MS, TIMING_MARK } from "../../lib/timing-contract";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
 import { appKeymap } from "../shell/keymap";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import {
@@ -77,6 +78,51 @@ function orphanAsk(id: string, key: string, question: string): InboxRow {
   );
 }
 
+// An ask's question is a whole text, so its short row draws the question's tree with the task
+// form's comment hidden (`task-comments.ts`): the line, its title and the name of the row's
+// checkbox read as the same question whose tree has only that comment taken out of its JSON, the
+// row beside it, and the question's own tree reads as it did.
+for (const name of ["task-form-checked-heading", "task-form-unchecked-quote"]) {
+  test(`below 1280 px a short row of a question of ${name} draws its task with the comment hidden`, async () => {
+    const tree = formTree(name);
+    const before = structuredClone(tree);
+    const question = "Which way?";
+    const reference = withoutFormComments(formTree(name));
+    const rows = [
+      inboxIssue("ask-a", "CORE-1", question, { question_tree: tree }),
+      inboxIssue("ask-b", "CORE-2", question, { question_tree: reference }),
+    ];
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+    const getAsk = mockAskReads(rows);
+    const getIssue = mockIssueReads();
+    const { unmount } = renderInbox();
+
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
+      const preview = (id: string): HTMLElement => {
+        const found = shortRow(id).querySelector<HTMLElement>("[data-markdown-preview]");
+        if (found === null) throw new Error(`${id} draws no preview`);
+        return found;
+      };
+      await waitFor(() => expect(preview("ask-a")).toHaveAttribute("title"));
+      await waitFor(() => expect(preview("ask-b")).toHaveAttribute("title"));
+      expect(preview("ask-a").innerHTML).toBe(preview("ask-b").innerHTML);
+      expect(preview("ask-a").getAttribute("title")).toBe(preview("ask-b").getAttribute("title"));
+      expect(preview("ask-a").textContent).toContain("CHARLIE");
+      expect(preview("ask-a").textContent).not.toContain("<!--");
+      const box = within(shortRow("ask-a")).getByRole("checkbox");
+      await waitFor(() => expect(box.getAttribute("aria-label")).toContain("CHARLIE"));
+      expect(box.getAttribute("aria-label")).not.toContain("<!--");
+      expect(tree, "the question's tree reads as it did before").toEqual(before);
+    } finally {
+      unmount();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+      getIssue.mockRestore();
+    }
+  });
+}
+
 test("below 1280 px the page lists short rows, and a row the reader opens is read in place of the list until Inbox takes them back to it", async () => {
   const user = userEvent.setup();
   const rows = [
@@ -104,7 +150,7 @@ test("below 1280 px the page lists short rows, and a row the reader opens is rea
     expect(address()).toBe("/?item=ask-b");
     expect(within(view).getByTestId("ask-ask-b")).toBeTruthy();
     // In place of the list and the header line's search box, which stay mounted, hidden; the
-    // title and Answered by you stay drawn.
+    // title and the Done control stay drawn.
     expect(list.closest("[hidden]")).not.toBeNull();
     expect(
       screen.getByRole("searchbox", { hidden: true, name: "Search asks" }).closest("[hidden]")
@@ -113,7 +159,7 @@ test("below 1280 px the page lists short rows, and a row the reader opens is rea
       screen.getByRole("heading", { hidden: true, level: 1, name: "Inbox" }).closest("[hidden]")
     ).toBeNull();
     expect(
-      screen.getByRole("link", { hidden: true, name: "Answered by you" }).closest("[hidden]")
+      screen.getByRole("button", { hidden: true, name: "Done" }).closest("[hidden]")
     ).toBeNull();
     // The row the reader picked went with the list, so the view takes the focus.
     expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
@@ -1066,23 +1112,23 @@ test("at 390 px a refused Dismiss of the open row ends its name at the refusal: 
   const width = movableReadingPaneWidth(390);
   const threads = serveHeldDismiss();
   const { unmount } = renderInbox("/?group=none");
+  let moving: number | undefined;
   try {
     const mark = await markTwoThreads(user);
+    // The pointer keeps travelling over the hidden list, a move every 100 ms, so the hold never
+    // finds it still for the 400 ms that would let it adopt the read it holds back.
     travel();
+    moving = window.setInterval(travel, 100);
     await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
-    travel();
     await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(mark)));
-    travel();
 
     await threads.refuse();
-    travel();
     await screen.findByText(/^Could not dismiss 2 threads: /);
-    travel();
     await afterFrameAndTasks();
-    travel();
     expect(viewRow()).toBe("reply:c2");
     expect(placeOf(document.activeElement)).toBe(placeOf(mark));
     // The pointer rests, and the read the list adopts holds every row again.
+    window.clearInterval(moving);
     rest();
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c2", "reply:c3"]));
     expect(viewRow()).toBe("reply:c2");
@@ -1096,6 +1142,7 @@ test("at 390 px a refused Dismiss of the open row ends its name at the refusal: 
     expect(placeOf(document.activeElement)).toBe("the body");
     expect(viewRow()).toBe("reply:c2");
   } finally {
+    window.clearInterval(moving);
     unmount();
     width.restore();
     threads.restore();
@@ -1541,6 +1588,64 @@ test("below 1280 px when the open row leaves an empty list, the list is back and
     expect(address()).toBe("/agents");
   } finally {
     unmount();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+// Before the first thread read lands the view cannot settle, so an open row that leaves on its own
+// shows the list again while the selection still names it. That list is not hidden, so a row the
+// focus rests in there is under the reader's hand, and a read that drops it keeps it (R1). The
+// focus is the hand here, not the pointer, since a pointer moved onto a row holds the read itself
+// until it settles (`useMotionHold`).
+test("below 1280 px the list drawn again while the first thread read is out keeps a dropped row under the focus", async () => {
+  const user = userEvent.setup();
+  const rows = [
+    inboxIssue("ask-a", "CORE-1", "Which approach?"),
+    inboxIssue("ask-b", "CORE-2", "Which format?"),
+    inboxIssue("ask-c", "CORE-3", "Which owner?"),
+  ];
+  let served: InboxRow[] = rows;
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const threads = holdThreadsRead();
+  const { queryClient, unmount } = renderInbox();
+
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
+    await user.click(shortRow("ask-a"));
+    await screen.findByTestId("inbox-reading-view");
+    await user.unhover(shortRow("ask-a"));
+
+    // The server takes the open row away: the view gives way to the list, which is drawn, while
+    // the address still names the row the view showed.
+    served = rows.slice(1);
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+    });
+    await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
+    expect(address()).toBe("/?item=ask-a");
+    expect(screen.getByTestId("inbox-list").closest("[hidden]")).toBeNull();
+    expect(rowIds()).toEqual(["ask-b", "ask-c"]);
+
+    // The focus rests in a row, and a read drops both: the row under the focus stays where the
+    // reader saw it, and the other row goes, so the read was drawn.
+    act(() => shortRow("ask-b").focus());
+    served = [];
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+    });
+    await waitFor(() => expect(rowIds()).toEqual(["ask-b"]));
+    expect(shortRow("ask-b")).toHaveFocus();
+
+    // Once the focus leaves it, the row goes.
+    act(() => document.body.focus());
+    await waitFor(() => expect(rowIds()).toEqual([]));
+  } finally {
+    unmount();
+    threads.restore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();

@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The delivery sweep (INFRA-258). A write that delivers to sessions - a send to one session, the
@@ -225,8 +225,8 @@ func (s *server) resumeOwedDeliveries(ctx context.Context) error {
 		wait.Go(func() {
 			for delivery := range pending {
 				// A mark of this worker's own: workers sharing one would refuse each other a
-				// connection (store.ErrNestedAcquire).
-				worker, err := store.ForConcurrentRead(sending)
+				// connection (poolguard.ErrNestedAcquire).
+				worker, err := poolguard.ForConcurrentRead(sending)
 				if err == nil {
 					err = s.resumeOwedDelivery(worker, delivery)
 				}

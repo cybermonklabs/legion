@@ -576,12 +576,12 @@ export interface FanoutWireTypes {
   FanoutLiveness: FanoutLiveness;
 }
 
-/** One field of the wake report: its JSON name, its Go name, a text or a time in epoch
- *  milliseconds, whether a report may leave it out, and what it holds. */
+/** One field of the wake report: its JSON name, its Go name, a text, a time in epoch milliseconds
+ *  or a flag, whether a report may leave it out, and what it holds. */
 export interface WakeReportField {
   readonly name: string;
   readonly go: string;
-  readonly type: "text" | "millis";
+  readonly type: "text" | "millis" | "flag";
   readonly optional?: true;
   readonly doc: string;
 }
@@ -618,6 +618,13 @@ export const WAKE_REPORT_FIELDS: readonly WakeReportField[] = [
     doc: "The reporter's own clock in epoch milliseconds, which the daemon measures a wake against, since the stream's store time is the NATS server's clock.",
   },
   {
+    name: "kept",
+    go: "Kept",
+    type: "flag",
+    optional: true,
+    doc: "A role_message report's mark that the listener stored the role message's copy before it reported, as its sweep's report of a kept lane does; fan-out's reports carry none.",
+  },
+  {
     name: "service",
     go: "Service",
     type: "text",
@@ -633,6 +640,7 @@ export interface WakeReport {
   readonly session?: string;
   readonly topic?: string;
   readonly at: number;
+  readonly kept?: boolean;
   readonly service?: string;
 }
 

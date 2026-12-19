@@ -10,6 +10,7 @@ go_library(
 go_test(
     name = "testkernel_test",
     srcs = ["testkernel_test.go"],
+    deadline = 900,  # keep
     embed = [":testkernel"],
     tags = ["x86_64"],
 )

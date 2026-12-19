@@ -192,7 +192,7 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, na
 	}
 	work := t.TempDir()
 	git := fixturegit.Isolated(t, req.Home)
-	head, origin := buildRigCaseHead(t, git, req.CaseRepository, req.Issue, *world.Case, local.workDir(req.Issue), work, world.watchesPushes())
+	head, origin := buildRigCaseHead(t, git, req.CaseRepository, req.Issue, *world.Case, local.workDir(world.Repository, req.Issue), work, world.watchesPushes())
 	writeRigFile(t, filepath.Join(req.RunDir, "initial-head.json"), struct {
 		Commit string `json:"commit"`
 		Head   string `json:"head"`
@@ -292,13 +292,13 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, na
 	// plugin's handoff_complete reads the head fails, and the completion never leaves the pane.
 	o.paneLegion = local.legion
 	buildRuntime := o.runtime
-	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source,
+	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
 		if err := rigPaneGH(proof.cfg.StateDir, req.RunDir); err != nil {
 			return nil, err
 		}
 		local.conns, local.stream = listener, address
-		return buildRuntime(ctx, listener, address, apps, repository, st, cached)
+		return buildRuntime(ctx, listener, address, apps, roleApps, repository, st, cached)
 	}
 	r.start(o, handed.createdIssue, handed.PrimaryArtifactID)
 	return l

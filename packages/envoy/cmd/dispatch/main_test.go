@@ -42,13 +42,14 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -59,6 +60,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -961,7 +963,7 @@ func TestResolveBootConfigRequiresBothOIDCVariables(t *testing.T) {
 	}
 
 	boot, err := resolveBootConfig(env(nil))
-	if err != nil || boot.OIDCIssuer != "" || boot.OIDCAudience != "" {
+	if err != nil || boot.OIDCIssuers != nil || boot.OIDCAudience != "" {
 		t.Fatalf("unset: boot=%#v err=%v", boot, err)
 	}
 
@@ -979,7 +981,7 @@ func TestResolveBootConfigRequiresBothOIDCVariables(t *testing.T) {
 		"DISPATCH_OIDC_ISSUER":   "https://oidc.example",
 		"DISPATCH_OIDC_AUDIENCE": "dispatch",
 	}))
-	if err != nil || boot.OIDCIssuer != "https://oidc.example" || boot.OIDCAudience != "dispatch" {
+	if err != nil || !slices.Equal(boot.OIDCIssuers, []oidc.NamedIssuer{{URL: "https://oidc.example"}}) || boot.OIDCAudience != "dispatch" {
 		t.Fatalf("both: boot=%#v err=%v", boot, err)
 	}
 }
@@ -1213,7 +1215,7 @@ func TestDispatchHandlerReportsEachIssuersDiscovery(t *testing.T) {
 	serviceTokenIssuer.PublishKey(t, "signing-key")
 	configured := issuers{
 		signIn:        oidc.NewCodeFlow(signInIssuer.URL(), "dispatch-client", "client-secret", "", oidc.WithWaitArm(testwait.BoundArm(t))),
-		serviceTokens: oidc.NewLazyVerifier(serviceTokenIssuer.URL(), "dispatch", oidc.WithWaitArm(testwait.BoundArm(t))),
+		serviceTokens: oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: serviceTokenIssuer.URL()}}, "dispatch", oidc.WithWaitArm(testwait.BoundArm(t))),
 	}
 	if status, health := probe(configured); status != http.StatusOK || health["ok"] != true || health["signin"] != false || health["service_tokens"] != false {
 		t.Fatalf("healthz before either issuer is discovered: %d %v, want 200 ok with signin and service_tokens false", status, health)
@@ -1956,27 +1958,36 @@ const memoryTestServeEnv = "DISPATCH_MEMORY_TEST_SERVE"
 // its tests measure processes' memory against a runner's 16 GB and were sized at that default.
 var dispatchTestParallelism = 8
 
+var twoBuildCLIDir string
+
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
-// test's Dispatch server. It sets the package's default -parallel (dispatchTestParallelism) before
-// parsing the command line, so an explicit -parallel still wins. It starts selected builds, and,
-// before running the tests, makes Open's template and the package's two filled templates, the boot
-// test's (issueSessionsBootTemplate) and restoreTemplate
-// (TestKeywordVersionsRestoreWritesEachWholeVectorBack), under storetest.MainEager, so no test pays
-// for them: made by that test's OpenFilled, restoreTemplate's write and fill of the short specs
-// would be in the test's own time. So making it here moves them out of that test, and saves no
-// work. Every run of the binary that runs the tests pays for it, 0.45 to 0.7 s in the pod, where
-// the write and the fill took about 0.35 s in the test's first leaf: the rest is the template's
-// copy of Open's and storetest's checks of it. That is paid by a run of other tests by name too,
-// such as the run of the rows whose bound is on time alone in CI's step "Test the rows whose bound
-// is on time, alone" (.github/workflows/ci-job-envoy-go.yaml). A copy run as the server makes
-// neither template: it runs main and exits before MainEager. Only TestMain makes a server of a copy
-// a test starts: without it, such a copy runs the tests, each of which starts copies that run them
-// again. dispatchCopy refuses to start a copy in such a process (dispatchCopyRefusal), and
-// TestACopyStartedAsTheServerRunsMain fails in such a build by name.
+// test's Dispatch server, or, run by the e2e harness with iapFixtureServeEnv set, is a Dispatch
+// process of the signed-IAP pair (iap_fixture_entry_test.go). It sets the package's default
+// -parallel (dispatchTestParallelism) before parsing the command line, so an explicit -parallel
+// still wins. It starts selected builds, and, before running the tests, makes Open's template and
+// the package's two filled templates, the boot test's (issueSessionsBootTemplate) and
+// restoreTemplate (TestKeywordVersionsRestoreWritesEachWholeVectorBack), under
+// storetest.MainEager, so no test pays for them: made by that test's OpenFilled, restoreTemplate's
+// write and fill of the short specs would be in the test's own time. So making it here moves them
+// out of that test, and saves no work. Every run of the binary that runs the tests pays for it,
+// 0.45 to 0.7 s in the pod, where the write and the fill took about 0.35 s in the test's first
+// leaf: the rest is the template's copy of Open's and storetest's checks of it. That is paid by a
+// run of other tests by name too, such as dispatch_alone_test's run of the rows whose bound is on
+// time, alone (BUILD.bazel). The tests run through mergewindowtest.Run, whose origin each
+// merge-window harness copies. A
+// copy run as the server makes neither template: it runs main and exits before MainEager. Only
+// TestMain makes a server of a copy a test starts: without it, such a copy runs the tests, each of
+// which starts copies that run them again. dispatchCopy refuses to start a copy in such a process
+// (dispatchCopyRefusal), and TestACopyStartedAsTheServerRunsMain and
+// TestACopyStartedAsTheIAPFixtureRunsTheRealEntry fail in such a build by name.
 func TestMain(m *testing.M) {
 	api.PanicOnMisnamedAbsentForTest()
 	if os.Getenv(memoryTestServeEnv) == "1" {
 		main()
+		os.Exit(0)
+	}
+	if os.Getenv(iapFixtureServeEnv) == "1" {
+		serveIAPFixture()
 		os.Exit(0)
 	}
 	if dispatchTestParallelism > 0 {
@@ -1987,11 +1998,19 @@ func TestMain(m *testing.M) {
 	flag.Parse()
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
-		code := storetest.MainEager(m, issueSessionsBootTemplate, restoreTemplate)
+		code := mergewindowtest.Run(func() int { return storetest.MainEager(m, issueSessionsBootTemplate, restoreTemplate) })
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {
 			if err := os.RemoveAll(dir); err != nil {
 				fmt.Fprintf(os.Stderr, "remove the newer build's overlay: %v\n", err)
+				if code == 0 {
+					code = 1
+				}
+			}
+		}
+		if twoBuildCLIDir != "" {
+			if err := os.RemoveAll(twoBuildCLIDir); err != nil {
+				fmt.Fprintf(os.Stderr, "remove the current CLI bundle: %v\n", err)
 				if code == 0 {
 					code = 1
 				}
@@ -2013,12 +2032,14 @@ func dispatchCopy(t *testing.T) string {
 }
 
 // dispatchCopyRefusal is why this process may start no copy of this test binary, nil when it may.
-// A process that has memoryTestServeEnv=1 was started as a Dispatch server, and TestMain runs such
-// a process as the server, so one that runs the tests runs in a build without TestMain, and a copy
-// started there would run the tests again.
+// A process that has memoryTestServeEnv=1 or iapFixtureServeEnv=1 was started as a Dispatch
+// server, and TestMain runs such a process as the server, so one that runs the tests runs in a
+// build without TestMain, and a copy started there would run the tests again.
 func dispatchCopyRefusal() error {
-	if os.Getenv(memoryTestServeEnv) == "1" {
-		return fmt.Errorf("this process has %s=1, so a test started it as a Dispatch server, but it runs the tests: this build of the tests has no TestMain that runs the server, and a copy started here would run the tests again", memoryTestServeEnv)
+	for _, marker := range []string{memoryTestServeEnv, iapFixtureServeEnv} {
+		if os.Getenv(marker) == "1" {
+			return fmt.Errorf("this process has %s=1, so it was started as a Dispatch server, but it runs the tests: this build of the tests has no TestMain that runs the server, and a copy started here would run the tests again", marker)
+		}
 	}
 	return nil
 }
@@ -2029,12 +2050,17 @@ func dispatchCopyRefusal() error {
 func TestAProcessStartedAsTheServerStartsNoCopy(t *testing.T) {
 	// Not parallel: it sets environment variables for the whole process.
 	fixtureenv.Unset(t, memoryTestServeEnv)
+	fixtureenv.Unset(t, iapFixtureServeEnv)
 	if err := dispatchCopyRefusal(); err != nil {
-		t.Fatalf("with %s unset: %v, want no refusal", memoryTestServeEnv, err)
+		t.Fatalf("with %s and %s unset: %v, want no refusal", memoryTestServeEnv, iapFixtureServeEnv, err)
 	}
-	t.Setenv(memoryTestServeEnv, "1")
-	if err := dispatchCopyRefusal(); err == nil || !strings.Contains(err.Error(), memoryTestServeEnv+"=1") {
-		t.Fatalf("with %s=1: %v, want a refusal that names it", memoryTestServeEnv, err)
+	for _, marker := range []string{memoryTestServeEnv, iapFixtureServeEnv} {
+		t.Run(marker, func(t *testing.T) {
+			t.Setenv(marker, "1")
+			if err := dispatchCopyRefusal(); err == nil || !strings.Contains(err.Error(), marker+"=1") {
+				t.Fatalf("with %s=1: %v, want a refusal that names it", marker, err)
+			}
+		})
 	}
 }
 
@@ -2509,7 +2535,7 @@ func TestDevSignInRefusesAnAppJSONKeyWhateverTheBase(t *testing.T) {
 		t.Errorf("a key in app.json without the flag: %v, want accepted", err)
 	}
 
-	_, throwaway := githubapptest.Key(t)
+	_, throwaway := githubtest.Key(t)
 	app, source, err = loadAppCredentials(envGetter(map[string]string{
 		"DISPATCH_APP_CLIENT_ID": "Iv1.env",
 		"DISPATCH_APP_PEM_B64":   base64.StdEncoding.EncodeToString([]byte(throwaway)),
@@ -3146,9 +3172,9 @@ const quickProcessHeartbeat = time.Second
 // peer does not share the signing keys of the process, so the process waits for admission
 // (processes.Register: until a live window and a heartbeat after its first refusal, at
 // quickProcessHeartbeat's pace), serves nothing and exits 1. Its keyword fill starts only after
-// the registry admits it: the pause of the fill reads the answers reads that this process serves,
-// and a process that is not admitted serves none. So for the whole wait, and after the exit, the
-// fill has no hold, no row and no cursor, although 200 events wait for their rows.
+// the registry admits it: the fill's pause reads the answers reads that this process serves, and
+// a process that is not admitted serves none. So for the whole wait, and after the exit, the
+// keyword fill has no hold, no row and no cursor, although 200 events wait for their rows.
 func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -3175,28 +3201,25 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 	liveWindow := 3 * quickProcessHeartbeat
 	wait := liveWindow + quickProcessHeartbeat
 	// The test reads the database every 250 ms until the process exits, so it sees each moment of
-	// the wait in which a fill could take the hold and write.
-	stillRunning := observed.Add(wait + 30*time.Second)
-	for waiting := true; waiting; {
-		requireNoKeywordFillWrite(t, database, fmt.Sprintf("%v into the wait for admission", time.Since(observed).Round(time.Millisecond)))
+	// the wait in which a fill could take the hold and write; each read counts three tables, too
+	// costly to ask a hundred times a second.
+	testwait.UntilPolling(t, 250*time.Millisecond, "the refused process to exit after its first refusal", func() (withOutput[time.Duration], bool) {
+		since := time.Since(observed)
+		requireNoKeywordFillWrite(t, database, fmt.Sprintf("%v into the wait for admission", since.Round(time.Millisecond)))
+		exited := false
 		select {
 		case <-process.Exited:
-			waiting = false
-		case <-time.After(250 * time.Millisecond):
-			if time.Now().After(stillRunning) {
-				t.Fatalf("the refused process still runs %v after the test read its first refusal:\n%s", time.Since(observed).Round(time.Millisecond), process.Output.String())
-			}
+			exited = true
+		default:
 		}
-	}
+		return readWith(since, process.Output), exited
+	})
 	gaveUpLine := []string{`msg="dispatch: register this server process"`, "signing key set does not match a live server process"}
 	if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.logged(gaveUpLine...) {
 		t.Fatalf("the refused process exited %d; want 1, with the refusal of the registry logged:\n%s", code, process.Output.String())
 	}
-	// How long the process waited, by its own clock: the moment it logged its first refusal and
-	// the moment it logged the refusal it gave up on. The test's own reads of the output are a
-	// hang guard above and no part of this reading, since a loaded runner stretches them either
-	// way: late, a whole wait would read as a short one, and a stalled read would let an exit
-	// after one heartbeat read as a whole wait.
+	// Measure the admission wait by the process's own log timestamps. The test's observations
+	// above are no part of it: a loaded runner can stretch them either way.
 	gaveUpAt := process.loggedAt(t, gaveUpLine...)
 	if waited := gaveUpAt.Sub(process.loggedAt(t, registryRefusalLine)); waited < liveWindow {
 		t.Fatalf("the refused process gave up %v after its first refusal; the wait is a live window and a heartbeat, %v, and the test needs at least the window, %v:\n%s",
@@ -3426,25 +3449,19 @@ var quickSearchFillEnv = map[string]string{
 // admits it, and still no backend waits for the lock. Every read here, the process's included,
 // runs at quickSearchFill's lock and statement timeouts. The client's deadline of each read here
 // is on a fake clock the row never moves, and the process's is staged past the run
-// (DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT), so only Postgres's own timeout can end a read.
+// (DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT), so only Postgres's own timeout can end a read. How
+// soon the read ends at a deployment's bounds is a service level, which
+// TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock holds in benchtime's timing lane.
 func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	ctx := context.Background()
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("open the transaction that holds the lock: %v", err)
-	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if _, err := holder.Exec(ctx, `lock table public.search_text_versions_fill in access exclusive mode`); err != nil {
-		t.Fatalf("lock search_text_versions_fill: %v", err)
-	}
+	lockKeywordFillCursorTable(t, database)
 	const fields = `search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error=ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)`
 
-	if got := deferralFields(searchFillTableRows(testwait.Context(t), database.Pool, clocktest.New(time.Now()), quickSearchFill)); got != fields {
+	if got := deferralFields(searchFillTableRows(testwait.Context(t), database.Pool, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)), quickSearchFill)); got != fields {
 		t.Errorf("under the lock, the deferral's fields are\n  %s\nwant\n  %s", got, fields)
 	}
-	requireTheServerEndsTheRead(t, database, "search_text_versions_fill", "55P03", "lock timeout", quickSearchFill)
+	requireTheServerEndsTheRead(t, benchtime.EveryRun, database, "search_text_versions_fill", "55P03", "lock timeout", quickSearchFill)
 	requireNoKeywordFillCursorLockWait(t, database, "after the reads returned")
 
 	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: quickSearchFillEnv})
@@ -3467,24 +3484,18 @@ func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testin
 // admits it. Every read here, the process's included, runs at quickSearchFill's lock and statement
 // timeouts. The client's deadline of each read here is on a fake clock the row never moves, and
 // the process's is staged past the run (DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT), so only
-// Postgres's own timeout can end a read.
+// Postgres's own timeout can end a read. How soon the read ends at a deployment's bounds is a
+// service level, which TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock holds in
+// benchtime's timing lane.
 func TestASlowKeywordFillTableReadEndsAtTheServerAndTheBootGoesOn(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	ctx := context.Background()
-	for _, statement := range []string{
-		`drop table public.search_text_versions_fill`,
-		`create view public.search_text_versions_fill as select 1 as id from pg_sleep(30)`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
+	slowKeywordFillCursorTable(t, database)
 	const fields = `search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error=ERROR: canceling statement due to statement timeout (SQLSTATE 57014)`
-	if got := deferralFields(searchFillTableRows(testwait.Context(t), database.Pool, clocktest.New(time.Now()), quickSearchFill)); got != fields {
+	if got := deferralFields(searchFillTableRows(testwait.Context(t), database.Pool, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)), quickSearchFill)); got != fields {
 		t.Errorf("with a read that runs on, the deferral's fields are\n  %s\nwant\n  %s", got, fields)
 	}
-	requireTheServerEndsTheRead(t, database, "search_text_versions_fill", "57014", "statement timeout", quickSearchFill)
+	requireTheServerEndsTheRead(t, benchtime.EveryRun, database, "search_text_versions_fill", "57014", "statement timeout", quickSearchFill)
 
 	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: quickSearchFillEnv})
 	process.waitHealthy(t)
@@ -3495,20 +3506,98 @@ func TestASlowKeywordFillTableReadEndsAtTheServerAndTheBootGoesOn(t *testing.T) 
 	}
 }
 
+// TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock is the two rows above in
+// benchtime's timing lane (benchtime.TimedRow), at a deployment's bounds (searchFillBounds(0): a
+// 5 s lock timeout, a 6 s statement timeout and a 10 s client deadline) and with the client's
+// deadline on the real clock a deployment arms: a read Postgres ends on its own lock timeout, and
+// one it ends on its statement timeout, each ends before the client's deadline on the machine's
+// clock. Those rows hold that Postgres ends each read on its own timeout, at quickSearchFill's
+// bounds and with the client's deadline on a fake clock; this one holds how soon, at a
+// deployment's. Each reading is the machine's load as much as the read's work, so CI never runs
+// this row.
+func TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock(t *testing.T) {
+	// Not parallel: it holds each read's time on the machine's clock to the client's deadline, which
+	// the load of the package's parallel tests could push past.
+	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), keywordFillTableReadsAtADeploymentsBounds)
+}
+
+// keywordFillTableReadsAtADeploymentsBounds is the timed twin's scene: the locked and the slow
+// cursor table of the two rows above, each read once by requireTheServerEndsTheRead at a
+// deployment's bounds; lane says whether the read's time is held to the client's deadline.
+func keywordFillTableReadsAtADeploymentsBounds(t *testing.T, lane benchtime.Lane) {
+	for _, row := range []struct {
+		name, code, timeout string
+		prepare             func(t *testing.T, database *store.Store)
+	}{
+		{"a locked cursor table", "55P03", "lock timeout", lockKeywordFillCursorTable},
+		{"a cursor table read that runs on", "57014", "statement timeout", slowKeywordFillCursorTable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			row.prepare(t, database)
+			requireTheServerEndsTheRead(t, lane, database, "search_text_versions_fill", row.code, row.timeout, searchFillBounds(0))
+		})
+	}
+}
+
+// lockKeywordFillCursorTable holds ACCESS EXCLUSIVE on search_text_versions_fill in a transaction
+// another connection keeps open until the test ends, so every read of the cursor's table waits
+// for the lock.
+func lockKeywordFillCursorTable(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("open the transaction that holds the lock: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, `lock table public.search_text_versions_fill in access exclusive mode`); err != nil {
+		t.Fatalf("lock search_text_versions_fill: %v", err)
+	}
+}
+
+// slowKeywordFillCursorTable replaces search_text_versions_fill with a view whose select sleeps
+// 30 s, past the client's deadline of each read the test makes itself (quickSearchFill's or a
+// deployment's), so a read of the cursor's table runs on with no lock to wait for.
+func slowKeywordFillCursorTable(t *testing.T, database *store.Store) {
+	t.Helper()
+	for _, statement := range []string{
+		`drop table public.search_text_versions_fill`,
+		`create view public.search_text_versions_fill as select 1 as id from pg_sleep(30)`,
+	} {
+		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+}
+
 // requireTheServerEndsTheRead reads table alone at bounds, as searchFillTableRows reads each table,
 // on a store of the database's own that traces the read (readBounds), and fails the test unless
-// Postgres itself ends the read. The client's deadline is on a fake clock the row never moves, so
-// nothing but the server or the shared wait's end (testwait.Context) can end the read here; two
-// facts say that the server's bound comes first wherever the client's deadline runs. The setting of
-// that timeout (lock_timeout, statement_timeout) the read runs under, read in the read's own session
-// as the read begins, is set and shorter than bounds' client deadline. And the read ends with an
-// error of the SQLSTATE code whose message cancels the statement due to that timeout (lock timeout,
+// Postgres itself ends the read. On every run (benchtime.EveryRun) the read is not timed and the
+// client's deadline is on a fake clock the row never moves, so nothing but the server or the
+// shared wait's end (testwait.Context) can end the read here; two facts say that the server's
+// bound comes first wherever the client's deadline runs. The setting of that timeout
+// (lock_timeout, statement_timeout) the read runs under, read in the read's own session as the
+// read begins, is set and shorter than bounds' client deadline. And the read ends with an error of
+// the SQLSTATE code whose message cancels the statement due to that timeout (lock timeout,
 // statement timeout): a cancel from the client is one Postgres reports as due to user request, or
-// the context's own error, and fails it.
-func requireTheServerEndsTheRead(t *testing.T, database *store.Store, table, code, timeout string, bounds searchFillReadBounds) {
+// the context's own error, and fails it. On the clock (benchtime.OnTheClock) the client's deadline
+// is the real clock a deployment arms (clock.Real), and the read is timed and held to ending
+// before that deadline.
+func requireTheServerEndsTheRead(t *testing.T, lane benchtime.Lane, database *store.Store, table, code, timeout string, bounds searchFillReadBounds) {
 	t.Helper()
 	traced := &readBounds{read: "select exists(select 1 from public." + table + ")", setting: strings.ReplaceAll(timeout, " ", "_")}
-	_, err := searchFillTableHoldsRow(testwait.Context(t), storetest.TracedStore(t, database, traced).Pool, clocktest.New(time.Now()), table, bounds)
+	var deadline bootClock = clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	var started time.Time
+	if lane == benchtime.OnTheClock {
+		deadline = clock.Real()
+		started = time.Now()
+	}
+	_, err := searchFillTableHoldsRow(testwait.Context(t), storetest.TracedStore(t, database, traced).Pool, deadline, table, bounds)
+	var took time.Duration
+	if lane == benchtime.OnTheClock {
+		took = time.Since(started)
+	}
 	switch {
 	case !traced.seen:
 		t.Errorf("the read of %s never sent %q; want the read searchFillTableHoldsRow sends", table, traced.read)
@@ -3521,6 +3610,12 @@ func requireTheServerEndsTheRead(t *testing.T, database *store.Store, table, cod
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != code || !strings.Contains(pgErr.Message, "due to "+timeout) {
 		t.Errorf("the read of %s ended with %v; want Postgres's own error %s, canceling the statement due to %s", table, err, code, timeout)
+	}
+	if lane == benchtime.OnTheClock {
+		t.Logf("the read of %s ended after %v under a %s of %q", table, took.Round(time.Millisecond), traced.setting, traced.value)
+		if took >= bounds.client {
+			t.Errorf("the read of %s took %v; want less than the client's deadline, %v", table, took.Round(time.Millisecond), bounds.client)
+		}
 	}
 }
 

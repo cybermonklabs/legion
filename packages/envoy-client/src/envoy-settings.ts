@@ -215,6 +215,13 @@ export interface EnabledEnvoySettings {
    * One field, so no caller can present half of it.
    */
   readonly credential: RequestCredential | undefined;
+  /**
+   * Why `credential` is undefined, where it is: no bearer is set and this machine has no broker
+   * route (`brokerRouteConfigured`), as a log line ends with it. undefined where a credential is
+   * presented. A listener that asks for no credential answers either way, so a client hands this
+   * on (`EnvoyClientConfig.noCredential`) to say why its requests carry none.
+   */
+  readonly noCredential?: string | undefined;
   /** Inbound messages, which arrive over NATS, or through the listener's relay socket where
    * `ENVOY_INBOUND` or `envoy.inbound` says `listener`. Off with `NO_NATS_SERVER` when nothing
    * names a NATS server, with the refusal when the seed for the named ones could not be read or
@@ -605,6 +612,10 @@ export async function envoySettings(
     enabled: true,
     url: withoutTrailingSlashes(url),
     credential,
+    noCredential:
+      noBrokerRoute === ""
+        ? undefined
+        : `ENVOY_TOKEN, ENVOY_TOKEN_FILE and envoy.token name no bearer, and ${noBrokerRoute}`,
     inbound,
     heartbeatMs,
     tmuxPlaceCacheMs,

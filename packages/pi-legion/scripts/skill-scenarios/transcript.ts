@@ -1,5 +1,7 @@
-// The Oh My Pi session transcript shapes score.ts and seed.ts both read, so a run's own JSONL has
-// one parser and one notion of what a tool result says, never two that can drift.
+// The Oh My Pi session transcript shapes every reader of one takes: score.ts and seed.ts read a
+// run's own JSONL, and the stage (rebuild.ts readTask, catch-up-capture.ts sessionMarks) a case's
+// session up to its time. So a transcript has one parser, one walk of its entries up to a cut and
+// one notion of what a tool result or an entry's text says, never two that can drift.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
@@ -91,6 +93,54 @@ export function parsedSession(full: string): SessionEntry[] {
 export function session(runDir: string): SessionEntry[] {
   const full = sessionFile(runDir);
   return full === undefined ? [] : parsedSession(full);
+}
+
+/** An entry of a session's transcript with its time: as the entry writes it, and in nanoseconds
+ * since the epoch. */
+export type TimedEntry = { entry: SessionEntry; at: string; instant: bigint };
+
+/**
+ * Each entry of `transcript`, a session's transcript one line at a time as it arrives, that the
+ * session wrote at or before `cut`, nanoseconds since the epoch, with its time: every line held to
+ * SessionEntry, which throws on a line that is no entry; an entry that names no time passed over;
+ * and each entry after `cut` passed over, so its reader sees the session as it stood at a case's
+ * time. `instant` reads an entry's time in nanoseconds, and throws, in its caller's words, on one
+ * that is no RFC 3339 time: its caller gives it (production-dispatch.ts parseInstant), since this
+ * module, which every reader of a run's transcript loads, loads no reader of Dispatch's times.
+ */
+export async function* entriesUpTo(
+  transcript: AsyncIterable<string>,
+  cut: bigint,
+  instant: (time: string) => bigint
+): AsyncGenerator<TimedEntry> {
+  for await (const line of transcript) {
+    if (!line.trim()) continue;
+    const entry = SessionEntry.parse(JSON.parse(line));
+    if (entry.timestamp === undefined) continue;
+    const nanos = instant(entry.timestamp);
+    if (nanos > cut) continue;
+    yield { entry, at: entry.timestamp, instant: nanos };
+  }
+}
+
+/** The content of a session entry whose text a reader takes (a task message's, a patch of it, an
+ * Envoy card's): a string, or parts, each with its kind and, for a text part, its text. */
+export const TextContent = z.union([
+  z.string(),
+  z.array(z.looseObject({ type: z.string(), text: z.string().optional() })),
+]);
+export type TextContent = z.infer<typeof TextContent>;
+
+/** The text of `content`: a string as it is, or its parts' texts joined by line breaks; undefined
+ * where a part is no text part (`type: "text"` with its `text`), whose text it does not make up. */
+export function contentText(content: TextContent): string | undefined {
+  if (typeof content === "string") return content;
+  const texts: string[] = [];
+  for (const part of content) {
+    if (part.type !== "text" || part.text === undefined) return undefined;
+    texts.push(part.text);
+  }
+  return texts.join("\n");
 }
 
 /** The run's subagent transcripts. Some scorers also use descendants of those subagents. */

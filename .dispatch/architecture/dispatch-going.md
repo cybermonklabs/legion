@@ -4,7 +4,7 @@ parent: dispatch-server
 depends_on: [dispatch-issues, dispatch-documents, dispatch-search]
 paths:
   - packages/envoy/going
-  - packages/envoy/internal/contracts/dispatch_tool*.go
+  - packages/envoy/internal/dispatch/toolspec
   - packages/envoy/dispatchwire/going
   - packages/envoy/dispatchwire/events/going.go
 ---

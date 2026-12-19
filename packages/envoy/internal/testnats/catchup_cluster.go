@@ -16,6 +16,14 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
+// notificationsStream is bus.Stream, which testnats cannot import: the bus package's own tests
+// import testnats.
+const notificationsStream = "ENVOY_NOTIFICATIONS"
+
+// catchupSendSubjects are the direct subjects of every session, which the store account exports
+// to the session account for its sends.
+const catchupSendSubjects = "notifications.agent.>"
+
 // The two accounts of a catch-up cluster (StartCatchupCluster), as the native path lays a hub out:
 // a session reaches the store account only through what that account exports, so a reply a
 // session aims at a store's subject lands in the session account, where no store is.
@@ -106,8 +114,7 @@ type CatchupCluster struct {
 	// JetStream's answers and under notifications.: a stored read's event-driven wait subscribes the
 	// one subject it reads, never a wildcard, so a publish there tells it to read the store again.
 	Storage CatchupUser
-	// Operator may publish and subscribe to anything: the one store-account user that may
-	// subscribe to catchupImportReplies or >.
+	// Operator may publish and subscribe to anything.
 	Operator CatchupUser
 	// Writer is the test's writer of stored state: it publishes into every store, ENVOY_NOTIFICATIONS
 	// and ENVOY_MAILBOXES under notifications., the queue subjects and the KV subjects, and to
@@ -130,13 +137,15 @@ type CatchupCluster struct {
 //     only ask JetStream for the account's information. No user of it but the operator, and a
 //     store user whose grant names them, may subscribe to catchupImportReplies or >. It exports
 //     each subject of listenerwire.CatchupSessionExports as a service whose response threshold is
-//     config.ResponseThreshold, and the live subjects (native.SessionLivePrefix) as a stream.
+//     config.ResponseThreshold, the sessions' direct subjects (catchupSendSubjects) as a service,
+//     and the live subjects (native.SessionLivePrefix) as a stream.
 //   - CatchupSessionAccount, with JetStream disabled, holds one session user for each of
 //     config.SessionIDs, which publishes only its own requests under each export
-//     (envoy.catchup.v1.*.session.<sid>.>) and subscribes only to its own live subjects and its own
+//     (envoy.catchup.v1.*.session.<sid>.>) and its own direct subjects
+//     (notifications.agent.*.<sid>), and subscribes only to its own live subjects and its own
 //     reply prefixes (native.SessionLivePrefix and native.SessionInboxPrefix, then <sid>.>). It
-//     imports each export as a same-name wildcard service import, its local subject (to) the
-//     export's own, and the live subjects as a stream.
+//     imports each service export as a same-name wildcard service import, its local subject (to)
+//     the export's own, and the live subjects as a stream.
 //
 // Each user authenticates with an nkey of its own. A test opens a connection as any of them with
 // Connect, or with the user's Options.
@@ -249,6 +258,10 @@ func (c *CatchupCluster) authorization(t testing.TB, config CatchupClusterConfig
 	}
 	exports = append(exports, fmt.Sprintf("{ stream: %q }", live))
 	imports = append(imports, fmt.Sprintf("{ stream: { account: %q, subject: %q } }", CatchupStoreAccount, live))
+	// Sends: a session stores on its own direct subjects through this service import, and the
+	// stream's answer comes back across it, as the parent design's two-account layout has it.
+	exports = append(exports, fmt.Sprintf("{ service: %q }", catchupSendSubjects))
+	imports = append(imports, fmt.Sprintf("{ service: { account: %q, subject: %q }, to: %q }", CatchupStoreAccount, catchupSendSubjects, catchupSendSubjects))
 
 	_, ready := User(t)
 	store := []string{
@@ -259,19 +272,23 @@ func (c *CatchupCluster) authorization(t testing.TB, config CatchupClusterConfig
 			[]string{
 				live,
 				topology.CatchupRequestsSubjects,
-				// The acknowledgements of the queue's durable, in nats-server's subject form
-				// $JS.ACK.<stream>.<consumer>.… and in the form its ack format v2 feature flag turns
-				// on (FeatureFlagJsAckFormatV2, server/consumer.go in v2.15.1), which puts the domain
-				// and the account's hash first.
+				// The acknowledgements of the queue's durable and of catchup-retirements, each in
+				// nats-server's subject form $JS.ACK.<stream>.<consumer>.… and in the form its ack
+				// format v2 feature flag turns on (FeatureFlagJsAckFormatV2, server/consumer.go in
+				// v2.15.1), which puts the domain and the account's hash first.
 				"$JS.ACK." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable + ".>",
 				"$JS.ACK.*.*." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable + ".>",
+				"$JS.ACK." + notificationsStream + "." + topology.CatchupRetirementsDurable + ".>",
+				"$JS.ACK.*.*." + notificationsStream + "." + topology.CatchupRetirementsDurable + ".>",
 				native.ContextPrefix + ">",
 				native.DeadLetterPrefix + ">",
 				// The dead-letter notice goes to the sender's direct subject,
 				// notifications.agent.<project>.<sender sid>.
 				contracts.AgentSubject("*", "*"),
 				"$JS.API.>",
-				"$KV.>",
+				"$KV." + native.PositionsBucket + "." + native.PredecessorProgressKeyToken + ".*",
+				"$KV." + topology.SenderBudgetBucket + ".*",
+				"$KV." + native.ContextRecordsBucket + ".>",
 			},
 			[]string{jetStreamInboxes, "notifications.>"}),
 		fmt.Sprintf("{ nkey: %q }", c.Operator.Public),
@@ -293,10 +310,11 @@ func (c *CatchupCluster) authorization(t testing.TB, config CatchupClusterConfig
 	}
 	var sessions []string
 	for _, sid := range config.SessionIDs {
-		publish := make([]string, len(sessionRequests))
+		publish := make([]string, len(sessionRequests), len(sessionRequests)+1)
 		for i, under := range sessionRequests {
 			publish[i] = under + sid + ".>"
 		}
+		publish = append(publish, contracts.AgentSubject("*", sid))
 		sessions = append(sessions, userEntry(c.sessions[sid].Public, publish,
 			[]string{native.SessionLivePrefix + sid + ".>", native.SessionInboxPrefix + sid + ".>"}))
 	}

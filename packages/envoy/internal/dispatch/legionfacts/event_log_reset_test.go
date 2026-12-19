@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// TestAPassAfterTheEventLogIsResetReadsTheEventsTheNewLogWrites: e2e/seed.ts resets the event log
+// TestAPassAfterTheEventLogIsResetReadsTheEventsTheNewLogWrites: e2e/reset.ts resets the event log
 // between browser scenarios: it deletes the log's rows with the facts' own tables, cursors among
 // them, and starts the log's ids again at 1. The shared horizon still holds the old log's H then,
 // since it only grows until a reader forgets it (events.Horizon.Reset), and the relay forgets it
@@ -27,7 +27,7 @@ func TestAPassAfterTheEventLogIsResetReadsTheEventsTheNewLogWrites(t *testing.T)
 	}
 	oldPairs := run.pairsBeforeTheReset(t)
 
-	run.exec(t, "reset the event log as e2e/seed.ts does", `
+	run.exec(t, "reset the event log as e2e/reset.ts does", `
 		delete from events;
 		delete from session_titles;
 		delete from issue_sessions;

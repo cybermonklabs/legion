@@ -161,7 +161,8 @@ func StandInState(ctx context.Context, pool *store.Pool, project string, cards i
 }
 
 // StandIn is the stand-in's handler: GET /legion/v1/state, whatever its query, answers state's
-// JSON, as the daemon's route does, with no credential asked; every other request is 404.
+// JSON, as the daemon's route does, but asks no credential, where the daemon's route admits only a
+// credential of that daemon; every other request is 404.
 func StandIn(state legion.State) (http.Handler, error) {
 	body, err := json.Marshal(state)
 	if err != nil {

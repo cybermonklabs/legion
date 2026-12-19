@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Shared document websocket contracts name the rebuilt-document close reason and the stateless
+  update-refusal message. Its payload lists each refused Yjs client once at its smallest refused
+  clock. The 4413 contract limits the server's refusal to nodes, marks and attributes that the
+  Proof schema never admits at their place, including node-depth and decoded attribute-value
+  nesting bounds. It excludes deletions, child count and order rules, missing predecessors and
+  values the decoder could not decode; a later refusal of a parked part closes no page.
+time: 2026-12-09T05:14:47Z
+custom:
+    Issue: document-update-refusal-contracts

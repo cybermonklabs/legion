@@ -1,0 +1,208 @@
+package githubapi
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/githubtest"
+)
+
+const (
+	upstreamPull = "repos/acme/web/pulls/7"
+	keptPull     = `{"title":"Kept pull request"}`
+	keptETag     = `"pull-7"`
+)
+
+// proxyReadSequence scripts GitHub's repo read, independently of installation and token calls.
+// The private cache's clock measures age without sleeping or moving the client's token clock.
+func proxyReadSequence(t *testing.T, statuses ...int) (func() *httptest.ResponseRecorder, *time.Time) {
+	t.Helper()
+	client, fake := newProxyRig(t)
+	now := time.Now()
+	cache := clockedCache(&now)
+	var calls atomic.Int32
+	fake.read = func(w http.ResponseWriter, r *http.Request) {
+		index := int(calls.Add(1)) - 1
+		if index >= len(statuses) {
+			t.Errorf("unexpected GitHub read %d", index+1)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		switch status := statuses[index]; status {
+		case http.StatusOK:
+			w.Header().Set("ETag", keptETag)
+			answering(keptPull)(w, r)
+		case http.StatusNotModified:
+			if got := r.Header.Get("If-None-Match"); got != keptETag {
+				t.Errorf("If-None-Match = %q, want %q", got, keptETag)
+			}
+			w.WriteHeader(status)
+		case http.StatusForbidden:
+			githubtest.WriteSecondaryLimit(w, "47")
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = fmt.Fprintf(w, `{"message":%q}`, http.StatusText(status))
+		}
+	}
+	return func() *httptest.ResponseRecorder { return cacheRequest(client, cache, upstreamPull) }, &now
+}
+
+func wantProxyError(t *testing.T, got *httptest.ResponseRecorder, status int, code string) {
+	t.Helper()
+	if got.Code != status || errorCode(t, got) != code || got.Header().Get("Age") != "" {
+		t.Errorf("status %d body %s Age %q, want %d %s without Age", got.Code, got.Body.String(), got.Header().Get("Age"), status, code)
+	}
+}
+
+func wantPull(t *testing.T, got *httptest.ResponseRecorder) {
+	t.Helper()
+	if got.Code != http.StatusOK || got.Body.String() != keptPull || got.Header().Get("Age") != "" || got.Header().Get("Content-Type") != "application/json; charset=utf-8" {
+		t.Errorf("status %d body %s headers %v, want GitHub's 200 JSON answer without Age", got.Code, got.Body.String(), got.Header())
+	}
+}
+
+func TestARepositoryWithNoInstallationIsA404GitHubAppNotInstalled(t *testing.T) {
+	client, _ := newProxyRig(t)
+	got := cacheRequest(client, newResponseCache(), "repos/acme/elsewhere/pulls/7")
+	wantProxyError(t, got, http.StatusNotFound, "GITHUB_APP_NOT_INSTALLED")
+}
+
+func TestAnAppWithNoKeyIsStillA503GitHubTokenUnavailable(t *testing.T) {
+	wantProxyError(t, cacheRequest(nil, newResponseCache(), upstreamPull), http.StatusServiceUnavailable, "GITHUB_TOKEN_UNAVAILABLE")
+}
+
+func TestGitHubsOwn404ForAMissingPullRequestPassesThroughWithNoNotInstalledCode(t *testing.T) {
+	read, _ := proxyReadSequence(t, http.StatusNotFound)
+	got := read()
+	if got.Code != http.StatusNotFound || got.Body.String() != `{"message":"Not Found"}` || got.Header().Get("Content-Type") != "application/json" {
+		t.Errorf("status %d body %s headers %v, want GitHub's own 404 unchanged", got.Code, got.Body.String(), got.Header())
+	}
+}
+
+// A GitHub 5xx is a 502 that names GitHub's status even when the cache holds an answer of the
+// read: the proxy serves no kept answer in GitHub's place.
+func TestAGitHub5xxIsA502EvenWithAnAnswerKept(t *testing.T) {
+	read, now := proxyReadSequence(t, http.StatusOK, http.StatusBadGateway)
+	wantPull(t, read())
+	*now = now.Add(time.Minute)
+	got := read()
+	wantProxyError(t, got, http.StatusBadGateway, "GITHUB_UPSTREAM")
+	if _, message := errorBody(t, got); message != "GitHub answered 502" {
+		t.Errorf("error %q, want GitHub answered 502", message)
+	}
+}
+
+// A GitHub rate limit is a 503 with GitHub's Retry-After even when the cache holds an answer of
+// the read.
+func TestARateLimitIsA503EvenWithAnAnswerKept(t *testing.T) {
+	read, now := proxyReadSequence(t, http.StatusOK, http.StatusForbidden)
+	wantPull(t, read())
+	*now = now.Add(time.Minute)
+	got := read()
+	wantProxyError(t, got, http.StatusServiceUnavailable, "GITHUB_RATE_LIMITED")
+	if retry := got.Header().Get("Retry-After"); retry != "47" {
+		t.Errorf("Retry-After = %q, want 47", retry)
+	}
+}
+
+func TestAGitHub5xxWithNoKeptAnswerIsA502NamingGitHubsStatus(t *testing.T) {
+	read, _ := proxyReadSequence(t, http.StatusGatewayTimeout)
+	got := read()
+	wantProxyError(t, got, http.StatusBadGateway, "GITHUB_UPSTREAM")
+	if _, message := errorBody(t, got); message != "GitHub answered 504" {
+		t.Errorf("error %q, want GitHub answered 504", message)
+	}
+}
+
+// A GitHub 5xx whose body is past the read's bound still names its status, whether or not the
+// cache holds an answer of the read.
+func TestAGitHub5xxWhoseBodyExceedsTheBoundStillNamesItsStatus(t *testing.T) {
+	for _, kept := range []bool{false, true} {
+		t.Run(fmt.Sprintf("kept=%t", kept), func(t *testing.T) {
+			client, fake := newProxyRig(t)
+			now := time.Now()
+			cache := clockedCache(&now)
+			var calls atomic.Int32
+			fake.read = func(w http.ResponseWriter, r *http.Request) {
+				if kept && calls.Add(1) == 1 {
+					answering(keptPull)(w, r)
+					return
+				}
+				w.WriteHeader(http.StatusGatewayTimeout)
+				_, _ = fmt.Fprint(w, strings.Repeat("x", proxyResponseLimit+1))
+			}
+			if kept {
+				wantPull(t, cacheRequest(client, cache, upstreamPull))
+				now = now.Add(30 * time.Second)
+			}
+			logged := captureProxyLog(t)
+			got := cacheRequest(client, cache, upstreamPull)
+			wantProxyError(t, got, http.StatusBadGateway, "GITHUB_UPSTREAM")
+			if _, message := errorBody(t, got); message != "GitHub answered 504" {
+				t.Errorf("error %q, want GitHub answered 504", message)
+			}
+			warnings := logged.Lines("level=WARN")
+			if strings.Count(warnings, "\n") != 1 || !strings.Contains(warnings, "dispatch: GitHub proxy read failed") || !strings.Contains(warnings, "status=504") {
+				t.Errorf("WARN lines %q, want one read-failed line with GitHub's 504", warnings)
+			}
+		})
+	}
+}
+
+func TestARateLimitWithNoKeptAnswerStaysA503WithRetryAfter(t *testing.T) {
+	read, _ := proxyReadSequence(t, http.StatusForbidden)
+	got := read()
+	wantProxyError(t, got, http.StatusServiceUnavailable, "GITHUB_RATE_LIMITED")
+	if retry := got.Header().Get("Retry-After"); retry != "47" {
+		t.Errorf("Retry-After = %q, want 47", retry)
+	}
+}
+
+// A refusal removes the kept answer, as every answer but a 200 or a 304 does.
+func TestARefusalStillRemovesTheKeptAnswer(t *testing.T) {
+	read, now := proxyReadSequence(t, http.StatusOK, http.StatusNotFound, http.StatusGatewayTimeout)
+	wantPull(t, read())
+	*now = now.Add(30 * time.Second)
+	if got := read(); got.Code != http.StatusNotFound {
+		t.Errorf("status %d body %s, want GitHub's 404", got.Code, got.Body.String())
+	}
+	wantProxyError(t, read(), http.StatusBadGateway, "GITHUB_UPSTREAM")
+}
+
+// Each refusal of the proxy's own logs one WARN line that names the path.
+func TestEach5xxAndEachRateLimitLogsOneWarn(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  int
+		message string
+		fields  []string
+	}{
+		{"no app key", 0, "has no App key", nil},
+		{"upstream 5xx", 504, "read failed", []string{"status=504"}},
+		{"rate limit", 403, "answered a rate limit", []string{"limit="}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := func() *httptest.ResponseRecorder { return cacheRequest(nil, newResponseCache(), upstreamPull) }
+			if tc.status != 0 {
+				read, _ = proxyReadSequence(t, tc.status)
+			}
+			logged := captureProxyLog(t)
+			read()
+			warnings := logged.Lines("level=WARN")
+			if strings.Count(warnings, "\n") != 1 || !strings.Contains(warnings, `msg="dispatch: GitHub proxy `+tc.message+`"`) || !strings.Contains(warnings, "path=/"+upstreamPull) {
+				t.Errorf("WARN lines %q, want one %q with the path", warnings, tc.message)
+			}
+			for _, field := range tc.fields {
+				if !strings.Contains(warnings, field) {
+					t.Errorf("WARN lines %q, want %q", warnings, field)
+				}
+			}
+		})
+	}
+}

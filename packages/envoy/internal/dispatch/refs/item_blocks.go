@@ -1409,24 +1409,22 @@ func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, ori
 // why it has no row. TestTheLockTablePlacesEveryWriterTheCensusNames holds every census name to
 // one of the two.
 //
-// The other half is a census of names (TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus): it
-// finds every write of those rows in the module and reds unless the function making it is on a
-// list, so a `delete from comments` added tomorrow (dispatch://INFRA-1523) reds there before it
+// The other half is a census of names (the code-rule analyzer itemwriters): it finds every write
+// of those rows in the module and reports it unless the function making it is on a list, so a
+// `delete from comments` added tomorrow (dispatch://INFRA-1523) is reported before it
 // ships. It reads names and no lock - the lock named beside an entry is prose, and nothing
 // compares it with the code - so a writer that stopped taking its lock is still named and the
 // census stays green for it, which is what the table above is for.
 // TestTheLockTablePlacesEveryWriterTheCensusNames keeps the two lists one: every name on the
 // census is a row of that table, or is in that table's gap map with why it has none.
 //
-// Nine of the census's names take no owner lock, in five exceptions, and cost this one nothing;
-// the lock table's gap map names the same nine. cmd/dispatch-seed's three item loaders fill a
+// Six of the census's names take no owner lock, in four exceptions, and cost this one nothing;
+// the lock table's gap map names the same six. cmd/dispatch-seed's three item loaders fill a
 // database before any server is started on it; api's writeBroadcast writes direct messages,
 // whose conversation is no owner (store.OwnerOf); docs' restoreWordings runs once at boot under
 // the copy locks alone (RestoreDecidedWordings) and refuses its restoration when the rows moved
-// under it; RebuildAll raises the owed markers of every comment, message and ask so the index
-// re-derives them, and writes no item row and no other column of a state row; and store's
-// collisions, nameWrite and urlWrite build the statements of the boot rename pass
-// (RewriteRenamedRepositories), whose tables hold stored repository fields and no item row.
+// under it; and RebuildAll raises the owed markers of every comment, message and ask so the index
+// re-derives them, and writes no item row and no other column of a state row.
 // Every other writer holds the owner this takes: those the lock table drives, the backfill among
 // them, by taking it themselves, and those its gap map names as running inside a caller's
 // transaction, through the lock that caller took.

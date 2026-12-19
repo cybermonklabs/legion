@@ -177,6 +177,49 @@ func TestDuplicateExtrasFailBeforeInspect(t *testing.T) {
 	}
 }
 
+// CI names its service images ghcr.io:443/… so that the runner pulls them with no login. That port
+// names the registry ghcr.io/… names, so the identity is the one the bare host gives, and every
+// test's key stays as it was; another port is another registry, and keys another identity.
+func TestReferenceIsKeyedWithoutAnExplicitHTTPSPort(t *testing.T) {
+	digest := "@sha256:" + strings.Repeat("b", 64)
+	identity := func(reference string) string {
+		t.Helper()
+		container := object(t, postgresInspect)
+		container["Config"].(map[string]any)["Image"] = reference
+		images, _, err := Services(map[string]any{"postgres": map[string]any{"id": "id"}}, func(string) (map[string]any, error) { return container, nil }, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := inputidentity.Identity(images)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	bare := identity("ghcr.io/cybermonklabs/legion/ci" + digest)
+	if got := identity("ghcr.io:443/cybermonklabs/legion/ci" + digest); got != bare {
+		t.Errorf("ghcr.io:443 keys %s, ghcr.io keys %s; want one identity", got, bare)
+	}
+	if got := identity("ghcr.io:5000/cybermonklabs/legion/ci" + digest); got == bare {
+		t.Errorf("ghcr.io:5000 keys the identity ghcr.io keys, %s; another port is another registry", got)
+	}
+}
+
+func TestCanonicalReference(t *testing.T) {
+	for reference, want := range map[string]string{
+		"ghcr.io:443/cybermonklabs/legion/ci@sha256:abc": "ghcr.io/cybermonklabs/legion/ci@sha256:abc",
+		"ghcr.io/cybermonklabs/legion/ci@sha256:abc":     "ghcr.io/cybermonklabs/legion/ci@sha256:abc",
+		"localhost:443/legion/ci:tag":                    "localhost/legion/ci:tag",
+		"ghcr.io:4430/cybermonklabs/legion/ci":           "ghcr.io:4430/cybermonklabs/legion/ci",
+		"postgres:443":                                   "postgres:443",
+		"library/postgres:443":                           "library/postgres:443",
+	} {
+		if got := canonicalReference(reference); got != want {
+			t.Errorf("canonicalReference(%q) = %q, want %q", reference, got, want)
+		}
+	}
+}
+
 func TestInspectFailureIsReturned(t *testing.T) {
 	failure := errors.New("inspect failed")
 	_, _, err := Services(map[string]any{"postgres": map[string]any{"id": "id"}}, func(string) (map[string]any, error) { return nil, failure }, nil, nil)

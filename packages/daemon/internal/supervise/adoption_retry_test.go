@@ -28,7 +28,7 @@ func newTurnReportHold(t *testing.T) *turnReportHold {
 	r.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return r.bot, nil }
 	turnEnd := r.clock.Now()
 	r.retryAt = turnEnd.Add(reportGrace)
-	r.deps.IssueBackgroundWork = func(context.Context, string) (AdoptionBackgroundHold, error) {
+	r.deps.IssueBackgroundWork = func(context.Context, AdoptionCopy) (AdoptionBackgroundHold, error) {
 		switch {
 		case r.running:
 			return AdoptionBackgroundHold{Holder: testToken, HolderGeneration: 1, Kinds: []string{"async-job"}, Since: turnEnd}, nil
@@ -96,6 +96,7 @@ func (r *turnReportHold) taskTimers() (kinds []TimerKind, graceSeq uint64) {
 // report that comes first, and the wake that sends the task, end the hold and its timer with it.
 // A report of work running has no deadline, so it holds the task with no timer, past the grace.
 func TestAPhaseTaskHeldForATurnsReportIsAdoptedAtTheGraceDeadlineWithNoSweep(t *testing.T) {
+	t.Parallel()
 	t.Run("the grace runs out", func(t *testing.T) {
 		r := newTurnReportHold(t)
 		_, graceSeq := r.taskTimers()

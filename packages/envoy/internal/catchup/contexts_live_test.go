@@ -155,16 +155,12 @@ func (c *contextClient) registerRequest(topics ...string) listenerwire.CatchupRe
 	return listenerwire.CatchupRegisterRequest{RequestID: newRequestID(), Change: newChangeID(), Scope: c.scope, Projects: c.projects, Topics: append([]string{}, topics...)}
 }
 
-// registerWith sends request and returns its answer, which must name its request id and, for a
-// result, a commit answer of its change.
-func (c *contextClient) registerWith(request listenerwire.CatchupRegisterRequest) listenerwire.CatchupRegisterAnswer {
+// registerWith sends request and returns its bare answer, which must name the request's change.
+func (c *contextClient) registerWith(request listenerwire.CatchupRegisterRequest) registrationReply {
 	c.t.Helper()
-	answer := ask[listenerwire.CatchupRegisterAnswer](c, listenerwire.CatchupVerbRegister, encode(c.t, request))
-	if answer.RequestID != request.RequestID {
-		c.t.Fatalf("the registration %s was answered for request %s", request.RequestID, answer.RequestID)
-	}
-	if answer.Result != nil && answer.Result.Commit.Change != request.Change {
-		c.t.Fatalf("the registration of change %s was answered the commit answer of change %s", request.Change, answer.Result.Commit.Change)
+	answer := askContext[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, encode(c.t, request))
+	if answer.Change != "" && answer.Change != request.Change {
+		c.t.Fatalf("the registration of change %s was answered for change %s", request.Change, answer.Change)
 	}
 	return answer
 }
@@ -177,7 +173,7 @@ func retryOf(request listenerwire.CatchupRegisterRequest) listenerwire.CatchupRe
 }
 
 // register registers the context accepting topics, and returns the answer.
-func (c *contextClient) register(topics ...string) listenerwire.CatchupRegisterAnswer {
+func (c *contextClient) register(topics ...string) registrationReply {
 	c.t.Helper()
 	return c.registerWith(c.registerRequest(topics...))
 }
@@ -189,7 +185,7 @@ func (c *contextClient) registered(topics ...string) listenerwire.CatchupRegiste
 }
 
 // admitted fails t unless answer is a registration's result, and returns it.
-func admitted(t *testing.T, what string, answer listenerwire.CatchupRegisterAnswer) listenerwire.CatchupRegisterResult {
+func admitted(t *testing.T, what string, answer registrationReply) listenerwire.CatchupRegisterResult {
 	t.Helper()
 	if answer.Result == nil {
 		raw, _ := json.Marshal(answer)
@@ -198,45 +194,40 @@ func admitted(t *testing.T, what string, answer listenerwire.CatchupRegisterAnsw
 	return *answer.Result
 }
 
-// changed fails c's test unless a change's answer, to the attempt requestID of the change change,
-// names that attempt and, for a result, a commit answer of that change.
-func (c *contextClient) changed(verb listenerwire.CatchupVerb, requestID, change, answeredID string, result *native.ContextCommitAnswer) {
+// changed fails c's test unless a bare answer to change names that change.
+func (c *contextClient) changed(verb listenerwire.CatchupVerb, change string, answer changeReply) {
 	c.t.Helper()
-	if answeredID != requestID {
-		c.t.Fatalf("the %s %s was answered for request %s", verb, requestID, answeredID)
-	}
-	if result != nil && result.Change != change {
-		c.t.Fatalf("the %s of change %s was answered the commit answer of change %s", verb, change, result.Change)
+	if answer.Change != "" && answer.Change != change {
+		c.t.Fatalf("the %s of change %s was answered for change %s", verb, change, answer.Change)
 	}
 }
 
-// followAs sends a follow of topics as the change change, under a fresh request id, and returns its
-// commit answer or its refusal.
-func (c *contextClient) followAs(change string, topics ...string) (*native.ContextCommitAnswer, *listenerwire.CatchupRefusal) {
+// followAs sends a follow of topics as the change change and returns its commit answer or refusal.
+func (c *contextClient) followAs(change string, topics ...string) (*native.ContextCommitAnswer, *native.ContextRefusal) {
 	c.t.Helper()
 	request := listenerwire.CatchupFollowRequest{RequestID: newRequestID(), Change: change, Topics: topics}
-	answer := ask[listenerwire.CatchupFollowAnswer](c, listenerwire.CatchupVerbFollow, encode(c.t, request))
-	c.changed(listenerwire.CatchupVerbFollow, request.RequestID, change, answer.RequestID, answer.Result)
+	answer := askContext[native.ContextCommitAnswer](c, listenerwire.CatchupVerbFollow, encode(c.t, request))
+	c.changed(listenerwire.CatchupVerbFollow, change, answer)
 	return answer.Result, answer.Refusal
 }
 
-// unfollowAs sends an unfollow of topics as the change change, under a fresh request id, and
-// returns its commit answer or its refusal.
-func (c *contextClient) unfollowAs(change string, topics ...string) (*native.ContextCommitAnswer, *listenerwire.CatchupRefusal) {
+// unfollowAs sends an unfollow of topics as the change change and returns its commit answer or
+// refusal.
+func (c *contextClient) unfollowAs(change string, topics ...string) (*native.ContextCommitAnswer, *native.ContextRefusal) {
 	c.t.Helper()
 	request := listenerwire.CatchupUnfollowRequest{RequestID: newRequestID(), Change: change, Topics: topics}
-	answer := ask[listenerwire.CatchupUnfollowAnswer](c, listenerwire.CatchupVerbUnfollow, encode(c.t, request))
-	c.changed(listenerwire.CatchupVerbUnfollow, request.RequestID, change, answer.RequestID, answer.Result)
+	answer := askContext[native.ContextCommitAnswer](c, listenerwire.CatchupVerbUnfollow, encode(c.t, request))
+	c.changed(listenerwire.CatchupVerbUnfollow, change, answer)
 	return answer.Result, answer.Refusal
 }
 
-// retireAs sends the context's retirement as the change change, under a fresh request id, and
-// returns its commit answer or its refusal.
-func (c *contextClient) retireAs(change string) (*native.ContextCommitAnswer, *listenerwire.CatchupRefusal) {
+// retireAs sends the context's retirement as the change change and returns its commit answer or
+// refusal.
+func (c *contextClient) retireAs(change string) (*native.ContextCommitAnswer, *native.ContextRefusal) {
 	c.t.Helper()
 	request := listenerwire.CatchupRetireRequest{RequestID: newRequestID(), Change: change}
-	answer := ask[listenerwire.CatchupRetireAnswer](c, listenerwire.CatchupVerbRetire, encode(c.t, request))
-	c.changed(listenerwire.CatchupVerbRetire, request.RequestID, change, answer.RequestID, answer.Result)
+	answer := askContext[native.ContextCommitAnswer](c, listenerwire.CatchupVerbRetire, encode(c.t, request))
+	c.changed(listenerwire.CatchupVerbRetire, change, answer)
 	return answer.Result, answer.Refusal
 }
 
@@ -248,7 +239,7 @@ type storedResult interface {
 
 // stored fails t unless an operation that stores one record answered a result, and returns the
 // record's sequence: a commit answer's seq, or a record result's record_seq.
-func stored[R storedResult](t *testing.T, what string, result *R, refusal *listenerwire.CatchupRefusal) uint64 {
+func stored[R storedResult](t *testing.T, what string, result *R, refusal any) uint64 {
 	t.Helper()
 	if result == nil {
 		raw, _ := json.Marshal(refusal)
@@ -309,37 +300,11 @@ func (c *contextClient) tailCheck() listenerwire.CatchupTailAnswer {
 	return answer
 }
 
-// storedRecord is one message of a context subject: its sequence, its record and its headers.
 type storedRecord struct {
-	seq    uint64
-	record listenerwire.CatchupContextRecord
-	header natsgo.Header
-}
-
-// records is every message the context subject of session sid's context ctx holds, in order, read
-// at the stream's leader, each decoded as a context record.
-func (r *rig) records(sid, ctx string) []storedRecord {
-	r.t.Helper()
-	subject, err := native.ContextSubject(sid, ctx)
-	if err != nil {
-		r.t.Fatalf("the context subject: %v", err)
-	}
-	var out []storedRecord
-	for next := uint64(1); ; {
-		msg, err := catchup.NextBySubject(testnats.Context(r.t), r.js, bus.Stream, subject, next)
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
-			return out
-		}
-		if err != nil {
-			r.t.Fatalf("read the records of %s from %d: %v", subject, next, err)
-		}
-		record, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextRecord](msg.Data)
-		if err != nil {
-			r.t.Fatalf("the message %d of %s is no context record: %v", msg.Sequence, subject, err)
-		}
-		out = append(out, storedRecord{seq: msg.Sequence, record: record, header: msg.Header})
-		next = msg.Sequence + 1
-	}
+	seq      uint64
+	revision uint64
+	record   listenerwire.CatchupContextHead
+	header   natsgo.Header
 }
 
 // records is every record of the context's subject.
@@ -404,76 +369,106 @@ func counter(t *testing.T, service *catchup.Service, name string) int64 {
 	return 0
 }
 
-// A context record holds the context's whole accepted state as it stands after its operation, on
-// the context's own subject, with no follow history: the registration its change, scope, projects,
-// topics, kept pair and registration_stream, the SHA-256 of ENVOY_NOTIFICATIONS' identity its record
-// landed under; a follow, an unfollow and the retirement their own change, the same scope, pair and
-// registration_stream, the whole topic set after the change, and the registration's sequence; and
-// none carries the fields of an owner's retirement or a transfer. Each change answers its commit
-// answer: its change id, its record's sequence, and the registration's sequence, registration_stream
-// and kept pair as watermark. So it is for a session id of native.NativeSessionIDMaxBytes, the
-// longest the contracts admit, on the rig's servers, which keep nats-server's default 4,096-byte
-// max_control_line: the session's request lines and subjects pass the server and the import, and
-// each record is stored on its context subject, none refused for its length.
 func TestAContextRecordHoldsTheWholeAcceptedState(t *testing.T) {
 	longest := strings.Repeat("s", native.NativeSessionIDMaxBytes)
 	r := newRig(t, rigConfig{sessions: []string{longest}})
-	r.start("a", 0, replicaConfig{})
+	a := r.start("a", 0, replicaConfig{})
 	for _, sid := range []string{rigSession, longest} {
 		t.Run(fmt.Sprintf("a session id of %d bytes", len(sid)), func(t *testing.T) {
 			r := r.on(t)
 			c := r.contextClient(1, sid, "person", catchuptest.CopyProject)
-			registration := c.registered(betaTopic, alphaTopic)
-			commitOf := func(what string, result *native.ContextCommitAnswer, refusal *listenerwire.CatchupRefusal) native.ContextCommitAnswer {
-				stored(t, what, result, refusal)
-				return *result
-			}
+			registered := c.registered(betaTopic, alphaTopic)
 			follow, refusal := c.followAs(newChangeID(), gammaTopic)
-			followed := commitOf("the follow", follow, refusal)
+			stored(t, "the follow", follow, refusal)
 			unfollow, refusal := c.unfollowAs(newChangeID(), alphaTopic)
-			unfollowed := commitOf("the unfollow", unfollow, refusal)
+			stored(t, "the unfollow", unfollow, refusal)
 			retirement, refusal := c.retireAs(newChangeID())
-			retired := commitOf("the retirement", retirement, refusal)
+			stored(t, "the retirement", retirement, refusal)
+			digests := func(topics ...string) []string {
+				t.Helper()
+				out := make([]string, 0, len(topics))
+				for _, topic := range topics {
+					digest, err := native.TopicDigest(topic)
+					if err != nil {
+						t.Fatal(err)
+					}
+					out = append(out, digest)
+				}
+				slices.Sort(out)
+				return out
+			}
 			want := []struct {
 				commit native.ContextCommitAnswer
-				kind   listenerwire.CatchupContextRecordKind
+				kind   listenerwire.CatchupContextChangeKind
 				topics []string
+				status listenerwire.CatchupContextStatus
 			}{
-				{registration.Commit, listenerwire.CatchupContextRegistration, []string{alphaTopic, betaTopic}},
-				{followed, listenerwire.CatchupContextFollow, []string{alphaTopic, betaTopic, gammaTopic}},
-				{unfollowed, listenerwire.CatchupContextUnfollow, []string{betaTopic, gammaTopic}},
-				{retired, listenerwire.CatchupContextRetirement, []string{betaTopic, gammaTopic}},
+				{registered.Commit, listenerwire.CatchupChangeRegistration, digests(alphaTopic, betaTopic), listenerwire.CatchupStatusRegistered},
+				{*follow, listenerwire.CatchupChangeFollow, digests(alphaTopic, betaTopic, gammaTopic), listenerwire.CatchupStatusRegistered},
+				{*unfollow, listenerwire.CatchupChangeUnfollow, digests(betaTopic, gammaTopic), listenerwire.CatchupStatusRegistered},
+				{*retirement, listenerwire.CatchupChangeRetirement, digests(betaTopic, gammaTopic), listenerwire.CatchupStatusRetired},
 			}
-			records := c.records()
-			if len(records) != len(want) {
-				t.Fatalf("the context subject holds %d records, want one for each of its %d operations", len(records), len(want))
+			records := r.writer.Records(sid, c.ctx)
+			if len(records) != len(want)+2 || records[0].Creation == nil {
+				t.Fatalf("got %d sourced records, want a creation, four commits and one confirmation: %+v", len(records), records)
 			}
-			stream := r.writer.RegistrationStream()
-			cut := registration.Commit.Seq
-			for i, w := range want {
-				got := records[i]
-				record := got.record
-				if got.seq != w.commit.Seq || record.Kind != w.kind || !slices.Equal(record.Topics, w.topics) {
-					t.Errorf("record %d is a %s at %d with the topics %v, want a %s at %d with the whole accepted set %v", i, record.Kind, got.seq, record.Topics, w.kind, w.commit.Seq, w.topics)
+			confirmation := records[2].Value
+			if confirmation == nil || confirmation.Registration.Seq == nil || *confirmation.Registration.Seq != registered.Commit.Seq ||
+				confirmation.Registration.Stream != registered.Commit.RegistrationStream {
+				t.Fatalf("confirmation does not preserve the registration's pair: %+v", confirmation)
+			}
+			for i, expected := range want {
+				index := i + 1
+				if i > 0 {
+					index++
 				}
-				if record.SessionID != sid || record.ContextID != c.ctx || record.Scope != c.scope || record.ReadOnly || !slices.Equal(record.Projects, c.projects) {
-					t.Errorf("the %s record names session %s, context %s, scope %q, read_only %v and projects %v; want the context's own %s, %s, %q, false and %v",
-						record.Kind, record.SessionID, record.ContextID, record.Scope, record.ReadOnly, record.Projects, sid, c.ctx, c.scope, c.projects)
+				record := records[index]
+				h := record.Value
+				if h == nil || record.Seq != expected.commit.Seq || h.Change.Kind != expected.kind || h.Change.ID != expected.commit.Change ||
+					h.Status != expected.status || !slices.Equal(h.Follows, expected.topics) {
+					t.Fatalf("record %d = %+v, want %+v", index, record, expected)
 				}
-				watermark := registration.Commit.Watermark
-				if record.MailboxStreamID != registration.MailboxStreamID || record.TailSeq != watermark.Seq || !record.TailAt.Equal(watermark.At) || record.RegistrationStream != stream {
-					t.Errorf("the %s record keeps the pair %s/%d/%s under registration_stream %s, want the registration's %s/%d/%s under %s, the digest of ENVOY_NOTIFICATIONS' identity",
-						record.Kind, record.MailboxStreamID, record.TailSeq, record.TailAt, record.RegistrationStream, registration.MailboxStreamID, watermark.Seq, watermark.At, stream)
+				if !slices.Equal(h.Registration.Accepted, digests(alphaTopic, betaTopic)) ||
+					h.Registration.Watermark.Seq != registered.Commit.Watermark.Seq ||
+					!h.Registration.Watermark.At.Equal(registered.Commit.Watermark.At) {
+					t.Errorf("record %d lost the accepted set or captured watermark: %+v", index, h.Registration)
 				}
-				wantRegistration := w.kind != listenerwire.CatchupContextRegistration
-				if (record.RegistrationSeq != nil) != wantRegistration || (wantRegistration && *record.RegistrationSeq != cut) {
-					t.Errorf("the %s record names the registration %v, want %d for every record after the registration and none on it", record.Kind, record.RegistrationSeq, cut)
+				if i == 0 {
+					if h.Registration.Seq != nil || h.Registration.Stream != "" {
+						t.Errorf("the registration commit guesses its position: %+v", h.Registration)
+					}
+				} else if h.Registration.Seq == nil || *h.Registration.Seq != registered.Commit.Seq ||
+					h.Registration.Stream != registered.Commit.RegistrationStream {
+					t.Errorf("record %d lost the confirmed registration pair: %+v", index, h.Registration)
 				}
-				if record.Change != w.commit.Change || record.Term != nil || record.NamedSeq != nil || record.Transfer != nil {
-					t.Errorf("the %s record carries change %q, term %v, named sequence %v and transfer %v; want the change %s it answered and none of the rest", record.Kind, record.Change, record.Term, record.NamedSeq, record.Transfer, w.commit.Change)
+				if _, present := record.Header[jetstream.MsgIDHeader]; present {
+					t.Errorf("record %d carries a publication id", index)
 				}
-				if wantCommit := (native.ContextCommitAnswer{Change: w.commit.Change, Seq: got.seq, RegistrationSeq: cut, RegistrationStream: stream, Watermark: native.ContextWatermark{Seq: record.TailSeq, At: record.TailAt}}); !sameCommit(w.commit, wantCommit) {
-					t.Errorf("the %s answered the commit answer %+v, want %+v: its record's sequence under the registration's cut, registration_stream and kept pair", record.Kind, w.commit, wantCommit)
+				if record.Revision == 0 || len(record.Header["Nats-Stream-Source"]) != 1 {
+					t.Errorf("record %d has no sourced revision: %+v", index, record)
+				}
+			}
+			current := r.writer.Head(sid, c.ctx)
+			parts := make([][]byte, 0, current.Value.Parts)
+			client := &bus.Client{Conn: r.operator}
+			for n := range current.Value.Parts {
+				key, err := native.ContextAuthorityKeySubject(sid, c.ctx, n)
+				if err != nil {
+					t.Fatal(err)
+				}
+				part, err := client.LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				parts = append(parts, part.Data)
+			}
+			scope, readOnly, projects, err := listenerwire.DecodeCatchupAuthorityParts(sid, c.ctx, parts)
+			if err != nil || scope != c.scope || readOnly || !slices.Equal(projects, c.projects) {
+				t.Fatalf("authority = %q/%v/%v, %v", scope, readOnly, projects, err)
+			}
+			for _, published := range a.subjects(t) {
+				if strings.HasPrefix(published, native.ContextPrefix) {
+					t.Errorf("the replica directly published a context record on %s", published)
 				}
 			}
 		})
@@ -505,16 +500,13 @@ func TestAWriteThatRacesARewriteRetriesOnTheNewerRecord(t *testing.T) {
 		}
 	}}})
 	c := r.contextClient(1, rigSession, "person", catchuptest.CopyProject)
-	registration := c.registered(alphaTopic, betaTopic)
+	c.registered(alphaTopic, betaTopic)
 	subject := c.contextSubject()
 	target.Store(subject)
 	unfollow := listenerwire.CatchupUnfollowRequest{RequestID: newRequestID(), Change: newChangeID(), Topics: []string{alphaTopic}}
-	answers := askAsync[listenerwire.CatchupUnfollowAnswer](c, listenerwire.CatchupVerbUnfollow, encode(t, unfollow))
+	answers := askContextAsync[native.ContextCommitAnswer](c, listenerwire.CatchupVerbUnfollow, encode(t, unfollow))
 	testwait.Receive(t, "the unfollow to reach its write", arrived)
-	cut := registration.Commit.Seq
-	newer := c.recordAt(cut).record
-	newer.Kind, newer.Change, newer.Topics, newer.RegistrationSeq = listenerwire.CatchupContextFollow, newChangeID(), []string{alphaTopic, betaTopic, gammaTopic}, &cut
-	newerSeq := r.writer.ContextRecord(newer)
+	newerSeq := c.testChange(listenerwire.CatchupContextFollow, alphaTopic, betaTopic, gammaTopic)
 	close(proceed)
 	got := testwait.Receive(t, "the unfollow's answer", answers)
 	if got.err != nil {
@@ -522,9 +514,9 @@ func TestAWriteThatRacesARewriteRetriesOnTheNewerRecord(t *testing.T) {
 	}
 	seq := stored(t, "the unfollow that raced a newer record", got.answer.Result, got.answer.Refusal)
 	final := c.recordAt(seq).record
-	if seq <= newerSeq || final.Kind != listenerwire.CatchupContextUnfollow || !slices.Equal(final.Topics, []string{betaTopic, gammaTopic}) || final.Change != unfollow.Change {
-		t.Errorf("the unfollow stored a %s at %d with the topics %v, want an unfollow after the newer record %d with %v: the newer record's topic kept and the unfollowed one gone",
-			final.Kind, seq, final.Topics, newerSeq, []string{betaTopic, gammaTopic})
+	topics := r.headTopics(c.sid, c.ctx, final.Follows)
+	if seq <= newerSeq || final.Change.Kind != listenerwire.CatchupChangeUnfollow || !slices.Equal(topics, []string{betaTopic, gammaTopic}) || final.Change.ID != unfollow.Change {
+		t.Errorf("the unfollow stored %+v at %d with topics %v, want unfollow %s after %d keeping beta and gamma", final, seq, topics, unfollow.Change, newerSeq)
 	}
 	if records := c.records(); len(records) != 3 {
 		t.Errorf("the context subject holds %d records, want the registration, the newer record and one unfollow", len(records))
@@ -547,11 +539,11 @@ func Test256TopicsRegisterAnd257AnswerTooManyTopicsWithNoWrite(t *testing.T) {
 	}
 	c := r.contextOf(1, rigSession, 0)
 	registration := c.registered(topics[:listenerwire.CatchupTopicsMax]...)
-	if got := c.recordAt(registration.Commit.Seq).record.Topics; len(got) != listenerwire.CatchupTopicsMax {
+	if got := c.recordAt(registration.Commit.Seq).record.Follows; len(got) != listenerwire.CatchupTopicsMax {
 		t.Fatalf("the registration of %d topics stored %d", listenerwire.CatchupTopicsMax, len(got))
 	}
 	result, refusal := c.followAs(newChangeID(), topics[listenerwire.CatchupTopicsMax])
-	refusedAs(t, "the follow of topic 257", listenerwire.CatchupRefusalTooManyTopics, result, refusal)
+	contextRefusedAs(t, "the follow of topic 257", native.ContextRefusalTooManyTopics, result, refusal)
 
 	// The encoder refuses 257 topics, so each such body is one of 256 topics with one more, and a
 	// change of one more field where the body is to break another rule too.
@@ -575,9 +567,9 @@ func Test256TopicsRegisterAnd257AnswerTooManyTopicsWithNoWrite(t *testing.T) {
 		return raw
 	}
 	follow := listenerwire.CatchupFollowRequest{RequestID: newRequestID(), Change: newChangeID(), Topics: topics[:1]}
-	followed := ask[listenerwire.CatchupFollowAnswer](c, listenerwire.CatchupVerbFollow, pastBound(follow, nil))
-	if followed.RequestID != follow.RequestID || followed.Refusal == nil || followed.Refusal.Code != listenerwire.CatchupRefusalTooManyTopics {
-		t.Errorf("a follow whose body asks 257 topics was answered %s, want too_many_topics", encode(t, followed))
+	followed := askContext[native.ContextCommitAnswer](c, listenerwire.CatchupVerbFollow, pastBound(follow, nil))
+	if followed.Change != follow.Change || followed.Refusal == nil || followed.Refusal.Refused != native.ContextRefusalTooManyTopics {
+		t.Errorf("a follow whose body asks 257 topics was answered %+v, want too_many_topics", followed)
 	}
 	if records := c.records(); len(records) != 1 {
 		t.Errorf("the refused follows left %d records, want the registration's alone", len(records))
@@ -585,15 +577,15 @@ func Test256TopicsRegisterAnd257AnswerTooManyTopicsWithNoWrite(t *testing.T) {
 
 	wide := r.contextOf(1, rigSession, 1)
 	request := wide.registerRequest(topics[:listenerwire.CatchupTopicsMax]...)
-	answer := ask[listenerwire.CatchupRegisterAnswer](wide, listenerwire.CatchupVerbRegister, pastBound(request, nil))
-	if answer.RequestID != request.RequestID || answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalTooManyTopics {
-		t.Errorf("a registration of 257 topics was answered %s, want too_many_topics", encode(t, answer))
+	answer := askContext[listenerwire.CatchupRegisterResult](wide, listenerwire.CatchupVerbRegister, pastBound(request, nil))
+	if answer.Change != request.Change || answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalTooManyTopics {
+		t.Errorf("a registration of 257 topics was answered %+v, want too_many_topics", answer)
 	}
 	// start comes after topics, so the codec meets the topics' bound first.
 	broken := wide.registerRequest(topics[:listenerwire.CatchupTopicsMax]...)
-	answer = ask[listenerwire.CatchupRegisterAnswer](wide, listenerwire.CatchupVerbRegister, pastBound(broken, map[string]any{"start": "early"}))
-	if answer.RequestID != broken.RequestID || answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalBadRequest {
-		t.Errorf("a registration of 257 topics whose start is no number was answered %s, want bad_request", encode(t, answer))
+	answer = askContext[listenerwire.CatchupRegisterResult](wide, listenerwire.CatchupVerbRegister, pastBound(broken, map[string]any{"start": "early"}))
+	if answer.Error != "bad_request" || answer.Refusal != nil || answer.Result != nil {
+		t.Errorf("a registration of 257 topics whose start is no number was answered %+v, want bad_request", answer)
 	}
 	wide.noRecords("the registrations of 257 topics")
 }
@@ -627,9 +619,9 @@ func TestRacingRegistrationsOnTwoReplicasTakeExactlyTheCap(t *testing.T) {
 			subjects = append(subjects, c.contextSubject())
 		}
 		race.arm(subjects)
-		var answers []<-chan asked[listenerwire.CatchupRegisterAnswer]
+		var answers []<-chan asked[registrationReply]
 		for _, c := range contexts {
-			answers = append(answers, askAsync[listenerwire.CatchupRegisterAnswer](c, listenerwire.CatchupVerbRegister, encode(t, c.registerRequest(alphaTopic))))
+			answers = append(answers, askContextAsync[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, encode(t, c.registerRequest(alphaTopic))))
 		}
 		admittedRacers, refusedRacers := 0, 0
 		for i, ch := range answers {
@@ -639,7 +631,7 @@ func TestRacingRegistrationsOnTwoReplicasTakeExactlyTheCap(t *testing.T) {
 				t.Fatalf("racer %d's answer: %v", i, got.err)
 			case got.answer.Result != nil:
 				admittedRacers++
-			case got.answer.Refusal != nil && got.answer.Refusal.Code == listenerwire.CatchupRefusalTooManyContexts:
+			case got.answer.Refusal != nil && got.answer.Refusal.Refused == native.ContextRefusalTooManyContexts:
 				refusedRacers++
 			default:
 				t.Fatalf("racer %d was answered %+v, want a result or too_many_contexts", i, got.answer)
@@ -716,7 +708,7 @@ func (b *barrier) bothReplicas() bool {
 }
 
 // No registration names another context to replace or retire: a context's registration whose
-// scope hashes to another context of the session is refused scope_mismatch and stores nothing on
+// scope hashes to another context of the session is refused authority_mismatch and stores nothing on
 // either subject, and a registration whose body names another context in fields of no request
 // registers its own subject's context alone, leaving the other registered as it was.
 func TestARegistrationCannotNameAnotherContext(t *testing.T) {
@@ -728,8 +720,8 @@ func TestARegistrationCannotNameAnotherContext(t *testing.T) {
 
 	request := narrower.registerRequest(betaTopic)
 	request.Projects = wider.projects
-	if answer := narrower.registerWith(request); answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalScopeMismatch {
-		t.Errorf("a registration on %s with the scope of %s was answered %+v, want scope_mismatch", narrower.ctx, wider.ctx, answer)
+	if answer := narrower.registerWith(request); answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalAuthorityMismatch {
+		t.Errorf("a registration on %s with the scope of %s was answered %+v, want authority_mismatch", narrower.ctx, wider.ctx, answer)
 	}
 	narrower.noRecords("the registration with another context's scope")
 
@@ -743,12 +735,12 @@ func TestARegistrationCannotNameAnotherContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode the registration naming another context: %v", err)
 	}
-	answer := ask[listenerwire.CatchupRegisterAnswer](narrower, listenerwire.CatchupVerbRegister, raw)
+	answer := askContext[listenerwire.CatchupRegisterResult](narrower, listenerwire.CatchupVerbRegister, raw)
 	result := admitted(t, "the registration whose body names another context", answer)
-	if got := narrower.recordAt(result.Commit.Seq).record; got.ContextID != narrower.ctx || !slices.Equal(got.Topics, []string{betaTopic}) {
-		t.Errorf("the registration stored %+v, want its own context's with %s", got, betaTopic)
+	if got := narrower.recordAt(result.Commit.Seq).record; !slices.Equal(r.headTopics(narrower.sid, narrower.ctx, got.Follows), []string{betaTopic}) {
+		t.Errorf("the registration stored %+v, want the beta topic alone", got)
 	}
-	if records := wider.records(); len(records) != 1 || records[0].record.Kind != listenerwire.CatchupContextRegistration {
+	if records := wider.records(); len(records) != 1 || records[0].record.Change.Kind != listenerwire.CatchupChangeRegistration {
 		t.Errorf("the other context's subject holds %d records after the registration that named it, want its own registration alone", len(records))
 	}
 	if tail := wider.tailCheck(); tail.Result == nil {
@@ -771,12 +763,12 @@ func TestANarrowerContextCannotRetireAWiderContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode the retirement naming the wider context: %v", err)
 	}
-	answer := ask[listenerwire.CatchupRetireAnswer](narrower, listenerwire.CatchupVerbRetire, raw)
+	answer := askContext[native.ContextCommitAnswer](narrower, listenerwire.CatchupVerbRetire, raw)
 	seq := stored(t, "the narrower context's retirement", answer.Result, answer.Refusal)
-	if got := narrower.recordAt(seq).record; got.Kind != listenerwire.CatchupContextRetirement || got.ContextID != narrower.ctx {
-		t.Errorf("the retirement stored %+v, want the narrower context's retirement", got)
+	if got := narrower.recordAt(seq).record; got.Change.Kind != listenerwire.CatchupChangeRetirement || got.Status != listenerwire.CatchupStatusRetired {
+		t.Errorf("the retirement stored %+v, want a retired head", got)
 	}
-	if records := wider.records(); len(records) != 1 || records[0].record.Kind != listenerwire.CatchupContextRegistration {
+	if records := wider.records(); len(records) != 1 || records[0].record.Change.Kind != listenerwire.CatchupChangeRegistration {
 		t.Errorf("the wider context's subject holds %d records, want its registration alone", len(records))
 	}
 	if tail := wider.tailCheck(); tail.Result == nil {
@@ -788,7 +780,7 @@ func TestANarrowerContextCannotRetireAWiderContext(t *testing.T) {
 }
 
 // The service recomputes the context id from the scope, read_only and projects a registration
-// supplies, and refuses each that does not hash to the request subject's context scope_mismatch,
+// supplies, and refuses each that does not hash to the request subject's context authority_mismatch,
 // with no write; the supplied scope that does hash to it registers.
 func TestASuppliedScopeThatDoesNotHashToCtxIsRefused(t *testing.T) {
 	r := newRig(t, rigConfig{})
@@ -806,8 +798,8 @@ func TestASuppliedScopeThatDoesNotHashToCtxIsRefused(t *testing.T) {
 	} {
 		request := c.registerRequest(alphaTopic)
 		row.change(&request)
-		if answer := c.registerWith(request); answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalScopeMismatch {
-			t.Errorf("%s: the registration was answered %+v, want scope_mismatch", row.name, answer)
+		if answer := c.registerWith(request); answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalAuthorityMismatch {
+			t.Errorf("%s: the registration was answered %+v, want authority_mismatch", row.name, answer)
 		}
 	}
 	c.noRecords("the registrations whose scope does not hash to the context")
@@ -817,7 +809,7 @@ func TestASuppliedScopeThatDoesNotHashToCtxIsRefused(t *testing.T) {
 // Each refusal of a registration names its cause and stores nothing: a topic of the CI lane, of
 // Envoy's own families or of the daemon's agent-input family restricted_lane, another session's
 // direct subject or a wildcard reaching one private_subject, each naming the topic; a scope that
-// does not hash to the context scope_mismatch; a registration past the cap too_many_contexts; a
+// does not hash to the context authority_mismatch; a registration past the cap too_many_contexts; a
 // session whose verified current profile is legacy transfer_pending, and one whose history read
 // fails unavailable, each with its retry.
 func TestEachRegistrationRefusalNamesItsCause(t *testing.T) {
@@ -837,18 +829,18 @@ func TestEachRegistrationRefusalNamesItsCause(t *testing.T) {
 	}
 	for _, row := range []struct {
 		topic string
-		code  listenerwire.CatchupRefusalCode
+		code  string
 	}{
-		{"notifications.ci.github.run", listenerwire.CatchupRefusalRestrictedLane},
-		{"notifications.envoy.context.>", listenerwire.CatchupRefusalRestrictedLane},
-		{input, listenerwire.CatchupRefusalRestrictedLane},
-		{contracts.AgentSubject(catchuptest.CopyProject, "ses_another_session"), listenerwire.CatchupRefusalPrivateSubject},
-		{"notifications.agent.>", listenerwire.CatchupRefusalPrivateSubject},
+		{"notifications.ci.github.run", "restricted_lane"},
+		{"notifications.envoy.context.>", "restricted_lane"},
+		{input, "restricted_lane"},
+		{contracts.AgentSubject(catchuptest.CopyProject, "ses_another_session"), "private_subject"},
+		{"notifications.agent.>", "private_subject"},
 	} {
 		c := r.contextOf(1, rigSession, 0)
 		answer := c.register(alphaTopic, row.topic)
-		if answer.Refusal == nil || answer.Refusal.Code != row.code || answer.Refusal.Subject != row.topic {
-			t.Errorf("a registration following %s was answered %+v, want %s naming it", row.topic, answer, row.code)
+		if answer.Error != row.code || answer.Refusal != nil || answer.Result != nil {
+			t.Errorf("a registration following %s was answered %+v, want Services 400 %s", row.topic, answer, row.code)
 		}
 		c.noRecords("the registration following " + row.topic)
 	}
@@ -856,15 +848,15 @@ func TestEachRegistrationRefusalNamesItsCause(t *testing.T) {
 	c := r.contextOf(1, rigSession, 0)
 	request := c.registerRequest(alphaTopic)
 	request.Scope = "named"
-	if answer := c.registerWith(request); answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalScopeMismatch {
-		t.Errorf("a registration whose scope does not hash to its context was answered %+v, want scope_mismatch", answer)
+	if answer := c.registerWith(request); answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalAuthorityMismatch {
+		t.Errorf("a registration whose scope does not hash to its context was answered %+v, want authority_mismatch", answer)
 	}
 
 	for i := range catchuptest.ContextCap {
 		r.contextOf(1, rigSession, i).registered(alphaTopic)
 	}
 	past := r.contextOf(1, rigSession, catchuptest.ContextCap)
-	if answer := past.register(alphaTopic); answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalTooManyContexts {
+	if answer := past.register(alphaTopic); answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalTooManyContexts {
 		t.Errorf("a registration past the cap was answered %+v, want too_many_contexts", answer)
 	}
 	past.noRecords("the registration past the cap")
@@ -878,7 +870,7 @@ func TestEachRegistrationRefusalNamesItsCause(t *testing.T) {
 	} {
 		c := r.contextOf(1, row.sid, 0)
 		answer := c.register(alphaTopic)
-		if answer.Refusal == nil || answer.Refusal.Code != row.code || answer.Refusal.RetryAfterMs == nil || *answer.Refusal.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs {
+		if answer.Refusal == nil || answer.Refusal.Refused != string(row.code) || answer.Refusal.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs {
 			t.Errorf("the registration of %s was answered %+v, want %s with retry_after_ms %d", row.sid, answer, row.code, listenerwire.CatchupUnavailableRetryAfterMs)
 		}
 		c.noRecords("the registration of " + row.sid)
@@ -903,18 +895,19 @@ func TestAFollowOfARefusedSubjectIsRefusedWithItsCause(t *testing.T) {
 	c.registered(alphaTopic)
 	for _, row := range []struct {
 		topic string
-		code  listenerwire.CatchupRefusalCode
+		code  string
 	}{
-		{"notifications.ci.>", listenerwire.CatchupRefusalRestrictedLane},
-		{"notifications.envoy.deadletter.x.y", listenerwire.CatchupRefusalRestrictedLane},
-		{input, listenerwire.CatchupRefusalRestrictedLane},
-		{contracts.AgentSubject(catchuptest.CopyProject, "ses_another_session"), listenerwire.CatchupRefusalPrivateSubject},
-		{contracts.LegacyAgentSubject("ses_another_session"), listenerwire.CatchupRefusalPrivateSubject},
-		{"notifications.agent.*.*", listenerwire.CatchupRefusalPrivateSubject},
+		{"notifications.ci.>", "restricted_lane"},
+		{"notifications.envoy.deadletter.x.y", "restricted_lane"},
+		{input, "restricted_lane"},
+		{contracts.AgentSubject(catchuptest.CopyProject, "ses_another_session"), "private_subject"},
+		{contracts.LegacyAgentSubject("ses_another_session"), "private_subject"},
+		{"notifications.agent.*.*", "private_subject"},
 	} {
-		result, refusal := c.followAs(newChangeID(), betaTopic, row.topic)
-		if refusal := refusedAs(t, "the follow of "+row.topic, row.code, result, refusal); refusal.Subject != row.topic {
-			t.Errorf("the follow of %s was refused naming %q, want the topic", row.topic, refusal.Subject)
+		request := listenerwire.CatchupFollowRequest{RequestID: newRequestID(), Change: newChangeID(), Topics: []string{betaTopic, row.topic}}
+		answer := askContext[native.ContextCommitAnswer](c, listenerwire.CatchupVerbFollow, encode(t, request))
+		if answer.Error != row.code || answer.Refusal != nil || answer.Result != nil {
+			t.Errorf("the follow of %s answered %+v, want Services 400 %s", row.topic, answer, row.code)
 		}
 	}
 	if records := c.records(); len(records) != 1 {
@@ -923,15 +916,16 @@ func TestAFollowOfARefusedSubjectIsRefusedWithItsCause(t *testing.T) {
 
 	unknown := r.contextOf(1, rigSession, 1)
 	result, refusal := unknown.followAs(newChangeID(), betaTopic)
-	refusedAs(t, "a follow of a context with no record", listenerwire.CatchupRefusalUnknown, result, refusal)
+	contextRefusedAs(t, "a follow of a context with no record", native.ContextRefusalUnknown, result, refusal)
 	result, refusal = unknown.unfollowAs(newChangeID(), betaTopic)
-	refusedAs(t, "an unfollow of a context with no record", listenerwire.CatchupRefusalUnknown, result, refusal)
+	contextRefusedAs(t, "an unfollow of a context with no record", native.ContextRefusalUnknown, result, refusal)
 	unknown.noRecords("the follow and unfollow of a context with no record")
 
 	retirement := c.retired()
 	result, refusal = c.followAs(newChangeID(), betaTopic)
-	if refusal := refusedAs(t, "a follow of a retired context", listenerwire.CatchupRefusalRetired, result, refusal); refusal.RetirementSeq == nil || *refusal.RetirementSeq != retirement {
-		t.Errorf("the follow of a retired context was refused naming %v, want its retirement %d", refusal.RetirementSeq, retirement)
+	contextRefusedAs(t, "a follow of a retired context", native.ContextRefusalRetired, result, refusal)
+	if tail := c.tailCheck(); tail.Refusal == nil || tail.Refusal.RetirementSeq == nil || *tail.Refusal.RetirementSeq != retirement {
+		t.Errorf("the tail after retired answered %+v, want retirement position %d", tail, retirement)
 	}
 }
 
@@ -949,10 +943,10 @@ func TestAnEffectiveOwnerRetirementAnswersRetiredAndFreesItsSlot(t *testing.T) {
 		registrations = append(registrations, c.registered(alphaTopic).Commit.Seq)
 	}
 	past := r.contextOf(1, rigSession, catchuptest.ContextCap)
-	if answer := past.register(alphaTopic); answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalTooManyContexts {
+	if answer := past.register(alphaTopic); answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalTooManyContexts {
 		t.Fatalf("the registration past the cap was answered %+v, want too_many_contexts", answer)
 	}
-	owner := r.writer.ContextRecord(ownerRetirement(contexts[0].recordAt(registrations[0]).record, registrations[0], registrations[0]))
+	owner := contexts[0].testOwnerRetirement(registrations[0])
 	if tail := contexts[0].tailCheck(); tail.Refusal == nil || tail.Refusal.Code != listenerwire.CatchupRefusalRetired || tail.Refusal.RetirementSeq == nil || *tail.Refusal.RetirementSeq != owner {
 		t.Errorf("the tail check of the context its owner retired answered %+v, want retired naming %d", tail, owner)
 	}
@@ -973,13 +967,13 @@ func TestAVoidOwnerRetirementNeitherAnswersRetiredNorLeavesTheCount(t *testing.T
 		contexts = append(contexts, c)
 		registrations = append(registrations, c.registered(alphaTopic).Commit.Seq)
 	}
-	follow := contexts[0].followed(betaTopic)
-	r.writer.ContextRecord(ownerRetirement(contexts[0].recordAt(follow).record, registrations[0], registrations[0]))
+	contexts[0].followed(betaTopic)
+	contexts[0].testOwnerRetirement(registrations[0])
 	if tail := contexts[0].tailCheck(); tail.Result == nil {
 		t.Errorf("the tail check under a void owner's retirement answered %+v, want the context's tail", tail)
 	}
 	past := r.contextOf(1, rigSession, catchuptest.ContextCap)
-	if answer := past.register(alphaTopic); answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalTooManyContexts {
+	if answer := past.register(alphaTopic); answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalTooManyContexts {
 		t.Errorf("a registration past the cap under a void owner's retirement was answered %+v, want too_many_contexts", answer)
 	}
 	past.noRecords("the registration past the cap")
@@ -993,7 +987,7 @@ func TestAContextRetiredByAnOwnerRecordAnswersRetiredWithItsPosition(t *testing.
 	r.start("a", 0, replicaConfig{})
 	owned := r.contextOf(1, rigSession, 0)
 	registration := owned.registered(alphaTopic).Commit.Seq
-	owner := r.writer.ContextRecord(ownerRetirement(owned.recordAt(registration).record, registration, registration))
+	owner := owned.testOwnerRetirement(registration)
 	if tail := owned.tailCheck(); tail.Refusal == nil || tail.Refusal.Code != listenerwire.CatchupRefusalRetired || tail.Refusal.RetirementSeq == nil || *tail.Refusal.RetirementSeq != owner {
 		t.Errorf("the tail check of the context its owner retired answered %+v, want retired naming %d", tail, owner)
 	}
@@ -1015,7 +1009,7 @@ func TestAContextSubjectWithNoRecordAnswersUnknown(t *testing.T) {
 		t.Errorf("the tail check of a context with no record answered %+v, want unknown", tail)
 	}
 	result, refusal := c.retireAs(newChangeID())
-	refusedAs(t, "the retirement of a context with no record", listenerwire.CatchupRefusalUnknown, result, refusal)
+	contextRefusedAs(t, "the retirement of a context with no record", native.ContextRefusalUnknown, result, refusal)
 	c.noRecords("the tail check and the retirement of a context with no record")
 }
 
@@ -1025,7 +1019,7 @@ func TestAContextSubjectWithNoRecordAnswersUnknown(t *testing.T) {
 // either, and answers the registration in force under its own change id.
 func TestARetriedRegistrationReturnsItsFirstPairAndWritesNoSecondRecord(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	r.start("a", 0, replicaConfig{})
+	r.start("a", 0, replicaConfig{env: []string{catchup.ClockSkewSetting + "=0s"}})
 	c := r.contextOf(1, rigSession, 0)
 	request := c.registerRequest(alphaTopic)
 	first := admitted(t, "the registration", c.registerWith(request))
@@ -1053,7 +1047,7 @@ func TestARetriedRegistrationReturnsItsFirstPairAndWritesNoSecondRecord(t *testi
 // identity's.
 func TestARetryAnswersTheIdentityItsRegistrationLandedUnder(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	r.start("a", 0, replicaConfig{})
+	r.start("a", 0, replicaConfig{env: []string{catchup.ClockSkewSetting + "=0s"}})
 	c := r.contextOf(1, rigSession, 0)
 	request := c.registerRequest(alphaTopic)
 	first := admitted(t, "the registration", c.registerWith(request))
@@ -1101,7 +1095,7 @@ func TestARegistrationUnderAnIdentityNoRegistrationStreamNamesIsAnsweredUnavaila
 	r.writer.SetNotificationsIdentity(strings.Repeat("i", native.StreamIDMaxBytes+1))
 	request := c.registerRequest(alphaTopic)
 	answer := c.registerWith(request)
-	if answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable || answer.Refusal.RetryAfterMs == nil || *answer.Refusal.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs {
+	if answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalUnavailable || answer.Refusal.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs {
 		raw, _ := json.Marshal(answer)
 		t.Errorf("the registration under an identity no stream identity holds was answered %s, want unavailable with retry_after_ms %d", raw, listenerwire.CatchupUnavailableRetryAfterMs)
 	}

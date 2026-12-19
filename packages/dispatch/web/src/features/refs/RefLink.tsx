@@ -12,6 +12,8 @@ import { createContext, type ReactNode, useContext, useLayoutEffect, useState } 
 import { dispatchOrigins, hereHref } from "../../api/origins";
 import { StatusGlyph } from "../../components/StatusGlyph";
 import { borderDefault } from "../../theme/shell-classes";
+import { isDocumentBlock } from "./block-reference";
+import type { TextExtent } from "./code-ranges";
 import { issueReferenceName } from "./issue-reference-name";
 import { isPartyRoute } from "./party-references";
 import { useReferenceHref, useReferenceLabel, useReferenceTarget } from "./reference-target";
@@ -157,10 +159,14 @@ export function RefLink({
 }): ReactNode {
   const target = useReferenceTarget(route, { text: false });
   const { known, missing, picture, status, title } = target;
-  // A link whose words its author wrote keeps them, so it reads no label and makes none of the
-  // reads a citation names a post by; every other reads by the naming rule (`useReferenceLabel`),
-  // a post as its citation only where its words are its address.
-  const label = useReferenceLabel(reads === "words" ? undefined : route, target, address);
+  // Worded links keep their author's words and make no citation reads. A block of a deleted
+  // document also shows the deletion beside those words.
+  const documentBlock = isDocumentBlock(route);
+  const label = useReferenceLabel(
+    reads === "words" && !documentBlock ? undefined : route,
+    target,
+    address
+  );
   // A reference opening no page of this dashboard - a person, whom nothing shows (R5), and any
   // path the gate refuses - gets no href: its element stays no link.
   const href = useReferenceHref(route);
@@ -229,6 +235,16 @@ export function RefLink({
           />{" "}
         </>
       )}
+      {reads === "words" &&
+      documentBlock &&
+      !missing &&
+      label.deleted &&
+      label.text !== undefined ? (
+        <>
+          {drawnName(label.text, true)}
+          {" · "}
+        </>
+      ) : null}
       <IssueMarked issue={issue}>
         {wordsKept ? null : named === undefined ? (
           markedWords(text, marked)
@@ -569,8 +585,16 @@ function linkRunReferences(
  * A reference a search mark falls in is linked first (`linkMarkedReferences`), since a reference
  * a search split is no longer one text node for this pass to read; its link holds the server's
  * marks where the server put them.
+ *
+ * Parsed text nodes are pieces of their document. A literal paint holds the source in
+ * one text node instead, so its caller supplies that source's extent: a whole source's leading
+ * U+FEFF is a byte order mark, not a character against which a bare key cannot start.
  */
-export function linkifyDispatchRefs(root: HTMLElement, linking: ReferenceLinking): void {
+export function linkifyDispatchRefs(
+  root: HTMLElement,
+  linking: ReferenceLinking,
+  extent: TextExtent = {}
+): void {
   const { cited, facts } = linking;
   if (cited.size === 0) {
     return;
@@ -585,7 +609,7 @@ export function linkifyDispatchRefs(root: HTMLElement, linking: ReferenceLinking
   }
   for (const textNode of candidates) {
     const value = textNode.data;
-    const found = readTextReferences(value, facts).references.filter((reference) =>
+    const found = readTextReferences(value, facts, extent).references.filter((reference) =>
       linksReference(reference, cited)
     );
     if (found.length === 0) {

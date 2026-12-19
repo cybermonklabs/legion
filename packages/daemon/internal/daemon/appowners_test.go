@@ -3,13 +3,18 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // appOwnersSource is the GitHub App token source of plan.appOwners' test: each App installed on
@@ -28,11 +33,11 @@ func (s appOwnersSource) lease(role appauth.AppRole, owner string) (appauth.Leas
 	return appauth.Lease{Token: "ghs_" + string(role) + "_" + owner, ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
-func (s appOwnersSource) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (s appOwnersSource) Token(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	return s.lease(role, owner)
 }
 
-func (s appOwnersSource) ReadToken(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (s appOwnersSource) ReadToken(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	return s.lease(role, owner)
 }
 
@@ -51,9 +56,11 @@ func bothApps(owners ...string) appOwnersSource {
 type roleOwners struct{ implementer, reviewer, controller []string }
 
 // A launch's addressing says of each owner it names that the role's GitHub App is installed on
-// it and that the role's token reaches every repository of it (RepositoriesClause). So what the
-// daemon answers a launch (plan.appOwners) is the installed owners the role's container holds a
-// directory for, and not every installed owner.
+// it and that the role's token reaches the repositories of its work there (RepositoriesClause).
+// So what the daemon answers a launch (plan.appOwners) is the installed owners of the project's
+// live repositories the role's container holds a directory for, and not every installed owner.
+// The project here works acme/widgets, globex/gadgets and sjawhar/legion, and each bundle's claim
+// records globex/gadgets beside the repository it is built for.
 //
 // An owner whose lease GitHub refuses is still in the installations the bundle read, and the
 // bundle holds no directory for it. The alias directory a resolving rename puts in the bundle is
@@ -157,6 +164,7 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 			for _, repo := range tc.served {
 				p.repositories.fill(ghrepo.MustParse(repo))
 			}
+			p.repositories.setLive(liveOf(t, "acme/widgets", "globex/gadgets", "sjawhar/legion"))
 			if tc.proved {
 				for _, app := range appauth.Roles {
 					p.installed.RecordProof(app, tc.source.installed[app])
@@ -164,9 +172,12 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 			}
 			// Each bundle is built as a runtime builds it, over the plan's own two records, so
 			// what a row reads is what a real mint recorded.
-			credential := appauth.GitHubCredential(tc.source, p.repositories.servesRepository, p.repositories.renames, p.installed, p.left, nil, quietLogger())
+			claims := func(context.Context, string, claim.Role) ([]ghrepo.Repository, error) {
+				return []ghrepo.Repository{ghrepo.MustParse("globex/gadgets")}, nil
+			}
+			credential := appauth.GitHubCredential(tc.source, p.repositories.servesRepository, p.repositories.renames, p.installed, p.left, appauth.RoleApps{}, claims, quietLogger())
 			for _, role := range tc.built {
-				if _, err := credential(context.Background(), role, ghrepo.MustParse(tc.repo)); err != nil {
+				if _, err := credential(context.Background(), "", role, ghrepo.MustParse(tc.repo)); err != nil {
 					t.Fatalf("build the %s's bundle for %s: %v", role, tc.repo, err)
 				}
 			}
@@ -175,7 +186,11 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 				for role, want := range map[claim.Role][]string{
 					claim.RoleImplementer: want.implementer, claim.RoleReviewer: want.reviewer, claim.RoleController: want.controller,
 				} {
-					if got := owners(role); !slices.Equal(got, want) {
+					app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got := owners(app, role); !slices.Equal(got, want) {
 						t.Errorf("under %s, appOwners(%s) = %q, want %q: the installed owners the %s's container holds a directory for",
 							runtimeName, role, got, want, role)
 					}
@@ -196,13 +211,140 @@ func TestAppOwnersOfADeploymentRoleAreItsAppsOwners(t *testing.T) {
 	p := plan{repositories: newRepositories("LEGION", ghrepo.Renames{}), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(),
 		deploymentApps: appauth.DeploymentApps{"checker": appauth.Implement, "critic": appauth.Review}}
 	p.repositories.fill(ghrepo.MustParse("acme/widgets"))
+	p.repositories.setLive(liveOf(t, "acme/widgets", "globex/gadgets"))
 	for _, app := range appauth.Roles {
 		p.installed.RecordProof(app, source.installed[app])
 	}
 	owners := p.appOwners("tmux")
 	for role, want := range map[claim.Role][]string{"checker": {"acme", "globex"}, "critic": {"acme"}, "ghost": nil} {
-		if got := owners(role); !slices.Equal(got, want) {
+		// The App each launch resolves its role to (resolveClaimRole); ghost resolves to none, the
+		// empty App, which holds no bundle.
+		app, err := appauth.AppRoleFor(role, p.deploymentApps, appauth.Planned{})
+		if (err != nil) != (role == "ghost") {
+			t.Fatalf("appauth.AppRoleFor(%s) = %q, %v; want an error for ghost alone", role, app, err)
+		}
+		if got := owners(app, role); !slices.Equal(got, want) {
 			t.Errorf("appOwners(%s) = %q, want %q", role, got, want)
 		}
+	}
+}
+
+// treeRecords is the records claimIssues reads: each issue by key, and the live ones of the
+// project. Every other read of the store is no read this test makes.
+type treeRecords struct {
+	record.Store
+	issues []record.Issue
+}
+
+func (r treeRecords) Issue(_ context.Context, _ pgx.Tx, key string) (*record.Issue, error) {
+	for _, issue := range r.issues {
+		if issue.Key == key {
+			return &issue, nil
+		}
+	}
+	return nil, nil
+}
+
+func (r treeRecords) LiveIssues(context.Context, pgx.Tx, string) ([]record.Issue, error) {
+	return r.issues, nil
+}
+
+// A phase role's claim works its own issue alone, and the architect's claim works every live
+// record of its tree: the repositories a bundle names are each worked issue's own and those of
+// each one's recorded pull requests, a linked one in another repository among them. An issue of
+// another tree is no claim's of this tree, and an issue the store holds no record of works none.
+func TestAClaimWorksItsIssueAndAnArchitectItsTree(t *testing.T) {
+	t.Parallel()
+	records := treeRecords{issues: []record.Issue{
+		{Key: "LEGION-1", Tree: "LEGION-1", GitHubRepo: "acme/widgets"},
+		{Key: "LEGION-2", Tree: "LEGION-1", GitHubRepo: "other/thing"},
+		{Key: "LEGION-9", Tree: "LEGION-9", GitHubRepo: "globex/elsewhere"},
+	}}
+	sets := map[string][]record.PullRequest{
+		"LEGION-1": {{Repo: "acme/gadgets", Number: 3}},
+		"LEGION-2": {{Repo: "other/thing", Number: 4}},
+		"LEGION-9": {{Repo: "globex/elsewhere", Number: 5}},
+	}
+	worked := func(issue string, role claim.Role) []string {
+		t.Helper()
+		issues, err := claimIssues(context.Background(), nil, records, "LEGION", issue, role)
+		if err != nil {
+			t.Fatalf("the issues %s on %s works: %v", role, issue, err)
+		}
+		named, err := claimRepositoriesFrom(issues, sets)
+		if err != nil {
+			t.Fatalf("the repositories %s on %s works: %v", role, issue, err)
+		}
+		names := make([]string, 0, len(named))
+		for _, repo := range named {
+			names = append(names, repo.String())
+		}
+		return names
+	}
+	for _, tc := range []struct {
+		issue string
+		role  claim.Role
+		want  []string
+	}{
+		{"LEGION-1", claim.RoleImplementer, []string{"acme/widgets", "acme/gadgets"}},
+		{"LEGION-2", claim.RoleReviewer, []string{"other/thing", "other/thing"}},
+		{"LEGION-1", claim.RoleArchitect, []string{"acme/widgets", "acme/gadgets", "other/thing", "other/thing"}},
+		{"LEGION-404", claim.RoleArchitect, []string{}},
+	} {
+		if got := worked(tc.issue, tc.role); !slices.Equal(got, tc.want) {
+			t.Errorf("%s on %s works %q, want %q", tc.role, tc.issue, got, tc.want)
+		}
+	}
+	if _, err := claimRepositoriesFrom([]record.Issue{{Key: "LEGION-3", GitHubRepo: "no-slash"}}, nil); err == nil || !strings.Contains(err.Error(), "LEGION-3") {
+		t.Errorf("a record naming no <owner>/<name> = %v, want a refusal naming the issue", err)
+	}
+}
+
+// countedOwners answers every App's installations with owners and counts each App's reads.
+type countedOwners struct {
+	owners []string
+	reads  map[appauth.AppRole]int
+}
+
+func (c countedOwners) InstalledOwners(_ context.Context, role appauth.AppRole) ([]string, error) {
+	c.reads[role]++
+	return c.owners, nil
+}
+
+// Under github_apps.one_app_for_both_roles the boot's key proof reads the one App's installations
+// once, as the implement App's, and records that read for both roles, so a launch of a role of
+// either App names the owners that App is installed on from the first launch. With two Apps it
+// reads each.
+func TestTheKeyProofReadsOneAppOnceAndRecordsItForBothRoles(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		oneApp bool
+		reads  map[appauth.AppRole]int
+	}{
+		"two Apps":               {reads: map[appauth.AppRole]int{appauth.Implement: 1, appauth.Review: 1}},
+		"one App for both roles": {oneApp: true, reads: map[appauth.AppRole]int{appauth.Implement: 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			source := countedOwners{owners: []string{"acme"}, reads: map[appauth.AppRole]int{}}
+			p := plan{repositories: newRepositories("LEGION", ghrepo.Renames{}), installed: appauth.NewInstalled(), left: appauth.NewLeftOut()}
+			p.repositories.fill(ghrepo.MustParse("acme/widgets"))
+			p.repositories.setLive(liveOf(t, "acme/widgets"))
+			if err := proveAppKeys(context.Background(), source, p.installed, tc.oneApp, newStartWaits(productionAppCalls()), quietLogger()); err != nil {
+				t.Fatalf("proveAppKeys: %v", err)
+			}
+			if !maps.Equal(source.reads, tc.reads) {
+				t.Errorf("the key proof read the Apps' installations %v times, want %v", source.reads, tc.reads)
+			}
+			owners := p.appOwners("tmux")
+			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
+				app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := owners(app, role); !slices.Equal(got, source.owners) {
+					t.Errorf("appOwners(%s) = %q, want %q, the owners the boot's proof read", role, got, source.owners)
+				}
+			}
+		})
 	}
 }

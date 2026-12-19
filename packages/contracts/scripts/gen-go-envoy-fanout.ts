@@ -190,7 +190,7 @@ var ${list.all} = []${list.type}{${words.map((word) => `${list.type}${goWord(wor
 
 function renderWakeReport(): string {
   const fields = WAKE_REPORT_FIELDS.map((field) => {
-    const type = field.type === "millis" ? "int64" : "string";
+    const type = { text: "string", millis: "int64", flag: "bool" }[field.type];
     const tag = field.optional ? `${field.name},omitempty` : field.name;
     return `${comment(field.doc, "\t")}\n\t${field.go} ${type} \`json:"${tag}"\``;
   }).join("\n");

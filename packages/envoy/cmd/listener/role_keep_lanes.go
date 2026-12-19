@@ -46,14 +46,24 @@ func (l keptLane) cursorSubject() string {
 
 // keptRoleLanes lists the default lane followed by the existing keep-time lanes in keep-time
 // order. Discovery is bounded by roleKeepDrainWindow on the listener's clock. The default lane
-// is returned even if discovery fails.
-func keptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) ([]keptLane, error) {
+// is returned even if discovery fails. A lookup lost with its connection is sent again within that
+// window once the connection is back. guard is the role's guard its caller holds, which marks ctx
+// with the guard's mark (bus.WithLockHeld), so a lookup made while the connection is down answers
+// at once, and the wait for the connection is made with the guard let go, within the same window;
+// discovery answers the loss once that window ends with the connection still down, with the guard
+// taken again, or with the guard let go where it could not take it again.
+func keptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, guard *keptRoleGuard) ([]keptLane, error) {
 	readCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepDrainWindow)
 	var subjects map[string]uint64
 	var err error
 	for {
 		subjects, err = cfg.client.KeptRoleForLaneSubjects(readCtx, role)
 		if !errors.Is(err, bus.ErrRequestLostWithConnection) || readCtx.Err() != nil {
+			break
+		}
+		guard.letGo()
+		back := bus.Reconnected(readCtx, err)
+		if !guard.retake(ctx) || !back {
 			break
 		}
 	}
@@ -70,27 +80,58 @@ func keptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role 
 	return lanes, err
 }
 
-// handOverKeptRole discovers and walks the role's lanes under the guard its caller holds.
-// It still offers the default lane if discovery of the keep-time lanes fails, including when
-// discovery reaches roleKeepDrainWindow before the handover's own context ends.
-func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time) error {
-	lanes, err := keptRoleLanes(ctx, cfg, role)
-	_, walkErr := handOverKeptLanes(ctx, cfg, lanes, now)
+// handOverKeptRole discovers and walks the role's lanes under guard, the role's guard its caller
+// holds (drainKeptRole, handOverTakenRole). It still offers the default lane if discovery of the
+// keep-time lanes fails, including when discovery reaches roleKeepDrainWindow before the handover's
+// own context ends. Its error is handOverKeptLanes', with discovery's failure in it while that
+// context has not ended.
+//
+// Its context-taking calls on the main client carry the guard mark (bus.WithLockHeld): a call made
+// while that connection is down sends nothing and answers the loss at once, and a stored write whose
+// answer the loss took is not sent again under the guard (bus.Client's sendStored). A discovery, a
+// read, a resolution, a walk or a claim record read that answers the loss
+// (bus.ErrRequestLostWithConnection) lets the guard go while the handover waits for the
+// connection, and takes it again once the connection is back (keptRoleGuard.awaitReconnect); a
+// discovery waits so within its own window (keptRoleLanes), a read made while the connection was
+// down is made again at once, and every other call goes on as after any failed call
+// (keptLaneHandover.pass). A handover that cannot take the guard again ends with the loss. The role
+// forward is the bounded
+// exception: it is made on no context of the handover's (cfg.forwardAndWait), so a drop between
+// the cursor claim and the forward can make it wait for reconnect under the guard, but only within
+// roleForwardBound (roleForwardTimeout, 2 s in production). Once sent, the forward's answer wait
+// ends at the drop (bus.PendingForward.Wait), not at the handover's window.
+func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time, guard *keptRoleGuard) error {
+	ctx = bus.WithLockHeld(ctx)
+	lanes, err := keptRoleLanes(ctx, cfg, role, guard)
+	if !guard.held {
+		return err
+	}
+	_, walkErr := handOverKeptLanes(ctx, cfg, lanes, now, guard)
 	if err == nil || ctx.Err() != nil {
 		return walkErr
 	}
-	return errors.Join(err, walkErr)
+	var failure *keptRoleDrainError
+	if !errors.As(walkErr, &failure) {
+		failure = &keptRoleDrainError{}
+	}
+	failure.discovery = err
+	return failure
 }
 
-// handOverKeptLanes walks the lanes in order under their role's guard, one pass per lane
+// handOverKeptLanes walks the lanes in order under guard, their role's guard, one pass per lane
 // per turn. A lane that must pause waits while the other lanes are walked. Each lane's
 // result can inform a wake without changing whether any other lane is walked. Results
-// come in completion order, followed by the lanes still running when the context ended.
-func handOverKeptLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, lanes []keptLane, now func() time.Time) ([]keptLaneOutcome, error) {
+// come in completion order, followed by the lanes still running when the context ended. Its
+// error holds each lane's failure that still stands at its end (keptRoleDrainError), and is nil
+// where none does. Its passes' calls carry the guard mark (bus.WithLockHeld), and a pass lets the
+// guard go across each wait for the main client's connection (keptLaneHandover.pass); once the
+// handover could not take the guard again, no lane is walked further.
+func handOverKeptLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, lanes []keptLane, now func() time.Time, guard *keptRoleGuard) ([]keptLaneOutcome, error) {
+	ctx = bus.WithLockHeld(ctx)
 	walks := make([]keptLaneHandover, len(lanes))
 	outcomes := make([]keptLaneOutcome, 0, len(lanes))
 	for i, lane := range lanes {
-		walks[i] = keptLaneHandover{lane: lane, cfg: &cfg, now: now}
+		walks[i] = keptLaneHandover{lane: lane, cfg: &cfg, now: now, guard: guard}
 	}
 	clk := cfg.clk()
 rounds:
@@ -109,6 +150,9 @@ rounds:
 				walk.done = walk.pass(ctx)
 				if walk.done {
 					outcomes = append(outcomes, keptLaneOutcome{lane: walk.lane, handover: walk.outcome})
+					if !guard.held {
+						break rounds
+					}
 					continue
 				}
 				walk.due = time.Time{}
@@ -133,20 +177,20 @@ rounds:
 		}
 	}
 
-	var failed error
+	failure := endedKeptRoleDrain(ctx)
 	for i := range walks {
 		walk := &walks[i]
 		if !walk.done {
 			outcomes = append(outcomes, keptLaneOutcome{lane: walk.lane, handover: walk.outcome})
 		}
-		err := walk.failure()
-		if failed == nil {
-			failed = err
-		} else if err != nil {
-			failed = errors.Join(failed, err)
+		if lane := walk.failure(); lane.err != nil {
+			failure.lanes = append(failure.lanes, lane)
 		}
 	}
-	return outcomes, failed
+	if len(failure.lanes) == 0 {
+		return outcomes, nil
+	}
+	return outcomes, failure
 }
 
 // keptLaneOutcome pairs a lane with its handover result so the sweep can find the copy to read.
@@ -165,6 +209,49 @@ type keptRoleHandover struct {
 	// waiting is the stream sequence of the copy the last pass's walk with no live holder stopped
 	// at (roleKeepDrainResult.waiting), 0 when that walk stopped at none.
 	waiting uint64
+}
+
+// keptRoleDrainError is the error of a handover of a role's kept lanes that ended with a failure
+// still standing (handOverKeptLanes, handOverKeptRole), which its report reads to decide the level
+// of each (reportKeptRoleDrain). Its text is its failures' own, discovery's first, one to a line.
+type keptRoleDrainError struct {
+	// discovery is the failure of the discovery of the role's keep-time lanes (keptRoleLanes),
+	// whose lanes the handover did not hand over.
+	discovery error
+	lanes     []keptLaneFailure
+	// shutDown is whether the listener's shutdown had ended the handover (handoverShutDown), and
+	// windowEnded whether its window had.
+	shutDown, windowEnded bool
+}
+
+// keptLaneFailure is one lane's failure that still stands at the end of its handover
+// (keptLaneHandover.failure): what failed, its error, and whether the walk it is from left a copy
+// it forwarded, or sent the dead letter of, unconfirmed (roleKeepDrainResult.unconfirmed).
+type keptLaneFailure struct {
+	failed      string
+	err         error
+	unconfirmed bool
+}
+
+// keptLaneWalkFailed names a walk's failure where a read's is named by its line (retry).
+const keptLaneWalkFailed = "listener kept role drain could not walk the role's kept lane"
+
+// endedKeptRoleDrain is the error of a handover whose context is ctx, with no failure in it yet.
+func endedKeptRoleDrain(ctx context.Context) *keptRoleDrainError {
+	return &keptRoleDrainError{shutDown: handoverShutDown(ctx), windowEnded: errors.Is(ctx.Err(), context.DeadlineExceeded)}
+}
+
+func (e *keptRoleDrainError) Error() string { return errors.Join(e.Unwrap()...).Error() }
+
+func (e *keptRoleDrainError) Unwrap() []error {
+	errs := make([]error, 0, 1+len(e.lanes))
+	if e.discovery != nil {
+		errs = append(errs, e.discovery)
+	}
+	for _, lane := range e.lanes {
+		errs = append(errs, lane.err)
+	}
+	return errs
 }
 
 // keptLaneHandover keeps one lane's result and retry state between passes so other lanes can
@@ -239,16 +326,39 @@ type keptRoleHandover struct {
 // listener's shutdown, which cancels ctx, is asked before the read and after it.
 //
 // The one failure carried out of nothing is a read's, or a walk's that forwarded nothing it did
-// not confirm, that this handover's own cancellation ended: the listener's shutdown cancels its
-// handovers (roleKeepGuards.end, sweepKeptRoleLanes), where an Error line would raise one on every
-// deploy. A deadline is not a shutdown, and this window usually ends inside a read, whose failure
-// it carries out as any other pass does.
+// not confirm, that the shutdown made itself (shutdownOwnFailure): the listener's shutdown cancels
+// its handovers (roleKeepGuards.end, sweepKeptRoleLanes), where an Error line would raise one on
+// every deploy. A deadline is not a shutdown, and this window usually ends inside a read, whose
+// failure it carries out as any other pass does. A failure that the shutdown finds standing, in a
+// pause or in a later read, is carried out, and its report decides its level (reportKeptRoleDrain).
 //
-// The handover reports the error of its last walk, the walk with no holder included, or, while
-// that walk has not failed, that of the read it was still retrying when its time ran out, so
-// either is logged where every failed handover is (reportKeptRoleDrain): a pass that reads again
-// drops the read before it. ctx - roleKeepHandoverWindow in the listener - bounds the whole
-// handover, pauses included.
+// The handover reports only a failure that still stands at its end: the error of its last walk,
+// the walk with no holder included, or, while that walk has not failed, that of the read it was
+// still retrying when its time ran out, so either is logged where every failed handover is
+// (reportKeptRoleDrain). A pass that reads again drops the read before it, and a pass whose read
+// of the lane answers drops the failure of the walk before it too, unless that walk left a copy it
+// forwarded, or sent the dead letter of, unconfirmed: the answer says nothing of that copy, whose
+// confirm can still be missing from a cursor that answers (roleKeepLaneCursor.confirm), so that
+// failure stands until a later walk sets the lane's result. ctx - roleKeepHandoverWindow in the
+// listener - bounds the whole handover, pauses included.
+//
+// A read, a resolution, a walk or a claim record read that answers the loss of the main client's
+// connection (bus.ErrRequestLostWithConnection) lets guard go while the pass waits for the
+// connection, and takes it again once the connection is back (keptRoleGuard.awaitReconnect): the
+// pass then goes on as after any other failure of that call, a read to retry, a walk to wait out,
+// and a walk whose cursor write that wait settled as stored no longer stands. A lane read or a
+// resolution that sent nothing, the connection reading down when it was made (bus.RequestUnsent),
+// is made again at once instead: the bus reads the connection down when a read of its state does
+// not answer within bus.ConnLockWait, which a loaded machine causes with the connection up, and a
+// resolution that did not answer leaves a role no record names with no wake report from this pass
+// (retry, sweptRoleHandover). A cursor write of the walk's that the bus refused unsent, its release
+// of its claim or its confirm, is sent again there as soon as the connection is back, before the
+// guard is taken again, so the claim holds the lane no longer than the outage, whoever holds the
+// guard by then; a confirm that then lands no longer stands either, while a walk that released its
+// claim still failed. A wait that ends with the connection still down - ctx ended, the client
+// stopped or its dial of a replacement failed - leaves that write unsent, and the claim then holds
+// the lane until it is older than bus.KeptRoleClaimWindow. A pass that could not take the guard
+// again ends with the loss, and so does the handover (handOverKeptLanes).
 //
 // now is the clock a copy's age is measured against, the listener's own (cfg.now, which main.go
 // sets to time.Now) wherever the claim route, a registration, a keep or the sweep starts the
@@ -256,10 +366,16 @@ type keptRoleHandover struct {
 // the stream's own store time, which no caller may choose. An outstanding claim's age is measured
 // the same way, against the time the stream stored the cursor that carries it.
 type keptLaneHandover struct {
-	lane           keptLane
-	cfg            *listenerDeliveryHandlerConfig
-	now            func() time.Time
-	err, readErr   error
+	lane         keptLane
+	cfg          *listenerDeliveryHandlerConfig
+	now          func() time.Time
+	guard        *keptRoleGuard
+	err, readErr error
+	// unconfirmed is whether the walk whose failure err is left a copy it forwarded, or sent the
+	// dead letter of, unconfirmed (roleKeepDrainResult.unconfirmed), and read the line of the read
+	// whose failure readErr is (retry).
+	unconfirmed    bool
+	read           string
 	idle           int
 	backoff, pause time.Duration
 	// outcome is what the pass under way has found, which the handover returns at its end.
@@ -268,12 +384,12 @@ type keptLaneHandover struct {
 	done    bool
 }
 
-// failure is the error this handover reports at every exit, by the rule above.
-func (s *keptLaneHandover) failure() error {
+// failure is the failure this handover reports at every exit, by the rule above.
+func (s *keptLaneHandover) failure() keptLaneFailure {
 	if s.err != nil {
-		return s.err
+		return keptLaneFailure{failed: keptLaneWalkFailed, err: s.err, unconfirmed: s.unconfirmed}
 	}
-	return s.readErr
+	return keptLaneFailure{failed: s.read, err: s.readErr}
 }
 
 // waitOut earns the next of this handover's widening pauses (roleKeepDrainBackoff).
@@ -284,6 +400,16 @@ func (s *keptLaneHandover) waitOut() {
 
 // handoverShutDown reports whether the listener's shutdown, and not a deadline, ended ctx.
 func handoverShutDown(ctx context.Context) bool { return errors.Is(ctx.Err(), context.Canceled) }
+
+// shutdownOwnFailure reports whether err, the failure of a read or walk that the listener's
+// shutdown ended, is the shutdown's own and no fault: its cancellation, or a publish it left
+// unconfirmed (bus.ErrPublishUnconfirmed). A stored request whose publish NATS disconnected during
+// returns that error alone once its context ends, with no cancellation in it. A failure its
+// connection caused (unanswered) or the grant refused is not, whatever else it holds.
+func shutdownOwnFailure(err error) bool {
+	return (errors.Is(err, context.Canceled) || errors.Is(err, bus.ErrPublishUnconfirmed)) &&
+		!unanswered(err) && !errors.Is(err, bus.ErrPublishDenied)
+}
 
 // retry is what a pass does with a read that failed - it did not answer, or answered something
 // that does not decode: it writes a line for that read and reports whether this handover reads
@@ -301,18 +427,31 @@ func (s *keptLaneHandover) retry(ctx context.Context, line string, bound time.Du
 		slog.String("role", role),
 		slog.String("error", cause.Error()))
 	if errors.Is(cause, bus.ErrPublishDenied) {
-		s.readErr = cause
+		s.readErr, s.read = cause, line
 		return false
 	}
 	if handoverShutDown(ctx) {
+		if !shutdownOwnFailure(cause) {
+			s.readErr, s.read = cause, line
+		}
 		return false
 	}
 	claimed, claimErr := readRoleClaimHolder(context.WithoutCancel(ctx), *s.cfg, role)
+	for lostConnection(claimErr) != nil && s.guard.awaitReconnect(ctx, *s.cfg, claimErr) {
+		claimed, claimErr = readRoleClaimHolder(context.WithoutCancel(ctx), *s.cfg, role)
+	}
+	if !s.guard.held {
+		s.readErr, s.read = claimErr, line
+		return false
+	}
 	if handoverShutDown(ctx) {
+		if !shutdownOwnFailure(cause) {
+			s.readErr, s.read = cause, line
+		}
 		return false
 	}
 	if claimErr == nil && claimed != "" {
-		s.readErr = cause
+		s.readErr, s.read = cause, line
 		s.waitOut()
 		return true
 	}
@@ -325,28 +464,82 @@ func (s *keptLaneHandover) retry(ctx context.Context, line string, bound time.Du
 	return false
 }
 
+// outlasts lets the role's guard go across the wait for the main client's connection that err, a
+// call of this pass, lost (keptRoleGuard.awaitReconnect), where err is that loss, and reports
+// whether the pass goes on: false once the handover holds the guard no more.
+func (s *keptLaneHandover) outlasts(ctx context.Context, err error) bool {
+	if lostConnection(err) == nil {
+		return true
+	}
+	s.guard.awaitReconnect(ctx, *s.cfg, err)
+	return s.guard.held
+}
+
 // pass reads and walks the lane once. It reports whether the handover ended and otherwise
 // sets the pause before the next turn.
 func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	role, cfg := s.lane.role, s.cfg
 	// unresolved is the line a pass writes for a resolution of the role's holder that failed
-	// (retry), which the WARN of a walk with no holder that drained the lane names too.
-	const unresolved = "listener kept role message could not resolve the role's holder"
+	// (retry), which the WARN of a walk with no holder that drained the lane names too, and
+	// laneRead the one it writes for a read of the lane that failed.
+	const (
+		unresolved = "listener kept role message could not resolve the role's holder"
+		laneRead   = "listener kept role message could not read the role's kept lane"
+	)
 	// Past that pause, the read before this pass is behind this handover, answered or not,
 	// and so is what the pass before this one found.
-	s.readErr, s.outcome = nil, keptRoleHandover{}
-	headCtx, cancelHead := context.WithTimeout(ctx, keptLaneHeadReadBound())
-	head, headErr := readKeptLaneHead(headCtx, cfg.client, s.lane)
-	cancelHead()
+	s.readErr, s.read, s.outcome = nil, "", keptRoleHandover{}
+	readHead := func() (keptLaneHead, error) {
+		headCtx, cancelHead := context.WithTimeout(ctx, keptLaneHeadReadBound())
+		defer cancelHead()
+		return readKeptLaneHead(headCtx, cfg.client, s.lane)
+	}
+	head, headErr := readHead()
+	// A read made while the connection was down sent nothing: once the connection is back it is
+	// made again at once, as a read that waited for the connection would have been sent. A read
+	// whose reply the loss took is retried as any failed read is.
+	for lostConnection(headErr) != nil {
+		back := s.guard.awaitReconnect(ctx, *cfg, headErr)
+		if !s.guard.held {
+			s.readErr, s.read = headErr, laneRead
+			return true
+		}
+		if !back || !bus.RequestUnsent(headErr) {
+			break
+		}
+		head, headErr = readHead()
+	}
 	if headErr != nil {
-		return !s.retry(ctx, "listener kept role message could not read the role's kept lane", keptLaneHeadReadBound(), headErr)
+		return !s.retry(ctx, laneRead, keptLaneHeadReadBound(), headErr)
+	}
+	// The lane answered, so the failure of the walk before this pass no longer stands, unless
+	// that walk left a copy unconfirmed (the rule above).
+	if !s.unconfirmed {
+		s.err = nil
 	}
 	if !head.left {
 		return true
 	}
-	holderCtx, cancelHolder := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHolderBound())
-	resolved, holderErr := roles.ResolveHolder(holderCtx, leaderRoleClaims{cfg.registry}, cachedThenLeaderHolderSessions{cfg.sessions, cfg.clk()}, role)
-	cancelHolder()
+	resolve := func() (roles.Resolution, error) {
+		holderCtx, cancelHolder := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHolderBound())
+		defer cancelHolder()
+		return roles.ResolveHolder(holderCtx, leaderRoleClaims{cfg.registry}, cachedThenLeaderHolderSessions{cfg.sessions, cfg.clk()}, role)
+	}
+	resolved, holderErr := resolve()
+	// A resolution made while the connection read down sent nothing, as a read of the lane above:
+	// once the connection is back it is made again at once. One whose reply the loss took goes on
+	// as any resolution that did not answer.
+	for lostConnection(holderErr) != nil {
+		back := s.guard.awaitReconnect(ctx, *cfg, holderErr)
+		if !s.guard.held {
+			s.readErr, s.read = holderErr, unresolved
+			return true
+		}
+		if !back || !bus.RequestUnsent(holderErr) {
+			break
+		}
+		resolved, holderErr = resolve()
+	}
 	// The walk forwards to a live holder alone, and walks with no holder for every other
 	// resolution, one that did not answer included.
 	var (
@@ -360,20 +553,34 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 		}
 	}
 	result, err := walkKeptRole(ctx, *cfg, s.lane, holder, entry, head, s.now)
-	s.err = err
+	failure := walkFailure(err)
+	s.err, s.unconfirmed = failure, result.unconfirmed
 	s.outcome.waiting = result.waiting
-	// A walk the listener's shutdown cancelled is as quiet as a read it cancelled (retry),
-	// unless it left a copy it forwarded or sent the dead letter of unconfirmed, which the
+	// A walk the listener's shutdown ended on its own failure is as quiet as a read it ended
+	// (retry), unless it left a copy it forwarded or sent the dead letter of unconfirmed, which the
 	// next walk forwards or sends again.
-	if err != nil && !result.unconfirmed && handoverShutDown(ctx) {
-		s.err = nil
+	if failure != nil && !result.unconfirmed && handoverShutDown(ctx) {
+		if shutdownOwnFailure(failure) {
+			s.err = nil
+		}
 		return true
 	}
 	// A walk the grant refused ends the handover whatever else this pass found, a holder
 	// resolution that did not answer included: the grant refuses the walk again however often
 	// the lane is walked.
-	if errors.Is(err, bus.ErrPublishDenied) {
+	if errors.Is(failure, bus.ErrPublishDenied) {
 		return true
+	}
+	// A walk that lost its connection, or found it down, or whose release of its claim the bus
+	// refused unsent, waits for it with the guard let go, which sends that release again, and is
+	// then waited out as any failed walk is; one whose last cursor write that wait found stored
+	// (settleConfirm), or sent again and saw land (unsentCursorWrite), left nothing unconfirmed, so
+	// its failure no longer stands.
+	if !s.outlasts(ctx, err) {
+		return true
+	}
+	if cursorWriteSettled(err) {
+		s.err, s.unconfirmed = nil, false
 	}
 	if result.end == roleKeepLaneBusy && s.lane.keepFor != 0 {
 		return true

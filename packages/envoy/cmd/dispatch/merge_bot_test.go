@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -32,8 +31,9 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	repos := []string{"acme/widgets", "acme/gadgets"}
-	bot := newMergeBot(mergebot.Modes{"acme/widgets": mergebot.ModePrint, "acme/gadgets": mergebot.ModeOff}, mergebot.GroupSizes{"acme/widgets": 4}, database.Pool, nil, api.Deps{Store: database}, nil)
-	evaluator := mergeWindowEvaluator(bootConfig{}, database.Pool, nil, repos, bot, delivery.NewAttributor(refs.Renames{}), nil)
+	bot := newMergeBot(bootConfig{MergeBotModes: mergebot.Modes{"acme/widgets": mergebot.ModePrint, "acme/gadgets": mergebot.ModeOff},
+		MergeBotGroupSizes: mergebot.GroupSizes{"acme/widgets": 4}}, database.Pool, nil, api.Deps{Store: database}, nil, mergeBotWriter{})
+	evaluator := mergeWindowEvaluator(bootConfig{}, database.Pool, nil, repos, bot, delivery.NewAttributor(), nil)
 	if evaluator.OnEvaluation == nil || evaluator.OnPass == nil || evaluator.WantsJudgement == nil {
 		t.Fatal("the boot's evaluator does not forward evaluations, lease-held passes and mode policy")
 	}
@@ -42,7 +42,7 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	}
 	head := strings.Repeat("1", 40)
 	pr := mergewindow.PullRequest{Number: 7, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b7", BaseRef: "main",
-		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head, Proof: mergewindow.Readiness{Ready: true}}}, SuccessfulChecks: []string{mergebot.CIOKCheck},
+		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head, Proof: mergewindow.Readiness{Ready: true}}}, SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"},
 		Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true}}
 	var passAt time.Time
 	if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&passAt); err != nil {
@@ -66,7 +66,7 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	}
 }
 
-func TestMergeBotLoopStartsOnlyForConfiguredPrintRepos(t *testing.T) {
+func TestMergeBotLoopStartsOnlyForConfiguredEnabledRepos(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
@@ -79,6 +79,8 @@ func TestMergeBotLoopStartsOnlyForConfiguredPrintRepos(t *testing.T) {
 		{"every mode is off", []string{"owner/a", "owner/b"}, mergebot.Modes{"owner/a": mergebot.ModeOff, "owner/b": mergebot.ModeOff}, 0},
 		{"only an unconfigured repository is print", []string{"owner/repo"}, mergebot.Modes{"other/repo": mergebot.ModePrint}, 0},
 		{"configured print repository", []string{"owner/repo"}, mergebot.Modes{"owner/repo": mergebot.ModePrint}, 1},
+		{"configured stage repository", []string{"owner/repo"}, mergebot.Modes{"owner/repo": mergebot.ModeStage}, 1},
+		{"configured land repository", []string{"owner/repo"}, mergebot.Modes{"owner/repo": mergebot.ModeLand}, 1},
 		{"print after an off repository", []string{"owner/a", "owner/b"}, mergebot.Modes{"owner/a": mergebot.ModeOff, "owner/b": mergebot.ModePrint}, 1},
 		{"two print repositories share one loop", []string{"owner/a", "owner/b"}, mergebot.Modes{"owner/a": mergebot.ModePrint, "owner/b": mergebot.ModePrint}, 1},
 	} {
@@ -111,16 +113,18 @@ func (r *mergeableBootTransport) RoundTrip(req *http.Request) (*http.Response, e
 	return r.base.RoundTrip(req)
 }
 
-func TestMergeBotBootBarrierIsScopedToPrint(t *testing.T) {
+func TestMergeBotBootBarrierIsScopedToEnabledModes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		modes mergebot.Modes
-		print bool
+		name    string
+		modes   mergebot.Modes
+		barrier bool
 	}{
 		{"default off", nil, false},
 		{"every repository off", mergebot.Modes{mergewindowtest.Repo: mergebot.ModeOff, "o/other": mergebot.ModeOff}, false},
 		{"one repository print", mergebot.Modes{mergewindowtest.Repo: mergebot.ModePrint, "o/other": mergebot.ModeOff}, true},
+		{"one repository stage", mergebot.Modes{mergewindowtest.Repo: mergebot.ModeStage, "o/other": mergebot.ModeOff}, true},
+		{"one repository land", mergebot.Modes{mergewindowtest.Repo: mergebot.ModeLand, "o/other": mergebot.ModeOff}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -138,7 +142,7 @@ func TestMergeBotBootBarrierIsScopedToPrint(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			attributor := delivery.NewAttributor(refs.Renames{}).WithMergeWindow(repos).WithMergeableReadSince(since)
+			attributor := delivery.NewAttributor().WithMergeWindow(repos).WithMergeableReadSince(since)
 			before, err := attributor.LoadWindowSnapshot(t.Context(), database.Pool, mergewindowtest.Repo, h.Clock.Now())
 			if err != nil || len(before.PullRequests) != 1 {
 				t.Fatalf("before refresh: snapshot=%+v error=%v", before, err)
@@ -155,13 +159,13 @@ func TestMergeBotBootBarrierIsScopedToPrint(t *testing.T) {
 			}
 			reads := transport.graphQL.Load()
 			wantBefore, wantReads := mergewindow.MergeableYes, int32(0)
-			if row.print {
+			if row.barrier {
 				wantBefore, wantReads = mergewindow.MergeableUnknown, 1
 			}
 			if before.PullRequests[0].Mergeable != wantBefore || after.PullRequests[0].Mergeable != mergewindow.MergeableYes ||
-				reads != wantReads || since.IsZero() == row.print {
-				t.Fatalf("print=%t: before=%q after=%q mergeability queries=%d barrier=%v; want before=%q after=MERGEABLE queries=%d",
-					row.print, before.PullRequests[0].Mergeable, after.PullRequests[0].Mergeable, reads, since, wantBefore, wantReads)
+				reads != wantReads || since.IsZero() == row.barrier {
+				t.Fatalf("barrier=%t: before=%q after=%q mergeability queries=%d barrier=%v; want before=%q after=MERGEABLE queries=%d",
+					row.barrier, before.PullRequests[0].Mergeable, after.PullRequests[0].Mergeable, reads, since, wantBefore, wantReads)
 			}
 		})
 	}
@@ -169,11 +173,25 @@ func TestMergeBotBootBarrierIsScopedToPrint(t *testing.T) {
 
 func TestMergeableBootTransportKeepsIdleConnectionsWhenAnotherServerCloses(t *testing.T) {
 	t.Parallel()
+	requireIdleConnectionOutlivesAnotherServersClose(t, &http.Client{Transport: newMergeableBootTransport(t)})
+}
+
+// The package's shared requests (dispatchTestClient) keep their idle connections when another test's
+// server closes, as the package's parallel tests close theirs beside them.
+func TestTheSharedTestClientKeepsIdleConnectionsWhenAnotherServerCloses(t *testing.T) {
+	t.Parallel()
+	requireIdleConnectionOutlivesAnotherServersClose(t, dispatchTestClient)
+}
+
+// requireIdleConnectionOutlivesAnotherServersClose fails t unless client's request to a server that
+// answers with no body reuses the connection of the request before it, after another
+// httptest.Server has closed in between: Close closes http.DefaultTransport's idle connections.
+func requireIdleConnectionOutlivesAnotherServersClose(t *testing.T, client *http.Client) {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(server.Close)
-	client := &http.Client{Transport: newMergeableBootTransport(t)}
 	send := func() bool {
 		t.Helper()
 		var reused atomic.Bool

@@ -1,0 +1,9 @@
+=== RUN   TestTheDeploymentsRelatedCheckAllowanceIsTheDocumentedBound
+    planted_test.go:9: the allowance is the documented bound
+--- PASS: TestTheDeploymentsRelatedCheckAllowanceIsTheDocumentedBound (0.00s)
+=== NAME  
+=== RUN   TestSearchLatencyOnCorpus
+    planted_test.go:13: needs DISPATCH_BENCH_DATABASE_URL, a restored corpus copy
+--- SKIP: TestSearchLatencyOnCorpus (0.00s)
+=== NAME  
+PASS

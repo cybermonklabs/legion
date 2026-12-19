@@ -463,14 +463,66 @@ type MachineLookupRequest struct {
 	Code string `json:"code" required:"true"`
 }
 
-// ProjectRepositoriesResponse is GET /v1/project-repositories's answer: Dispatch's, relayed as it
-// came. An edge-listener entry of BROKER_NATS_SERVICES asks it, and two services read it: the edge
-// listener (cmd/listener's edgeRepositories) and fan-out's repository authority writer
-// (internal/fanout/store's AuthorityWriter).
+// ProjectRepositoriesResponse keeps the broker's relayed Dispatch answer and its readers on one
+// declaration.
 type ProjectRepositoriesResponse struct {
-	// The project asked about.
 	Project string `json:"project"`
 	// Each repository, as owner/name, that an issue of the project resolves to, as Dispatch lists
 	// them: sorted, each once, and [] for none.
 	Repositories []string `json:"repositories"`
 }
+
+// AppOperationRequest is POST /v1/github/app-operations's body: the one GitHub App operation a
+// caller asks the broker to make, and that operation's own arguments. Each argument belongs to the
+// operations its comment names and is refused beside any other. The broker decides the App, signs
+// its JSON Web Token and builds the request GitHub is sent, so the body names none of them: a
+// field this type does not declare, a URL, an App id, a header, a permission or a payload to sign
+// among them, is refused.
+type AppOperationRequest struct {
+	// The operation: getApp, listInstallations, getInstallation, getRepositoryInstallation,
+	// listHookDeliveries, getHookDelivery or redeliverHookDelivery.
+	Operation string `json:"operation" required:"true"`
+	// The page of installations to read, from 1 (listInstallations).
+	Page int `json:"page,omitempty"`
+	// How many entries a page holds, 1 to 100 (listInstallations and listHookDeliveries).
+	PerPage int `json:"per_page,omitempty"`
+	// The installation's id, from 1 (getInstallation).
+	InstallationID int64 `json:"installation_id,omitempty"`
+	// The login of the repository's owner (getRepositoryInstallation).
+	Owner string `json:"owner,omitempty"`
+	// The repository's name (getRepositoryInstallation).
+	Repo string `json:"repo,omitempty"`
+	// The cursor of a page after the first, as the rel="next" link of the page before it names it,
+	// sent to GitHub as that one query value; absent for the first page (listHookDeliveries).
+	Cursor string `json:"cursor,omitempty"`
+	// The delivery's id, from 1 (getHookDelivery and redeliverHookDelivery).
+	DeliveryID int64 `json:"delivery_id,omitempty"`
+}
+
+// The operations AppOperationRequest.Operation names, each one request to GitHub's API made with
+// the App's own JSON Web Token: GET /app, GET /app/installations, GET /app/installations/{id},
+// GET /repos/{owner}/{repo}/installation, GET /app/hook/deliveries, GET
+// /app/hook/deliveries/{id} and POST /app/hook/deliveries/{id}/attempts.
+const (
+	AppOperationGetApp                    = "getApp"
+	AppOperationListInstallations         = "listInstallations"
+	AppOperationGetInstallation           = "getInstallation"
+	AppOperationGetRepositoryInstallation = "getRepositoryInstallation"
+	AppOperationListHookDeliveries        = "listHookDeliveries"
+	AppOperationGetHookDelivery           = "getHookDelivery"
+	AppOperationRedeliverHookDelivery     = "redeliverHookDelivery"
+)
+
+// HeaderUpstream names who answered POST /v1/github/app-operations: UpstreamGitHub on an answer
+// that is GitHub's own, whatever its status, and absent on the broker's own refusal, whose body is
+// the broker's {"code", "error"}. A 404 or a 403 of GitHub's and the broker's refusal of the same
+// status are told apart by it alone.
+const HeaderUpstream = "Cipher-Upstream"
+
+// UpstreamGitHub is HeaderUpstream's value on GitHub's own answer.
+const UpstreamGitHub = "github"
+
+// AppOperationAnswerLimit is the most of GitHub's body POST /v1/github/app-operations carries: 4
+// MiB, several times a full page of a hundred installations or deliveries. A longer answer is the
+// broker's refusal (GITHUB_ANSWER_INCOMPLETE), never a part of GitHub's.
+const AppOperationAnswerLimit = 4 << 20

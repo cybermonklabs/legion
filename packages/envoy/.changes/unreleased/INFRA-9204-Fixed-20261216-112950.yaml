@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `scripts/airlock-check.sh k15` gives its ten-minute comparison fuzz one worker, and the same
+  `GOMAXPROCS`, for each CPU the process may use, the count `go -C tools run ./models/cmd/models
+  cpus` prints, where Go started one for every CPU of the machine when a cgroup above the process
+  granted fewer: on a box whose cgroup root granted 8 of 288 CPUs, the airlock's fuzz started 288
+  workers and reached a 24 GiB memory cap. When that command fails or prints no count, k15 runs no
+  fuzz and its result says why.
+time: 2026-12-16T11:29:50Z
+custom:
+    Issue: INFRA-9204

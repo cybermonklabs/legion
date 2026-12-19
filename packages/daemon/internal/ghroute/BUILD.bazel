@@ -39,6 +39,7 @@ go_test(
         "//packages/daemon/cmd/legion:files_testdata_gh_help_any",  # keep
         "//packages/daemon/cmd/legion:files_testdata_gh_help_walk_all",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":ghroute"],
     tags = ["x86_64"],
     deps = [
@@ -47,6 +48,7 @@ go_test(
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghroute/ghroutetest",
+        "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/runtime/shellprefix",

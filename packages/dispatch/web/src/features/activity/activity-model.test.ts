@@ -334,6 +334,49 @@ test("a recorded handoff names its phase and version", () => {
   ).toEqual(["recorded the implement handoff, version 2"]);
 });
 
+test("a check's state at a head, and a head's set of checks, say what Dispatch reported", () => {
+  const head = "a".repeat(40);
+  const stateChanged = (
+    payload: Partial<Extract<DispatchEvent, { type: "check.state_changed" }>["payload"]>
+  ): DispatchEvent => ({
+    actor: { id: "dispatch-check-states", kind: "system" },
+    created_at: "2026-11-20T00:00:00Z",
+    id: 3,
+    issue_key: "CORE-1",
+    notify: false,
+    payload: {
+      issue: "CORE-1",
+      check_artifact_id: "artifact-3",
+      repo: "acme/widgets",
+      head,
+      pull_requests: [70],
+      checks: ["k1", "k2"],
+      check: "k1",
+      check_version: 1,
+      state: "no",
+      reason: "fail",
+      roles: [],
+      results: ["result-1"],
+      ci_case: "",
+      serial: 1,
+      ...payload,
+    },
+    seq: 3,
+    type: "check.state_changed",
+  });
+  expect(activityDescription(stateChanged({}))).toEqual([
+    `reported that check k1 reads no (a fail counts) at ${head} of acme/widgets#70`,
+  ]);
+  expect(
+    activityDescription(stateChanged({ ci_case: "not_completed", reason: "no_result" }))
+  ).toEqual([
+    `reported that check k1 reads no (no result counts; its CI run has not completed) at ${head} of acme/widgets#70`,
+  ]);
+  expect(
+    activityDescription(stateChanged({ check: null, check_version: null, reason: "", state: null }))
+  ).toEqual([`reported that head ${head} of acme/widgets#70 has the checks k1, k2`]);
+});
+
 // A result's role is the one the recording session holds on the issue it recorded on, and empty
 // where it holds none there: the line ends by naming that issue in place of a role named "", and
 // a person, who holds no role, reads as a person.
@@ -407,5 +450,22 @@ test("a thread follower change says who followed or left the thread", () => {
     "removed ",
     agent,
     " from a thread's followers",
+  ]);
+});
+
+// The Activity tab reads the issue's events with no check of the type, so an event a later build
+// of Dispatch added reaches its list too. It reads as its type, as the server wrote it, and the
+// list holds its line beside every other.
+test("an event of a type this build does not know reads as its type", () => {
+  const event = {
+    ...projectEvent,
+    issue_key: "CORE-1",
+    payload: { artifact: { id: "artifact-3", name: "Launch notes" } },
+    type: "artifact.archived",
+  } as unknown as DispatchEvent;
+  expect(activityDescription(event)).toEqual(["recorded event artifact.archived"]);
+  const items = buildActivityItems({ events: [event], lastReadSeq: 1, today: "2026-10-25" });
+  expect(items.flatMap((item) => (item.kind === "event" ? [item.description] : []))).toEqual([
+    ["recorded event artifact.archived"],
   ]);
 });

@@ -15,12 +15,13 @@ import (
 // that id in each job's check_run_url (delivery.FetchedJob.CheckRunID). The zip must
 // hold only FailedTargetsName, which delivery.ReadArtifactFile reads.
 //
-// This reader does not supply the producer step. CI may have no producer, in which
-// case missing files leave causes unknown. A missing file can also mean that a job
-// failed outside its configuration groups or before the producer could run.
+// ci.yaml's test legs are the producer: on a merge group and on the bot's staging run, a leg whose
+// verdict step failed writes the file (merge-bot-check failed-targets) and uploads it. A run with
+// no file leaves its causes unknown. A missing file can also mean that a job
+// failed outside the leg's verdict step or before the producer could run.
 //
-// A file may explain only the targets of the configuration-group step identified
-// by FailedTargetsStep, not other work in the job. The caller passes a file only
+// A file may explain only the targets of the verdict step identified by
+// FailedTargetsStep, not other work in the job. The caller passes a file only
 // when that step is the job's sole failed step. Every other failed job contributes
 // nil, an unexplained failure, whatever artifact it uploaded.
 //
@@ -32,54 +33,66 @@ import (
 // runs again (CauseRunsAgain) rather than landing. A cancelled job in a run where no job failed is
 // an unexplained failure, a nil entry, and the group splits.
 const (
-	FailedTargetsArtifactPrefix = "bazel-failed-"
-	FailedTargetsName           = "failed-targets.json"
-	// FailedTargetsStep identifies the configuration-group step whose failure a
-	// failed-target file may explain.
-	FailedTargetsStep = "Run this entry's configuration groups"
-	// FailedTargetsVersion is the version of the file's format this reader reads. A change to
-	// what a field means takes a new version, and a file of another version names no cause.
-	FailedTargetsVersion = 1
+	FailedTargetsArtifactPrefix   = "bazel-failed-"
+	FailedTargetsName             = "failed-targets.json"
+	ExecutedTargetsArtifactPrefix = "bazel-executed-"
+	ExecutedTargetsName           = "executed-targets.json"
+	// FailedTargetsStep identifies the verdict step a failed-target file may explain.
+	FailedTargetsStep = "Judge this leg"
+	// FailedTargetsVersion is the version of the file's format. A change to what a field means
+	// takes a new version. Version 2 holds complete to the sandbox and shared-server limits; the
+	// reader reads a version-1 file (FailedTargetsVersionOne) as incomplete, and names no cause
+	// from a file of any other version.
+	FailedTargetsVersion = 2
+	// FailedTargetsVersionOne is the version whose complete did not hold those limits.
+	FailedTargetsVersionOne = 1
 )
+
+// FailedStatuses are the test-summary statuses of a target that failed: the only statuses a
+// failed target of the file may have. A target with another status names no member.
+var FailedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAILURE", "TIMEOUT"}
 
 // FailedTargetsFile is the failed-target file's JSON object. Its fields:
 //
 //   - version: FailedTargetsVersion.
-//   - complete: true when every target the entry asked for ran to a result, so each target that
-//     failed is in targets and every other target passed. Each configuration group then kept build
-//     events that post every event they announce (a target the pattern expansion announced among
-//     them) and hold the command's start, its finish and the stream's last event; Bazel ended
-//     SUCCESS (exit 0) or TESTS_FAILED (exit 3, with a failed test named); every configured target
-//     completed, and every test has a test summary of its own result, but a target skipped as
-//     incompatible with the platform; no target or pattern was aborted for another reason; every
-//     group's canonical command line names the same deleted packages; and each failed target's
-//     inputs read and resolve to files of the checkout. A build failure stops the command, so
-//     targets after it have no result: false. A missing field reads false.
+//   - complete: true when every target the leg asked for ran to a result, so each target that
+//     failed is in targets and every other target passed, and each failed target's result depends
+//     on its declared inputs alone. The ordinary run's build events post every event they announce
+//     and hold the command's start, its finish and the stream's last event; Bazel ended SUCCESS
+//     (exit 0) or TESTS_FAILED (exit 3, with a failed test named); every configured target
+//     completed, and every test has a summary of its own result, except a target skipped as
+//     incompatible with the platform; no target or pattern was aborted for another reason; the
+//     canonical command line names the deleted packages; each failed target's inputs read and
+//     resolve to files of the checkout; and no failed target can read a state no input shows: no
+//     tag or attribute runs it outside Bazel's sandbox (the tags no-sandbox and local, the rule's
+//     local = True), lets it reach the network (requires-network), gives it a server the job's
+//     tests share (job-service=<service>), or marks its result as one its inputs do not decide
+//     (external). A build failure stops the command, so targets after it have no result: false.
+//     A missing field reads false.
 //   - reason: why complete is false, in words for a person; empty when it is true.
 //   - global_names, global_suffixes: the rule for a file that no graph edge reaches and whose
 //     change can change every target's actions: a path whose base name is one of global_names, or
 //     ends in one of global_suffixes (Bazel's own configuration, the Starlark files that define
 //     rules, macros and module extensions, and the files the module extensions read).
-//     These match the globalFile rule in tools/bazelci/cmd/bazel-replay/graph.go.
-//   - global_dirs: directories each file under which reaches every target: the workflows, which
-//     set each job's flags, environment and services and are no input of any target.
+//   - global_dirs: optional directories whose files reach every target. The producer
+//     may write an empty list and add the files actually executed by CI to each target's inputs.
 //   - packages: every Bazel package of the job's checkout, as the directory, relative to the
 //     workspace, that holds its BUILD or BUILD.bazel file; "" is the root package. A directory the
 //     command's --deleted_packages names is no package (its files are plain files of the package
 //     above it), so it is left out.
-//   - targets: each failed target, in the order of the entry's configuration groups and each
-//     group's sorted by label (a label two groups failed is listed for each), with label (as
-//     Bazel's build events name it), status (the test summary's overall status: FAILED, TIMEOUT,
-//     REMOTE_FAILURE or FAILED_TO_BUILD; FAILED_TO_BUILD also for a target that is no test and
-//     failed to build) and inputs: the repository files the target reads, sorted, relative to the
-//     workspace. They must cover the walk of tools/bazelci/cmd/bazel-replay/graph.go
-//     (Graph.Files) over `bazel query 'deps(<the group's failed targets>)' --output=streamed_jsonproto`
+//   - targets: each failed target whose inputs the producer read whole (the reader removes a
+//     member that a target names alone, so a target with part of its inputs is left out, and
+//     complete is then false), and only a target that failed: one that never ran or passed is
+//     left out, complete is then false, and the reader names no member from a target whose
+//     status is not one of FailedStatuses. Sorted by label, with label (as Bazel's build events name it),
+//     status (the test summary's overall status: FLAKY, FAILED, TIMEOUT, REMOTE_FAILURE or
+//     FAILED_TO_BUILD; FAILED_TO_BUILD also for a target that is no test and failed to build)
+//     and inputs: the repository files the target reads, sorted, relative to the workspace.
+//     They must cover `bazel query 'deps(<the leg's failed targets>)' --output=streamed_jsonproto`
 //     at the job's checkout: each source file of the main repository in the target's transitive closure, and
 //     the BUILD file of each rule of the main repository in it; each symlink those paths cross and
-//     the file each ends at, and each file under a directory among them; the group's run_under
-//     wrapper; and the files of the runner of every group (bazel-shards, the wrapper .bazelrc runs
-//     each test under, setup-bazel and the configurations file), since a change there changes how
-//     the target runs.
+//     the file each ends at, and each file under a directory among them; and the files and tools
+//     executed by the staging CI, since changes there change how the target runs.
 type FailedTargetsFile struct {
 	Version        int            `json:"version"`
 	Complete       bool           `json:"complete"`
@@ -93,9 +106,10 @@ type FailedTargetsFile struct {
 
 // FailedTarget is one failed target of a FailedTargetsFile.
 type FailedTarget struct {
-	Label  string   `json:"label"`
-	Status string   `json:"status"`
-	Inputs []string `json:"inputs"`
+	Label           string   `json:"label"`
+	Status          string   `json:"status"`
+	Inputs          []string `json:"inputs"`
+	FailedInputKeys []string `json:"failed_input_keys,omitempty"`
 }
 
 // MemberChange is one pull request of a group and the files its change touches, as GitHub lists a
@@ -138,6 +152,7 @@ type CauseTarget struct {
 	Label   string
 	Status  string
 	Members []int
+	Keys    []string
 }
 
 // Cause is what the failed-target files of one failed run say of a group. Unknown says why they
@@ -156,8 +171,8 @@ type Cause struct {
 // FindCause reads the failed-target file of each failed job of a run of the group's commit, and
 // finds which members' changes reach each failed target. artifacts holds one entry for each failed
 // job of the run: the bytes of its artifact FailedTargetsArtifactPrefix + "<job id>" where the job's
-// one failed step is FailedTargetsStep, or nil for any other failed job (a job that runs no
-// configuration group, one that failed in another step, or one that wrote no file). The cause is
+// one failed step is FailedTargetsStep, or nil for any other failed job (one that failed in
+// another step or wrote no file). The cause is
 // unknown, and the group splits, when artifacts is empty (with no build graph no test has inputs to
 // read), when an entry is nil or no file this reader reads, and when the files name no failed
 // target, since the run then failed outside them.
@@ -170,7 +185,7 @@ type Cause struct {
 // file, and only that package's globs could; and when a BUILD or BUILD.bazel file it adds makes a
 // package below one whose BUILD file the target reads, since the new package takes its files out
 // of that package's globs.
-func FindCause(artifacts [][]byte, members []MemberChange) Cause {
+func FindCause(artifacts []FailedJob, members []MemberChange) Cause {
 	c := Cause{Complete: true}
 	for _, member := range members {
 		if member.Truncated {
@@ -181,7 +196,8 @@ func FindCause(artifacts [][]byte, members []MemberChange) Cause {
 	if len(artifacts) == 0 {
 		return Cause{Unknown: "the run has no failed-target file, so no build graph names the inputs of its failed targets"}
 	}
-	for i, data := range artifacts {
+	for i, job := range artifacts {
+		data := job.TargetsFile
 		if data == nil {
 			c.Unknown = fmt.Sprintf("failed job %d of the run wrote no failed-target file", i+1)
 			continue
@@ -191,12 +207,18 @@ func FindCause(artifacts [][]byte, members []MemberChange) Cause {
 			c.Unknown = fmt.Sprintf("failed-target file %d: %v", i+1, err)
 			continue
 		}
-		if f.Version != FailedTargetsVersion {
-			c.Unknown = fmt.Sprintf("failed-target file %d is of version %d, and this reader reads version %d", i+1, f.Version, FailedTargetsVersion)
+		switch f.Version {
+		case FailedTargetsVersion:
+		case FailedTargetsVersionOne:
+			// Its complete did not ask whether each failed test ran in Bazel's sandbox with no
+			// server the job's tests share, so a failure no member reaches may be the group's.
+			f.Complete = false
+		default:
+			c.Unknown = fmt.Sprintf("failed-target file %d is of version %d, and this reader reads versions %d and %d", i+1, f.Version, FailedTargetsVersionOne, FailedTargetsVersion)
 			continue
 		}
-		if len(f.Packages) == 0 || len(f.GlobalNames) == 0 || len(f.GlobalDirs) == 0 {
-			c.Unknown = fmt.Sprintf("failed-target file %d names no packages, global files or global directories, so a removed or global file could reach a target unseen", i+1)
+		if len(f.Packages) == 0 || len(f.GlobalNames) == 0 {
+			c.Unknown = fmt.Sprintf("failed-target file %d names no packages or global files, so a removed or global file could reach a target unseen", i+1)
 			continue
 		}
 		if len(f.Targets) == 0 {
@@ -206,6 +228,12 @@ func FindCause(artifacts [][]byte, members []MemberChange) Cause {
 		c.Complete = c.Complete && f.Complete
 		rule := newReachRule(f)
 		for _, t := range f.Targets {
+			if !slices.Contains(FailedStatuses, t.Status) {
+				// A target that did not fail (one that never ran has no status) shows nothing a
+				// member broke, so it names no member, and the run is not shown whole.
+				c.Complete = false
+				continue
+			}
 			if len(t.Inputs) == 0 {
 				// Every rule reads its own BUILD file, so a target with no inputs is one whose
 				// inputs the writer could not read: it cannot show that no member reaches it.
@@ -215,7 +243,7 @@ func FindCause(artifacts [][]byte, members []MemberChange) Cause {
 			for _, p := range t.Inputs {
 				inputs[p] = true
 			}
-			ct := CauseTarget{Label: t.Label, Status: t.Status}
+			ct := CauseTarget{Label: t.Label, Status: t.Status, Keys: slices.Clone(t.FailedInputKeys)}
 			for _, m := range members {
 				if rule.reaches(m, inputs) {
 					ct.Members = append(ct.Members, m.Number)

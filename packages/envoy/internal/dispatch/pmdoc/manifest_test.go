@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -269,7 +270,7 @@ func manifestAsOf(t *testing.T, version int) []byte {
 // (ErrUnknownElement), which the document service answers 409 DOC_NEWER_CONTENT for rather than
 // repairing or rebuilding the document. The name says "this version" from when version 3 was the
 // manifest's; the Verification document's check names the row, so it keeps its name, and the
-// elements versions 4, 5, 6, 7, 8, 11, 13 and 14 add each have a row of their own
+// later additions each have a row of their own
 // (TestTheAttributeVersionFourAddsIsUnknownToABuildAtVersionThree,
 // TestTheAttributeVersionFiveAddsIsUnknownToABuildAtVersionFour,
 // TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne,
@@ -277,7 +278,8 @@ func manifestAsOf(t *testing.T, version int) []byte {
 // TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne,
 // TestTheAttributeMergesIsUnknownToABuildOneVersionBack,
 // TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion,
-// TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack).
+// TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack,
+// TestCheckBranchesAreReadAtNAndCreatedFromALaterVersion).
 func TestTheTypedBlocksThisVersionAddsAreUnknownToABuildAtTheVersionBefore(t *testing.T) {
 	const adds = 3
 	added := []string{"requirement", "plan_task", "check"}
@@ -417,11 +419,11 @@ func TestTheAttributeVersionFiveAddsIsUnknownToABuildAtVersionFour(t *testing.T)
 // graph - and which deployed program it reads), are read from manifest version 6, N, and created
 // from version 7, N+1, so a build at N reads a check carrying either, and writes one only into a
 // document that already holds that mark, so no write of it puts one into a document that holds
-// none; a build at N-1, the release before, declares the check block but neither mark, so it
-// creates none and reads a stored check carrying one as an element it does not know
-// (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT; requireReadFromAndWrittenFrom). Each
-// build is the embedded manifest as of its version (manifestAsOf), so each assertion holds whether
-// this build is N or N+1.
+// none; a build at N+1 writes one into a document that holds none; a build at N-1, the release
+// before, declares the check block but neither mark, so it creates none and reads a stored check
+// carrying one as an element it does not know (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT;
+// requireReadFromAndWrittenFrom). Each build is the embedded manifest as of its version
+// (manifestAsOf), so each assertion holds whether this build is N or N+1.
 func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 	const n = 6
 	const withoutIt = ":::check{#b-c1}\nBody.\n:::\n"
@@ -453,22 +455,25 @@ func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 
 // The plan_role block, which manifest version 13 adds (a role a plan defines: the block's id is the
 // role's name, its type and model attributes are the role's type and model, and its body, in
-// Markdown, is the role's prompt), is read from version 13, N, and created from version 17, a
-// later one: the raises to 14, 15 and 16 do not write plan_role, and a
-// raise of the version to V by a change that is not an element's writer sets that element's
-// creatable_since to V+1 where it stands at V or below
+// Markdown, is the role's prompt), is read from version 13, N, and created from the version after
+// this build's: this build is not its writer, no raise since N came from a change that writes
+// plan_role, and a raise of the version to V by a change that is not an element's writer sets that
+// element's creatable_since to V+1 where it stands at V or below
 // (TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo). A build at each version from N
-// to 16 reads a stored plan_role, with the headings, lists and code a prompt holds, and writes one
-// only into a document that already holds it, so no write of one of them puts one into a document
-// that holds none; a build at 17 writes one into a document that holds none; and a build at N-1,
-// the release before, declares no plan_role, so it creates none and reads a stored document holding
-// one as an element it does not know (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT;
-// requireReadFromAndWrittenFrom), while it still reads a plan task carrying parent. Each build is
-// the embedded manifest as of its version (manifestAsOf), so each assertion holds whether this
-// build is 16 or later.
+// to this build's reads a stored plan_role, with the headings, lists and code a prompt holds, and
+// writes one only into a document that already holds it, so no write of one of them puts one into
+// a document that holds none; a build at the version after this build's writes one into a document
+// that holds none; and a build at N-1, the release before, declares no plan_role, so it creates
+// none and reads a stored document holding one as an element it does not know (ErrUnknownElement,
+// answered 409 DOC_NEWER_CONTENT; requireReadFromAndWrittenFrom), while it still reads a plan task
+// carrying parent. Each build is the embedded manifest as of its version (manifestAsOf), so each
+// assertion holds whatever this build's version is.
 func TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest at five versions.
-	const n, creates = 13, 17
+	// Not parallel: it installs the process-wide manifest at each version from N-1 to the one after
+	// this build's.
+	// n is the version that added plan_role, which no raise moves.
+	const n = 13
+	creates := SchemaVersion() + 1
 	const markdown = ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n\n- one\n- two\n:::\n"
 	element := Element{Kind: TypedBlockElement, Name: "plan_role"}
 	stored := requireReadFromAndWrittenFrom(t, element, n, creates, markdown, "More.\n")
@@ -487,16 +492,6 @@ func TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
 		t.Fatalf("the plan_role block's body = %v, want a heading, a paragraph and a list", body)
 	}
 
-	restoreNext, err := UseManifestForTest(manifestAsOf(t, creates))
-	if err != nil {
-		t.Fatalf("install the manifest as of version %d: %v", creates, err)
-	}
-	t.Cleanup(restoreNext)
-	if _, err := ParseForWrite(markdown, nil); err != nil {
-		t.Errorf("a build at version %d writing %s into a document that holds none = %v, want it taken", creates, element, err)
-	}
-	restoreNext()
-
 	before := n - 1
 	restore, err := UseManifestForTest(manifestAsOf(t, before))
 	if err != nil {
@@ -512,10 +507,11 @@ func TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
 // manifest version 7, N, and created from version 8, N+1, as the check marks are one version
 // earlier. A build at N reads a stored plan task carrying one and edits a document that already
 // holds one, and it refuses a write that puts one into a document that holds none, saying it
-// cannot write it yet. A build at N-1, the release before, does not declare the attribute, and
-// reads a stored plan task carrying one as an element it does not know (ErrUnknownElement,
-// answered 409 DOC_NEWER_CONTENT). Each build is the embedded manifest as of its version
-// (manifestAsOf), so each assertion holds whether this build is N or N+1.
+// cannot write it yet. A build at N+1 writes one into a document that holds none. A build at N-1,
+// the release before, does not declare the attribute, and reads a stored plan task carrying one
+// as an element it does not know (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT). Each build
+// is the embedded manifest as of its version (manifestAsOf), so each assertion holds whether this
+// build is N or N+1.
 func TestTheTaskParentIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 	requireReadFromAndWrittenFrom(t, Element{Kind: AttributeElement, Block: "plan_task", Name: "parent"}, 7, 8,
 		":::plan_task{#t2 parent=\"dispatch://ACME-1/artifact/plan-md#b-t1\"}\nBody.\n:::\n",
@@ -538,16 +534,33 @@ func TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 	if owner, _ := embedded.types["plan_task"].Attributes.Lookup("owner"); owner.Kind != BlockAttributeString {
 		t.Fatalf("attribute owner of plan_task is of kind %q, want %q: it names a role", owner.Kind, BlockAttributeString)
 	}
+}
 
-	restoreNext, err := UseManifestForTest(manifestAsOf(t, n+1))
-	if err != nil {
-		t.Fatalf("install the manifest as of version %d: %v", n+1, err)
+// The check block's branches attribute (the branches whose pull requests a before_merge check
+// compares with, a string) is read from manifest version 18, N, and created from the version after
+// this build's: this build reads branches and is not its writer. A build at each version from N to
+// this build's reads a stored check carrying branches and edits a document that already holds one,
+// and it refuses a write that puts one into a document that holds none, saying it cannot write it
+// yet. A build at the version after this build's writes one into a document that holds none. A
+// build at N-1, the release before, does not declare the attribute, and reads a stored check
+// carrying one as an element it does not know (ErrUnknownElement, answered 409
+// DOC_NEWER_CONTENT). Each build is the embedded manifest as of its version (manifestAsOf), so each
+// assertion holds whatever this build's version is.
+func TestCheckBranchesAreReadAtNAndCreatedFromALaterVersion(t *testing.T) {
+	// Not parallel: it installs the process-wide manifest at each version from N-1 to the one after
+	// this build's.
+	// n is the version that added branches, which no raise moves.
+	const n = 18
+	const markdown = ":::check{#c1 branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n"
+	element := Element{Kind: AttributeElement, Block: "check", Name: "branches"}
+	requireReadFromAndWrittenFrom(t, element, n, SchemaVersion()+1, markdown,
+		":::check{#c2 branches=\"legion/ACME-1-p2\"}\nCheck another part.\n:::\n")
+}
+
+func TestTheShippedSchemaCanCreateTaskOwner(t *testing.T) {
+	if _, err := ParseForWrite(":::plan_task{#f owner=\"architect\"}\nBody.\n:::\n", nil); err != nil {
+		t.Fatalf("the shipped schema cannot create plan_task.owner: %v", err)
 	}
-	t.Cleanup(restoreNext)
-	if _, err := ParseForWrite(markdown, nil); err != nil {
-		t.Errorf("a build at version %d writing a plan task carrying owner into no document = %v, want it taken", n+1, err)
-	}
-	restoreNext()
 }
 
 // requireReadFromAndWrittenFrom holds element to being read from manifest version since and
@@ -555,10 +568,11 @@ func TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 // markdown is a document that holds element, and more is what a write adds beside it. A build at
 // each version from since to creatable-1 reads markdown, refuses to write it into no document,
 // saying it reads element but cannot write it yet, and writes more beside it into the document
-// markdown is. A build at since-1 does not declare element, refuses markdown as an element it
-// does not know, naming it, and reads the stored document markdown is as one (ErrUnknownElement,
-// answered 409 DOC_NEWER_CONTENT). Each build is the embedded manifest as of its version
-// (manifestAsOf). It puts back the manifest it found.
+// markdown is. A build at creatable writes markdown into no document. A build at since-1 does not
+// declare element, refuses markdown as an element it does not know, naming it, and reads the
+// stored document markdown is as one (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT). Each
+// build is the embedded manifest as of its version (manifestAsOf). It puts back the manifest it
+// found.
 func requireReadFromAndWrittenFrom(t *testing.T, element Element, since, creatable int, markdown, more string) *Node {
 	t.Helper()
 	if versions, declared := element.Versions(); !declared || versions.Since != since || versions.CreatableSince != creatable {
@@ -586,6 +600,16 @@ func requireReadFromAndWrittenFrom(t *testing.T, element Element, since, creatab
 		restoreVersion()
 		stored = read
 	}
+
+	restoreCreatable, err := UseManifestForTest(manifestAsOf(t, creatable))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", creatable, err)
+	}
+	t.Cleanup(restoreCreatable)
+	if _, err := ParseForWrite(markdown, nil); err != nil {
+		t.Errorf("a build at version %d writing %s into a document that holds none = %v, want it taken", creatable, element, err)
+	}
+	restoreCreatable()
 
 	before := since - 1
 	restore, err := UseManifestForTest(manifestAsOf(t, before))
@@ -699,18 +723,20 @@ func TestThisBuildCreatesTheTaskMerges(t *testing.T) {
 	}
 }
 
-// This build, at version 16, creates the decision and reading blocks, every attribute of decision
-// and an ask's shaped, each read from version 12 and created from version 15, the release of the
-// typed-node pass that writes their nodes. It reads the plan_role block, read from version 13, and
-// check's ci_repo, read from version 14, and creates neither: each is created only from version 17.
-// A raise of the version by a change that is not an element's writer sets that element's
-// creatable_since to the new version plus one, so the raise to 16, which writes neither, moved both
-// from 16 to 17. This build reads a document that holds one of them and edits beside it; it writes
-// an element of the decision group into a document that holds none, and refuses a write that puts
-// plan_role or ci_repo into one, saying it cannot write it yet (api's
+// This build creates the decision and reading blocks, every attribute of decision and an ask's
+// shaped, each read from version 12 and created from version 15, the release of the typed-node
+// pass that writes their nodes. It reads the plan_role block, read from version 13, check's
+// ci_repo, read from version 14, and check's branches, read from version 18, and creates none of
+// them: each is created only from the version after this build's. A raise of the version by a
+// change that is not an element's writer sets that element's creatable_since to the new version
+// plus one, so each raise that writes none of the three keeps them created from the version after
+// it. This build reads a document that holds one of them and edits beside it; it writes an element
+// of the decision group into a document that holds none, and refuses a write that puts plan_role,
+// ci_repo or branches into one, saying it cannot write it yet (api's
 // TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass runs the write routes under the manifest
 // of the build at 12, which reads the decision group and creates none of it). This case reads the
-// shipped manifest as it is, so it fails when blocks.json moves one of their numbers.
+// shipped manifest as it is, so it fails when blocks.json moves a since or the decision group's
+// numbers, or makes one of the three creatable at or before this build's version.
 func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T) {
 	t.Parallel()
 	version := SchemaVersion()
@@ -718,11 +744,12 @@ func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T
 	// want is the version from which this build reads each element and the one from which it
 	// creates it.
 	want := map[Element]BlockElementVersions{
-		{Kind: TypedBlockElement, Name: "decision"}:               decisionGroup,
-		{Kind: TypedBlockElement, Name: "reading"}:                decisionGroup,
-		{Kind: AttributeElement, Block: "ask", Name: "shaped"}:    decisionGroup,
-		{Kind: TypedBlockElement, Name: "plan_role"}:              {Since: 13, CreatableSince: 17},
-		{Kind: AttributeElement, Block: "check", Name: "ci_repo"}: {Since: 14, CreatableSince: 17},
+		{Kind: TypedBlockElement, Name: "decision"}:                decisionGroup,
+		{Kind: TypedBlockElement, Name: "reading"}:                 decisionGroup,
+		{Kind: AttributeElement, Block: "ask", Name: "shaped"}:     decisionGroup,
+		{Kind: TypedBlockElement, Name: "plan_role"}:               {Since: 13, CreatableSince: version + 1},
+		{Kind: AttributeElement, Block: "check", Name: "ci_repo"}:  {Since: 14, CreatableSince: version + 1},
+		{Kind: AttributeElement, Block: "check", Name: "branches"}: {Since: 18, CreatableSince: version + 1},
 	}
 	for _, name := range []string{"uncertainty", "uncertainty_reason", "shaped", "from_ask", "replaced", "decided_by", "kept_by", "kept_text_sum"} {
 		want[Element{Kind: AttributeElement, Block: "decision", Name: name}] = decisionGroup
@@ -748,6 +775,7 @@ func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T
 		{"an ask's shaped", Element{Kind: AttributeElement, Block: "ask", Name: "shaped"}, ":::ask{#a1 shaped=\"dispatch://CORE-1/spec#b-r1\"}\nWhich day?\n\n- Friday\n- Monday\n:::\n"},
 		{"a plan_role", Element{Kind: TypedBlockElement, Name: "plan_role"}, question + "\n:::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n:::\n"},
 		{"a check's ci_repo", Element{Kind: AttributeElement, Block: "check", Name: "ci_repo"}, question + "\n" + checkWithCIRepo},
+		{"a check's branches", Element{Kind: AttributeElement, Block: "check", Name: "branches"}, question + "\n:::check{#c1 branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n"},
 	} {
 		stored, err := Parse(write.markdown)
 		if err != nil {
@@ -775,14 +803,16 @@ const (
 	checkWithCIRepo    = ":::check{#k ci_check=\"go-checks\" ci_repo=\"acme/widgets\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"
 )
 
-// Version 14 reads check.ci_repo without creating it, and only version 17 creates it (this build,
-// at 16, does not: TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo): it reads a
-// stored check that names a repository and edits a document that holds one, and refuses a write
-// that puts ci_repo into a document that holds none, saying it cannot write it yet. Version 13
-// reads and writes a check, but it cannot read or write one that holds ci_repo.
+// Version 14 reads check.ci_repo without creating it, and only the version after this build's
+// creates it (this build does not: TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo):
+// it reads a stored check that names a repository and edits a document that holds one, and refuses
+// a write that puts ci_repo into a document that holds none, saying it cannot write it yet. Version
+// 13 reads and writes a check, but it cannot read or write one that holds ci_repo.
 func TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack(t *testing.T) {
 	// Not parallel: it installs the process-wide manifest at two versions.
-	const reads, creates = 14, 17
+	// reads is the version that added ci_repo, which no raise moves.
+	const reads = 14
+	creates := SchemaVersion() + 1
 	attribute := Element{Kind: AttributeElement, Block: "check", Name: "ci_repo"}
 	if versions, declared := attribute.Versions(); !declared || versions != (BlockElementVersions{Since: reads, CreatableSince: creates}) {
 		t.Fatalf("attribute ci_repo of check = %+v, %t; want since %d and creatable_since %d", versions, declared, reads, creates)
@@ -1094,14 +1124,13 @@ func TestAnEnumAttributeWhoseChoicesANewerStoreAllAddsIsNotInstalled(t *testing.
 	}
 }
 
-// Metadata is created by this release, not a later writer. A build of the
-// preceding manifest cannot read or write any of the three attributes.
+// Skills and docs are created by this release, not a later writer. A build of the preceding
+// manifest cannot read or write either.
 func TestPlanTaskSkillsAndDocsAreLists(t *testing.T) {
 	// Not parallel: it installs the process-wide manifest at version 15.
 	for _, row := range []struct {
 		name, value string
 	}{
-		{"size", "45m"},
 		{"skills", "[&#x22;developing-ci&#x22;]"},
 		{"docs", "[&#x22;README.md&#x22;,&#x22;docs/testing.md&#x22;]"},
 	} {
@@ -1129,13 +1158,157 @@ func TestPlanTaskSkillsAndDocsAreLists(t *testing.T) {
 	}
 }
 
+// planTaskSizeCreatableSince is the version from which a build creates plan_task's size: the
+// version that creates check's branches, which no build of this manifest reaches.
+const planTaskSizeCreatableSince = 19
+
+// plan_task's size is read from version 16, N, and created in the integer form only from
+// planTaskSizeCreatableSince: the build that raises the manifest to that version writes it as the
+// number the plan document spells. A build of 16 to 18, this one at 18 among them, reads a task that
+// holds a size and writes one as the version-16 build of the release before does, its count
+// followed by one `m`, in a new document too; a build of 15 declares no size, refuses a write
+// naming one as an element it does not know and reads a stored document that holds one as such
+// (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT).
+func TestPlanTaskSizeIsReadAt16AndCreatedLater(t *testing.T) {
+	// Not parallel: it installs the process-wide manifest at several versions.
+	const markdown = ":::plan_task{#task size=\"90\"}\nBody.\n:::\n"
+	size := Element{Kind: AttributeElement, Block: "plan_task", Name: "size"}
+	if version := SchemaVersion(); version >= planTaskSizeCreatableSince {
+		t.Fatalf("this build's manifest is at version %d, which creates size", version)
+	}
+	if versions, declared := size.Versions(); !declared || versions != (BlockElementVersions{Since: 16, CreatableSince: planTaskSizeCreatableSince}) {
+		t.Fatalf("%s = %+v, %t; want since 16 and creatable_since %d", size, versions, declared, planTaskSizeCreatableSince)
+	}
+	var stored *Node
+	for version := 16; version < planTaskSizeCreatableSince; version++ {
+		restore, err := UseManifestForTest(manifestAsOf(t, version))
+		if err != nil {
+			t.Fatalf("install the manifest as of version %d: %v", version, err)
+		}
+		read, err := Parse(markdown)
+		if err != nil {
+			t.Fatalf("a build at version %d reading a stored document that holds size: %v", version, err)
+		}
+		stored = read
+		for _, written := range []string{"90", "90m", "1h30m"} {
+			tree, err := ParseForWrite(strings.Replace(markdown, `"90"`, `"`+written+`"`, 1), nil)
+			if err != nil || tree.Children[0].Attrs.Block["size"] != float64(90) {
+				t.Errorf("a build at version %d writing size=%q into no document = %v; want it taken, holding 90", version, written, err)
+				continue
+			}
+			if rendered, err := Render(tree); err != nil || !strings.Contains(rendered, `{#task size="90m"}`) {
+				t.Errorf("a build at version %d writing size=%q renders %q, %v; want size=\"90m\"", version, written, rendered, err)
+			}
+		}
+		restore()
+	}
+	restore, err := UseManifestForTest(manifestAsOf(t, 15))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, declared := size.Versions(); declared {
+		t.Fatalf("a build at version 15 declares %s, which version 16 adds", size)
+	}
+	if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), "size") {
+		t.Errorf("a build at version 15 writing size = %v, want ErrUnknownElement naming it", err)
+	}
+	if err := stored.Validate(); !errors.Is(err, ErrUnknownElement) {
+		t.Errorf("a build at version 15 reading a stored document that holds size = %v, want ErrUnknownElement", err)
+	}
+	restore()
+
+	restore, err = UseManifestForTest(manifestAsOf(t, planTaskSizeCreatableSince))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restore)
+	written, err := ParseForWrite(markdown, nil)
+	if err != nil {
+		t.Fatalf("a build at version %d creating size: %v", planTaskSizeCreatableSince, err)
+	}
+	if got := written.Children[0].Attrs.Block["size"]; got != float64(90) {
+		t.Errorf("a build at version %d holds size %v (%T), want the number 90", planTaskSizeCreatableSince, got, got)
+	}
+}
+
+// A plan task's size is a whole number of minutes from 1 to 10,000, written as a base-10 integer
+// (size="90") and held as the number. This build reads it, and reads the form a version-16 build
+// of the release before stored, the total minutes followed by one `m` (size="90m"), as that many
+// minutes; that build stored any whole count, so a count outside 1..10,000 (`0m`, `12000m`, and
+// the plain `12000`) reads as that count. Every other spelling is refused in a read. The round
+// trips through JSON, Yjs and Markdown write the size, so they run as the build at
+// planTaskSizeCreatableSince, which creates it, writes the plain integer, and refuses a size written
+// with a unit or set outside the bound (TestAStoredPlanTaskSizeIsKeptBeforeTheRaise and
+// TestAWriteBeforeTheRaiseSetsASizeAsTheReleaseBeforeWritesIt hold this build's writes).
 func TestPlanTaskSizeIsWholeMinutes(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it installs the process-wide manifest at planTaskSizeCreatableSince.
 	const lists = " skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;,&#x22;docs/testing.md&#x22;]\""
-	for _, row := range minutesTestCorpus(t).Valid {
+	corpus := minutesTestCorpus(t)
+	for name, values := range map[string][]string{
+		"size":   corpus.Invalid,
+		"skills": {"not-json", "[1]", "{}", "[&#x22;skill&#x22;,false]"},
+		"docs":   {"not-json", "[1]", "{}"},
+	} {
+		for _, value := range values {
+			if name == "size" {
+				// Character references carry a line ending through the directive reader.
+				value = escapeDirectiveAttribute(value)
+			}
+			markdown := ":::plan_task{#task " + name + "=\"" + value + "\"}\nBody.\n:::\n"
+			if _, err := Parse(markdown); !errors.Is(err, ErrSchema) {
+				t.Errorf("reading %s=%q = %v, want ErrSchema", name, value, err)
+			}
+		}
+	}
+	for _, row := range corpus.Valid {
+		tree, err := Parse(":::plan_task{#task size=\"" + row.Written + "\"" + lists + "}\nBody.\n:::\n")
+		if err != nil {
+			t.Fatalf("this build reading size=%q: %v", row.Written, err)
+		}
+		if got := tree.Children[0].Attrs.Block["size"]; got != row.Minutes {
+			t.Errorf("this build reads size=%q as %v (%T), want the number %v", row.Written, got, got, row.Minutes)
+		}
+	}
+	for _, row := range append(slices.Clone(corpus.Stored), corpus.Held...) {
+		tree, err := Parse(":::plan_task{#task size=\"" + row.Written + "\"" + lists + "}\nBody.\n:::\n")
+		if err != nil {
+			t.Fatalf("this build reading the stored size=%q: %v", row.Written, err)
+		}
+		if got := tree.Children[0].Attrs.Block["size"]; got != row.Minutes {
+			t.Errorf("this build reads the stored size=%q as %v (%T), want the number %v", row.Written, got, got, row.Minutes)
+		}
+	}
+	sizeRefusal := `attribute "size" ` + minutesAttributeRule
+	plain, err := Parse(":::plan_task{#task}\nBody.\n:::\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size := plain.Children[0].Attrs.Block["size"]; size != nil {
+		t.Errorf("omitted size = %#v, want absent", size)
+	}
+	rendered, err := Render(plain)
+	if err != nil || strings.Contains(rendered, "size=") {
+		t.Errorf("omitted size rendered as %q: %v", rendered, err)
+	}
+	empty, err := Parse(":::plan_task{#task skills=\"[]\" docs=\"[]\"}\nBody.\n:::\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"skills", "docs"} {
+		if values, ok := empty.Children[0].Attrs.Block[name].([]string); !ok || len(values) != 0 {
+			t.Errorf("empty %s = %#v, want an empty string list", name, empty.Children[0].Attrs.Block[name])
+		}
+	}
+
+	restore, err := UseManifestForTest(manifestAsOf(t, planTaskSizeCreatableSince))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restore)
+	for _, row := range corpus.Valid {
 		written, minutes := row.Written, row.Minutes
 		t.Run(written, func(t *testing.T) {
-			tree, err := Parse(":::plan_task{#task size=\"" + written + "\"" + lists + "}\nBody.\n:::\n")
+			tree, err := ParseForWrite(":::plan_task{#task size=\""+written+"\""+lists+"}\nBody.\n:::\n", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1174,42 +1347,299 @@ func TestPlanTaskSizeIsWholeMinutes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if spelled := fmt.Sprintf(" size=\"%.0f\" ", minutes); !strings.Contains(rendered, spelled) {
+				t.Errorf("rendered %q, want it to spell the size as%s", rendered, spelled)
+			}
 			back, err = Parse(rendered)
 			if err != nil || !tree.Equal(back) || back.Children[0].ID() != "task" {
 				t.Fatalf("metadata markdown round trip lost content, attributes or the task id: %v", err)
 			}
 		})
 	}
-	plain, err := Parse(":::plan_task{#task}\nBody.\n:::\n")
+	for _, row := range append(slices.Clone(corpus.Stored), corpus.Held...) {
+		markdown := ":::plan_task{#task size=\"" + row.Written + "\"" + lists + "}\nBody.\n:::\n"
+		if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrSchema) || !strings.HasSuffix(err.Error(), sizeRefusal) {
+			t.Errorf("a build at version %d writing size=%q into no document = %v, want the refusal saying the size %s", planTaskSizeCreatableSince, row.Written, err, minutesAttributeRule)
+		}
+	}
+}
+
+// A manifest compiles from its own words alone: init compiles the embedded one before any manifest
+// is installed, and Install compiles the store's while another is installed. A `minutes` default
+// no document can hold (heldMinutesValue) is refused as the writer refuses such a value
+// (heldMinutesRefusal), whichever manifest is installed and whether one is, so with none installed
+// the compile answers that refusal, the message init panics with on such an embedded manifest,
+// and reads no installed manifest. It fails where the check of the default asks the installed
+// manifest whether this build creates the attribute: with none installed, that read panics.
+func TestAManifestCompiledWithNoneInstalledRefusesAMinutesDefaultNoDocumentHolds(t *testing.T) {
+	runsAlone(t)
+	previous := active.Load()
+	t.Cleanup(previous.install)
+	var value BlockSchema
+	if err := json.Unmarshal(blockSchemaJSON, &value); err != nil {
+		t.Fatal(err)
+	}
+	changeManifestAttribute(t, &value, "plan_task", "size", func(attr *BlockAttributeSchema) { attr.Default = float64(-1) })
+	raw, err := json.Marshal(value)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if size := plain.Children[0].Attrs.Block["size"]; size != nil {
-		t.Errorf("omitted size = %#v, want absent", size)
+	want := fmt.Sprintf(`invalid: type "plan_task" attribute "size" default: %v`, heldMinutesRefusal("size"))
+	active.Store(nil)
+	defer func() {
+		if panicked := recover(); panicked != nil {
+			t.Fatalf("compiling a manifest whose plan_task size defaults to -1 with no manifest installed panicked: %v; want the refusal %q, so that init panics with %q", panicked, want, "pmdoc: embedded block schema: "+want)
+		}
+	}()
+	if _, err := compileManifest(raw); err == nil || err.Error() != want {
+		t.Fatalf("compiling a manifest whose plan_task size defaults to -1 with no manifest installed = %v; want %q", err, want)
 	}
-	rendered, err := Render(plain)
-	if err != nil || strings.Contains(rendered, "size=") {
-		t.Errorf("omitted size rendered as %q: %v", rendered, err)
-	}
-	for name, values := range map[string][]string{
-		"size":   minutesTestCorpus(t).Invalid,
-		"skills": {"not-json", "[1]", "{}", "[&#x22;skill&#x22;,false]"},
-		"docs":   {"not-json", "[1]", "{}"},
-	} {
-		for _, value := range values {
-			markdown := ":::plan_task{#task " + name + "=\"" + value + "\"}\nBody.\n:::\n"
-			if _, err := Parse(markdown); !errors.Is(err, ErrSchema) {
-				t.Errorf("reading %s=%q = %v, want ErrSchema", name, value, err)
+}
+
+// Until the raise that creates plan_task's size (planTaskSizeCreatableSince), this build keeps a
+// stored size a write leaves unchanged - an edit of another of the task's attributes, a write of
+// the whole document giving the task the count it holds in either spelling, the most permissive
+// replacement - and writes it back in the stored form, the one the version-16 build that stored it
+// reads; it takes a write that removes a size (TestAWriteBeforeTheRaiseSetsASizeAsTheReleaseBeforeWritesIt
+// holds the writes that set and change one). Every `minutes` attribute this build cannot create is
+// plan_task's size, the one whose stored values that build wrote. Where this process creates what
+// the manifest stages, as the build that creates size does, the size is written as the plain
+// integer and a write of the `m` form is refused.
+func TestAStoredPlanTaskSizeIsKeptBeforeTheRaise(t *testing.T) {
+	// Not parallel: it makes the process create what the manifest stages (CreateStagedForTest).
+	size := Element{Kind: AttributeElement, Block: "plan_task", Name: "size"}
+	for _, typ := range embedded.schema.Types {
+		for _, attribute := range typ.Attributes {
+			element := Element{Kind: AttributeElement, Block: typ.Name, Name: attribute.Name}
+			if bridgesMinutes(element) && element != size {
+				t.Errorf("this build cannot create %s, a minutes attribute no stored size was written for", element)
 			}
 		}
 	}
-	empty, err := Parse(":::plan_task{#task skills=\"[]\" docs=\"[]\"}\nBody.\n:::\n")
+	if !bridgesMinutes(size) {
+		t.Fatalf("this build creates %s", size)
+	}
+	plan := func(task, other string) string {
+		return ":::plan_task{#task" + task + "}\nBody.\n:::\n\n:::plan_task{#other" + other + "}\nMore.\n:::\n"
+	}
+	corpus := minutesTestCorpus(t)
+	for _, row := range append(slices.Clone(corpus.Stored), corpus.Held...) {
+		count := fmt.Sprintf("%.0f", row.Minutes)
+		storedForm := ` size="` + count + `m"`
+		markdown := plan(` size="`+row.Written+`"`, "")
+		live, err := Parse(markdown)
+		if err != nil {
+			t.Fatalf("this build reading the stored size=%q: %v", row.Written, err)
+		}
+		holds := func(what string, tree *Node, err error) {
+			t.Helper()
+			if err != nil || tree.Children[0].Attrs.Block["size"] != row.Minutes {
+				t.Errorf("%s of a task of size=%q = %v; want the size %v kept", what, row.Written, err, row.Minutes)
+				return
+			}
+			if rendered, err := Render(tree); err != nil || !strings.Contains(rendered, "{#task"+storedForm+"}") && !strings.Contains(rendered, "{#task"+storedForm+" ") {
+				t.Errorf("%s of a task of size=%q renders %q, %v; want the size written back as%s", what, row.Written, rendered, err, storedForm)
+			}
+		}
+		holds("the read", live, nil)
+		edited, err := SetBlockAttributes(live, "task", map[string]any{"skills": []string{"testing-tasks"}})
+		holds("an edit of the skills", edited, err)
+		for _, spelling := range []string{count, count + "m"} {
+			written, read, err := ParseWritten(plan(` size="`+spelling+`"`, ""), live)
+			holds("a write of the whole document giving it size="+spelling, written, err)
+			if err == nil && !strings.Contains(read.Markdown, "{#task"+storedForm+"}") {
+				t.Errorf("the write giving size=%s stores %q, want the size written back as%s", spelling, read.Markdown, storedForm)
+			}
+		}
+		replaced, _, err := ParseWrittenAsReplacement(markdown)
+		holds("the most permissive replacement", replaced, err)
+
+		removed, err := ParseForWrite(plan("", ""), live)
+		if err != nil || removed.Children[0].Attrs.Block["size"] != nil {
+			t.Errorf("the write removing size=%q = %v, holding %v; want it taken, with no size", row.Written, err, removed)
+		}
+		cleared, err := SetBlockAttributes(live, "task", map[string]any{"size": nil})
+		if err != nil || cleared.Children[0].Attrs.Block["size"] != nil {
+			t.Errorf("clearing size=%q = %v; want it taken, with no size", row.Written, err)
+		}
+
+		restore := CreateStagedForTest()
+		if rendered, err := Render(live); err != nil || !strings.Contains(rendered, `{#task size="`+count+`"}`) {
+			t.Errorf("a build that creates size renders size=%q as %q, %v; want the plain integer", row.Written, rendered, err)
+		}
+		if _, err := ParseForWrite(plan(` size="`+count+`m"`, ""), live); !errors.Is(err, ErrSchema) || !strings.HasSuffix(err.Error(), `attribute "size" `+minutesAttributeRule) {
+			t.Errorf("a build that creates size writing size=%sm = %v, want the refusal saying the size %s", count, err, minutesAttributeRule)
+		}
+		restore()
+	}
+}
+
+// releaseBeforeSizes is each size a write of the version-16 build of the release before
+// (legion-envoy-v37.0.0) takes, in its grammar of whole hours and minutes, and the minutes it
+// stores (its minutes-attribute-values.json, "valid"), with the plain count this build's own
+// renderings and the build that creates size write.
+var releaseBeforeSizes = []struct {
+	written string
+	minutes float64
+}{
+	{"45m", 45}, {"2h", 120}, {"1h30m", 90}, {"0m", 0}, {"0h", 0}, {"0001h090m", 150},
+	{"9007199254740991m", 9007199254740991}, {"150119987579016h31m", 9007199254740991},
+	{"90", 90}, {"0", 0},
+}
+
+// releaseBeforeRefusedSizes is each size that build's write refuses (its "invalid" rows, but
+// "45", the plain count this build takes), with spellings no build takes.
+var releaseBeforeRefusedSizes = []string{
+	"1d", "1d2h", "", " ", "1.5h", "0.5m", "-1m", "+1h", "1H", "1m2h", "1h 30m", "45m\n", "NaNm",
+	"Infinitym", "1e2m", "9007199254740992m", "150119987579017h", "150119987579016h32m",
+	"999999999999999999999999m", "30s", "90mm", "90 m", "m", "h", "90M", "-5", "1.5",
+}
+
+// Until the raise that creates plan_task's size (planTaskSizeCreatableSince), this build writes a
+// size as the version-16 build of the release before writes one, which every build serving the
+// store beside it reads: it takes a size in that build's grammar, whole hours, whole minutes or
+// both, any whole count (45m, 2h, 1h30m, 0m), or as the plain count (90); it sets and changes one
+// through every write - markdown into no document, the whole document over one that holds sizes, a
+// fragment written into it, an attribute edit and Update - and writes it as its count followed by
+// one `m`. It refuses every other spelling, as that build does, and an attribute edit giving a
+// value no document holds (-1, 1.5, the string "90m", 2^53) in that build's words.
+func TestAWriteBeforeTheRaiseSetsASizeAsTheReleaseBeforeWritesIt(t *testing.T) {
+	// Not parallel: TestAStoredPlanTaskSizeIsKeptBeforeTheRaise makes the process create what the
+	// manifest stages (CreateStagedForTest), which this test must not run beside.
+	if !bridgesMinutes(Element{Kind: AttributeElement, Block: "plan_task", Name: "size"}) {
+		t.Fatal("this build creates plan_task's size")
+	}
+	plan := func(task, other string) string {
+		return ":::plan_task{#task" + task + "}\nBody.\n:::\n\n:::plan_task{#other" + other + "}\nMore.\n:::\n"
+	}
+	sized := func(written string) string { return ` size="` + escapeDirectiveAttribute(written) + `"` }
+	live, err := Parse(plan(` size="7m"`, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"skills", "docs"} {
-		if values, ok := empty.Children[0].Attrs.Block[name].([]string); !ok || len(values) != 0 {
-			t.Errorf("empty %s = %#v, want an empty string list", name, empty.Children[0].Attrs.Block[name])
+	for _, row := range releaseBeforeSizes {
+		storedForm := fmt.Sprintf(`size="%.0fm"`, row.minutes)
+		holds := func(what string, tree *Node, id string, err error) {
+			t.Helper()
+			var block *Node
+			if err == nil {
+				Walk(tree, func(node *Node) bool {
+					if block == nil && node.ID() == id {
+						block = node
+					}
+					return block == nil
+				})
+			}
+			if block == nil || block.Attrs.Block["size"] != row.minutes {
+				t.Errorf("%s with size=%q = %v; want block %s taken, holding %v", what, row.written, err, id, row.minutes)
+				return
+			}
+			if rendered, err := Render(tree); err != nil || !strings.Contains(rendered, "{#"+id+" "+storedForm+"}") {
+				t.Errorf("%s with size=%q renders %q, %v; want block %s written with %s", what, row.written, rendered, err, id, storedForm)
+			}
 		}
+		written, err := ParseForWrite(plan(sized(row.written), ""), nil)
+		holds("a write into no document", written, "task", err)
+		changed, err := ParseForWrite(plan(sized(row.written), ""), live)
+		holds("the whole document over one whose task holds 7, changing it", changed, "task", err)
+		beside, err := ParseForWrite(plan(` size="7m"`, sized(row.written)), live)
+		holds("the whole document over one whose task holds 7, giving the other task a size", beside, "other", err)
+		inserted, err := ParseFragmentHolding(":::plan_task{#new"+sized(row.written)+"}\nNew.\n:::\n", false, NewWriteBudget(), live)
+		holds("a fragment beside a task of size 7", inserted, "new", err)
+		edited, err := SetBlockAttributes(live, "other", map[string]any{"size": row.minutes})
+		holds("an attribute edit of the other task", edited, "other", err)
+		seeded := crdt.New()
+		fragment := seeded.GetXmlFragment("prosemirror")
+		if err := seeded.TransactE(func(txn *crdt.Transaction) error { return UpdateHolding(txn, fragment, live, live) }); err != nil {
+			t.Fatalf("seeding a document holding size 7: %v", err)
+		}
+		moved := cloneNode(live)
+		moved.Children[0].Attrs.Block["size"] = row.minutes
+		err = seeded.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, moved) })
+		holds("the Update changing size 7", moved, "task", err)
+	}
+	const spelling = `attribute "size" must be a whole number of minutes, written in whole hours and minutes (45m, 2h or 1h30m) or as the number of minutes (90)`
+	for _, written := range releaseBeforeRefusedSizes {
+		if _, err := ParseForWrite(plan(sized(written), ""), live); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), spelling) {
+			t.Errorf("the write of size=%q = %v, want ErrSchema saying %q", written, err, spelling)
+		}
+	}
+	const held = `attribute "size" must be a non-negative safe whole number of minutes`
+	for _, value := range []any{float64(-1), 1.5, "90m", float64(1 << 53)} {
+		if _, err := SetBlockAttributes(live, "other", map[string]any{"size": value}); !errors.Is(err, ErrSchema) || !strings.HasSuffix(err.Error(), held) {
+			t.Errorf("an attribute edit giving the other task size %#v = %v, want ErrSchema ending %q", value, err, held)
+		}
+	}
+}
+
+// A document that repeats a typed block's id, as a browser's copy of a sized task leaves it until
+// a settlement stamps the copy, pairs a write's blocks with its own as heldMinutes says, in the
+// build that creates size, where a write keeps a count outside 1..contracts.MinutesAttributeMax
+// only on a block whose own holds it. A fragment written into it, as an accepted suggestion's text
+// is parsed (ParseFragmentHolding), has no place among the blocks of that id: its block keeps a
+// count either holder holds, and a count outside the bound neither holds is refused. Splicing such
+// a fragment over the copy's text, as the accept then writes it (SpliceCut), keeps the copy's own
+// size. The whole document written over it pairs its blocks by place: kept in their order, their
+// sizes are taken, and swapped, the first is refused.
+func TestAFragmentBesideARepeatedSizedIDKeepsASizeEitherHolderHolds(t *testing.T) {
+	// Not parallel: it makes the process create what the manifest stages (CreateStagedForTest).
+	live, err := Parse(":::plan_task{#a size=\"0m\"}\nFirst.\n:::\n\n:::plan_task{#b size=\"12000m\"}\nCopy.\n:::\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(CreateStagedForTest())
+	live.Children[1].Attrs.BlockID = live.Children[0].Attrs.BlockID
+	if repairs := BlockIDRepairCount(live); repairs != 1 {
+		t.Fatalf("the live document needs %d block ids repaired, want 1: the copy's repeat of a", repairs)
+	}
+	task := func(size, text string) string { return ":::plan_task{#a size=\"" + size + "\"}\n" + text + "\n:::\n" }
+	for _, size := range []string{"12000", "0"} {
+		if _, err := ParseFragmentHolding(task(size, "Copy, edited."), false, NewWriteBudget(), live); err != nil {
+			t.Errorf("a fragment giving the repeated id size=%q = %v, want it kept", size, err)
+		}
+	}
+	outside := `attribute "size" ` + minutesAttributeRule
+	if _, err := ParseFragmentHolding(task("12001", "Copy, edited."), false, NewWriteBudget(), live); !errors.Is(err, ErrSchema) || !strings.HasSuffix(err.Error(), outside) {
+		t.Errorf("a fragment giving the repeated id size=\"12001\" = %v, want ErrSchema saying %q", err, outside)
+	}
+
+	valid, err := ValidateDocument(live, "SpliceCut")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An accept splices its replacement over its suggestion's quote: here the copy's whole text.
+	quote, err := FindQuote(live, "Copy.", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	with, err := ParseFragmentHolding(task("12000", "Copy, accepted."), false, NewWriteBudget(), live)
+	if err != nil {
+		t.Fatalf("parse the copy's accepted text: %v", err)
+	}
+	out, _, err := valid.SpliceCut(quote, with)
+	if err != nil {
+		t.Errorf("the splice of a fragment keeping the copy's size 12000 over the copy = %v, want it taken", err)
+	} else {
+		rendered, renderErr := Render(out)
+		found := fmt.Sprintf("%d blocks", len(out.Children))
+		for _, block := range out.Children {
+			found += fmt.Sprintf(", %s %q holding size %T(%v)", block.Type, TextContent(block), block.Attrs.Block["size"], block.Attrs.Block["size"])
+		}
+		found += fmt.Sprintf(", rendered %q (%v)", rendered, renderErr)
+		switch {
+		case len(out.Children) != 2:
+			t.Errorf("the splice of a fragment keeping the copy's size 12000 over the copy left %s; want 2 blocks", found)
+		case TextContent(out.Children[0]) != "First." || TextContent(out.Children[1]) != "Copy, accepted.":
+			t.Errorf("the splice of a fragment keeping the copy's size 12000 over the copy left %s; want the texts \"First.\" and \"Copy, accepted.\"", found)
+		case out.Children[0].Attrs.Block["size"] != float64(0) || out.Children[1].Attrs.Block["size"] != float64(12000):
+			t.Errorf("the splice of a fragment keeping the copy's size 12000 over the copy left %s; want the sizes float64(0) and float64(12000)", found)
+		}
+	}
+
+	if _, err := ParseForWrite(task("0", "First.")+"\n"+task("12000", "Copy."), live); err != nil {
+		t.Errorf("the whole document keeping both sizes in their order = %v, want it kept", err)
+	}
+	if _, err := ParseForWrite(task("12000", "First.")+"\n"+task("0", "Copy."), live); !errors.Is(err, ErrSchema) || !strings.HasSuffix(err.Error(), outside) {
+		t.Errorf("the whole document swapping the two sizes = %v, want ErrSchema saying %q", err, outside)
 	}
 }
