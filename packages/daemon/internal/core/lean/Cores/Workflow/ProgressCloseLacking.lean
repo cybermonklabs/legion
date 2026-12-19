@@ -13,7 +13,7 @@ import Cores.Workflow.ProgressSettle
 
 `closeFact step s at mid` is `Settle`, the engine's acts `mid`, then `AgentAvailable` at the generation the settle
 leaves (`Fact.closeFact`). The settle is
-`returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))` (`Step.lean:1030-1033`).
+`returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))` (`Step.lean:1013-1016`).
 This file reads:
 
 * `closeFact_eq`: the close as the last pass of the settle (`returnLacking`) of the state the passes before it leave,
@@ -176,11 +176,6 @@ theorem contract_of_lines {s x : State} (hc : Rows.Contract s) (hids : x.tasks.m
 theorem settleInput_contract (s : State) («at» : Core.Time) (hc : Rows.Contract s) :
     Rows.Contract (settleInput s «at»).s :=
   contract_of_lines hc (settleInput_keeps s «at» hc.1).1 (settleInput_keeps s «at» hc.1).2.1
-
-/-- The rows' contract of the settle's fixpoint, from the input's. -/
-theorem settleFix_contract (s : State) («at» : Core.Time) (hc : Rows.Contract s) : Rows.Contract (settleFix s «at»).s :=
-  contract_of_lines hc (SettleFrame.settled_settle { s, effects := [], «at» := «at» } hc.1).2.2.1
-    (ok_settleFix s «at»).lines
 
 /-! ## The settle's last pass, task by task -/
 
@@ -711,9 +706,10 @@ theorem release_none (s : State) («at» : Core.Time) (hs : Inv s) (hid : IdsPos
     omega
   · exact ProgressSettle.releaseHeldRetro_inv hi
 
-/-- **The state the settle's last pass reads, from the settle's fixpoint**: the run end and the release keep every
-task (`release_none`), and the join of the carried joins writes only a task's `joinUnqueued` (`joinedTask`); the rows,
-the evidence, the plan's attests, the tree's lingers and whether the issue is out of the workflow are the fixpoint's. -/
+/-- **The state the settle's last pass reads, from the settle's stepping** (`settleFix`): the run end and the release
+keep every task (`release_none`), and the join of the carried joins writes only a task's `joinUnqueued` (`joinedTask`);
+the rows, the evidence, the plan's attests, the tree's lingers and whether the issue is out of the workflow are the
+stepping's. -/
 theorem settleInput_fix (s : State) («at» : Core.Time) (hs : Inv s) (hid : IdsPositive (step s (NewSettle «at»)).2) :
     (settleInput s «at»).s.tasks = (settleFix s «at»).s.tasks.map SettleKeeps.joinedTask ∧
       (settleInput s «at»).s.rows = (settleFix s «at»).s.rows ∧
@@ -731,7 +727,7 @@ theorem settleInput_fix (s : State) («at» : Core.Time) (hs : Inv s) (hid : Ids
   rw [he, hJ (by rw [hE]; exact hl), hE]
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-/-- A task the carried joins wrote is the fixpoint's of the same view, running and waiting for its join. -/
+/-- A task the carried joins wrote is the settle's stepping's of the same view, running and waiting for its join. -/
 theorem joinedTask_cases (t : Task) :
     SettleKeeps.joinedTask t = t ∨
       (SettleKeeps.joinedTask t = { t with joinUnqueued := false } ∧ t.state = TaskRunning ∧ t.wait = WaitJoin) := by

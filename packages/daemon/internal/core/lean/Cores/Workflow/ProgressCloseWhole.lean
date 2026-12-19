@@ -13,7 +13,10 @@ on each stall #10082's copy leaves (`ProgressClose.lean`): first on the settle's
 settle would change a task (`SettleUnfixed`), then on the close's result, one predicate each (`Excluded`'s fields).
 Each stall branch is a `sorry` commented with its classification row, its after-cutover pull request and the control
 that reaches it (`Workflow.Progress.Stalls`, `ProgressStalls.lean` on `infra-6532/g1-plants`); the gap's branches name
-the invariant `SelfCovered`. The last branch is the reading `close_progress`.
+the invariant `SelfCovered`. The last branch is the reading `close_progress`. The close-shaped counterexamples of the
+stalls are `Close.Cx.CloseCx` (`ProgressCloseCx.lean`, `ProgressCloseCx2.lean`, `ProgressCloseCx3.lean`: `Inv` before and
+after, `CloseOK`, `Kept` of the result, the stall, and no `Progressing`), and `Close.Cx.factKeepsProgress_false`
+refutes `FactKeepsProgress step`.
 
 The reading: the close is the settle of the attestations (one pass on #10082's copy, `settleFix`), the run end, the
 release of tasks held for their children, the carried joins, the settle's last pass (`returnLacking`), then the
@@ -472,12 +475,13 @@ theorem getD_map_joined (l : List Task) (j : Nat) :
       simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hj), Option.getD_none]
     rw [h1, h2]
     unfold SettleKeeps.joinedTask
-    rw [if_neg]
-    intro h
-    exact absurd h.1 (by decide)
+    split
+    · rename_i h
+      exact absurd h.1 (by decide)
+    · rfl
 
-/-- A task the carried joins wrote is moved from the fixpoint's (`CloseMoved`): of the same view, running, waiting for
-its join. -/
+/-- A task the carried joins wrote is moved from the settle's stepping's (`CloseMoved`): of the same view, running,
+waiting for its join. -/
 theorem closeMoved_joined (x : Task) : CloseMoved x (SettleKeeps.joinedTask x) := by
   rcases joinedTask_cases x with h | ⟨h, hr, hw⟩
   · exact Or.inl h
