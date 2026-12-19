@@ -42,14 +42,14 @@ call_seconds=30
 two_builds_setup 'dispatch cosine retirement two releases e2e' "$@"
 
 # The harness stops the base, the head and the fake Envoy; this proof also starts the reader
-# release and a maintenance session, which its teardown stops first.
+# release and a maintenance session, which its teardown stops first through the harness's
+# cleanup_hook, before the harness stops the rest.
 reader_pid=''
 maintenance_pid=''
-eval "two_builds_cleanup() $(declare -f cleanup | tail -n +2)"
-cleanup() {
+cleanup_hook=retirement_cleanup
+retirement_cleanup() {
   stop_pid "$maintenance_pid"
   stop_pid "$reader_pid"
-  two_builds_cleanup "$@"
 }
 
 # psql_env reads the DSN through the variable's name, so no line here carries the password.
