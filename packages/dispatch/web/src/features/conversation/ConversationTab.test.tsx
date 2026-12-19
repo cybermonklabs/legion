@@ -3178,6 +3178,39 @@ test("landing on a comment's reply opens the thread it belongs to and marks that
   }
 });
 
+// The turn list is a column flexbox that the Conversation's own column flexbox gives a definite
+// height, which the cards' heights can overrun by a fraction of a pixel. A card that may shrink is
+// then one the browser measures for its smallest height at every layout that changed it: for the
+// card the reader is typing in, a layout of its whole thread at each keystroke. So the list never
+// shrinks a card, whatever kind of card it is. happy-dom lays nothing out, so the row reads the
+// list's rule, and asserts that the open thread whose reply box takes the typing is a card of it.
+test("the turn list never shrinks a card, the open thread's card with its reply box among them", async () => {
+  const root = comment("root-comment", { body: "Root comment" });
+  const reply = comment("reply-comment", {
+    body: "Reply comment",
+    created_at: "2026-09-20T00:01:00Z",
+    reply_to: "root-comment",
+  });
+  const page = renderThreads(
+    { comments: [root, reply], messages: [thread(message("message-1"))] },
+    [],
+    "root-comment"
+  );
+  try {
+    const turns = await screen.findByRole("list", { name: "Conversation turns" });
+    const card = page.turn("comment:root-comment");
+    await within(card).findByText("Reply comment");
+    expect(within(card).getByRole("textbox", { name: "Reply" })).toBeTruthy();
+    expect(card.closest<HTMLElement>("ol")).toBe(turns);
+    const item = [...turns.children].find((child) => child.contains(card));
+    expect(item, "the open thread's card is no item of the turn list").toBeDefined();
+    expect(turns.children.length).toBeGreaterThan(1);
+    expect(turns).toHaveClass("[&>*]:shrink-0");
+  } finally {
+    page.cleanup();
+  }
+});
+
 test("on a phone, landing on a comment opens its thread dialog and reading it marks it", async () => {
   // The reply is read in the commit that mounts the dialog, which only a loaded engine draws
   // (`MarkdownBody`): the first body of a file takes the asynchronous path.
