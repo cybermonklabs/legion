@@ -305,8 +305,13 @@ a person, which looks each second. A grant is lost, and a request cancelled, if 
 before the lease lapses. A grant with no end lasts while the sign-in is in use. The renewer
 itself registers no enrollment: a command that finds the enrollment ended registers the next
 one, as before, and keeps that one renewed. Each renewer writes to `renewer.log` in the renewal
-directory why it stopped, each renewal that failed and each trade that failed; one stopped by
-SIGTERM or SIGINT writes no line.
+directory why it stopped, each renewal that failed, each trade that failed, and a record of itself
+it could not write; one stopped by SIGTERM or SIGINT writes no line. While it runs, each renewer
+also names itself by its pid in the renewal directory's `renewers`, and removes that file as it
+exits, so the sign-in's renewers are read from that directory rather than from every process on
+the machine. A renewer killed outright leaves its file, which names a renewer no longer running,
+and whose pid the kernel can later give to another process: read `/proc/<pid>/cmdline` before you
+act on a pid from that directory.
 
 ### When no broker is serving
 
@@ -446,6 +451,18 @@ empty wins over the file.
 Where the environment gives no `HOME`, as for a system unit that names no `User=`, the file, the
 sign-ins and the machine cache are under the home the password database gives the process's user
 (`/root` for root).
+
+The Oh My Pi and Claude Code plugins' own client of the broker, which trades a session's
+Dispatch and Envoy token, reads the sign-in client from the same file, under the same rules,
+where the session's environment names none: `AGENT_SECRETS_SIGNIN_CLIENT_ID` and
+`AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE` both from the file, and `AGENT_SECRETS_SIGNIN_ISSUER`
+from the environment where it names one, else from the file. So a session renews its person's
+sign-in with the client `agent-secrets` uses in it. An environment that names one of the two
+client settings and not the other is refused as before, never completed from the file, and one
+that names both reads no file. The plugins read the broker and the machine identity from the
+environment alone, and the file only under the `HOME` the environment names. A session started
+with no sign-in client, on a machine whose file names none either, trades its person at its
+next try once the file names one, with no restart.
 
 `agent-secrets identity` answers by its exit status alone, as it always has: 0 for a launcher's
 key directory or a helper session, 1 otherwise, asking nothing of the network. `agent-secrets
@@ -624,6 +641,8 @@ marked with tags or annotations:
   (`BROKER_SERVICES` or `BROKER_VM_SERVICES`).
 - **`tier`** is `agent` or `human`.
 - **`type`** is absent for a stored secret. It is `github-app` for a GitHub App key,
+  `github-app-kms` for a GitHub App whose key exists only as a Cloud KMS key version
+  ([A GitHub App key in Cloud KMS](#a-github-app-key-in-cloud-kms)),
   `github-installations` for GitHub installation tokens a minter outside the broker stores
   ([Requests and grants](#requests-and-grants)),
   `google-login` for a Google authorized-user login, `azure-login` for the Entra tenant and client
@@ -643,7 +662,7 @@ marked with tags or annotations:
   stored ([Rolling back](/legion/broker/operate/#what-it-depends-on)). `agent-secrets` writes a
   type only through a broker whose settings answer `secret_type_tag: true`.
   `secret retag NAME --type none` removes both classifier names and the rollback guard.
-- **`github-owners`** is required on a `github-app` or `github-installations` secret, and read on
+- **`github-owners`** is required on a `github-app`, `github-app-kms` or `github-installations` secret, and read on
   no other type. It lists the GitHub accounts the broker hands installation tokens over for,
   separated by spaces
   (`acme-org ada`) and compared without regard to case, a form both stores hold.
@@ -651,7 +670,7 @@ marked with tags or annotations:
   An entry may hold an underscore, which GitHub's sign-up form refuses, because a managed user's login ends in `_<shortcode>` (`mona-cat_octo`).
   A public App can be installed by any account, so an
   installation on an account the list does not
-  name gets no token. A `github-app` or `github-installations` secret without the tag, or with one
+  name gets no token. A `github-app`, `github-app-kms` or `github-installations` secret without the tag, or with one
   that names no account, is refused `github-owners-missing`.
 - **`requesters`** is optional. It names the only people, groups and services that may ask for the
   secret at all: people by the lowercase email they sign in with, Google groups as `group:` and the
@@ -1023,7 +1042,7 @@ at each release and each reuse, whatever the version ([A group's secret](#a-grou
 
 ### GitHub App access words
 
-For a dotted `github-app` secret whose first label is `github`, such as `github.legion`, the
+For a dotted `github-app` or `github-app-kms` secret whose first label is `github`, such as `github.legion`, the
 broker creates five names by appending an access word, for example `github.legion.read`. You do
 not add these names to the profiles file. Each inherits the App's owner, tier, requesters and
 `github-owners` accounts.
@@ -1098,9 +1117,50 @@ The proxy reads a grant again when a token is within five minutes of expiry. Wit
 profile in the grant, continued use causes another read about every four minutes and the broker
 mints the grant's other GitHub tokens again too. Request an `app` profile in a grant of its own.
 
+### A GitHub App key in Cloud KMS
+
+A `github-app-kms` secret is a GitHub App whose private key exists only as a Cloud KMS key
+version, which the broker asks to sign and never reads.
+Its value names the App and that key version, and no key:
+`{"app_id": "<App id>", "kms_key_version": "projects/<project>/locations/<location>/keyRings/<key ring>/cryptoKeys/<key>/cryptoKeyVersions/<number>"}`.
+The value holds those two fields alone, each once and in that case.
+A value that holds `private_key`, in any case, is refused `value-malformed`, and so is any other field.
+
+Neither field is secret, so the value does not choose what Cloud KMS signs: the deployment's
+`BROKER_KMS_APP_SECRETS` binds each such secret, by its name, to one key version
+([Operate](/legion/broker/operate/)).
+A secret the setting binds to no key version, and one whose value names another version than the
+bound one, are refused `value-malformed` at a pod's first read of them, and a release of one fails
+with `502 MINT_FAILED` (`class=binding`) before anything is signed.
+Without the binding, anyone who may write a secret could copy the App's value into a secret of
+their own and have the broker sign as the App for it.
+
+The broker signs each App JSON Web Token with Cloud KMS's `AsymmetricSign`, over the SHA-256 digest of the token's signing input, with the key version the value names.
+Each call sends the digest's CRC32C, and the broker uses the signature only where Cloud KMS says it verified that checksum, names that key version, and sends a signature that matches its own CRC32C.
+The broker reaches Cloud KMS with its own Workload Identity credential at its first signature, so its service account needs `roles/cloudkms.signer` on the key, and `roles/cloudkms.publicKeyViewer` to log the key version's fingerprint (below); a broker that serves no such secret never calls Cloud KMS.
+A signature that Cloud KMS refuses, fails or does not give within ten seconds fails the release with `502 MINT_FAILED`, naming Cloud KMS and the key version, and nothing is sent to GitHub.
+A call Cloud KMS answered is named by its gRPC code; a Cloud KMS client the broker could not make in time is named by that cause, such as the deadline.
+No other way to sign exists.
+
+The broker keeps one signed token for each App, and reuses it for up to eight minutes, a minute inside its nine-minute expiry.
+A value that names another key version discards the token at once.
+When GitHub answers `401` to a reused token, the broker signs one new token and sends the call again; a `401` to that token, or to a token just signed, fails the release.
+
+A broker pod checks a binding, an App and a key version, when the binding becomes the App's current one in that pod: at the first read of a value that names it, at the pod's first load or at a later version of the secret, it has Cloud KMS sign once and asks GitHub's `GET /app` with that token.
+While the binding stays current, the pod reuses that check, and the token while it is under eight minutes old; a value that names another key version starts a new binding, which is checked again, even when it names a key version checked before, and two releases that start a binding at once can each check it.
+Where GitHub answers another App than `app_id`, the pod refuses the secret `value-malformed`, naming the App GitHub answered.
+Where Cloud KMS or GitHub cannot be asked, the pod logs that the value could not be read and checks again at its next load; the release checks the binding itself before its first call meanwhile.
+The check that passes logs `broker: GitHub answers the App a github-app-kms secret names for the JSON Web Token its Cloud KMS key version signs`, with the secret, the App and the key version, and its token is the one the first release carries.
+Beside the release, so that the release does not wait on it, the pod then reads the key version's public key and logs one `github app kms binding` line with the same keys and `public_key_fingerprint`: `SHA256:` and a base64 SHA-256 digest, as the App's settings page shows its keys, so the key version can be matched to one of them. The line carries no key material, and a pod writes it at its boot and at each binding change.
+Where Cloud KMS does not give the public key within ten seconds, the pod logs `broker: the public key of a github-app-kms secret's Cloud KMS key version could not be read, so no fingerprint names it` at WARN instead, with the key version and the error, and serves the secret all the same: `GET /app` is what proves the key version is the App's.
+
+A `github-app-kms` source serves installation tokens as a `github-app` source does.
+It serves no profile whose `github.value` is `app` (`profile-block-mismatch`), since no App JSON Web Token leaves the broker.
+A broker of a release before this type refuses such a secret as `type-unknown`.
+
 ### A GitHub profile held to its project's repositories
 
-A profile of a `github-app` source can set `"repositories": "project"` in its `github` block, the string in place of a list.
+A profile of a `github-app` or `github-app-kms` source can set `"repositories": "project"` in its `github` block, the string in place of a list.
 Such a profile names no repository of its own: each request names the repositories it wants with `--target ACCOUNT/REPOSITORY`, once for each repository of one of the profile's accounts.
 Each repository must be one the issues of a project the requesting credential names resolve to, as Dispatch answers it (`BROKER_PROJECT_REPOSITORIES_URL`, [Operate](/legion/broker/operate/#what-it-depends-on)), compared without regard to case.
 The credential's projects are the ones a session's enrollment names, the one a pod's or a machine's exchange entry maps it to, or a job entry's list.
@@ -1120,6 +1180,38 @@ The token the release asks GitHub for names exactly the target's repositories, a
 Any other string in `github.repositories` is refused, by the boot and by `profiles check` alike.
 The form is refused beside `"value": "app"`, and on a profile of a `github-installations` source (`profile-block-mismatch`), whose tokens were minted ahead of any request and cannot be cut to the repositories one names.
 Adding or removing the form changes the profile's fingerprint, which ends the grants made under the other entry; a profile of a list, or of no repositories, keeps the fingerprint it had.
+
+### GitHub App operations
+
+A few reads and one write of GitHub's API take the App's own JSON Web Token and no installation token: the App itself, its installations, and its webhook's deliveries.
+A service that needs them asks the broker to make them, `POST /v1/github/app-operations`, and never holds the App's key or a token signed with it.
+The broker signs the token itself, with the key a `github-app` value holds, a new one for each operation, or through Cloud KMS for a `github-app-kms` one, reusing the release's token and its eight-minute reuse, and sends GitHub one fixed request for each of seven operations:
+
+| Operation | Request to GitHub | Arguments |
+| --- | --- | --- |
+| `getApp` | `GET /app` | none |
+| `listInstallations` | `GET /app/installations` | `page` from 1, `per_page` 1 to 100 |
+| `getInstallation` | `GET /app/installations/{installation_id}` | `installation_id` from 1 |
+| `getRepositoryInstallation` | `GET /repos/{owner}/{repo}/installation` | `owner` a GitHub login, `repo` a repository's name |
+| `listHookDeliveries` | `GET /app/hook/deliveries` | `per_page` 1 to 100, and the `cursor` the page before named |
+| `getHookDelivery` | `GET /app/hook/deliveries/{delivery_id}` | `delivery_id` from 1 |
+| `redeliverHookDelivery` | `POST /app/hook/deliveries/{delivery_id}/attempts`, with no body | `delivery_id` from 1 |
+
+The body is `{"operation": …}` and that operation's own arguments.
+It names no URL, App, header, permission or payload to sign: a field the body does not declare, an argument of another operation and one out of its range are each `400 APP_OPERATION_INVALID`, before anything is signed or sent.
+No operation mints an installation token, changes the App or its webhook, or answers the App's JSON Web Token.
+
+The caller is a service listed in `BROKER_API_ACCOUNTS`, calling with its own identity token, under a name that holds the App operations: `dispatch` may make all seven, since it sweeps the webhook's failed deliveries, and `legion-daemond`, the daemons' service, the first four alone.
+A listed caller under another name is `403 ACCOUNT_LACKS_POWER`, an account `BROKER_API_ACCOUNTS` does not list is `403 ACCOUNT_NOT_LISTED`, and an operation outside the caller's own is `403 APP_OPERATION_NOT_PERMITTED`.
+`BROKER_GITHUB_APP_OPERATIONS` binds each caller to the stored `github-app` or `github-app-kms` secret its operations are made as and the App id that secret must name, as `dispatch=WIDGETS_APP:123456`; the request never chooses either, and a value rewritten to name another App, or a `github-app-kms` value naming a key version `BROKER_KMS_APP_SECRETS` does not bind to that secret, makes no operation (`503 APP_BINDING_MISMATCH`), before the operation's token is signed or anything is sent.
+`BROKER_GITHUB_APP_REPOSITORIES` holds an account to the repositories its operations may name, as `system:serviceaccount:legion-acme:legion-daemon=acme/widgets,acme/*`: `getRepositoryInstallation` for a repository outside the list is `403 APP_REPOSITORY_NOT_PERMITTED`, before anything is signed.
+It is the account's and not the caller name's, because every project's daemon calls as `legion-daemond` and each may name only its own project's repositories; an account it names no list for keeps its operations unscoped.
+
+The answer is GitHub's: its status, its body and the headers a caller pages and waits by (`Content-Type`, `Link`, `Retry-After`, every `X-RateLimit-*` and `X-GitHub-Request-Id`), marked `Cipher-Upstream: github`.
+A `404` or a rate-limited `403` of GitHub's is such an answer, counted served, and the broker adds nothing to its body.
+Every failure of the broker's own is its refusal, with its code and no `Cipher-Upstream`: a caller with no binding, a binding the policy cannot make, no token because Cloud KMS signed none (`503 KMS_UNAVAILABLE`: no other key signs in its place, and the operation was not sent), no token for another cause (`502 APP_JWT_UNSIGNED`: the key signed none, or GitHub's `GET /app` did not answer the check of a new binding, and the operation was not sent), a request GitHub gave no answer to (`502 UPSTREAM_UNAVAILABLE`, which GitHub may or may not have acted on), and an answer that did not arrive whole or passed 4 MiB (`502 GITHUB_ANSWER_INCOMPLETE`); each names how the call failed and never quotes what GitHub sent.
+The broker follows no redirect and sends each request once; where GitHub answers `401` to a token Cloud KMS signed earlier, a read is sent once more with a new token, or answered GitHub's `401` where no new token can be signed, and a redelivery is not sent again, so the next operation signs a new one.
+The Envoy module's `cipherappops` package is a Go client of the route, for a caller outside the broker.
 
 ### A private project's secrets
 
@@ -1421,11 +1513,13 @@ The broker evaluates every name
   once is granted there as everywhere.
 - Names that need approval must all need the same approver, else the request is refused
   `MIXED_APPROVERS`; request them separately.
-- A **type secret** has `type=github-app`, `type=github-installations`, `type=google-login`,
-  `type=azure-login`, `type=google-service-account` or `type=anthropic-federation`, and a current
-  stored value. A GitHub App value holds an App identifier and private key.
+- A **type secret** has `type=github-app`, `type=github-app-kms`, `type=github-installations`,
+  `type=google-login`, `type=azure-login`, `type=google-service-account` or
+  `type=anthropic-federation`, and a current stored value. A GitHub App value holds an App
+  identifier and private key, or, for `github-app-kms`, an App identifier and a Cloud KMS key
+  version ([A GitHub App key in Cloud KMS](#a-github-app-key-in-cloud-kms)).
   An [access word](#github-app-access-words) or a declared profile supplies installation tokens.
-  To use the App's own JSON Web Token, ask for a [profile with `value: app`](#a-github-apps-own-token).
+  To use a `github-app` App's own JSON Web Token, ask for a [profile with `value: app`](#a-github-apps-own-token); a `github-app-kms` App's never leaves the broker.
   An installation-token release holds one token for each account in effect: the profile's
   `github.accounts` or the request's target. The profile's repositories or the target narrow
   those tokens. The release is a JSON object of installations, or that one account's bare token
@@ -1501,9 +1595,11 @@ The broker evaluates every name
   the profile's token itself, for the grant's target and with the same cut, keeps it until five
   minutes before it expires, and puts it in place of the placeholder only in the requests its kind
   and its own `allow` allow.
-  A `"value": "token"` profile of a `github-app` secret behind the airlock mints one token for each
-  scope, and each broker pod keeps it: the exact stored value the release reads (so the App and its
-  key), the account, the repositories and the permissions. Every release of such a scope, a
+  A `"value": "token"` profile of a `github-app` or `github-app-kms` secret behind the airlock mints
+  one token for each scope, and each broker pod keeps it: the exact stored value the release reads
+  (so the App and its key, or its Cloud KMS key version), for a `github-app-kms` value the secret
+  that holds it too, since its value holds no secret and `BROKER_KMS_APP_SECRETS` binds the key
+  version to that one secret, the account, the repositories and the permissions. Every release of such a scope, a
   session's or the proxy's, for any grant, still runs every check of its own grant and writes its
   own `grant.used` row, and is then served the scope's token while at least five minutes of it are
   left; the release that finds less mints the next one. So the proxy's calls of every grant of one
@@ -1739,7 +1835,12 @@ Any other value of `default-grant` is refused
 lifetime and bounds it. The approver sees the lifetime the request asked for before deciding it.
 While a grant lives, a new request from the same session for exactly the same names and the same
 lifetime gets the same grant back, without asking anyone again, as long as the current policy still
-allows it.
+allows it. A grant nobody decided, one the broker granted at once, is handed back only while at
+least half of its own life is left; in its second half the request gets a new grant, and the old
+one stays live until its own expiry, so a client that renews ahead of an expiry moves to the new
+grant while calls made under the old one finish. A grant a person or the judge decided, and one
+that lasts until its session ends, is handed back for as long as it lives. Concurrent requests for
+the same names get one grant between them.
 `GET /v1/enrollments/self` lists only grants whose enrollment is also live, under the same
 lease-outage rule as a release. One statement judges both, and checks each grant's expiry
 against the clock after the statement's snapshot, so an expired grant is not listed beside
@@ -1781,8 +1882,9 @@ Three things take nothing.
 A session name another principal holds is refused, unless that principal is a service account
 paired with the enrolling pod's (below): the enrollment is refused `SESSION_HELD`, naming the
 session and no holder, and writes nothing (`enroll.go`, `bindSessionName`).
-A token exchange under that name is also refused, unless its entry fixes the name or an account
-pair or declared handover admits it (below).
+A token exchange under that name is also refused, unless its entry fixes the name, an account
+pair or declared handover admits it, or it proves the key the holder enrolled under the name
+(below).
 Without such a take, the name stays its principal's for 90 days past the last lease or token under it
 (`packages/envoy/internal/cipher/oauthstore/session_bindings.go`, `ErrSessionHeld` and `SessionRetention`).
 A pod's name is held under its service account alone, though, so a pod another daemon enrolled
@@ -1840,6 +1942,66 @@ A later pod of the same account trades normally after its own registration, and 
 declaration after a swap does not return the name.
 A refused handover's mismatched holder is logged for operators alone, not returned in `invalid_grant`.
 
+A machine's own trade (a Google identity token as the subject) whose token names no person and no
+project, the person project scope, writes under a name another principal holds when its DPoP proof
+is signed with the key of the holder's own live session enrollment of that name, and the name stays
+the holder's (`oauthstore/session_bindings.go`, `ExchangeClaim.Key`).
+That is how a person's agent box presents its session's token: the person's launcher enrols the
+session's key under the session's name, which binds the name to the person, and the box trades its
+machine's Google identity under that name with a DPoP proof of that key.
+The key alone is the credential: any listed machine whose entry names no person qualifies with it,
+not only the box's own; a fleet account that every developer's box shares is one such machine.
+Every process that cannot read the key is refused the name, as is a key enrolled under another
+name and one whose enrollment has ended or lapsed.
+On the box's host, every process of the user that launched the box can read the key.
+No other trade is offered the rule: a token that acts for a person, the holder included, a job
+entry's machine, which writes to its projects, and a token of another kind of credential are
+refused the name as before.
+The token names the machine's fleet as its service and no person, and it is not limited to the
+Envoy hub: the hub and the Envoy listener take it as the session, and Dispatch reads as the session
+and refuses every write it makes (`SIGN_IN_REQUIRED`).
+The listener records such a session's principal as the fleet's service, which every box of that
+fleet shares, and its handover and successor-reply fences compare that principal.
+The holder's Dispatch hold is enforced at the trade, at the Envoy hub and at the broker's session
+routes, not at Dispatch.
+While Dispatch holds the name's holder, the trade is refused (the broker asks Dispatch about the
+holder only once the trade's key matches, so a trade without the key gets the plain refusal of a
+held name, whether or not Dispatch can be asked); every token the rule minted under that holder's
+name answers held at introspection, which the NATS auth service and the Envoy listener refuse as
+they refuse the person's own tokens; and the enrollment's own session routes refuse the held
+person.
+Dispatch reads no hold on any broker token yet, so a token minted before the hold can still read
+Dispatch as the session until it expires, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default), as a
+person's own token minted before a hold can; it writes nothing there.
+The holder's enrollment renews as every session's does, through a hold and an outage of Dispatch
+alike, so a hold that ends finds the box still enrolled; what the key admits is held at each use
+instead, and each use refuses a held person, and one the hold cannot decide.
+The rule changes no holder, and takes no name the configuration fixes; fixed names, account pairs
+and declared handovers keep the rules above.
+A name whose holder's hold has run out while that holder's enrollment of it is still live is
+renewed for the holder by such a trade, not taken by the trader, until the sweep deletes the
+lapsed row (`oauthstore/store.go`); after that the name is unheld, and its next claim takes it.
+Ending the enrollment refuses the next such trade; a token already minted lives out its own
+lifetime, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default).
+Nothing ties such a token to a sign-in either: a revoke of the person's sign-in, which ends
+everything that sign-in gave, ends none of these tokens, since the sign-in gave none of them.
+The broker logs each such trade at INFO once it has committed:
+`broker: the token exchange wrote under a session name with the key of its holder's own enrollment
+of it`, naming the session, the holder, the trade's principal and the enrollment.
+
+The order on a new box matters.
+The launcher starts the box before it enrols the session's key, and marks that window with
+`enrollment.pending` in the box's key directory: it copies `key.pem` in first, and writes
+`enrollment` once the broker has made the enrollment, which binds the session's name to its person.
+While that marker is fresh and either file is missing, the box's client waits, for
+`AGENT_SECRETS_ENROLL_WAIT` at most (20 s by default), as the Go `agent-secrets` does, and fails the
+call rather than trade too early, so its next call asks again.
+A trade made before the enrollment, by a client of an older release, one that started before the
+launcher wrote the marker, or one after the marker went stale, claims the unheld name for the
+machine's fleet, as any first claim of a name does, and the launcher, refused that name, enrols the
+box under its own name and no session name instead; so a launcher writes the marker before it
+starts the box.
+
 A grant that moves still ends, three ways.
 It ends when its own lifetime runs out, whichever box holds it by then.
 It ends when the carry window closes: an enrollment the box's end left dormant holds what it holds
@@ -1865,8 +2027,8 @@ replacement pod of the role; and the machine itself, by the subject its credenti
 machine's own session.
 Every project's daemon logs in as the same service under an account of its own, so a daemon whose
 pod states another project's claim token is another owner and takes nothing of that claim's.
-A pod that states no claim is its own pod's, and each slot of it, one role process of an issue pod,
-is its own slot's, so the roles of one pod read none of each other's requests.
+A pod that states no claim is its own pod's, and each slot of it, one claim's process of an issue
+pod, is its own slot's, so the claims of one pod read none of each other's requests.
 Any enrollment of the same owner reads the request (`agent-secrets status`) and cancels it
 (`agent-secrets cancel`), and every other one is refused `NOT_YOURS`
 (`packages/envoy/internal/cipher/requests/machine_read.go`, `OwnerAndState` and `Machine.owner`):
@@ -2025,7 +2187,7 @@ credential of it may go and how it goes in, for every secret of the kind:
 
 A stored secret is behind a kind when its `proxy` tag names that kind. Its `type` tag picks the
 way it takes, and the kind's `ways` must hold it: no type takes `swap`, or `sign` for an AWS key
-pair under a kind that lists `sign` and not `swap`; `github-app`, `github-installations`,
+pair under a kind that lists `sign` and not `swap`; `github-app`, `github-app-kms`, `github-installations`,
 `google-login`, `google-service-account` and `anthropic-federation` take `mint`; `azure-login`
 takes `exchange`. A profile is behind its source's kind. Each policy load refuses the secret, by
 its name, when its `proxy` tag names no kind of the file (`proxy-kind-unknown`), when its way is
@@ -2333,7 +2495,7 @@ and headers, and the kind's and the profile's methods and paths, decide whether 
 A request is handled for one name of one grant: the password's own grant when the request carries
 one of its placeholders, and otherwise the first other live grant of the enrollment, in grant ID
 order, that binds the host and whose placeholder the request carries. A placeholder of another
-grant of the session is therefore swapped on the same connection. A `github-app` or
+grant of the session is therefore swapped on the same connection. A `github-app`, `github-app-kms` or
 `github-installations` name holds one placeholder for each account its App is installed on, and
 the proxy swaps the token of the account the request's path names when the grant holds it:
 `/repos/{owner}/…`, `/orgs/{owner}` and `/users/{owner}` on an API host, and git's

@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "tools",
@@ -30,6 +30,7 @@ go_library(
 
 go_test(
     name = "tools_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "all_test.go",
         "depcruise_test.go",
@@ -50,6 +51,10 @@ go_test(
         "tsc_test.go",
         "unread_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(["TestDockerCancellationRemovesOnlyItsOwnedContainer"]),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "//:.dependency-cruiser.json",  # keep
         "//:.markdownlint.jsonc",  # keep
@@ -61,12 +66,6 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":tools"],
-    # TestDockerCancellationRemovesOnlyItsOwnedContainer starts containers through the runner's
-    # Docker on GitHub Actions.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
         "//packages/envoy/testexec",
         "//tools/quality/internal/census",
@@ -84,6 +83,23 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# TestDockerCancellationRemovesOnlyItsOwnedContainer starts containers through the runner's Docker
+# on GitHub Actions and pulls their image, so it runs outside the sandbox, as a part of its own,
+# and the rest of tools_test above runs in the sandbox.
+# keep
+go_test_part(
+    name = "tools_docker_test",
+    of = "tools_test",
+    args = [
+        "-test.run",
+        anchored(["TestDockerCancellationRemovesOnlyItsOwnedContainer"]),
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # The pin the boundary check reads golangci-lint's version from (GolangciVersion),

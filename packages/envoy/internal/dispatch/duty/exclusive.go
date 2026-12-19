@@ -42,9 +42,12 @@ type trackedLeases interface {
 // a person's marks' (the api package's personMarksLockNamespace, "MARK"),
 // a conditional edit's admission's
 // (docs.conditionalEditQueueLockNamespace), the issue dependencies' (api's
-// lockProjectIssueDependencies) and the deployment's own issue dependencies' (api's
-// lockDeploymentIssueDependencies), each a first key of its own, so a lease's second key,
-// its name's hashtext, separates the leases from each other and from nothing else.
+// lockProjectIssueDependencies), the deployment's own issue dependencies' (api's
+// lockDeploymentIssueDependencies) and the HNSW freeze backend's work guard
+// (hnswfreeze.WorkNamespace, "FRZE", key zero), each a first key of its own, so a lease's
+// second key, its name's hashtext, separates the leases from each other and from nothing else.
+// A lease is held for a pass (Exclusive, a lock of the session) or for one transaction
+// (TryTransactionLease); the two forms of one name exclude each other.
 const leaseNamespace int32 = 0x4C4F4F50
 
 // takeLease tries for a lease without queueing behind its holder, and freeLease gives it back. Both

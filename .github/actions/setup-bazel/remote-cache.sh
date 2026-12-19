@@ -1,11 +1,30 @@
 #!/usr/bin/env bash
 # setup-bazel's remote cache: whether a job uses it, and the bazel-remote process the job owns.
 # decide writes use=true/false to GITHUB_OUTPUT. start takes the verified bazel-remote binary and
-# its version, and starts it reading and writing the R2 bucket straight over HTTPS. drain, which
-# .github/actions/remote-cache-drain runs at the job's end, waits a bounded time for the uploads
-# bazel-remote has queued, and counts the job's remote hits and the bytes it downloaded from the
-# bucket. stop ends the process start owns: it is start's cleanup when a start fails, and the tests
-# call it as a verb; no workflow step runs it.
+# its version (start-bazel-remote.sh fetches it), and starts it reading and writing the R2 bucket
+# straight over HTTPS. drain, which .github/actions/remote-cache-drain runs at the job's end, waits
+# a bounded time for the uploads bazel-remote has queued, and counts the job's remote hits and the
+# bytes it downloaded from the bucket. stop ends the process start owns: it is start's cleanup when
+# a start fails, and the tests call it as a verb; no workflow step runs it.
+#
+# In a job that builds or tests (`restore-cache` is not 'false'), the action reads and writes the
+# remote cache in R2 when the run is not from a fork and its four R2 inputs (`cache-r2-endpoint`,
+# `cache-r2-bucket`, `cache-r2-access-key-id` and `cache-r2-secret-access-key`) are all set; no
+# other bucket stands in for R2. It then starts bazel-remote, which Bazel reads and writes on
+# 127.0.0.1:9092 and which reads and writes the bucket straight over HTTPS, keeping CAS blobs
+# zstd-compressed. Bazel uploads what each action it runs makes; bazel-remote queues it and sends it
+# to the bucket in the background. Bazel keeps up to 64 actions in flight (home-rc.sh), so it can
+# look up many cached results and prefetch inputs for waiting actions at once, outside the local CPU
+# budget. Each blob read has a 120-second deadline, and retryable failures count toward the circuit
+# breaker. Only three jobs with relatively small downloads were measured
+# (.github/ci-notes/ci-caches.md#how-many-actions-bazel-runs-at-once). At the job's end, pass or
+# fail, a post step waits a bounded time for that queue and prints the job's remote cache hits and
+# the bytes it downloaded from the bucket (.github/actions/remote-cache-drain). A fork or a missing
+# input starts no cache and fails nothing: the job runs its requested targets uncached. The R2 key
+# reaches the cache decision, the start step and bazel-remote. A cache lookup that misses or fails
+# runs the action on the runner; an output of a cache hit that a later action needs and cannot
+# download is recovered by action rewinding where configured. An unrecoverable loss fails the
+# command (.github/ci-notes/ci-caches.md#the-remote-cache).
 set -euo pipefail
 
 usage() {
@@ -188,8 +207,8 @@ start() {
   #   test's testlogs, which the job's steps read from the runner.
   #   Every other output stays in the cache until an action that runs here needs it as an input.
   #   If that download fails, AbstractActionInputPrefetcher reports the input lost, and
-  #   .bazelrc's build:ci --rewind_lost_inputs runs the actions that make it again inside the same
-  #   command; a test leg's ordinary run turns off Bazel's restart of the whole command
+  #   bazel/rc/ci.bazelrc's build:ci --rewind_lost_inputs runs the actions that make it again inside
+  #   the same command; a test leg's ordinary run turns off Bazel's restart of the whole command
   #   (--experimental_remote_cache_eviction_retries=0), which would truncate its BEP file
   #   (.github/scripts/ci-leg.sh ordinary). A loss rewinding cannot recover still fails the job.
   # Each remote call has --remote_timeout as its deadline, and the read of one blob is one call
@@ -200,6 +219,18 @@ start() {
   # failed call counts toward the failure circuit breaker, which bounds what a failing cache costs:
   # once at least 10 remote calls were made in a 60-second window and more than 10 percent of them
   # failed, Bazel rejects every later remote call of the command.
+  # Each Bazel command holds at most 100 calls to the cache at once: one connection
+  # (--remote_max_connections) of 100 calls (--remote_max_concurrency_per_connection, set to Bazel
+  # 8.9.0's default so that an upgrade that changes the default does not move the bound). Bazel's
+  # default of 100 connections lets a command hold 10,000, and its input prefetcher
+  # (AbstractActionInputPrefetcher.prefetchFiles) asks for every input a local action lacks at once.
+  # bazel-remote keeps buffers for each blob read in flight (server.(*grpcServer).Read: a read buffer
+  # of up to 2 MiB, gRPC's send buffer and a zstd decoder), which held most of its heap in the profiles
+  # of the arm64 probe runs; a local load of 2,000 reads in flight of 1.5 MB blobs took it to about
+  # 8 GiB, and 100 reads to 1.1 to 1.2 GiB. On 2026-12-17 it peaked at 7.1 to 10.0 GiB on five arm64
+  # legs that swapped and lost their runner (.github/ci-notes/ci-job-test-arm64.md#memory-what-bazel-reserves-for-the-largest-actions).
+  # A call's --remote_timeout starts once it holds a slot (GrpcCacheClient makes its stubs inside
+  # withChannelFuture), so a call that waits for a slot does not time out on the wait.
   {
     echo "common --remote_cache=grpc://$grpc"
     echo "common --remote_upload_local_results=true"
@@ -213,6 +244,8 @@ start() {
     echo "common --experimental_remote_failure_rate_threshold=10"
     echo "common --experimental_remote_failure_window_interval=60s"
     echo "common --experimental_remote_min_call_count_to_compute_failure_rate=10"
+    echo "common --remote_max_connections=1"
+    echo "common --remote_max_concurrency_per_connection=100"
   } >> "$HOME/.bazelrc"
   trap - EXIT
   echo "setup-bazel: remote cache bazel-remote $version at grpc://$grpc, read/write, to the R2 bucket over HTTPS, zstd storage"

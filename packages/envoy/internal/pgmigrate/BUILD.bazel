@@ -3,8 +3,11 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 go_library(
     name = "pgmigrate",
     srcs = [
+        "concurrent_index_scan.go",
+        "doc.go",
         "edits.go",
         "identity.go",
+        "landed.go",
         "lock.go",
         "nontransactional.go",
         "operating_limits.go",
@@ -39,7 +42,9 @@ go_binary(
 
 go_test(
     name = "pgmigrate_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 242.2 s
     srcs = [
+        "concurrent_index_scan_test.go",
         "context_cut_test.go",
         "edits_test.go",
         "identity_test.go",

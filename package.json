@@ -27,11 +27,13 @@
     "packages/pi-shared",
     "packages/claude-envoy",
     "packages/proof-editor",
+    "packages/design",
     "packages/dispatch",
     "packages/dispatch/e2e",
     "packages/test-fixtures",
     "packages/envoy/internal/dispatch/pmdoc/gen",
-    "docs/site"
+    "docs/site",
+    "scripts"
   ],
   "catalog": {
     "@milkdown/core": "^7.22.1",
@@ -57,16 +59,11 @@
     "y-protocols": "^1.0.7",
     "yjs": "^13.6.32"
   },
-  "dependencies": {
-    "@toon-format/toon": "^4.1.1",
-    "nats": "^2.29.2",
-    "zod": "4.3.6"
-  },
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
     "@legion/dispatch-e2e": "workspace:*",
     "@legion/test-fixtures": "workspace:*",
-    "@types/bun": "latest",
+    "@types/bun": "1.4.2",
     "@types/spdx-expression-parse": "3.0.0",
     "@typescript/native-preview": "7.0.0-dev.20260707.2",
     "mdast-util-from-markdown": "2.0.3",

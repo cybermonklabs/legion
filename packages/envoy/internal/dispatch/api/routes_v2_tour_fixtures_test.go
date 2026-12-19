@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -16,14 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// interruptTestSession is the session the stop route's rows and the route tour ask to stop a
-// turn.
-const interruptTestSession = "6aa5f170-2fe7-4444-a65a-01da43530be1"
-
 // plannerSessionID is the session whose conversation the agent views and the history route's
-// tests watch: an agent view names a session uuid. Both builds' tests name it (the route tour, the
-// read drive and the no-reach table), so it is declared here and not beside the live view's tests,
-// which only the testhooks build compiles.
+// tests watch: an agent view names a session uuid. Both builds' tests name it (the read drive, the
+// no-reach table and live_agent_replay_test.go), so it is declared here and not beside the live
+// view's tests, which only the testhooks build compiles.
 const plannerSessionID = "01a0e090-4848-7473-acc5-fc96e6a646d3"
 
 // tourIssue is an issue a fixture made: its key and its spec's document.
@@ -150,4 +147,12 @@ func (b *tourSecretsBroker) callsTo(method, path string) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.calls[method+" "+path]
+}
+
+// stampedCIStamps is the listener's CI bucket as the route tour and the read drives read it:
+// every head they ask for holds one verification stamp.
+type stampedCIStamps struct{}
+
+func (stampedCIStamps) Stamp(context.Context, string, string, string, string) (CIStamp, bool, error) {
+	return CIStamp{VerifiedRev: 7, VerifiedStream: 11}, true, nil
 }

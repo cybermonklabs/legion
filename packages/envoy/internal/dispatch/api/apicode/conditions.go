@@ -254,6 +254,9 @@ var (
 	HandoffInputInvalid = Condition{"handoff input invalid"}
 	// AgentTokenNameBlank is a personal token's name given blank.
 	AgentTokenNameBlank = Condition{"agent token name blank"}
+	// AgentTokenExpiryOutOfBounds is a personal token's expires_at given at or before the
+	// database's now, or more than 366 days after it.
+	AgentTokenExpiryOutOfBounds = Condition{"agent token expiry out of bounds"}
 	// TokenScopesInvalid is a personal token's scopes left out of a change of them, or naming a
 	// scope the deployment does not know or the caller does not hold.
 	TokenScopesInvalid = Condition{"token scopes invalid"}
@@ -338,8 +341,8 @@ var (
 	// DocumentPreconditionUnmet is a write's precondition the live document no longer meets, or
 	// one on a first upload of a name, which replaces no version.
 	DocumentPreconditionUnmet = Condition{"document precondition unmet"}
-	// EditLost is an edit, or a suggestion's accept, whose text a concurrent change removed before
-	// it could be versioned.
+	// EditLost is an edit, a suggestion's accept, or a reject whose update reinserted kept text,
+	// whose text a concurrent change removed before it could be versioned.
 	EditLost = Condition{"edit lost to a concurrent change"}
 	// QuoteAmbiguous is a quote an edit or an anchor names that the document holds in several
 	// places, or a quote a reply names that its block holds more than once, with no occurrence.
@@ -501,10 +504,14 @@ var (
 	WriteIDCarried = Condition{"marked status write whose uuid an event already carries"}
 	// RankInvalid is a rank a write refuses: an issue's rank, or a priority's, naming no neighbour
 	// or one it cannot land beside.
-	RankInvalid           = Condition{"rank invalid"}
-	IssueRouteInvalid     = Condition{"issue route invalid"}
-	AdvancesFilterInvalid = Condition{"advances filter invalid"}
-	ClosedWindowInverted  = Condition{"closed window inverted"}
+	RankInvalid = Condition{"rank invalid"}
+	// RankPlacementContended is a board move refused with nothing applied: one between equal
+	// neighbours while a process of an earlier release serves, or any move whose placement changed
+	// three times under it (apicode.RankContended).
+	RankPlacementContended = Condition{"rank placement contended"}
+	IssueRouteInvalid      = Condition{"issue route invalid"}
+	AdvancesFilterInvalid  = Condition{"advances filter invalid"}
+	ClosedWindowInverted   = Condition{"closed window inverted"}
 	// ClaimHolderMoved is a claim write whose holder changed twice while it ran.
 	ClaimHolderMoved = Condition{"claim holder moved"}
 	// IssueHeldByAnother is a claim or a release the caller may not make over the holder.
@@ -653,6 +660,12 @@ var (
 	GitHubAppKeyMissing = Condition{"github app key missing"}
 	// ForwardMergeQueryInvalid is a forward read without a branch or two immutable commits.
 	ForwardMergeQueryInvalid = Condition{"forward merge query invalid"}
+	// CIVerificationQueryInvalid is a CI verification read whose query names no issue key, no
+	// GitHub repository, no positive pull-request number or no whole commit id (commitid.Valid).
+	CIVerificationQueryInvalid = Condition{"ci verification query invalid"}
+	// CIVerificationNotFound is a CI verification read of an issue the caller cannot see, of an
+	// issue whose effective repository is another one, or of a head the CI bucket holds no record of.
+	CIVerificationNotFound = Condition{"ci verification context or head not found"}
 	// BrokerUnreachable is a credential route's call the secrets broker did not answer.
 	BrokerUnreachable = Condition{"secrets broker unreachable"}
 	// ServiceAccountTokenUnreadable is a credential route's call that stopped at Dispatch's own
@@ -804,6 +817,9 @@ var (
 	// MergeBotDayInvalid is a merge-bot read's day that is no UTC date, YYYY-MM-DD: GET
 	// /api/v2/merge-bot/groups and /shadow.
 	MergeBotDayInvalid = Condition{"merge bot day invalid"}
+	// DesignGateChangesDayInvalid is GET /api/v2/design-gate-changes's day that is missing or no
+	// UTC date, YYYY-MM-DD.
+	DesignGateChangesDayInvalid = Condition{"design gate changes day invalid"}
 )
 
 // The conditions of what the caller's credential covers.

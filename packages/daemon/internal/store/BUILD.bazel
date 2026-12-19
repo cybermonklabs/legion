@@ -3,6 +3,9 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "store",
     srcs = [
+        "agent_conversations.go",
+        "answer_questions.go",
+        "answer_tool_calls.go",
         "capabilities.go",
         "claim_agent.go",
         "claim_indexes.go",
@@ -14,6 +17,7 @@ go_library(
         "controller_notices.go",
         "design_news_told.go",
         "fleet_alerts.go",
+        "gateway_class.go",
         "idle.go",
         "inflight.go",
         "issue_pod_disks.go",
@@ -74,7 +78,7 @@ go_library(
 
 go_test(
     name = "store_test",
-    timeout = "long",  # keep
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 568.2 s
     # A new migration's tests need no shared source-list edit. Gazelle preserves this glob.
     srcs = glob(["*_test.go"]),  # keep
     data = [

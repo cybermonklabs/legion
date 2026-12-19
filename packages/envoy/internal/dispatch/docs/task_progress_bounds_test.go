@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -52,8 +53,8 @@ func requireLockTimeoutEndedThePublish(t *testing.T, records []*taskProgressTran
 		if record.phase != "publish" {
 			continue
 		}
-		if code := pgErrorCode(record.err); code != "55P03" {
-			t.Errorf("the first publish ended with %v (SQLSTATE %q), want the lock timeout's 55P03", record.err, code)
+		if !store.ReadSQLState(record.err).Is(pgerrcode.LockNotAvailable) {
+			t.Errorf("the first publish ended with %v, want the lock timeout's SQLSTATE %s", record.err, pgerrcode.LockNotAvailable)
 		}
 		return
 	}
@@ -74,8 +75,8 @@ func requireEndedByTheServer(t *testing.T, records []*taskProgressTransaction, p
 	if parked.err == nil {
 		t.Fatal("the parked publish succeeded, want a failure")
 	}
-	if code := pgErrorCode(parked.err); code != "" && code != want {
-		t.Errorf("the parked publish ended with %v (SQLSTATE %q), want %s", parked.err, code, want)
+	if state := store.ReadSQLState(parked.err); state.PgError() != nil && !state.Is(want) {
+		t.Errorf("the parked publish ended with %v, want SQLSTATE %s", parked.err, want)
 	}
 	return parked
 }

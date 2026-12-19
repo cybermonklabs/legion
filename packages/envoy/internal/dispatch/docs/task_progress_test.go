@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -146,6 +147,18 @@ func taskDrift(t *testing.T, database *store.Store, key string) bool {
 		t.Fatalf("read whether the count of %s is drift: %v", key, err)
 	}
 	return drifted
+}
+
+// taskTreeOf is markdown's rendering (pmdoc.ParseRendering), the tree a read of a version
+// stored as that markdown renders, for a test that writes a version row itself and records the
+// count of its tree as the seed hook does.
+func taskTreeOf(t *testing.T, markdown string) *pmdoc.Node {
+	t.Helper()
+	tree, err := pmdoc.ParseRendering(markdown)
+	if err != nil {
+		t.Fatalf("render %q: %v", markdown, err)
+	}
+	return tree
 }
 
 // requireCounted fails unless issue key's stored count is done of total at version, stamped with
@@ -308,7 +321,7 @@ func TestTaskProgressDiscardsACountForAChangedVersion(t *testing.T) {
 				t.Fatalf("write version %d of %s: %v", version, key, err)
 			}
 		}
-		if err := RecordTaskProgressMarkdown(ctx, tx, spec, markdown); err != nil {
+		if err := RecordTaskProgress(ctx, tx, spec, taskTreeOf(t, markdown)); err != nil {
 			t.Fatalf("record the count of %s: %v", key, err)
 		}
 		if err := tx.Commit(ctx); err != nil {

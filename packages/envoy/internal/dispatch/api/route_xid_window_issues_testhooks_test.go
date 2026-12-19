@@ -14,8 +14,9 @@ import (
 // issueRouteXidWindows is the rows of the route window table (route_xid_window_test.go) for the
 // routes that write an issue or a project: the reopen, the design gates, the role holders, the
 // project's settings, the handoff, the claim's release, the creates and patches that name a
-// repository, an advances relation or a blocker in another project, and the create of a near copy
-// the gate's refusal of which could not be recorded.
+// repository, an advances relation or a blocker in another project, the create of a near copy
+// the gate's refusal of which could not be recorded, and a session's move between equal
+// neighbours, alone and with a close.
 var issueRouteXidWindows = []routeXidWindowCase{
 	// The reopen's document work - the withdrawn asks read back, their blocks and copies written
 	// open into the spec (prepareRestoration, docs.WriteIssueAskStates), the mark of the documents
@@ -168,6 +169,20 @@ var issueRouteXidWindows = []routeXidWindowCase{
 		ready: readyIssuePatchSettingExternalLinks, window: storetest.XidWindowOf(5,
 			"the batch deleting the issue's links and inserting the twenty it names, "+
 				"the two reads that load the issue it answers with, the batch appending issue.updated and its COMMIT"),
+	},
+	// A session's move between two issues of two other projects that share a rank, a move between
+	// equal neighbours, rewrites the rank of the second neighbour and of the issue after it
+	// (boardrank.Plan.Run). It reads their new ranks under its locks and writes them in the write
+	// phase, before the issue row's own update (boardrank.WriteRun), so its window opens there and
+	// holds neither its write advice nor, with a close, the close's document work; it reads the
+	// run's two payloads, ancestors included, in one statement (loadIssueEventPayloads).
+	{
+		name: "the issue patch moving it between equal neighbours", route: "PATCH /api/v1/issues/{key} naming rank between equal neighbours (patchIssue, boardrank.WriteRun)",
+		ready: readyIssuePatchEqualMove(false), window: storetest.XidWindowOf(7, equalMoveWindow),
+	},
+	{
+		name: "the issue patch moving it between equal neighbours while closing it", route: "PATCH /api/v1/issues/{key} naming rank between equal neighbours and done (patchIssue, prepareWithdrawal, boardrank.WriteRun)",
+		ready: readyIssuePatchEqualMove(true), window: storetest.XidWindowOf(7, equalMoveWindow),
 	},
 }
 

@@ -155,6 +155,7 @@ var testSettingNames = []string{
 	"DISPATCH_TEST_MARK_WAIT",
 	"DISPATCH_TEST_UNRECORDED_MARK_TTL",
 	"DISPATCH_TEST_ROUTE_ROSTER_TTL",
+	"DISPATCH_TEST_CREDENTIAL_CHECK",
 	"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW",
 	"DISPATCH_TEST_DEFINE_BOUND",
 	"DISPATCH_TEST_HORIZON_STALL_AFTER",
@@ -170,9 +171,12 @@ var testSettingNames = []string{
 	"DISPATCH_TEST_MERGE_BOT_FAST",
 	"DISPATCH_TEST_CI_RECONCILE_INTERVAL",
 	"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE",
+	"DISPATCH_TEST_INTAKE_TAKE_DEADLINE",
 	"DISPATCH_TEST_REDELIVERY_INTERVAL",
 	"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL",
 	"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL",
+	"DISPATCH_TEST_HNSW_FREEZE_THRESHOLD",
+	"DISPATCH_TEST_HNSW_FREEZE_INTERVAL",
 	"DISPATCH_TEST_PROCESS_HEARTBEAT",
 	"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT",
 	"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT",
@@ -201,6 +205,7 @@ var testSettingNames = []string{
 	"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT",
 	"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE",
 	"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE",
+	"DISPATCH_TEST_BROKER_IAM_URL",
 }
 
 // refuseTestSettings names the first of dispatchd-test's settings (testSettingNames) env sets, in
@@ -403,6 +408,17 @@ func mergeBotGroupSizes(env settingValues, repos []string, modes mergebot.Modes)
 		return nil, fmt.Errorf("DISPATCH_MERGE_BOT_GROUP_SIZES: %w", err)
 	}
 	return sizes, nil
+}
+
+// mergeBotStacks is DISPATCH_MERGE_BOT_STACKS as the boot takes it, each repository one of repos,
+// DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it (mergebot.ParseStacks): unset, no
+// repository's stack route is proven, and a refused entry refuses the start, naming the setting.
+func mergeBotStacks(env settingValues, repos []string) (mergebot.Stacks, error) {
+	stacks, err := mergebot.ParseStacks(env.get("DISPATCH_MERGE_BOT_STACKS"), repos)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_BOT_STACKS: %w", err)
+	}
+	return stacks, nil
 }
 
 // mergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and

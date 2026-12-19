@@ -13,10 +13,6 @@ import (
 // buildTags is the build tags this test binary was built with: none, the production build.
 const buildTags = ""
 
-// everyRouteDeps answers Deps{}: the production build's table is every route it declares, with no
-// test hook to turn on.
-func everyRouteDeps() Deps { return Deps{} }
-
 // hookV2Pattern answers "": the production build declares no test hook, so no declaration it reads
 // has a /api/v2/_test path.
 func hookV2Pattern(string) string { return "" }

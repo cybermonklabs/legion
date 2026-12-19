@@ -77,17 +77,19 @@ type connWatch struct {
 	// conn is the connection the request goes out on, the client's connection when the watch
 	// began (watchConnection).
 	conn *nats.Conn
-	// life is conn's life when the watch began (connLife): closed at nats.go's first report since
-	// then of conn reconnecting, disconnected or closed, which nats.go sends a status listener from
-	// inside its own status change, before it runs any callback of that change. The reconnecting of
-	// a reconnect attempt whose handshake failed closes none: that attempt wrote no request
-	// (reportReading). So the life ends at a drop while every callback of the connection's is still
-	// held behind an earlier one, and its end takes no lock nats.go holds. nil for a watch that
-	// follows no connection, and never closed.
+	// life is conn's life when the watch began (connLife), taken once the drain has taken every
+	// report nats.go had already sent (settle), after the reconnect count was read where the watch
+	// reads one (watchConnection): closed at nats.go's first report since then of conn reconnecting,
+	// disconnected or closed, which nats.go sends a status listener from inside its own status
+	// change, before it runs any callback of that change. The reconnecting of a reconnect attempt
+	// whose handshake failed closes none: that attempt wrote no request (reportReading). So the life
+	// ends at a drop while every callback of the connection's is still held behind an earlier one,
+	// and its end takes no lock nats.go holds. nil for a watch that follows no connection, and never
+	// closed.
 	life <-chan struct{}
-	// reconnects is conn's reconnect count when the watch began (nats.Conn.Stats): the count
-	// moves on a reconnect in place, which drops the request while the connection stays the same
-	// one.
+	// reconnects is conn's reconnect count when the watch began (nats.Conn.Stats), read before the
+	// life is taken: the count moves on a reconnect in place, which drops the request while the
+	// connection stays the same one.
 	reconnects uint64
 	// changed is the client's connection-event channel (Client.ConnectionChanged), taken before
 	// conn was read, so an event between the two closes it, and taken again after each event the
@@ -96,18 +98,28 @@ type connWatch struct {
 	changed <-chan struct{}
 }
 
-// watchConnection reads the client's connection for a request about to go out on it, and that
-// connection's life (lifeOf). The event channel and the life are taken before the reconnect count
-// is read, so an event or a drop between them is seen rather than leaving the request waiting on
-// an answer the server dropped. An event or a drop before the request is sent, which nats.go then
+// watchConnection reads the client's connection for a request about to go out on it, its reconnect
+// count, and that connection's life (lifeOf). The event channel is taken before the connection is
+// read, so an event between the two is seen. The life is taken only once the drain has taken every
+// report nats.go sent before the count was read (connLife.settled): nats.go reports a drop to the
+// drain's listener under its connection lock before it reconnects, and counts the reconnect under
+// that lock, so a drop whose reconnect the count has seen ends the life before the watch takes it,
+// and the request, which goes out on the connection that came back, keeps the life of that
+// connection. Taken before the count, the life a late drain had not yet ended was the one that
+// drop's report would end, and the request was lost although its connection was up. A drop after
+// the count is read ends the life the watch takes, or, when the drain takes its report before the
+// watch takes the life, moves the count before the request can be answered on the connection that
+// comes back (lostRequest), so it is seen either way rather than leaving the request waiting on an
+// answer the server dropped. An event or a drop before the request is sent, which nats.go then
 // refuses or sends on the connection that came back, ends it too: the cost is one request sent
 // again, where the cost of missing the event is a wait to the request's deadline. A client with no
 // connection answers a watch whose conn is nil, which follows nothing.
 func (c *Client) watchConnection() connWatch {
 	watch := connWatch{client: c, changed: c.ConnectionChanged()}
 	if watch.conn = c.Connection(); watch.conn != nil {
-		watch.life = lifeOf(watch.conn).current()
+		life := lifeOf(watch.conn)
 		watch.reconnects = watch.conn.Stats().Reconnects
+		watch.life = life.settled()
 	}
 	return watch
 }
@@ -391,12 +403,14 @@ func RequestUnsent(err error) bool {
 // of a closed connection's replacement lasts until a server answers, up to ten attempts a second
 // apart (connectWithContext). The wait is its caller's to make once it has let go of what it holds
 // (Reconnected, which dials that replacement). Whether the connection is up is read within
-// ConnLockWait (upWithinLockWait), with no lock of the client's held: nats.go holds its connection
-// lock through a reconnect's dial and handshake, and a read that lock keeps waiting longer is a
-// reconnect's, so the connection is down. A false "down" on a loaded box costs the caller one
-// loss it need not have had, and holds it no longer. The send that follows an "up" answer takes
-// nats.go's lock as every send does. A client still awaiting its first connection
-// (WithConnectInBackground), and a stopped one, answer as ensureConnWithContext does.
+// ConnLockWait (upWithinLockWait), with no lock of the client's held, and where nats.go's lock
+// keeps that read waiting longer, from what nats.go last reported of the connection: nats.go
+// holds that lock through a reconnect's dial and handshake, which it reports before it begins, and
+// through any write, which a loaded box can stretch past ConnLockWait on a connection that stays
+// up. The send that follows an "up" answer takes nats.go's lock as every send does, so a send
+// that meets a handshake begun just after the answer waits for that attempt. A client still
+// awaiting its first connection (WithConnectInBackground), and a stopped one, answer as
+// ensureConnWithContext does.
 func (c *Client) connForRequest(ctx context.Context) error {
 	if (c.lossAtOnce || LockHeld(ctx)) && !c.stopped() {
 		c.mu.Lock()
@@ -458,14 +472,39 @@ func (c *Client) lostIfClosed(err error, conn *nats.Conn, unsent bool) error {
 }
 
 // upWithinLockWait reports whether conn can take a send now, connected or draining, as
-// ensureConnWithContext reads it, from a read of its status made within ConnLockWait (readWithin):
-// a read that has not answered by then waits for the connection lock nats.go holds through a
-// reconnect's dial and handshake, and reads down.
+// ensureConnWithContext reads it, from a read of its status made within ConnLockWait (readWithin).
+// A read that has not answered by then waits for nats.go's connection lock, which a reconnect's
+// dial and handshake hold and a write holds too, and conn is then up only as the status record of
+// what follows it says (connLife.reportsUp): nats.go reported it connected, has reported nothing
+// since, and can have dropped no report in between. So a write that a loaded box keeps under the
+// lock past ConnLockWait does not read a connection nats.go never lost as down, while a reconnect,
+// which nats.go reports before its attempt takes the lock, reads down at ConnLockWait. A conn
+// nothing follows (followStatus) has no record, and a read that does not answer reads it down. A
+// read that answers is recorded (connLife.observed).
 func upWithinLockWait(conn *nats.Conn) bool {
+	life := followed(conn)
+	var mark uint64
+	if life != nil {
+		mark = life.statusMark()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), ConnLockWait)
 	defer cancel()
 	status, answered := readWithin(ctx, conn.Status)
-	return answered && (status == nats.CONNECTED || status == nats.DRAINING_SUBS || status == nats.DRAINING_PUBS)
+	if !answered {
+		return life != nil && life.reportsUp()
+	}
+	if life != nil {
+		life.observed(mark, status)
+	}
+	return status == nats.CONNECTED || status == nats.DRAINING_SUBS || status == nats.DRAINING_PUBS
+}
+
+// ConnectionUp reports whether conn can take a send now, as a request made under a lock of its
+// caller's reads it (upWithinLockWait): its status read within ConnLockWait, and, where nats.go's
+// lock keeps that read waiting longer, the status nats.go last reported of conn, on a conn a client
+// follows. It waits at most about ConnLockWait. A nil conn is not up.
+func ConnectionUp(conn *nats.Conn) bool {
+	return conn != nil && upWithinLockWait(conn)
 }
 
 // closeAnswer reports whether err is nats.go's answer for a close of its connection: the

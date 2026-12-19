@@ -139,11 +139,17 @@ type listenerDeliveryHandlerConfig struct {
 	// session to read when it answers again.
 	fanoutUnresponsiveSkips *metrics.Counter
 	deliveryDuration        *metrics.Histogram
+	// sessionGithubWithheld counts the GitHub events the session relay acknowledged without
+	// sending them to their session (envoy_session_github_withheld_total,
+	// sessionRelays.withholdGithubFrame), by the reason sessionGithubFrame gives: events no agent
+	// session acts on, which the stream keeps whole for every other reader.
+	sessionGithubWithheld *metrics.Counter
 	// roleKeptExpired counts the kept role copies a walk dropped at the end of their keep windows
 	// (envoy_role_kept_expired_total, keptRoleDroppedReport), whether or not a session held the
 	// role, under two labels: kept_by, listener, dispatch_outbox for a copy Dispatch's outbox
 	// kept (bus.KeptCopyOutbox), or dispatch_keep_for for a copy Dispatch asked the listener to
-	// keep (bus.KeptCopyDispatchKept); and stale, true for a copy no walk had claimed whose
+	// keep (bus.KeptCopyDispatchKept), a copy a Legion daemon asked a keep time for counting as
+	// the listener's; and stale, true for a copy no walk had claimed whose
 	// window ended more than an hour before the walk that dropped it (roleKeepStaleAfter).
 	// A listener copy dropped with stale false is one whose sender is sent a dead letter when
 	// its publish named one. A copy Dispatch answers for gets an expiry notice even when
@@ -360,7 +366,7 @@ func wireRoleForwarder(cfg listenerDeliveryHandlerConfig) listenerDeliveryHandle
 
 // holdsConsumerGrant is cfg.consumerGrant's answer (passRecords). A configuration without one is
 // refused, since no answer a listener makes up for itself is the one main.go wires.
-func (cfg listenerDeliveryHandlerConfig) holdsConsumerGrant(ctx context.Context) bool {
+func (cfg listenerDeliveryHandlerConfig) holdsConsumerGrant(ctx context.Context) (bool, error) {
 	if cfg.consumerGrant == nil {
 		panic("listener configuration without its consumer-grant answer (consumerGrant)")
 	}
@@ -375,7 +381,7 @@ func (cfg listenerDeliveryHandlerConfig) holdsConsumerGrant(ctx context.Context)
 // A later set replaces the answer for every copy; a test rig uses that to put its own session
 // delivery's answer over the harness's.
 type consumerGrantAnswer struct {
-	answer atomic.Pointer[func(context.Context) bool]
+	answer atomic.Pointer[func(context.Context) (bool, error)]
 	// refused says whether the user's refusal of those calls is known (setRefused): main.go
 	// sets the session delivery's refusal episode (sessionDelivery.grantRefused), so a no that
 	// a read with no answer gave can be told from the server's refusal.
@@ -383,7 +389,7 @@ type consumerGrantAnswer struct {
 }
 
 // set makes holds the answer.
-func (a *consumerGrantAnswer) set(holds func(context.Context) bool) { a.answer.Store(&holds) }
+func (a *consumerGrantAnswer) set(holds func(context.Context) (bool, error)) { a.answer.Store(&holds) }
 
 // setRefused makes refused what knownRefused reads.
 func (a *consumerGrantAnswer) setRefused(refused func() bool) { a.refused.Store(&refused) }
@@ -391,7 +397,7 @@ func (a *consumerGrantAnswer) setRefused(refused func() bool) { a.refused.Store(
 // holds is the answer. One asked before any is set is refused: a listener that answered no would
 // run no takeover pass anywhere and say nothing, and one that answered yes would run passes its
 // user may be refused, so a lost set in main.go fails at the first claim or sweep that asks.
-func (a *consumerGrantAnswer) holds(ctx context.Context) bool {
+func (a *consumerGrantAnswer) holds(ctx context.Context) (bool, error) {
 	holds := a.answer.Load()
 	if holds == nil {
 		panic("listener consumer-grant answer asked before main.go set it (consumerGrantAnswer.set)")

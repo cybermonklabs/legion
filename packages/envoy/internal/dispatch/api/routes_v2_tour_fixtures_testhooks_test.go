@@ -90,11 +90,12 @@ func newRouteTour(t *testing.T) *routeTour {
 		agentSecretsURL:          secrets.server.URL,
 		brokerTokens:             stubBrokerTokens(t, brokerTokens),
 		oidc:                     serviceTokens.verifier(t),
-		projectRepositoryReaders: []string{projectRepositoryReader},
+		projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
 		agentStream:              agentStream,
 		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		dashboardAssets:          holdingSourceMap(tourSourceMap),
 		identity:                 principals,
+		ciStamps:                 stampedCIStamps{},
 	})
 	// The database exists once the server does, and no request has been sent yet.
 	principals.header = headerIdentity(database)

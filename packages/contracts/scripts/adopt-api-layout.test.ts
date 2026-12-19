@@ -153,7 +153,7 @@ done
   it.skipIf(JJ === null && !ON_ACTIONS)(
     "with jj, takes the modules out of the merge commit, renders them, and lists the other conflict",
     () => {
-      if (JJ === null) throw new Error("no jj on PATH on GitHub Actions (install-jj installs one)");
+      if (JJ === null) throw new Error("no jj on PATH on GitHub Actions (the target declares jj)");
       const root = scratch();
       must(root, ["jj", "git", "init", "--colocate"]);
       must(root, ["jj", "new", "branch", "main", "-m", "merge main"]);
@@ -184,7 +184,7 @@ done
   it.skipIf(JJ === null && !ON_ACTIONS)(
     "fails while the merge commit still holds a module",
     () => {
-      if (JJ === null) throw new Error("no jj on PATH on GitHub Actions (install-jj installs one)");
+      if (JJ === null) throw new Error("no jj on PATH on GitHub Actions (the target declares jj)");
       const root = scratch({ "packages/contracts/.gitignore": "!src/dispatch-api.generated.ts\n" });
       must(root, ["jj", "git", "init", "--colocate"]);
       must(root, ["jj", "new", "branch", "main", "-m", "merge main"]);

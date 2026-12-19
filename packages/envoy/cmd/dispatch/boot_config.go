@@ -7,10 +7,12 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
 )
@@ -77,9 +79,15 @@ type bootConfig struct {
 	MergeBotModes mergebot.Modes
 	// MergeBotGroupSizes is the configured maximum N for each enabled repository.
 	MergeBotGroupSizes mergebot.GroupSizes
-	MergeBotCI         string
+	// MergeBotStacks is DISPATCH_MERGE_BOT_STACKS, the repositories whose stack route is proven
+	// (mergeBotStacks); land mode leaves every layer of a GitHub stack out elsewhere.
+	MergeBotStacks mergebot.Stacks
 	// MergeBotRetryRecord is off unless identical-input retries are explicitly enabled.
 	MergeBotRetryRecord string
+	// MergeBotBroker is DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE
+	// (mergeBotBroker): the broker the merge bot's GitHub writes take their profiles from, zero for
+	// none.
+	MergeBotBroker brokertokens.Config
 	// MergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
 	// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID, the approval check whose run by that App is approval
 	// in a repository whose rules require it, as the window's evaluator judges
@@ -126,6 +134,10 @@ type bootConfig struct {
 	// for the server's own five seconds; only DISPATCH_TEST_ROUTE_ROSTER_TTL, in dispatchd-test,
 	// sets it.
 	RouteRosterTTL time.Duration
+	// CredentialCheck is how often a document socket and a live socket resolve their caller
+	// again, zero for the server's own one second; only DISPATCH_TEST_CREDENTIAL_CHECK, in
+	// dispatchd-test, sets it, so a test can show what a longer check leaves open.
+	CredentialCheck time.Duration
 	// ListenerTakeoverWindow is how long a sender keeps trying a listener that is being replaced,
 	// zero for the server's own twelve seconds; only DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, in
 	// dispatchd-test, sets it.
@@ -158,6 +170,12 @@ type bootConfig struct {
 	// Only DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE, in dispatchd-test, sets it.
 	// The loop's period stays CIReconcileInterval, even when a test allows a longer pass.
 	CIReconcilePassDeadline clock.Deadline
+	// IntakeTakeDeadline replaces the bounds of each try the delivery and Legion state intakes make
+	// to take their durables, the hold's read and take (intakeHoldRenew) and the step before a
+	// take-over (takeOverCallTimeout), each from the try's start, with a test's give-up moment
+	// (delivery.WithTakeDeadline). Its zero value keeps production's bounds. Only
+	// DISPATCH_TEST_INTAKE_TAKE_DEADLINE, in dispatchd-test, sets it.
+	IntakeTakeDeadline clock.Deadline
 	// RedeliveryInterval is how often the webhook redelivery sweep runs, zero for
 	// redeliver.Interval's two minutes; only DISPATCH_TEST_REDELIVERY_INTERVAL, in
 	// dispatchd-test, sets it, since no process-level test can wait two minutes for a sweep.
@@ -172,6 +190,12 @@ type bootConfig struct {
 	// DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL, in dispatchd-test, sets it, since no
 	// process-level test can wait a minute for a pass.
 	MaintenanceSweepInterval time.Duration
+	// HNSWFreezeThreshold and HNSWFreezeInterval are absolute age and cadence overrides for
+	// process proofs; only DISPATCH_TEST_HNSW_FREEZE_THRESHOLD and
+	// DISPATCH_TEST_HNSW_FREEZE_INTERVAL, in dispatchd-test, set them. Zero keeps the production
+	// policy.
+	HNSWFreezeThreshold int64
+	HNSWFreezeInterval  time.Duration
 	// ProcessHeartbeat is how often this process stamps its row in the registry of live server
 	// processes, zero for processes.HeartbeatInterval; only
 	// DISPATCH_TEST_PROCESS_HEARTBEAT, in dispatchd-test, sets it, and processes.LiveWindow
@@ -293,14 +317,16 @@ type bootConfig struct {
 	// MergeBotFast gives the merge bot mergebot.FastIntervals in place of a deployment's pauses;
 	// only DISPATCH_TEST_MERGE_BOT_FAST=1, in dispatchd-test, sets it.
 	MergeBotFast bool
-	// OIDCIssuer and OIDCAudience configure verification of projected
-	// service-account tokens. Both set or neither; empty means no verifier.
-	OIDCIssuer   string
+	// OIDCIssuers and OIDCAudience configure verification of projected service-account tokens:
+	// DISPATCH_OIDC_ISSUER's issuers (oidc.ParseNamedIssuers), one with no name for a bare issuer
+	// URL, and DISPATCH_OIDC_AUDIENCE. Both set or neither; none means no verifier.
+	OIDCIssuers  []oidc.NamedIssuer
 	OIDCAudience string
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS, its whitespace-separated
-	// subjects: the verified service-account tokens that read a project's repositories
-	// (api.Deps.ProjectRepositoryReaders). Nil, unset or blank, admits none.
-	ProjectRepositoryReaders []string
+	// entries, each a subject bound to one of OIDCIssuers (serviceSubjects): the verified
+	// service-account tokens that read a project's repositories (api.Deps.ProjectRepositoryReaders).
+	// Nil, unset or blank, admits none.
+	ProjectRepositoryReaders []api.ServiceSubject
 	// AgentSecretsURL is DISPATCH_AGENT_SECRETS_URL, the secrets broker's API; empty means the
 	// credential-request feature is off. AgentSecretsTokenFile is
 	// DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE, the file holding Dispatch's own projected
@@ -350,6 +376,10 @@ type bootConfig struct {
 	// gs://<bucket> for Cloud Storage or an S3 bucket's name (files.Open). Empty keeps them in
 	// Postgres.
 	FileStoreBucket string
+	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE: where the deployment keeps a file larger
+	// than an upload may be, which the refusal of such an upload names (api.Deps.LargeFileStorage).
+	// Empty names none.
+	LargeFileStorage string
 	// ListenAddr is the address the server serves on: the inherited socket's own address with
 	// DISPATCH_LISTEN_FD, else the one main binds, from DISPATCH_LISTEN_HOST and DISPATCH_PORT
 	// (listenAddress). The dev sign-in fence checks this value, so what it checks is what serves.

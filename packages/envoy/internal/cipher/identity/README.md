@@ -33,11 +33,11 @@ Each provider is two things, and nothing else in the module names it:
 3. Run the contract: a `contract_test.go` in the provider's package that calls
    `identitytest.Contract`. A provider whose tokens authenticate the broker's own callers has a
    `CallerVerifier` and names the account its fixture verifies to; one that has none names none.
-4. Add a `go_vet_cipher_no_<kind>` target for the kind to `packages/envoy/BUILD.bazel`, beside
-   the others: CI runs it as it runs every test target a change reaches, with nothing to add
-   elsewhere. Each of these targets runs
-   `go vet -tags cipher_no_<kind>,testhooks` over `./cmd/cipherd/`, `./cmd/cipher/`, `./cmd/cipher-helper/`,
-   `./internal/cipher/...` and `./internal/cipherclient/...`. Such a build reads none of that
+4. Add `cipher_no_<kind>,testhooks` to the host tag sets of `//packages/envoy:nogo_cipher_no`,
+   beside the others (testhooks, as every test of the module builds with it): CI builds it as it
+   builds every test target a change reaches, with nothing to add elsewhere. It compiles and vets
+   (`bazel/go/vet.bzl`) `cmd/cipherd`, `cmd/cipher`, `cmd/cipher-helper`, `internal/cipher/...` and
+   `internal/cipherclient/...` under each of those tag sets. Such a build reads none of that
    provider's variables, so a value set for one is ignored, and an account of that kind in a
    setting is refused as an account of no form this build reads (`boot.AccountFormError`), which
    lists the forms it does read.

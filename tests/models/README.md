@@ -400,6 +400,9 @@ tool_settings=$(go -C tools run ./models/cmd/models tools) && {
 `tools --java` also installs the pinned Java runtime and Apalache, and prints `JAVA_HOME` and `APALACHE_VERSION`.
 The `exhaustive` stage runs TLC only with `MODELS_JAVA=1`, with `$JAVA_HOME/bin` first on `PATH`.
 A family that the stage or property filters exclude does not cause `run` to install Java.
+Where the environment names the tools a Bazel target declares (bazel/tools/defs.bzl's `model_tools`: `QUINT`, `QUINT_HOME`, `JAVA_HOME`, and `QUINT_ROW`, `QUINT_EVALUATOR_ROW` and `APALACHE_ROW`, the row files each was fetched by), `run` reads them and runs no installer.
+It takes each version from its row file, and refuses, naming it, a variable that is unset or a file they lead to that is not there: Quint, the evaluator at `$QUINT_HOME/rust-evaluator-v<version>`, and with Java, `$JAVA_HOME/bin/java` and Apalache's jar at `$QUINT_HOME/apalache-dist-<version>/apalache/lib`.
+The formal-model targets run this way, so they fetch nothing.
 The stage transpiles each entry it checks to TLA+ once, with `quint compile --target=tlaplus --invariant true`, and runs TLC itself on that module for each check: the combined hold run, each property and each rerun.
 One Apalache server serves every transpile of a `run`: the run starts `apalache-mc server --port=0` from the pinned Apalache when the first transpile needs it so the kernel chooses the port, never Apalache's default `8822`, reads the assigned port from the child process's own listening socket in `/proc/<pid>/fd` and `/proc/<pid>/net/tcp` and `tcp6`, gives each transpile that owned port with `--server-endpoint`, and stops the server when the run ends, also on an interrupt or a limit.
 The wait for the server's start counts in the bound of the transpile that waits for it (see [TLC time bounds](#tlc-time-bounds)).
@@ -431,12 +434,22 @@ For other exhaustive runs, `job` prints a Job manifest without contacting Kubern
 Use the digest-pinned Debian image shown by `job --help` or in the `NOTRUN` line:
 
 ```sh
-go -C tools run ./models/cmd/models job fixture --depth deep --stage exhaustive \
-  --image 'docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e' \
-  | kubectl -n '<the build namespace>' create -f -
+(
+  manifest=$(mktemp "${TMPDIR:-/tmp}/model-job.XXXXXX") && trap 'rm -f -- "$manifest"' EXIT &&
+  go -C tools run ./models/cmd/models job fixture --depth deep --stage exhaustive \
+    --image 'docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e' \
+    --label 'owner=<owner>' --label 'project=<project>' > "$manifest" &&
+  kubectl -n '<the build namespace>' create -f "$manifest"
+)
 ```
 
-Replace `<the build namespace>` with your build namespace before submitting the Job.
+Replace `<the build namespace>` with your build namespace, `<owner>` with the responsible person's login, and `<project>` with the project key before submitting the Job.
+The owner label is required and has no default.
+An explicit `--label project=KEY` takes precedence over `LEGION_PROJECT`; without that label, `LEGION_PROJECT` supplies the project.
+Both values must match `^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$`: a lowercase letter first, a lowercase letter or digit last, only lowercase letters, digits, `_` and `-` between, and at most 63 characters.
+The command refuses missing or invalid values before printing a manifest, without rewriting them.
+The recipe writes the manifest to a temporary file and starts `kubectl` only after `job` succeeds, because a pipe would start `kubectl` even when `job` refuses.
+Its subshell keeps the exit trap out of your shell, removes the file when it exits, and exits with the status of `job` when `job` refuses and of `kubectl` otherwise.
 The Job installs `python3 python3-yaml git curl ca-certificates patch jq` from signed distribution packages.
 It fetches the specified commit, installs the Go version named in that commit's `tools/go.mod` after checking the archive against Go's published SHA-256, and builds the command.
 It runs `--stage exhaustive --jobs 1` with `MODELS_JAVA=1`.
@@ -448,7 +461,8 @@ It rounds the sum up to a whole second and counts each run by kind without relyi
 The Job does not pass `--enforce-limit`. The runner reports the time against any limit for the selected depth.
 
 Use `--node-selector KEY=VALUE` to select nodes and `--runtime-class NAME` to choose the pod runtime.
-Use `--label KEY=VALUE` to add a label to the pod template. You can repeat `--node-selector` and `--label`.
+Use `--label KEY=VALUE` to add a label to the Job and its pod template.
+You can repeat `--node-selector` and `--label`; the last value for each key wins.
 If your build namespace requires a build class, pass `--node-selector 'cloud.google.com/compute-class=<a build class>'` with the class your namespace admits.
 
 ## Add a model

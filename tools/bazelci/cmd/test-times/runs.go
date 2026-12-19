@@ -22,6 +22,10 @@ const workflowPath = ".github/workflows/ci.yaml"
 
 var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
+// gateDecisions is the closed set a pull request's gate writes
+// (.github/scripts/ci-targets/gate.py's DECISIONS, and leg_selection.py's GATE_DECISIONS).
+var gateDecisions = []string{"test", "tested-before", "draft", "stale", "held", "testing-now", "unapproved"}
+
 // runInfo is the part of a run's API object the table reads.
 type runInfo struct {
 	ID      int64  `json:"id"`
@@ -54,9 +58,12 @@ func readRunInfo(artifacts, id, event string) (runInfo, error) {
 	return info, nil
 }
 
-// sample is the largest sum of executed attempts over the target's shards in one run.
+// sample is the largest sum of executed attempts over the target's shards in one run, and the
+// cores it held: the 90th percentile of its leg's process samples over the shards that ran there
+// (legCores), 0 where the leg kept none.
 type sample struct {
-	pack float64
+	pack  float64
+	cores float64
 }
 
 // runRead is what one run's streams hold.
@@ -152,6 +159,10 @@ func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 			return nil, fmt.Errorf("run %s: UNKNOWN: %s's ordinary/bep.json holds no test result for %d label(s) of its part: %s, so its samples would be partial",
 				id, entry.leg.artifact, len(missing), strings.Join(missing[:min(len(missing), 5)], ", "))
 		}
+		cores, err := legCores(filepath.Join(filepath.Dir(path), "proc-samples.jsonl"))
+		if err != nil {
+			return nil, fmt.Errorf("run %s: %s: %w", id, rel, err)
+		}
 		for label, byShard := range shards {
 			var total float64
 			for _, seconds := range byShard {
@@ -163,9 +174,53 @@ func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 				r.samples[label] = s
 			}
 			s.pack = max(s.pack, total)
+			// Every shard of a target carries the same TEST_TARGET, so the sampler counts them in
+			// one group: the cores of one shard, which is what a leg's packing reserves, are that
+			// group's over the shards the leg ran.
+			s.cores = max(s.cores, cores[strings.TrimPrefix(label, "@@")]/float64(len(byShard)))
 		}
 	}
 	return r, nil
+}
+
+// procSample is one line of a leg's process samples (.github/scripts/proc_sampler.py): each
+// running test's cores over the interval, first in its group.
+type procSample struct {
+	Groups map[string][]float64 `json:"groups"`
+}
+
+// legCores is each test's nearest-rank 90th percentile of the cores its processes held over the
+// samples that saw it, from a leg's proc-samples.jsonl; none where the leg kept no such file, as
+// a leg of a run from before the sampler did not.
+func legCores(path string) (map[string]float64, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string][]float64{}
+	for number, line := range bytes.Split(data, []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var s procSample
+		if err := json.Unmarshal(line, &s); err != nil {
+			return nil, fmt.Errorf("proc-samples.jsonl line %d: %w", number+1, err)
+		}
+		for group, values := range s.Groups {
+			if strings.HasPrefix(group, "//") && len(values) > 0 {
+				seen[group] = append(seen[group], values[0])
+			}
+		}
+	}
+	cores := map[string]float64{}
+	for label, values := range seen {
+		slices.Sort(values)
+		cores[label] = values[int(math.Ceil(0.9*float64(len(values))))-1]
+	}
+	return cores, nil
 }
 
 // leg is one leg the run started: the artifact it owes and the labels of its part.
@@ -187,7 +242,60 @@ func (l leg) unreported(results map[string]bool) []string {
 	return missing
 }
 
-// startedLegs is every leg the run started, and the one line to print where it had to read an
+// gateDecision is the decision of the run's pull-request gate, from the newest attempt's
+// <dir>/ci-gate-<attempt>/gate.json (.github/scripts/ci-targets/gate.py; GitHub keeps the newest attempt's),
+// or "" where the download holds no gate record: every route but a pull request's has none. A run
+// whose gate decided anything but `test` started no test job, whatever its selection's `started`
+// says, since targets selects beside the gate (.github/scripts/leg_selection.py holds the same
+// rule). A record that is missing from its artifact, is not JSON, is another run's, names another
+// attempt than its artifact, or holds a decision outside gateDecisions, the closed set the gate
+// writes, is an error: no record and an unreadable one are different answers
+// (.github/scripts/leg_selection.py holds the same contract for the Python readers).
+func gateDecision(dir, id string) (string, error) {
+	dirs, err := filepath.Glob(filepath.Join(dir, "ci-gate-*"))
+	if err != nil {
+		return "", err
+	}
+	newest, name := 0, ""
+	for _, d := range dirs {
+		attempt, err := strconv.Atoi(strings.TrimPrefix(filepath.Base(d), "ci-gate-"))
+		if err == nil && attempt > newest {
+			newest, name = attempt, filepath.Base(d)
+		}
+	}
+	if name == "" {
+		return "", nil
+	}
+	data, err := os.ReadFile(filepath.Join(dir, name, "gate.json"))
+	if err != nil {
+		return "", fmt.Errorf("run %s: UNKNOWN: %s/gate.json: %w", id, name, err)
+	}
+	var gate struct {
+		RunID      json.Number `json:"run_id"`
+		RunAttempt json.Number `json:"run_attempt"`
+		Decision   *string     `json:"decision"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&gate); err != nil {
+		return "", fmt.Errorf("run %s: UNKNOWN: %s/gate.json: %w", id, name, err)
+	}
+	if gate.RunID.String() != id || gate.Decision == nil {
+		return "", fmt.Errorf("run %s: UNKNOWN: %s/gate.json is no gate record of run %s", id, name, id)
+	}
+	if gate.RunAttempt.String() != strconv.Itoa(newest) {
+		return "", fmt.Errorf("run %s: UNKNOWN: %s/gate.json names attempt %s, not the %d its artifact does",
+			id, name, gate.RunAttempt.String(), newest)
+	}
+	if !slices.Contains(gateDecisions, *gate.Decision) {
+		return "", fmt.Errorf("run %s: UNKNOWN: %s/gate.json holds the decision %q, which no gate writes",
+			id, name, *gate.Decision)
+	}
+	return *gate.Decision, nil
+}
+
+// startedLegs is every leg the run started (none where its pull-request gate decided that it tests
+// nothing: gateDecision), and the one line to print where it had to read an
 // older manifest. The legs are legs.<job>.<leg> of the jobs <dir>/ci-targets/selection.json names
 // in `started`: the targets job's manifest, which every leg validates before it runs and which
 // `gh run download <run> -p ci-targets -D <artifacts>/<run>` puts there. A route starts one test
@@ -233,6 +341,14 @@ func startedLegs(dir, id string) ([]leg, string, error) {
 		}
 	}
 	started, older := selection.Started, ""
+	decision, err := gateDecision(dir, id)
+	if err != nil {
+		return nil, "", err
+	}
+	if decision != "" && decision != "test" {
+		started = []string{}
+		older = fmt.Sprintf("run %s's pull-request gate decided %s, so it started no test job", id, decision)
+	}
 	if started == nil {
 		for job, byLeg := range selection.Legs {
 			for number := range byLeg {

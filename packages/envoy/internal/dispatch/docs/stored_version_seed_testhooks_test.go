@@ -60,9 +60,10 @@ func TestASeededVersionHoldsItsMarkdownAndTheBrowsersTree(t *testing.T) {
 	requireSeededTree(t, database, artifactID, want, "once the owed settlement ran")
 }
 
-// Markdown whose task items the reader cannot count at all - quotes nested past the reader's
-// bound - is refused, with a tree and without one, and the seed stores nothing: no version, no
-// update of the document's tree, and the issue's count as the version before left it.
+// Markdown seeded alone whose rendering the reader cannot read - quotes nested past the reader's
+// bound - has no tree to count, and is refused; the seed stores nothing: no version, and the
+// issue's count as the version before left it. The same markdown seeded with a browser's tree is
+// counted from that tree, the one it seeds from, and stores its version.
 func TestASeededVersionWhoseTasksCannotBeCountedStoresNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -74,34 +75,41 @@ func TestASeededVersionWhoseTasksCannotBeCountedStoresNothing(t *testing.T) {
 		t.Fatalf("seed the counted version: %v", err)
 	}
 	if done, total, counted := taskCount(t, database, key); done != 1 || total != 2 || counted != 2 {
-		t.Fatalf("%s counts %d/%d at version %d before the refusals, want 1/2 at version 2", key, done, total, counted)
+		t.Fatalf("%s counts %d/%d at version %d before the refusal, want 1/2 at version 2", key, done, total, counted)
 	}
 
 	deep := strings.Repeat("> ", 200) + "- [x] deep\n"
-	for _, seed := range []struct {
-		name string
-		tree []byte
-	}{
-		{"the markdown alone", nil},
-		{"the markdown with a browser's tree", corpusDocument(t, "task-form-checked-heading").Update},
-	} {
-		_, err := service.SeedStoredVersionForTest(ctx, artifactID, deep, seed.tree, SeedCounted)
-		if !errors.Is(err, ErrSeedMarkdownUncounted) {
-			t.Fatalf("%s: the seed answered %v, want ErrSeedMarkdownUncounted", seed.name, err)
-		}
-		if versions := storedVersionCount(t, database, artifactID); versions != 2 {
-			t.Fatalf("%s: the document holds %d versions after the refusal, want the 2 it held", seed.name, versions)
-		}
-		if done, total, counted := taskCount(t, database, key); done != 1 || total != 2 || counted != 2 {
-			t.Fatalf("%s: %s counts %d/%d at version %d after the refusal, want 1/2 at version 2", seed.name, key, done, total, counted)
-		}
-		var updates int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from doc_updates where artifact_id = $1`, artifactID).Scan(&updates); err != nil {
-			t.Fatalf("read the document's stored updates: %v", err)
-		}
-		if updates != 0 {
-			t.Fatalf("%s: the document holds %d stored updates after the refusal, want none", seed.name, updates)
-		}
+	_, err := service.SeedStoredVersionForTest(ctx, artifactID, deep, nil, SeedCounted)
+	if !errors.Is(err, ErrSeedMarkdownUncounted) {
+		t.Fatalf("the markdown alone: the seed answered %v, want ErrSeedMarkdownUncounted", err)
+	}
+	if versions := storedVersionCount(t, database, artifactID); versions != 2 {
+		t.Fatalf("the markdown alone: the document holds %d versions after the refusal, want the 2 it held", versions)
+	}
+	if done, total, counted := taskCount(t, database, key); done != 1 || total != 2 || counted != 2 {
+		t.Fatalf("the markdown alone: %s counts %d/%d at version %d after the refusal, want 1/2 at version 2", key, done, total, counted)
+	}
+	var updates int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from doc_updates where artifact_id = $1`, artifactID).Scan(&updates); err != nil {
+		t.Fatalf("read the document's stored updates: %v", err)
+	}
+	if updates != 0 {
+		t.Fatalf("the markdown alone: the document holds %d stored updates after the refusal, want none", updates)
+	}
+
+	update := corpusDocument(t, "task-form-checked-heading").Update
+	tree, err := seedTree(update)
+	if err != nil {
+		t.Fatalf("read the browser's tree: %v", err)
+	}
+	want := pmdoc.CountTasks(tree.Node())
+	version, err := service.SeedStoredVersionForTest(ctx, artifactID, deep, update, SeedCounted)
+	if err != nil {
+		t.Fatalf("the markdown with a browser's tree: %v", err)
+	}
+	if done, total, counted := taskCount(t, database, key); done != want.Done || total != want.Total || counted != version.Number {
+		t.Fatalf("the markdown with a browser's tree: %s counts %d/%d at version %d, want the tree's %d/%d at version %d",
+			key, done, total, counted, want.Done, want.Total, version.Number)
 	}
 }
 

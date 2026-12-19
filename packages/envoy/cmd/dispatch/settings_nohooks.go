@@ -15,3 +15,8 @@ func resolveTestSettings(settingValues, *bootConfig) error { return nil }
 // rumIntakeOverride reads nothing: DISPATCH_TEST_RUM_INTAKE_ORIGIN is dispatchd-test's, and
 // refuseTestSettings has refused it by then, so the intake stays the site's own.
 func rumIntakeOverride(settingValues, bool) (url.URL, error) { return url.URL{}, nil }
+
+// brokerIAMURL reads nothing: DISPATCH_TEST_BROKER_IAM_URL is dispatchd-test's, and
+// refuseTestSettings has refused it by then, so the broker's identity token is minted at Google's
+// IAM Credentials.
+func brokerIAMURL(settingValues, bool) (string, error) { return "", nil }

@@ -8,9 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reearth/ygo/crdt"
-
 	"fmt"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -47,19 +46,9 @@ func newDurableFixture(tb testing.TB, database *store.Store, history *costBenchH
 	if fixture.rows != len(history.rows) {
 		tb.Fatalf("the document holds %d rows, want %d", fixture.rows, len(history.rows))
 	}
-	if !resident {
-		return fixture
+	if resident {
+		fixture.makeResident(tb, history)
 	}
-	if err := service.warmLiveDocument(ctx, fixture.artifactID); err != nil {
-		tb.Fatalf("load the document's room: %v", err)
-	}
-	fixture.live = service.srv.GetDoc(fixture.artifactID)
-	if fixture.live == nil {
-		tb.Fatal("the document's room is not resident after its load")
-	}
-	fixture.writer = history.final.Clone(crdt.WithClientID(costBenchWriterClient))
-	testcleanup.Add(tb, fixture.writer.Destroy)
-	fixture.texts = costBenchTexts(tb, fixture.writer)
 	return fixture
 }
 
@@ -142,4 +131,84 @@ func BenchmarkMarkedLoads(b *testing.B) {
 		})
 		runCostBenchCleanups(cleanups)
 	}
+}
+
+// BenchmarkCatchUpCostProbe counts the connections a room's catch-up, its load and the publish of a
+// live write into it take from the service's store, on the one-client history
+// BenchmarkDurableApplies stores:
+//
+//   - catch-up-row: BenchmarkDurableApplies' catch-up-row, a resident room's catch-up of one row
+//     that another process stored, which is how another process's update reaches this room.
+//   - catch-up-row-guarded: the same, in a room whose history also holds the rows of
+//     BenchmarkMarkedLoads, stored before the room loads, so that on a build with the check the
+//     room holds guarded ranges and its catch-up reads their markers.
+//   - load: BenchmarkDurableApplies' load (loadOnce).
+//   - load-guarded: BenchmarkMarkedLoads' load-marked, a load that installs the check and restores
+//     the guarded parts, of a history like catch-up-row-guarded's.
+//   - live-write-guarded: BenchmarkDurableApplies' live-write, the publish of a committed live
+//     write (publishLiveUpdate) into a resident room of a history like catch-up-row-guarded's.
+//
+// Each reports acquires/op: how many connections the store's shared, document-room and
+// room-append pools (store.Pool.Use) were given back across the timed calls alone, over b.N. A
+// connection the service's own background work gives back during a call is counted too, so a
+// fraction of one is not the call's. Like BenchmarkDurableApplies' resident ops, the resident ops
+// run at -benchtime 100x: one iteration on the framework's first call and 100 on its second, below
+// Server.CompactEvery, so their room compacts nothing under them.
+func BenchmarkCatchUpCostProbe(b *testing.B) {
+	database := storetest.Open(b)
+	history := costBenchHistoryOf(b, 1)
+	for _, op := range []struct {
+		name    string
+		fixture func(testing.TB) *durableFixture
+		run     func(*durableFixture, *testing.B)
+	}{
+		{"catch-up-row", func(tb testing.TB) *durableFixture {
+			return newDurableFixture(tb, database, history, true)
+		}, (*durableFixture).probeCatchUp},
+		{"catch-up-row-guarded", guardedFixture(database, history, true), (*durableFixture).probeCatchUp},
+		{"load", func(tb testing.TB) *durableFixture {
+			return newDurableFixture(tb, database, history, false)
+		}, (*durableFixture).probeLoad},
+		{"load-guarded", guardedFixture(database, history, false), (*durableFixture).probeLoadGuarded},
+		{"live-write-guarded", guardedFixture(database, history, true), (*durableFixture).probeLiveWrite},
+	} {
+		var fixture *durableFixture
+		var cleanups []func()
+		b.Run(op.name, func(b *testing.B) {
+			if fixture == nil {
+				fixture = op.fixture(roomLoadFixtureTB{TB: b, cleanups: &cleanups})
+			}
+			op.run(fixture, b)
+		})
+		runCostBenchCleanups(cleanups)
+	}
+}
+
+// guardedFixture makes the fixture of a probe row on history whose rows also hold
+// BenchmarkMarkedLoads' rows, stored before the room loads, its room resident when resident.
+func guardedFixture(database *store.Store, history *costBenchHistory, resident bool) func(testing.TB) *durableFixture {
+	return func(tb testing.TB) *durableFixture {
+		fixture := newDurableFixture(tb, database, history, false)
+		fixture.storeMarkedRows(tb, database, costBenchMarkedRowsOf(tb))
+		if resident {
+			fixture.makeResident(tb, history)
+		}
+		return fixture
+	}
+}
+
+// makeResident loads the document's room, which a resident op applies to, and makes the writer
+// from history.final, the document every row of history makes.
+func (f *durableFixture) makeResident(tb testing.TB, history *costBenchHistory) {
+	tb.Helper()
+	if err := f.service.warmLiveDocument(context.Background(), f.artifactID); err != nil {
+		tb.Fatalf("load the document's room: %v", err)
+	}
+	f.live = f.service.srv.GetDoc(f.artifactID)
+	if f.live == nil {
+		tb.Fatal("the document's room is not resident after its load")
+	}
+	f.writer = history.final.Clone(crdt.WithClientID(costBenchWriterClient))
+	testcleanup.Add(tb, f.writer.Destroy)
+	f.texts = costBenchTexts(tb, f.writer)
 }

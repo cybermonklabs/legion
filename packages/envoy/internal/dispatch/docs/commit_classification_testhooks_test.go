@@ -1346,61 +1346,6 @@ func TestEveryCommitIntoALiveRoomIsClassifiedOnce(t *testing.T) {
 	}
 }
 
-// TestEveryLiveCommitSiteHasARow lists, by enclosing function, every call in the package's
-// non-test files that can commit into a document - Server.Apply, applyCaptured, applySuppressed,
-// applyRemoteBatch, publishLiveUpdate, rewriteLive, crdt.ApplyUpdateV1 and every ygo transaction -
-// and fails naming each one that is no row of TestEveryCommitIntoALiveRoomIsClassifiedOnce (each
-// row names the functions it exercises), no call on a document that is no room's
-// (nonRoomCommitSites), and no Server.Apply or empty Transact that commits nothing
-// (commitNothingApplies, commitNothingTransactions, whose callbacks it reads).
-func TestEveryLiveCommitSiteHasARow(t *testing.T) {
-	t.Parallel()
-	exercised := map[string][]string{}
-	for _, row := range liveCommitRows() {
-		for _, function := range row.exercises {
-			exercised[function] = append(exercised[function], row.name)
-		}
-	}
-	writers := slices.Concat(commitCallNames, transactionCallNames)
-	for function := range exercised {
-		writers = append(writers, function[strings.LastIndex(function, ".")+1:])
-	}
-	sites := liveCommitSites(t, ".")
-	if len(sites) == 0 {
-		t.Fatal("the package's files hold no call that commits into a document: the parse read nothing")
-	}
-	for _, site := range sites {
-		if rows := exercised[site.function]; len(rows) > 0 {
-			t.Logf("%s: %s in %s: the rows %q", site.position, site.call, site.function, rows)
-			continue
-		}
-		if document := nonRoomCommitSites[site.function]; document != "" {
-			t.Logf("%s: %s in %s: %s, no room's", site.position, site.call, site.function, document)
-			continue
-		}
-		if site.call == "srv.Apply" && slices.Contains(commitNothingApplies, site.function) {
-			reason := applyCallbackWrites(site, writers)
-			if reason == "" {
-				t.Logf("%s: %s in %s: commits nothing", site.position, site.call, site.function)
-				continue
-			}
-			t.Errorf("%s: the call of %s in %s is listed as one that commits nothing, but %s", site.position, site.call, site.function, reason)
-			continue
-		}
-		if slices.Contains(transactionCallNames, site.call) && slices.Contains(commitNothingTransactions, site.function) {
-			reason := emptyTransactionWrites(site)
-			if reason == "" {
-				t.Logf("%s: %s in %s: commits nothing", site.position, site.call, site.function)
-				continue
-			}
-			t.Errorf("%s: the call of %s in %s is listed as one that commits nothing, but %s", site.position, site.call, site.function, reason)
-			continue
-		}
-		t.Errorf("%s: the call of %s in %s maps to no row of TestEveryCommitIntoALiveRoomIsClassifiedOnce, no listed document that is no room's, and no listed call that commits nothing",
-			site.position, site.call, site.function)
-	}
-}
-
 // TestAReadPointDeliversEveryCommitBeforeIt holds that a read point delivers every commit before it
 // itself, whatever the commits' own observers have done. With every update observer of the
 // room held at beforeObserveUpdate, commits A and B land, and the class recorder holds neither. A

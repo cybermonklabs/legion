@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
@@ -211,6 +212,10 @@ type Deps struct {
 	// BROKER_PROJECT_REPOSITORIES_TOKEN_FILE). Nil is a broker that reads no project's
 	// repositories, where that route answers every listed edge listener 503 REPOSITORIES_UNKNOWN.
 	ProjectRepositories ProjectRepositoriesReader
+	// AppOperations makes the GitHub App operations POST /v1/github/app-operations asks for, each
+	// as the App BROKER_GITHUB_APP_OPERATIONS binds its caller to (appops.Executor). Nil binds no
+	// caller, so that route refuses every operation 503 APP_OPERATIONS_UNBOUND.
+	AppOperations *appops.Executor
 	// Clock is the clock the server arms its request timers on. The server's clock and the answer
 	// recorder's (answer.MiddlewareOn) are one clock; nil is clock.Real().
 	Clock clock.Clock
@@ -679,10 +684,11 @@ func (s *server) refuseHeld(w http.ResponseWriter, r *http.Request, person strin
 
 // accountCaller authenticates a listed caller's own identity token for authenticate, the
 // credential accountAuth's routes take, and answers the caller BROKER_API_ACCOUNTS names it:
-// its name and its powers, which authenticate then checks against the route's. The token is
-// verified as identityAccount verifies it; a sound one naming an account BROKER_API_ACCOUNTS does
-// not name, or whose entry does not name the issuer that signed it (issuerNamed), is 403
-// ACCOUNT_NOT_LISTED, the one refusal that is the broker's list and not the credential.
+// its name and its powers, which authenticate then checks against the route's, and the account
+// the token proved. The token is verified as identityAccount verifies it; a sound one naming an
+// account BROKER_API_ACCOUNTS does not name, or whose entry does not name the issuer that signed
+// it (issuerNamed), is 403 ACCOUNT_NOT_LISTED, the one refusal that is the broker's list and not
+// the credential.
 func (s *server) accountCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
 	verified, ok := s.identityAccount(w, r)
 	if !ok {
@@ -696,7 +702,7 @@ func (s *server) accountCaller(w http.ResponseWriter, r *http.Request) (caller, 
 	if !issuerNamed(w, verified, listed.Issuers, "ACCOUNT_NOT_LISTED", "BROKER_API_ACCOUNTS entry") {
 		return caller{}, false
 	}
-	return caller{account: listed}, true
+	return caller{account: listed, proved: verified.Account}, true
 }
 
 // edgeListenerCaller authenticates an edge listener's own identity token for authenticate, the

@@ -30,6 +30,15 @@ func copyPageDocument(t *testing.T, state []byte, client crdt.ClientID) *crdt.Do
 
 func elementOfType(t *testing.T, fragment *crdt.YXmlFragment, typ string) *crdt.YXmlElement {
 	t.Helper()
+	element := findElement(fragment, typ)
+	if element == nil {
+		t.Fatalf("fixture has no %s", typ)
+	}
+	return element
+}
+
+// findElement is a live element of type typ at any depth of fragment, nil where it holds none.
+func findElement(fragment *crdt.YXmlFragment, typ string) *crdt.YXmlElement {
 	var pending []*crdt.YXmlFragment
 	pending = append(pending, fragment)
 	for len(pending) > 0 {
@@ -44,7 +53,6 @@ func elementOfType(t *testing.T, fragment *crdt.YXmlFragment, typ string) *crdt.
 			}
 		}
 	}
-	t.Fatalf("fixture has no %s", typ)
 	return nil
 }
 

@@ -10,8 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A deploy stops the server on a fixed budget, and a large document's settlement can take longer
@@ -30,16 +33,27 @@ func TestShutdownThatCutsASettlementShortLeavesItToTheNextLoad(t *testing.T) {
 		t.Fatalf("load live document: %v", err)
 	}
 	// The settlement Shutdown runs stops once it holds the document's locks, and stays stopped
-	// past the shutdown budget, as a settlement that renders 1 MiB under load does.
+	// past the shutdown budget, as a settlement that renders 1 MiB under load does. The budget is a
+	// fake clock's, which the settlement moves past its end once it holds those locks, so the
+	// budget ends while the settlement is stopped there, however long a loaded machine takes to
+	// reach them; Shutdown's own drain, which the settlement runs under, ends at the test's give-up
+	// rather than ShutdownDrainBudget's 9 s of the wall clock, so it does not end that settlement
+	// first. A budget of 300 ms on the wall clock ran out first on a loaded runner, while the
+	// settlement still read the document's latest version, and Shutdown never ran it to its locks.
+	service.shutdownDrain = clock.DeadlineAt(testwait.GiveUpAt(t))
+	budget := clocktest.New(time.Now())
+	ctx, cancel := budget.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var enteredOnce sync.Once
 	service.settleSeams.afterSettleLock = func(string) {
-		enteredOnce.Do(func() { close(entered) })
+		enteredOnce.Do(func() {
+			close(entered)
+			budget.Advance(300 * time.Millisecond)
+		})
 		<-release
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
 	err := service.Shutdown(ctx)
 	close(release)
 	if !errors.Is(err, context.DeadlineExceeded) {
