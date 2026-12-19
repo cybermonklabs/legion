@@ -130,7 +130,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		storeClassLastRestatement: {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
-		lastRestatement: {
+		probeRestatement: {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
 		"20261206140000_refs_store_forms_owed": {},

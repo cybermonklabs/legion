@@ -1,6 +1,6 @@
 ---
 title: Proof document service
 parent: dispatch-documents
-depends_on: [contracts, dispatch-duty, dispatch-events, dispatch-model, dispatch-platform, dispatch-pmdoc, dispatch-refs, dispatch-store, dispatch-text]
+depends_on: {contracts: build, dispatch-duty: build, dispatch-events: build, dispatch-model: build, dispatch-platform: build, dispatch-pmdoc: build, dispatch-refs: build, dispatch-store: build, dispatch-text: build}
 paths: [packages/envoy/internal/dispatch/docs]
 ---

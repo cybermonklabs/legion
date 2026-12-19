@@ -162,7 +162,7 @@ var listJITOff = jitOffRead{
 	jitOff:  "set local jit = off",
 	outside: "the route read its edges or their stored excerpts outside inReferencesListRead's transaction",
 	statement: func(sql string) bool {
-		return strings.HasPrefix(sql, "select kind, other_kind, other_id, created_at, source_seq, at_block from (") ||
+		return strings.HasPrefix(sql, "select kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind from (") ||
 			strings.HasPrefix(strings.TrimSpace(sql), "select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r")
 	},
 }

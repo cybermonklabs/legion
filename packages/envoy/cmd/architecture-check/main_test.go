@@ -75,6 +75,29 @@ func TestTheBuiltBinary(t *testing.T) {
 			t.Errorf("stderr %q, want one line starting %q and naming the unknown key bogus", got.stderr, prefix)
 		}
 	})
+	t.Run("an edge with no kind exits 1 and names the note and the edge", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "api.md"), []byte("---\ntitle: API\ndepends_on: {events: runtime, store: }\n---\nThe API.\n"))
+		writeFile(t, filepath.Join(dir, "events.md"), []byte("---\ntitle: Events\n---\nThe events.\n"))
+		writeFile(t, filepath.Join(dir, "store.md"), []byte("---\ntitle: Store\n---\nThe store.\n"))
+		expect(t, runBinary(t, binary, "", dir), result{
+			code:   1,
+			stdout: "architecture-check: " + dir + ": 3 notes, the set is refused\n",
+			stderr: "architecture-check: " + dir + `: api.md: depends_on edge "store" has no kind (write build or runtime)` + "\n",
+		})
+	})
+	t.Run("an edge of an unknown kind exits 1 and names the note, the edge and the kind", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "api.md"), []byte("---\ntitle: API\ndepends_on: {store: compile}\n---\nThe API.\n"))
+		writeFile(t, filepath.Join(dir, "store.md"), []byte("---\ntitle: Store\n---\nThe store.\n"))
+		expect(t, runBinary(t, binary, "", dir), result{
+			code:   1,
+			stdout: "architecture-check: " + dir + ": 2 notes, the set is refused\n",
+			stderr: "architecture-check: " + dir + `: api.md: depends_on edge "store" has the unknown kind "compile" (write build or runtime)` + "\n",
+		})
+	})
 	t.Run("a missing path exits 2 and names --allow-empty", func(t *testing.T) {
 		t.Parallel()
 		dir := filepath.Join(t.TempDir(), "missing")

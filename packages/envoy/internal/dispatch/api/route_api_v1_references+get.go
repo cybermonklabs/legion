@@ -41,7 +41,10 @@ var _ = declareRoute(routeDecl{
 		"400 INVALID_SINCE. Dispatch returns 404 for a missing node, an unpinned block that does not exist " +
 		"now or a document block ID longer than " + strconv.Itoa(text.MaxBlockIDBytes) + " UTF-8 bytes. An absent or unindexed document version, a " +
 		"revision past the current revision, or a pin that did not contain the block also returns 404. The " +
-		"error calls an ask block a part.",
+		"error calls an ask block a part. " +
+		"?dependency_kind=build or runtime selects the depends_on edges of that kind alone; " +
+		"any other value returns 400 INVALID_QUERY. Each depends_on edge between components " +
+		"answers its kind as dependency_kind.",
 	Handler:   (*server).getReferences,
 	Successor: successorIs(http.MethodGet, "/references"),
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, WriteNote: "Writes nothing itself. With ?since=, the read waits on the event horizon, as the event log does, and the horizon's observation, which may run on this request's goroutine, writes event_horizon on a context of its own (writePersisted), at most once a second, after its waiters have their answer: the server's write for every reader alike. Without ?since= it does not read the horizon. For a caller that sent Dispatch-Trees: 1, the document of each text of a document's block that calls a footnote, whose bytes stand at two or more starts in its outermost container's text, two of which write different prefixes, or whose placement in that text passed the request's budget of placement work, is read through the document service, whose cold read may queue a compaction (docsCompactionNote)."},
