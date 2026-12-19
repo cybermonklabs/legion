@@ -1,6 +1,6 @@
-// Package busy reads when the job that runs the quality report started, which bounds the report
-// inside the job's own limit: from the job's record, else from its Runner.Worker process.
-package busy
+// Package jobstart reads when the job that runs the quality report started, which bounds the
+// report inside the job's own limit: from the job's record, else from its Runner.Worker process.
+package jobstart
 
 import (
 	"context"
