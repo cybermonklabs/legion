@@ -105,10 +105,15 @@ test("a stack that does not come up leaves every listener on port 443 in the evi
   );
   const work = failed.made.find((name) => name.startsWith("pod-airlock."));
   const record = work === undefined ? "" : join(failed.tmp, work, "evidence", "listeners-443.txt");
-  expect({ code: failed.code, listed: failed.calls.includes("sudo ss -ltnp sport = :443") }).toEqual({
+  expect({
+    code: failed.code,
+    listed: failed.calls.includes("sudo ss -ltnp sport = :443"),
+  }).toEqual({
     code: 3,
     listed: true,
   });
   expect(failed.output).toContain("UNKNOWN: dev-airlock.sh exited before it was ready");
-  expect(existsSync(record) ? readFileSync(record, "utf8") : `no file ${record}`).toContain(listener);
+  expect(existsSync(record) ? readFileSync(record, "utf8") : `no file ${record}`).toContain(
+    listener
+  );
 });
