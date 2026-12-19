@@ -1,0 +1,12 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -246,8 +246,7 @@
+     if (settled === artifactId) {
+       return;
+     }
+-    const timer = window.setTimeout(() => setSettled(artifactId), DOCUMENT_SETTLE_MS);
+-    return () => window.clearTimeout(timer);
++    setSettled(artifactId);
+   }, [artifactId, settled]);
+   return settled === artifactId;
+ }
