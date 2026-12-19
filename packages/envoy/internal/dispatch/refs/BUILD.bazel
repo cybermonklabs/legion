@@ -141,6 +141,7 @@ go_test(
         "refs_forms_owed_test.go",
         "refs_grammar_owed_test.go",
         "refs_one_source_owed_test.go",
+        "refs_one_source_predicate_test.go",
         "refs_one_source_seed_test.go",
         "refs_result_forms_owed_test.go",
         "refs_store_forms_owed_test.go",

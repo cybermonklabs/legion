@@ -9,15 +9,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// oneSourcePassBudget is the time one pass of each of the one source rule's two queues may spend,
-// seeding and indexing (formsDrainPass, reconcileRefsForms): a quarter of blockIndexStep, the wait
-// before the next pass while a queue is left. So each queue's passes hold the database for at most
-// a quarter of their time, and the two together for at most half a core, sustained, however large
-// the backlog (INFRA-4847's ruling on #10408). A pass ends after the row or the batch that crossed
-// it, so it can run past it by that one row or batch; the next pass waits blockIndexStep after the
-// last ends, which keeps the share under a quarter all the same.
+// oneSourceTickBudget is the time one tick of the forms duty may spend on the one source rule's
+// work, the seed and both of its queues' drains together (tickShare, formsDrainPass): a quarter of
+// blockIndexStep. The duty arms the next tick only after a tick returns
+// (duty.RunLeasedAfterEachPassOn), so a tick that leaves work takes its work and blockIndexStep
+// after it, and the one source work holds the database for at most the budget in every budget
+// and blockIndexStep: 0.5 s in 2.5 s, a fifth of a core, sustained, however large the backlog,
+// inside INFRA-4847's quarter (its ruling on #10408). A pass ends after the row or the batch that
+// crossed the budget, so the work can run past it by that one row or batch (a batch is held near
+// oneSourceSeedBatchTarget). The drain's time is therefore at least five times its work: an owed
+// count times the time one source's index takes, times (oneSourceTickBudget + blockIndexStep) /
+// oneSourceTickBudget.
 // kept for one release: one-source-ref-repair
-const oneSourcePassBudget = blockIndexStep / 4
+const oneSourceTickBudget = blockIndexStep / 4
 
 // oneSourceSeedBatchTarget is how long one batch of the one source seed may run before the next
 // reads fewer sources, and oneSourceSeedBatchMost the most sources a batch reads however fast the
@@ -25,7 +29,7 @@ const oneSourcePassBudget = blockIndexStep / 4
 // (store.SearchItemsFillBatchTarget), for its reasons: a batch's time is set by its sources' text,
 // which no count foresees, and a quarter of a second keeps a batch far inside the role's 30 s
 // statement timeout whatever the corpus holds, while it still reads many sources a batch beside
-// the fixed cost of its transaction. Two batches at the target fill one pass's budget.
+// the fixed cost of its transaction. Two batches at the target fill one tick's budget.
 // kept for one release: one-source-ref-repair
 const (
 	oneSourceSeedBatchTarget = store.SearchItemsFillBatchTarget

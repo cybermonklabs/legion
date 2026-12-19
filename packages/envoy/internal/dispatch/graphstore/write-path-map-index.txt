@@ -209,7 +209,7 @@ sql	refs/blocks.go	BlockIndexing.Queue	insert into document_blocks#1	W128	`Block
 call	refs/comment_nodes.go	CommentWrite.Queue	graphstore.QueueWrite#1	W129	`CommentWrite.Queue` (`refs/comment_nodes.go:162-173`)
 sql	refs/comment_nodes.go	CommentWrite.Queue	update comments#1	W129	`CommentWrite.Queue` (`refs/comment_nodes.go:162-173`)
 call	refs/decision_nodes.go	DecisionIndexing.Queue	graphstore.QueueNodes#1	W62	`refs.PlanDecisionNodes` (`refs/decision_nodes.go:485`) → `DecisionIndexing.Queue` (`:593`
-sql	refs/one_source_seed.go	oneSourceSeedBatch	insert into refs_one_source_seed_owed#1	W143	`oneSourceSeedBatch` (`refs/one_source_seed.go:51-65`) → `SeedOneSourceBatch` (`:147`)
+sql	refs/one_source_seed.go	oneSourceSeedBatch	insert into refs_one_source_seed_owed#1	W143	`oneSourceSeedBatch` (`refs/one_source_seed.go:85-100`) → `SeedOneSourceBatch` (`:180`)
 sql	refs/rebuild.go	RebuildMarkStatement	insert into document_block_versions#1	W52	`RebuildMarkStatement` (`refs/rebuild.go:169-175`)
 migration	store/migrations/0009_project_artifacts.up.sql	-	-	W140	`store/migrations/0009_project_artifacts.up.sql:23`
 migration	store/migrations/0029_ask_followers.up.sql	-	-	W140	`store/migrations/0029_ask_followers.up.sql:12-23`

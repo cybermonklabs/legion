@@ -203,9 +203,9 @@ func (startup *startupState) startStoreLoops() {
 	// (refs_result_forms_owed), and each one the release before indexed reading a mention from
 	// more than one source or a key written bare in code (refs_one_source_owed, and
 	// refs_one_source_seed_owed for the text stored before it, which the duty seeds itself in
-	// batches by primary key, each pass of either queue held to a quarter of its interval). A loop
-	// of its own under a lease of its own, on the block index's interval: a period a process of
-	// the previous release served
+	// batches by primary key, the work of both queues held to a quarter of the interval a tick).
+	// A loop of its own under a lease of its own, on the block index's interval: a period a process
+	// of the previous release served
 	// under the block index's lease would otherwise drain none of it, and a document's row is
 	// settled only by this build's own index.
 	go documentService.RunRefsFormsReconciliation(ctx, refsFormsLeases)

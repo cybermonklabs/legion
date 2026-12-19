@@ -41,15 +41,17 @@ func steppingClock(step time.Duration) clock.Clock {
 }
 
 // seedCorpus writes, in tx, a text of each kind the one source seed owes and one beside it it
-// must pass over, and answers the rows it owes, as "kind id" in kind then id order: every ask a
-// document block holds; every document whose latest version holds `:::` and an `answer=` or a
-// `selected=`; and every comment, ask, issue message and document whose text holds a code marker,
-// a backtick, `~~~`, four spaces in a row (indented code inside a block quote among them) or a tab,
-// an ask's options read as JSON. It passes over a comment, an ask and a document with no marker, a
-// direct message holding code, which no index reads, a document with no markdown version, and a
-// document whose earlier version holds code where its latest does not, since the drain indexes the
-// latest.
-func seedCorpus(t *testing.T, tx pgx.Tx) []string {
+// must pass over, and answers the rows it owes and the rows only the one-statement seed it
+// replaced owed, each as "kind id" in kind then id order. It owes every ask a document block
+// holds; every document whose latest version holds `:::` and an `answer=` or a `selected=`; and
+// every comment, ask, issue message and document whose text holds a code marker (a backtick, a
+// tilde fence, a tab or four spaces at a line's start past its containers' markers, a block
+// quote's among them, an ask's options read as JSON) and a bare key. It passes over a comment, an
+// ask and a document with no marker, a direct message holding code, which no index reads, a
+// document with no markdown version, and a document whose earlier version holds code where its
+// latest does not, since the drain indexes the latest. The old seed also owed a comment with code
+// and no key, and one with four spaces mid-line, neither of whose edges the rule moves.
+func seedCorpus(t *testing.T, tx pgx.Tx) (want, onlyOld []string) {
 	t.Helper()
 	ctx := context.Background()
 	id := func(what, statement string, args ...any) string {
@@ -94,16 +96,20 @@ func seedCorpus(t *testing.T, tx pgx.Tx) []string {
 	tabbed := comment("Prose.\n\n\tCORE-1\n")
 	indented := comment("Prose.\n\n    CORE-1\n")
 	comment("Blocked on CORE-1.")
+	codeNoKey := comment("Run `ls` first.")
+	midLine := comment("Prose with    four spaces before CORE-1.")
 	spannedMessage := id("issue message", `insert into messages (issue_key, author, body) values ('CORE-1', '{"kind":"session","id":"s1"}', $1) returning id::text`, "See `CORE-1`.")
 	id("direct message", `insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', $1, 'session:s1') returning id::text`, "See `CORE-1`.")
-	want := []string{
+	want = []string{
 		"artifact " + answered, "artifact " + spanned, "artifact " + quoted,
 		"ask " + held, "ask " + codeQuestion, "ask " + codeOption,
 		"comment " + fenced, "comment " + tabbed, "comment " + indented,
 		"message " + spannedMessage,
 	}
 	slices.Sort(want)
-	return want
+	onlyOld = []string{"comment " + codeNoKey, "comment " + midLine}
+	slices.Sort(onlyOld)
+	return want, onlyOld
 }
 
 // resetOneSourceSeed empties the bootstrap queue and puts the seed's cursor back at the start of
@@ -133,23 +139,26 @@ func seedInBatches(t *testing.T, tx pgx.Tx, limit int, clk clock.Clock) []OneSou
 	return nil
 }
 
-// The batched seed owes exactly the rows the one-statement seed owed (unbatchedOneSourceSeed), and
-// exactly the corpus's own list of them (seedCorpus), whatever its batch size: one source a batch,
-// two, three, or more than any kind holds. Each batch reads one kind, in the cursor's order (ask,
-// comment, message, artifact), and the batch that reads a kind to its end says so; the last says
-// the seed is done, and a batch after it reads nothing and says done again. Each batch's held time
-// is read on the clock it is given, from its begin to its commit.
+// The batched seed owes exactly the corpus's own list of rows (seedCorpus) whatever its batch
+// size: one source a batch, two, three, or more than any kind holds, which is the one-statement
+// form of the same predicates. The one-statement seed this one replaced
+// (unbatchedOneSourceSeed) owed those rows and two more, texts whose edges the rule does not move:
+// the narrowed predicates owe a subset of what it owed. Each batch reads one kind, in the
+// cursor's order (ask, comment, message, artifact), and the batch that reads a kind to its end
+// says so; the last says the seed is done, and a batch after it reads nothing and says done again.
+// Each batch's held time is read on the clock it is given, from its begin to its commit.
 func TestTheBatchedSeedOwesWhatTheOneStatementSeedOwed(t *testing.T) {
 	t.Parallel()
 	tx := formsOwedFixture(t)
 	ctx := context.Background()
-	want := seedCorpus(t, tx)
+	want, onlyOld := seedCorpus(t, tx)
 	resetOneSourceSeed(t, tx)
 	if _, err := tx.Exec(ctx, unbatchedOneSourceSeed); err != nil {
 		t.Fatalf("run the one-statement seed: %v", err)
 	}
-	if owed := queuedRows(t, tx, RefsOneSourceSeedOwed); !slices.Equal(owed, want) {
-		t.Fatalf("the one-statement seed owes %v, want %v", owed, want)
+	oldWant := slices.Sorted(slices.Values(append(slices.Clone(want), onlyOld...)))
+	if owed := queuedRows(t, tx, RefsOneSourceSeedOwed); !slices.Equal(owed, oldWant) {
+		t.Fatalf("the one-statement seed this one replaced owes %v, want %v", owed, oldWant)
 	}
 
 	for _, limit := range []int{1, 2, 3, 1000} {
@@ -157,7 +166,7 @@ func TestTheBatchedSeedOwesWhatTheOneStatementSeedOwed(t *testing.T) {
 			resetOneSourceSeed(t, tx)
 			batches := seedInBatches(t, tx, limit, steppingClock(7*time.Millisecond))
 			if owed := queuedRows(t, tx, RefsOneSourceSeedOwed); !slices.Equal(owed, want) {
-				t.Fatalf("the seed in batches of %d owes %v, want what the one-statement seed owed, %v", limit, owed, want)
+				t.Fatalf("the seed in batches of %d owes %v, want the corpus's own list, %v", limit, owed, want)
 			}
 			var kinds []string
 			for index, batch := range batches {
@@ -234,7 +243,7 @@ func sampledCounts(t *testing.T, tx pgx.Tx, section string) map[string]string {
 // The sampled count an operator runs on production (testdata/refs_one_source_seed_sample.sql)
 // reads the seed's own predicates, so what it counts is what the seed owes. With its sample taken
 // to every block, its owed count of each kind is the batched seed's and its sampled count the
-// table's. A control drops the four-space marker from its comment predicate and the counts no
+// table's. A control drops the indented block's marker from its comment predicate and the counts no
 // longer agree, so the comparison can fail. The file is read only: it begins a read-only
 // transaction and rolls back, it holds no statement that writes, and it runs whole on a database;
 // a write in such a transaction is refused (25006), which is the guard it relies on.
@@ -242,13 +251,10 @@ func TestTheSampledCountReadsTheSeedsOwnPredicates(t *testing.T) {
 	t.Parallel()
 	section := sampleSection(t, oneSourceSeedSample)
 	for _, predicate := range []string{
-		"body ~ " + OneSourceCodeMarker,
-		"question ~ " + OneSourceCodeMarker,
-		"coalesce(answer::text, '')) ~ " + OneSourceJSONCodeMarker,
-		"markdown ~ " + OneSourceCodeMarker,
-		fmt.Sprintf(OneSourceAskOpener, "markdown"),
-		"block_id is not null",
-		"issue_key is not null and body ~ " + OneSourceCodeMarker,
+		"where " + OneSourceCodeOwed("body") + ")",
+		"where issue_key is not null and " + OneSourceCodeOwed("body") + ")",
+		"where " + OneSourceAskOwed + ")",
+		"where " + OneSourceCodeOwed("markdown") + " or (" + fmt.Sprintf(OneSourceAskOpener, "markdown") + "))",
 	} {
 		if !strings.Contains(section, predicate) {
 			t.Fatalf("the sample does not read the seed's predicate %q", predicate)
@@ -312,7 +318,7 @@ func TestTheSampledCountReadsTheSeedsOwnPredicates(t *testing.T) {
 	}
 	drifted := strings.Replace(section, "body ~ "+OneSourceCodeMarker, "body ~ '[`\\t]|~~~'", 1)
 	if got := sampledCounts(t, tx, drifted); fmt.Sprint(got) == fmt.Sprint(want) {
-		t.Fatalf("a sample whose comment predicate drops the four-space marker counts %v, the seed's own counts: the comparison cannot fail", got)
+		t.Fatalf("a sample whose comment predicate drops the indented block's marker counts %v, the seed's own counts: the comparison cannot fail", got)
 	}
 }
 

@@ -120,10 +120,10 @@ func TestEachSeedBatchHoldsUnderItsBoundAndAnUnbatchedSeedDoesNot(t *testing.T) 
 	}
 }
 
-// One pass of the bootstrap drain seeds for no longer than its budget (oneSourcePassBudget) and the
-// one batch that crosses it, leaves the seed for the passes after it, and reports more waiting so
-// the next comes after blockIndexStep. The control removes the budget: the pass seeds to the end,
-// past the budget, so the bound can fail.
+// One pass of the bootstrap drain seeds for no longer than the tick's budget (oneSourceTickBudget)
+// and the one batch that crosses it, leaves the seed for the passes after it, and reports more
+// waiting so the next comes after blockIndexStep. The control removes the budget: the pass seeds
+// to the end, past the budget, so the bound can fail.
 func TestAOneSourcePassSeedsWithinItsBudget(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -140,28 +140,28 @@ func TestAOneSourcePassSeedsWithinItsBudget(t *testing.T) {
 			storeCodeComments(t, database)
 			drains := newFormsDrains()
 			drain := drains[len(drains)-1]
-			if drain.queue != refs.RefsOneSourceSeedOwed || drain.seeder == nil || drain.budget != oneSourcePassBudget {
-				t.Fatalf("the duty's last drain is %#v, want the one source bootstrap queue's, seeding, on a budget of %v", drain, oneSourcePassBudget)
+			if drain.queue != refs.RefsOneSourceSeedOwed || drain.seeder == nil || drain.share == nil || drain.share.per != oneSourceTickBudget {
+				t.Fatalf("the duty's last drain is %#v, want the one source bootstrap queue's, seeding, on a budget of %v a tick", drain, oneSourceTickBudget)
 			}
 			var helds []time.Duration
 			planted := plantedSeeder(&helds)
 			drain.seeder.held = planted.held
 			if !row.budget {
-				drain.budget = 0
+				drain.share = nil
 			}
 
 			more := service.formsDrainPass(ctx, drain)
 
 			spent := sumHeld(helds)
 			if row.budget {
-				if !more || drain.seeder.done || spent < oneSourcePassBudget || spent > oneSourcePassBudget+oneSourceSeedBatchTarget {
+				if !more || drain.seeder.done || spent < oneSourceTickBudget || spent > oneSourceTickBudget+oneSourceSeedBatchTarget {
 					t.Fatalf("the pass seeded for %v in %d batches, finished the seed %t and reports more waiting %t, want it to stop between %v and %v, unfinished, with more waiting",
-						spent, len(helds), drain.seeder.done, more, oneSourcePassBudget, oneSourcePassBudget+oneSourceSeedBatchTarget)
+						spent, len(helds), drain.seeder.done, more, oneSourceTickBudget, oneSourceTickBudget+oneSourceSeedBatchTarget)
 				}
 				return
 			}
-			if !drain.seeder.done || spent <= oneSourcePassBudget {
-				t.Fatalf("without the budget the pass seeded for %v and finished the seed %t, want it finished past %v", spent, drain.seeder.done, oneSourcePassBudget)
+			if !drain.seeder.done || spent <= oneSourceTickBudget {
+				t.Fatalf("without the budget the pass seeded for %v and finished the seed %t, want it finished past %v", spent, drain.seeder.done, oneSourceTickBudget)
 			}
 		})
 	}
@@ -176,21 +176,37 @@ func steppingClock(step time.Duration) clock.Clock {
 	})
 }
 
+// oweLiveComments writes count comments holding code and owes each to the live one source queue.
+func oweLiveComments(t *testing.T, database *store.Store, count int) {
+	t.Helper()
+	for range count {
+		comment := createRawComment(t, database, "Run `CORE-1` first.")
+		if _, err := database.Pool.Exec(context.Background(), `insert into refs_one_source_owed (kind, id) values ('comment', $1::uuid)`, comment); err != nil {
+			t.Fatalf("owe the comment: %v", err)
+		}
+	}
+}
+
 // One pass of the live one source queue ends once its rows have run for its budget, after the row
 // that crossed it: on a clock that steps 100ms a reading and a budget of 500ms, the pass indexes
 // five of twelve owed comments, reports more waiting, and leaves the rest owed for the next pass.
 // The control removes the budget, and the pass indexes all twelve, as the batch limit alone allows.
-// The duty runs both one source queues on that budget and the others on their batch limits alone.
+// The duty gives both one source queues one share of oneSourceTickBudget between them, and the
+// other queues none: their batch limits alone bound them.
 func TestAOneSourcePassEndsAtItsTimeBudget(t *testing.T) {
 	t.Parallel()
+	var shared *tickShare
 	for _, drain := range newFormsDrains() {
-		want := time.Duration(0)
-		if drain.queue == refs.RefsOneSourceOwed || drain.queue == refs.RefsOneSourceSeedOwed {
-			want = oneSourcePassBudget
+		if drain.queue != refs.RefsOneSourceOwed && drain.queue != refs.RefsOneSourceSeedOwed {
+			if drain.share != nil {
+				t.Fatalf("the duty's drain of %s holds a share of the tick's time, want its batch limits alone", drain.queue.Table())
+			}
+			continue
 		}
-		if drain.budget != want {
-			t.Fatalf("the duty's drain of %s runs on a budget of %v, want %v", drain.queue.Table(), drain.budget, want)
+		if drain.share == nil || drain.share.per != oneSourceTickBudget || shared != nil && drain.share != shared {
+			t.Fatalf("the duty's drain of %s holds the share %#v, want the one share of %v both one source queues hold", drain.queue.Table(), drain.share, oneSourceTickBudget)
 		}
+		shared = drain.share
 	}
 	for _, row := range []struct {
 		name          string
@@ -205,14 +221,11 @@ func TestAOneSourcePassEndsAtItsTimeBudget(t *testing.T) {
 			t.Parallel()
 			database, service := blockIndexService(t)
 			ctx := context.Background()
-			for range 12 {
-				comment := createRawComment(t, database, "Run `CORE-1` first.")
-				if _, err := database.Pool.Exec(ctx, `insert into refs_one_source_owed (kind, id) values ('comment', $1::uuid)`, comment); err != nil {
-					t.Fatalf("owe the comment: %v", err)
-				}
-			}
+			oweLiveComments(t, database, 12)
 			drain := newFormsDrain(refs.RefsOneSourceOwed)
-			drain.budget = row.budget
+			if row.budget > 0 {
+				drain.share = &tickShare{per: row.budget, left: row.budget}
+			}
 			drain.clock = steppingClock(100 * time.Millisecond)
 
 			more := service.formsDrainPass(ctx, drain)
@@ -220,6 +233,71 @@ func TestAOneSourcePassEndsAtItsTimeBudget(t *testing.T) {
 			if left := len(owedRowsOf(t, database, refs.RefsOneSourceOwed.Table())); more != row.more || drain.logged.Texts != row.indexed || left != row.left {
 				t.Fatalf("the pass indexed %d texts, left %d owed and reports more waiting %t, want %d, %d and %t",
 					drain.logged.Texts, left, more, row.indexed, row.left, row.more)
+			}
+		})
+	}
+}
+
+// One tick's one source work, the live queue's drain, the seed and the bootstrap queue's drain
+// together, stays within one oneSourceTickBudget and the row that crosses it: with twelve comments
+// owed live, on a clock that steps 100ms a reading, the live drain spends the share (five rows and
+// the readings around them, 700ms), and the bootstrap drain, whose seed would hold 1ms a source,
+// runs no batch that tick and reports more waiting. The duty arms the next tick only after this
+// one returns, so the cycle is that work and blockIndexStep: about 0.5s in 2.5s.
+//
+// The control gives the bootstrap queue a budget of its own, as the build before this one did:
+// the same tick then seeds for another budget's worth too, so the tick's one source work passes
+// one budget and one batch, and the bound can fail.
+func TestOneSourceWorkSharesOneBudgetATick(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		separate bool
+	}{
+		{"one share a tick", false},
+		{"control with a budget for each queue", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database, service := blockIndexService(t)
+			ctx := context.Background()
+			storeCodeComments(t, database)
+			oweLiveComments(t, database, 12)
+			drains := newFormsDrains()
+			var live, bootstrap *formsDrain
+			for _, drain := range drains {
+				switch drain.queue {
+				case refs.RefsOneSourceOwed:
+					live = drain
+				case refs.RefsOneSourceSeedOwed:
+					bootstrap = drain
+				}
+			}
+			live.clock = steppingClock(100 * time.Millisecond)
+			var helds []time.Duration
+			bootstrap.seeder.held = plantedSeeder(&helds).held
+			if row.separate {
+				bootstrap.share = &tickShare{per: oneSourceTickBudget, left: oneSourceTickBudget}
+			}
+
+			if wait := service.refsFormsTick(ctx, drains); wait != blockIndexStep {
+				t.Fatalf("the tick asks to wait %v, want %v: work is left", wait, blockIndexStep)
+			}
+
+			work := live.share.per - live.share.left
+			if row.separate {
+				work += bootstrap.share.per - bootstrap.share.left
+			}
+			step := 100 * time.Millisecond
+			if !row.separate {
+				if len(helds) != 0 || work > oneSourceTickBudget+2*step {
+					t.Fatalf("the tick's one source work is %v, the seed's %d batches among it, want at most %v and no batch: the live drain spent the tick's share",
+						work, len(helds), oneSourceTickBudget+2*step)
+				}
+				return
+			}
+			if len(helds) == 0 || work <= oneSourceTickBudget+oneSourceSeedBatchTarget {
+				t.Fatalf("with a budget for each queue the tick's one source work is %v in %d seed batches, want it past %v", work, len(helds), oneSourceTickBudget+oneSourceSeedBatchTarget)
 			}
 		})
 	}
