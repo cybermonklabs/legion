@@ -562,9 +562,13 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
 
 /-! ## A review entered again -/
 
+section
+
+attribute [local irreducible] Workflow.enter
+
 /-- Re-entering a review only adds effects; restoring the held decision changes rows alone. -/
 theorem grows_reenterReview (st : Stepping) (ti : Nat) : Grows st (reenterReview st ti) := by
-  unfold reenterReview
+  unfold Workflow.reenterReview
   dsimp only
   split
   · exact (grows_putTask _ _ _).trans (grows_enter _ _ _ _ _ _)
@@ -582,14 +586,14 @@ theorem reenterReview_keeps {P Q : List (String × Int64)} {st : Stepping} (h : 
   have hc := (invAt_iff.mp hI).1
   have hti : taskIndex st.s.tasks (st.s.tasks.getD ti default).id = (ti, true) :=
     C5Frames.taskIndex_nodup hc.contract.nodup hi
-  unfold reenterReview
+  unfold Workflow.reenterReview
   dsimp only
   rw [if_pos ⟨hti, hph⟩]
   generalize hT : st.s.tasks.getD ti default = T at hrun hstep hph hPQ ⊢
   have hTm : T ∈ st.s.tasks := hT ▸ getD_mem hi
   have hK1 : Keeps ((T.id, T.«at») :: P) { st with s.tasks := putTask st.s.tasks ti { T with wait := "" } } := by
     refine putTask_keeps (Or.inr hI) hi _ (by rw [hT]) (by rw [hT]) (by rw [hT]) ?_ ?_ ?_ ?_
-      (Or.inl List.mem_cons_self)
+      (Or.inl ⟨List.mem_cons_self, by decide⟩)
     · intro _
       refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hrun]; decide)
     · exact always_of_ne (by dsimp only; rw [hrun]; decide)
@@ -604,6 +608,8 @@ theorem reenterReview_keeps {P Q : List (String × Int64)} {st : Stepping} (h : 
   rcases List.mem_cons.mp hx with rfl | hx
   · exact absurd rfl hne
   · exact hPQ x hx hne
+
+end
 
 /-! ## Exemptions of an id no task has -/
 

@@ -914,15 +914,21 @@ theorem Ph.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : 
   ok_unfold [Workflow.enter]
   repeat' ph_step
 
+section
+
+attribute [local irreducible] Workflow.enter
+
 /-- Re-entering a review changes no evidence, including when the person's held approval is restored. -/
 theorem Ph.reenterReview {st : Stepping} {ti : Nat} (h : Ph st) : Ph (reenterReview st ti) := by
-  unfold reenterReview
+  unfold Workflow.reenterReview
   dsimp only
   split
   · change Ph (enter { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := "" } }
       { st.s.tasks.getD ti default with wait := "" } false default "" default)
     exact Ph.enter h
   · exact h
+
+end
 
 theorem Ph.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Ph st) :
     Ph (moveOn st ti c n w) := by
