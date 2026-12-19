@@ -650,8 +650,10 @@ func TestEventStreamRelaySubscribeRacingTheLastCancelReceivesTheNextEvent(t *tes
 	t.Parallel()
 	// No outbox beside the server: the relay runs on a fake clock (newRelayClock says why).
 	handler, database, deps := newTestServer(t, testServerOptions{noRelay: true})
+	probeSlowEventUpdates(t, database)
 	issue := createPlainIssue(t, handler, "TEST")
 	relay, _, fake := newCountedRelay(t, deps)
+	probeGaps(t, relay, database.Pool)
 	for range 20 {
 		_, cancelFirst, _ := subscribeRelay(t, relay)
 		cancelled := make(chan struct{})
@@ -950,8 +952,10 @@ func TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog(t *testing.T) {
 	t.Parallel()
 	// No outbox beside the server: the relay runs on a fake clock (newRelayClock says why).
 	handler, database, deps := newTestServer(t, testServerOptions{noRelay: true})
+	probeSlowEventUpdates(t, database)
 	issue := createPlainIssue(t, handler, "TEST")
 	relay, _, fake := newCountedRelay(t, deps)
+	probeGaps(t, relay, database.Pool)
 	var hold atomic.Bool
 	held, release := make(chan struct{}), make(chan struct{})
 	releaseHeld := sync.OnceFunc(func() { close(release) })
