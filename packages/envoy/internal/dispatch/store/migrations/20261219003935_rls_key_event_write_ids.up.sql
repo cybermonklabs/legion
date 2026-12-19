@@ -1,4 +1,4 @@
--- 20261218184407_rls_key_event_write_ids.up.sql — event_write_ids' key: project_key, the project of
+-- 20261219003935_rls_key_event_write_ids.up.sql — event_write_ids' key: project_key, the project of
 -- the issue the row names.
 --
 -- main gives the table no foreign key to issues of its own, the event it names referencing the issue

@@ -1,4 +1,4 @@
--- 20261218184405_event_subject_functions.up.sql — the functions that compute an event's subject,
+-- 20261219003933_event_subject_functions.up.sql — the functions that compute an event's subject,
 -- and the key triggers of events and of the rows keyed from their event.
 --
 -- An event's subject is the project it belongs to, or, for an event of no project, its owner and
@@ -17,7 +17,7 @@
 --   (store.TestOnlyTheNamedKindsOfNoOwnerFallToTheDeployment).
 -- - The key triggers read an event's issue, or its document, `for key share`, as each issue-keyed
 --   and document-keyed key trigger does (20261217062945, 20261218184331), so an insert and the move
---   of the issue or the document serialize and the move's re-key (20261218184411, 20261218184412)
+--   of the issue or the document serialize and the move's re-key (20261219003939, 20261219003940)
 --   sees the row.
 -- - dispatch_keys_from_event writes owner and parties only where its argument is 'owner':
 --   project_access_changes holds a column named owner already, the project owner's login.

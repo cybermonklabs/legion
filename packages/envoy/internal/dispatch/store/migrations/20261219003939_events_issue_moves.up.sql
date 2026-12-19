@@ -1,4 +1,4 @@
--- 20261218184411_events_issue_moves.up.sql — an issue moved to another project takes its events and
+-- 20261219003939_events_issue_moves.up.sql — an issue moved to another project takes its events and
 -- the rows keyed from them, and locks their tables before it locks any issue row.
 --
 -- issues_move_lock_order_events takes ROW EXCLUSIVE on each table of this slice whose key trigger
@@ -8,8 +8,8 @@
 -- waiting on that row would deadlock. ROW EXCLUSIVE conflicts with no ordinary insert or update.
 --
 -- issues_rekey_events leaves out the events of the issue's documents, which the document's move
--- re-keys (20261218184412), event_write_ids, which takes the move by its foreign key's `on update
--- cascade` (20261218184407), and project_access_changes, a project's rows, which no issue's move
+-- re-keys (20261219003940), event_write_ids, which takes the move by its foreign key's `on update
+-- cascade` (20261219003935), and project_access_changes, a project's rows, which no issue's move
 -- changes.
 --
 -- Both functions run as their owner (security definer, search_path pinned), so they lock and

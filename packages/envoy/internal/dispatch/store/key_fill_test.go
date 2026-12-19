@@ -56,8 +56,13 @@ var keyTablesWithoutRowKey = map[string]string{
 	"agent_sessions": "a session's own row is placed from the proven project records, and a null project_key is a session of none",
 }
 
-// issueKeySeeds are the rows of the tables of slice 2k's keys that the key tests write, in an order
-// in which each row's parent is written first.
+// keySeeds are the rows the key tests write, at least one for each table of keyFills but those of
+// keyTablesWithoutRowKey, in an order in which each row's parent is written first: the issue-owned
+// rows (issueKeySeeds), then the documents and their rows (documentKeySeeds), then the events and
+// the rows keyed from them (eventKeySeeds).
+var keySeeds = slices.Concat(issueKeySeeds, documentKeySeeds(), eventKeySeeds)
+
+// issueKeySeeds are the rows of keySeeds of the tables slice 2k keys, which no document or event owns.
 var issueKeySeeds = []keySeed{
 	{
 		table: "check_results", keys: []string{"project_key", "target_project_key"}, want: []string{"PUB", "PRIV"},
@@ -227,12 +232,6 @@ var issueKeySeeds = []keySeed{
 		unmoved: true,
 	},
 }
-
-// keySeeds are the rows the key tests write, at least one for each table of keyFills but those of
-// keyTablesWithoutRowKey, in an order in which each row's parent is written first: the issue-owned
-// rows, then the documents and their rows (documentKeySeeds), then the events and the rows keyed
-// from them (eventKeySeeds).
-var keySeeds = slices.Concat(issueKeySeeds, documentKeySeeds(), eventKeySeeds)
 
 // keyTestLog is a logger that writes nowhere, for the fills these tests run.
 var keyTestLog = slog.New(slog.NewTextHandler(io.Discard, nil))

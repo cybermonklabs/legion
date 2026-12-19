@@ -1,4 +1,4 @@
--- 20261218184408_rls_key_outbox_role_undelivered_notes.up.sql — outbox_role_undelivered_notes' key:
+-- 20261219003936_rls_key_outbox_role_undelivered_notes.up.sql — outbox_role_undelivered_notes' key:
 -- project_key, the project of the issue the note is posted on.
 --
 -- The trigger alone holds the key: main gives the table no foreign key to issues.

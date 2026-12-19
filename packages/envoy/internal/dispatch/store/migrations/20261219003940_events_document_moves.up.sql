@@ -1,4 +1,4 @@
--- 20261218184412_events_document_moves.up.sql — a document moved to another owner takes its events
+-- 20261219003940_events_document_moves.up.sql — a document moved to another owner takes its events
 -- and the expiries of their copies with it.
 --
 -- No route moves a document, but the database admits an update of issues.project_key, which
@@ -8,8 +8,9 @@
 -- readers can, and the key census would count it. So this trigger re-keys, in the same statement,
 -- the document's events and the copy expiries of those events to the document's new key, as
 -- artifacts_rekey_children (20261218184400) does for the tables a document owns, on the same WHEN.
--- An issue's move has already locked events and outbox_role_copy_expiries (issues_move_lock_order_events,
--- 20261218184411) before it locked the issue row whose cascade fires this.
+-- An issue's move has already locked events and outbox_role_copy_expiries
+-- (issues_move_lock_order_events, 20261219003939) before it locked the issue row whose cascade fires
+-- this.
 --
 -- Its function runs as its owner (security definer, search_path pinned), so it re-keys rows the
 -- writer's policy would not show, and EXECUTE is revoked from PUBLIC and granted to dispatch_app

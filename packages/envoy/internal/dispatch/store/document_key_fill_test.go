@@ -9,13 +9,12 @@ import (
 )
 
 // keyDocument is one document the key tests write, of one kind of owner: its insert, as
-// QueueNewArtifact (docs/new_document.go) writes one, its address, an update of a column that is no
-// key of it, as renameArtifactTo (api/artifact_rename.go) runs one, and the key it holds. unmoved
+// QueueNewArtifact (docs/new_document.go) writes one, its address and the key it holds. unmoved
 // says its key is no issue's.
 type keyDocument struct {
-	ref, insert, update string
-	want                []string
-	unmoved             bool
+	name, ref, insert string
+	want              []string
+	unmoved           bool
 }
 
 // keyDocuments are a document of each kind of owner, over seedKeyWorld's world: an issue's of
@@ -23,27 +22,27 @@ type keyDocument struct {
 // of one it places in none, which session_owners ties to alice.
 var keyDocuments = []keyDocument{
 	{
-		ref: "PUB-1/seed-key-issue",
+		name: "an issue's document", ref: "PUB-1/seed-key-issue",
 		insert: `insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
 			values ('PUB-1', 'PUB', 'seed-key-issue', 'seed-key-issue', 'doc', '{"kind":"user","id":"alice"}')`,
 		want: []string{"PUB", keyNull, keyNull},
 	},
 	{
-		ref: "PUB/seed-key-project",
+		name: "a project's document", ref: "PUB/seed-key-project",
 		insert: `insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
 			values (null, 'PUB', 'seed-key-project', 'seed-key-project', 'doc', '{"kind":"user","id":"alice"}')`,
 		want:    []string{"PUB", keyNull, keyNull},
 		unmoved: true,
 	},
 	{
-		ref: "agent/ses_doc_placed/seed-key-placed",
+		name: "a conversation file of a session with a project", ref: "agent/ses_doc_placed/seed-key-placed",
 		insert: `insert into artifacts (session_id, slug, name, kind, created_by)
 			values ('ses_doc_placed', 'seed-key-placed', 'seed-key-placed', 'doc', '{"kind":"user","id":"alice"}')`,
 		want:    []string{"PRIV", keyNull, keyNull},
 		unmoved: true,
 	},
 	{
-		ref: "agent/ses_doc_unplaced/seed-key-unplaced",
+		name: "a conversation file of a session with no project", ref: "agent/ses_doc_unplaced/seed-key-unplaced",
 		insert: `insert into artifacts (session_id, slug, name, kind, created_by)
 			values ('ses_doc_unplaced', 'seed-key-unplaced', 'seed-key-unplaced', 'doc', '{"kind":"user","id":"alice"}')`,
 		want:    []string{keyNull, "session:ses_doc_unplaced", "{session:ses_doc_unplaced,person:alice}"},
@@ -60,13 +59,13 @@ var keyDocumentWorld = []string{
 
 // documentTableSeed is how the key tests write one row of a table a document owns, as its writers
 // on main write one: insert, where and update hold {DOC}, the document's id. Each row stores
-// project_key, owner and parties; block_refs' also stores target_project_key, which its seed's
-// target, PRIV-1, makes PRIV.
+// project_key, owner and parties, and a row of a link table also stores target_project_key, which
+// its seed's target makes target.
 type documentTableSeed struct {
-	table, insert, where, update string
+	table, insert, where, update, target string
 }
 
-// documentTableSeeds are a row of each of the 25 tables a document owns, artifact_versions before
+// documentTableSeeds are a row of each of the 27 tables a document owns, artifact_versions before
 // artifact_reviews, whose insert trigger hashes the version the review names. A table main gives
 // no update writer takes an update that writes a column as it stands, which leaves the row as it
 // was. The block rows leave node_kind and node_address null, as a release before the graph
@@ -104,7 +103,7 @@ var documentTableSeeds = []documentTableSeed{
 		update: `update artifact_retirements set last_retired_at = last_retired_at where artifact_id = {DOC}`,
 	},
 	{
-		table: "block_refs",
+		table: "block_refs", target: "PRIV",
 		// queueBlockRefs and queueCopied (refs/block_nodes.go).
 		insert: `insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
 			select a.id, 'seed', a.ref_key || '#seed', 'issue', 'PRIV-1', 'mentions', 1 from artifacts a where a.id = {DOC}`,
@@ -149,12 +148,26 @@ var documentTableSeeds = []documentTableSeed{
 		update: `update doc_conditional_edit_queue set queued = 2 where artifact_id = {DOC}`,
 	},
 	{
+		table: "doc_guarded_ranges",
+		// insertGuardedRangesStatement and the trim of a refused marker (docs/guarded_markers.go).
+		insert: `insert into doc_guarded_ranges (artifact_id, version, client, clock, length) values ({DOC}, 1, 6168005, 0, 10)`,
+		where:  `artifact_id = {DOC}`,
+		update: `update doc_guarded_ranges set length = 5 - clock where artifact_id = {DOC} and client = 6168005 and clock < 5 and clock + length > 5`,
+	},
+	{
 		table: "doc_pending_authors",
 		// pendingAuthorsStatement (docs/pending_author_rows.go).
 		insert: `insert into doc_pending_authors (artifact_id, actor_kind, actor_id, actor, written_through)
 			values ({DOC}, 'user', 'alice', '{"kind":"user","id":"alice"}', 1)`,
 		where:  `artifact_id = {DOC}`,
 		update: `update doc_pending_authors set actor = actor - 'proven' where artifact_id = {DOC}`,
+	},
+	{
+		// main writes no update of doc_refused_clients (docs/guarded_markers.go inserts its rows).
+		table:  "doc_refused_clients",
+		insert: `insert into doc_refused_clients (artifact_id, client, from_clock, cause) values ({DOC}, 6168006, 0, 'seed')`,
+		where:  `artifact_id = {DOC}`,
+		update: `update doc_refused_clients set cause = cause where artifact_id = {DOC}`,
 	},
 	{
 		table: "doc_retired_clients",
@@ -263,22 +276,6 @@ var documentTableSeeds = []documentTableSeed{
 	},
 }
 
-// documentKeyColumns is the key columns of table, a table a document owns.
-func documentKeyColumns(table string) []string {
-	if table == "block_refs" {
-		return []string{"project_key", "owner", "parties", "target_project_key"}
-	}
-	return []string{"project_key", "owner", "parties"}
-}
-
-// documentKeyWant is the keys of a row of table under a document whose key is document.
-func documentKeyWant(table string, document []string) []string {
-	if table == "block_refs" {
-		return append(slices.Clone(document), "PRIV")
-	}
-	return slices.Clone(document)
-}
-
 // documentKeySeeds are keyDocuments as keySeeds, then a row of each table of documentTableSeeds
 // under each of them. Each document's seed has, as its children, a row of each of those tables
 // written under it while it holds no key: the row its table's seed wrote under it is deleted
@@ -291,11 +288,16 @@ func documentKeySeeds() []keySeed {
 		seed := keySeed{
 			table: "artifacts", keys: []string{"subject_project", "owner", "parties"}, want: document.want,
 			insert: document.insert, where: where, unmoved: document.unmoved,
+			// A rename, as renameArtifactTo (api/artifact_rename.go) runs one.
 			update: fmt.Sprintf(`update artifacts set name = name || ' renamed' where %s`, where),
 		}
 		for _, table := range documentTableSeeds {
+			keys, want := []string{"project_key", "owner", "parties"}, slices.Clone(document.want)
+			if table.target != "" {
+				keys, want = append(keys, "target_project_key"), append(want, table.target)
+			}
 			row := keySeed{
-				table: table.table, keys: documentKeyColumns(table.table), want: documentKeyWant(table.table, document.want),
+				table: table.table, keys: keys, want: want,
 				insert: strings.ReplaceAll(table.insert, "{DOC}", doc), where: strings.ReplaceAll(table.where, "{DOC}", doc),
 				update: strings.ReplaceAll(table.update, "{DOC}", doc), unmoved: document.unmoved,
 			}
@@ -310,9 +312,9 @@ func documentKeySeeds() []keySeed {
 	return append(documents, rows...)
 }
 
-// TestTheArtifactFillKeysEveryKindOfDocument: documents of each kind of owner, written as the
-// release before writes them (their keys written null as the owner, no trigger firing), are keyed
-// by FillKeys: an issue's document holds its issue's project in subject_project, a project's
+// TestTheArtifactFillKeysEveryKindOfDocument: keyDocuments, a document of each kind of owner,
+// written by seedKeyWorld and then left as the release before stored them (unkeySeededRows), are
+// keyed by FillKeys: an issue's document holds its issue's project in subject_project, a project's
 // document its project_key, a conversation file of a session with a project that project, and a
 // conversation file of a session with no project owner session:<id>, with that session and the
 // person session_owners ties it to as its parties, and no subject_project. After all four, flip
@@ -326,56 +328,23 @@ func TestTheArtifactFillKeysEveryKindOfDocument(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openMigratedTestStore(t, latestVersion)
-	keyExec(t, ctx, database.Pool, "seed the projects, the issue and the sessions",
-		`insert into projects (key, name, default_assignee) values ('PUB', 'Public', 'alice'), ('PRIV', 'Private', 'alice')`,
-		`insert into issues (key, project_key, number, title, created_by, rank) values ('PUB-1', 'PUB', 1, 'One', '{"kind":"user","id":"alice"}', 'U0001')`,
-		`insert into agent_sessions (id, project_key) values ('ses_fill_placed', 'PRIV')`,
-		`insert into session_owners (session_id, login) values ('ses_fill_unplaced', 'alice')`)
-	documents := []struct {
-		name, insert, ref string
-		want              []string
-	}{
-		{"an issue's document", `insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
-			values ('PUB-1', 'PUB', 'fill-issue', 'fill-issue', 'doc', '{"kind":"user","id":"alice"}')`,
-			"PUB-1/fill-issue", []string{"PUB", keyNull, keyNull}},
-		{"a project's document", `insert into artifacts (project_key, slug, name, kind, created_by)
-			values ('PRIV', 'fill-project', 'fill-project', 'doc', '{"kind":"user","id":"alice"}')`,
-			"PRIV/fill-project", []string{"PRIV", keyNull, keyNull}},
-		{"a conversation file of a session with a project", `insert into artifacts (session_id, slug, name, kind, created_by)
-			values ('ses_fill_placed', 'fill-placed', 'fill-placed', 'file', '{"kind":"user","id":"alice"}')`,
-			"agent/ses_fill_placed/fill-placed", []string{"PRIV", keyNull, keyNull}},
-		{"a conversation file of a session with no project", `insert into artifacts (session_id, slug, name, kind, created_by)
-			values ('ses_fill_unplaced', 'fill-unplaced', 'fill-unplaced', 'file', '{"kind":"user","id":"alice"}')`,
-			"agent/ses_fill_unplaced/fill-unplaced", []string{keyNull, "session:ses_fill_unplaced", "{session:ses_fill_unplaced,person:alice}"}},
+	seedKeyWorld(t, ctx, database)
+	if !unkeySeededRows(t, ctx, database)["artifacts"] {
+		t.Fatal("the seeded documents could not be left unkeyed, so this test reads no fill")
 	}
-	for _, document := range documents {
-		keyExec(t, ctx, database.Pool, "write "+document.name, document.insert)
-	}
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the unkeying: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	keyExec(t, ctx, tx, "leave the documents as the release before stored them",
-		`set local session_replication_role = replica`,
-		`update artifacts set subject_project = null, owner = null, parties = null`)
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the unkeying: %v", err)
-	}
-	var keyed int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from artifacts where num_nonnulls(subject_project, owner, parties) > 0`).Scan(&keyed); err != nil {
-		t.Fatalf("read the documents' keys before the fill: %v", err)
-	}
-	if keyed != 0 {
-		t.Fatalf("%d documents hold a key before the fill, so this test would read a key the fill did not write", keyed)
+	documentKeys := []string{"subject_project", "owner", "parties"}
+	for _, document := range keyDocuments {
+		if got := readKeys(t, ctx, database.Pool, "artifacts", "ref_key = '"+document.ref+"'", documentKeys); slices.ContainsFunc(got, func(value string) bool { return value != keyNull }) {
+			t.Fatalf("%s still holds the keys %v after they were written null, so this test would read a key the fill did not write", document.ref, got)
+		}
 	}
 
 	if err := FillKeys(ctx, database, keyTestLog); err != nil {
 		t.Fatalf("FillKeys: %v", err)
 	}
-	for _, document := range documents {
+	for _, document := range keyDocuments {
 		t.Run(document.name, func(t *testing.T) {
-			got := readKeys(t, ctx, database.Pool, "artifacts", "ref_key = '"+document.ref+"'", []string{"subject_project", "owner", "parties"})
+			got := readKeys(t, ctx, database.Pool, "artifacts", "ref_key = '"+document.ref+"'", documentKeys)
 			if !slices.Equal(got, document.want) {
 				t.Errorf("%s (%s) holds subject_project, owner and parties %v after the fill, want %v", document.name, document.ref, got, document.want)
 			}
@@ -484,4 +453,248 @@ func TestAnIssueMoveRekeysTheBlockReferencesThatNameIt(t *testing.T) {
 			t.Errorf("after PUB-2 moved to MOVE, a block of PUB's document linking %s stores the keys %v, want %v", link.name, got, want)
 		}
 	}
+}
+
+// checkCensusOf fails t for each of tables whose census counts a row, or that holds no row, so a
+// census over an empty table is not read as a pass.
+func checkCensusOf(t *testing.T, ctx context.Context, database *Store, after string, tables ...string) {
+	t.Helper()
+	census, err := KeyCensus(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("%s: read the key census: %v", after, err)
+	}
+	counts, err := TableRowCounts(ctx, database.Pool, tables)
+	if err != nil {
+		t.Fatalf("%s: count the rows: %v", after, err)
+	}
+	for _, row := range census {
+		if !slices.Contains(tables, row.Table) {
+			continue
+		}
+		switch {
+		case counts[row.Table] == 0:
+			t.Errorf("%s: %s holds no row, so its census reads nothing", after, row.Table)
+		case row.Rows != 0:
+			t.Errorf("%s: the census counts %d rows of %s", after, row.Rows, row.Table)
+		}
+	}
+}
+
+// TestABlockReferenceToAnItemWrittenLaterTakesItsTarget: a block of PUB's document that cites a
+// document, a block of it and an issue before any of them exists stores a null target for each;
+// once the document PUB/later and the issue PUB-9 are written, each stores PUB; once the document
+// is renamed, the citations of its old address and of its block store null again, and the issue's
+// keeps PUB. block_refs' census counts no row at any step.
+//
+// Controls: artifacts_reread_citations_written not created fails it on the document's and the
+// block's citations after the document is written; issues_reread_block_ref_targets not created
+// fails it on the issue's.
+func TestABlockReferenceToAnItemWrittenLaterTakesItsTarget(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMigratedTestStore(t, latestVersion)
+	keyExec(t, ctx, database.Pool, "seed the project and the citing document",
+		`insert into projects (key, name, default_assignee) values ('PUB', 'Public', 'alice')`,
+		`insert into artifacts (project_key, slug, name, kind, created_by)
+			values ('PUB', 'linking', 'linking', 'doc', '{"kind":"user","id":"alice"}')`)
+	citations := []struct{ kind, id string }{{"artifact", "PUB/later"}, {"block", "PUB/later#b1"}, {"issue", "PUB-9"}}
+	for index, citation := range citations {
+		if _, err := database.Pool.Exec(ctx, `
+			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+			select a.id, $1, a.ref_key || '#' || $1, $2, $3, 'mentions', 1 from artifacts a where a.ref_key = 'PUB/linking'`,
+			fmt.Sprintf("c%d", index+1), citation.kind, citation.id); err != nil {
+			t.Fatalf("cite %s %s: %v", citation.kind, citation.id, err)
+		}
+	}
+	check := func(after string, want ...string) {
+		t.Helper()
+		for index, citation := range citations {
+			where := fmt.Sprintf("to_kind = '%s' and to_id = '%s'", citation.kind, citation.id)
+			if got := readKeys(t, ctx, database.Pool, "block_refs", where, []string{"target_project_key"}); !slices.Equal(got, []string{want[index]}) {
+				t.Errorf("%s: the citation of %s %s stores the target %v, want %s", after, citation.kind, citation.id, got, want[index])
+			}
+		}
+		checkCensusOf(t, ctx, database, after, "block_refs")
+	}
+	check("before the items exist", keyNull, keyNull, keyNull)
+	keyExec(t, ctx, database.Pool, "write the document and the issue",
+		`insert into artifacts (project_key, slug, name, kind, created_by)
+			values ('PUB', 'later', 'later', 'doc', '{"kind":"user","id":"alice"}')`,
+		`insert into issues (key, project_key, number, title, created_by, rank) values ('PUB-9', 'PUB', 9, 'Nine', '{"kind":"user","id":"alice"}', 'U0009')`)
+	check("after the document and the issue are written", "PUB", "PUB", "PUB")
+	keyExec(t, ctx, database.Pool, "rename the document", `update artifacts set slug = 'renamed' where ref_key = 'PUB/later'`)
+	check("after the document is renamed", keyNull, keyNull, "PUB")
+}
+
+// TestASessionPlacedOrTiedLaterTakesItsConversationFiles: a conversation file of a session that
+// has no project and no person, a row it owns and a citation of it hold owner session:<id> with
+// that session alone as parties, and a null target; once session_owners ties the session to alice,
+// the file and its row hold alice among their parties; once the session is placed in PRIV, by an
+// update of its row and, for a second session, by its row's first insert, each file, its row and
+// the citation hold PRIV. The census of artifacts, document_search and block_refs counts no row at
+// any step.
+//
+// Control: the three triggers of 20261219002211 and 20261219002212 not created fail it at the
+// file's keys after the tie.
+func TestASessionPlacedOrTiedLaterTakesItsConversationFiles(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMigratedTestStore(t, latestVersion)
+	keyExec(t, ctx, database.Pool, "seed the project, the sessions and their files",
+		`insert into projects (key, name, default_assignee) values ('PRIV', 'Private', 'alice')`,
+		`insert into agent_sessions (id) values ('ses_late')`,
+		`insert into artifacts (session_id, slug, name, kind, created_by)
+			values ('ses_late', 'late', 'late', 'doc', '{"kind":"user","id":"alice"}'),
+			('ses_new', 'new', 'new', 'doc', '{"kind":"user","id":"alice"}')`,
+		`insert into document_search (artifact_id, number, created_at, search)
+			select id, 1, now(), to_tsvector('simple', 'late') from artifacts where session_id in ('ses_late', 'ses_new')`,
+		`insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+			select a.id, 'cite', a.ref_key || '#cite', 'artifact', 'agent/ses_late/late', 'mentions', 1
+			from artifacts a where a.ref_key = 'agent/ses_new/new'`)
+	documentKeys := []string{"subject_project", "owner", "parties"}
+	check := func(after string, session string, want []string) {
+		t.Helper()
+		file := fmt.Sprintf("(select id from artifacts where session_id = '%s')", session)
+		if got := readKeys(t, ctx, database.Pool, "artifacts", "id = "+file, documentKeys); !slices.Equal(got, want) {
+			t.Errorf("%s: %s's file holds the keys %v, want %v", after, session, got, want)
+		}
+		if got := readKeys(t, ctx, database.Pool, "document_search", "artifact_id = "+file, []string{"project_key", "owner", "parties"}); !slices.Equal(got, want) {
+			t.Errorf("%s: the document_search row of %s's file holds the keys %v, want %v", after, session, got, want)
+		}
+	}
+	census := func(after string) {
+		t.Helper()
+		checkCensusOf(t, ctx, database, after, "artifacts", "document_search", "block_refs")
+	}
+	check("before the tie", "ses_late", []string{keyNull, "session:ses_late", "{session:ses_late}"})
+	census("before the tie")
+	keyExec(t, ctx, database.Pool, "tie ses_late to alice", `insert into session_owners (session_id, login) values ('ses_late', 'alice')`)
+	check("after the tie", "ses_late", []string{keyNull, "session:ses_late", "{session:ses_late,person:alice}"})
+	census("after the tie")
+	keyExec(t, ctx, database.Pool, "place ses_late in PRIV", `update agent_sessions set project_key = 'PRIV' where id = 'ses_late'`)
+	check("after ses_late is placed", "ses_late", []string{"PRIV", keyNull, keyNull})
+	if got := readKeys(t, ctx, database.Pool, "block_refs", "to_id = 'agent/ses_late/late'", []string{"target_project_key"}); !slices.Equal(got, []string{"PRIV"}) {
+		t.Errorf("after ses_late is placed, the citation of its file stores the target %v, want PRIV", got)
+	}
+	keyExec(t, ctx, database.Pool, "place ses_new in PRIV by its first row", `insert into agent_sessions (id, project_key) values ('ses_new', 'PRIV')`)
+	check("after ses_new is placed", "ses_new", []string{"PRIV", keyNull, keyNull})
+	census("after both sessions are placed")
+}
+
+// TestARemovedDocumentsRevisionsStayKeyed: a document removed as removeArtifact removes one, its
+// versions and then its row, leaves its question revisions keyed: those bumped before its row's
+// delete keep its key, and its row's delete bumps its document revision to a row keyed owner
+// deployment with no parties; the census of the two revision tables counts none. A document written
+// again with the removed one's id, in PRIV, takes every row of that id to its own key, and its
+// revision keeps rising from where it stood (TestTheRevisionOfADeletedKeyKeepsRising), with the
+// census still at none.
+//
+// Controls: the deployment arm removed from dispatch_keys_from_artifact_unlocked fails it at the
+// deployment row after the removal; artifacts_rekey_reused_revisions not created fails it at the
+// rows' keys after the id is written again.
+func TestARemovedDocumentsRevisionsStayKeyed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMigratedTestStore(t, latestVersion)
+	const document = "61680000-0000-4000-8000-000000000007"
+	keyExec(t, ctx, database.Pool, "seed the projects, the document and its version",
+		`insert into projects (key, name, default_assignee) values ('PUB', 'Public', 'alice'), ('PRIV', 'Private', 'alice')`,
+		`insert into artifacts (id, project_key, slug, name, kind, created_by)
+			values ('`+document+`', 'PUB', 'removed', 'removed', 'doc', '{"kind":"user","id":"alice"}')`,
+		`insert into artifact_versions (artifact_id, number, markdown, authors) values ('`+document+`', 1, 'one', '[]')`)
+	revisionTables := []string{"question_document_revisions", "question_version_revisions"}
+	revision := func() int64 {
+		t.Helper()
+		var weight int64
+		if err := database.Pool.QueryRow(ctx, `select coalesce(sum(weight), 0) from question_document_revisions where artifact_id = $1`, document).Scan(&weight); err != nil {
+			t.Fatalf("read the document's revision: %v", err)
+		}
+		return weight
+	}
+	rowsOf := func(after, table, filter string) int {
+		t.Helper()
+		var rows int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from `+table+` where artifact_id = $1`+filter, document).Scan(&rows); err != nil {
+			t.Fatalf("%s: read %s: %v", after, table, err)
+		}
+		return rows
+	}
+	for _, table := range revisionTables {
+		if rowsOf("before the removal", table, "") == 0 {
+			t.Fatalf("%s holds no row of the document before its removal, so this test reads no revision", table)
+		}
+	}
+	before := revision()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the removal: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	keyExec(t, ctx, tx, "remove the document as removeArtifact does",
+		`delete from artifact_versions where artifact_id = '`+document+`'`,
+		`delete from artifacts where id = '`+document+`'`)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the removal: %v", err)
+	}
+	for _, table := range revisionTables {
+		if unkeyed := rowsOf("after the removal", table, ` and project_key is null and owner is null`); unkeyed != 0 {
+			t.Errorf("after the removal, %d of the document's rows of %s hold no key", unkeyed, table)
+		}
+	}
+	if deployment := rowsOf("after the removal", "question_document_revisions", ` and project_key is null and owner = 'deployment' and parties = '{}'`); deployment == 0 {
+		t.Errorf("after the removal, no row of the document's revision is keyed owner deployment: its row's delete bumps it after the row is gone")
+	}
+	checkCensusOf(t, ctx, database, "after the removal", revisionTables...)
+	removed := revision()
+	if removed <= before {
+		t.Errorf("the removed document's revision is %d, want more than %d", removed, before)
+	}
+	keyExec(t, ctx, database.Pool, "write a document with the removed one's id",
+		`insert into artifacts (id, project_key, slug, name, kind, created_by)
+			values ('`+document+`', 'PRIV', 'reborn', 'reborn', 'doc', '{"kind":"user","id":"alice"}')`,
+		`insert into artifact_versions (artifact_id, number, markdown, authors) values ('`+document+`', 1, 'reborn', '[]')`)
+	for _, table := range revisionTables {
+		if other := rowsOf("after the id is written again", table, ` and (project_key, owner, parties) is distinct from ('PRIV', null::text, null::text[])`); other != 0 {
+			t.Errorf("after the id is written again, %d of its rows of %s hold a key other than the new document's, PRIV", other, table)
+		}
+	}
+	checkCensusOf(t, ctx, database, "after the id is written again", revisionTables...)
+	if reborn := revision(); reborn <= removed {
+		t.Errorf("the reborn document's revision is %d, want more than %d", reborn, removed)
+	}
+}
+
+// TestTheRevisionFillsKeyAGoneDocumentsRowsDeployment: a row of each revision table whose document
+// is gone, stored before the key migrations and so unkeyed, is keyed owner deployment with no
+// parties by its table's fill, and the census of the two tables counts none after FillKeys.
+//
+// Control: the deployment case removed from keyedFromDocumentOrDeployment's set fails it at the
+// rows' keys and at the census.
+func TestTheRevisionFillsKeyAGoneDocumentsRowsDeployment(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMigratedTestStore(t, latestVersion)
+	const gone = "61680000-0000-4000-8000-000000000008"
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the seed: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	keyExec(t, ctx, tx, "store a gone document's revisions as the release before stored them",
+		`set local session_replication_role = replica`,
+		`insert into question_document_revisions (artifact_id, weight) values ('`+gone+`', 3)`,
+		`insert into question_version_revisions (artifact_id, number, weight) values ('`+gone+`', 1, 2)`)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the seed: %v", err)
+	}
+	revisionTables := []string{"question_document_revisions", "question_version_revisions"}
+	if err := FillKeys(ctx, database, keyTestLog); err != nil {
+		t.Fatalf("FillKeys: %v", err)
+	}
+	for _, table := range revisionTables {
+		if got := readKeys(t, ctx, database.Pool, table, "artifact_id = '"+gone+"'", []string{"project_key", "owner", "parties"}); !slices.Equal(got, []string{keyNull, "deployment", "{}"}) {
+			t.Errorf("after FillKeys, the gone document's row of %s holds the keys %v, want owner deployment and no parties", table, got)
+		}
+	}
+	checkCensusOf(t, ctx, database, "after FillKeys", revisionTables...)
 }

@@ -1,0 +1,64 @@
+-- 20261219002211_session_rekey_documents.up.sql — a session placed in a project, or tied to a
+-- person, after its conversation files were written takes those files and every row they own with
+-- it.
+--
+-- A conversation file's key is its session's (dispatch_document_owner, 20261218184331): the
+-- session's project, else owner session:<id> with that session and each person session_owners ties
+-- it to as its parties. A file written before its session was placed in a project
+-- (agent_sessions.project_key, which a proven token's request or the key fill writes) or before
+-- session_owners tied the session to a person holds the key the session had then, and so does each
+-- row it owns and the target of each reference that names it. A reader of the old key would see the
+-- file as its session's alone where its project's members now read it, and the key census counts it.
+--
+-- So dispatch_rekey_session_documents, for each conversation file of the session whose key is not
+-- the one dispatch_document_owner answers now, writes that key to the file, to every row it owns
+-- (dispatch_rekey_document_rows, 20261218184400) and, where the session was placed, to the target
+-- of every reference that names it (dispatch_reread_document_citations, 20261219002210), whose
+-- project dispatch_project_of_item reads through the session. Its argument names the column of the
+-- written row that holds the session's id. It fires after a session's row is inserted with a
+-- project and after an update that changes its project, by the triggers here, and after a tie's
+-- insert, by session_owners_rekey_documents (20261219002212), in a migration of its own so no
+-- migration transaction holds one of the two tables' locks while it waits for the other's. Nothing
+-- removes a tie or a placement. It writes the file's key columns alone, which neither
+-- artifacts_keys nor artifacts_rekey_children (each `update of project_key, session_id, issue_key`)
+-- acts on.
+--
+-- The function runs as its owner (security definer, search_path pinned), so it re-keys rows the
+-- writer's policy would not show, and EXECUTE is revoked from PUBLIC and granted to dispatch_app
+-- (store.TestNoOwnerRunFunctionIsOpenToTheReadLogin).
+--
+-- This makes a function and two triggers on agent_sessions, under SHARE ROW EXCLUSIVE on it for the
+-- catalog write alone; it reads no row, and rewrites and refuses none. The release before places
+-- sessions as this one does, and each placement now re-keys the files. Rollback is an image
+-- rollback; the triggers stay.
+create function public.dispatch_rekey_session_documents() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public
+as $$
+declare
+  document record;
+begin
+  for document in
+    select a.id, a.ref_key, k.project_key, k.owner, k.parties
+    from public.artifacts a
+    cross join lateral public.dispatch_document_owner(a.project_key, a.session_id) k
+    where a.session_id = to_jsonb(new) ->> tg_argv[0]
+      and (a.subject_project, a.owner, a.parties) is distinct from (k.project_key, k.owner, k.parties)
+  loop
+    update public.artifacts set subject_project = document.project_key, owner = document.owner, parties = document.parties
+    where id = document.id;
+    perform public.dispatch_rekey_document_rows(document.id, document.project_key, document.owner, document.parties);
+    if tg_table_name = 'agent_sessions' then
+      perform public.dispatch_reread_document_citations(document.ref_key, document.id);
+    end if;
+  end loop;
+  return null;
+end $$;
+revoke execute on function public.dispatch_rekey_session_documents() from public;
+grant execute on function public.dispatch_rekey_session_documents() to dispatch_app;
+
+create trigger agent_sessions_rekey_documents_placed after insert on public.agent_sessions
+	for each row when (new.project_key is not null)
+	execute function public.dispatch_rekey_session_documents('id');
+create trigger agent_sessions_rekey_documents_moved after update of project_key on public.agent_sessions
+	for each row when (old.project_key is distinct from new.project_key)
+	execute function public.dispatch_rekey_session_documents('id');

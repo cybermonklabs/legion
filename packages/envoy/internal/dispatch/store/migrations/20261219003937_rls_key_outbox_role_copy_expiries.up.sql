@@ -1,4 +1,4 @@
--- 20261218184409_rls_key_outbox_role_copy_expiries.up.sql — outbox_role_copy_expiries' key: its
+-- 20261219003937_rls_key_outbox_role_copy_expiries.up.sql — outbox_role_copy_expiries' key: its
 -- event's subject, project_key, or for an event of no project owner and parties.
 --
 -- The key trigger computes the subject from the event's own columns, so an expiry of an event the

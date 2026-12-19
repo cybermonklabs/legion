@@ -1,4 +1,4 @@
--- 20261218184410_rls_key_project_access_changes.up.sql — project_access_changes' key: project_key,
+-- 20261219003938_rls_key_project_access_changes.up.sql — project_access_changes' key: project_key,
 -- the project of its event, a project.access_changed.
 --
 -- The key trigger takes no argument, so it leaves the table's own owner column, the project owner's

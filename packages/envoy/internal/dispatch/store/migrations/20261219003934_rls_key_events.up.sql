@@ -1,4 +1,4 @@
--- 20261218184406_rls_key_events.up.sql — events' key: subject_project, the project an event belongs
+-- 20261219003934_rls_key_events.up.sql — events' key: subject_project, the project an event belongs
 -- to, or, for an event of no project, subject_owner and subject_parties.
 --
 -- main's own project_key is one of the event's three owner columns, set only on a project's events,
