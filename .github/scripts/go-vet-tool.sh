@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# The -vettool of the darwin vets (bazel/go/defs.bzl, go_vet_darwin), of the code-rule vet
-# (go_code_rules_vet) and of the ci-caches.yaml fills that build their caches: the binary
-# GO_VET_TOOL names (cmd/vet, or packages/envoy's cmd/code-rules), except that its -flags answer
-# leaves out -tags.
+# The -vettool of the code-rule vet (bazel/go/defs.bzl, go_code_rules_vet): the binary
+# GO_VET_TOOL names, packages/envoy's cmd/code-rules, except that its -flags answer leaves out
+# -tags.
 #
+# cmd/code-rules, like every multichecker, declares a -tags flag that has no effect (golang.org/x/tools,
 # cmd/vet, like every multichecker, declares a -tags flag that has no effect (golang.org/x/tools,
 # go/analysis/internal/analysisflags/flags.go: "no effect (deprecated)"). go vet passes each flag
 # the tool declares to the tool (cmd/go/internal/vet/vetflag.go, toolFlags), and puts the flags it

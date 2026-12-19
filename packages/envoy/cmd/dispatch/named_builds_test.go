@@ -87,8 +87,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testbaseline"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const (
@@ -265,9 +265,9 @@ func readNamedBuildInputs(roles []buildRole) (map[string]string, map[string]stri
 			binaries[role.name] = binary
 		}
 	}
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
+	if _, set, _ := testdb.Server(); !set {
 		missing = append(missing, fmt.Sprintf("%s is unset: name the Postgres server the builds' database is made on, as %s=\"$LEGION_TEST_PG_DSN\"",
-			storetest.DatabaseURLEnv, storetest.DatabaseURLEnv))
+			testdb.DatabaseURLEnv, testdb.DatabaseURLEnv))
 	}
 	// An overlay builds sources that neither source contract records.
 	if os.Getenv("ENVOY_TEST_GO_OVERLAY") != "" {

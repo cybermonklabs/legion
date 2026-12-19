@@ -28,6 +28,7 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
@@ -1753,7 +1754,7 @@ func TestAProcessThatExitsBeforeItIsHealthySaysWhy(t *testing.T) {
 		t.Fatalf("read the server's max_connections: %v", err)
 	}
 	refused := `level=ERROR msg="dispatch: register this server process" error="probe the database: failed to connect to ` +
-		"`user=postgres database=dispatch_test_0`: 127.0.0.1:5432 (127.0.0.1): server error: FATAL: sorry, too many clients already (SQLSTATE 53300)\""
+		"`user=postgres database=dispatch_test_0`: 127.0.0.1:5432 (127.0.0.1): server error: FATAL: sorry, too many clients already (SQLSTATE " + pgerrcode.TooManyConnections + ")\""
 	head = cause(exited(`level=INFO msg="dispatch: starting"`+"\n"+refused+"\n"+`level=INFO msg="dispatch duty: leased pass cut short by shutdown"`+"\n",
 		database.Pool.Config().ConnString()))
 	for _, want := range []string{"exited before it became healthy", refused, "max_connections=" + allowed, "client backends open"} {
@@ -1851,6 +1852,21 @@ type dispatchProcess struct {
 	// budget is the connection budget the start's guard answered (requireConnectionCeiling), for
 	// connectionRefusalCause.
 	budget int
+	// printed is the length of the output a failure last printed whole (printOutput), so a pair's
+	// dump at the row's end (dispatchPair.logOutputsOnFailure) prints only what came after it.
+	printed atomic.Int64
+}
+
+// printOutput is process's whole output, for a failure to print, or a note that it never started
+// (a row can fail in its setup, before both processes exist). It notes how much it printed
+// (dispatchProcess.printed).
+func printOutput(process *dispatchProcess) string {
+	if process == nil {
+		return "(not started)"
+	}
+	out := process.Output.String()
+	process.printed.Store(int64(len(out)))
+	return out
 }
 
 // outputs is the whole output of each of its processes under the label a failure gives it, read
@@ -2210,7 +2226,7 @@ func (p *dispatchProcess) exitCause() string {
 	}
 	lines := strings.Split(output, "\n")
 	for _, line := range lines {
-		if strings.Contains(line, tooManyConnections) {
+		if store.TextNamesSQLState(line, pgerrcode.TooManyConnections) {
 			return connectionRefusalCause(line, p.databaseURL, p.budget)
 		}
 	}
