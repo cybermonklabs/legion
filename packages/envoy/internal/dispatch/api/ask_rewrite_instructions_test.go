@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -29,6 +30,19 @@ func (rig *rewriteRig) rewriteWithout(id string) *httptest.ResponseRecorder {
 	return dispatchRequest(rig.t, rig.handler, http.MethodPost, "/api/v1/asks/"+id+"/rewrites", nil, "alice")
 }
 
+// rewriteUnsized is alice's instructed Rewrite of the ask id at version (v1 or v2) with an empty
+// body that declares no length, as a body sent chunked does (ContentLength -1).
+func (rig *rewriteRig) rewriteUnsized(id, version string) *httptest.ResponseRecorder {
+	rig.t.Helper()
+	request := rawDispatchRequest(http.MethodPost, "/api/"+version+"/asks/"+id+"/instructed-rewrites", "", "alice")
+	request.Body = io.NopCloser(strings.NewReader(""))
+	request.ContentLength = -1
+	request.TransferEncoding = []string{"chunked"}
+	response := httptest.NewRecorder()
+	rig.handler.ServeHTTP(response, request)
+	return response
+}
+
 // instructionsOf is what the ask id's ask_rewrites row holds as its run's instructions, nil for
 // none.
 func (rig *rewriteRig) instructionsOf(id string) *string {
@@ -48,7 +62,8 @@ func instructionsBlock(instructions string) string {
 // A Rewrite's instructions hold at most 2,000 characters, counted as code points once the white
 // space at both ends is trimmed: 2,001 are refused before any run starts, and 2,000 start one,
 // which keeps them trimmed. A Rewrite with no instructions, and an instructed one with no body,
-// with `{}` and with white space alone, each start a run with none.
+// with an empty body of unknown length (sent chunked) at /api/v1 and /api/v2, with `{}` and with
+// white space alone, each start a run with none.
 func TestInstructionsOverTheirBoundAreRefused(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{Contains: "<reader_instructions>", Reply: modeltest.Reply{Text: keptAgainst(t)}})
@@ -84,6 +99,12 @@ func TestInstructionsOverTheirBoundAreRefused(t *testing.T) {
 	}{
 		{"a Rewrite with no instructions", rig.rewriteWithout},
 		{"an instructed Rewrite with no body", func(id string) *httptest.ResponseRecorder { return rig.rewriteWith(id, nil) }},
+		{"an instructed Rewrite with an empty body of unknown length at /api/v1", func(id string) *httptest.ResponseRecorder {
+			return rig.rewriteUnsized(id, "v1")
+		}},
+		{"an instructed Rewrite with an empty body of unknown length at /api/v2", func(id string) *httptest.ResponseRecorder {
+			return rig.rewriteUnsized(id, "v2")
+		}},
 		{"`{}`", func(id string) *httptest.ResponseRecorder { return rig.rewriteWith(id, map[string]any{}) }},
 		{"white space alone", func(id string) *httptest.ResponseRecorder {
 			return rig.rewriteWith(id, map[string]any{"instructions": " \n\t "})
