@@ -1,16 +1,18 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -153,14 +155,26 @@ type handoffRow struct {
 	first   shimwire.Prompt
 }
 
+// compactionRow is a handoffRow of this file's rows with the supervisor its daemon's boot handed
+// over (settled).
+type compactionRow struct {
+	*handoffRow
+	sup *atomic.Pointer[supervisor]
+}
+
 // newHandoffRow boots the row's daemon and brings its claim to the first prompt of the task it
 // owes. answer is what the peer answers a handoff with.
-func newHandoffRow(t *testing.T, answer func(id string) shimwire.Response) *handoffRow {
+func newHandoffRow(t *testing.T, answer func(id string) shimwire.Response) *compactionRow {
 	t.Helper()
 	cfg := testConfig(t)
 	rt := fake.NewRuntime()
 	var record built
-	d := startDaemon(t, cfg, fakeRuntime(rt, &record))
+	var sup atomic.Pointer[supervisor]
+	o := fakeRuntime(rt, &record)
+	o.supervising = func(s *supervisor, _ func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		sup.Store(s)
+	}
+	d := startDaemon(t, cfg, o)
 	spawn := architect()
 	spawn.Task = handoffRowTask
 	token := d.spawn(spawn)
@@ -195,7 +209,7 @@ func newHandoffRow(t *testing.T, answer func(id string) shimwire.Response) *hand
 	if r.first.DeliveryID == "" {
 		t.Fatalf("the claim was prompted %+v, want its task under a delivery id", r.first)
 	}
-	return r
+	return &compactionRow{handoffRow: r, sup: &sup}
 }
 
 // awaitPrompts waits until the peer has been prompted count times and answers every prompt it was.
@@ -329,8 +343,8 @@ func (r *handoffRow) wantOneHandoff() {
 
 // wantTheOwedTaskSentOnceAfter holds that the claim kept its session and was prompted with the
 // task it owes exactly once after the compaction: the second prompt the peer saw, under the
-// delivery the claim holds now.
-func (r *handoffRow) wantTheOwedTaskSentOnceAfter() {
+// delivery the claim holds now. It counts the prompts once the claim's machine has settled.
+func (r *compactionRow) wantTheOwedTaskSentOnceAfter() {
 	r.t.Helper()
 	prompts := r.awaitPrompts("the owed task to be sent again after the compaction", 2)
 	c := r.d.claim(r.token)
@@ -340,17 +354,39 @@ func (r *handoffRow) wantTheOwedTaskSentOnceAfter() {
 	if c.Pending == nil || prompts[1].DeliveryID != c.Pending.ID || !strings.Contains(prompts[1].Message, handoffRowTask) {
 		r.t.Fatalf("the prompt after the compaction is %+v and the claim holds %+v, want the task it owes", prompts[1], c.Pending)
 	}
-	time.Sleep(handoffQuiet)
+	r.settled()
 	if _, prompts, _ := r.peer.seen(); len(prompts) != 2 {
 		r.t.Fatalf("the claim was prompted %d times, %+v, want twice: the first send and the one after the compaction", len(prompts), prompts)
 	}
 }
 
-// handoffQuiet is how long a row listens for a prompt that must not come. The daemon sends the
-// owed task as the compaction ends, before its answer reaches the caller (supervise's
-// compactEnded), so a second send arrives within milliseconds of the answer: a second is ample,
-// and the control at a daemon that sends it twice shows it caught.
-const handoffQuiet = time.Second
+// settled waits until the claim's machine has handled every event posted to it so far
+// (supervisor.drained) and ended the work those started (supervise.Machine.Wait). Each send runs on
+// a goroutine the machine counts, which handles the send's outcome before it ends (startSend), so a
+// resend that outcome starts is counted before the send that started it ends, and the rig's
+// machines run on stillClock, so no timer resends. A send's goroutine ends only once the peer has
+// answered its prompt, which the peer records before it answers (handoffPeer.serve): once settled
+// returns, the peer has recorded every prompt the machine sent.
+func (r *compactionRow) settled() {
+	r.t.Helper()
+	sup := r.sup.Load()
+	if sup == nil {
+		r.t.Fatal("the daemon's boot handed the row no supervisor (overrides.supervising)")
+	}
+	handled := make(chan struct{})
+	sup.drained(r.token, handled)
+	testwait.Receive(r.t, "the events posted to "+string(r.token)+" handled", handled)
+	machine, ok := sup.Machine(r.token)
+	if !ok {
+		r.t.Fatalf("the daemon supervises no machine of %s", r.token)
+	}
+	waited := make(chan struct{})
+	go func() {
+		machine.Wait()
+		close(waited)
+	}()
+	testwait.Receive(r.t, "the work of "+string(r.token)+"'s machine ended", waited)
+}
 
 // Each door shortens the claim's session with a handoff carrying the compaction's instructions
 // and writes no `compact`: the claim keeps its session, the answer says it was shortened, and the
@@ -399,7 +435,7 @@ func TestATaskWhosePromptIsAcceptedWhenTheHandoffIsAskedForIsSentOnce(t *testing
 			if answer.Compacted || answer.Reason != handoffRefusedInATurn {
 				t.Errorf("the compaction answered %+v, want it not shortened because %q", answer, handoffRefusedInATurn)
 			}
-			time.Sleep(handoffQuiet)
+			r.settled()
 			if _, prompts, _ := r.peer.seen(); len(prompts) != 1 {
 				t.Errorf("the task was prompted %d times, %+v, want once: the handoff aborts no turn, and the turn of its first prompt still runs", len(prompts), prompts)
 			}
