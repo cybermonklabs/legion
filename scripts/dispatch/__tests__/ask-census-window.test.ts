@@ -8,6 +8,16 @@ import { approvalAsk, edited, handedBack, opened, recordedAt } from "./approval-
 import { censusChildEnvironment } from "./census-child-environment.ts";
 
 const script = join(import.meta.dir, "..", "ask-census.ts");
+const censusArgv = [
+  process.execPath,
+  script,
+  "--from",
+  recordedAt(2),
+  "--to",
+  recordedAt(7),
+  "--project",
+  "TEST",
+];
 const makeDirectory = temporaryDirectories("ask-census");
 const servers: Array<{ stop: (force?: boolean) => void }> = [];
 
@@ -46,26 +56,14 @@ describe("ask census since #1671", () => {
     servers.push(server);
 
     const home = makeDirectory();
-    const census = Bun.spawn(
-      [
-        process.execPath,
-        script,
-        "--from",
-        recordedAt(2),
-        "--to",
-        recordedAt(7),
-        "--project",
-        "TEST",
-      ],
-      {
-        env: censusChildEnvironment(home, {
-          DISPATCH_URL: `http://127.0.0.1:${server.port}`,
-          DISPATCH_TOKEN: "token",
-        }),
-        stdout: "pipe",
-        stderr: "pipe",
-      }
-    );
+    const census = Bun.spawn(censusArgv, {
+      env: censusChildEnvironment(home, {
+        DISPATCH_URL: `http://127.0.0.1:${server.port}`,
+        DISPATCH_TOKEN: "token",
+      }),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
     const [stdout, stderr, exitCode] = await Promise.all([
       new Response(census.stdout).text(),
       new Response(census.stderr).text(),
@@ -103,24 +101,12 @@ describe("ask census since #1671", () => {
         },
       })
     );
-    const census = Bun.spawn(
-      [
-        process.execPath,
-        script,
-        "--from",
-        recordedAt(2),
-        "--to",
-        recordedAt(7),
-        "--project",
-        "TEST",
-      ],
-      {
-        cwd: home,
-        env: censusChildEnvironment(home),
-        stdout: "pipe",
-        stderr: "pipe",
-      }
-    );
+    const census = Bun.spawn(censusArgv, {
+      cwd: home,
+      env: censusChildEnvironment(home),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
     const [stderr, exitCode] = await Promise.all([
       new Response(census.stderr).text(),
       census.exited,
@@ -163,24 +149,12 @@ describe("ask census since #1671", () => {
         dispatch: { enabled: true, serverUrl: "http://127.0.0.1:1", token: "checkout-token" },
       })
     );
-    const census = Bun.spawn(
-      [
-        process.execPath,
-        script,
-        "--from",
-        recordedAt(2),
-        "--to",
-        recordedAt(7),
-        "--project",
-        "TEST",
-      ],
-      {
-        cwd: checkout,
-        env: censusChildEnvironment(home),
-        stdout: "pipe",
-        stderr: "pipe",
-      }
-    );
+    const census = Bun.spawn(censusArgv, {
+      cwd: checkout,
+      env: censusChildEnvironment(home),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
     const [stderr, exitCode] = await Promise.all([
       new Response(census.stderr).text(),
       census.exited,
