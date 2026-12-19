@@ -83,6 +83,9 @@ type Open = () => Promise<BrowserContext>;
  *  row's own test attaches them (`runRow`, `replay`). */
 type Attach = Pick<TestInfo, "attach">;
 
+/** A promise and the call that resolves it, as `Promise.withResolvers` answers them. */
+type Latch = { readonly promise: Promise<void>; readonly resolve: () => void };
+
 /**
  * The windows the shared group's rows watch their pages in, one for each stage, which every flow
  * that reaches the stage shares. A stage's window starts once each flow expected there has reached
@@ -96,12 +99,7 @@ type Attach = Pick<TestInfo, "attach">;
 class SharedQuiet {
   readonly #stages = new Map<
     Stage,
-    {
-      expected: Set<string>;
-      begun: boolean;
-      starts: PromiseWithResolvers<void>;
-      ends: PromiseWithResolvers<void>;
-    }
+    { expected: Set<string>; begun: boolean; starts: Latch; ends: Latch }
   >();
 
   constructor(flows: Readonly<Record<string, readonly Stage[]>>) {
@@ -111,9 +109,9 @@ class SharedQuiet {
         if (window === undefined) {
           window = {
             begun: false,
-            ends: Promise.withResolvers(),
+            ends: Promise.withResolvers<void>(),
             expected: new Set(),
-            starts: Promise.withResolvers(),
+            starts: Promise.withResolvers<void>(),
           };
           this.#stages.set(stage, window);
         }
@@ -1415,12 +1413,10 @@ async function runRow(
           failed = true;
           quiet.leave(name);
           for (const context of own) await close(context);
-          const stopped = await Promise.race([
-            settled.then(() => true),
-            // A bound, not a reading: a flow whose contexts are closed has stopped by then
-            // unless something other than its page holds it, which the row's error then names.
-            sleep(STOP_MS).then(() => false),
-          ]);
+          // A bound, not a reading: a flow whose contexts are closed has stopped by then unless
+          // something other than its page holds it, which the row's error then names.
+          const bounded = sleep(STOP_MS).then(() => false);
+          const stopped = await Promise.race([settled.then(() => true), bounded]);
           const where =
             reached === undefined
               ? "before its first window"
