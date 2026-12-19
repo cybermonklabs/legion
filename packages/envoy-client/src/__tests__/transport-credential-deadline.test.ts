@@ -420,14 +420,13 @@ test("a conditional role claim against a broker that never answers holds its rou
   try {
     const broker = brokerAt(() => new Promise<Response>(() => {}));
     const claimed: (string | null)[] = [];
-    const leftAtClaim: number[] = [];
+    const leftAtArm: number[] = [];
     let started = 0;
     const client = createEnvoyClient({
       baseUrl: "http://listener.test",
       fetch: async (_url, init) => {
         if (init?.signal?.aborted) throw init.signal.reason;
         claimed.push(new Headers(init?.headers).get("Authorization"));
-        leftAtClaim.push(30_000 - (performance.now() - started));
         return Response.json({
           session_id: POD_SESSION,
           machine_id: "host",
@@ -459,15 +458,17 @@ test("a conditional role claim against a broker that never answers holds its rou
         () => share.held.length > ended || claimed.length > 0 || over
       );
       if (claimed.length > 0 || over) break;
+      leftAtArm.push(30_000 - (performance.now() - started));
       skew += 5_000;
       ended = share.held.length;
       share.end();
     }
     const result = await settled("the claim on its last-word round", claim);
     expect(claimed).toEqual([null]);
-    expect(leftAtClaim[0], "a claim went while more than 12 s was left").toBeLessThanOrEqual(
+    expect(leftAtArm.at(-1), "the bare round started with more than 12 s left").toBeLessThanOrEqual(
       12_000
     );
+    expect(leftAtArm.at(-2), "a round with 12 s or less left was held").toBeGreaterThan(12_000);
     expect(ended, "the claim's rounds were not held back").toBeGreaterThan(1);
     expect(result.claimed).toBe(true);
   } finally {
