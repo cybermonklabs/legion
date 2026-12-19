@@ -198,26 +198,35 @@ func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	return Retirement{Event: event, SupersededApproval: superseded}, nil
 }
 
-// retiredPreventions is the retraction of every prevented_by tuple the store asserts at a block of
-// the document artifactID, stored at refKey (spec requirement r-constraint-risk): nobody runs a
-// retired document's checks, so no risk stays prevented by one, as the index pass retracts each
-// prevented_by at a block a version drops (refs' retractGonePointers), through the same read
-// (refs.PreventionRetractions). The blocks are those the document's document_blocks rows name,
-// which a retirement keeps; a block a version dropped took its pointers with it then. A
-// constrained_by out of a requirement of the document stays: what the requirement was held to is
-// the record of the document, which stays readable. Each retraction is dated at and signed by
-// actor, the retirement's own time and writer, and rides with the facts the retirement states
-// under its document.retired event (writeRetiredNode, graphstore.Caused), in the retirement's
-// transaction.
+// RetirementPreventions reads the prevented_by tuples a retirement of artifactID
+// would retract, through the same read the retirement uses. The blocks are the
+// document_blocks rows, which the retirement keeps along with the document's
+// versions and block texts. A constrained_by out of a requirement stays: only
+// prevented_by pointers at the document's checks are retracted.
 //
-// It logs how many it retracts, with the document's address, and answers the number to no reader:
-// the risk a check covered may be one only its author may see, and a count served beside the
-// document would tell another reader it is there.
-func retiredPreventions(ctx context.Context, tx pgx.Tx, artifactID, refKey string, at time.Time, actor model.Actor) ([]graphstore.Tuple, error) {
-	retracted, err := refs.PreventionRetractions(ctx, tx, `array(select held.node_id from document_blocks held where held.artifact_id = $1::uuid)`,
+// Each returned retraction is dated at and signed by actor. The retirement uses
+// its own time and writer, then causes the retractions by its document.retired
+// event when it writes them with graphstore.Caused.
+//
+// A multi-batch caller reads these before opening its graph transaction to
+// declare their from-ends, and again under the document owner's lock to reject a
+// changed plan. The result is private writer data, not filtered by reader
+// visibility. This read writes and logs nothing; the retirement logs the count,
+// which is not served to readers.
+func RetirementPreventions(ctx context.Context, q store.Queryer, artifactID, refKey string, at time.Time, actor model.Actor) ([]graphstore.Tuple, error) {
+	retracted, err := refs.PreventionRetractions(ctx, q, `array(select held.node_id from document_blocks held where held.artifact_id = $1::uuid)`,
 		[]any{artifactID}, at, actor)
 	if err != nil {
 		return nil, fmt.Errorf("read the prevented_by tuples at the checks of %s: %w", refKey, err)
+	}
+	return retracted, nil
+}
+
+// retiredPreventions logs the retirement's retraction count and returns its write plan.
+func retiredPreventions(ctx context.Context, tx pgx.Tx, artifactID, refKey string, at time.Time, actor model.Actor) ([]graphstore.Tuple, error) {
+	retracted, err := RetirementPreventions(ctx, tx, artifactID, refKey, at, actor)
+	if err != nil {
+		return nil, err
 	}
 	if len(retracted) > 0 {
 		slog.Info("dispatch: a retired document's checks take their prevented_by tuples with them",

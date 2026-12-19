@@ -253,8 +253,9 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 			return settleDone, st.abandon(err)
 		}
 	}
-	// The write phase: every statement this settlement decided on, in the order it made them.
-	if err := ledger.runQueue(ctx, nil); err != nil {
+	// The write phase: every statement this settlement decided on, in the order it made them, as
+	// the transaction's last batch, since commitSettlement only commits.
+	if err := ledger.runLastQueue(ctx, nil); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	st.published = ledger.events

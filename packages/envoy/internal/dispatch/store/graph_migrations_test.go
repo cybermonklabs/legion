@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +25,37 @@ import (
 const graphProtocolFoundation = 20261217103957
 const graphProtocolFoundationFile = "20261217103957_graph_transaction_protocol.up.sql"
 const graphProtocolArrivalsFile = "20261217103958_graph_transaction_arrivals.up.sql"
+
+// TestTheReaderKnowsEveryGraphDataIndex holds the reader's list of the graph data tables' indexes
+// (graphmigrationtest.GraphDataIndexes), by which it refuses a DROP INDEX of one without a
+// database, to the catalog every embedded migration leaves: each index of graph_nodes and
+// graph_tuples, and no other.
+func TestTheReaderKnowsEveryGraphDataIndex(t *testing.T) {
+	t.Parallel()
+	db := openTestStore(t)
+	rows, err := db.Pool.Query(context.Background(), `select indexname::text, tablename::text from pg_catalog.pg_indexes
+		where schemaname = 'public' and tablename in ('graph_nodes', 'graph_tuples') order by indexname`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog := map[string]string{}
+	for rows.Next() {
+		var index, table string
+		if err := rows.Scan(&index, &table); err != nil {
+			t.Fatal(err)
+		}
+		catalog[index] = table
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog) == 0 {
+		t.Fatal("the catalog lists no index of graph_nodes or graph_tuples: the read saw no graph table")
+	}
+	if listed := graphmigrationtest.GraphDataIndexes(); !maps.Equal(listed, catalog) {
+		t.Fatalf("the reader lists the graph data indexes %v; the migrated catalog holds %v", listed, catalog)
+	}
+}
 
 // Pinned historical writers: the sixteen at main db3dc1a40c24cf7cae401d611683e515de2ca8ad, and the
 // four main added below the foundation since, each pinned by name and checksum:

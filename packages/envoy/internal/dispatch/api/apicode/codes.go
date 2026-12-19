@@ -540,6 +540,7 @@ var (
 	InvalidAttributeValue     = both("INVALID_ATTRIBUTE_VALUE", http.StatusBadRequest)
 	InvalidPointer            = both("INVALID_POINTER", http.StatusBadRequest)
 	PointerAlreadyAsserted    = both("POINTER_ALREADY_ASSERTED", http.StatusConflict)
+	StateContended            = both("STATE_CONTENDED", http.StatusConflict)
 	SupertagNotHeld           = both("SUPERTAG_NOT_HELD", http.StatusConflict)
 	VisibilityNotAdmitted     = both("VISIBILITY_NOT_ADMITTED", http.StatusBadRequest)
 	VisibilityWiderThanParent = both("VISIBILITY_WIDER_THAN_PARENT", http.StatusBadRequest)

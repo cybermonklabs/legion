@@ -40,6 +40,7 @@ go_library(
         "check_rows.go",
         "clones.go",
         "document_storage.go",
+        "graph_transactions.go",
         "holds.go",
         "judgements.go",
         "large_arguments.go",
@@ -78,6 +79,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",

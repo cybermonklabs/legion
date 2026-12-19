@@ -128,8 +128,8 @@ type builtBinary struct {
 	failure string
 }
 
-// buildCount numbers the builds, so each is written into a directory of its own: two builds of
-// one name with other flags or environments are two binaries.
+// buildCount serializes this process's Go compilations and numbers command builds,
+// so each command binary is written into a directory of its own.
 var buildCount struct {
 	sync.Mutex
 	n int
@@ -232,6 +232,15 @@ func prebuiltCommand(c Command) (string, bool, error) {
 	return filepath.Join(root, filepath.FromSlash(path)), true, nil
 }
 
+// LockBuild waits for this process's other Go compilation to end and returns the
+// function that releases the lock. A test that compiles its own binary holds it
+// only while compiling, not while running that binary. BuildCommand and StartBuild
+// take the same lock themselves.
+func LockBuild() func() {
+	buildCount.Lock()
+	return buildCount.Unlock
+}
+
 // BuildCommand returns a declared binary when configured; otherwise it builds c once per
 // command, flags, environment and ENVOY_TEST_GO_OVERLAY, and shares the result.
 func BuildCommand(t testing.TB, c Command) string {
@@ -328,10 +337,10 @@ func buildEntry(c Command) (Command, string, *builtBinary, error) {
 // -ldflags in Command.Flags, as BuildStamped does. With niced, for StartBuild's early builds, it
 // runs the go command under nice -n 19 where nice is on the path; every other build runs go as is.
 func runBuild(c Command, overlay string, niced bool) (string, string) {
-	buildCount.Lock()
+	release := LockBuild()
+	defer release()
 	buildCount.n++
 	dir := filepath.Join(builds, strconv.Itoa(buildCount.n))
-	buildCount.Unlock()
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		return "", err.Error()
 	}

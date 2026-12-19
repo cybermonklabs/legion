@@ -117,7 +117,7 @@ func TestAPartOfOrOnTupleWiderThanItsParentIsRefused(t *testing.T) {
 			FromKind: KindLens, FromID: lensInversion, Kind: TuplePartOf, ToKind: KindConstraint, ToID: constraintHidden,
 			At: pointerAt, Who: pointerWho, SourceEvent: NoEvent,
 		}
-		if _, _, err := WriteArms(1, nil, nil, []Claim{claim}); !errors.Is(err, errPointerInArms) {
+		if _, _, err := WriteArms(new(store.WriteBatch), 1, nil, nil, []Claim{claim}); !errors.Is(err, errPointerInArms) {
 			t.Errorf("WriteArms of a lens's part_of at a constraint = %v, want errPointerInArms", err)
 		}
 	})

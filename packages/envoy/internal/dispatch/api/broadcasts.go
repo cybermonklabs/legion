@@ -547,7 +547,7 @@ func (s *server) writeBroadcast(
 		}
 		// The event and what the copy's node write stated under it, in one batch
 		// (appendCausingEvent).
-		event, err := s.appendCausingEvent(ctx, tx, messageEvent(message, "message.created", actor, payload), messageNode)
+		event, err := s.appendCausingEvent(ctx, tx, messageEvent(message, "message.created", actor, payload), messageNode, store.RunWrite)
 		if err != nil {
 			return broadcastRead{}, nil, err
 		}

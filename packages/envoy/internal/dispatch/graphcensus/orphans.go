@@ -244,6 +244,9 @@ func StateStaleLensesGone(ctx context.Context, database *store.Store) (int, erro
 				kept = append(kept, lens)
 			}
 		}
+		if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(SweepActor)); err != nil {
+			return err
+		}
 		gone, err := graphstore.WriteState(ctx, tx, kept, graphstore.StateGone, at.UTC(), SweepActor)
 		if err != nil {
 			return fmt.Errorf("state the nodes of %d stale lenses gone: %w", len(kept), err)

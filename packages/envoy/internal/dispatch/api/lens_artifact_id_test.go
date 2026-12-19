@@ -200,7 +200,8 @@ func TestALensOnABlockRecordsTheRowItsAddressNames(t *testing.T) {
 // The test holds the issue's owner lock in a transaction of its own (lockstep.HoldOwner) and sends
 // alice's POST /api/v1/issues/{key}/lenses on D's address through a handler whose store holds one
 // connection of its own (oneConnectionHandler), so the backend it watches is the write's alone: the
-// write finds D and then waits for that lock. Once that backend waits behind the held lock
+// write finds D in a read it releases first and then, in its own transaction, waits for that lock
+// before it reads anything more. Once that backend waits behind the held lock
 // (storetest.WaitForQueuedBehind) - and not merely some backend, since a document's settlement
 // queues at the same lock - the test deletes D's row in its held transaction as main's removal
 // deletes it (deleteArtifactRows), writing no node, and commits. A write that answers before its
