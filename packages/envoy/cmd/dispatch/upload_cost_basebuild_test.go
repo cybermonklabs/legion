@@ -175,12 +175,35 @@ func startTimedServer(t *testing.T, ctx context.Context, binary string) timedSer
 	return timedServer{process: p, database: database}
 }
 
+// settledAndIndexed waits until server's document artifactID owes neither a settlement
+// (settledReplay) nor a block index, which a background tick writes for a version that its own
+// write did not index (docs.RunBlockIndexReconciliation).
+func settledAndIndexed(t *testing.T, ctx context.Context, server timedServer, artifactID string) {
+	t.Helper()
+	settledReplay(t, ctx, server.process, server.database, artifactID)
+	deadline := time.Now().Add(15 * time.Minute)
+	for {
+		var owed bool
+		if err := server.database.QueryRow(ctx, `select exists (select 1 from document_block_versions
+			where artifact_id = $1::uuid and (version is null or store_owed_at is not null))`, artifactID).Scan(&owed); err != nil {
+			t.Fatalf("read whether %s owes a block index: %v", artifactID, err)
+		}
+		if !owed {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s still owes a block index after 15m", artifactID)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
 // uploadTimes writes each shape's live text as a document under each binary, each on a server and
 // a database of its own, then uploads the shape's upload and its live text over it in turn, three
 // times each, and answers, for each binary, the shortest time of an upload of each shape's upload
-// text, settled before each upload so that no settlement runs beside it. The servers take their
-// turns upload by upload, so that neither build runs on a database and a machine the other has
-// already worn.
+// text, with every server's document settled and indexed before each upload so that no
+// background work runs beside it. The servers take their turns upload by upload, so that neither
+// build runs on a database and a machine the other has already worn.
 func uploadTimes(t *testing.T, binaries []string, shapes []costShape) [][]time.Duration {
 	t.Helper()
 	ctx := context.Background()
@@ -216,14 +239,21 @@ func uploadTimes(t *testing.T, binaries []string, shapes []costShape) [][]time.D
 			issues[side], _ = createCensusIssue(t, server.process, "COST", "An upload timed: "+shape.name, "The issue of a timed document.\n")
 			artifacts[side], _ = upload(side, shape.live)
 		}
-		for round := range 3 {
+		// Every server's document is settled and indexed before each timed upload, so neither
+		// server's settlement or block-index tick runs beside the other's timed upload.
+		quiet := func() {
 			for side, server := range servers {
-				settledReplay(t, ctx, server.process, server.database, artifacts[side])
+				settledAndIndexed(t, ctx, server, artifacts[side])
+			}
+		}
+		for round := range 3 {
+			for side := range servers {
+				quiet()
 				_, took := upload(side, shape.upload)
 				if round == 0 || took < times[side][index] {
 					times[side][index] = took
 				}
-				settledReplay(t, ctx, server.process, server.database, artifacts[side])
+				quiet()
 				upload(side, shape.live)
 			}
 		}
