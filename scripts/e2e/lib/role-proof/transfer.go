@@ -29,17 +29,31 @@ func newGenerator(p *program, fn *ssa.Function, n *funcNode) *generator {
 
 func (g *generator) t() *template { return g.node.tmpl }
 
+// flowAll records each write of the walk. A value with sources always has a location to go to, and
+// a write into a variable or field of a package outside the repository hands the value to code
+// outside too, so a function value code outside holds there is one the walk has entered.
 func (g *generator) flowAll(from []source, to *node) {
 	if to == nil {
+		g.noLocation(from)
 		return
 	}
 	for _, src := range from {
 		g.t().flows = append(g.t().flows, flow{from: src, to: to})
 	}
+	if to.outside {
+		g.t().escapes = append(g.t().escapes, from...)
+	}
+}
+
+func (g *generator) noLocation(from []source) {
+	if len(from) > 0 {
+		defect("a value with sources in %s flows into no location", g.fn)
+	}
 }
 
 func (g *generator) sockFlowAll(from []source, to *node) {
 	if to == nil {
+		g.noLocation(from)
 		return
 	}
 	for _, src := range from {
@@ -172,7 +186,6 @@ func (g *generator) blankValue(n *funcNode, e ast.Expr) {
 	}
 	if isSynctestStart(fn) {
 		n.tmpl.starts = append(n.tmpl.starts, fn)
-		return
 	}
 	sig, _ := info.TypeOf(e).(*types.Signature)
 	if body := g.p.decls[fn]; body != nil && generic(body.fn) {
@@ -195,10 +208,11 @@ func (g *generator) methodExpr(e *ast.SelectorExpr, sel *types.Selection) []sour
 	return nil
 }
 
+// useValue files a function used as a value as a candidate of its signature, and a synctest
+// starter used as a value as a start too.
 func (g *generator) useValue(instr ssa.Instruction, fn *ssa.Function) {
 	if obj, ok := fn.Object().(*types.Func); ok && isSynctestStart(obj) {
 		g.t().starts = append(g.t().starts, obj)
-		return
 	}
 	var srcs []source
 	if mc, ok := instr.(*ssa.MakeClosure); ok && mc.Fn == fn {
@@ -231,32 +245,13 @@ func (g *generator) transfer(instr ssa.Instruction) {
 		}
 	}
 	switch x := instr.(type) {
-	case *ssa.Alloc, *ssa.Phi, *ssa.BinOp, *ssa.UnOp, *ssa.Convert, *ssa.MultiConvert,
-		*ssa.ChangeInterface, *ssa.SliceToArrayPointer, *ssa.Slice, *ssa.Extract, *ssa.Index,
+	case *ssa.Alloc, *ssa.Phi, *ssa.BinOp, *ssa.UnOp, *ssa.Extract, *ssa.Index,
 		*ssa.IndexAddr, *ssa.Lookup, *ssa.Next, *ssa.Range, *ssa.MakeMap, *ssa.MakeChan, *ssa.MakeSlice:
-	case *ssa.ChangeType:
-		g.convertedFields(x)
+	case *ssa.ChangeType, *ssa.Convert, *ssa.MultiConvert, *ssa.ChangeInterface, *ssa.MakeInterface,
+		*ssa.TypeAssert, *ssa.Slice, *ssa.SliceToArrayPointer, *ssa.MakeClosure:
+		g.srcOf(x.(ssa.Value))
 	case *ssa.Field, *ssa.FieldAddr:
 	case *ssa.Panic, *ssa.RunDefers, *ssa.Jump, *ssa.If, *ssa.DebugRef:
-	case *ssa.MakeClosure:
-		g.srcOf(x)
-	case *ssa.MakeInterface:
-		if convertible(x.X.Type(), x.Type()) {
-			var value []source
-			if g.p.tracked(x.X.Type()) {
-				value = g.srcOf(x.X)
-			}
-			g.t().convs = append(g.t().convs, conversion{typ: x.X.Type(), iface: x.Type(), value: value})
-		}
-	case *ssa.TypeAssert:
-		elem := containerElem(x.AssertedType)
-		if n := g.p.elemNode(elem); n != nil {
-			why := "elements of a type assertion's container"
-			if g.p.cases[x.Pos()] {
-				why = "a type switch's value"
-			}
-			g.flowAll(g.unseen(x.Pos(), place{}, elem, "%s", why), n)
-		}
 	case *ssa.Select:
 		for _, st := range x.States {
 			if st.Dir == types.SendOnly {
@@ -304,7 +299,7 @@ func (g *generator) srcOf(v ssa.Value) []source {
 		return g.srcs[v]
 	}
 	s := g.read(v)
-	if len(s) == 0 && g.p.tracked(v.Type()) && !g.emptyByConstruction(v) {
+	if len(s) == 0 && g.p.tracked(v.Type()) && changedFrom(v) == nil && !g.emptyByConstruction(v) {
 		s = g.unseen(v.Pos(), place{}, v.Type(), "a value no rule of the walk gives a source (SSA %s)", ssaShape(v))
 	}
 	g.srcs[v] = s
@@ -312,31 +307,19 @@ func (g *generator) srcOf(v ssa.Value) []source {
 }
 
 func (g *generator) emptyByConstruction(v ssa.Value) bool {
-	var from ssa.Value
 	switch x := v.(type) {
 	case *ssa.Const, *ssa.Alloc, *ssa.Global, *ssa.FreeVar, *ssa.FieldAddr, *ssa.IndexAddr,
 		*ssa.MakeMap, *ssa.MakeChan, *ssa.MakeSlice:
 		return true
-	case *ssa.ChangeType:
-		from = x.X
-	case *ssa.Convert:
-		from = x.X
-	case *ssa.MultiConvert:
-		from = x.X
-	case *ssa.ChangeInterface:
-		from = x.X
-	case *ssa.MakeInterface:
-		from = x.X
-	case *ssa.Slice:
-		from = x.X
-	case *ssa.SliceToArrayPointer:
-		from = x.X
-	case *ssa.Field:
-		from = x.X
-	default:
+	case *ssa.TypeAssert:
 		return false
+	case *ssa.Field:
+		return !g.p.tracked(x.X.Type()) || g.emptyByConstruction(x.X)
 	}
-	return !g.p.tracked(from.Type()) || g.emptyByConstruction(from)
+	if from := changedFrom(v); from != nil {
+		return g.emptyByConstruction(from)
+	}
+	return false
 }
 
 func ssaShape(v ssa.Value) string {
@@ -389,25 +372,9 @@ func (g *generator) read(v ssa.Value) []source {
 		return nodeSource(g.p.elemNode(x.Type()))
 	case *ssa.Extract:
 		return g.extract(x.Tuple, x.Index)
-	case *ssa.ChangeType:
-		return g.converted(x.X)
-	case *ssa.Convert:
-		return g.converted(x.X)
-	case *ssa.MultiConvert:
-		return g.converted(x.X)
-	case *ssa.ChangeInterface:
-		return g.converted(x.X)
-	case *ssa.SliceToArrayPointer:
-		return g.srcOf(x.X)
-	case *ssa.Slice:
-		return g.srcOf(x.X)
-	case *ssa.MakeInterface:
-		return g.typed(g.converted(x.X), x.X.Type(), x.Type())
-	case *ssa.TypeAssert:
-		if x.CommaOk {
-			return nil
-		}
-		return g.asserted(x)
+	case *ssa.ChangeType, *ssa.Convert, *ssa.MultiConvert, *ssa.ChangeInterface, *ssa.MakeInterface,
+		*ssa.TypeAssert, *ssa.Slice, *ssa.SliceToArrayPointer:
+		return g.changed(x)
 	case *ssa.Call:
 		return g.callResult(x, 0)
 	}
@@ -422,12 +389,105 @@ func (g *generator) posOr(pos token.Pos, v ssa.Value) token.Pos {
 	return v.Pos()
 }
 
-func (g *generator) converted(from ssa.Value) []source {
-	return g.srcOf(from)
+// changed is the one rule for a value that changes type: a conversion, a change of interface, a
+// value put in an interface, a type assertion or a slicing. Each part the walk follows reaches the
+// new value. A value the walk follows on both sides keeps its sources; a struct's fields, located
+// by field, are copied field by field, both ways through a pointer; a value that leaves for a type
+// the walk does not follow is handed to code outside the repository, and an interface value's
+// dynamic types are converted to the interface it enters; and a value that comes from a type the
+// walk does not follow, or out of an interface by an assertion, is a value the walk cannot see,
+// except that a value of error, context.Context or fmt.Stringer is never a socket value, so one
+// that enters a type the walk follows for its socket values alone carries nothing.
+// The parts of any other value keep their locations, which are keyed by field, element type,
+// variable or place, so the new value reads them where the old one did.
+func (g *generator) changed(v ssa.Value) []source {
+	x := changedFrom(v)
+	from, to := x.Type(), v.Type()
+	pos := g.posOr(v.Pos(), x)
+	var src []source
+	if g.p.tracked(from) {
+		src = g.srcOf(x)
+	}
+	switch c := v.(type) {
+	case *ssa.MakeInterface:
+		if convertible(from, to) {
+			g.t().convs = append(g.t().convs, conversion{typ: from, iface: to, value: src})
+		}
+		if !g.p.tracked(to) {
+			return nil
+		}
+		return g.typed(src, from, to)
+	case *ssa.TypeAssert:
+		return g.asserted(c, src)
+	}
+	g.convertedFields(from, to, pos)
+	switch tf, tt := g.p.tracked(from), g.p.tracked(to); {
+	case tf && tt:
+		return src
+	case tf:
+		g.leaves(src, to)
+	case tt && !g.emptyByConstruction(x) && (g.p.follows(to) || !quiet(from)):
+		return g.unseen(pos, place{}, to, "a value of %s, a type the walk does not follow, converted to %s (SSA %s)", types.TypeString(from, nil), types.TypeString(to, nil), ssaShape(v))
+	}
+	return nil
 }
 
-func (g *generator) convertedFields(x *ssa.ChangeType) {
-	from, to := derefType(x.X.Type()), derefType(x.Type())
+// changedFrom is the operand of a value that changes type, and nil for any other value.
+func changedFrom(v ssa.Value) ssa.Value {
+	switch c := v.(type) {
+	case *ssa.ChangeType:
+		return c.X
+	case *ssa.Convert:
+		return c.X
+	case *ssa.MultiConvert:
+		return c.X
+	case *ssa.ChangeInterface:
+		return c.X
+	case *ssa.MakeInterface:
+		return c.X
+	case *ssa.TypeAssert:
+		return c.X
+	case *ssa.Slice:
+		return c.X
+	case *ssa.SliceToArrayPointer:
+		return c.X
+	}
+	return nil
+}
+
+// leaves hands a value whose new type the walk does not follow to code outside the repository:
+// an interface the walk does not follow takes the methods of each dynamic type the value holds,
+// as a conversion to it does, and any other type takes the value itself.
+func (g *generator) leaves(src []source, to types.Type) {
+	if types.IsInterface(to) {
+		for _, s := range src {
+			g.t().retypes = append(g.t().retypes, retype{src: s, iface: to})
+		}
+		return
+	}
+	g.t().escapes = append(g.t().escapes, src...)
+}
+
+func (g *generator) asserted(ta *ssa.TypeAssert, src []source) []source {
+	why := "a type assertion"
+	if g.p.cases[ta.Pos()] {
+		why = "a type switch's value"
+	}
+	elem := containerElem(ta.AssertedType)
+	if n := g.p.elemNode(elem); n != nil {
+		g.flowAll(g.unseen(ta.Pos(), place{}, elem, "elements of %s's container", why), n)
+	}
+	if !g.p.tracked(ta.AssertedType) {
+		if types.IsInterface(ta.AssertedType) {
+			g.leaves(src, ta.AssertedType)
+		}
+		return nil
+	}
+	return g.unseen(ta.Pos(), place{}, ta.AssertedType, "%s", why)
+}
+
+func (g *generator) convertedFields(fromType, toType types.Type, pos token.Pos) {
+	from, to := derefType(fromType), derefType(toType)
 	fields, ok := from.Underlying().(*types.Struct)
 	if !ok {
 		return
@@ -435,8 +495,7 @@ func (g *generator) convertedFields(x *ssa.ChangeType) {
 	if _, ok := to.Underlying().(*types.Struct); !ok {
 		return
 	}
-	_, pointer := x.Type().Underlying().(*types.Pointer)
-	pos := g.posOr(x.Pos(), x.X)
+	_, pointer := toType.Underlying().(*types.Pointer)
 	for i := range fields.NumFields() {
 		ff, tf := g.p.field(from, i), g.p.field(to, i)
 		if ff == tf {
@@ -450,7 +509,7 @@ func (g *generator) convertedFields(x *ssa.ChangeType) {
 }
 
 func (g *generator) fieldCopy(from, to *types.Var, pos token.Pos) {
-	if !g.p.tracked(to.Type()) || !g.p.inRepo(from.Pkg()) || !g.p.inRepo(to.Pkg()) {
+	if !g.p.tracked(to.Type()) {
 		return
 	}
 	g.storeVar(to, g.fieldValue(from, to.Type(), nil, pos))
@@ -462,7 +521,7 @@ func (g *generator) extract(tuple ssa.Value, i int) []source {
 		return g.callResult(t, i)
 	case *ssa.TypeAssert:
 		if i == 0 {
-			return g.asserted(t)
+			return g.srcOf(t)
 		}
 		return nil
 	case *ssa.Lookup:
@@ -491,17 +550,6 @@ func (g *generator) extract(tuple ssa.Value, i int) []source {
 }
 
 func tupleAt(v ssa.Value, i int) types.Type { return v.Type().(*types.Tuple).At(i).Type() }
-
-func (g *generator) asserted(ta *ssa.TypeAssert) []source {
-	if !g.p.tracked(ta.AssertedType) {
-		return nil
-	}
-	why := "a type assertion"
-	if g.p.cases[ta.Pos()] {
-		why = "a type switch's value"
-	}
-	return g.unseen(ta.Pos(), place{}, ta.AssertedType, "%s", why)
-}
 
 func (g *generator) load(addr ssa.Value, pos token.Pos, t types.Type) []source {
 	switch a := addr.(type) {
@@ -566,6 +614,9 @@ func (g *generator) fieldValue(f *types.Var, t types.Type, base func() []source,
 	}
 	if !g.p.inRepo(f.Pkg()) {
 		if isNATS(f.Type()) && !isFunc(f.Type()) {
+			if base == nil {
+				return g.unseen(pos, varPlace(f), f.Type(), "the field %s, copied from a struct of another type", f.Name())
+			}
 			return base()
 		}
 		n := g.p.varNode(f)
@@ -668,9 +719,6 @@ func (g *generator) store(x *ssa.Store) {
 
 func (g *generator) storeVar(v *types.Var, from []source) {
 	g.storeTo(g.p.varNode(v), from)
-	if !g.p.inRepo(v.Pkg()) {
-		g.t().escapes = append(g.t().escapes, from...)
-	}
 }
 
 func (g *generator) storeTo(n *node, from []source) {

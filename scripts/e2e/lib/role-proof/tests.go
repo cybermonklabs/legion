@@ -466,7 +466,7 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 			logicNATS := t.info.logic && linksNATS
 			t.entry.setEvidence(found, logicNATS)
 			t.groups = t.entry.evidence(t.info, found)
-			t.refine = found.bubbles || len(t.groups) > 0 || b.needsOwnFixpoint(bodies, logicNATS)
+			t.refine = b.refines(found, len(t.groups) > 0, bodies, logicNATS)
 			if t.refine {
 				t.groups = nil
 			}

@@ -27,6 +27,7 @@ type state struct {
 	ifaceSites map[string][]*callSite
 	rtypes     map[types.Type]bool
 	byMethod   map[string][]types.Type
+	retyped    []conversion
 	dispatched map[siteObject]bool
 	callees    map[*callSite][]*object
 	escaped    map[escapeKey]bool
@@ -40,7 +41,8 @@ type state struct {
 	callbacks  map[*callSite][]source
 	filed      map[filing]bool
 	calleeless map[*callSite]bool
-	emptied    map[*callSite]bool
+	emptied    map[*callSite]string
+	unseenCbs  map[*callSite]string
 	work       []pending
 	track      *consulted
 }
@@ -140,6 +142,7 @@ type escapeTo struct {
 	holder *funcNode
 	call   *callSite
 	via    *callSite
+	iface  types.Type
 }
 
 type escapeKey struct {
@@ -185,7 +188,8 @@ func newState(b *binary, parent *state) *state {
 		callbacks:  map[*callSite][]source{},
 		filed:      map[filing]bool{},
 		calleeless: map[*callSite]bool{},
-		emptied:    map[*callSite]bool{},
+		emptied:    map[*callSite]string{},
+		unseenCbs:  map[*callSite]string{},
 	}
 	if parent == nil {
 		s.takenElements()
@@ -262,7 +266,7 @@ func (s *state) add(n *node, o *object) {
 
 func (s *state) addFlow(from source, to *node) {
 	if to == nil {
-		return
+		defect("a fixpoint of %s moved a value into no location", s.bin.id)
 	}
 	if to.socketOnly {
 		s.addSockFlow(from, to)
@@ -280,7 +284,7 @@ func (s *state) addFlow(from source, to *node) {
 
 func (s *state) addSockFlow(from source, to *node) {
 	if to == nil {
-		return
+		defect("a fixpoint of %s moved a value into no location", s.bin.id)
 	}
 	if from.obj != nil {
 		if from.obj.socketLike() {
@@ -379,6 +383,9 @@ func (s *state) activate(fn *funcNode) {
 	for _, src := range t.escapes {
 		s.addEscape(src, escapeTo{holder: fn})
 	}
+	for _, r := range t.retypes {
+		s.addEscape(r.src, escapeTo{holder: fn, iface: r.iface})
+	}
 	for _, r := range t.unseen {
 		if r.v != nil && !s.bin.taken.vars[r.v] {
 			s.addFlow(source{node: r.vn}, r.node)
@@ -466,23 +473,39 @@ func dispatchable(o *object) bool {
 	return false
 }
 
+// settle solves the flows, then records, in every state, the reason of each role of a reached call
+// that does not resolve: a call whose callee holds no value, or whose receiver of a method of an
+// interface the repository declares holds no dynamic type the walk can see, is emptied, which makes
+// its results unknown, and a synctest start whose callback the walk cannot see records that. A
+// state with candidates also files each such call and callback, and each call through an unknown,
+// with the values of its signature, and solves again until no round adds one.
 func (s *state) settle() {
 	for {
 		s.solve()
 		var empty []*callSite
+		var reasons []string
 		var files []candidateSite
 		var noCallee []bool
 		for _, fn := range s.reachable() {
 			t := s.p.template(fn)
 			for _, site := range t.calls {
 				calleeless := s.noCallable(site)
-				if (calleeless || s.recvUnseen(site)) && !s.isEmptied(site) {
-					empty = append(empty, site)
+				if !s.isEmptied(site) {
+					switch {
+					case calleeless:
+						empty, reasons = append(empty, site), append(reasons, "its callee holds no value the walk can see")
+					case s.recvUnseen(site):
+						empty, reasons = append(empty, site), append(reasons, "its receiver holds no dynamic type the walk can see")
+					}
+				}
+				sig := s.unseenCallback(site)
+				if sig != nil && s.callbackReason(site) == "" {
+					s.unseenCbs[site] = "its callback holds no value the walk can see"
 				}
 				if !s.candidates {
 					continue
 				}
-				if sig := s.unseenCallback(site); sig != nil && !s.isFiled(filing{site, true}) {
+				if sig != nil && !s.isFiled(filing{site, true}) {
 					files = append(files, candidateSite{site: site, sig: sig, callback: true})
 					noCallee = append(noCallee, calleeless)
 				}
@@ -496,11 +519,11 @@ func (s *state) settle() {
 			}
 		}
 		if len(empty) == 0 && len(files) == 0 {
-			s.checkHeld()
+			s.checkRoles()
 			return
 		}
-		for _, site := range empty {
-			s.emptied[site] = true
+		for i, site := range empty {
+			s.emptied[site] = reasons[i]
 			s.unknownResults(site)
 		}
 		for i, cs := range files {
@@ -513,19 +536,52 @@ func (s *state) settle() {
 	}
 }
 
-func (s *state) checkHeld() {
+// checkRoles is the guard after settling. It reads each role of each reached call again, apart from
+// settling's own rounds: a callee and a receiver of a method of an interface the repository
+// declares that hold no value the walk enters, follows outside the repository or names an unknown
+// for, and a synctest start's callback the walk cannot see, each have the reason settling recorded
+// for them. A type tag is never a callee. An unexplained absence is a runner defect.
+func (s *state) checkRoles() {
 	for _, fn := range s.reachable() {
-		t := s.p.template(fn)
-		for _, site := range t.calls {
-			if s.holdsNothing(site) {
-				defect("a fixpoint of %s reached the call %s in %s, which holds neither a candidate source nor an unknown", s.bin.id, site.callExpr(), site.holder.name(s.p.fset))
+		for _, site := range s.p.template(fn).calls {
+			if role := s.unaccounted(site); role != "" {
+				defect("a fixpoint of %s reached the call %s in %s, whose %s", s.bin.id, site.callExpr(), site.holder.name(s.p.fset), role)
 			}
 		}
 	}
 }
 
-func (s *state) holdsNothing(site *callSite) bool {
-	return !s.isEmptied(site) && (s.noCallable(site) || s.emptyRecv(site))
+func (s *state) unaccounted(site *callSite) string {
+	callees := s.siteCallees(site)
+	switch {
+	case site.iface == nil && slices.ContainsFunc(callees, func(o *object) bool { return o.kind == objType }):
+		return "callee holds a type tag"
+	case s.isEmptied(site):
+	case s.noCallable(site):
+		return "callee holds no value the walk can see, with no recorded reason"
+	case s.recvUnseen(site):
+		return "receiver holds no dynamic type the walk can see, with no recorded reason"
+	}
+	if s.unseenCallback(site) != nil && s.callbackReason(site) == "" {
+		return "callback holds no value the walk can see, with no recorded reason"
+	}
+	return ""
+}
+
+func (s *state) callbackReason(site *callSite) string {
+	for l := s; l != nil; l = l.parent {
+		if why := l.unseenCbs[site]; why != "" {
+			return why
+		}
+	}
+	return ""
+}
+
+func startIndex(fn *types.Func) int {
+	if fn.Name() == "Test" {
+		return 1
+	}
+	return 0
 }
 
 func (s *state) noCallable(site *callSite) bool {
@@ -548,7 +604,7 @@ func (s *state) recvUnseen(site *callSite) bool {
 
 func (s *state) isEmptied(site *callSite) bool {
 	for l := s; l != nil; l = l.parent {
-		if l.emptied[site] {
+		if l.emptied[site] != "" {
 			return true
 		}
 	}
@@ -589,10 +645,7 @@ func (s *state) unseenCallback(site *callSite) *types.Signature {
 	index := -1
 	for _, o := range s.siteCallees(site) {
 		if o.kind == objFunc && isSynctestStart(o.fn) {
-			index = 0
-			if o.fn.Name() == "Test" {
-				index = 1
-			}
+			index = startIndex(o.fn)
 		}
 	}
 	if index < 0 || index >= len(site.args) {
@@ -945,6 +998,16 @@ func (s *state) addEscape(src source, to escapeTo) {
 }
 
 func (s *state) escape(o *object, to escapeTo) {
+	if to.iface != nil {
+		if o.kind == objType {
+			if iface, ok := to.iface.Underlying().(*types.Interface); ok && s.p.implements(o.typ, to.iface, iface) {
+				c := conversion{typ: o.typ, iface: to.iface}
+				s.retyped = append(s.retyped, c)
+				s.addConversion(c, to.holder)
+			}
+		}
+		return
+	}
 	body := s.p.bodyOf(o)
 	if body == nil {
 		if o.kind == objFunc && s.p.inRepo(o.fn.Pkg()) {

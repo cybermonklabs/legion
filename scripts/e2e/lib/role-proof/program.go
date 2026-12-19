@@ -116,6 +116,7 @@ type node struct {
 	socketOnly bool
 	v          *types.Var
 	elem       bool
+	outside    bool
 }
 
 type objKind int
@@ -199,10 +200,17 @@ type template struct {
 	uses      []valueUse
 	starts    []*types.Func
 	escapes   []source
+	retypes   []retype
 	items     []item
 	writes    []write
 	unseen    []unseenRead
 	stores    []*node
+}
+
+// retype is an interface value that enters an interface the walk does not follow.
+type retype struct {
+	src   source
+	iface types.Type
 }
 
 type unseenRead struct {
@@ -438,12 +446,13 @@ func (p *program) varNode(v *types.Var) *node {
 		return n
 	}
 	socketOnly := !p.follows(v.Type())
+	outside := v.Pkg() != nil && !p.inRepo(v.Pkg()) && (v.IsField() || v.Parent() == v.Pkg().Scope())
 	p.nodesMu.Lock()
 	defer p.nodesMu.Unlock()
 	n, ok := p.vars[v]
 	if !ok {
 		p.nodes++
-		n = &node{id: p.nodes, typ: v.Type(), socketOnly: socketOnly, v: v}
+		n = &node{id: p.nodes, typ: v.Type(), socketOnly: socketOnly, v: v, outside: outside}
 		p.vars[v] = n
 	}
 	return n

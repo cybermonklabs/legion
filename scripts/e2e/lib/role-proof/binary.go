@@ -600,6 +600,11 @@ func (b *binary) seed() *state {
 			}
 		}
 	}
+	for _, c := range b.state.retyped {
+		if held.holdsInterface(c.iface) {
+			seed.addRuntimeType(c.typ)
+		}
+	}
 	for _, root := range b.shared {
 		seed.activate(root)
 	}
@@ -713,6 +718,13 @@ func (b *binary) noCallee() int {
 		}
 	}
 	return n
+}
+
+// refines is whether a test's own fixpoint follows its walk: where the walk starts a bubble, gives a
+// finding or reaches a call that does not resolve, or reaches a call that a candidate could make
+// start a bubble or reach NATS.
+func (b *binary) refines(found reached, finding bool, bodies []*funcNode, logicNATS bool) bool {
+	return found.bubbles || finding || len(found.unresolved) > 0 || b.needsOwnFixpoint(bodies, logicNATS)
 }
 
 func (b *binary) needsOwnFixpoint(bodies []*funcNode, logicNATS bool) bool {
