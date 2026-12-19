@@ -265,10 +265,11 @@ test("a reader page adds no list through either build", async ({ browser }, test
               `the insert menu inside ${block.id} offers no ${label}`
             ).toHaveCount(0);
           }
-          await page.keyboard.press("Escape");
+          // Backspace takes the slash back, which closes the menu and leaves the caret in the
+          // editor. No Tab follows: outside a list item the editor leaves Tab to the page, which
+          // moves the focus out of the editor.
           await page.keyboard.press("Backspace");
-          await page.keyboard.press("Tab");
-          await page.keyboard.type(`tabbed words ${block.id}`);
+          await expect(insertMenu(page)).toBeHidden();
           expect(await widenedInEditor(page), `the keys inside ${block.id}`).toEqual([]);
         });
       }
@@ -312,7 +313,6 @@ test("a reader page adds no list through either build", async ({ browser }, test
         ...PAGE_BLOCKS.flatMap((block) => [
           `- dash words ${block.id}`,
           `1. numbered words ${block.id}`,
-          `tabbed words ${block.id}`,
         ]),
         "A requirement the page made. Edited on the page.",
         "Requirement words on the page. Edited too.",
