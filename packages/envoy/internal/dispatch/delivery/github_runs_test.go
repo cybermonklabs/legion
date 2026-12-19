@@ -12,7 +12,6 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -553,60 +552,28 @@ func TestListWorkflowRunJobsUpstream500IsWrapped(t *testing.T) {
 	}
 }
 
-// TestFetchWorkflowRunReadsThePathTheRepositoryAndTheReferencedWorkflows: the run read gives what
-// a reader of a CI-results run holds it to, as GitHub's answer names it: its path, event, status,
-// conclusion, branch, commit and attempt, its repository, and each reusable workflow it called,
-// with the ref and the commit GitHub ran it at, in GitHub's order. A call pinned to a commit names
-// no ref, and a run that called nothing reads as no referenced workflow.
-func TestFetchWorkflowRunReadsThePathTheRepositoryAndTheReferencedWorkflows(t *testing.T) {
+// TestFetchWorkflowRunReadsTheRunsFacts: the run read gives the run as GitHub's answer names it:
+// its id, attempt, event, status, conclusion, branch and commit.
+func TestFetchWorkflowRunReadsTheRunsFacts(t *testing.T) {
 	t.Parallel()
-	const head, called = "480dd5d418bb723d963c83e62504b328cfb96d18", "dc2fbe47174859d64c1f2b3ee14c459bfdc503ed"
+	const head = "480dd5d418bb723d963c83e62504b328cfb96d18"
 	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/actions/runs/{run_id}", func(w http.ResponseWriter, r *http.Request) {
-		run := map[string]any{
-			"id": 46005406939, "run_attempt": 2, "path": ".github/workflows/ci-results-push.yaml", "event": "push",
+	fake.handle("GET /repos/acme/widgets/actions/runs/{run_id}", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{
+			"id": 46005406939, "run_attempt": 2, "path": ".github/workflows/ci.yaml", "event": "push",
 			"status": "completed", "conclusion": "success", "head_branch": "feature", "head_sha": head,
 			"created_at": "2026-11-27T13:14:34Z", "updated_at": "2026-11-27T13:39:29Z",
-			"repository": map[string]any{"full_name": "acme/widgets"},
-			"referenced_workflows": []map[string]any{
-				{"path": "acme/widgets/.github/workflows/ci-results.yaml@refs/heads/main", "sha": called, "ref": "refs/heads/main"},
-				{"path": "acme/widgets/.github/workflows/lint.yaml@" + called, "sha": called},
-			},
-		}
-		if r.PathValue("run_id") == "8" {
-			run["id"], run["path"], run["event"], run["referenced_workflows"] = 8, ".github/workflows/ci-results.yaml", "schedule", []any{}
-		}
-		mustEncode(t, w, run)
+		})
 	})
-	client := fake.newTestClient()
 
-	run, err := FetchWorkflowRun(t.Context(), clock.Real(), client, "acme", "widgets", 46005406939)
+	run, err := FetchWorkflowRun(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", 46005406939)
 	if err != nil {
 		t.Fatalf("FetchWorkflowRun: %v", err)
 	}
-	if run.RunID != 46005406939 || run.RunAttempt == nil || *run.RunAttempt != 2 || run.Path != ".github/workflows/ci-results-push.yaml" ||
+	if run.RunID != 46005406939 || run.RunAttempt == nil || *run.RunAttempt != 2 ||
 		run.Event == nil || *run.Event != "push" || run.Status != "completed" || run.Conclusion == nil || *run.Conclusion != "success" ||
 		run.HeadBranch == nil || *run.HeadBranch != "feature" || run.HeadSHA != head {
-		t.Fatalf("run = %+v, want GitHub's id, attempt, path, event, status, conclusion, branch and commit", run)
-	}
-	if run.Repository != "acme/widgets" {
-		t.Fatalf("repository = %q, want acme/widgets", run.Repository)
-	}
-	want := []ReferencedWorkflow{
-		{Path: "acme/widgets/.github/workflows/ci-results.yaml@refs/heads/main", Ref: "refs/heads/main", SHA: called},
-		{Path: "acme/widgets/.github/workflows/lint.yaml@" + called, SHA: called},
-	}
-	if !slices.Equal(run.ReferencedWorkflows, want) {
-		t.Fatalf("referenced workflows = %+v, want %+v", run.ReferencedWorkflows, want)
-	}
-
-	scheduled, err := FetchWorkflowRun(t.Context(), clock.Real(), client, "acme", "widgets", 8)
-	if err != nil {
-		t.Fatalf("FetchWorkflowRun: %v", err)
-	}
-	if scheduled.Path != ".github/workflows/ci-results.yaml" || scheduled.Event == nil || *scheduled.Event != "schedule" ||
-		scheduled.Repository != "acme/widgets" || len(scheduled.ReferencedWorkflows) != 0 {
-		t.Fatalf("scheduled run = %+v, want its path and event, its repository and no referenced workflow", scheduled)
+		t.Fatalf("run = %+v, want GitHub's id, attempt, event, status, conclusion, branch and commit", run)
 	}
 }
 
@@ -803,8 +770,8 @@ func TestListWorkflowRunArtifactsReadsEveryPageOfTheName(t *testing.T) {
 	}
 }
 
-// runListingRead is a read of one of the listings of run 7 of acme/widgets, which the tests of a
-// CI-results run's reads each give the same pages.
+// runListingRead is a read of one of the listings of run 7 of acme/widgets, which the tests of
+// the run listings each give the same pages.
 type runListingRead struct {
 	name  string
 	route string           // the listing's route under the run's
@@ -841,13 +808,13 @@ func runListingReads(t *testing.T) []runListingRead {
 	}
 }
 
-// TestRunReadsOfACIResultsRunRefuseAListingShortOfItsTotal: one attempt's jobs and the artifacts
+// TestRunListingsRefuseAListingShortOfItsTotal: one attempt's jobs and the artifacts
 // are each read whole. An empty page that comes before the listing holds the total GitHub names is
 // an error that names the listing, the page and how many of that total the listing holds, whether
 // the empty page is the first or follows a full one. The latest attempt's jobs, a read of a run
 // that may still be running, answer the same pages with the items the pages before the empty one
 // held.
-func TestRunReadsOfACIResultsRunRefuseAListingShortOfItsTotal(t *testing.T) {
+func TestRunListingsRefuseAListingShortOfItsTotal(t *testing.T) {
 	t.Parallel()
 	for _, read := range runListingReads(t) {
 		for _, short := range []struct {
@@ -884,14 +851,14 @@ func TestRunReadsOfACIResultsRunRefuseAListingShortOfItsTotal(t *testing.T) {
 	}
 }
 
-// TestRunReadsOfACIResultsRunRefuseAListingWhoseTotalChanges: one attempt's jobs and the artifacts
+// TestRunListingsRefuseAListingWhoseTotalChanges: one attempt's jobs and the artifacts
 // are each read whole, and a page whose total differs from the first page's is an error that names
 // the listing, the page and both totals. The first page is full and the second holds one item:
 // where the total shrinks by one between them, as when an item of the first page is gone before
 // the second is read, the items listed add up to the second total, yet the item that moved onto the
 // first page is on neither page read; where it grows by one, they are one short of it. The latest
 // attempt's jobs answer the same pages with the items they hold and no error.
-func TestRunReadsOfACIResultsRunRefuseAListingWhoseTotalChanges(t *testing.T) {
+func TestRunListingsRefuseAListingWhoseTotalChanges(t *testing.T) {
 	t.Parallel()
 	for _, read := range runListingReads(t) {
 		held := len(read.full) + 1
@@ -929,10 +896,10 @@ func TestRunReadsOfACIResultsRunRefuseAListingWhoseTotalChanges(t *testing.T) {
 	}
 }
 
-// TestRunReadsOfACIResultsRunReadATotalOfZeroAsAnEmptyListing: an answer whose total_count is 0
+// TestRunListingsReadATotalOfZeroAsAnEmptyListing: an answer whose total_count is 0
 // and whose first page is empty is a whole listing of no item, for one attempt's jobs and for the
 // artifacts, each read in one page.
-func TestRunReadsOfACIResultsRunReadATotalOfZeroAsAnEmptyListing(t *testing.T) {
+func TestRunListingsReadATotalOfZeroAsAnEmptyListing(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)
 	var pages atomic.Int64
@@ -1007,6 +974,10 @@ func redirectTo(location string) http.HandlerFunc {
 	}
 }
 
+// readLimit is the bound these tests' reads give ReadArtifactFile where the bound is not what they
+// test: far past every zip they serve.
+const readLimit = 8 << 20
+
 // reportArtifact is artifact 9 of run 7 as GitHub lists it: a zip of zipped's size and digest.
 func reportArtifact(zipped []byte) FetchedArtifact {
 	sum := sha256.Sum256(zipped)
@@ -1053,7 +1024,7 @@ func TestReadArtifactFileReadsTheReportWithoutHandingStorageTheToken(t *testing.
 	fake := newFakeGitHub(t)
 	asked := serveDownload(t, fake, redirectTo(location))
 
-	read, err := ReadArtifactFile(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", reportArtifact(zipped), "report.jsonl", SpecReportLimit)
+	read, err := ReadArtifactFile(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", reportArtifact(zipped), "report.jsonl", readLimit)
 	if err != nil || string(read) != report {
 		t.Fatalf("ReadArtifactFile = %q, %v; want the report", read, err)
 	}
@@ -1083,7 +1054,7 @@ func TestReadArtifactFileRefusesBytesThatAreNotTheDigest(t *testing.T) {
 		asked := serveDownload(t, fake, redirectTo(artifactStorage(t, storing(zipped))))
 		artifact := reportArtifact(zipped)
 		artifact.Digest = row.digest
-		read, err := ReadArtifactFile(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", artifact, "report.jsonl", SpecReportLimit)
+		read, err := ReadArtifactFile(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", artifact, "report.jsonl", readLimit)
 		if !errors.Is(err, ErrArtifactDigestMismatch) || read != nil || asked.Load() != row.asked {
 			t.Errorf("digest %q: ReadArtifactFile = %q, %v after %d downloads; want ErrArtifactDigestMismatch after %d", row.digest, read, err, asked.Load(), row.asked)
 		}
@@ -1170,7 +1141,7 @@ func TestReadArtifactFileRefusesAZipOfAnotherShape(t *testing.T) {
 	} {
 		fake := newFakeGitHub(t)
 		serveDownload(t, fake, redirectTo(artifactStorage(t, storing(row.zipped))))
-		read, err := ReadArtifactFile(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", reportArtifact(row.zipped), "report.jsonl", SpecReportLimit)
+		read, err := ReadArtifactFile(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", reportArtifact(row.zipped), "report.jsonl", readLimit)
 		if !errors.Is(err, ErrArtifactShape) || read != nil {
 			t.Errorf("%s: ReadArtifactFile = %q, %v; want ErrArtifactShape", row.name, read, err)
 		}
@@ -1209,7 +1180,7 @@ func TestReadArtifactFileTellsGoneAndRefusedApart(t *testing.T) {
 		asked := serveDownload(t, fake, row.github(t))
 		artifact := reportArtifact(zipped)
 		artifact.Expired = row.expired
-		_, err := ReadArtifactFile(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", artifact, "report.jsonl", SpecReportLimit)
+		_, err := ReadArtifactFile(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", artifact, "report.jsonl", readLimit)
 		kinds := []error{ErrArtifactNotFound, ErrRunRefused, ErrArtifactTooLarge, ErrArtifactDigestMismatch, ErrArtifactShape}
 		if err == nil || strings.Contains(err.Error(), storageSignature) {
 			t.Errorf("%s: err = %v, want an error that names no storage location", row.name, err)

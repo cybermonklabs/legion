@@ -476,8 +476,8 @@ func FuzzAirlock(f *testing.F) {
 // inline rule that binds none, are refused on both sides, since a kind binds its credential to
 // its hosts (theorem T4 of the model). A proxy request for a name of it is still refused as a
 // secret not behind the airlock, on both sides. It needs the model, as
-// TestModelAgreesOnHostShapes does, so scripts/database-skips.sh expects its skip and the
-// formal-models runs it by name.
+// TestModelAgreesOnHostShapes does, so scripts/database-skips.sh expects its skip and
+// :proxyrules_airlock_test, which :formal_model_airlock runs, runs it by name.
 func TestTheModelRefusesAHostlessEntry(t *testing.T) {
 	if modelPath() == "" {
 		t.Skip("AIRLOCK_MODEL names no built airlock-model; lake build in lean/ writes one to " + modelBuildPath)

@@ -215,6 +215,10 @@ func (startup *startupState) startStoreLoops() {
 	// The asks a process older than the withdrawal leaves on an issue it closes or
 	// reopens during a roll are withdrawn or restored every interval after the boot's own pass.
 	go api.RunIssueAskRepair(ctx, appCtx.APIDeps(), issueAskRepairLeases)
+	// The GitHub ids of each project's default repository that has none, which the results route
+	// holds a CI job's GitHub Actions token to and never reads itself: at once, and every
+	// api.DefaultRepositoryIDsFillInterval, in every process.
+	go api.RunDefaultRepositoryIDsFill(ctx, appCtx.APIDeps())
 }
 
 // decisionsStepInterval is the pause startStoreLoops gives the decisions step between ticks:

@@ -1655,6 +1655,10 @@ func cloneActor(src *model.Actor) *model.Actor {
 			run := *src.Credential.CI
 			credential.CI = &run
 		}
+		if src.Credential.Actions != nil {
+			run := *src.Credential.Actions
+			credential.Actions = &run
+		}
 		buf.actor.Credential = &credential
 	}
 	if src.Viewer != nil {

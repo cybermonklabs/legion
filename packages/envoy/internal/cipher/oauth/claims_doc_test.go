@@ -95,7 +95,7 @@ const (
 	claimsGitHubIssuer       = "https://token.actions.example"
 	claimsGitHubAudience     = "https://broker.example/ci"
 	claimsRepository         = "example-org/example-repo"
-	claimsResultsWorkflow    = ".github/workflows/ci-results.yaml"
+	claimsResultsWorkflow    = ".github/workflows/results.yaml"
 	claimsResultsWorkflowRef = "refs/heads/main"
 	claimsResultsCaller      = ".github/workflows/ci.yaml"
 	claimsResultsBranchRef   = "refs/heads/topic"
@@ -203,7 +203,7 @@ func claimsDecider(t *testing.T) (*Provider, []claimsSubject) {
 		},
 	}, {
 		tokenType: oauthwire.SubjectTokenTypeGitHub,
-		session:   github.ResultSession(claimsRepository, claimsResultsWorkflow),
+		session:   oauthwire.ResultSession(claimsRepository, claimsResultsWorkflow),
 		requested: oauthwire.TokenTypeProxyPlaceholder,
 		token: map[string]any{
 			"aud":                claimsGitHubAudience,

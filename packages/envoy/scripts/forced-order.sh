@@ -47,9 +47,11 @@
 # The CI jobs count that timeout in their time budgets. The copies of go.mod and go.sum, or of
 # go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
 # never written. scripts/forced-order.test.sh holds it to these refusals.
-# The log shows Go's verbose output. The script keeps stdout from go test -json in
-# $RUNNER_TEMP/go-test-events/forced-order-*.jsonl where RUNNER_TEMP is set, or in its temporary
-# directory, removed on exit.
+# The log shows Go's verbose output, from the events of go test -json. The script keeps those
+# events in $RUNNER_TEMP/go-test-events/forced-order-*.jsonl where RUNNER_TEMP is set; in a Bazel
+# test's run, which sees no RUNNER_TEMP, in $TEST_UNDECLARED_OUTPUTS_DIR/forced-order-*.jsonl,
+# which the leg's spec report of the target holds (.github/scripts/leg-evidence.sh); or in its
+# temporary directory, removed on exit.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -255,10 +257,22 @@ events_dir="$work"
 if [ -n "${RUNNER_TEMP:-}" ]; then
   events_dir="$RUNNER_TEMP/go-test-events"
   mkdir -p "$events_dir"
+elif [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then
+  events_dir="$TEST_UNDECLARED_OUTPUTS_DIR"
+  mkdir -p "$events_dir"
 fi
-events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX")
+# Under Bazel the file is forced-order-<target>-XXXXXX.jsonl, <target> being TEST_TARGET's label
+# without its repository and with "/" and ":" as ".", so ci-report's line of a test that two files
+# hold names the targets that ran it; outside Bazel it is forced-order-XXXXXX.jsonl.
+target=${TEST_TARGET:-}
+target=${target#"${target%%//*}"}
+target=${target#//}
+target=${target//[\/:]/.}
+events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-${target:+$target-}XXXXXX")
+# No -v: -json already runs the test binary with -test.v=test2json, whose frame marks keep a line a
+# test prints from reading as Go's verdict, and a -v after it would give -test.v=true instead.
 run_forced_order_tests() {
-  "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" -run '^TestForcedOrder' "$@"
+  "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -timeout "${GO_TEST_TIMEOUT:-10m}" -run '^TestForcedOrder' "$@"
 }
 
 # Follow each package's events independently: another package's output may interrupt a line.

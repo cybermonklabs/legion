@@ -116,7 +116,7 @@ func TestFamilyGeneratorFailureMissingShardAndJavaGate(t *testing.T) {
 		{"generator wrote nothing", "exit 0", verdict.NoResult, "missing shard file", true},
 		{"missing hold", "mkdir shards; printf 'module shard_0 {}' > shards/shard_0.qnt", verdict.NoResult, "missing hold definitions: mutex", true},
 		{"committed shard missing", "", verdict.NoResult, "missing shard file", true},
-		{"without Java", "exit 9", verdict.NotRun, "families run with MODELS_JAVA=1 in ci-results.yaml's formal-models job at the depth deep (its daily schedule on main, for each model a check of .dispatch/spec names)", false},
+		{"without Java", "exit 9", verdict.NotRun, "families run only with MODELS_JAVA=1", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, m := searchFixture(t)
