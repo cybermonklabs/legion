@@ -176,9 +176,9 @@ func relaunchesOntoTheCurrentPlugin(c *letGoCell) {
 	c.h.must(StalePlugin{Claim: c.h.token, Trigger: "sweep"})
 }
 
-// stopsForTheOperator is the operator's stop (stop, end, retire), which records what it ended
-// under its own cause (endStopped) and puts the claim where the operator's retry reaches it:
-// retired (RequestAskedRetry's row, askedRetry).
+// stopsForTheOperator is the operator's stop (stop, end, ended), which records what it ended
+// under its own cause (endStopped) and leaves the claim queued, where the operator's retry reaches
+// it (RequestAskedRetry's row, askedRetry).
 func stopsForTheOperator(c *letGoCell) {
 	c.h.t.Helper()
 	c.h.must(RequestStop{Claim: c.h.token, By: AskedByOperator})
@@ -277,7 +277,7 @@ func (row relaunchRecordRow) run(t *testing.T) {
 	c := row.state.setup(t, row.state.kinds...)
 	h := c.h
 	letGo, process, from := h.generation(), h.locator(), len(h.prompts())
-	suspends := len(h.calls("Suspend"))
+	suspends := len(h.calls("Stop"))
 
 	row.kind.drive(c)
 	at := h.clock.Now()
@@ -287,8 +287,8 @@ func (row relaunchRecordRow) run(t *testing.T) {
 		if got := h.claim().Locator; got == nil || *got != process {
 			t.Errorf("the claim records the process %+v, want the one it ran, %+v, kept", got, process)
 		}
-		if got := len(h.calls("Suspend")); got != suspends {
-			t.Errorf("Suspend calls = %d, want %d: nothing stopped the process", got, suspends)
+		if got := len(h.calls("Stop")); got != suspends {
+			t.Errorf("Stop calls = %d, want %d: nothing stopped the process", got, suspends)
 		}
 		h.wantOnlyTheOlderRecord()
 		c.endCompaction(nil)

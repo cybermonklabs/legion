@@ -212,6 +212,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "the recorded transcript's profile and its run of ended launches, which decide Claude Code's fresh session after a profile change and the controller's replacement of a failing session, and no surface"},
 	{Field: "EndedWork", Column: ColumnWithheld,
 		Reason: "what the last let-go of this claim's process ended, which reaches the next process in that agent's own prompt and in an architect's catch-up, and no surface"},
+	{Field: "EndKeptTask", Column: ColumnWithheld,
+		Reason: "whether the last end of this claim's session kept its phase task for the start that brings the claim back, which a restart's rebuild reads to keep or retire that task, and no surface"},
 	{Field: "SessionLost", Column: ColumnWithheld,
 		Reason: "an argument of one spec build, set on the copy handed the builder and never on the claim, so no surface could carry it"},
 }

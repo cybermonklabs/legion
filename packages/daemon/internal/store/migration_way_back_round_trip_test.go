@@ -27,7 +27,7 @@ var sliceRoundTripVersions = []int{
 	ownerStepsVersion, taskHeldVersion, stepRunWaitsVersion, 20261211130303, savedStartPullVersion,
 	idleReleaseRemovedVersion, suspensionRemovedVersion, backstopWakesRemovedVersion,
 	claimSuspensionRemovedVersion, branchStartMarkRemovedVersion, silenceDeadlinesVersion,
-	pauseStopsOfTheControllerVersion, stopRuleMarksRemovedVersion, claimsOverVersion,
+	pauseStopsOfTheControllerVersion, stopRuleMarksRemovedVersion, claimsOverVersion, endKeptTaskVersion,
 }
 
 // deliveryShimRecordVersion is 20261215202014_delivery_shim_record.up.sql, which tests outside its

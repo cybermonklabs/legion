@@ -155,20 +155,21 @@ func TestTheWindowStillHoldsBackTheDaemonsOwnWrites(t *testing.T) {
 }
 
 // Every write path of an end is the asked request's own write, so each lands when the request is
-// made rather than a probe interval later: a stop whose claim holds an older daemon's ask of an
-// update round, which retirePending writes with the ask's delete (RetireDelivery).
+// made rather than a probe interval later: a stop of a claim that holds an older daemon's ask of an
+// update round is the one write of the end (ended), which records the claim queued, still in the
+// round and holding the ask, for the round's end to take back.
 func TestEveryWritePathOfAnEndIsWrittenWhenItsRequestIsAskedInTheWindow(t *testing.T) {
-	t.Run("a stop that retires an update round's ask", func(t *testing.T) {
+	t.Run("a stop of a claim holding an update round's ask", func(t *testing.T) {
 		h := updateHarness(t, PodUpdateContract)
 		h.reach(StateIdle)
 		h.openUpdate(testRound, testReasons)
 		ask := h.unsentAsk(testRound)
 		h.refuseWrites(judgedRefusal())
 		if err := h.handle(operatorStop); err == nil {
-			t.Fatal("the stop whose retirement the server refused answered no error")
+			t.Fatal("the stop whose write the server refused answered no error")
 		}
 		if stored := h.store.load(testToken); stored.State == StateQueued {
-			t.Fatal("the store took the retirement it was set to refuse")
+			t.Fatal("the store took the end it was set to refuse")
 		}
 		h.takeWrites()
 
@@ -176,9 +177,10 @@ func TestEveryWritePathOfAnEndIsWrittenWhenItsRequestIsAskedInTheWindow(t *testi
 			t.Fatalf("the operator's stop asked again in the window answered %v", err)
 		}
 
-		h.wantRow(StateQueued, "the operator's stop asked again after its retirement was refused")
-		if p := h.store.load(testToken).Pending; p != nil && p.ID == ask.ID {
-			t.Fatalf("the store still holds the round's ask %s for the retired claim", ask.ID)
+		h.wantRow(StateQueued, "the operator's stop asked again after its end was refused")
+		if stored := h.store.load(testToken); stored.UpdateRound != testRound || stored.Pending == nil || stored.Pending.ID != ask.ID {
+			t.Fatalf("the store holds round %q and delivery %+v for the stopped claim, want the round %q and its ask %s kept for the round's end",
+				stored.UpdateRound, stored.Pending, testRound, ask.ID)
 		}
 	})
 }

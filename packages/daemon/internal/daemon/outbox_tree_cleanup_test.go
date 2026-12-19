@@ -465,7 +465,7 @@ func TestTheOldTreesStopsReachACarriedRoleItsLingerSuspendMissed(t *testing.T) {
 			machine, _ := sup.Machine(planner)
 			got := machine.Claim()
 			suspends := 0
-			for _, call := range rt.CallsOf("Suspend") {
+			for _, call := range rt.CallsOf("Stop") {
 				if call.Locator.Claim == planner {
 					suspends++
 				}
@@ -624,7 +624,7 @@ func TestALeftTreeStopWaitsForTheMachineOfAStoredClaimInItsTree(t *testing.T) {
 				if got := machine.Claim(); got.Tree != thirdTree || got.State != supervise.StateReady {
 					t.Fatalf("the third-tree planner after the old tree's stop = %+v; want it ready in %s", got, thirdTree)
 				}
-				for _, call := range rt.CallsOf("Suspend") {
+				for _, call := range rt.CallsOf("Stop") {
 					if call.Locator.Claim == planner {
 						t.Fatalf("the old tree's stop suspended the third-tree planner")
 					}

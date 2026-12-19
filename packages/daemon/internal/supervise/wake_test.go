@@ -2078,7 +2078,7 @@ func TestALaunchRefusedAtItsTurnLeavesItsBootingProcessWatched(t *testing.T) {
 	store.failing = false
 	h.advance(deadline)
 
-	h.wantCalls("Suspend", 1)
+	h.wantCalls("Stop", 1)
 	h.wantBudgets(Budgets{LaunchFailures: 1})
 	h.wantStarts(h.token, 2)
 }

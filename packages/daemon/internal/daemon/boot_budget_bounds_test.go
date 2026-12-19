@@ -167,24 +167,24 @@ type runtimeCallEnded struct {
 	err                       error
 }
 
-// heldSuspend is the fake runtime whose every Suspend first waits hold on the call's context, as
-// a Sandbox suspension waits out its pod's termination grace, and then suspends as the fake does.
-// It tells how each call ended on ended, while ended has room, as bootSweepToItsBudget tells of
-// its reconciliation.
-type heldSuspend struct {
+// heldStop is the fake runtime whose every Stop first waits hold on the call's context, as a
+// Sandbox stop waits out its pod's termination grace, and then stops as the fake does. It tells
+// how each call ended on ended, while ended has room, as bootSweepToItsBudget tells of its
+// reconciliation.
+type heldStop struct {
 	*fake.Runtime
 	hold  time.Duration
 	ended chan runtimeCallEnded
 }
 
-func (r *heldSuspend) Suspend(ctx context.Context, loc runtime.Locator) error {
+func (r *heldStop) Stop(ctx context.Context, loc runtime.Locator) error {
 	began := time.Now()
 	deadline, _ := ctx.Deadline()
 	timer := time.NewTimer(r.hold)
 	var err error
 	select {
 	case <-timer.C:
-		err = r.Runtime.Suspend(ctx, loc)
+		err = r.Runtime.Stop(ctx, loc)
 	case <-ctx.Done():
 		timer.Stop()
 		err = ctx.Err()
@@ -463,9 +463,9 @@ func TestBootBudgetAStopDuringAClaimStepEndsTheBootAtOnce(t *testing.T) {
 //
 //   - two failures, at the production scale: the session-conflict loop fails two claims, the stop
 //     of each of whose processes, made once its failure is written, waits 18 s (three fifths of
-//     bootTimeout) in the runtime on its context (heldSuspend), so the two pass 30 s together, each
+//     bootTimeout) in the runtime on its context (heldStop), so the two pass 30 s together, each
 //     inside its own bootCallBound; the second must end more than bootTimeout after the first
-//     began, as heldSuspend times them. TestBootBudgetClaimStepsLongerThanOneBoundTogetherStillStart
+//     began, as heldStop times them. TestBootBudgetClaimStepsLongerThanOneBoundTogetherStillStart
 //     holds the restore's loop at that scale.
 //   - two restore writes, at the seam's scale (bootCall 5 s, hold 3 s): the restore's loop writes
 //     two claims, each held on a row lock of the test's.
@@ -491,7 +491,7 @@ func TestBootBudgetEachCallOfALoopOrAStepHasItsOwnBound(t *testing.T) {
 		hold := bootTimeout * 3 / 5
 		cfg := testConfig(t)
 		takers := seedSessionTakers(t, cfg, "LEGION-901", "LEGION-902")
-		rt := &heldSuspend{Runtime: fake.NewRuntime(), hold: hold, ended: make(chan runtimeCallEnded, 8)}
+		rt := &heldStop{Runtime: fake.NewRuntime(), hold: hold, ended: make(chan runtimeCallEnded, 8)}
 		o := fakeRuntime(rt, &built{})
 		calls := recordBootCalls(&o)
 		cancel, done, logs := runLogging(t, cfg, o)
@@ -663,13 +663,13 @@ func (r *rowRuntime) Release(ctx context.Context, known runtime.Known) error {
 	return r.Runtime.Release(ctx, known)
 }
 
-func (r *rowRuntime) Suspend(ctx context.Context, loc runtime.Locator) error {
-	if r.rowCall("Suspend", loc.Claim) {
-		if err := r.heldCall(ctx, "suspend", loc.Claim); err != nil {
+func (r *rowRuntime) Stop(ctx context.Context, loc runtime.Locator) error {
+	if r.rowCall("Stop", loc.Claim) {
+		if err := r.heldCall(ctx, "stop", loc.Claim); err != nil {
 			return err
 		}
 	}
-	return r.Runtime.Suspend(ctx, loc)
+	return r.Runtime.Stop(ctx, loc)
 }
 
 // rowCall is whether a call of method on token is the row's: the first such call on the row's
@@ -1210,7 +1210,7 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 			cfg := testConfig(t)
 			taker := seedSessionTakers(t, cfg, "LEGION-901")[0]
 			st := openTestStore(t, cfg)
-			rt := newRowRuntime(t, fake.NewRuntime(), "Suspend", taker, nil)
+			rt := newRowRuntime(t, fake.NewRuntime(), "Stop", taker, nil)
 			b := bootRow(t, cfg, fakeRuntime(rt, &built{}), failConflictCall(taker), bound)
 			ended := b.runtimeCallEnd(t, rt, "the stop of the failed "+string(taker))
 			report, told := b.calls.requireBound(t, b.call, b.bound)

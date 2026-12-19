@@ -92,7 +92,7 @@ type pauseRuntime struct {
 	// deleted is every issue whose pod a teardown deleted, in order. The workspace reads a release
 	// asked for are the embedded fake's (WorkspaceWork), which answers no work.
 	deleted []string
-	// stopGates is each claim whose next stop of its process (Suspend) the runtime holds until the
+	// stopGates is each claim whose next stop of its process (Stop) the runtime holds until the
 	// test lets it go on (gateStop).
 	stopGates map[claim.Token]*stopGate
 }
@@ -114,7 +114,7 @@ func newPauseRuntime(clock *waveClock) *pauseRuntime {
 	return rt
 }
 
-// gateStop holds the runtime's next stop of token's process (Suspend) until release is called,
+// gateStop holds the runtime's next stop of token's process (Stop) until release is called,
 // as supervise's gatedRuntime holds one, so the test can keep an end's runtime call running
 // across a moment it chooses: a decision that ends the claim's session holds its machine for as
 // long. It answers a channel closed once that stop has reached the runtime, and the release, which
@@ -130,9 +130,9 @@ func (r *pauseRuntime) gateStop(t *testing.T, token claim.Token) (entered <-chan
 	return gate.entered, release
 }
 
-// Suspend is the embedded fake's stop, held first where the test gated the claim's next stop
+// Stop is the embedded fake's stop, held first where the test gated the claim's next stop
 // (gateStop).
-func (r *pauseRuntime) Suspend(ctx context.Context, loc runtime.Locator) error {
+func (r *pauseRuntime) Stop(ctx context.Context, loc runtime.Locator) error {
 	r.mu.Lock()
 	gate := r.stopGates[loc.Claim]
 	delete(r.stopGates, loc.Claim)
@@ -145,7 +145,7 @@ func (r *pauseRuntime) Suspend(ctx context.Context, loc runtime.Locator) error {
 			return ctx.Err()
 		}
 	}
-	return r.Runtime.Suspend(ctx, loc)
+	return r.Runtime.Stop(ctx, loc)
 }
 
 // Spawn and Resume record the launch once the embedded fake has answered, so the fake's own
@@ -294,7 +294,7 @@ func (r *pauseRuntime) podReads() (deleted, read []string) {
 // suspendedOf is how many times the runtime was asked to stop a process of token.
 func (r *pauseRuntime) suspendedOf(token claim.Token) int {
 	count := 0
-	for _, call := range r.CallsOf("Suspend") {
+	for _, call := range r.CallsOf("Stop") {
 		if call.Locator.Claim == token {
 			count++
 		}

@@ -188,7 +188,7 @@ func (r *conflictNoTakeoverLive) firstReadSendsNothing() {
 		t.Fatalf("the tester is %s before the conflict, want working: the proof turns on a turn that is running", before.State)
 	}
 	r.published(r.key)
-	r.heard, r.refused, r.suspends = r.heardOn(r.key), r.refusalsOn(r.key), len(r.rt.CallsOf("Suspend"))
+	r.heard, r.refused, r.suspends = r.heardOn(r.key), r.refusalsOn(r.key), len(r.rt.CallsOf("Stop"))
 	r.github.conflicts(true)
 	r.publishBasePush()
 	r.note("drove a push onto %s while the tester's turn runs. GitHub answers %s conflicting with %s, which requires a current head",
@@ -355,7 +355,7 @@ func (r *conflictNoTakeoverLive) heldOn(what string) {
 	if held.State != string(supervise.StateWorking) || held.Pending == nil || held.Pending.ID != r.delivery {
 		t.Fatalf("the tester is %s holding %+v after %s, want it still working its delivery %s", held.State, held.Pending, what, r.delivery)
 	}
-	if suspends := len(r.rt.CallsOf("Suspend")); suspends != r.suspends {
+	if suspends := len(r.rt.CallsOf("Stop")); suspends != r.suspends {
 		t.Fatalf("the fake runtime was asked for %d suspensions after %s, want none: no role is stopped by a conflict", suspends-r.suspends, what)
 	}
 	r.note("read back: after %s the tester's claim is still %s on delivery %s, and the fake runtime was asked to suspend nothing", what, held.State, held.Pending.ID)

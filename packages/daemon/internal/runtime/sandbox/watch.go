@@ -245,7 +245,7 @@ func (r *Runtime) logLiveDispatchTokens(live int, moved bool) {
 // supervisor's incarnation fence holds (B3). Gone and
 // NotRecordedProcess are final for an incarnation, so once one is delivered the claim leaves the
 // watch; Alive and Uncertain stay. The recorded incarnation is read again after each evaluation,
-// and a verdict whose locator stopped being the claim's recorded one meanwhile — Suspend, Release,
+// and a verdict whose locator stopped being the claim's recorded one meanwhile — Stop, Release,
 // or a relaunch took it — is dropped. One taken between that read and the send still reaches the
 // consumer; it carries an incarnation the claim no longer holds, which the supervisor's
 // incarnation fence drops (supervise/machine.go, fence). Delivery blocks on the consumer: nothing

@@ -374,7 +374,7 @@ func aRelaunchThatWaitsStopsAtThePark(t *testing.T) {
 	// now is not handed: its relaunch lets it go and waits at the gate behind the first role's
 	// load, and the process is stopped there, before any grant.
 	h.parks(second, RuntimeObservation{Observation: runtime.Observation{Locator: replaced, Kind: runtime.StaleAddress, At: h.clock.Now()}}, 1)
-	if stops := h.calls("Suspend"); len(stops) != 1 || stops[0].Locator != replaced {
+	if stops := h.calls("Stop"); len(stops) != 1 || stops[0].Locator != replaced {
 		t.Fatalf("stops = %+v while the relaunch waits at the gate, want the one stop of the process it let go, %+v", stops, replaced)
 	}
 
@@ -386,7 +386,7 @@ func aRelaunchThatWaitsStopsAtThePark(t *testing.T) {
 	if c := h.claimPromptly(second); c.State != StateQueued || c.Locator != nil {
 		t.Fatalf("the second is %s recording %+v after the end, want it queued with no process", c.State, c.Locator)
 	}
-	if stops := h.calls("Suspend"); len(stops) != 1 || stops[0].Locator != replaced {
+	if stops := h.calls("Stop"); len(stops) != 1 || stops[0].Locator != replaced {
 		t.Fatalf("stops = %+v after the end, want the stop the park made of the process the relaunch let go, %+v, and no other", stops, replaced)
 	}
 	h.wantStarts(second.token, 1)
@@ -408,13 +408,13 @@ func aResumeParkedOverARefusedStop(t *testing.T) {
 	h.mustPostTo(second.m, RequestEnd{Claim: second.token, Reason: "a person stops the role"})
 	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
 	h.wantStarts(first.token, 1)
-	h.rt.FailSuspend(errors.New("the runtime refused the stop"))
+	h.rt.FailStop(errors.New("the runtime refused the stop"))
 
 	if err := h.postPromptly(second, RequestSpawn{Claim: second.token, Exempt: true}); err != nil {
 		t.Fatalf("the operator's resume of the second, whose launch parks over a stop the runtime refused, answered %v, want no failure", err)
 	}
 	h.wantWaitsForPod(second, 1)
-	if stops := h.calls("Suspend"); len(stops) != 2 || stops[1].Locator != ran {
+	if stops := h.calls("Stop"); len(stops) != 2 || stops[1].Locator != ran {
 		t.Fatalf("stops = %+v, want the suspension's and then the park's of the process the launch let go, %+v", stops, ran)
 	}
 	second.m.mu.Lock()
@@ -428,7 +428,7 @@ func aResumeParkedOverARefusedStop(t *testing.T) {
 		t.Fatalf("the lines saying the runtime refused the park's stop = %+v, want one at Warn", lines)
 	}
 
-	h.rt.FailSuspend(nil)
+	h.rt.FailStop(nil)
 	h.loadEnds(first)
 	h.wantGrantedStart(second, 2)
 	h.wantClaimState(second, StateLaunching)

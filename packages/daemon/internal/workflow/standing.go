@@ -150,11 +150,6 @@ func workingCopyName(key, branch string) (string, bool) {
 // (Config.WorkspaceDir), "" where it names none.
 type WorkspaceDir func(key string, repo ghrepo.Repository) string
 
-// workingCopyAt formats the working-copy line for an issue key or task name.
-func workingCopyAt(name string, repo ghrepo.Repository, dir WorkspaceDir) string {
-	return workingCopyLineOf(name, workingCopyWhere(name, repo, dir))
-}
-
 // workingCopyWhere is the directory dir gives the working copy name on repo, or "" without dir.
 func workingCopyWhere(name string, repo ghrepo.Repository, dir WorkspaceDir) string {
 	if dir == nil {
@@ -165,7 +160,7 @@ func workingCopyWhere(name string, repo ghrepo.Repository, dir WorkspaceDir) str
 
 // workingCopyLineOf formats the working copy line for name at directory where, or the branch alone
 // when where is empty: the one writer of the line, for a composing (workingCopyOf, under
-// WorkingCopy and taskWorkingCopy) and for a send (workingCopyAt).
+// WorkingCopy and taskWorkingCopy).
 func workingCopyLineOf(name, where string) string {
 	if where == "" {
 		return workingCopyOpening(name) + "."

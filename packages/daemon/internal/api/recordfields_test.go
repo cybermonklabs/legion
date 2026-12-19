@@ -133,7 +133,7 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 		},
 		BootTokenHash: []byte{0xb0, 0x07}, CapabilityHash: []byte{0xca, 0xfe},
 		UncertainStreak: 1,
-		Compacting:      true, ProcessGone: true, DeathCharged: true,
+		Compacting:      true, ProcessGone: true, DeathCharged: true, EndKeptTask: true,
 		ProcessEnded: supervise.EndedProcess{At: at.Add(-6 * time.Minute), Generation: 5, TurnStart: at.Add(-2 * time.Minute),
 			TurnClosedAt: at.Add(-6 * time.Minute), TurnEndBefore: at.Add(-3 * time.Minute)},
 		StartOwedSince: at.Add(-6 * time.Minute), StartOwedGeneration: 5,

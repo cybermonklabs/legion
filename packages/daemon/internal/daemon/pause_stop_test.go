@@ -301,7 +301,7 @@ func TestTheBootOfAPausedProjectStopsALiveClaimOfAnotherProjectsIssue(t *testing
 	if c := machine.Claim(); c.State != supervise.StateQueued {
 		t.Fatalf("%s is %s after its stop row ran, want it queued for the pause", foreign, c.State)
 	}
-	if got := len(rt.CallsOf("Suspend")); got != 1 {
+	if got := len(rt.CallsOf("Stop")); got != 1 {
 		t.Fatalf("the runtime was asked to stop %d processes, want the one of %s", got, foreign)
 	}
 	var project, end string
@@ -353,8 +353,8 @@ func TestAnOperatorsPauseEndsTheControllersSessionAtItsTurnsEnd(t *testing.T) {
 		if err := runner.execute(r.ctx, row); err == nil || !strings.Contains(err.Error(), "waits for the claim's turn to end") {
 			t.Fatalf("the controller's stop row in its turn = %v, want it to wait for the turn", err)
 		}
-		if c := machine.Claim(); c.State != supervise.StateWorking || len(rt.CallsOf("Suspend")) != 0 {
-			t.Fatalf("during its turn the controller is %s after %d stops, want working with none: a pause cuts no turn", c.State, len(rt.CallsOf("Suspend")))
+		if c := machine.Claim(); c.State != supervise.StateWorking || len(rt.CallsOf("Stop")) != 0 {
+			t.Fatalf("during its turn the controller is %s after %d stops, want working with none: a pause cuts no turn", c.State, len(rt.CallsOf("Stop")))
 		}
 		if err := machine.Handle(r.ctx, supervise.StreamTurnEnd{Claim: controller}); err != nil {
 			t.Fatalf("the controller's turn ends: %v", err)
@@ -362,8 +362,8 @@ func TestAnOperatorsPauseEndsTheControllersSessionAtItsTurnsEnd(t *testing.T) {
 		if err := runner.execute(r.ctx, row); err != nil {
 			t.Fatalf("the controller's stop row after its turn: %v", err)
 		}
-		if c := machine.Claim(); c.State != supervise.StateQueued || c.Session != "ses-controller" || len(rt.CallsOf("Suspend")) != 1 {
-			t.Fatalf("after its turn the controller is %s on %q after %d stops, want queued, its session kept, stopped once", c.State, c.Session, len(rt.CallsOf("Suspend")))
+		if c := machine.Claim(); c.State != supervise.StateQueued || c.Session != "ses-controller" || len(rt.CallsOf("Stop")) != 1 {
+			t.Fatalf("after its turn the controller is %s on %q after %d stops, want queued, its session kept, stopped once", c.State, c.Session, len(rt.CallsOf("Stop")))
 		}
 		var end string
 		if err := r.pool.QueryRow(r.ctx, `select coalesce(ended_as, '') from project_pause_stops where pause_id = $1 and claim = $2`,
@@ -545,7 +545,7 @@ func TestAPauseStopTheResumeOvertakesStopsNothing(t *testing.T) {
 	if c := machine.Claim(); c.State != supervise.StateReady {
 		t.Fatalf("the architect is %s after the stop the resume overtook, want it still ready", c.State)
 	}
-	if got := len(rt.CallsOf("Suspend")); got != 0 {
+	if got := len(rt.CallsOf("Stop")); got != 0 {
 		t.Fatalf("the runtime was asked to stop %d processes, want none", got)
 	}
 	if got := r.stops(held.ID, claim.RoleArchitect); len(got) != 1 || got[0] != (pauseStopRecord{end: store.PauseStopCancelled}) {

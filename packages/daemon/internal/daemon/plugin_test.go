@@ -676,7 +676,7 @@ func TestAStaleRegistrationIsRelaunchedAtOnceChargingNothing(t *testing.T) {
 	})
 	answered := make(chan struct{})
 	var stoppedAfterAnswer atomic.Bool
-	rt.HoldSuspend(func(loc runtime.Locator) {
+	rt.HoldStop(func(loc runtime.Locator) {
 		if loc.Claim != token {
 			return
 		}
@@ -722,14 +722,14 @@ func TestAStaleRegistrationIsRelaunchedAtOnceChargingNothing(t *testing.T) {
 // and one written only once the decision ended never comes while the stop is held.
 const refusalWait = 10 * time.Second
 
-// wantStoppedBeforeResumed fails the test unless rt was asked to Suspend stale before the first
+// wantStoppedBeforeResumed fails the test unless rt was asked to Stop stale before the first
 // Resume of stale's claim: the relaunch of a process that still runs stops it before its start.
 func wantStoppedBeforeResumed(t *testing.T, rt *fake.Runtime, stale runtime.Locator) {
 	t.Helper()
 	stopped, resumed := -1, -1
 	for i, call := range rt.Calls() {
 		switch {
-		case stopped < 0 && call.Method == "Suspend" && call.Locator.Claim == stale.Claim && call.Locator.Incarnation == stale.Incarnation:
+		case stopped < 0 && call.Method == "Stop" && call.Locator.Claim == stale.Claim && call.Locator.Incarnation == stale.Incarnation:
 			stopped = i
 		case resumed < 0 && call.Method == "Resume" && call.Spec.Claim == stale.Claim:
 			resumed = i

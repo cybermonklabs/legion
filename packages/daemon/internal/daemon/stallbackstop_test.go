@@ -987,7 +987,7 @@ func TestTheStallBackstopTellsAStopTheRuntimeWouldNotMake(t *testing.T) {
 	for range rig.sup.deps.Limits.LaunchFailures {
 		rig.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the replacement would not start")})
 	}
-	rig.rt.FailSuspend(errors.New("the pod would not stop"))
+	rig.rt.FailStop(errors.New("the pod would not stop"))
 
 	rig.sweep(claims)
 
@@ -1255,11 +1255,11 @@ func TestTheStallBackstopTellsAReplacementWaitingForItsIssuePod(t *testing.T) {
 		t.Fatalf("the claim is %s with locator %+v, want it launching with no process while its replacement waits at the gate", c.State, c.Locator)
 	}
 	var stopped bool
-	for _, call := range rig.rt.CallsOf("Suspend") {
+	for _, call := range rig.rt.CallsOf("Stop") {
 		stopped = stopped || call.Locator == *stalled.Locator
 	}
 	if !stopped {
-		t.Fatalf("the runtime's stops = %+v, want the stalled process stopped where its replacement parked", rig.rt.CallsOf("Suspend"))
+		t.Fatalf("the runtime's stops = %+v, want the stalled process stopped where its replacement parked", rig.rt.CallsOf("Stop"))
 	}
 	for _, want := range []string{
 		"the daemon ended the implementer's turn and queued the replacement launch at its issue's start gate",

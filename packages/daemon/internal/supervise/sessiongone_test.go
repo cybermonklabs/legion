@@ -302,8 +302,9 @@ func TestARestartedHoldersStopIsNotCutShortByTheEndOfItsDecision(t *testing.T) {
 // An end of a claim's session that ends its process sends the clean stop of its Envoy session, so
 // the listener reads the session gone at once rather than live for the rest of its window, and a
 // message to a released role finds it gone and raises the wake that brings it back. The stop is
-// sent once for each process end: where the runtime's stop has returned (endNow, ended, the root's
-// exit), and over a process a report found gone, once the end's record is written, whatever the
+// sent once for each process end: where the runtime's stop or release has returned (endNow, and a
+// stop, a close and an exit, a worker's as the tree root's, through ended), and over a process a
+// report found gone, once the end's record is written, whatever the
 // runtime answered (endOverADeadProcess). An end that ends no process sends nothing, and neither
 // does a stop the runtime refused over a process that may still run: deleting a running agent's
 // registration would leave it unreachable until its next heartbeat. An end over a process found
@@ -344,14 +345,14 @@ func TestAnEndThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 				// before the moment the listener deletes under.
 				record, toldFirst := h.m.deps.SessionGone, false
 				h.m.deps.SessionGone = func(s string) {
-					if !slices.ContainsFunc(h.calls("Suspend"), func(c fake.Call) bool { return c.Locator == loc }) {
+					if !slices.ContainsFunc(h.calls("Stop"), func(c fake.Call) bool { return c.Locator == loc }) {
 						toldFirst = true
 					}
 					record(s)
 				}
 				h.must(RequestEnd{Claim: h.token, Reason: "the issue left the workflow"})
 				h.wantState(StateQueued)
-				if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != loc {
+				if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != loc {
 					t.Fatalf("the runtime was asked to stop %+v, want the claim's process %+v", suspend.Locator, loc)
 				}
 				if toldFirst {
@@ -407,7 +408,7 @@ func TestAnEndThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 			name: "an end over a process the read found gone, whose stop the runtime refuses",
 			end: func(t *testing.T, h *harness, _ *[]string) {
 				overAProcessTheReadFoundGone(t, h)
-				h.rt.FailSuspend(refused)
+				h.rt.FailStop(refused)
 				h.must(RequestEnd{Claim: h.token, Reason: "a fresh session was asked for"})
 				h.wantState(StateQueued)
 			},
@@ -433,7 +434,7 @@ func TestAnEndThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 			end: func(t *testing.T, h *harness, _ *[]string) {
 				h.reach(StateIdle)
 				loc := h.locator()
-				h.rt.FailSuspend(refused)
+				h.rt.FailStop(refused)
 				if err := h.handle(RequestEnd{Claim: h.token, Reason: "the issue left the workflow"}); !errors.Is(err, refused) {
 					t.Fatalf("the end whose stop the runtime refused = %v, want that refusal", err)
 				}
@@ -449,6 +450,33 @@ func TestAnEndThatEndsAProcessStopsItsSessionOnce(t *testing.T) {
 			end: func(t *testing.T, h *harness, _ *[]string) {
 				h.reach(StateIdle)
 				h.exit()
+				h.wantState(StateQueued)
+			},
+			want: []string{session},
+		},
+		{
+			name: "a worker's own exit",
+			end: func(t *testing.T, h *harness, _ *[]string) {
+				h.reach(StateIdle)
+				h.exit()
+				h.wantState(StateQueued)
+			},
+			want: []string{session},
+		},
+		{
+			name: "the operator's stop of a worker",
+			end: func(t *testing.T, h *harness, _ *[]string) {
+				h.reach(StateIdle)
+				h.must(RequestStop{Claim: h.token, By: AskedByOperator})
+				h.wantState(StateQueued)
+			},
+			want: []string{session},
+		},
+		{
+			name: "the close of an issue",
+			end: func(t *testing.T, h *harness, _ *[]string) {
+				h.reach(StateIdle)
+				h.must(RequestIssueClose{Claim: h.token})
 				h.wantState(StateQueued)
 			},
 			want: []string{session},

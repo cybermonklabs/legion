@@ -489,9 +489,10 @@ func (s *memStore) PutClaim(_ context.Context, c Claim) error {
 		c.ActivityKinds, c.ActivityNextReminderAt = slices.Clone(held.ActivityKinds), held.ActivityNextReminderAt
 	}
 	// So is the message mark the store's own (markMessage), which a write never sets, as the store's
-	// putClaim keeps it.
+	// putClaim keeps it, but for the move into queued from another state, which clears it: the
+	// claim's session ended (store.PutClaim's message_mark_at).
 	c.MessageMarkAt = time.Time{}
-	if stored {
+	if stored && (c.State != StateQueued || held.State == StateQueued) {
 		c.MessageMarkAt = held.MessageMarkAt
 	}
 	s.claims[c.Token] = c
@@ -1519,17 +1520,17 @@ func (g *gatedConn) Prompt(ctx context.Context, deliveryID, message string) (str
 	return g.Conn.Prompt(ctx, deliveryID, message)
 }
 
-// gatedRuntime holds Suspend until the test lets it through.
+// gatedRuntime holds Stop until the test lets it through.
 type gatedRuntime struct {
 	*fake.Runtime
 	entered chan struct{}
 	release chan struct{}
 }
 
-func (g *gatedRuntime) Suspend(ctx context.Context, loc runtime.Locator) error {
+func (g *gatedRuntime) Stop(ctx context.Context, loc runtime.Locator) error {
 	g.entered <- struct{}{}
 	<-g.release
-	return g.Runtime.Suspend(ctx, loc)
+	return g.Runtime.Stop(ctx, loc)
 }
 
 // gatedResume holds Resume until the test lets it through, as a Sandbox relaunch waits on the

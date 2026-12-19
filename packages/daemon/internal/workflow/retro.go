@@ -64,7 +64,7 @@ func LingerEventID(root string, generation uint64) string {
 
 // LingerAfterRetrosEventID is the event id of the hour after the end of a tree's last retro after a
 // close, at ended, coming due (intake.LingerExpired with RetrosEnded): in a tree whose linger still
-// runs, the stop of the root architect a retro's wake brought back (suspendAfterRetros), and in a
+// runs, the stop of the root architect a retro's wake brought back (endArchitectAfterRetros), and in a
 // tree past its linger, the close that tree owes (closeAfterRetros). It is one for each such end,
 // so a tree that a later retro reopened is stopped or closed again by the next end. It is never the
 // linger's own event (LingerEventID): a stop applied while the linger runs leaves the linger's end
@@ -932,7 +932,7 @@ func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root
 // architect's process runs (store.IssueSuspension). That hold ends an hour after this end, and a
 // wake within that hour can bring an architect suspended here back too, so in a tree inside its
 // linger the end, whichever of the two it took, also queues the stop of the root architect for the
-// end of that hour (suspendArchitectAfterRetros). A tree past its linger closes again once the hour
+// end of that hour (endArchitectAfterRetrosLater). A tree past its linger closes again once the hour
 // after its last retro's end has passed (closeTreeAfterRetros). A tree that runs, its root in the
 // workflow and not lingering, gets none of it.
 func (e *Engine) stopTreeAfterRetro(ctx context.Context, tx pgx.Tx, root record.Issue, ended record.RunRetro) error {
@@ -959,7 +959,7 @@ func (e *Engine) stopTreeAfterRetro(ctx context.Context, tx pgx.Tx, root record.
 				return err
 			}
 		}
-		if err := e.suspendArchitectAfterRetros(ctx, tx, root, *ended.EndedAt); err != nil {
+		if err := e.endArchitectAfterRetrosLater(ctx, tx, root, *ended.EndedAt); err != nil {
 			return err
 		}
 	}
@@ -979,17 +979,18 @@ func (e *Engine) suspendRootPod(ctx context.Context, tx pgx.Tx, root record.Issu
 	return e.enqueue(ctx, tx, root.Key, record.IssueSuspend{Tree: root.Tree, Generation: root.Generation, TreeGeneration: root.TreeRun()})
 }
 
-// suspendArchitectAfterRetros leaves the stop of root's architect, in a tree inside its linger, to
+// endArchitectAfterRetrosLater leaves the stop of root's architect, in a tree inside its linger, to
 // the hour after the end of its last open retro after a close, at ended, as the record holds it.
 // For that hour the tree takes a retro's wake (RetroWakeStands), and the root's pod is the
 // architect's (pods.IdleView.RetroHolds): a wake can bring the architect back, and its idle release
 // stops it once its turn ends. After that hour the idle rule keeps the root's pod for the linger's
 // close (LeftPodClose), and an architect whose turn ended after the hour would keep its pod until
 // the linger's end. So the end queues a linger_close row that names it (record.LingerClose with
-// RetrosEnded), due once the hour has passed, which suspends the architect then (suspendAfterRetros).
+// RetrosEnded), due once the hour has passed, which ends the architect's session then
+// (endArchitectAfterRetros).
 // A tree whose linger has already ended is closeTreeAfterRetros's, and a root that left the
 // workflow without a linger has no linger row to run.
-func (e *Engine) suspendArchitectAfterRetros(ctx context.Context, tx pgx.Tx, root record.Issue, ended time.Time) error {
+func (e *Engine) endArchitectAfterRetrosLater(ctx context.Context, tx pgx.Tx, root record.Issue, ended time.Time) error {
 	if !record.Lingering(root, e.now()) {
 		return nil
 	}
@@ -999,8 +1000,8 @@ func (e *Engine) suspendArchitectAfterRetros(ctx context.Context, tx pgx.Tx, roo
 	return e.enqueueAt(ctx, tx, root.Key, record.LingerClose{Generation: root.Generation, RetrosEnded: &ended}, due)
 }
 
-// suspendAfterRetros is the stop of root's architect coming due, in a tree inside its linger, the
-// hour after its last retro after a close ended, at ended (suspendArchitectAfterRetros). P7 holds
+// endArchitectAfterRetros is the stop of root's architect coming due, in a tree inside its
+// linger, the hour after its last retro after a close ended, at ended (endArchitectAfterRetrosLater). P7 holds
 // after that hour as at the end: the architect is suspended for the daemon, its session kept, and
 // the root's pod goes with it where no production check of the root is open (suspendRootPod).
 // Nothing is stopped while a retro of the tree is open again, since its end decides again, nor
@@ -1013,7 +1014,7 @@ func (e *Engine) suspendArchitectAfterRetros(ctx context.Context, tx pgx.Tx, roo
 // nothing to stop, and its pod went with the act that stopped it. A turn that runs another task is
 // not cut either: the daemon's end of a claim in a turn changes nothing and is asked again
 // (supervise.ErrInTurn), and the IssueSuspend waits for the process (store.IssueSuspension).
-func (e *Engine) suspendAfterRetros(ctx context.Context, tx pgx.Tx, root record.Issue, ended time.Time) (intake.Result, error) {
+func (e *Engine) endArchitectAfterRetros(ctx context.Context, tx pgx.Tx, root record.Issue, ended time.Time) (intake.Result, error) {
 	open, err := e.store.OpenRetrosOfTree(ctx, tx, root.Tree)
 	if err != nil || len(open) > 0 {
 		return intake.Result{}, err
@@ -1047,7 +1048,7 @@ func (e *Engine) suspendAfterRetros(ctx context.Context, tx pgx.Tx, root record.
 	if err := e.suspendRootPod(ctx, tx, root); err != nil {
 		return intake.Result{}, err
 	}
-	e.logOnCommit(ctx, "workflow: the hour after the last retro after a close of a lingering tree ended has passed; its root architect is suspended",
+	e.logOnCommit(ctx, "workflow: the hour after the last retro after a close of a lingering tree ended has passed; its root architect's session is ended",
 		"tree", root.Key, "generation", root.Generation, "state", run.Claim.State)
 	return intake.Result{}, nil
 }
@@ -1099,7 +1100,7 @@ func (e *Engine) closeTreeAfterRetros(ctx context.Context, tx pgx.Tx, root recor
 // itself when it ends, and a close queued for an end that a later one followed is left to the
 // later one's, so each end of the tree's last open retro closes the tree once. A close that comes
 // before its hour has passed, as the engine's clock reads it, waits for it. The stop of the root
-// architect that an end inside the linger queued (suspendArchitectAfterRetros) comes here once the
+// architect that an end inside the linger queued (endArchitectAfterRetrosLater) comes here once the
 // linger has ended before that stop's hour did; while the linger's own end has not applied, it
 // changes nothing, since that end closes the whole tree when it does, as closeTreeAfterRetros
 // leaves such a tree to it.

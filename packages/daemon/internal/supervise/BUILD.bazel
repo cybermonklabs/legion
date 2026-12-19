@@ -93,6 +93,7 @@ go_test(
         "delivery_working_copy_test.go",
         "design_news_test.go",
         "displaced_test.go",
+        "end_task_test.go",
         "end_test.go",
         "endedwork_test.go",
         "failurecause_test.go",

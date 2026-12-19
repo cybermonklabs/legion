@@ -571,7 +571,7 @@ func TestARefreshWhoseWakeIsLetGoWithTheClaimsProcessGivesItsCreditBack(t *testi
 
 	h.wantState(StateQueued)
 	h.wantStarts(h.token, 1)
-	h.wantCalls("Suspend", 1)
+	h.wantCalls("Stop", 1)
 	if held := h.m.View().WakeWaiting; held != nil {
 		t.Fatalf("the queued claim names wake %+v, want none: the wake went with the process it was parked over", held)
 	}

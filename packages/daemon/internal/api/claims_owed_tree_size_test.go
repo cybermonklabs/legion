@@ -82,13 +82,16 @@ type owedChain struct {
 	planner   liveClaim
 }
 
-// seedOwedChain records a chain of size issues numbered from LEGION-<first>, its root, with a
-// failed architect on each issue below the root, in one transaction, and launches the root's
+// seedOwedChain records a chain of size issues numbered from LEGION-<first>, its root, in one
+// transaction, then a failed architect on each issue below the root, and launches the root's
 // architect and the bottom issue's planner.
 func seedOwedChain(t *testing.T, h *harness, first, size int) owedChain {
 	t.Helper()
+	ctx := context.Background()
 	root, bottom := fmt.Sprintf("LEGION-%d", first), fmt.Sprintf("LEGION-%d", first+size-1)
-	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	var failed []supervise.Claim
+	err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		failed = failed[:0]
 		var parent *string
 		for n := first; n < first+size; n++ {
 			key := fmt.Sprintf("LEGION-%d", n)
@@ -105,11 +108,9 @@ func seedOwedChain(t *testing.T, h *harness, first, size int) owedChain {
 				if err != nil {
 					return err
 				}
-				if err := h.store.PutClaimTx(ctx, tx, supervise.Claim{
+				failed = append(failed, supervise.Claim{
 					Token: token, Project: testProject, Tree: root, Issue: key, Role: claim.RoleArchitect, State: supervise.StateFailed,
-				}); err != nil {
-					return err
-				}
+				})
 			}
 			parent = &key
 		}
@@ -117,6 +118,11 @@ func seedOwedChain(t *testing.T, h *harness, first, size int) owedChain {
 	})
 	if err != nil {
 		t.Fatalf("seed a chain of %d issues from %s: %v", size, root, err)
+	}
+	for _, c := range failed {
+		if err := h.store.PutClaim(ctx, c); err != nil {
+			t.Fatalf("write the failed architect of %s: %v", c.Issue, err)
+		}
 	}
 	return owedChain{
 		size:      size,

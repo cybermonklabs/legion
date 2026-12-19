@@ -103,7 +103,7 @@ func forgotten(c supervise.Claim) supervise.Claim {
 // own transaction, one claim_release row keyed by the claim's issue whose payload names the left
 // session, and once that transaction commits the store tells the issue (ReleaseLeftSessionClaims),
 // where the daemon wakes the issue's claim lane. Every claim write goes through putClaim, so each
-// of PutClaim, PutClaimAndDelivery, RetireDelivery, ReleaseHolds, AdmitClaim, PutClaimTx and
+// of PutClaim, PutClaimAndDelivery, RetireDelivery, ReleaseHolds, AdmitClaim and
 // PutClaimAndDeliveryTx queues it for a write that moves the session — a fresh session that clears
 // it, as forgetStored does, and a new session registered over it — and none for a write that does
 // not: a first registration that fills an empty session, the same session written again, a pause's
@@ -139,12 +139,6 @@ func TestEveryClaimWriteThatLeavesASessionBehindQueuesItsRelease(t *testing.T) {
 			return func() error {
 				_, err := s.ReleaseHolds(ctx, c, holds)
 				return err
-			}
-		}
-		// The pause's stop writes in a transaction of the caller's, which the wake waits on.
-		putTx := func(c supervise.Claim) func() error {
-			return func() error {
-				return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error { return s.PutClaimTx(ctx, tx, c) })
 			}
 		}
 		deliveredTx := func(c supervise.Claim, d supervise.Delivery) func() error {
@@ -186,9 +180,7 @@ func TestEveryClaimWriteThatLeavesASessionBehindQueuesItsRelease(t *testing.T) {
 			{"AdmitClaim that launches the claim again over the session it kept", admit(holderClaim(supervise.StateLaunching, "ses-6")), ""},
 			{"AdmitClaim that launches the claim in a fresh session", admit(forgotten(holderClaim(supervise.StateLaunching, "ses-6"))), "ses-6"},
 			{"PutClaim of the fresh session's registration", put(holderClaim(supervise.StateRegistered, "ses-7")), ""},
-			{"PutClaimTx of a pause's stop, which keeps the session", putTx(holderClaim(supervise.StateQueued, "ses-7")), ""},
-			{"PutClaimTx of a fresh session", putTx(forgotten(holderClaim(supervise.StateQueued, "ses-7"))), "ses-7"},
-			{"PutClaim of the registration after it", put(holderClaim(supervise.StateRegistered, "ses-8")), ""},
+			{"PutClaim of a new session registered over the fresh session's registration", put(holderClaim(supervise.StateRegistered, "ses-8")), "ses-7"},
 			{"PutClaimAndDeliveryTx of a pause's stop with its task, which keeps the session",
 				deliveredTx(holderClaim(supervise.StateQueued, "ses-8"), task("delivery-3")), ""},
 			{"PutClaimAndDeliveryTx of a fresh session written with its task",
@@ -317,7 +309,7 @@ func TestEveryClaimWriteThatLeavesASessionBehindQueuesItsRelease(t *testing.T) {
 		}
 		rolledBack := errors.New("the caller's transaction fails after the claim write")
 		err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-			if err := s.PutClaimTx(ctx, tx, forgotten(holderClaim(supervise.StateQueued, "ses-1"))); err != nil {
+			if err := s.putClaim(ctx, tx, forgotten(holderClaim(supervise.StateQueued, "ses-1"))); err != nil {
 				return err
 			}
 			return rolledBack

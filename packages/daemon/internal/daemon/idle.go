@@ -656,7 +656,7 @@ func leftPodStopRows(view pods.IdleView, decision workflow.IdleDecision, now, tu
 	for _, c := range decision.Claims {
 		named, err := record.SuperviseClaimNamed(view.Project, view.Issue, c.Role, c.Token)
 		if err != nil {
-			return store.IdleReleaseMark{}, fmt.Errorf("name the claim %s's close suspends for its %s: %w", view.Issue, c.Role, err)
+			return store.IdleReleaseMark{}, fmt.Errorf("name the claim whose session %s's close ends for its %s: %w", view.Issue, c.Role, err)
 		}
 		if err := rows.add(record.SuperviseRequest{Op: "end_session", Tree: view.Tree, Role: c.Role, Claim: named,
 			Generation: view.Generation, Reason: reason, TurnStart: fence}, false); err != nil {

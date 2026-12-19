@@ -58,7 +58,7 @@ func TestAStartOfAnAgentWhosePodLacksItsSlotWaits(t *testing.T) {
 	if _, found := sup.Machine(second); found {
 		t.Errorf("the start made the claim %s, want none while it waits", second)
 	}
-	if spawns, resumes, suspends := rt.CallsOf("Spawn"), rt.CallsOf("Resume"), rt.CallsOf("Suspend"); len(spawns) != 1 || len(resumes)+len(suspends) > 0 {
+	if spawns, resumes, suspends := rt.CallsOf("Spawn"), rt.CallsOf("Resume"), rt.CallsOf("Stop"); len(spawns) != 1 || len(resumes)+len(suspends) > 0 {
 		t.Errorf("the runtime was asked %d spawns, %d resumes and %d suspends, want the implementer's one spawn alone", len(spawns), len(resumes), len(suspends))
 	}
 	if _, found := sup.Machine(implementer); !found {
@@ -121,7 +121,7 @@ func TestASuperviseRowNamingAClaimOfAnotherProjectIsRefused(t *testing.T) {
 			if _, found := sup.Machine(foreign); found {
 				t.Errorf("%s made the claim %s, want none", tc.name, foreign)
 			}
-			if spawns, suspends := rt.CallsOf("Spawn"), rt.CallsOf("Suspend"); len(spawns) > 0 || len(suspends) > 0 {
+			if spawns, suspends := rt.CallsOf("Spawn"), rt.CallsOf("Stop"); len(spawns) > 0 || len(suspends) > 0 {
 				t.Errorf("the runtime was asked %d spawns and %d suspends, want none", len(spawns), len(suspends))
 			}
 			if tc.linger {

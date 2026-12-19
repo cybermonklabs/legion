@@ -69,15 +69,15 @@ func (a afterRecord) empty() bool {
 }
 
 // processStop is one process a decision ended, as its record leaves it to the acts that follow
-// (afterRecord.stops): a suspension's Runtime.Suspend of loc, or a retirement's Runtime.Release of
-// the claim and loc, made once the record is written, best effort (stopRecorded) — or, where made
-// is set, a process whose clean stop waits for no stop of the runtime's, which leaves only that
-// clean stop to follow the record: one the decision itself stopped before the record (endNow),
+// (afterRecord.stops): a Runtime.Stop of loc, or an exit's Runtime.Release of the claim and loc
+// (release), made once the record is written, best effort (stopRecorded) — or, where made is set, a
+// process whose clean stop waits for no act of the runtime's, which leaves only that clean stop to
+// follow the record: one the decision itself stopped or released before the record (endNow, end),
 // and one a report found gone, whose clean stop goes ahead of the runtime's stop the same acts
 // make next and whatever that stop answers (endOverADeadProcess). session and sessionFile name
 // the Envoy session whose clean stop is sent once the record is written and, where made is not
-// set, the runtime has made a suspension's stop (sessionGone), "" for a stop that sends none: a
-// failure's, a retirement's, and one whose decision sends the clean stop itself (stopSent).
+// set, the runtime's stop or release has returned (sessionGone), "" for a stop that sends none: a
+// failure's, and one whose decision sends the clean stop itself (stopSent).
 type processStop struct {
 	// loc is the process; nil only for a release of a claim that records none, which ends the
 	// claim at the runtime all the same (Runtime.Release).
@@ -214,7 +214,7 @@ func (m *Machine) makeStop(ctx context.Context, s processStop) error {
 	if s.release {
 		err = m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: cloneLocator(s.loc)})
 	} else {
-		err = m.deps.Runtime.Suspend(ctx, *s.loc)
+		err = m.deps.Runtime.Stop(ctx, *s.loc)
 	}
 	if err != nil {
 		return err

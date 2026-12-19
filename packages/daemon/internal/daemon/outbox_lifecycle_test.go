@@ -228,7 +228,7 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 		t.Helper()
 		for _, call := range rt.Calls() {
 			switch {
-			case call.Method == "Suspend" && call.Locator.Claim == planner:
+			case call.Method == "Stop" && call.Locator.Claim == planner:
 				suspends++
 			case call.Method == "Release" && call.Locator.Claim == planner:
 				releases++
@@ -392,22 +392,22 @@ func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the close's end_session rows: %v", err)
 	}
-	if rows, attempts := suspendRow(); machine.Claim().State != supervise.StateWorking || rows != 1 || attempts != 1 || len(rt.CallsOf("Suspend")) != 0 {
+	if rows, attempts := suspendRow(); machine.Claim().State != supervise.StateWorking || rows != 1 || attempts != 1 || len(rt.CallsOf("Stop")) != 0 {
 		t.Fatalf("while its turn runs the planner is %s with %d end_session rows run %d times and %d stops, want working, the row run once and waiting, none",
-			machine.Claim().State, rows, attempts, len(rt.CallsOf("Suspend")))
+			machine.Claim().State, rows, attempts, len(rt.CallsOf("Stop")))
 	}
 
 	endTurn(ctx, t, machine, planner)
-	if got := machine.Claim(); got.State == supervise.StateQueued || len(rt.CallsOf("Suspend")) != 0 {
-		t.Fatalf("at its turn's end the planner is %s with %d stops, want its session not yet ended: no end is held for the turn", got.State, len(rt.CallsOf("Suspend")))
+	if got := machine.Claim(); got.State == supervise.StateQueued || len(rt.CallsOf("Stop")) != 0 {
+		t.Fatalf("at its turn's end the planner is %s with %d stops, want its session not yet ended: no end is held for the turn", got.State, len(rt.CallsOf("Stop")))
 	}
 	clock = clock.Add(time.Hour)
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the waiting end_session: %v", err)
 	}
 	machine.Wait()
-	if got := machine.Claim(); got.State != supervise.StateQueued || got.Session != "ses-plan" || got.SessionFile != "/tmp/plan.jsonl" || len(rt.CallsOf("Suspend")) != 1 {
-		t.Fatalf("after the row's retry the planner is %s on %q with %d stops, want its session ended once and kept", got.State, got.Session, len(rt.CallsOf("Suspend")))
+	if got := machine.Claim(); got.State != supervise.StateQueued || got.Session != "ses-plan" || got.SessionFile != "/tmp/plan.jsonl" || len(rt.CallsOf("Stop")) != 1 {
+		t.Fatalf("after the row's retry the planner is %s on %q with %d stops, want its session ended once and kept", got.State, got.Session, len(rt.CallsOf("Stop")))
 	}
 	if rows, _ := suspendRow(); rows != 0 {
 		t.Fatalf("after the retry the planner's end_session rows left = %d, want the row finished", rows)
@@ -526,7 +526,7 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 	if moveBackTasks() != 1 {
 		t.Fatalf("the implementer was handed %d tasks of the move back, want the one the start delivered", moveBackTasks())
 	}
-	for _, method := range []string{"Suspend", "Release"} {
+	for _, method := range []string{"Stop", "Release"} {
 		for _, call := range rt.CallsOf(method) {
 			if call.Locator.Claim == before.Token {
 				t.Fatalf("the runtime was asked to %s the tester: %+v", method, call)
@@ -898,7 +898,7 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 	}
 
 	// It asks to go back to implementing while the runtime cannot stop its pane.
-	rt.FailSuspend(errors.New("the pane did not stop"))
+	rt.FailStop(errors.New("the pane did not stop"))
 	if _, err := intake.ApplyFact(ctx, pool, "api", "retro-back", intake.BackwardMove{Issue: issue.Key, Requester: claim.RoleImplementer, To: phase.Implementing, Reason: "rework"}, engine); err != nil {
 		t.Fatalf("move back to implementing: %v", err)
 	}
@@ -915,7 +915,7 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 	run()
 
 	// The runtime recovers, and every row runs to its end.
-	rt.FailSuspend(nil)
+	rt.FailStop(nil)
 	run()
 	if state := machine.Claim().State; state == supervise.StateLaunching {
 		boot()
@@ -972,7 +972,7 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 
 	// The re-entry's stop, refused by the runtime for as long as it likes, and then the start of
 	// the run that replaces it.
-	rt.FailSuspend(errors.New("the pane will not stop"))
+	rt.FailStop(errors.New("the pane will not stop"))
 	stop := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "end_session", Tree: issue.Tree, Role: claim.RolePlanner, Generation: 2}, now)
 	stop.ID = 41
 	if err := runner.execute(ctx, stop); err == nil {
@@ -985,7 +985,7 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 	}
 
 	// The runtime recovers and the stop is retried. It is the old run's, and the old run is over.
-	rt.FailSuspend(nil)
+	rt.FailStop(nil)
 	if err := runner.execute(ctx, stop); err != nil {
 		t.Fatalf("the retried stop = %v, want it finished as superseded", err)
 	}
@@ -996,8 +996,8 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 	if p := machine.Claim().Pending; p == nil || p.Task != "plan it again" {
 		t.Fatalf("pending after the retried stop = %+v, want the new run's task kept", p)
 	}
-	if suspends := len(rt.CallsOf("Suspend")); suspends != 1 {
-		t.Errorf("Suspend calls = %d, want the one refused attempt", suspends)
+	if suspends := len(rt.CallsOf("Stop")); suspends != 1 {
+		t.Errorf("Stop calls = %d, want the one refused attempt", suspends)
 	}
 
 	// The process that survived is the one launched before the re-entry, and it is now serving the

@@ -290,7 +290,7 @@ func TestABootIntervalWithALiveProcessChangesNothing(t *testing.T) {
 			h.wantCalls("Probe", 2)
 			h.wantState(state)
 			h.wantBudgets(Budgets{})
-			h.wantCalls("Suspend", 0)
+			h.wantCalls("Stop", 0)
 		})
 	}
 }
@@ -305,7 +305,7 @@ func TestABootIntervalWithADeadProcessCountsOneLaunchFailure(t *testing.T) {
 
 	h.wantBudgets(Budgets{LaunchFailures: 1})
 	h.wantCalls("Spawn", 2)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantState(StateLaunching)
 	if h.generation() != 2 {
 		t.Errorf("generation %d, want the relaunch's 2", h.generation())
@@ -457,7 +457,7 @@ func TestAnEndKeepsTheSessionAndDropsTheLocator(t *testing.T) {
 			if lines := h.logs.lines(`msg="supervise: ending the claim's session"`, "claim="+string(testToken), `reason="LEGION-208 left implementing"`); len(lines) != 1 {
 				t.Errorf("end lines %q, want one naming the claim and the reason", lines)
 			}
-			if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != loc {
+			if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != loc {
 				t.Errorf("suspended %+v, want %+v", suspend.Locator, loc)
 			}
 			h.wantState(StateQueued)
@@ -480,7 +480,7 @@ func TestAnEndThatFailsChangesNothing(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateIdle)
 	loc := h.locator()
-	h.rt.FailSuspend(errBoom)
+	h.rt.FailStop(errBoom)
 
 	if err := h.handle(RequestEnd{Claim: testToken}); !errors.Is(err, errBoom) {
 		t.Fatalf("end returned %v, want the runtime's error", err)
@@ -499,7 +499,7 @@ func TestEndingAnEndedClaimIsANoOp(t *testing.T) {
 	h := newHarness(t)
 	h.ended()
 	h.must(RequestEnd{Claim: testToken})
-	h.wantCalls("Suspend", 1)
+	h.wantCalls("Stop", 1)
 }
 
 func TestAStartRelaunchesTheSameSessionAfterTheEndedIncarnation(t *testing.T) {
@@ -657,7 +657,7 @@ func TestAWorkerClaimsExitReleasesItAndRecordsWhy(t *testing.T) {
 			h.must(RequestExit{Claim: testToken, Generation: 1, Session: session, Reason: "phase complete"})
 
 			wantReleasedAt(t, h, testToken, loc)
-			h.wantCalls("Suspend", 0)
+			h.wantCalls("Stop", 0)
 			h.wantState(StateQueued)
 			if h.claim().Locator != nil {
 				t.Error("a retired claim kept its locator")
@@ -839,7 +839,7 @@ func TestAstraSuspensionNotYetComplete(t *testing.T) {
 	h.must(RequestSpawn{Claim: testToken})
 
 	methods := h.rt.Methods()
-	if slices.Index(methods, "Resume") < slices.Index(methods, "Suspend") {
+	if slices.Index(methods, "Resume") < slices.Index(methods, "Stop") {
 		t.Fatalf("runtime calls %v: the resume overlapped the suspension", methods)
 	}
 	if resume := h.wantCalls("Resume", 1)[0]; resume.Previous == nil || *resume.Previous != suspending {

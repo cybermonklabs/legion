@@ -99,7 +99,7 @@ func TestReadProcessAnswersEachVerdictAndRecordsProcessGone(t *testing.T) {
 			}
 			h.wantCalls("Spawn", 1)
 			h.wantCalls("Resume", 0)
-			h.wantCalls("Suspend", 0)
+			h.wantCalls("Stop", 0)
 		})
 	}
 }
@@ -250,7 +250,7 @@ func TestAnEndOverADeadProcessLandsWhereItArrives(t *testing.T) {
 	if c.Locator != nil {
 		t.Fatalf("the ended claim is %+v, want its process let go", c)
 	}
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != dead {
+	if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != dead {
 		t.Errorf("the runtime was asked to stop %+v, want the dead process the claim recorded, %+v", suspend.Locator, dead)
 	}
 	if p := h.pending(); p.ID != held || !p.ConfirmedAt.IsZero() || !p.Interrupted {
@@ -291,7 +291,7 @@ func TestAnEndOverADeadProcessAfterARestartLandsOnceTheReadFindsItGone(t *testin
 	if c := h.claim(); c.Locator != nil {
 		t.Fatalf("the ended claim is %+v, want its process let go", c)
 	}
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != dead {
+	if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != dead {
 		t.Errorf("the runtime was asked to stop %+v, want the dead process the claim recorded, %+v", suspend.Locator, dead)
 	}
 	if p := h.pending(); !p.ConfirmedAt.IsZero() || !p.Interrupted {
@@ -469,7 +469,7 @@ func TestAnEndOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *testing
 				t.Errorf("stopped sessions %v after the failed take-back, want none: nothing was stopped", *stopped)
 			}
 			h.wantState(StateWorking)
-			h.wantCalls("Suspend", 0)
+			h.wantCalls("Stop", 0)
 			if p := h.pending(); p.ID != held.ID || p.ConfirmedAt.IsZero() || p.Interrupted {
 				t.Errorf("the claim holds %+v, want the dead turn's task as it stood, %+v", p, held)
 			}
@@ -538,7 +538,7 @@ func TestAnEndOfALiveTurnChangesNothingWhereADeadProcessWouldLandIt(t *testing.T
 		t.Fatalf("the end of a claim in a turn returned %v, want ErrInTurn", err)
 	}
 	h.wantState(StateWorking)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 
 	var refused *RefusedError
 	err := h.handle(RequestFreshSession{Claim: testToken, By: AskedByOperator})
@@ -547,7 +547,7 @@ func TestAnEndOfALiveTurnChangesNothingWhereADeadProcessWouldLandIt(t *testing.T
 		t.Fatalf("the fresh session of a claim in a turn returned %v, want a refusal naming %s", err, StateWorking)
 	}
 	h.wantState(StateWorking)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	if got := h.claim(); got.Session != session || got.Abandoned.Session != "" {
 		t.Fatalf("the refused claim holds session %q, abandoned %+v; want its session kept and nothing left behind", got.Session, got.Abandoned)
 	}
@@ -579,7 +579,7 @@ func TestAnEndOfACompactionOrAParkedLaunchOverADeadProcessChangesNothing(t *test
 			t.Fatalf("the end of a claim in a compaction returned %v, want ErrInTurn", err)
 		}
 		h.wantState(StateWorking)
-		h.wantCalls("Suspend", 0)
+		h.wantCalls("Stop", 0)
 		if c := h.claim(); !c.Compacting {
 			t.Fatalf("the claim is %+v, want its compaction still in flight", c)
 		}
@@ -597,7 +597,7 @@ func TestAnEndOfACompactionOrAParkedLaunchOverADeadProcessChangesNothing(t *test
 			t.Fatalf("the end of a claim whose launch waits over its process returned %v, want ErrInTurn", err)
 		}
 		h.wantState(StateWorking)
-		h.wantCalls("Suspend", 0)
+		h.wantCalls("Stop", 0)
 		if c := h.claim(); c.Locator == nil || *c.Locator != dead {
 			t.Fatalf("the claim is %+v, want the dead process the park kept, %+v", c, dead)
 		}

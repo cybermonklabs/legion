@@ -103,7 +103,7 @@ func TestARelaunchRecordsAPromptRetirement(t *testing.T) {
 
 	h.advance(testRPC)
 
-	h.wantCalls("Suspend", 1)
+	h.wantCalls("Stop", 1)
 	h.wantCalls("Resume", 1)
 	h.wantState(StateLaunching)
 	h.wantEnded(EndedWork{At: at, Cause: endRetired, Generation: retired,
@@ -295,7 +295,7 @@ func TestARelaunchRecordsTheRegistrationDeadline(t *testing.T) {
 
 	h.advance(deadline)
 
-	h.wantCalls("Suspend", 1)
+	h.wantCalls("Stop", 1)
 	h.wantState(StateLaunching)
 	cause := "its agent registered and never said it was ready, so the daemon retired it"
 	h.wantEnded(EndedWork{At: at, Cause: cause, Generation: retired,

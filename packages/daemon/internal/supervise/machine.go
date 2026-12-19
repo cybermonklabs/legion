@@ -168,6 +168,13 @@ type Claim struct {
 	// let-go replaces it — as the union of the two while it is still untold (joined). A claim
 	// whose let-gos ended nothing worth telling records none, but in the cases EndedWork lists.
 	EndedWork EndedWork
+	// EndKeptTask is whether the last end of the claim's session left its phase task to the start
+	// that brings the claim back (ended, endKeepsTask): a worker's stop and exit and every close do,
+	// and a tree root's stop and exit and every end the daemon makes on its own retire the task
+	// (Machine.endRetires). A build from the store reads it (endRetiresOf), so a restart
+	// between the end and the claim's next start keeps or retires the task as the end did. Each end
+	// of the session writes it, and the store holds it (claims.end_kept_task).
+	EndKeptTask bool
 	// ServingGeneration is the issue generation of the last confirmed delivery this claim retired:
 	// the run it goes on working until another delivery of a run replaces it. It is the second of
 	// the three sources ServingRun reads (serving): the pending delivery whose turn is running,
@@ -582,7 +589,8 @@ type Claim struct {
 	PodReplacement PodReplacementHold `json:"-"`
 	// MessageMarkAt is the moment a wake for a waiting Envoy message marked the claim, and the
 	// zero time for none. The store holds it (claims.message_mark_at) and no write of this
-	// package's reaches it there but the clear of a retirement: the daemon stores the mark in the
+	// package's reaches it there: the store's write of the move into queued from another state
+	// clears it, which an end of the session clears in memory too (ended). The daemon stores the mark in the
 	// transaction of the listener's report, or before it runs a start row whose wake carried a
 	// message, and then tells this machine (MessageMarked), which reads the mark the store holds
 	// then (markMessage), so the copy here is the store's, or the event's mark where that read
@@ -2724,11 +2732,12 @@ func (m *Machine) build(c Claim, event string) {
 
 // endRetiresOf is the phase task an end left owed for retirement on a claim built from the store
 // (Machine.endRetires): a claim whose session an end let go — queued after a launch, with no
-// process — still holding a task of a phase. The end's own decision retires it at once (settle);
-// one whose retirement failed, then a restart, finds it here, so the next decision retires it
-// before anything else, as the end would have. "" for every other claim.
+// process — still holding a task of a phase, where that end did not keep the task for the retry
+// (Claim.EndKeptTask, a stop's). The end's own decision retires it at once (settle); one whose
+// retirement failed, then a restart, finds it here, so the next decision retires it before
+// anything else, as the end would have. "" for every other claim.
 func endRetiresOf(c Claim) string {
-	if p := c.Pending; p != nil && p.Phase != "" && c.State == StateQueued && c.Launched() && c.Locator == nil {
+	if p := c.Pending; p != nil && p.Phase != "" && c.State == StateQueued && c.Launched() && c.Locator == nil && !c.EndKeptTask {
 		return p.ID
 	}
 	return ""
@@ -2761,10 +2770,9 @@ func endRetiresOf(c Claim) string {
 //
 // No decision waits for another role's session load in the claim's issue pod: a launch the pod's
 // start gate cannot grant at once parks on the machine as a wake that carries its podHold and its
-// decision ends (askPod, wake.park), so a suspension, a retirement and every read of the claim
+// decision ends (askPod, wake.park), so an end of the session and every read of the claim
 // find the lock free, and the row each of them runs drops that wake, and the end of its decision
-// takes the start out of the gate and names that row's end: a suspension's or a retirement's
-// (endPodPark, dispatch://INFRA-5297).
+// takes the start out of the gate and names that row's end (endPodPark, dispatch://INFRA-5297).
 //
 // Handle gives ev through the store's rule first; the comment that opens handle's body says why.
 func (m *Machine) Handle(ctx context.Context, ev Event) error {
@@ -3170,11 +3178,11 @@ const (
 	UpdateAskAlreadyDelivered
 	// UpdateAskOutOfRound is an ask of a round the claim is not in: nothing is published.
 	UpdateAskOutOfRound
-	// UpdateAskSuspended is an ask of a claim R1 passes over, one the daemon suspended
+	// UpdateAskSessionEnded is an ask of a claim R1 passes over, one whose session ended
 	// (Claim.PassedOverByRound): nothing is published and nothing is marked. The sweep asks no
-	// suspended claim (internal/daemon's askRound asks a claim only once its agent is ready), so
-	// the row was enqueued before the suspension.
-	UpdateAskSuspended
+	// claim whose session ended (internal/daemon's askRound asks a claim only once its agent is
+	// ready), so the row was enqueued before the end of the session.
+	UpdateAskSessionEnded
 	// UpdateAskAnswered is an ask of a round the claim has already answered (UpdateSignalledAt):
 	// nothing is published and nothing is marked. The sweep reads the claims before the ask is
 	// published, so a role that answers in between was read as unanswered; under the claim's own
@@ -3212,10 +3220,11 @@ const (
 //     round (UpdateSignalledAt) is published nothing, and the call answers UpdateAskAnswered: the
 //     sweep reads the claims before the row runs, so a role can answer in between, and its agent
 //     is not asked what it has done. That check comes before the next one, so a claim that
-//     answered and was then suspended answers UpdateAskAnswered too. A claim the daemon suspended
-//     (PassedOverByRound) is published nothing either, and the call answers UpdateAskSuspended:
-//     the round does not ask such a claim (dispatch://INFRA-4109 R1). The sweep can enqueue a
-//     row before the suspension and the row can run after it. Its publish would then go to a role
+//     answered and whose session then ended answers UpdateAskAnswered too. A claim whose session
+//     ended (PassedOverByRound) is published nothing either, and the call answers
+//     UpdateAskSessionEnded: the round does not ask such a claim (dispatch://INFRA-4109 R1). The
+//     sweep can enqueue a row before the end of the session and the row can run after it. Its
+//     publish would then go to a role
 //     with no holder, and the Envoy listener raises a role wake for such a publish
 //     (packages/envoy/cmd/listener/confirmed.go, roleSend.noHolder).
 //  3. The publish runs under the lock, so nothing else of this claim reads or writes the mark
@@ -3277,7 +3286,7 @@ func (m *Machine) PublishUpdateAsk(ctx context.Context, round string, publish fu
 	case m.claim.UpdateSignalledAt != nil:
 		return UpdateAskAnswered, nil
 	case m.claim.PassedOverByRound():
-		return UpdateAskSuspended, nil
+		return UpdateAskSessionEnded, nil
 	}
 	delivered, err := publish(ctx)
 	if err != nil {
@@ -4646,7 +4655,7 @@ func (m *Machine) startLeft(ctx context.Context, err error) error {
 	m.log.Info("supervise: the launch this start waited for is of work its issue has left; ending the claim's session with no process started", "error", err)
 	m.claim.Start = StartWork{}
 	m.claim.endSignOffMark()
-	return errors.Join(err, m.ended(ctx, endEnded, stopOwed))
+	return errors.Join(err, m.ended(ctx, daemonEnd, stopOwed))
 }
 
 // launchNow is launchAfter past its lifecycle check and its wake gate: the launch itself, and the
@@ -5953,7 +5962,7 @@ func (m *Machine) spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Lo
 // (stopLetGo) — and before the start of a launch whose let-go left that process running
 // (launchTry.stopFirst): the claim no longer records it, so nothing else ends it.
 // Machine owns it whichever step failed (persisting the launch, building its spec, Spawn, Resume);
-// a runtime stops only a process it started itself (runtime.Runtime's Spawn and Resume). Suspend
+// a runtime stops only a process it started itself (runtime.Runtime's Spawn and Resume). Stop
 // stops that one process alone, and does nothing for one already gone or replaced; previous is
 // kept, for the next launch to wait out.
 //
@@ -5972,7 +5981,7 @@ func (m *Machine) stopPrevious(ctx context.Context) error {
 	if m.previous == nil {
 		return nil
 	}
-	if err := m.deps.Runtime.Suspend(ctx, *m.previous); err != nil {
+	if err := m.deps.Runtime.Stop(ctx, *m.previous); err != nil {
 		m.stopUnconfirmed = true
 		return fmt.Errorf("stop the process %s let go before its relaunch: %w", m.previous.Incarnation, err)
 	}
@@ -6362,15 +6371,15 @@ func (a AbandonedSession) OfAnotherAgent(agent plan.AgentID) bool {
 // stands behind it. Three decisions tell it, each only once the process has ended: a death a probe
 // judged (died), before the take-back; an end over a process a report found gone
 // (endOverADeadProcess), once its take-back has landed and its end's record has landed or
-// failed owed, ahead of the runtime's stop of that process; and an end whose stop ended a live
-// process (endNow and a root's exit, through ended), once the runtime's stop has returned, since
-// both runtimes answer only when the process has ended, and once the end's record has landed or
-// failed owed: endNow stops the process before its record and tells it after that record, and a
-// root's exit stops the process after the record and tells it after that stop (stopRecorded,
-// makeStop). A decision that sends it itself tells ended so (stopSent), so the death or the
-// found-gone process it ends is one stop. Nothing else tells it: a failure (fail), a worker's
-// exit (retire) and the registration
-// deadline's retirement end a process and send no stop. A death whose relaunch the wake pacing
+// failed owed, ahead of the runtime's stop of that process; and every other end of a session
+// (ended: the daemon's end, a stop, a close, an exit), once the runtime's stop or release has
+// returned, since both runtimes answer only when the process has ended, and once the end's record
+// has landed or failed owed: endNow stops the process and a stop or a close releases it before
+// the record, and each tells it after that record, and an exit releases the process after the
+// record and tells it after that release (stopRecorded, makeStop). A decision that sends it itself
+// tells ended so (stopSent), so the death or the found-gone process it ends is one stop. Nothing
+// else tells it: a failure (fail) and the registration deadline's retirement end a process and send
+// no stop. A death whose relaunch the wake pacing
 // parked keeps the dead process's locator until the wake's turn (waitOnMachine), so an end
 // that arrives meanwhile stops that process again and sends a second stop. The first runs on a
 // goroutine nothing in the decision waits for (Deps.SessionGone), so it may still be in flight or
@@ -6610,10 +6619,10 @@ func (m *Machine) logFarSideError(ctx context.Context, level slog.Level, msg str
 
 // release asks the runtime to let go of everything it holds for the claim — the process, when one
 // runs — before the claim's record of its end, while View says the process is being stopped and
-// the claim still shows the state it is leaving (ClaimView.Stopping). It is the release of the
-// operator's stop, the tree's, the issue's and the operator's close (end), whose refusal is the
-// decision's: it changes nothing, so the stop or the close can be asked again. A worker's exit
-// releases its claim once the retirement is written (retire).
+// the claim still shows the state it is leaving (ClaimView.Stopping). It is the release of a stop
+// and of every close (end), whose refusal is the decision's: it changes nothing, so the stop or the
+// close can be asked again. The agent's own exit releases its claim once the end is written
+// (exit, releaseAfter).
 func (m *Machine) release(ctx context.Context) error {
 	defer m.stoppingProcess()()
 	if err := m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: m.claim.Locator}); err != nil {
@@ -6622,12 +6631,12 @@ func (m *Machine) release(ctx context.Context) error {
 	return nil
 }
 
-// suspendProcess asks the runtime to stop the claim's process and keep its session, and lets the
+// stopProcess asks the runtime to stop the claim's process and keep its session, and lets the
 // stopped process go, for the next launch of the same session to wait out, recording what it
 // ended under cause (letGo). It is the stop of a decision that replaces the process in the same
 // decision — the registration deadline's and a prompt retirement's whose budget is not spent —
 // whose record is the relaunch's own claim write. The runtime's stop comes first, as it always
-// has: a suspension that fails is the decision's refusal, so the claim keeps its process and
+// has: a stop that fails is the decision's refusal, so the claim keeps its process and
 // nothing is let go or written. What the let-go ends outside the machine — the revocation of the
 // process's enrollment and the stop of its session's registration — waits for that record, as a
 // launch's own let-go does (awaitRecord, launchNow): it is made once the write lands or fails
@@ -6640,100 +6649,16 @@ func (m *Machine) release(ctx context.Context) error {
 // (relaunchRefused).
 //
 // A decision that ends the process acts outside the machine only once its record is written: one
-// whose stop is best effort writes before it stops (ended, fail, retire), and an end of a live
+// whose stop is best effort writes before it stops (ended, fail), and an end of a live
 // process and a stop or a close stop first, a refusal of that stop being the decision's, and
 // write after (endNow, end).
-func (m *Machine) suspendProcess(ctx context.Context, cause string) error {
-	if err := m.deps.Runtime.Suspend(ctx, *m.claim.Locator); err != nil {
+func (m *Machine) stopProcess(ctx context.Context, cause string) error {
+	if err := m.deps.Runtime.Stop(ctx, *m.claim.Locator); err != nil {
 		return err
 	}
 	m.awaitRecord(m.letGo(ctx, cause))
 	return nil
 }
-
-// retire ends the claim's session: nothing of it runs any more, and the claim stands queued for
-// whatever start its desired state queues next. The round it was in goes with it (clearUpdate): a
-// claim retire ended runs nothing on the pod a round is opened over,
-// so a round left recorded on it would be read against whatever pod the replacement makes — the
-// daemon's sweep would find a round nothing can answer, and tell the issue its work was lost at
-// every tick for the rest of the tree's life. The ask that round left owed goes with the round
-// (dropsUpdateTask): nothing of this claim will ever answer it, and no send of this daemon
-// carries it (sendPending drops it), so an ask left pending would only stand in the stored row
-// of an ended claim until the retry's ready dropped it. An ask a turn confirmed is left where
-// it is, as it is at every other end of a round: that turn is the worker's, and settle retires
-// the delivery once the claim is no longer working.
-//
-// The stop is one write. The drop is decided before the round's fields go, so the write that
-// follows carries the claim exactly as it is ending — queued, in no round — together with the
-// delete of the ask it is ending with (retirePending's RetireDelivery, one transaction).
-// Dropping first and clearing afterwards stores the ended claim twice, and the first of the
-// two is the claim the paragraph above forbids: queued, and still recording its round. A
-// crash or a failed write between them would leave exactly that behind.
-//
-// What the retirement ends outside the machine follows that write, once it has landed or failed
-// owed (afterRecord): the process's capability is revoked and its session's registration stopped.
-// released says where the runtime's release of the claim comes. The operator's stop, the tree's,
-// the issue's and the operator's close released it before the retirement (releaseMade, end), and a
-// release the runtime refused ended those decisions with nothing changed. A worker's exit releases
-// it after the retirement (releaseOwed), best effort: the runtime is asked to let go of everything
-// it holds for the claim — the process the claim recorded, saved before letGo cleared it, when one
-// ran — and a release it refuses then is logged and the claim stays queued (stopRecorded). A
-// retirement the store refuses acts on none of it, and the claim is built again over its row.
-//
-// A retirement records what the process it lets go ended under cause (letGo), and its one write
-// above carries the record (persist, or retirePending's transaction), as every let-go's own write
-// does (recordEnd). A stop passes its own cause (endStopped), whose comment names every retry
-// that relaunches a stopped claim on the session it records, so the turn the stop cut off and the
-// background work it ended are told to that session's next turn (relaunchSentence). The tree's
-// or the issue's close and the agent's own exit pass noEnd: each ends the claim's work on
-// purpose, so a record left on it would tell a later start of the claim that work it ended on
-// purpose was lost.
-//
-// A launch the claim's issue pod's gate holds leaves it as this retirement's at the end of the
-// decision, so the start the gate grants next names a retirement as what ended its wait
-// (endPodPark, podEnded).
-func (m *Machine) retire(ctx context.Context, cause string, released bool) error {
-	loc := cloneLocator(m.claim.Locator)
-	after := m.letGo(ctx, cause)
-	if !released {
-		after.stops = []processStop{{loc: loc, release: true}}
-	}
-	m.awaitRecord(after)
-	// The end spends a queued restart with the process it lets go: the claim is queued for the
-	// desired state's next start, which dates its own launch (ended).
-	if !m.launchMet() {
-		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
-	}
-	m.claim.State = StateQueued
-	drops := m.dropsUpdateTask()
-	if drops {
-		m.log.Info("supervise: the claim's session ends holding its round's ask, which nothing of it will answer; the ask goes with the round",
-			"round", m.claim.UpdateRound, "delivery", m.claim.Pending.ID)
-	}
-	m.clearUpdate()
-	// The end of the session ends the message mark and the sign-off mark (the store's PutClaim
-	// clears the message mark with this write, the move into queued, and ends the sign-off mark the
-	// machine ended): the start that brings the claim back marks afresh with a newer row.
-	m.claim.MessageMarkAt = time.Time{}
-	m.claim.endSignOffMark()
-	if drops {
-		if err := m.retirePending(ctx); err != nil {
-			return err
-		}
-	} else if err := m.persist(ctx); err != nil {
-		return err
-	}
-	// Every drop of a delivery answers the question a restart armed for it; an ended claim is
-	// answered nothing there (answerAskFirstAfterDrop).
-	return m.answerAskFirstAfterDrop(ctx)
-}
-
-// releaseMade and releaseOwed are retire's released: the decision released the claim through the
-// runtime before its record (end), or the release follows the record (a worker's exit).
-const (
-	releaseMade = true
-	releaseOwed = false
-)
 
 // letGo ends what the machine had with the claim's process: no timer watches it — the ladder's
 // wait after a provider error among them (providererror.go) — no relaunch waits on one
@@ -6767,8 +6692,8 @@ const (
 // reported nothing and charged nothing. So does the repository that process works
 // (Claim.WorkingRepository), which describes no process once the claim records none. The clear
 // of the charge and of that repository reaches the store with the write every caller of this
-// makes of the claim it leaves — the launch that records the new process, the suspension, the
-// retirement, the failure — so neither outlives in the store the process it was made for.
+// makes of the claim it leaves — the launch that records the new process, the end of the session,
+// the failure — so neither outlives in the store the process it was made for.
 //
 // Before any of that, what the process ended is recorded for cause, the caller's reading of why
 // it lets the process go (recordEnd): the turn it was in, whether that turn was the pending
@@ -6809,12 +6734,12 @@ const (
 // caller acts on. That is the revocation at the broker of the enrollment it takes off the claim,
 // and the stop of the pod-session registration the machine keeps for the process, with the marks of
 // that process's hello, its identity and its enrollment's send (Machine.registration, identity,
-// enrollmentSent, helloKey), which stay set until then. A decision that ends the process — a
-// suspension, a retirement, a failure — acts on it once its own record is written (awaitRecord), so
+// enrollmentSent, helloKey), which stay set until then. A decision that ends the process — an end
+// of the session, a failure — acts on it once its own record is written (awaitRecord), so
 // a record the store refuses leaves the capability and the registration standing for the process
 // the row the machine is built again over still records; a launch's let-go acts on it once the
 // launching write is made (launchNow), and so does the stop of a replacement, whose record is the
-// relaunch's write (suspendProcess).
+// relaunch's write (stopProcess).
 func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	// Only the controller's or operator's stop keeps a waiting launch's position here; a fresh
 	// session kept its own before this let-go (freshSessionOf). Other ends leave an

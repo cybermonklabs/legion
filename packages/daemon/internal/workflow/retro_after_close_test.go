@@ -2080,7 +2080,7 @@ func everyRootClose() map[string]int {
 // the linger's close. So a root architect that a retro's wake brought back, and whose turn ended
 // after T+50m, or that a message woke again at T+55m, kept its pod until the linger's end, 72 hours
 // on, and the root's IssueSuspend waited as long. The end now queues a linger_close row due at T
-// plus the hour (suspendArchitectAfterRetros). That row waits while the hour has not passed, and
+// plus the hour (endArchitectAfterRetrosLater). That row waits while the hour has not passed, and
 // while the architect's claim holds the task of a retro's wake, which its turn holds until it ends.
 // It then suspends the architect and queues the root's IssueSuspend while the linger still runs.
 // It applies under the end's own event, never the linger's, so the linger's end still applies at
@@ -2153,7 +2153,7 @@ func TestAWokenRootArchitectIsStoppedOnceTheHourAfterItsTreesLastRetroHasPassed(
 }
 
 // The linger can end within the hour after its tree's last retro after a close ended, and the stop
-// that end queued for that hour then comes due past the linger's deadline (suspendAfterRetros is
+// that end queued for that hour then comes due past the linger's deadline (endArchitectAfterRetros is
 // for a tree inside its linger). It is then the close a tree past its linger owes
 // (closeAfterRetros), and while the linger's own end has not applied it changes nothing and spends
 // its own event: that end closes the whole tree, the root with it, when it applies.
@@ -2179,7 +2179,7 @@ func TestAStopDuePastTheLingersDeadlineLeavesTheTreeToTheLingersEnd(t *testing.T
 }
 
 // The stop at the end of the hour after a lingering tree's last retro after a close
-// (suspendAfterRetros) stops nothing while the tree still holds the root architect. A retro of the
+// (endArchitectAfterRetros) stops nothing while the tree still holds the root architect. A retro of the
 // tree that opened again before the hour's end decides again when it ends, so the row finishes. A
 // retro wake's start that is still queued, or a retro wake's task that the architect's claim holds,
 // makes the row wait and run again: the claim holds such a task until the turn that took it ends. A
@@ -2257,7 +2257,7 @@ const (
 
 // architectStop is how that end stops the root architect: not at all (stopNone), at once by a
 // suspension (stopNow), or left to the retro's wake queued for it and stopped once the hour after
-// the end has passed (stopAtHour): suspended inside the linger (suspendAfterRetros), closed with
+// the end has passed (stopAtHour): suspended inside the linger (endArchitectAfterRetros), closed with
 // the tree past it (closeAfterRetros).
 type architectStop int
 

@@ -155,7 +155,7 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	}
 	assertOpen := func(stage string) {
 		t.Helper()
-		if got := len(rt.CallsOf("Suspend")); got != 0 {
+		if got := len(rt.CallsOf("Stop")); got != 0 {
 			t.Fatalf("%s: runtime suspend calls = %d, want 0", stage, got)
 		}
 		for token := range claims {

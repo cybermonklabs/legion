@@ -129,9 +129,9 @@ type reservingSuspend struct {
 	store *epochStore
 }
 
-func (r *reservingSuspend) Suspend(ctx context.Context, loc runtime.Locator) error {
+func (r *reservingSuspend) Stop(ctx context.Context, loc runtime.Locator) error {
 	r.store.reserved = true
-	return r.Runtime.Suspend(ctx, loc)
+	return r.Runtime.Stop(ctx, loc)
 }
 
 // unansweredSuspend has its store fail the next checks launch checks once a stop lands: after a
@@ -142,9 +142,9 @@ type unansweredSuspend struct {
 	checks int
 }
 
-func (r *unansweredSuspend) Suspend(ctx context.Context, loc runtime.Locator) error {
+func (r *unansweredSuspend) Stop(ctx context.Context, loc runtime.Locator) error {
 	r.store.unanswered = r.checks
-	return r.Runtime.Suspend(ctx, loc)
+	return r.Runtime.Stop(ctx, loc)
 }
 
 // refuseLate is the agent answering its acknowledged prompt a failure with no turn of its own
@@ -266,7 +266,7 @@ func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithout
 						t.Errorf("the retirement moved the claim outside its row's states: %v", lines)
 					}
 					left := h.claim()
-					suspends := len(h.calls("Suspend"))
+					suspends := len(h.calls("Stop"))
 
 					err := h.handleWithoutPanic(event.event(h, store))
 
@@ -302,13 +302,13 @@ func TestARegistrationDeadlineTheTreeLifecycleRefusesIsTriedAgainAtTheProbeInter
 	h.reach(StateRegistered)
 	store.reserved = true
 	h.advance(deadline)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantState(StateRegistered)
 
 	store.reserved = false
 	h.advance(testProbe)
 
-	h.wantCalls("Suspend", 1)
+	h.wantCalls("Stop", 1)
 	h.wantCalls("Resume", 1)
 	h.wantState(StateLaunching)
 	h.wantBudgets(Budgets{LaunchFailures: 1})
@@ -361,7 +361,7 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotCheckKeepsItsTaskAndRelaunchesAt
 
 			tc.retire(h)
 
-			h.wantCalls("Suspend", 1)
+			h.wantCalls("Stop", 1)
 			h.wantCalls("Resume", 0)
 			left := h.claim()
 			if left.State != StateLaunching || left.Locator != nil || left.Generation != generation || left.Budgets != tc.left {
@@ -434,7 +434,7 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotWriteKeepsItsTaskAndRelaunchesAt
 	if _, ok := h.m.timers[TimerRelaunch]; !ok {
 		t.Fatalf("the unwritten launch armed %v, want the relaunch's retry", h.m.timers)
 	}
-	if stops := h.calls("Suspend"); len(stops) != 2 || stops[0].Locator != retired || stops[1].Locator != retired {
+	if stops := h.calls("Stop"); len(stops) != 2 || stops[0].Locator != retired || stops[1].Locator != retired {
 		t.Errorf("stopped %+v, want the retired process stopped by the retirement and again by the launch that let it go", stops)
 	}
 	if lines := h.logs.lines("the launch could not be written; trying it again at the probe interval"); len(lines) != 1 {
@@ -465,9 +465,9 @@ type failingWritesSuspend struct {
 	store *memStore
 }
 
-func (r *failingWritesSuspend) Suspend(ctx context.Context, loc runtime.Locator) error {
+func (r *failingWritesSuspend) Stop(ctx context.Context, loc runtime.Locator) error {
 	r.store.fail("PutClaim", errBoom)
-	return r.Runtime.Suspend(ctx, loc)
+	return r.Runtime.Stop(ctx, loc)
 }
 
 // A waiting relaunch lives exactly as long as its timer: whatever lets the claim's process go
@@ -506,7 +506,7 @@ func TestAPromptRetirementTheTreeLifecycleRefusesIsTriedAgainAtTheNextPromptFail
 	}
 	store.reserved = true
 	h.advance(testRPC)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantState(StateReady)
 	h.wantBudgets(Budgets{PromptFailures: testLimits().PromptFailures - 1})
 
@@ -514,7 +514,7 @@ func TestAPromptRetirementTheTreeLifecycleRefusesIsTriedAgainAtTheNextPromptFail
 	h.observe(runtime.Alive) // the sweep sends the task again
 	h.advance(testRPC)       // and its prompt starts no turn either
 
-	h.wantCalls("Suspend", 1)
+	h.wantCalls("Stop", 1)
 	h.wantCalls("Resume", 1)
 	h.wantState(StateLaunching)
 	h.wantBudgets(Budgets{PromptRetires: 1})

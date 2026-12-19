@@ -646,7 +646,7 @@ func TestRunRelaunchesAClaimWhoseAgentRegisteredAndNeverSaidReady(t *testing.T) 
 		t.Fatalf("after the deadline the claim is %s at generation %d with %d launch failures, want launching at 2 with 1",
 			relaunched.State, relaunched.Generation, relaunched.Budgets.LaunchFailures)
 	}
-	if suspends := rt.CallsOf("Suspend"); len(suspends) != 1 || !reflect.DeepEqual(suspends[0].Locator, *registered.Locator) {
+	if suspends := rt.CallsOf("Stop"); len(suspends) != 1 || !reflect.DeepEqual(suspends[0].Locator, *registered.Locator) {
 		t.Fatalf("suspended %+v, want the registered agent's process once", suspends)
 	}
 	resumes := rt.CallsOf("Resume")
@@ -714,7 +714,7 @@ func TestRunReadoptsEveryClaimWithALiveLocatorOnRestart(t *testing.T) {
 		!reflect.DeepEqual(reconciled[0].Known, []runtime.Known{{Claim: token, Locator: before.Locator}}) {
 		t.Fatalf("the restart reconciled %+v, want the live claim known with its locator, at grace 0", reconciled)
 	}
-	for _, method := range []string{"Spawn", "Resume", "Release", "Suspend"} {
+	for _, method := range []string{"Spawn", "Resume", "Release", "Stop"} {
 		if calls := second.CallsOf(method); len(calls) != 0 {
 			t.Fatalf("the restart called %s %d times; a live claim is re-observed, not relaunched", method, len(calls))
 		}

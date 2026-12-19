@@ -180,13 +180,13 @@ func TestAPauseEndsAClaimWhoseRelaunchWaitsOverItsDeadProcessAtOnce(t *testing.T
 	h.observe(runtime.Gone)
 	waiting := h.wantWaitingWake(WakeLaunch)
 	h.wantStarts(h.token, 1)
-	suspended := len(h.calls("Suspend"))
+	suspended := len(h.calls("Stop"))
 	flag.set(7)
 
 	h.must(pauseEnd(h.token, 7))
 
 	h.wantSessionEnded("")
-	h.wantCalls("Suspend", suspended+1)
+	h.wantCalls("Stop", suspended+1)
 	if held := h.m.View().WakeWaiting; held != nil {
 		t.Fatalf("the stopped claim still names the wake %+v, want it gone with the stop", held)
 	}
@@ -428,7 +428,7 @@ func TestALaunchPastThePauseCheckWhenThePauseBeginsStartsNothing(t *testing.T) {
 
 		replaced := staleRelaunch(t, h, arm)
 
-		if calls := h.calls("Suspend"); len(calls) != 1 || calls[0].Locator != replaced {
+		if calls := h.calls("Stop"); len(calls) != 1 || calls[0].Locator != replaced {
 			t.Fatalf("stops = %+v, want the one stop of the process the relaunch let go, %+v", calls, replaced)
 		}
 		if lines := h.logs.lines(refusedStopLine, "claim="+string(h.token)); len(lines) != 0 {
@@ -441,11 +441,11 @@ func TestALaunchPastThePauseCheckWhenThePauseBeginsStartsNothing(t *testing.T) {
 
 	t.Run("a relaunch the pause meets over a stop the runtime refuses is held all the same", func(t *testing.T) {
 		h, _, _, arm := passed(t)
-		h.rt.FailSuspend(errors.New("the runtime refused the stop"))
+		h.rt.FailStop(errors.New("the runtime refused the stop"))
 
 		replaced := staleRelaunch(t, h, arm)
 
-		if calls := h.calls("Suspend"); len(calls) != 1 || calls[0].Locator != replaced {
+		if calls := h.calls("Stop"); len(calls) != 1 || calls[0].Locator != replaced {
 			t.Fatalf("stops = %+v, want the one refused stop of the process the relaunch let go, %+v", calls, replaced)
 		}
 		h.m.mu.Lock()
@@ -613,7 +613,7 @@ func TestAPausesEndWhosePauseHasEndedEndsNothing(t *testing.T) {
 			t.Parallel()
 			h, flag := pauseHarness(t, queuedClaim())
 			tc.reach(h)
-			suspended := len(h.calls("Suspend"))
+			suspended := len(h.calls("Stop"))
 			flag.set(tc.open)
 
 			err := h.handle(pauseEnd(h.token, 7))
@@ -623,7 +623,7 @@ func TestAPausesEndWhosePauseHasEndedEndsNothing(t *testing.T) {
 					t.Fatalf("the end of the open pause = %v, want the session ended", err)
 				}
 				h.wantSessionEnded(session)
-				h.wantCalls("Suspend", suspended+1)
+				h.wantCalls("Stop", suspended+1)
 				return
 			}
 			if tc.state == StateQueued {
@@ -634,7 +634,7 @@ func TestAPausesEndWhosePauseHasEndedEndsNothing(t *testing.T) {
 				t.Fatalf("the end of pause 7, which has ended, = %v, want ErrPauseEnded", err)
 			}
 			h.wantState(tc.state)
-			h.wantCalls("Suspend", suspended)
+			h.wantCalls("Stop", suspended)
 		})
 	}
 }

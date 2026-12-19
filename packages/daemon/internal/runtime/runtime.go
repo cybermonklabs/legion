@@ -35,10 +35,10 @@ import (
 // about all of them, and `CleanupTree`, which is about a whole tree.
 //
 // A locator that no longer names the claim's current process — nothing is there, or something
-// else is — is a process already stopped as far as `Suspend` and `Release` are concerned: neither
-// acts on it, and neither returns an error for it. `Suspend` leaves a newer incarnation the runtime
+// else is — is a process already stopped as far as `Stop` and `Release` are concerned: neither
+// acts on it, and neither returns an error for it. `Stop` leaves a newer incarnation the runtime
 // recorded for the claim alone. What a claim's process shares with the other processes of its
-// issue or tree — a sandbox's issue pod, its volume and Secrets — outlives every claim's `Suspend`
+// issue or tree — a sandbox's issue pod, its volume and Secrets — outlives every claim's `Stop`
 // and `Release`, and only `CleanupTree` deletes it. A state the runtime cannot verify is an error,
 // never "stopped".
 type Runtime interface {
@@ -63,16 +63,16 @@ type Runtime interface {
 	// command resolve the id (ResumeByAgent). An Oh My Pi Resume into a kept pod that cannot show
 	// its Oh My Pi takes --resume-in-cwd is ErrResumeDirectoryUnknown, having started nothing; only
 	// the sandbox runtime answers it, and the caller starts a fresh agent instead. On an error the
-	// caller owns stopping prev (Suspend), and Resume has stopped any process it started itself.
+	// caller owns stopping prev (Stop), and Resume has stopped any process it started itself.
 	Resume(ctx context.Context, prev *Locator, spec SpawnSpec) (Locator, error)
-	// Suspend stops the process gracefully, within the runtime's stop grace, and keeps everything
+	// Stop stops the process gracefully, within the runtime's stop grace, and keeps everything
 	// a later Resume needs: the agent's session, and whatever the runtime holds for the claim. The
 	// relaunches that replace a live process — prompt retirement, the registration deadline, and
 	// the replacement of a process found on a stale plugin, at a stale address, at a reviewer's
 	// moved head, stalled past its backstop or in a controller turn past its bound — retire it with
-	// Suspend first; a relaunch after a death calls none, since the process is gone and Spawn and
+	// Stop first; a relaunch after a death calls none, since the process is gone and Spawn and
 	// Resume never start a second process on the claim.
-	Suspend(ctx context.Context, loc Locator) error
+	Stop(ctx context.Context, loc Locator) error
 	// Release ends the claim, whether or not a process runs for it. The process k.Locator records,
 	// while it is still the claim's, is sent a shutdown frame over the claim's connection and given
 	// the runtime's stop grace to end itself; then it is gone, and the runtime forgets the claim.
@@ -1117,7 +1117,7 @@ func (k Known) Validate() error {
 
 // SpawnSpec is everything a runtime needs to start one agent: which claim it is, what it is
 // working on, and the environment, secrets, and prompt it starts with. The claim token travels
-// with the process because the runtime addresses the agent's connection by it — `Suspend` and
+// with the process because the runtime addresses the agent's connection by it — `Stop` and
 // `Release` send a shutdown frame over `Conns.Conn(loc.Claim)` — and because a locator without it
 // could not be matched to the claim it belongs to.
 //

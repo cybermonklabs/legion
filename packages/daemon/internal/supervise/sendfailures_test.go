@@ -110,7 +110,7 @@ func TestDeliveryBudgets(t *testing.T) {
 
 		h.wantState(StateLaunching)
 		h.wantBudgets(Budgets{PromptRetires: 1})
-		h.wantCalls("Suspend", 1)
+		h.wantCalls("Stop", 1)
 		h.relaunched()           // the fourth charge, on the relaunched session's ready
 		h.observe(runtime.Alive) // the fifth
 		h.observe(runtime.Alive) // the sixth: the retirement that has none left

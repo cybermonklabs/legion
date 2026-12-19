@@ -125,8 +125,8 @@ func TestClaimActivityAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
 	}
 }
 
-// A failed retirement write can leave the machine retired while the row still holds its live
-// state (TestAStopWhoseRetireWriteFailsLeavesTheClaimAsStored). Recreate those two readings.
+// A failed write of a stop can leave the machine's session ended while the row still holds its
+// live state (TestAStopWhoseWriteFailsLeavesTheClaimAsStored). Recreate those two readings.
 func TestClaimActivityWhenRetirementIsOwedNamesTheRetiredClaim(t *testing.T) {
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)

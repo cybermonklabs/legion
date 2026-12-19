@@ -40,7 +40,7 @@ func TestRuntimeRecordsEveryCallInOrderWithItsArguments(t *testing.T) {
 	if _, err := fake.Resume(ctx, &locator, spec("legion-omp-LEGION-208-tester")); err != nil {
 		t.Fatalf("resume: %v", err)
 	}
-	if err := fake.Suspend(ctx, locator); err != nil {
+	if err := fake.Stop(ctx, locator); err != nil {
 		t.Fatalf("suspend: %v", err)
 	}
 	if err := fake.Release(ctx, runtime.Known{Claim: locator.Claim, Locator: &locator}); err != nil {
@@ -58,7 +58,7 @@ func TestRuntimeRecordsEveryCallInOrderWithItsArguments(t *testing.T) {
 	}
 
 	wantMethods := []string{
-		"Spawn", "Resume", "Suspend", "Release", "Release", "Probe", "ReconcileOrphans",
+		"Spawn", "Resume", "Stop", "Release", "Release", "Probe", "ReconcileOrphans",
 	}
 	got := fake.Methods()
 	if len(got) != len(wantMethods) {
@@ -290,7 +290,7 @@ func TestAScriptedFailureReachesTheMethodItWasSetOn(t *testing.T) {
 	if err := fake.Release(ctx, runtime.Known{Claim: locator.Claim, Locator: &locator}); !errors.Is(err, stuck) {
 		t.Fatalf("release: got %v, want %v", err, stuck)
 	}
-	if err := fake.Suspend(ctx, locator); err != nil {
+	if err := fake.Stop(ctx, locator); err != nil {
 		t.Fatalf("suspend was not the method that was made to fail: %v", err)
 	}
 }

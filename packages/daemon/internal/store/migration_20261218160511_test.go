@@ -60,6 +60,8 @@ func TestTheUpgradeQueuesEveryRetiredClaimAndLaunchesEveryUncertainOne(t *testin
 		[]string{"CREATE INDEX claims_live ON public.claims USING btree (project, tree) WITH (deduplicate_items=off) WHERE (NOT over)"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the upgrade claims_live is %q, want %q", got, want)
 	}
+	// This release's read of claims names end_kept_task, which the migration after this one adds.
+	applyVersion(t, st, endKeptTaskVersion)
 	live, err := st.LiveClaims(ctx, "legion")
 	if err != nil {
 		t.Fatal(err)
@@ -78,6 +80,10 @@ func TestTheUpgradeQueuesEveryRetiredClaimAndLaunchesEveryUncertainOne(t *testin
 	execAll(t, st, `insert into claims (token, project, tree, issue, role, generation, state, session, session_file,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
 		('legion-legion-legion-2-reviewer', 'legion', 'LEGION-2', 'LEGION-2', 'reviewer', 1, 'queued', 'ses_reviewer', '', 0, 0, 0, 0)`)
+	// The ways back run newest first, as a rollback runs them: that of end_kept_task, then this one's.
+	if err := runWayBack(t, st, wayBackOf(t, endKeptTaskVersion, "the end's kept task")); err != nil {
+		t.Fatalf("run the way back of %d: %v", endKeptTaskVersion, err)
+	}
 	if err := runWayBack(t, st, wayBackOf(t, claimsOverVersion, "the over mark")); err != nil {
 		t.Fatalf("run the way back: %v", err)
 	}

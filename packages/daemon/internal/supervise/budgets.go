@@ -697,7 +697,7 @@ func (m *Machine) launchBudgetSpentAt(failures int) bool {
 // deadline reads it before it stops anything: a deadline whose count fails the claim writes that
 // failure before its process is stopped, as every failure does, and one that relaunches stops its
 // process first, the relaunch's claim write being its record (registrationDeadline,
-// suspendProcess).
+// stopProcess).
 func (m *Machine) relaunchSpends(o runtime.Outcome) bool {
 	if !Charges(o) {
 		return false
@@ -782,7 +782,7 @@ func (m *Machine) turnOpen() bool {
 // The retirement's stop is where the process is let go, so that is where what it ended is
 // recorded, under the retirement's own cause (endRetired, letGo). A retirement that relaunches
 // stops its process first and relaunches it in the same decision, the relaunch's claim write being
-// its record, whichever write that is (suspendProcess): the revocation of the process's capability
+// its record, whichever write that is (stopProcess): the revocation of the process's capability
 // and the stop of its session's registration follow that write once it lands or fails owed, and a
 // write the store refuses makes neither. The launch that follows lets nothing go. The last
 // retirement ends the process rather than replacing it, so it stops nothing first: it records the
@@ -808,7 +808,7 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 		if err := m.checkLaunch(ctx); err != nil {
 			return fmt.Errorf("retire %s after %d prompt failures: %w", m.claim.Token, failures, err)
 		}
-		if err := m.suspendProcess(ctx, endRetired); err != nil {
+		if err := m.stopProcess(ctx, endRetired); err != nil {
 			return fmt.Errorf("retire %s after %d prompt failures: suspend: %w", m.claim.Token, failures, err)
 		}
 	}

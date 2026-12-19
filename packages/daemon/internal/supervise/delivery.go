@@ -1869,8 +1869,8 @@ func (m *Machine) currentNews(ctx context.Context, d Delivery) (bool, error) {
 // six — the task its issue's phase has left behind, an older daemon's ask of an update round,
 // the daemon's own delivery of a relaunch's record that no longer tells, the task queued for news
 // of which nothing stands now (currentNews), the task of a retro's wake its tree takes no more
-// and the task of a retro of no phase that no longer holds — the retirement's (machine.go's
-// retire), the retirement of the task of a phase the workflow stopped (RetireStoppedTask), and
+// and the task of a retro of no phase that no longer holds — the retirement of the task of a phase
+// the workflow stopped (RetireStoppedTask), and
 // dropUpdateTask, which makes it of its own for the three drops a round that is over makes
 // through it (leaveRound, endPodUpdate, openPodUpdate's round switch). The one drop that does not
 // run it is currentRootTask's retirement of a root architect's held task that names nothing any

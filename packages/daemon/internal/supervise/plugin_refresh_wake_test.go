@@ -420,7 +420,7 @@ func TestTheRetryOfARefreshWhoseLaunchWriteFailedWaitsUnderTheLanesOwnKind(t *te
 
 	h.wantWakeLine(h.token, "kind=plugin-refresh", "waited=true")
 	h.wantStarts(h.token, 1)
-	if stops := h.calls("Suspend"); len(stops) == 0 || stops[len(stops)-1].Locator != stale {
+	if stops := h.calls("Stop"); len(stops) == 0 || stops[len(stops)-1].Locator != stale {
 		t.Fatalf("stopped %+v, want the stale process this launch let go, %+v", stops, stale)
 	}
 

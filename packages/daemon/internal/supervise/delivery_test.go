@@ -573,7 +573,7 @@ func TestAnAgentThatRefusesEveryPromptRunsOutOfItsBudget(t *testing.T) {
 
 	h.observe(runtime.Alive)
 
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != refusing {
+	if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != refusing {
 		t.Errorf("suspended %+v, want the refusing process", suspend.Locator)
 	}
 	h.wantCalls("Resume", 1)
@@ -602,7 +602,7 @@ func TestABusyAgentsRefusalOfTheSendIsChargedNothingAndItsTurnsEndSendsTheTask(t
 			t.Fatalf("send %d went under %s, want the task's %s", sent, prompt.DeliveryID, task)
 		}
 		h.wantBudgets(Budgets{})
-		h.wantCalls("Suspend", 0)
+		h.wantCalls("Stop", 0)
 		if p := h.pending(); p.ID != task || !p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
 			t.Fatalf("after busy refusal %d the task is %+v, want it waiting unread", sent, p)
 		}
@@ -628,7 +628,7 @@ func TestABusyAgentsRefusalOfTheSendIsChargedNothingAndItsTurnsEndSendsTheTask(t
 		t.Fatalf("after the task's turn: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
 	}
 	h.wantBudgets(Budgets{})
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantState(StateIdle)
 }
 
@@ -746,7 +746,7 @@ func TestABusyRefusalAfterTheNoticesTurnConfirmedTheSendIsChargedNothing(t *test
 		t.Fatalf("after the task's turn: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
 	}
 	h.wantBudgets(Budgets{})
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 }
 
 // The sweep that finds a ready or idle claim's process alive is what retries a delivery waiting
@@ -1610,7 +1610,7 @@ func TestASilentAcknowledgedPromptStillRetiresTheClaim(t *testing.T) {
 
 	h.advance(testRPC)
 
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != retiring {
+	if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != retiring {
 		t.Errorf("suspended %+v, want the pane that took the prompts", suspend.Locator)
 	}
 	h.wantCalls("Resume", 1)
