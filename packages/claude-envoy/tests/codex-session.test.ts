@@ -2152,7 +2152,9 @@ test("a Codex frame starts its native queue call before releasing the attempt ow
   }
   expect(requests).toEqual(["accept", "written"])
   expect(state.receiptConfirmed(key)).toBe(true)
-  expect((await readUserTurnState(file)).rows).toEqual([{ row: "native-row", message_id: MESSAGE }])
+  expect((await readUserTurnState(file)).rows).toEqual([
+    { row: "native-row", message_id: MESSAGE, exact: true },
+  ])
   await router.recover()
   const returned = await router.prepare(
     frame("steer", "frame", "returned-after-write"),
@@ -2654,8 +2656,8 @@ function heldRowSave(state: UserTurnState) {
   const saving = Promise.withResolvers<void>()
   const held: UserTurnState = {
     ...state,
-    delivered: (row, messageId) => {
-      const saved = state.delivered(row, messageId)
+    delivered: (row, messageId, link) => {
+      const saved = state.delivered(row, messageId, link)
       recording.resolve()
       return saved.then(() => saving.promise)
     },
@@ -2809,7 +2811,7 @@ for (const moved of [false, true]) {
       await until("the Send's write receipt", () => state.receiptConfirmed(key))
       await state.idle()
       expect((await readUserTurnState(file)).rows).toEqual([
-        { row: "native-row", message_id: MESSAGE },
+        { row: "native-row", message_id: MESSAGE, exact: true },
       ])
       expect(taken).toHaveLength(1)
       expect(warnings).toEqual([])

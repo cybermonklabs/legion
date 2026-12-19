@@ -1004,6 +1004,35 @@ const rowFamily = (id: unknown) =>
     ? `${id.slice(0, 28).toLowerCase()}${String(Number.parseInt(id.slice(-8), 16) >>> 31)}`
     : undefined;
 
+// recordedRow says how a claude-envoy turn file (`turns/<session>.json`) ties a row it recorded
+// delivered to the Send `id`, as the plugin's `messageDelivered` reads it
+// (packages/claude-envoy/src/user-turn-state.ts): "identity" for a row id of the Send's family, the
+// row id the bridge handed a line of the Send over again under (`row_uuids`), or a row its writer
+// marked `exact`; "words" for any other row of the Send, which an earlier release linked by its
+// words; undefined where the file holds no row of the Send.
+function recordedRow(file: unknown, id: unknown): "identity" | "words" | undefined {
+  const listed = field(file, "rows");
+  const rows = (Array.isArray(listed) ? listed : []).filter(
+    (row) => field(row, "message_id") === id
+  );
+  if (rows.length === 0) return undefined;
+  const pairs = field(file, "row_uuids");
+  const rehanded = new Set(
+    (Array.isArray(pairs) ? pairs : [])
+      .filter((pair) => Array.isArray(pair) && String(pair[0]).startsWith(`${String(id)}#`))
+      .map((pair) => (pair as unknown[])[1])
+  );
+  const family = rowFamily(id);
+  return rows.some(
+    (row) =>
+      field(row, "exact") === true ||
+      (family !== undefined && rowFamily(field(row, "row")) === family) ||
+      rehanded.has(field(row, "row"))
+  )
+    ? "identity"
+    : "words";
+}
+
 // The case whose relaunch stands for a pod replacement, and its Sends the earlier release accepted
 // and answered with its moved-Send reply as it closed (run_case_P in upgrade-row.sh).
 const POD_CASE = "P";
@@ -1368,6 +1397,32 @@ async function readTable(args: string[]) {
           .map((record) => String(record.kind))
       );
       const unread = deliveries.some((delivery) => delivery.reply_reason === "transcript_unread");
+      // The head plugin's take of a Send its turn file records delivered (`messageDelivered`):
+      // only a release with write receipts asks Dispatch to recover an acceptance, which the head
+      // plugin does for a frame of a Send an earlier release accepted; the take posts nothing, and
+      // the turn file holds a row of the Send, which says whether identity or words alone tie it.
+      const recovered = calls.some(
+        (call) =>
+          call.method === "POST" &&
+          call.status === 200 &&
+          call.path.includes(`/messages/${String(sent.id)}/deliveries/`) &&
+          call.path.endsWith("/recover")
+      );
+      const ties = ["plugin-data", "pod-plugin-data"].map((data) =>
+        recordedRow(
+          readJson(join(dir, data, "turns", `${encodeURIComponent(sent.session)}.json`)),
+          sent.id
+        )
+      );
+      const tie = ties.includes("identity")
+        ? "identity"
+        : ties.includes("words")
+          ? "words"
+          : undefined;
+      const deliveredRowTake =
+        recovered &&
+        tie !== undefined &&
+        replies.every((reply) => reply.body === MOVED_ACCEPTED_SEND_REPLY);
       let decidedBy: string;
       if (kinds.has("outnumbered"))
         decidedBy = "the bridge's first-start rule (outnumbered record)";
@@ -1376,6 +1431,8 @@ async function readTable(args: string[]) {
       else if (kinds.has("handover"))
         decidedBy = "the head bridge, which handed it over (handover record)";
       else if (unread) decidedBy = "the plugin's words check (transcript_unread, no bridge record)";
+      else if (deliveredRowTake)
+        decidedBy = `the head plugin's take on a row its turn file records delivered (a /recover, the row tied by ${tie === "identity" ? "identity" : "words alone"}, no reply, no bridge record)`;
       else if (reached > 0) decidedBy = "the old pane, before the relaunch (no bridge record)";
       else decidedBy = "nothing recorded";
       rows.push({

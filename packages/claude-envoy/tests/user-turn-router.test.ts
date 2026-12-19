@@ -1101,6 +1101,72 @@ test("a body the mod took as a prompt is recorded as no row of its own", async (
   }
 })
 
+// A terminal session's rows are under Claude Code's own ids, which tie a row to no message. The row
+// the mod answered the Send's write with, and the row the mod stamped as the Send's message, are
+// tied to it by identity, which the turn file marks, so they show the Send delivered
+// (`UserTurnState.messageDelivered`), also after a restart. A row the session matched by the Send's
+// words alone, where the mod took the Send as a prompt and answered no row, still tags the live
+// view, and shows no delivery: another input can say the same words.
+test("a terminal session's row of a Send shows it delivered, after a restart too, where the mod named the row, and not where the words alone matched it", async () => {
+  const restarted = async (session: Harness): Promise<UserTurnState> =>
+    userTurnState(session.stateFile, await readUserTurnState(session.stateFile))
+  const answered = await harness({
+    link: fakeMod({ "session.message": () => ({ as: "row", uuid: "row-answered" }) }).link,
+    accept: () => accepted("look at this"),
+  })
+  try {
+    expect(await answered.router.route(frame(personSends("look at this")))).toBe(true)
+    await answered.router.idle()
+    expect(answered.state.messageDelivered(MESSAGE)).toBe(true)
+    expect((await restarted(answered)).messageDelivered(MESSAGE)).toBe(true)
+    expect((await readUserTurnState(answered.stateFile)).rows).toEqual([
+      { row: "row-answered", message_id: MESSAGE, exact: true },
+    ])
+  } finally {
+    await answered.close()
+  }
+  const stamped = await harness({ link: fakeMod().link })
+  try {
+    stamped.observe({
+      kind: "append",
+      uuid: "row-card",
+      door: "delivery",
+      origin: { kind: "plugin", name: "claude-envoy" },
+      wrote: "message",
+      dispatchMessageId: MESSAGE,
+      message: { type: "user", isMeta: true, content: [{ type: "text", text: "a card" }] },
+    })
+    await stamped.router.idle()
+    expect(stamped.state.messageDelivered(MESSAGE)).toBe(true)
+    expect((await restarted(stamped)).messageDelivered(MESSAGE)).toBe(true)
+  } finally {
+    await stamped.close()
+  }
+  const prompted = await harness({
+    link: fakeMod({ "session.message": () => ({ as: "prompt" }) }).link,
+    accept: () => accepted("ship it"),
+  })
+  try {
+    expect(await prompted.router.route(frame(personSends("ship it")))).toBe(true)
+    prompted.observe({
+      kind: "append",
+      uuid: "row-prompt",
+      door: "prompt",
+      origin: { kind: "sdk" },
+      message: { type: "user", content: [{ type: "text", text: "ship it" }] },
+    })
+    await prompted.router.idle()
+    expect(prompted.state.messageOf("row-prompt")).toBe(MESSAGE)
+    expect(prompted.state.messageDelivered(MESSAGE)).toBe(false)
+    expect((await restarted(prompted)).messageDelivered(MESSAGE)).toBe(false)
+    expect((await readUserTurnState(prompted.stateFile)).rows).toEqual([
+      { row: "row-prompt", message_id: MESSAGE },
+    ])
+  } finally {
+    await prompted.close()
+  }
+})
+
 test("a slash message runs and posts the mod's output as Send", async () => {
   const body = "/compact keep the plan"
   const output = "Done: 42 entries."
@@ -4834,7 +4900,7 @@ test("a recovered Dispatch Send does not answer the delivery before the exact Cl
     finishing.resolve({ kind: "prompt", uuid: "exact-Claude-row" })
     expect(await delivery).toBe(true)
     expect((await readUserTurnState(session.stateFile)).rows).toEqual([
-      { row: "exact-Claude-row", message_id: MESSAGE },
+      { row: "exact-Claude-row", message_id: MESSAGE, exact: true },
     ])
     await until("the recovered terminal take marker", async () =>
       (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
@@ -4898,7 +4964,7 @@ test("after a tmux stop, a message with a picture enters as its text alone and i
     expect(took).toBe(true)
     expect(session.replies).toEqual([])
     expect((await readUserTurnState(session.stateFile)).rows).toEqual([
-      { row: "picture-message-row", message_id: MESSAGE },
+      { row: "picture-message-row", message_id: MESSAGE, exact: true },
     ])
   } finally {
     await session.close()

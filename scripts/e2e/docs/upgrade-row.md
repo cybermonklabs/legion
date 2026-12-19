@@ -104,7 +104,7 @@ At this checkout the plugin's words check answers such a Send cannot-tell before
 A notice of it would need a predecessor bridge that kept a journal and named its lines' UUIDs, and none exists to run: no production bridge kept a journal before this checkout's, and that bridge's own pre-merge builds are not a bridge any host runs.
 The notice's words rule is held at unit level instead, in `packages/claude-envoy/tests/inbox-receipts-send.test.ts` ("the give-up of a card of a Send whose words the first-start rule matched writes none of the Send's words into the session").
 
-Each row also names the layer that decided its Send (`decided by`): the bridge's first-start rule (an `outnumbered` record in its journal), the bridge's take on a row, a handover by the head bridge, the plugin's words check (Dispatch's `transcript_unread` with no bridge record), or the old pane before the relaunch.
+Each row also names the layer that decided its Send (`decided by`): the bridge's first-start rule (an `outnumbered` record in its journal), the bridge's take on a row, a handover by the head bridge, the plugin's words check (Dispatch's `transcript_unread` with no bridge record), the head plugin's take on a row its turn file records delivered (its `/recover` of the Send in `logs/dispatch.log`, no reply but the moved-Send reply, no bridge record, and a row of the Send in `plugin-data/turns/<session>.json`, named as tied by identity or by words alone), or the old pane before the relaunch.
 
 Each row also records Dispatch's attempts of the Send and the dashboard's outcome of the latest (`attemptOutcome` of `packages/dispatch/web/src/features/conversation/delivery.ts`), with each reply's body.
 

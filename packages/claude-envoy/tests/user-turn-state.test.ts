@@ -14,7 +14,7 @@ import {
 } from "@legion/pi-shared/accept-user-turn"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { NativeRowSync } from "../src/claude-transcript"
-import { inboxUserUUID } from "../src/inbox-uuid"
+import { inboxAttemptUUID, inboxUserUUID } from "../src/inbox-uuid"
 import { STATE_FILE_MAX_AGE_MS } from "../src/session-state"
 import {
   HANDLED_ATTEMPTS_MAX,
@@ -55,7 +55,7 @@ test("a handled attempt is on disk before the write resolves, and a new reader f
     expect(state.handled("m1#1")).toBe(false)
 
     await state.handle("m1#1")
-    await state.delivered("row-7", "m1")
+    await state.delivered("row-7", "m1", "identity")
 
     const reread = userTurnState(file, await readUserTurnState(file))
     expect(reread.handled("m1#1")).toBe(true)
@@ -151,13 +151,90 @@ test("both callers see the failure to persist the same delivered row", async () 
   await writeFile(blocker, "")
   const state = userTurnState(file, { handled: [], commands: [], rows: [] })
   const results = await Promise.allSettled([
-    state.delivered("row-7", "m1"),
-    state.delivered("row-7", "m1"),
+    state.delivered("row-7", "m1", "identity"),
+    state.delivered("row-7", "m1", "identity"),
   ])
   expect(results.map(({ status }) => status)).toEqual(["rejected", "rejected"])
   await rm(blocker)
   await state.handle("m2#1")
-  expect((await readUserTurnState(file)).rows).toEqual([{ row: "row-7", message_id: "m1" }])
+  expect((await readUserTurnState(file)).rows).toEqual([
+    { row: "row-7", message_id: "m1", exact: true },
+  ])
+})
+
+/** Messages of the rows below, each a person's Send, and the rows Claude Code wrote of inputs under
+ *  ids of its own. */
+const DELIVERED = {
+  attempt: "5a8e2f1c-7d34-4b9a-a6e0-3c1f9b2d4e81",
+  tag: "9d2c6a4e-1b7f-4e35-8c09-6f3a2e1d5b74",
+  rehanded: "2e7b9f3d-4c1a-4d86-b5e2-8a0c6f9d1e37",
+  words: "7c1e5b9a-3f2d-4a68-9e4b-1d7c3a5f8e02",
+} as const
+const REHANDED_ROW = "b4f81c2e-6a3d-4e97-a0c5-2d9e7f1b3a68"
+const SAME_WORDS_ROW = "e3a7d1b5-9c2f-4b60-8d4e-6f0a2c8e1b95"
+
+// A turn file a release with write receipts wrote holds the rows it tied to their message by
+// identity, with no mark where the row's own id shows it: the row id the bridge wrote a line of
+// the message under, an attempt's own or the message's tag, and the row id it handed an
+// attempt's line over again under (`row_uuids`). Each shows its message delivered. A row a release
+// before write receipts linked to its Send by the row's words, under Claude Code's own id, ties
+// it to nothing, and shows no delivery, though it still names the message the live view draws.
+test("a restored row shows its message delivered where its id ties it to the message, and not where only words linked it", async () => {
+  const file = userTurnStateFile(commandState(), "restored-delivered-rows")
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(
+    file,
+    JSON.stringify({
+      handled: [],
+      commands: [],
+      rows: [
+        {
+          row: inboxAttemptUUID({ messageId: DELIVERED.attempt, attempt: 1 }),
+          message_id: DELIVERED.attempt,
+        },
+        { row: inboxUserUUID(DELIVERED.tag), message_id: DELIVERED.tag },
+        { row: REHANDED_ROW, message_id: DELIVERED.rehanded },
+        { row: SAME_WORDS_ROW, message_id: DELIVERED.words },
+      ],
+      row_uuids: [[`${DELIVERED.rehanded}#1`, REHANDED_ROW]],
+    }),
+  )
+  const state = userTurnState(file, await readUserTurnState(file))
+  expect(
+    [DELIVERED.attempt, DELIVERED.tag, DELIVERED.rehanded].map((id) => state.messageDelivered(id)),
+  ).toEqual([true, true, true])
+  expect(state.messageDelivered(DELIVERED.words)).toBe(false)
+  expect(state.messageOf(SAME_WORDS_ROW)).toBe(DELIVERED.words)
+})
+
+// A row under Claude Code's own id that its writer tied to its message by identity is marked so
+// in the file, and shows the message delivered after a restart; a later record of the row by its
+// words keeps the mark, and a later record by identity marks a row first linked by words. A row
+// whose id ties it to the message needs no mark, and a row linked by words alone gets none.
+test("a row its writer tied to its message by identity is marked in the file and shows the message delivered after a restart", async () => {
+  const file = userTurnStateFile(commandState(), "marked-delivered-rows")
+  const state = userTurnState(file, await readUserTurnState(file))
+  const attemptRow = inboxAttemptUUID({ messageId: DELIVERED.attempt, attempt: 1 })
+  await state.delivered("mod-row", DELIVERED.tag, "identity")
+  await state.delivered("mod-row", DELIVERED.tag, "words")
+  await state.delivered(SAME_WORDS_ROW, DELIVERED.words, "words")
+  await state.delivered("later-row", DELIVERED.rehanded, "words")
+  expect(state.messageDelivered(DELIVERED.rehanded)).toBe(false)
+  await state.delivered("later-row", DELIVERED.rehanded, "identity")
+  await state.delivered(attemptRow, DELIVERED.attempt, "identity")
+  expect((await readUserTurnState(file)).rows).toEqual([
+    { row: "mod-row", message_id: DELIVERED.tag, exact: true },
+    { row: SAME_WORDS_ROW, message_id: DELIVERED.words },
+    { row: "later-row", message_id: DELIVERED.rehanded, exact: true },
+    { row: attemptRow, message_id: DELIVERED.attempt },
+  ])
+  const restarted = userTurnState(file, await readUserTurnState(file))
+  expect(
+    [DELIVERED.tag, DELIVERED.rehanded, DELIVERED.attempt].map((id) =>
+      restarted.messageDelivered(id),
+    ),
+  ).toEqual([true, true, true])
+  expect(restarted.messageDelivered(DELIVERED.words)).toBe(false)
 })
 
 test("a returned slash command retries a queued refusal but not an answered one after restore", async () => {
@@ -291,7 +368,7 @@ test("modern reservations outlive frame settlement until their positive receipt 
   const state = userTurnState(file, await readUserTurnState(file))
   await state.handle("message#1")
   await state.queuedAtHost("message#1")
-  await state.delivered("native-row", "message")
+  await state.delivered("native-row", "message", "identity")
   const resumed = userTurnState(file, await readUserTurnState(file))
   expect(resumed.receiptAttempts()).toEqual(["message#1"])
   await resumed.confirmReceipt("message#1")
@@ -1168,7 +1245,7 @@ test("a retirement whose save fails keeps its reservation's late-accept reason a
     await expect(actOnAttempt(key, () => state.retireReservation(key))).rejects.toThrow()
   })
   expect([state.lateAccept(key), state.handoffOwed(key)]).toEqual(["before_receipts", true])
-  await state.delivered("later-row", "later-message")
+  await state.delivered("later-row", "later-message", "identity")
   const restarted = userTurnState(file, await readUserTurnState(file))
   expect([restarted.lateAccept(key), restarted.handoffOwed(key)]).toEqual(["before_receipts", true])
 })

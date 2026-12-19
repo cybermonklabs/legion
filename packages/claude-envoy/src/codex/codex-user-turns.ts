@@ -259,7 +259,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
         : {
             receipt: "unwritten",
             confirmWrite: (row) => {
-              const recorded = state.delivered(row, turn.messageId)
+              const recorded = state.delivered(row, turn.messageId, "identity")
               void writes.track(
                 recorded.then(
                   () => writes.take({ sessionId: actorId, messageId: turn.messageId }),

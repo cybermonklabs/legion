@@ -23,7 +23,10 @@
 //   - the Dispatch message each delivered row of the conversation is, which is what tags the row
 //     on the live view's frames so a person's own message shows once rather than twice
 //     (`packages/dispatch/web/src/features/agent-view/conversation.ts`). A row is recorded only
-//     once it exists, which is the point of the write order the router keeps.
+//     once it exists, which is the point of the write order the router keeps. Only a row tied to
+//     its message by identity shows that the message reached Claude Code (`messageDelivered`):
+//     its own id, where the Legion bridge wrote it, or else its writer's word, which the file
+//     keeps as the row's mark (`exact`). A row linked by its words alone shows no delivery.
 //   - native-write evidence for reservations whose receipt still needs confirmation. It is
 //     separate from the bounded row history, so pruning rows cannot force another host handoff.
 //     A restored plain reservation also counts as written where Claude Code's transcript, or a
@@ -114,7 +117,7 @@ import { parseAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { z } from "zod"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import type { NativeRowSync, RowSyncFailure, RowSyncFailures } from "./claude-transcript"
-import { ATTEMPT_MAX, inboxAttemptUUID, inboxUserUUID } from "./inbox-uuid"
+import { ATTEMPT_MAX, attemptOfInboxRow, inboxAttemptUUID, inboxUserUUID } from "./inbox-uuid"
 import type { InboxDrop, InboxHeldLines, InboxHold } from "./legion-inbox"
 import { replayStateFile } from "./replay-state"
 import { roleStateFile } from "./session-identity"
@@ -145,7 +148,14 @@ export const HANDLED_ATTEMPTS_MAX = 1_000
  *  `dispatchMessageId`). */
 const DELIVERED_ROWS_MAX = 1_000
 
-const DeliveredRowSchema = z.object({ row: z.string(), message_id: z.string() })
+/** A delivered row as the file holds it: `exact` marks a row its writer tied to the message by
+ *  identity where the row's own id cannot show that (`RowLink`). The plugin writes it only as
+ *  `true`, and reads `false` as no mark rather than refusing the whole file. */
+const DeliveredRowSchema = z.object({
+  row: z.string(),
+  message_id: z.string(),
+  exact: z.boolean().optional(),
+})
 const CommandReceiptSchema = z.enum(["queued", "started", "answered"])
 type CommandReceipt = z.infer<typeof CommandReceiptSchema> | "interrupted"
 const ReceiptLifecycleSchema = z.enum(["reserved", "written", "confirmed"])
@@ -190,6 +200,9 @@ interface Withdrawal {
  * `row_uuids` names the row id the bridge handed an attempt's line over again under; a reader of an
  * earlier release ignores it and writes none, so after a rollback a restart finds no such row, and
  * only a row recorded in `rows` keeps its tag.
+ * A row of `rows` marked `exact` is one its writer tied to the message by identity where the row's
+ * own id cannot show that; a reader of an earlier release drops the mark, so after a rollback and
+ * an upgrade back such a row shows no delivery (`messageDelivered`).
  * `handled_before_receipts` names the attempts a release before write receipts recorded handled,
  * and those this plugin found accepted by such a release (`recordBeforeReceipts`).
  * The plugin writes it wherever it writes a handled attempt, empty or not: a file with handled
@@ -260,6 +273,13 @@ export const UserTurnStateSchema = z.object({
 })
 
 export type UserTurnStateFile = z.infer<typeof UserTurnStateSchema>
+
+/** How the writer of a delivered row tied it to its Dispatch message (`UserTurnState.delivered`):
+ *  by identity, as the row id the Legion bridge wrote the message's line under, the row Claude
+ *  Code's mod returned for the write or recovered, or a stamp its writer put on the row's event
+ *  naming the message (`ModEvent`'s `dispatchMessageId`); or by its words alone, which another
+ *  input can say too. */
+export type RowLink = "identity" | "words"
 
 /** A person's Send whose line a receipt-capable bridge answered `transcript_unread`, as the turn
  *  state saves it: its attempt `key`, its line's row id `uuid`, whether its own row is known, from
@@ -559,11 +579,18 @@ export interface UserTurnState {
    *  (`inboxUserUUID`), which names the message alone and no attempt. Undefined for a row of the
    *  session's own. It says which message a row shows, and proves no write. */
   messageOf(row: string): string | undefined
-  delivered(row: string, messageId: string): Promise<void>
-  /** Whether a row recorded as delivered (`delivered`) is the message `messageId`: the router
-   *  recorded it when Claude Code took that row of the message, as the person's turn or as its
-   *  card, so the message reached Claude Code. The bounded history (`DELIVERED_ROWS_MAX`) keeps the
-   *  newest rows alone. */
+  /** Records the row `row` as the Dispatch message `messageId`, linked as `link` says
+   *  (`RowLink`). A second record of the same pair adds nothing, unless it ties a row first linked
+   *  by words to the message by identity. */
+  delivered(row: string, messageId: string, link: RowLink): Promise<void>
+  /** Whether a row recorded as delivered (`delivered`) is the message `messageId` by identity, so
+   *  the message reached Claude Code, as the person's turn or as its card: a row of the message's
+   *  family, which the Legion bridge writes a line of the message under (`inboxLineUUID` in
+   *  `./legion-inbox`), the row the bridge handed an attempt's line of the message over again
+   *  under (`saveRowUuid`), or a row its writer tied to the message by identity (`exact`). A row
+   *  linked by its words alone, as a release before write receipts linked each of its rows, may be
+   *  another input that said the same, and shows nothing. The bounded history
+   *  (`DELIVERED_ROWS_MAX`) keeps the newest rows alone. */
   messageDelivered(messageId: string): boolean
   /** Resolves once every write queued so far has landed. It returns the same promise until a new
    *  write is queued, which a router's `idle` reads to tell that nothing was queued meanwhile
@@ -879,7 +906,25 @@ export function userTurnState(
   )
   const confirmingNative = new Map<string, Promise<void>>()
   const commandReplies = new Set<string>()
-  const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
+  /** Each delivered row's message, and whether its writer tied it to that message by identity
+   *  where the row's own id cannot show that (`exact`). */
+  const rows = new Map(
+    restored.rows.map(({ row, message_id, exact }) => [
+      row,
+      { messageId: message_id, exact: exact === true },
+    ]),
+  )
+  /** Whether the row id `row` itself ties its row to the message `messageId`: an id of the
+   *  message's family (`inboxUserUUID`, `inboxAttemptUUID`), which the Legion bridge writes a line
+   *  of the message under, or the id it handed an attempt's line of the message over again under
+   *  (`saveRowUuid`). Claude Code gives every other row a random id, which ties it to nothing. */
+  const rowNamesMessage = (row: string, messageId: string): boolean => {
+    if (row === inboxUserUUID(messageId) || attemptOfInboxRow(messageId, row) !== undefined) {
+      return true
+    }
+    const rehandedFor = rowUuidAttempts.get(row)
+    return rehandedFor !== undefined && parseAttemptKey(rehandedFor)?.messageId === messageId
+  }
   let inboxHolds: readonly InboxHold[] = restored.inbox_holds ?? []
   let inboxHeld: InboxHeldLines | undefined = restored.inbox_held
   let lateWrites: readonly LateWrite[] = restored.late_writes ?? []
@@ -1057,7 +1102,11 @@ export function userTurnState(
         key,
         receipt === "interrupted" ? "started" : receipt,
       ]),
-      rows: [...rows].slice(-DELIVERED_ROWS_MAX).map(([row, message_id]) => ({ row, message_id })),
+      rows: [...rows].slice(-DELIVERED_ROWS_MAX).map(([row, { messageId, exact }]) => ({
+        row,
+        message_id: messageId,
+        ...(exact ? { exact } : {}),
+      })),
     }
     return `${JSON.stringify(state)}\n`
   }
@@ -1171,8 +1220,8 @@ export function userTurnState(
     if (attempt.attempt <= ATTEMPT_MAX) candidates.add(inboxAttemptUUID(attempt))
     const rehanded = rowUuids.get(key)
     if (rehanded !== undefined) candidates.add(rehanded)
-    for (const [row, messageId] of rows) {
-      if (messageId === attempt.messageId) candidates.add(row)
+    for (const [row, recorded] of rows) {
+      if (recorded.messageId === attempt.messageId) candidates.add(row)
     }
     return candidates
   }
@@ -1563,13 +1612,16 @@ export function userTurnState(
     confirmCommand,
     messageOf: (row) => {
       const recorded = rows.get(row)
-      if (recorded !== undefined) return recorded
+      if (recorded !== undefined) return recorded.messageId
       const key =
         rowUuidAttempts.get(row) ?? restoredByRow.get(row) ?? restoredByLegacyRow.get(row)?.[0]
       return key === undefined ? undefined : parseAttemptKey(key)?.messageId
     },
     messageDelivered(messageId) {
-      for (const recorded of rows.values()) if (recorded === messageId) return true
+      for (const [row, recorded] of rows) {
+        if (recorded.messageId !== messageId) continue
+        if (recorded.exact || rowNamesMessage(row, messageId)) return true
+      }
       return false
     },
     unansweredCommands: () =>
@@ -1577,12 +1629,15 @@ export function userTurnState(
         ([key, status]) =>
           recoveryKeys.has(key) && (status === "queued" || status === "interrupted"),
       ),
-    delivered(row, messageId) {
+    delivered(row, messageId, link) {
       // The router records the same pair twice by design - the append event the session reported
-      // and the call that delivered it, whichever wins - and the second call has nothing to add.
-      // Both callers see the actual write result, including a failure to persist the row.
-      if (rows.get(row) === messageId) return lastWrite
-      rememberBoundedEntry(rows, row, messageId, DELIVERED_ROWS_MAX)
+      // and the call that delivered it, whichever wins - and the second call has nothing to add
+      // unless it carries the identity the first lacked. Both callers see the actual write result,
+      // including a failure to persist the row.
+      const exact = link === "identity" && !rowNamesMessage(row, messageId)
+      const recorded = rows.get(row)
+      if (recorded?.messageId === messageId && (recorded.exact || !exact)) return lastWrite
+      rememberBoundedEntry(rows, row, { messageId, exact }, DELIVERED_ROWS_MAX)
       return write()
     },
     inboxHolds: () => inboxHolds,

@@ -311,18 +311,20 @@ interface RestartedPane {
  * The pane restarted under a release with write receipts over a turn file that holds S2's attempt
  * handled and no reservation, beside a guarded bridge that kept no journal of it: the earlier
  * release's file, or one a release with write receipts wrote (`wrote`) when it kept the attempt as
- * its card and retired its reservation. Where `wrote` is "nothing", the pane is a new pod's, whose
- * turn file died with the old pod's disk: there is no file. Where `after` names a pane already
- * closed, the plugin restarts in that pane, over the turn file and the transcript its process left.
- * Its router reads `sends` as the person's words Claude Code's transcript holds, or each read of
- * them from `sends` where it is a read, and its bridge stand-in answers each line as `bridge` says,
- * and reads waiting lines where `waiting` says so.
+ * its card and retired its reservation, or `turnFile` in place of the earlier release's. Where
+ * `wrote` is "nothing", the pane is a new pod's, whose turn file died with the old pod's disk:
+ * there is no file. Where `after` names a pane already closed, the plugin restarts in that pane,
+ * over the turn file and the transcript its process left. Its router reads `sends` as the person's
+ * words Claude Code's transcript holds, or each read of them from `sends` where it is a read, and
+ * its bridge stand-in answers each line as `bridge` says, and reads waiting lines where `waiting`
+ * says so.
  */
 async function restartedPane(
   fake: DispatchFake,
   sends: readonly NativeSendText[] | (() => Promise<readonly NativeSendText[]>),
   options: {
     readonly wrote?: "the earlier release" | "this release" | "nothing"
+    readonly turnFile?: Record<string, unknown>
     readonly after?: RestartedPane
     readonly bridge?: "takes" | "cannot tell"
     readonly waiting?: true
@@ -338,7 +340,10 @@ async function restartedPane(
       await before.retireReservation(`${S2}#1`)
     } else if (options.wrote !== "nothing") {
       await mkdir(dirname(file), { recursive: true })
-      await writeFile(file, JSON.stringify({ handled: [`${S2}#1`], commands: [], rows: [] }))
+      await writeFile(
+        file,
+        JSON.stringify(options.turnFile ?? { handled: [`${S2}#1`], commands: [], rows: [] }),
+      )
     }
     await mkdir(dirname(transcript), { recursive: true })
     await writeFile(transcript, "")
@@ -705,6 +710,85 @@ test("a Send the earlier release accepted and answered with this session's moved
     }
   }
 })
+
+/** The row Claude Code wrote, under an id of its own, of an input that said S2's words. */
+const SAME_WORDS_ROW = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
+
+// A release before write receipts links a row to the person's Send it waits for by the row's words
+// alone (`observe` in 7.3.0, 8.3.3 and `main`), and its bridge writes the Send's line under an id
+// of Claude Code's own. An input of S2's words came while S2 waited for its row, that release
+// recorded the input's row as S2's, and the pane died before the bridge wrote S2's own line: the
+// turn file holds that row as S2's, and nothing but the words ties it to S2. After the relaunch
+// whether Claude Code has S2 cannot be told, so S2 goes neither as the turn nor as a card, nothing
+// records it written or taken, and its attempt, which nothing answered, gets the cannot-tell reply
+// once. Control: a check that counts any row the file holds as S2's takes S2 as it stands, so the
+// person reads it delivered though it never ran.
+test("a Send whose words fill a row an earlier release linked to it by those words, in a pane that died before the Send's line was written, gets the cannot-tell reply after the relaunch and runs in no form", async () => {
+  const fake = dispatchFake({ acceptance: "legacy" })
+  const pane = await restartedPane(fake, [{ text: STORED, at: CREATED_MS + 1_000 }], {
+    turnFile: {
+      handled: [`${S2}#1`],
+      commands: [],
+      rows: [{ row: SAME_WORDS_ROW, message_id: S2 }],
+    },
+  })
+  try {
+    expect(pane.messageOf(SAME_WORDS_ROW)).toBe(S2)
+    await expectCannotTell(pane, fake, true)
+  } finally {
+    await pane.close()
+  }
+})
+
+/** The row id the bridge handed S2's line over again under, after Claude Code dropped the line at a
+ *  Stop's cancel (`row_uuids`). */
+const REHANDED_ROW = "0b7e4d2a-9c31-4e58-b6f0-2d8a1c5e7f93"
+/** The row Claude Code's mod answered a terminal session's write of S2 with, under an id of its
+ *  own. */
+const MOD_ROW = "c2a9e7f1-5b3d-4c86-9e04-7a1f3b6d8e25"
+
+// The turn file a release with write receipts left ties a row to S2 by identity: the row id the
+// bridge wrote S2's line under, the row id it handed that line over again under, or a row of Claude
+// Code's own id that its writer named as S2's, which the file marks. Claude Code's transcript holds
+// S2's words, and S2's frame comes again: the Send ran, so the frame hands nothing over, as a turn
+// or as a card, and posts nothing, and a recovery pass does neither.
+test.each([
+  ["the row id the bridge wrote its line under", { rows: [{ row: OWN_ROW, message_id: S2 }] }],
+  [
+    "the row id the bridge handed its line over again under",
+    {
+      rows: [{ row: REHANDED_ROW, message_id: S2 }],
+      row_uuids: [[`${S2}#1`, REHANDED_ROW]],
+    },
+  ],
+  [
+    "a row its writer named as the Send's, marked",
+    { rows: [{ row: MOD_ROW, message_id: S2, exact: true }] },
+  ],
+] as const)(
+  "a Send whose row the turn file ties to it by %s hands nothing over and posts nothing when its frame comes again",
+  async (_name, recorded) => {
+    const fake = dispatchFake({ acceptance: "legacy", reply: OWN_MOVED_REPLY })
+    const pane = await restartedPane(fake, [{ text: STORED, at: CREATED_MS + 1_000 }], {
+      turnFile: {
+        handled: [`${S2}#1`],
+        handled_before_receipts: [`${S2}#1`],
+        commands: [],
+        ...recorded,
+      },
+    })
+    try {
+      expect(await pane.channel.enqueue(personSend(S2, 1), openDelivery)).toBe(true)
+      await pane.router().recover()
+      expect(fake.requests).toEqual([`recover ${S2}#1`, `thread ${S2}`])
+      expect(fake.replies).toEqual([])
+      expect(pane.lines).toEqual([])
+      expect(pane.warnings).toEqual([])
+    } finally {
+      await pane.close()
+    }
+  },
+)
 
 // A pod replacement from this release to itself: this release asks for a write receipt at each
 // accept, and its closing relay posts the moved-Send reply only for a write without one

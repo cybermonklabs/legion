@@ -89,6 +89,7 @@ import {
   type CardReply,
   type LateWrite,
   NativeRowUnsyncedError,
+  type RowLink,
   type UserTurnState,
 } from "./user-turn-state"
 
@@ -1276,7 +1277,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const settledWatch = (uuid: string, late: LateWatch): void => {
     if (!late.row) {
       late.row = true
-      record(state.rowUuid(late.key) ?? uuid, late.messageId)
+      record(state.rowUuid(late.key) ?? uuid, late.messageId, "identity")
     }
     if (state.receiptConfirmed(late.key)) postLateWrite(uuid, late)
     else saveLateWrites()
@@ -1291,7 +1292,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     const late = lateWrites.get(uuid)
     if (late === undefined || late.row) return
     late.row = true
-    record(state.rowUuid(late.key) ?? uuid, late.messageId)
+    record(state.rowUuid(late.key) ?? uuid, late.messageId, "identity")
     if (state.receiptConfirmed(late.key) || state.rowUnsynced(late.key)) {
       saveLateWrites()
       postLateWrite(uuid, late)
@@ -1328,11 +1329,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   /** Takes `row` as the row of the awaited Send at `index` (`expectRow`): tagged as its message,
-   *  and the bridge's evidence of its write, which `written` weighs. */
+   *  and the bridge's evidence of its write, which `written` weighs. A Send awaited by its line's
+   *  row id is tied to `row` by identity, and one awaited by its words alone by those words. */
   const takeAwaited = (index: number, row: string): void => {
     const [taken] = awaited.splice(index, 1)
     if (taken === undefined) return
-    record(row, taken.messageId)
+    record(row, taken.messageId, taken.uuid === undefined ? "words" : "identity")
     void taken
       .written?.()
       .catch((error: unknown) => warn(`could not confirm a native write: ${messageFor(error)}`))
@@ -1464,9 +1466,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   const writes = routerWrites(options.taken, state, warn)
-  const record = (row: string, messageId: string): void => {
+  const record = (row: string, messageId: string, link: RowLink): void => {
     void writes.track(
-      state.delivered(row, messageId).then(
+      state.delivered(row, messageId, link).then(
         () => writes.take({ sessionId: rowRecipient, messageId }),
         (error: unknown) =>
           warn(
@@ -1650,9 +1652,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  (`rowShowsPictures`). A row dated before then, beyond the clocks' allowance, is an earlier
    *  message that said the same. A transcript that cannot be read tells nothing yet (`unread`), and
    *  a message of neither words nor a picture's link nothing ever (`unmatchable`). A row this
-   *  session recorded delivered as the message (`messageDelivered`) is the message's own, so the
-   *  Send reached Claude Code (`delivered`), whatever the words: a frame that comes back after its
-   *  turn ran neither runs it again nor posts the cannot-tell reply. */
+   *  session recorded delivered as the message by identity (`messageDelivered`) is the message's
+   *  own, so the Send reached Claude Code (`delivered`), whatever the words: a frame that comes
+   *  back after its turn ran neither runs it again nor posts the cannot-tell reply. A row an
+   *  earlier release linked to the message by its words alone is no such row: it may be another
+   *  input that said the same, so the words decide. */
   const sendWords = async (
     body: string,
     createdAt: number,
@@ -1902,7 +1906,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             recordRecovered: async (uuid) => {
               forgetRow(expected)
               recovered = true
-              const landed = state.delivered(uuid, turn.messageId)
+              const landed = state.delivered(uuid, turn.messageId, "identity")
               // The record and the take after it are one write the router keeps (`idle`).
               void writes.track(
                 landed.then(
@@ -1928,7 +1932,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           await post(delivery, { error: error.message })
           return "refused"
         }
-        if (row !== undefined) record(row, turn.messageId)
+        if (row !== undefined) record(row, turn.messageId, "identity")
         // A recovered composer prompt is a native row too, recorded by its own uuid.
         if (row !== undefined || recovered) await written?.()
       } else {
@@ -3180,7 +3184,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       // in a terminal session and the pane's inbox names in a pane, from the card's delivery
       // and never from its words (`../hooks/mod-protocol.ts`, `ModEvent`'s `dispatchMessageId`).
       if (event.dispatchMessageId !== undefined) {
-        record(event.uuid, event.dispatchMessageId)
+        record(event.uuid, event.dispatchMessageId, "identity")
         return
       }
       // A composer row belongs to Dispatch only when the mod matched the armed marker.
