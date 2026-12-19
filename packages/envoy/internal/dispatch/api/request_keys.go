@@ -226,9 +226,7 @@ func issueMessageReplay(s *server) keyedReplay { return replayRecovered(s, s.rep
 func commentReplay(s *server) keyedReplay      { return replayRecovered(s, s.replayComment) }
 func statusChangeReplay(s *server) keyedReplay { return replayRecovered(s, s.replayStatusChange) }
 func uploadReplayV1(s *server) keyedReplay {
-	return replayKeptOrRecovered(s, s.replayUpload(func(_ context.Context, _ *http.Request, a model.Artifact, v model.Version) (any, error) {
-		return uploadBodyV1(a, v), nil
-	}))
+	return replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV1))
 }
 
 func (s *server) statusChangeKeyedRoute() keyedRoute {

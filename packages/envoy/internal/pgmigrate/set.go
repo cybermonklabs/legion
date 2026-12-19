@@ -42,7 +42,7 @@ type Migration struct {
 	Replaces []Identity
 	// NonTransactional says the file's first line is -- pgmigrate:non-transactional, which selects
 	// execution outside a transaction. Load checks that the statement is a single idempotent
-	// concurrent index statement, a non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS or a DROP
+	// concurrent index statement, a CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS or a DROP
 	// INDEX CONCURRENTLY IF EXISTS of one index (concurrentIndex); ExecNonTransactional reads it
 	// with scanConcurrentIndex, and LoadBuilt
 	// reads the marker alone. Runners without that execution mode must refuse it before applying
@@ -75,7 +75,7 @@ type Migration struct {
 //   - an entry is named any other way: a runner reading only *.up.sql would never see it, while
 //     whoever wrote it believes it runs;
 //   - a -- pgmigrate:non-transactional first-line marker does not hold exactly one statement,
-//     a non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS or a DROP INDEX CONCURRENTLY IF EXISTS
+//     a CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS or a DROP INDEX CONCURRENTLY IF EXISTS
 //     of one index with RESTRICT (concurrentIndex), or the marker stands, as a comment of its
 //     own, on any other line (misplacedMarker);
 //   - a rollback script has no forward migration of its name;
@@ -111,7 +111,7 @@ func Load(fsys fs.FS, dir string) ([]Migration, error) {
 // ExecNonTransactional reads it then with this package's own scanner (scanConcurrentIndex), which
 // compiles nothing and reads a build's head or a concurrent drop of one index. Before the
 // statement runs, the scanner refuses a text that holds no statement, a statement whose head is
-// neither CREATE INDEX CONCURRENTLY IF NOT EXISTS <name> ON [ONLY] <table> nor DROP INDEX
+// neither CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS <name> ON [ONLY] <table> nor DROP INDEX
 // CONCURRENTLY IF EXISTS <one index> [RESTRICT], and every second statement; Postgres refuses the
 // rest of what Load refuses when it runs the statement, after a build's leftover check.
 // TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes holds the scanner's reading of each

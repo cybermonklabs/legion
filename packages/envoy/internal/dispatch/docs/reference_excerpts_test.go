@@ -167,6 +167,22 @@ func (s unreadableDocumentStore) DocumentStamp(ctx context.Context, room string)
 	return s.VersionedStore.DocumentStamp(ctx, room)
 }
 
+// DocumentStamps reads the rooms in order, as PgVersioned.DocumentStamps answers them: the
+// stamps before the first unreadable room, and that room's injected failure.
+func (s unreadableDocumentStore) DocumentStamps(ctx context.Context, rooms []string) ([]DocumentStamp, error) {
+	for index, room := range rooms {
+		if s.unreadable[room] {
+			stamps, err := s.VersionedStore.DocumentStamps(ctx, rooms[:index])
+			if err != nil {
+				return stamps, err
+			}
+			s.reads.record(room)
+			return stamps, errors.New("injected: the store cannot read this document")
+		}
+	}
+	return s.VersionedStore.DocumentStamps(ctx, rooms)
+}
+
 func (s unreadableDocumentStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
 	if s.unreadable[room] {
 		s.reads.record(room)

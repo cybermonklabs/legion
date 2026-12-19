@@ -34,8 +34,8 @@ var _ = AddReadRowDrives(map[string]rowDrive{
 	},
 	"GET /api/v2/projects": {target: "/api/v2/projects?include=default_assignee", statement: statementOf(`\bfrom\s+projects\b`)},
 	// The project's repositories, served at /api/v2 alone, answer a verified service-account token
-	// whose subject DISPATCH_PROJECT_REPOSITORY_READERS lists alone, and every credential of both
-	// pairs acts for P, so each is refused before the handler reads anything.
+	// whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names alone, and every
+	// credential of both pairs acts for P, so each is refused before the handler reads anything.
 	"GET /api/v2/access/projects/{key}/repositories": {
 		target:     "/api/v2/access/projects/$project/repositories",
 		fromMemory: "it refuses 403 PROJECT_REPOSITORY_READER_REQUIRED a credential that acts for a person, as each of the drive's does, before it reads anything",
@@ -50,7 +50,7 @@ var _ = AddGoingMutatingRoutesWithNoTool([]string{
 
 var _ = AddRoutesNoSeedAnswers(map[string]string{
 	// Served at /api/v2 alone; it answers a listed reader's service-account token alone.
-	"GET /api/v2/access/projects/{key}/repositories": "a verified service-account token whose subject DISPATCH_PROJECT_REPOSITORY_READERS lists, which the probe's person is not",
+	"GET /api/v2/access/projects/{key}/repositories": "a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names, which the probe's person is not",
 })
 
 var _ = AddTourRefusals(map[string][]tourRefusal{
