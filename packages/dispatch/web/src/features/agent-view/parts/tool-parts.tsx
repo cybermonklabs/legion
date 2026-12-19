@@ -214,7 +214,7 @@ function ExecuteBody({ artifact }: { artifact: AgentToolArtifact }): ReactNode {
     <TerminalBlock
       command={view?.command}
       cwd={view?.cwd}
-      done={artifact.output !== undefined || artifact.status === "incomplete"}
+      done={artifact.status !== "pending" && artifact.status !== "in_progress"}
       exitCode={result?.exitCode}
       output={artifact.output}
     />

@@ -749,6 +749,44 @@ test("a call with no result in a turn that ended reads incomplete, and one in th
   expect(within(headerOf("running")).getByText("incomplete")).toBeTruthy();
 });
 
+// A call that put its job in the background returns while the job runs, and its publisher shows
+// the same result again under a new seq once the job ends (`redrawResult`).
+test("a call whose result came back while its job runs reads in progress after its turn ended, and completed once its result is shown again with an end", async () => {
+  const user = userEvent.setup();
+  const backgrounded = (seq: number, fields: Partial<AgentStreamToolResult>) =>
+    resultFrame(seq, "job", "Backgrounded as job bg_1", { toolName: "bash", ...fields });
+  const frames = [
+    turnFrame(1, "a10", 10, [
+      callPart("job", {
+        kind: "execute",
+        startedAt: 1_000,
+        status: "in_progress",
+        title: "Sleeping for 2400 seconds",
+        toolName: "bash",
+        view: { command: "sleep 2400", kind: "execute" },
+      }),
+    ]),
+    backgrounded(2, { status: "in_progress" }),
+    { kind: "turn", reason: "No turn is running.", running: false, seq: 3, stoppable: false, v: 1 },
+  ];
+  const view = render(<Harness messages={threadOf(frames)} />);
+  await user.click(headerOf("job"));
+  const header = headerOf("job");
+  expect(within(header).getByText("in progress")).toBeTruthy();
+  expect(within(header).queryByText("completed")).toBeNull();
+  expect(within(header).queryByText("incomplete")).toBeNull();
+  expect(within(callOf("job")).getByTestId("agent-terminal")).toHaveAttribute(
+    "data-state",
+    "running"
+  );
+
+  const ended = backgrounded(4, { endedAt: 2_401_000, status: "completed" });
+  view.rerender(<Harness messages={threadOf([...frames, ended])} />);
+  expect(within(headerOf("job")).getByText("completed")).toBeTruthy();
+  expect(headerOf("job")).toHaveTextContent("40m 00s");
+  expect(within(callOf("job")).getByTestId("agent-terminal")).toHaveAttribute("data-state", "done");
+});
+
 // The library gets every call with empty arguments, so nothing reads a field out of `argsText`:
 // a call draws what its kind's structured fields say, and its raw text behind the raw toggle.
 test("a call whose argsText is JSON draws no field of it until the raw toggle is pressed", async () => {

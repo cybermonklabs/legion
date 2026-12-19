@@ -1580,6 +1580,54 @@ describe("a tool call as the thread hands it to its renderers", () => {
     expect(artifactOf(state, "a30-call")).toMatchObject({ status: "incomplete" });
   });
 
+  // A call that put its job in the background (Oh My Pi's backgrounded `bash`, Claude Code's
+  // background `Bash` or launched agent) returns while the job runs, and its publisher shows the
+  // same result again under a new seq once the job ends (`redrawResult`).
+  test("a result that came back while its job runs keeps the call in progress past its turn's end and the person's next turn, until the result shown again ends it", () => {
+    const backgrounded = (seq: number, fields: Record<string, unknown>) => ({
+      kind: "tool-result",
+      result: {
+        at: 20,
+        isError: false,
+        output: "Backgrounded as job bg_1",
+        toolCallId: "a10-call",
+        toolName: "bash",
+        ...fields,
+      },
+      seq,
+      v: 1,
+    });
+    const running = applyFrames(EMPTY_CONVERSATION, [
+      call(1, "a10", 10, {
+        kind: "execute",
+        startedAt: 10,
+        status: "in_progress",
+        toolName: "bash",
+      }),
+      backgrounded(2, { status: "in_progress" }),
+      {
+        kind: "turn",
+        reason: "No turn is running.",
+        running: false,
+        seq: 3,
+        stoppable: false,
+        v: 1,
+      },
+      person(4, "u30", 30),
+    ]);
+    const before = artifactOf(running, "a10-call");
+    expect(before).toMatchObject({ output: "Backgrounded as job bg_1", status: "in_progress" });
+    expect(before).not.toHaveProperty("endedAt");
+
+    const ended = applyFrames(running, [
+      backgrounded(5, { endedAt: 2_400_010, status: "completed" }),
+    ]);
+    expect(artifactOf(ended, "a10-call")).toMatchObject({
+      endedAt: 2_400_010,
+      status: "completed",
+    });
+  });
+
   test("a call's subagents are those the slot names for it, then those its result lists", () => {
     const child = (id: string, toolCallId: string) => ({
       id,
