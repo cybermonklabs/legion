@@ -372,17 +372,19 @@ else
 fi
 
 # A server on the pinned image that allows fewer than 10 prepared transactions is refused naming
-# that capacity, whichever its preloads: the refusal only reads the running container and prints
-# the same move, whose replacement allows 10.
+# that capacity, whichever its preloads: the refusal only reads the running container, offers the
+# in-place change and its restart, and prints the same move, whose replacement allows 10.
+in_place="\`docker exec dispatch-pg psql -h 127.0.0.1 -U postgres -c 'alter system set max_prepared_transactions = 10'\`, then \`docker restart dispatch-pg\`"
 for max_prepared in 0 9 '' invalid -1; do
   for preload in pg_stat_statements,pg_textsearch pg_stat_statements; do
     run_case TMPDIR="$spaced_tmp" FAKE_MAX_PREPARED="$max_prepared" FAKE_PRELOAD="$preload"
     if [ "$status" -ne 1 ] || [ -s "$out" ] || ! read_only || ! grep -qxF "$prepared_read" "$calls" \
       || ! grep -qF "dev-postgres: dispatch-pg runs the pinned $pinned, but its server reports max_prepared_transactions as '$max_prepared'; at least 10 is required." "$err" \
+      || ! grep -qF "$in_place" "$err" \
       || [ -n "$(line_of "docker start dispatch-pg")" ] || ! in_order "${pinned_sequence[@]}"; then
-      fail "a running dispatch-pg with max_prepared_transactions='$max_prepared' and preloads '$preload': refused naming the capacity, with the dump-and-restore sequence, nothing changed"
+      fail "a running dispatch-pg with max_prepared_transactions='$max_prepared' and preloads '$preload': refused naming the capacity and the in-place change, with the dump-and-restore sequence, nothing changed"
     else
-      printf "PASS: a running dispatch-pg with max_prepared_transactions='%s' and preloads '%s': refused naming the capacity, with the dump-and-restore sequence in order, nothing changed\n" "$max_prepared" "$preload"
+      printf "PASS: a running dispatch-pg with max_prepared_transactions='%s' and preloads '%s': refused naming the capacity and the in-place change, with the dump-and-restore sequence in order, nothing changed\n" "$max_prepared" "$preload"
     fi
   done
 done

@@ -9,10 +9,12 @@
 # and holds the pinned image only under the tag //bazel/images:ci_pgvector_textsearch loads it as,
 # which the target passes in DEV_POSTGRES_RUNTIME_IMAGE_TAG. A loaded image answers to that tag and
 # not to dev-postgres.sh's digest reference, so a docker wrapper on PATH maps that one reference to
-# the tag and refuses every other image reference. The tag carries the first eight hex of the digest
-# it was pulled at (bazel/images/tags.bzl), and this harness refuses a pin whose digest does not
-# start with them, so a pin that moves without its loader fails here rather than starting the old
-# image. The wrapper also renames the container and lets Docker choose its loopback port, so the
+# the tag and refuses every other image reference, a bare name such as postgres among them. It knows
+# where an image stands only in the docker commands dev-postgres.sh runs, so it also refuses any
+# other command and any run option it does not know. The tag carries the first eight hex of the
+# digest it was pulled at (bazel/images/tags.bzl), and this harness refuses a pin whose digest does
+# not start with them, so a pin that moves without its loader fails here rather than starting the
+# old image. The wrapper also renames the container and lets Docker choose its loopback port, so the
 # run never touches a developer's dispatch-pg or port 55432, and fails at once if a name it would
 # use is taken. No Docker, no loaded image or a refused reference fails the run: there is no skip.
 set -euo pipefail
@@ -64,19 +66,75 @@ mkdir -p "${temporary_dir}/bin"
 cat >"${temporary_dir}/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+refuse() {
+  echo "runtime docker wrapper: refused $1" >&2
+  exit 125
+}
 args=()
-for arg in "$@"; do
-  case "$arg" in
+add_name() {
+  case "$1" in
     dispatch-pg) args+=("${DEV_POSTGRES_RUNTIME_CONTAINER:?}") ;;
     127.0.0.1:55432:5432) args+=("127.0.0.1::5432") ;;
-    "${DEV_POSTGRES_RUNTIME_PINNED:?}") args+=("${DEV_POSTGRES_RUNTIME_IMAGE_TAG:?}") ;;
-    *@sha256:* | */*:* | postgres:*)
-      echo "runtime docker wrapper: refused image reference $arg: only $DEV_POSTGRES_RUNTIME_PINNED maps to the loaded image" >&2
-      exit 125
-      ;;
-    *) args+=("$arg") ;;
+    *) args+=("$1") ;;
   esac
-done
+}
+add_image() {
+  [ "$1" = "${DEV_POSTGRES_RUNTIME_PINNED:?}" ] ||
+    refuse "image reference $1: only $DEV_POSTGRES_RUNTIME_PINNED maps to the loaded image"
+  args+=("${DEV_POSTGRES_RUNTIME_IMAGE_TAG:?}")
+}
+[ "$#" -gt 0 ] || refuse "a docker call with no command"
+case "$1" in
+  container)
+    [ "${2:-}" = inspect ] || refuse "docker $*"
+    args=(container inspect)
+    shift 2
+    for arg in "$@"; do add_name "$arg"; done
+    ;;
+  image)
+    [ "${2:-}" = inspect ] || refuse "docker $*"
+    args=(image inspect)
+    shift 2
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        -f | --format)
+          [ "$#" -ge 2 ] || refuse "docker image inspect $1 with no value"
+          args+=("$1" "$2")
+          shift 2
+          ;;
+        -*) refuse "docker image inspect option $1" ;;
+        *) add_image "$1"; shift ;;
+      esac
+    done
+    ;;
+  run)
+    args=(run)
+    shift
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        -d) args+=("$1"); shift ;;
+        --name | --cpus | --memory | -e | -p)
+          [ "$#" -ge 2 ] || refuse "docker run $1 with no value"
+          args+=("$1")
+          add_name "$2"
+          shift 2
+          ;;
+        -*) refuse "docker run option $1" ;;
+        *) break ;;
+      esac
+    done
+    [ "$#" -gt 0 ] || refuse "docker run with no image"
+    add_image "$1"
+    shift
+    args+=("$@")
+    ;;
+  exec | start)
+    args=("$1")
+    shift
+    for arg in "$@"; do add_name "$arg"; done
+    ;;
+  *) refuse "docker $1: dev-postgres.sh runs only container inspect, image inspect, run, exec and start" ;;
+esac
 exec "${DEV_POSTGRES_RUNTIME_DOCKER:?}" "${args[@]}"
 EOF
 chmod +x "${temporary_dir}/bin/docker"

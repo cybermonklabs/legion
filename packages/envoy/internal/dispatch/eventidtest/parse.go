@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode"
 
+	pganalyze "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/wasilibs/go-pgquery"
 	pgparser "github.com/wasilibs/go-pgquery/parser"
 )
 
@@ -16,6 +18,7 @@ type FindingKind string
 
 const (
 	SequenceCall             FindingKind = "sequence call"
+	SequenceFunctionNamed    FindingKind = "sequence function named"
 	SequenceAlter            FindingKind = "sequence alter"
 	DynamicSQL               FindingKind = "dynamic SQL"
 	EventWriteWithoutColumns FindingKind = "event write without columns"
@@ -29,7 +32,9 @@ const (
 // text, else the statement's start, so a finding inside a routine body, a constant EXECUTE or a
 // ts_stat query names the statement that holds it. Safe is a sequence call that draws no event id:
 // the one pg_catalog.currval read of the latest event id (store.LatestEventID), or a nextval or
-// setval of one plain string literal naming another sequence.
+// setval of one plain string literal naming another sequence. A SequenceFunctionNamed finding is
+// nextval or setval named anywhere else in the tree, where no call shows which sequence it draws
+// from; its Name says which function, and in which kind of statement.
 type Finding struct {
 	Kind      FindingKind
 	Name      string
@@ -59,6 +64,7 @@ func Analyze(sql string) (Analysis, error) {
 	walker := sqlWalker{seen: map[Finding]bool{}}
 	for _, statement := range statements {
 		walker.statement, walker.location = statementText(sql, statement)
+		walker.statementKind = nodeKind(statement.stmt)
 		if err := walker.walkSQLValue(statement.stmt); err != nil {
 			return Analysis{}, err
 		}
@@ -140,10 +146,11 @@ func statementText(sql string, statement parsedStatement) (string, int) {
 }
 
 type sqlWalker struct {
-	statement string
-	location  int
-	findings  []Finding
-	seen      map[Finding]bool
+	statement     string
+	statementKind string
+	location      int
+	findings      []Finding
+	seen          map[Finding]bool
 }
 
 func (w *sqlWalker) add(kind FindingKind, name string) {
@@ -183,13 +190,28 @@ func (w *sqlWalker) readNestedSQLOrFlag(sql, unreadable string) error {
 	return nil
 }
 
+// walkSQLValue reads every node of a parse tree. A call's name is read by readFunction, the one
+// site where nextval or setval may stand, since the call shows which sequence it draws from; every
+// other String node, and every string constant, that names nextval or setval is refused, whatever
+// kind of statement holds it: an operator's, aggregate's or cast's function, a trigger's, a
+// conversion's or a language handler's, or a regproc literal.
 func (w *sqlWalker) walkSQLValue(raw json.RawMessage) error {
 	if object, ok := objectFields(raw); ok {
 		for kind, body := range object {
 			var err error
 			switch kind {
 			case "FuncCall":
-				err = w.readFunction(body)
+				if err := w.readFunction(body); err != nil {
+					return err
+				}
+				if err := w.walkCallArguments(body); err != nil {
+					return err
+				}
+				continue
+			case "String":
+				w.readName(body)
+			case "A_Const":
+				w.readStringConstant(body)
 			case "InsertStmt":
 				w.readInsert(body)
 			case "MergeStmt":
@@ -212,10 +234,6 @@ func (w *sqlWalker) walkSQLValue(raw json.RawMessage) error {
 				err = w.readRoutine(body, true)
 			case "CreateFunctionStmt":
 				err = w.readRoutine(body, false)
-			case "DefineStmt":
-				w.readOperator(body)
-			case "CreateCastStmt":
-				w.readCast(body)
 			}
 			if err != nil {
 				return err
@@ -234,6 +252,52 @@ func (w *sqlWalker) walkSQLValue(raw json.RawMessage) error {
 		}
 	}
 	return nil
+}
+
+// walkCallArguments walks every field of a call but its name, where readFunction has read that name.
+func (w *sqlWalker) walkCallArguments(raw json.RawMessage) error {
+	fields, _ := objectFields(raw)
+	_, named := functionName(fields["funcname"])
+	for field, value := range fields {
+		if field == "funcname" && named {
+			continue
+		}
+		if err := w.walkSQLValue(value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sequenceFunctions are the functions that draw from a sequence or move it, so that an event id
+// can be handed out outside the insert's default.
+var sequenceFunctions = []string{"nextval", "setval"}
+
+// readName refuses a String node of the tree, an identifier or a name given as a string, that is
+// nextval or setval: a name list's last part, an operator's or aggregate's function, a cast's,
+// trigger's or handler's. Case is ignored, so a quoted name in other case is refused too.
+func (w *sqlWalker) readName(raw json.RawMessage) {
+	fields, _ := objectFields(raw)
+	name := rawString(fields["sval"])
+	for _, function := range sequenceFunctions {
+		if strings.EqualFold(name, function) {
+			w.add(SequenceFunctionNamed, function+" in a "+w.statementKind)
+		}
+	}
+}
+
+// readStringConstant refuses a string constant that holds the name nextval or setval anywhere in
+// it, such as a regproc or regprocedure literal: the guard does not read the string as a name, so
+// it refuses every string that could be one.
+func (w *sqlWalker) readStringConstant(raw json.RawMessage) {
+	fields, _ := objectFields(raw)
+	value, _ := objectFields(fields["sval"])
+	text := strings.ToLower(rawString(value["sval"]))
+	for _, function := range sequenceFunctions {
+		if strings.Contains(text, function) {
+			w.add(SequenceFunctionNamed, function+" in a string constant of a "+w.statementKind)
+		}
+	}
 }
 
 func (w *sqlWalker) readFunction(raw json.RawMessage) error {
@@ -337,65 +401,6 @@ func (w *sqlWalker) readUpdate(raw json.RawMessage) {
 	if ok && eventRelation(fields["relation"]) {
 		w.readUpdateTargets(fields["targetList"])
 	}
-}
-
-// readOperator refuses an operator whose function is nextval or setval, of any schema: each use
-// of the operator calls that function on its operand, with no call in the SQL that names the
-// sequence.
-func (w *sqlWalker) readOperator(raw json.RawMessage) {
-	fields, ok := objectFields(raw)
-	if !ok || rawString(fields["kind"]) != "OBJECT_OPERATOR" {
-		return
-	}
-	definition, _ := rawList(fields["definition"])
-	for _, item := range definition {
-		element, ok := namedNode(item, "DefElem")
-		if !ok {
-			continue
-		}
-		elementFields, ok := objectFields(element)
-		if !ok {
-			continue
-		}
-		switch strings.ToLower(rawString(elementFields["defname"])) {
-		case "function", "procedure":
-			if name, ok := sequenceFunction(elementFields["arg"]); ok {
-				w.add(DynamicSQL, "operator whose function is "+name)
-			}
-		}
-	}
-}
-
-// readCast refuses a cast whose function is nextval or setval, of any schema, as readOperator
-// does an operator.
-func (w *sqlWalker) readCast(raw json.RawMessage) {
-	fields, ok := objectFields(raw)
-	if !ok {
-		return
-	}
-	// The parser writes the function's ObjectWithArgs fields without the node name.
-	function, ok := objectFields(fields["func"])
-	if !ok {
-		return
-	}
-	if name, ok := sequenceFunction(function["objname"]); ok {
-		w.add(DynamicSQL, "cast whose function is "+name)
-	}
-}
-
-// sequenceFunction answers the function a name list or a type name names, where it is nextval or
-// setval.
-func sequenceFunction(raw json.RawMessage) (string, bool) {
-	if typeName, ok := namedNode(raw, "TypeName"); ok {
-		if fields, ok := objectFields(typeName); ok {
-			raw = fields["names"]
-		}
-	}
-	name, ok := functionName(raw)
-	if !ok || (name != "nextval" && name != "setval") {
-		return "", false
-	}
-	return name, true
 }
 
 func (w *sqlWalker) readCopy(raw json.RawMessage) {
@@ -535,18 +540,13 @@ func (w *sqlWalker) readRoutine(raw json.RawMessage, isDo bool) error {
 	for _, body := range bodies {
 		switch strings.ToLower(language) {
 		case "plpgsql":
-			// PostgreSQL's parser writes a scalar variable's default into the tree it returns, but
-			// not a record's, so the walk below would never read a record's default expression.
-			if recordDefault(body) {
-				w.add(DynamicSQL, "unreadable PL/pgSQL record default")
-			}
 			var err error
 			if isDo {
-				err = w.readPLpgSQLBody(rowtypeDeclarationsAsRecord(body))
+				err = w.readPLpgSQLBody(body)
 			} else if at := strings.Index(w.statement, body); at >= 0 {
-				err = w.readPLpgSQL(w.statement[:at] + rowtypeDeclarationsAsRecord(body) + w.statement[at+len(body):])
+				err = w.readPLpgSQL(w.statement[:at]+rowtypeDeclarationsAsRecord(body)+w.statement[at+len(body):], body)
 			} else {
-				err = w.readPLpgSQL(w.statement)
+				err = w.readPLpgSQL(w.statement, body)
 			}
 			if err != nil {
 				return err
@@ -563,7 +563,7 @@ func (w *sqlWalker) readRoutine(raw json.RawMessage, isDo bool) error {
 }
 
 func (w *sqlWalker) readPLpgSQLBody(body string) error {
-	return w.readPLpgSQL("create function event_id_guard() returns trigger language plpgsql as $event_id_guard$" + body + "$event_id_guard$")
+	return w.readPLpgSQL("create function event_id_guard() returns trigger language plpgsql as $event_id_guard$"+rowtypeDeclarationsAsRecord(body)+"$event_id_guard$", body)
 }
 
 var (
@@ -571,32 +571,15 @@ var (
 	// A declaration `<name> <relation>%rowtype;` in unquoted identifiers, at the section's start
 	// or after the declaration before it.
 	rowtypeDeclaration = regexp.MustCompile(`(?i)(^|;)(\s*)([a-z_][a-z0-9_$]*)(\s+)(?:[a-z_][a-z0-9_$]*\.)?[a-z_][a-z0-9_$]*%rowtype(\s*;)`)
-	// A declaration of a record or of a relation's row type, in any spelling of its names, that
-	// gives it a default: `:=`, `=` or `default`, after an optional `constant`, `collate` or `not
-	// null`. Its name may follow a comment, so it is matched after any space, not only after the
-	// declaration before it; a string holding such text is refused too, which only costs a refusal.
-	recordDefaultDeclaration = regexp.MustCompile(`(?is)(?:^|[\s;])(?:"[^"]*"|[a-z_][a-z0-9_$]*)\s+(?:constant\s+)?` +
-		`(?:record|(?:(?:"[^"]*"|[a-z_][a-z0-9_$]*)\s*\.\s*)?(?:"[^"]*"|[a-z_][a-z0-9_$]*)\s*%\s*rowtype)` +
-		`(?:\s+collate\s+(?:"[^"]*"|[a-z_][a-z0-9_$.]*))?(?:\s+not\s+null)?\s*(?::=|=|\bdefault\b)`)
 )
 
-// recordDefault reports whether a DECLARE section of body gives a record or row-type variable a
-// default.
-func recordDefault(body string) bool {
-	for _, section := range declareSection.FindAllString(body, -1) {
-		if recordDefaultDeclaration.MatchString(section[len("declare"):]) {
-			return true
-		}
-	}
-	return false
-}
-
-// rowtypeDeclarationsAsRecord declares each `<name> <relation>%rowtype` of a DECLARE section as
-// `<name> record`. PostgreSQL's parser reads a routine with no catalog, so it cannot resolve an
-// assignment to a field of a relation's row type and refuses the whole routine; a record's fields
-// resolve when the routine runs. The type changes no statement the routine runs, which is all the
-// walk reads. Every other form, a quoted name among them, is left as written, so a routine the
-// parser still refuses stays an unreadable routine.
+// rowtypeDeclarationsAsRecord declares each `<name> <relation>%rowtype;` of a DECLARE section as
+// `<name> record;` before libpg_query parses the routine. libpg_query reads a routine with no
+// catalog, so it takes a relation's row type for a scalar and refuses the whole routine at an
+// assignment to one of its fields; a record's fields resolve when the routine runs. The rewrite
+// refuses nothing and lets nothing pass: it changes no line break, no call and no default (the
+// declaration it rewrites ends at its type), and where it misses, libpg_query still refuses the
+// routine as unreadable.
 func rowtypeDeclarationsAsRecord(body string) string {
 	return declareSection.ReplaceAllStringFunc(body, func(section string) string {
 		keyword, declarations := section[:len("declare")], section[len("declare"):]
@@ -610,7 +593,9 @@ func rowtypeDeclarationsAsRecord(body string) string {
 	})
 }
 
-func (w *sqlWalker) readPLpgSQL(source string) error {
+// readPLpgSQL parses source, a CREATE FUNCTION of one PL/pgSQL routine whose body is body, then
+// refuses a record default the tree leaves out and walks the rest of the tree.
+func (w *sqlWalker) readPLpgSQL(source, body string) error {
 	tree, err := parsePLpgSQLJSON(source)
 	if err != nil {
 		if isFatalParserError(err) {
@@ -619,7 +604,163 @@ func (w *sqlWalker) readPLpgSQL(source string) error {
 		w.add(DynamicSQL, "unreadable PL/pgSQL routine")
 		return nil
 	}
+	if err := w.readRecordDefaults(tree, body); err != nil {
+		return err
+	}
 	return w.walkPLValue(json.RawMessage(tree))
+}
+
+// readRecordDefaults refuses a routine that gives one of its record variables a default.
+// libpg_query's JSON writes a scalar variable's default (default_val) but not a record's, so the
+// walk of the tree never reads that expression. libpg_query takes for a record every variable
+// whose type text it reads as RECORD, any prefix of the word among them (a domain named rec), so
+// the records come from the tree's own PLpgSQL_rec entries, whatever their type's spelling. Their
+// declarations are read with libpg_query's scanner, which reads comments, quoted names and
+// strings as PostgreSQL does. A record's lineno is the line of its name, counted from the body's
+// first line, as the scanner's offsets are; NEW and OLD, which no DECLARE section holds, have
+// none. A declaration ends at the first ';' token after its name, so it lies within the tokens of
+// that line and, where the line does not end with ';', the tokens up to the next ';'. A ':=', '='
+// or DEFAULT among them refuses the routine, even one that belongs to another declaration on the
+// same line, since the guard refuses what it cannot show to be no default.
+func (w *sqlWalker) readRecordDefaults(tree, body string) error {
+	lines, err := recordLines(tree)
+	if err != nil {
+		return err
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	scan, err := scanWithRecovery(body)
+	if err != nil {
+		if isFatalParserError(err) {
+			return err
+		}
+		w.add(DynamicSQL, "unreadable PL/pgSQL routine")
+		return nil
+	}
+	var tokens []lineToken
+	line, at := 1, 0
+	for _, token := range scan.GetTokens() {
+		start := int(token.GetStart())
+		if start < at || start > len(body) {
+			w.add(DynamicSQL, "unreadable PL/pgSQL routine")
+			return nil
+		}
+		line += strings.Count(body[at:start], "\n")
+		at = start
+		switch token.GetToken() {
+		case pganalyze.Token_C_COMMENT, pganalyze.Token_SQL_COMMENT:
+		default:
+			tokens = append(tokens, lineToken{line: line, token: token.GetToken()})
+		}
+	}
+	for _, recordLine := range lines {
+		if declaresDefault(tokens, recordLine) {
+			w.add(DynamicSQL, "a PL/pgSQL record variable's default")
+			return nil
+		}
+	}
+	return nil
+}
+
+// lineToken is one token the scanner read, other than a comment, and the line it starts on.
+type lineToken struct {
+	line  int
+	token pganalyze.Token
+}
+
+// declaresDefault reports whether the tokens of a declaration whose name is on line, as
+// readRecordDefaults reads them, hold a ':=', '=' or DEFAULT. A line with no token is one the
+// guard cannot read, so it answers true.
+func declaresDefault(tokens []lineToken, line int) bool {
+	first := 0
+	for first < len(tokens) && tokens[first].line < line {
+		first++
+	}
+	if first == len(tokens) || tokens[first].line != line {
+		return true
+	}
+	end := first
+	for end < len(tokens) && tokens[end].line == line {
+		end++
+	}
+	if tokens[end-1].token != pganalyze.Token_ASCII_59 {
+		for end < len(tokens) {
+			end++
+			if tokens[end-1].token == pganalyze.Token_ASCII_59 {
+				break
+			}
+		}
+	}
+	for _, token := range tokens[first:end] {
+		switch token.token {
+		case pganalyze.Token_COLON_EQUALS, pganalyze.Token_ASCII_61, pganalyze.Token_DEFAULT:
+			return true
+		}
+	}
+	return false
+}
+
+// recordLines answers the line of each record variable a DECLARE section of a parsed PL/pgSQL
+// routine can hold: every PLpgSQL_rec with a line, but a cursor FOR loop's variable, which PL/pgSQL
+// declares itself, inside the loop and with no default.
+func recordLines(tree string) ([]int, error) {
+	var functions []struct {
+		Function struct {
+			Datums []struct {
+				Record *struct {
+					Lineno int `json:"lineno"`
+					Dno    int `json:"dno"`
+				} `json:"PLpgSQL_rec"`
+			} `json:"datums"`
+			Action json.RawMessage `json:"action"`
+		} `json:"PLpgSQL_function"`
+	}
+	if err := json.Unmarshal([]byte(tree), &functions); err != nil {
+		return nil, fmt.Errorf("decode PL/pgSQL parse tree: %w", err)
+	}
+	var lines []int
+	for _, function := range functions {
+		loops := map[int]bool{}
+		cursorLoopRecords(function.Function.Action, loops)
+		for _, datum := range function.Function.Datums {
+			if record := datum.Record; record != nil && record.Lineno > 0 && !loops[record.Dno] {
+				lines = append(lines, record.Lineno)
+			}
+		}
+	}
+	return lines, nil
+}
+
+// cursorLoopRecords adds to records the dno of the variable of each cursor FOR loop under raw.
+func cursorLoopRecords(raw json.RawMessage, records map[int]bool) {
+	if fields, ok := objectFields(raw); ok {
+		for kind, body := range fields {
+			if kind == "PLpgSQL_stmt_forc" {
+				loop, _ := objectFields(body)
+				if record, ok := namedNode(loop["var"], "PLpgSQL_rec"); ok {
+					recordFields, _ := objectFields(record)
+					records[rawInt(recordFields["dno"])] = true
+				}
+			}
+			cursorLoopRecords(body, records)
+		}
+		return
+	}
+	if list, ok := rawList(raw); ok {
+		for _, value := range list {
+			cursorLoopRecords(value, records)
+		}
+	}
+}
+
+func scanWithRecovery(input string) (result *pganalyze.ScanResult, err error) {
+	defer func() {
+		if value := recover(); value != nil {
+			err = &parserPanicError{value: value}
+		}
+	}()
+	return pgquery.Scan(input)
 }
 
 func (w *sqlWalker) walkPLValue(raw json.RawMessage) error {
@@ -973,6 +1114,15 @@ func namedNode(raw json.RawMessage, name string) (json.RawMessage, bool) {
 	}
 	body, ok := fields[name]
 	return body, ok
+}
+
+// nodeKind answers the node name of a statement's tree, such as DefineStmt.
+func nodeKind(raw json.RawMessage) string {
+	fields, _ := objectFields(raw)
+	for kind := range fields {
+		return kind
+	}
+	return "statement"
 }
 
 func rawList(raw json.RawMessage) ([]json.RawMessage, bool) {

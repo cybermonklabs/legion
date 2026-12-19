@@ -8798,7 +8798,7 @@ go vet ./...
 
 `./scripts/dev-postgres.sh` prints the database URL to set (Local Postgres, above).
 Its server preloads `pg_stat_statements` and `pg_textsearch` (`-c shared_preload_libraries=pg_stat_statements,pg_textsearch`: the argument replaces the image's own preload of `pg_textsearch`, so it names both); the priorities read's bound test, `TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan`, reads each statement's database time from `pg_stat_statements` and stops where the server does not preload it.
-It also starts the server with `-c max_prepared_transactions=10`: `TestAPreparedTransactionThatWritesNoEventHoldsNoHorizon` and `TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead` in `internal/dispatch/events` prepare transactions, which PostgreSQL allows none of by default, and the first fails without them.
+It also starts the server with `-c max_prepared_transactions=10`, since four tests prepare transactions, which PostgreSQL allows none of by default: `TestAPreparedTransactionThatWritesNoEventHoldsNoHorizon` and `TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead` in `internal/dispatch/events`, and `TestMeaningVectorOwnerRepairPreparedTransaction` and `TestMeaningVectorRepairNamesStalledTransactions` in `internal/dispatch/store`. The first fails without them; the other three skip.
 The script refuses a `dispatch-pg` whose server lacks either library (a container created before the script passed that argument) or reports `max_prepared_transactions` below 10, as it refuses one whose server runs, or would start, with pg_textsearch's segment compression on (Local Postgres, above).
 One test: `go test -run TestName ./internal/dispatch/api`, which needs no deadline of its own.
 

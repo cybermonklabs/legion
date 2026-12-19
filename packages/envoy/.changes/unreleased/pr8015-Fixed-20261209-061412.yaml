@@ -1,5 +1,16 @@
 kind: Fixed
-body: The event horizon ignores maintenance locks and prepared transactions that hold no event write. Its lock-table read keeps undated event-write locks conservative and dates prepared writers through their own locks. Migration SQL and the migrated catalog are checked for event-id draws outside the event insert's default. Reads of the event just appended name PostgreSQL's own sequence functions, so a function in another schema cannot draw an id instead. Transactional migrations and the Legion test seeding helpers take their transaction id before inserting events so the event horizon stays conservative while they run. Local developer Postgres (`scripts/dev-postgres.sh`) starts with `max_prepared_transactions=10` beside its preloaded libraries and refuses reuse when either setting is missing.
+body: |-
+  The event horizon, which live event streams and `GET /api/v1/references/since` wait for, no
+  longer waits on a maintenance lock, such as VACUUM's, or on a prepared transaction that writes no
+  event. It waits only on transactions that hold a write lock on the `events` table of Dispatch's
+  own database; a prepared transaction that wrote an event, and a write lock whose transaction has
+  no id yet, still hold it back. The read of the event just appended names PostgreSQL's own
+  `pg_catalog` sequence functions, so a function of the same name earlier on the search path cannot
+  draw an id in its place. A migration takes its transaction id before its first write, so the
+  horizon's fast path does not answer while a migration runs. Local developer Postgres
+  (`scripts/dev-postgres.sh`) creates `dispatch-pg` with `max_prepared_transactions=10` and refuses
+  to reuse a server that reports fewer than 10, printing the commands that change the setting in
+  place or move its databases to a new container.
 time: 2026-12-09T06:14:12.230222724Z
 custom:
     Issue: pr8015

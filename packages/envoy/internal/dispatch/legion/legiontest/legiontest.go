@@ -240,9 +240,6 @@ type Fixture struct {
 	SlotHours map[string]float64
 	// From and To are the two ends of the window the history falls in. To is the Spec's own Now.
 	From, To time.Time
-	// FirstFinished is the earliest close of an issue with Legion phase work, the first day a
-	// Legion measure has input.
-	FirstFinished time.Time
 	// Observations is how many observations Write wrote, and Sampled how many the sampler
 	// recorded before Spec.Coalesce kept the last value of each field per batch. Without
 	// Coalesce the two are equal.
@@ -317,12 +314,6 @@ func build(spec Spec) *seeding {
 		run.tree(index, checkedPlan)
 	}
 	run.keepObservations()
-	for index, key := range run.rows.issueKeys {
-		closed := run.rows.issueClosed[index]
-		if closed != nil && run.phaseWork[key] && (run.fixture.FirstFinished.IsZero() || closed.Before(run.fixture.FirstFinished)) {
-			run.fixture.FirstFinished = *closed
-		}
-	}
 	return run
 }
 

@@ -419,14 +419,16 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // rule 1 marks that are not retired stay the same, and a mark either build writes is one the other
 // build drains the same way: a build of either text beside the other reads rule 1's cursors,
 // horizons and marks rightly. The digest moved from
-// 2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700 to the one below,
+// 2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700 to
 // 6eecafceb1c70f963f7cb58ffab2b97eec5d006e2d8db2ed27667cfae1fbbd5a: the statements of the digest
 // before with the filter (refs.DocumentRetired) added to those three, and nothing else.
 //
 // store.LatestEventID qualifies currval and pg_get_serial_sequence with pg_catalog. The
 // expression reads the same event row without drawing another id under both plan-cache modes
 // (store.TestTheQualifiedLatestEventIDReadsTheSameRowWithoutDrawing), so no row moves in or out
-// of what a pass owes and the marking rule stays 1.
+// of what a pass owes and the marking rule stays 1. The digest moved from the 6eecafce one above to
+// the one below, e6c98b3a78d4ae0ab70c6e7c3862a6fd09c30b2fa71a758df6312a00ef19236c: the statements
+// of the digest before with the qualified store.LatestEventID, and nothing else.
 var markingStatementDigests = map[int]string{
 	1: "e6c98b3a78d4ae0ab70c6e7c3862a6fd09c30b2fa71a758df6312a00ef19236c",
 }

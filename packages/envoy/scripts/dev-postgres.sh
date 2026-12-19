@@ -95,7 +95,7 @@ elif [ "$container_image_id" = "$pinned_image_id" ]; then
   preload="$(docker exec "$container" psql -h 127.0.0.1 -U postgres -Atc 'show shared_preload_libraries')"
   max_prepared="$(docker exec "$container" psql -h 127.0.0.1 -U postgres -Atc 'show max_prepared_transactions')"
   if ! [[ "$max_prepared" =~ ^[0-9]+$ ]] || [ "$max_prepared" -lt 10 ]; then
-    reason="$container runs the pinned $image, but its server reports max_prepared_transactions as '$max_prepared'; at least 10 is required. The event horizon's tests prepare transactions. The server takes this setting from the arguments passed at container creation, so $container must be created again."
+    reason="$container runs the pinned $image, but its server reports max_prepared_transactions as '$max_prepared'; at least 10 is required. The event horizon's tests prepare transactions. Where the container's arguments do not set it, the setting can be changed in place, keeping the container and its data: \`$(quote docker exec "$container" psql -h 127.0.0.1 -U postgres -c 'alter system set max_prepared_transactions = 10')\`, then \`$(quote docker restart "$container")\`. A setting the arguments passed at container creation outranks ALTER SYSTEM, so a container created with one must be created again."
   elif [[ "$preload" =~ (^|,)[[:space:]]*pg_stat_statements[[:space:]]*(,|$) \
      && "$preload" =~ (^|,)[[:space:]]*pg_textsearch[[:space:]]*(,|$) ]]; then
     compression="$(docker exec "$container" psql -h 127.0.0.1 -U postgres -Atc 'show pg_textsearch.compress_segments')"
