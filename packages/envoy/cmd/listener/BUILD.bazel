@@ -2,9 +2,8 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_te
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":test_groups.bzl", "GROUPS")  # keep
 
-# These go list tests are compiled only by listener_source_guards_test.
+# This go list test is compiled only by listener_source_guards_test.
 # gazelle:exclude edge_link_guard_test.go
-# gazelle:exclude inbox_prefix_test.go
 
 go_library(
     name = "listener_lib",
@@ -1067,10 +1066,7 @@ go_test_part(
 # keep
 go_test(
     name = "listener_source_guards_test",
-    srcs = [
-        "edge_link_guard_test.go",
-        "inbox_prefix_test.go",
-    ],
+    srcs = ["edge_link_guard_test.go"],
     data = [":guards_go_srcs"],
     embed = [":listener_lib"],
     race = "on",

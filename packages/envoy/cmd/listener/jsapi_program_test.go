@@ -35,7 +35,7 @@ func TestTheListenerCountsEveryJetStreamAPIRequestTheServerSaw(t *testing.T) {
 			env := []string{"ENVOY_INBOX_PREFIX=" + prefix}
 			if mode == "fresh" {
 				admin := testnats.Connect(t, uri)
-				if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+				if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 					t.Fatal(err)
 				}
 				env = append(env, "ENVOY_CONSUMER_NAMES=fresh")

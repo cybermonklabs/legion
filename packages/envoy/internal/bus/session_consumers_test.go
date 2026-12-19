@@ -4568,7 +4568,7 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 				t.Fatalf("the narrowing call returned %v; want the counting consumer %s's unsent create loss", err, counter)
 			}
 			loss := err
-			unchanged, err := owner.consumerInfo(ctx, start.Name)
+			unchanged, err := owner.consumerInfo(ctx, CallerSessionConsumers, start.Name)
 			if err != nil {
 				t.Fatalf("read the original consumer while the narrowing connection is down: %v", err)
 			}

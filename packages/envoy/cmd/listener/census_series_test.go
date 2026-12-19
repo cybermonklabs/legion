@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -395,7 +396,16 @@ func TestEachDeregistrationIsCountedOnceByResultAndCaller(t *testing.T) {
 	t.Run("each result of a session's request", func(t *testing.T) {
 		t.Parallel()
 		faults := &deregistrationFaults{}
-		_, sessions := setupSessionsTest(t, nil, nil, session.WithSessionBucketWrap(faults.wrap))
+		client := setupPublishTestClientOn(t, testnats.URL(t))
+		sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn,
+			session.WithSessionReplicas(1),
+			session.WithSessionRequestWait(untilGiveUp(t)),
+			session.WithSessionClock(clocktest.New(time.Now()).Now),
+			session.WithSessionBucketWrap(faults.wrap))
+		if err != nil {
+			t.Fatalf("open the session registry: %v", err)
+		}
+		waitForSessions(t, sessions)
 		met := metrics.New()
 		budget := clocktest.New(time.Now())
 		handler := deleteSessionHandler(&listenerDeps{sessions: sessions, census: newCensusSeries(met), clock: budget}, logging.New("test"))

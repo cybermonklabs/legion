@@ -20,6 +20,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -862,15 +863,15 @@ type failNthCIRecorder struct {
 	calls, failAt int
 }
 
-func (r *failNthCIRecorder) Record(_ context.Context, _ contracts.CIObservation) error {
+func (r *failNthCIRecorder) Record(_ context.Context, _ contracts.CIObservation) (cistore.Decision, error) {
 	r.calls++
 	if r.calls == r.failAt {
-		return fmt.Errorf("store unavailable")
+		return "", fmt.Errorf("store unavailable")
 	}
-	return nil
+	return cistore.DecisionNew, nil
 }
 
-func (r *failNthCIRecorder) RecordSuite(ctx context.Context, o contracts.CIObservation) error {
+func (r *failNthCIRecorder) RecordSuite(ctx context.Context, o contracts.CIObservation) (cistore.Decision, error) {
 	return r.Record(ctx, o)
 }
 

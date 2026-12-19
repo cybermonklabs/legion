@@ -154,9 +154,9 @@ func (w *censusWire) frontierRecord(t *testing.T) censusstate.FrontierRead {
 	return read
 }
 
-// requireRecord fails unless read's record holds the frontier, the awaited sequences and the
+// requireCensusRecord fails unless read's record holds the frontier, the awaited sequences and the
 // uncounted total given.
-func requireRecord(t *testing.T, what string, read censusstate.FrontierRead, frontier uint64, awaited []uint64, uncounted uint64) {
+func requireCensusRecord(t *testing.T, what string, read censusstate.FrontierRead, frontier uint64, awaited []uint64, uncounted uint64) {
 	t.Helper()
 	if record := read.Record; record.Frontier != frontier || !slices.Equal(record.Awaited, awaited) || record.Uncounted != uncounted {
 		t.Fatalf("%s: the census record holds frontier %d, awaited %v and uncounted %d at revision %d; want frontier %d, awaited %v and uncounted %d",
@@ -595,7 +595,7 @@ func TestABatchIsCountedThenCommittedThenAcknowledged(t *testing.T) {
 	t.Parallel()
 	rig := newFrontierRig(t)
 	a, first := rig.holding(t, "a")
-	requireRecord(t, "with the holder's first message committed", rig.frontierRecord(t), first, nil, 0)
+	requireCensusRecord(t, "with the holder's first message committed", rig.frontierRecord(t), first, nil, 0)
 
 	fetch := a.pausedBeforeFetch(t)
 	batch := rig.storedN(t, 5)
@@ -621,7 +621,7 @@ func TestABatchIsCountedThenCommittedThenAcknowledged(t *testing.T) {
 
 	report = recorded.await(t)
 	read := rig.frontierRecord(t)
-	requireRecord(t, "after the batch's commit", read, batch[4], nil, 2)
+	requireCensusRecord(t, "after the batch's commit", read, batch[4], nil, 2)
 	if read.Revision != before.Revision+1 || report.Nonce != read.Record.Nonce {
 		t.Fatalf("the batch was committed at revision %d with nonce %s, and census-after-commit reports %s; want one commit past revision %d, which the report names", read.Revision, read.Record.Nonce, report.Nonce, before.Revision)
 	}
@@ -651,7 +651,7 @@ func TestAMessageAtOrBelowTheFrontierCountsNothing(t *testing.T) {
 	recorded.await(t)
 	recorded.kill()
 	a.ended(t)
-	requireRecord(t, "with the killed holder's commit", rig.frontierRecord(t), message, nil, 0)
+	requireCensusRecord(t, "with the killed holder's commit", rig.frontierRecord(t), message, nil, 0)
 	if info := rig.info(t); info.NumAckPending != 1 {
 		t.Fatalf("the holder killed before its acknowledgement left %d unacknowledged, want 1", info.NumAckPending)
 	}
@@ -664,7 +664,7 @@ func TestAMessageAtOrBelowTheFrontierCountsNothing(t *testing.T) {
 		t.Fatalf("the next holder counted %d messages, want none of a message at the frontier", got)
 	}
 	rig.awaitAcknowledged(t, message)
-	requireRecord(t, "after the message came again", rig.frontierRecord(t), message, nil, 0)
+	requireCensusRecord(t, "after the message came again", rig.frontierRecord(t), message, nil, 0)
 }
 
 // S3. A holder with a counted batch whose commit is refused, the revision having moved, and whose
@@ -684,7 +684,7 @@ func TestARefusedCommitEndsTheHold(t *testing.T) {
 	b.start(t)
 	started.await(t)
 	moved := rig.frontierRecord(t)
-	requireRecord(t, "after the new holder's start commit", moved, message, []uint64{message}, 0)
+	requireCensusRecord(t, "after the new holder's start commit", moved, message, []uint64{message}, 0)
 
 	counted.open()
 	if end := a.settled(t); end.End != censusEndDroppedAtRefusedCommit {
@@ -708,7 +708,7 @@ func TestARefusedCommitEndsTheHold(t *testing.T) {
 	if got := b.observed(t); got != 1 {
 		t.Fatalf("the new holder counted %d messages, want the awaited 1", got)
 	}
-	requireRecord(t, "after the new holder's count", rig.frontierRecord(t), message, nil, 0)
+	requireCensusRecord(t, "after the new holder's count", rig.frontierRecord(t), message, nil, 0)
 }
 
 // S3b. A holder with a counted batch whose commit is refused while the durable still shows it
@@ -727,7 +727,7 @@ func TestARefusedCommitWhileStillPinnedRestartsFromTheRecord(t *testing.T) {
 	counted.await(t)
 
 	read := rig.frontierRecord(t)
-	requireRecord(t, "before the row's own write", read, first, nil, 0)
+	requireCensusRecord(t, "before the row's own write", read, first, nil, 0)
 	own, err := rig.admin.CommitFrontier(rig.ctx, read, censusstate.FrontierUpdate{Frontier: read.Record.Frontier, Awaited: read.Record.Awaited, Uncounted: read.Record.Uncounted})
 	if err != nil || !own.Committed {
 		t.Fatalf("the row's own write of the record = %+v, %v; want it committed", own, err)
@@ -741,7 +741,7 @@ func TestARefusedCommitWhileStillPinnedRestartsFromTheRecord(t *testing.T) {
 		t.Fatalf("the holder counted %d messages, want 3: its first and the batch's two, none again", got)
 	}
 	final := rig.frontierRecord(t)
-	requireRecord(t, "after the batch was committed on the record read again", final, batch[2], nil, 1)
+	requireCensusRecord(t, "after the batch was committed on the record read again", final, batch[2], nil, 1)
 	if final.Revision != own.Revision+2 {
 		t.Fatalf("the record is at revision %d, want two commits past the row's write at %d: the start rule's and the batch's", final.Revision, own.Revision)
 	}
@@ -809,7 +809,7 @@ func TestALostCommitAnswerIsReadBackByItsNonce(t *testing.T) {
 		}
 		relay.Drop()
 		read := rig.frontierRecord(t)
-		requireRecord(t, "after the commit was read back", read, message, nil, 0)
+		requireCensusRecord(t, "after the commit was read back", read, message, nil, 0)
 		if read.Revision != before.Revision+1 {
 			t.Fatalf("the record is at revision %d, want the one commit past %d that landed", read.Revision, before.Revision)
 		}
@@ -831,7 +831,7 @@ func TestALostCommitAnswerIsReadBackByItsNonce(t *testing.T) {
 		fetch.open()
 		counted.await(t)
 		before := rig.frontierRecord(t)
-		requireRecord(t, "before the batch's commit", before, first, nil, 0)
+		requireCensusRecord(t, "before the batch's commit", before, first, nil, 0)
 		relay.Arm(1)
 		counted.open()
 
@@ -842,7 +842,7 @@ func TestALostCommitAnswerIsReadBackByItsNonce(t *testing.T) {
 			t.Fatalf("the holder sent %d writes of the record, want 2: the one that was lost and the one that landed", sent)
 		}
 		read := rig.frontierRecord(t)
-		requireRecord(t, "after the commit was sent again", read, batch[2], nil, 1)
+		requireCensusRecord(t, "after the commit was sent again", read, batch[2], nil, 1)
 		if read.Revision != before.Revision+1 {
 			t.Fatalf("the record is at revision %d, want one commit past %d", read.Revision, before.Revision)
 		}
@@ -912,7 +912,7 @@ func TestABatchWhoseCommitCouldNotBeMadeIsObservedOnce(t *testing.T) {
 		if got := a.observed(t); got != 3 {
 			t.Fatalf("the holder counted %d messages once the batch came again, want the same 3: sequences %d, %d and %d once each", got, first, batch[0], batch[2])
 		}
-		requireRecord(t, "after the batch came again", rig.frontierRecord(t), batch[2], nil, 1)
+		requireCensusRecord(t, "after the batch came again", rig.frontierRecord(t), batch[2], nil, 1)
 		rig.awaitAcknowledged(t, batch[2])
 	})
 
@@ -925,7 +925,7 @@ func TestABatchWhoseCommitCouldNotBeMadeIsObservedOnce(t *testing.T) {
 		batch := rig.storedN(t, 3)
 		rig.deleted(t, batch[1])
 		parked := leftUncommitted(t, rig, a, relay, fetch, []uint64{batch[0], batch[2]})
-		requireRecord(t, "with the batch left uncommitted", rig.frontierRecord(t), first, nil, 0)
+		requireCensusRecord(t, "with the batch left uncommitted", rig.frontierRecord(t), first, nil, 0)
 		if info := rig.info(t); info.NumAckPending != 2 {
 			t.Fatalf("before the stop the durable holds %d unacknowledged, want the batch's 2, delivered once and not again", info.NumAckPending)
 		}
@@ -935,7 +935,7 @@ func TestABatchWhoseCommitCouldNotBeMadeIsObservedOnce(t *testing.T) {
 		a.engine.stopPulling()
 		parked.open()
 		a.stop(t)
-		requireRecord(t, "after the stop", rig.frontierRecord(t), batch[2], nil, 1)
+		requireCensusRecord(t, "after the stop", rig.frontierRecord(t), batch[2], nil, 1)
 		if sent := relay.Sent(); sent != censusCommitRounds+1 {
 			t.Fatalf("the holder sent the batch's commit %d times, want the %d lost and one at its stop", sent, censusCommitRounds)
 		}
@@ -950,7 +950,7 @@ func TestABatchWhoseCommitCouldNotBeMadeIsObservedOnce(t *testing.T) {
 		if got := b.observed(t); got != 0 {
 			t.Fatalf("the next holder counted %d messages, want none of the batch the stop recorded", got)
 		}
-		requireRecord(t, "after the next holder was handed the batch", rig.frontierRecord(t), batch[2], nil, 1)
+		requireCensusRecord(t, "after the next holder was handed the batch", rig.frontierRecord(t), batch[2], nil, 1)
 		rig.awaitAcknowledged(t, batch[2])
 	})
 
@@ -962,7 +962,7 @@ func TestABatchWhoseCommitCouldNotBeMadeIsObservedOnce(t *testing.T) {
 		fetch := a.pausedBeforeFetch(t)
 		batch := rig.storedN(t, 3)
 		parked := leftUncommitted(t, rig, a, relay, fetch, batch)
-		requireRecord(t, "with the batch left uncommitted", rig.frontierRecord(t), first, nil, 0)
+		requireCensusRecord(t, "with the batch left uncommitted", rig.frontierRecord(t), first, nil, 0)
 		rig.deleted(t, batch[1])
 		parked.open()
 
@@ -970,7 +970,7 @@ func TestABatchWhoseCommitCouldNotBeMadeIsObservedOnce(t *testing.T) {
 		if got := a.observed(t); got != 4 {
 			t.Fatalf("the holder counted %d messages, want 4: its first and the batch's three, each once", got)
 		}
-		requireRecord(t, "after the start rule found the counted message removed", rig.frontierRecord(t), batch[2], nil, 0)
+		requireCensusRecord(t, "after the start rule found the counted message removed", rig.frontierRecord(t), batch[2], nil, 0)
 		rig.awaitAcknowledged(t, batch[2])
 	})
 
@@ -984,7 +984,7 @@ func TestABatchWhoseCommitCouldNotBeMadeIsObservedOnce(t *testing.T) {
 		fetch.await(t)
 		batch := rig.storedN(t, 3)
 		parked := leftUncommitted(t, rig, a, relay, fetch, batch)
-		requireRecord(t, "with the batch awaited by the pin gain's start and left uncommitted", rig.frontierRecord(t), batch[2], batch, 0)
+		requireCensusRecord(t, "with the batch awaited by the pin gain's start and left uncommitted", rig.frontierRecord(t), batch[2], batch, 0)
 		rig.deleted(t, batch[1])
 		parked.open()
 
@@ -992,7 +992,7 @@ func TestABatchWhoseCommitCouldNotBeMadeIsObservedOnce(t *testing.T) {
 		if got := a.observed(t); got != 3 {
 			t.Fatalf("the holder counted %d messages, want the batch's 3, each once", got)
 		}
-		requireRecord(t, "after the start rule found the counted message removed", rig.frontierRecord(t), batch[2], nil, 0)
+		requireCensusRecord(t, "after the start rule found the counted message removed", rig.frontierRecord(t), batch[2], nil, 0)
 		rig.awaitAcknowledged(t, batch[2])
 	})
 
@@ -1008,7 +1008,7 @@ func TestABatchWhoseCommitCouldNotBeMadeIsObservedOnce(t *testing.T) {
 		batch := rig.storedN(t, 3)
 		parked := leftUncommitted(t, rig, a, relay, fetch, batch)
 		left := rig.frontierRecord(t)
-		requireRecord(t, "with the batch awaited by the pin gain's start and left uncommitted", left, batch[2], batch, 0)
+		requireCensusRecord(t, "with the batch awaited by the pin gain's start and left uncommitted", left, batch[2], batch, 0)
 		rig.deleted(t, batch[1])
 		reads := a.listReads(t)
 		a.listDueNow(t, fake)
@@ -1020,7 +1020,7 @@ func TestABatchWhoseCommitCouldNotBeMadeIsObservedOnce(t *testing.T) {
 			t.Fatalf("the holder made %v consumer-list reads before its start rule ran again, want more than %v", got, reads)
 		}
 		read := rig.frontierRecord(t)
-		requireRecord(t, "once the removal pass and then the start rule ran", read, batch[2], []uint64{batch[0], batch[2]}, 0)
+		requireCensusRecord(t, "once the removal pass and then the start rule ran", read, batch[2], []uint64{batch[0], batch[2]}, 0)
 		if read.Revision != left.Revision+2 {
 			t.Fatalf("the record is at revision %d once the start rule ran, want 2 commits past %d: the list read's removal pass and the start rule's", read.Revision, left.Revision)
 		}
@@ -1029,7 +1029,7 @@ func TestABatchWhoseCommitCouldNotBeMadeIsObservedOnce(t *testing.T) {
 		if got := a.observed(t); got != 3 {
 			t.Fatalf("the holder counted %d messages, want the batch's 3, each once", got)
 		}
-		requireRecord(t, "after the batch came again", rig.frontierRecord(t), batch[2], nil, 0)
+		requireCensusRecord(t, "after the batch came again", rig.frontierRecord(t), batch[2], nil, 0)
 		rig.awaitAcknowledged(t, batch[2])
 	})
 }
@@ -1068,7 +1068,7 @@ func TestABatchAfterAPauseIsDroppedWhenThePinMoved(t *testing.T) {
 		t.Fatalf("the listener that gained the pin counted %d messages, want 1", got)
 	}
 	moved := rig.frontierRecord(t)
-	requireRecord(t, "after the new holder's count", moved, message, nil, 0)
+	requireCensusRecord(t, "after the new holder's count", moved, message, nil, 0)
 
 	close(resume)
 	if end := a.settled(t); end.End != censusEndDroppedAtPinCheck || end.LastSeq != message {
@@ -1113,7 +1113,7 @@ func TestACommitBeforeTheNewHoldersStartCountsTheBatchOnce(t *testing.T) {
 		t.Fatalf("the first holder's batch settled as %+v, want it committed and acknowledged", end)
 	}
 	committed := rig.frontierRecord(t)
-	requireRecord(t, "after the first holder's commit", committed, message, nil, 0)
+	requireCensusRecord(t, "after the first holder's commit", committed, message, nil, 0)
 	if committed.Revision != before.Revision+1 {
 		t.Fatalf("the first holder's commit left the record at revision %d, want one past %d", committed.Revision, before.Revision)
 	}
@@ -1128,7 +1128,7 @@ func TestACommitBeforeTheNewHoldersStartCountsTheBatchOnce(t *testing.T) {
 	if got := a.observed(t); got != 1 {
 		t.Fatalf("the first holder counted %d messages, want 1", got)
 	}
-	requireRecord(t, "after the new holder read the record", rig.frontierRecord(t), message, nil, 0)
+	requireCensusRecord(t, "after the new holder read the record", rig.frontierRecord(t), message, nil, 0)
 	if sent := relay.Sent(); sent < 1 {
 		t.Fatalf("UNKNOWN: the relay counted %d writes of the new holder's record", sent)
 	}
@@ -1145,7 +1145,7 @@ func TestTheStartRuleAwaitsOnlyTheStoredMessagesAndCountsEachHoleOnce(t *testing
 	fetch, started := b.hold(barrierCensusBeforeFetch), b.hold(barrierCensusAfterStart)
 	b.start(t)
 	fetch.await(t)
-	requireRecord(t, "at the new baseline", rig.frontierRecord(t), 0, nil, 0)
+	requireCensusRecord(t, "at the new baseline", rig.frontierRecord(t), 0, nil, 0)
 
 	rig.storedN(t, 300)
 	rig.purged(t)
@@ -1157,7 +1157,7 @@ func TestTheStartRuleAwaitsOnlyTheStoredMessagesAndCountsEachHoleOnce(t *testing
 
 	report := started.await(t)
 	read := rig.frontierRecord(t)
-	requireRecord(t, "after the start commit", read, kept[1], kept, 300)
+	requireCensusRecord(t, "after the start commit", read, kept[1], kept, 300)
 	if report.Nonce != read.Record.Nonce {
 		t.Fatalf("census-after-start reports the nonce %s, want the start commit's %s", report.Nonce, read.Record.Nonce)
 	}
@@ -1170,7 +1170,7 @@ func TestTheStartRuleAwaitsOnlyTheStoredMessagesAndCountsEachHoleOnce(t *testing
 	if got := b.observed(t); got != 2 {
 		t.Fatalf("the new holder counted %d messages, want the 2 awaited", got)
 	}
-	requireRecord(t, "after the awaited messages were counted", rig.frontierRecord(t), kept[1], nil, 300)
+	requireCensusRecord(t, "after the awaited messages were counted", rig.frontierRecord(t), kept[1], nil, 300)
 }
 
 // S8. An awaited message delivered again after the AckWait counts once, and the commit takes it
@@ -1191,7 +1191,7 @@ func TestAnAwaitedMessageCountsOnceWhenItComesBack(t *testing.T) {
 	fetch.open()
 
 	b.acknowledged(t, later)
-	requireRecord(t, "with the later message counted", rig.frontierRecord(t), later, []uint64{awaited}, 0)
+	requireCensusRecord(t, "with the later message counted", rig.frontierRecord(t), later, []uint64{awaited}, 0)
 	if got := b.observed(t); got != 1 {
 		t.Fatalf("the holder counted %d messages, want 1 while the awaited one has not come back", got)
 	}
@@ -1202,7 +1202,7 @@ func TestAnAwaitedMessageCountsOnceWhenItComesBack(t *testing.T) {
 	if got := b.observed(t); got != 2 {
 		t.Fatalf("the holder counted %d messages, want 2: the awaited one once", got)
 	}
-	requireRecord(t, "after the awaited message came back", rig.frontierRecord(t), later, nil, 0)
+	requireCensusRecord(t, "after the awaited message came back", rig.frontierRecord(t), later, nil, 0)
 	rig.awaitAcknowledged(t, later)
 }
 
@@ -1225,7 +1225,7 @@ func (rig *frontierRig) awaitedAtAHolder(t *testing.T, fake *clocktest.Fake) (b 
 	parked = b.hold(barrierCensusBeforeFetch)
 	b.acknowledged(t, later)
 	parked.await(t)
-	requireRecord(t, "with the later message counted and the earlier holder's awaited", rig.frontierRecord(t), later, awaited, 0)
+	requireCensusRecord(t, "with the later message counted and the earlier holder's awaited", rig.frontierRecord(t), later, awaited, 0)
 	return b, parked, awaited, later
 }
 
@@ -1265,7 +1265,7 @@ func TestARemovedAwaitedMessageCountsUncountedOnce(t *testing.T) {
 			if got := b.observed(t); got != 1+len(kept) {
 				t.Fatalf("the holder counted %d messages, want %d: the later one and the %d the stream kept", got, 1+len(kept), len(kept))
 			}
-			requireRecord(t, "once the kept awaited messages came back", rig.frontierRecord(t), later, nil, uint64(len(removed)))
+			requireCensusRecord(t, "once the kept awaited messages came back", rig.frontierRecord(t), later, nil, uint64(len(removed)))
 			b.stop(t)
 
 			fakeC := clocktest.New(time.Now())
@@ -1273,9 +1273,9 @@ func TestARemovedAwaitedMessageCountsUncountedOnce(t *testing.T) {
 			rig.unpinned(t)
 			last := rig.stored(t)
 			c.acknowledged(t, last)
-			requireRecord(t, "after the next holder's start", rig.frontierRecord(t), last, nil, uint64(len(removed)))
+			requireCensusRecord(t, "after the next holder's start", rig.frontierRecord(t), last, nil, uint64(len(removed)))
 			c.listReadNow(t, fakeC)
-			requireRecord(t, "after the next holder's read of the consumer list", rig.frontierRecord(t), last, nil, uint64(len(removed)))
+			requireCensusRecord(t, "after the next holder's read of the consumer list", rig.frontierRecord(t), last, nil, uint64(len(removed)))
 		})
 
 		t.Run(removal.name+": a start, then the removal pass", func(t *testing.T) {
@@ -1291,16 +1291,16 @@ func TestARemovedAwaitedMessageCountsUncountedOnce(t *testing.T) {
 			c.start(t)
 			rig.unpinned(t)
 			started.await(t)
-			requireRecord(t, "after the start that proved the removal", rig.frontierRecord(t), later, kept, uint64(len(removed)))
+			requireCensusRecord(t, "after the start that proved the removal", rig.frontierRecord(t), later, kept, uint64(len(removed)))
 			started.open()
 
 			c.acknowledged(t, kept[len(kept)-1])
 			if got := c.observed(t); got != len(kept) {
 				t.Fatalf("the holder counted %d messages, want the %d the stream kept", got, len(kept))
 			}
-			requireRecord(t, "once the kept awaited messages came back", rig.frontierRecord(t), later, nil, uint64(len(removed)))
+			requireCensusRecord(t, "once the kept awaited messages came back", rig.frontierRecord(t), later, nil, uint64(len(removed)))
 			c.listReadNow(t, fake)
-			requireRecord(t, "after the holder's read of the consumer list", rig.frontierRecord(t), later, nil, uint64(len(removed)))
+			requireCensusRecord(t, "after the holder's read of the consumer list", rig.frontierRecord(t), later, nil, uint64(len(removed)))
 		})
 	}
 }
@@ -1381,7 +1381,7 @@ func TestTheTailRuleCountsAnUnreadRemovalAtTheTail(t *testing.T) {
 
 	a.listTicked(t, reads)
 	read := rig.frontierRecord(t)
-	requireRecord(t, "after the read of the consumer list", read, removed[1], nil, 2)
+	requireCensusRecord(t, "after the read of the consumer list", read, removed[1], nil, 2)
 	if read.Revision != before.Revision+1 {
 		t.Fatalf("the record is at revision %d after the tail rule, want one commit past %d", read.Revision, before.Revision)
 	}
@@ -1391,7 +1391,7 @@ func TestTheTailRuleCountsAnUnreadRemovalAtTheTail(t *testing.T) {
 
 	later := rig.stored(t)
 	a.acknowledged(t, later)
-	requireRecord(t, "after a later message was counted", rig.frontierRecord(t), later, nil, 2)
+	requireCensusRecord(t, "after a later message was counted", rig.frontierRecord(t), later, nil, 2)
 	if got := a.observed(t); got != 2 {
 		t.Fatalf("the holder counted %d messages, want its first and the later one", got)
 	}
@@ -1420,7 +1420,7 @@ func TestTheTailRuleWaitsWhileAMessageIsPending(t *testing.T) {
 		}
 		a.acknowledged(t, pending)
 		read := rig.frontierRecord(t)
-		requireRecord(t, "after the pending message's batch", read, pending, nil, 1)
+		requireCensusRecord(t, "after the pending message's batch", read, pending, nil, 1)
 		if read.Revision != before.Revision+1 {
 			t.Fatalf("the record is at revision %d, want the batch's one commit past %d and no tail commit", read.Revision, before.Revision)
 		}
@@ -1464,7 +1464,7 @@ func TestTheTailRuleWaitsWhileAMessageIsPending(t *testing.T) {
 		}
 		a.acknowledged(t, message)
 		read := rig.frontierRecord(t)
-		requireRecord(t, "after the left message came again", read, message, nil, 1)
+		requireCensusRecord(t, "after the left message came again", read, message, nil, 1)
 		if read.Revision != before.Revision+2 {
 			t.Fatalf("the record is at revision %d, want two commits past %d, the start rule's and the batch's, and no tail commit", read.Revision, before.Revision)
 		}
@@ -1504,7 +1504,7 @@ func TestTheTailRuleReadsTheLastSequenceFirst(t *testing.T) {
 	}
 	a.acknowledged(t, between)
 	read := rig.frontierRecord(t)
-	requireRecord(t, "after the batch of the message stored between the reads", read, between, nil, 1)
+	requireCensusRecord(t, "after the batch of the message stored between the reads", read, between, nil, 1)
 	if read.Revision != before.Revision+1 {
 		t.Fatalf("the record is at revision %d, want the batch's one commit past %d and no tail commit", read.Revision, before.Revision)
 	}
@@ -1541,7 +1541,7 @@ func TestTheTailRuleDoesNotClassifyAStoredMessageFromStaleConsumerInfo(t *testin
 		testwait.Receive(t, "the tail rule to read the older snapshot of the census durable", served)
 		a.acknowledged(t, message)
 		read := rig.frontierRecord(t)
-		requireRecord(t, "after the stored message was delivered", read, message, nil, 1)
+		requireCensusRecord(t, "after the stored message was delivered", read, message, nil, 1)
 		if read.Revision != before.Revision+1 {
 			t.Fatalf("the record is at revision %d, want the batch's one commit past %d and no tail commit", read.Revision, before.Revision)
 		}
@@ -1570,7 +1570,7 @@ func TestTheTailRuleDoesNotClassifyAStoredMessageFromStaleConsumerInfo(t *testin
 		above := storedBetween(t, stored)
 		a.acknowledged(t, above)
 		read := rig.frontierRecord(t)
-		requireRecord(t, "after the message above L was counted", read, above, nil, 1)
+		requireCensusRecord(t, "after the message above L was counted", read, above, nil, 1)
 		if read.Revision != before.Revision+2 {
 			t.Fatalf("the record is at revision %d, want two commits past %d: the tail rule's through L = %d and the batch's", read.Revision, before.Revision, removed)
 		}
@@ -1594,7 +1594,7 @@ func TestAListenerThatRegainsThePinReadsTheFrontierAgain(t *testing.T) {
 	rig.unpinned(t)
 	second := rig.stored(t)
 	b.acknowledged(t, second)
-	requireRecord(t, "with the second holder's count", rig.frontierRecord(t), second, nil, 0)
+	requireCensusRecord(t, "with the second holder's count", rig.frontierRecord(t), second, nil, 0)
 	b.stop(t)
 
 	rig.unpinned(t)
@@ -1602,7 +1602,7 @@ func TestAListenerThatRegainsThePinReadsTheFrontierAgain(t *testing.T) {
 	fetch.open()
 	a.acknowledged(t, third)
 
-	requireRecord(t, "after the first holder regained the pin", rig.frontierRecord(t), third, nil, 0)
+	requireCensusRecord(t, "after the first holder regained the pin", rig.frontierRecord(t), third, nil, 0)
 	if got, other := a.observed(t), b.observed(t); got != 2 || other != 1 {
 		t.Fatalf("the listeners counted %d and %d messages, want 2 (sequences %d and %d) and 1 (sequence %d)", got, other, first, third, second)
 	}
@@ -1633,7 +1633,7 @@ func TestTheFirstDeploymentWritesTheRecordBeforeTheDurable(t *testing.T) {
 		return sent, sent == 1
 	})
 	first := rig.frontierRecord(t)
-	requireRecord(t, "the first record", first, stored[2]-1, nil, 0)
+	requireCensusRecord(t, "the first record", first, stored[2]-1, nil, 0)
 	if first.Revision != 1 || first.Record.BaselineSequence != stored[2] || first.Record.BaselineWrittenAt.IsZero() {
 		t.Fatalf("the first record is at revision %d with baseline sequence %d written at %s; want the key's first revision, the stream's first sequence %d and a write time",
 			first.Revision, first.Record.BaselineSequence, first.Record.BaselineWrittenAt, stored[2])
@@ -1655,7 +1655,7 @@ func TestTheFirstDeploymentWritesTheRecordBeforeTheDurable(t *testing.T) {
 		t.Fatalf("the next start counted %d messages, want the 2 the stream holds", got)
 	}
 	counted := rig.frontierRecord(t)
-	requireRecord(t, "after the next start counted the stream", counted, stored[4], nil, 1)
+	requireCensusRecord(t, "after the next start counted the stream", counted, stored[4], nil, 1)
 	if counted.Record.BaselineSequence != first.Record.BaselineSequence || !counted.Record.BaselineWrittenAt.Equal(first.Record.BaselineWrittenAt) {
 		t.Fatalf("the record's baseline is %d written at %s after ordinary commits, want the first record's %d at %s",
 			counted.Record.BaselineSequence, counted.Record.BaselineWrittenAt, first.Record.BaselineSequence, first.Record.BaselineWrittenAt)
@@ -1674,7 +1674,7 @@ func TestTheFirstDeploymentWritesTheRecordBeforeTheDurable(t *testing.T) {
 	if got := c.observed(t); got != 0 {
 		t.Fatalf("with the record standing and the durable made anew, the listener counted %d messages, want none at or below the frontier", got)
 	}
-	requireRecord(t, "after the durable was made anew", rig.frontierRecord(t), stored[4], nil, 1)
+	requireCensusRecord(t, "after the durable was made anew", rig.frontierRecord(t), stored[4], nil, 1)
 }
 
 // S16. A record with F = d and an awaited message that no later commit counted, as a holder that
@@ -1691,7 +1691,7 @@ func TestTheStartRuleKeepsTheRecordedAwaitedList(t *testing.T) {
 	rig.delivered(t, 1)
 	fetch.open()
 	started.await(t)
-	requireRecord(t, "after the first holder's start commit", rig.frontierRecord(t), message, []uint64{message}, 0)
+	requireCensusRecord(t, "after the first holder's start commit", rig.frontierRecord(t), message, []uint64{message}, 0)
 	started.kill()
 	a.ended(t)
 
@@ -1699,14 +1699,14 @@ func TestTheStartRuleKeepsTheRecordedAwaitedList(t *testing.T) {
 	again := b.hold(barrierCensusAfterStart)
 	b.start(t)
 	again.await(t)
-	requireRecord(t, "after the next holder's start commit", rig.frontierRecord(t), message, []uint64{message}, 0)
+	requireCensusRecord(t, "after the next holder's start commit", rig.frontierRecord(t), message, []uint64{message}, 0)
 	again.open()
 
 	b.acknowledged(t, message)
 	if got := b.observed(t); got != 1 {
 		t.Fatalf("the next holder counted %d messages, want the awaited message once", got)
 	}
-	requireRecord(t, "after the awaited message was counted", rig.frontierRecord(t), message, nil, 0)
+	requireCensusRecord(t, "after the awaited message was counted", rig.frontierRecord(t), message, nil, 0)
 }
 
 // S17. With no record and the census durable present, each of two listeners starts a new count,
@@ -1754,7 +1754,7 @@ func TestALostRecordStartsANewCountAndCountsTheReset(t *testing.T) {
 		t.Fatalf("the first listener's batch settled as %+v, want %s through %d", end, censusEndRecordedInNewCount, batch[2])
 	}
 	won := rig.frontierRecord(t)
-	requireRecord(t, "the new count that won", won, batch[2], nil, 1)
+	requireCensusRecord(t, "the new count that won", won, batch[2], nil, 1)
 	if won.Revision != 1 || won.Record.BaselineSequence != first {
 		t.Fatalf("the new count is at revision %d with baseline sequence %d, want the new bucket's first revision and the durable's floor %d", won.Revision, won.Record.BaselineSequence, first)
 	}
@@ -1765,7 +1765,7 @@ func TestALostRecordStartsANewCountAndCountsTheReset(t *testing.T) {
 		t.Fatalf("the listeners counted %v and %v resets, want 1 on the winner alone", resets, other)
 	}
 	final := rig.frontierRecord(t)
-	requireRecord(t, "after the second listener read the record", final, last, nil, 1)
+	requireCensusRecord(t, "after the second listener read the record", final, last, nil, 1)
 	if final.Record.BaselineSequence != first || !final.Record.BaselineWrittenAt.Equal(won.Record.BaselineWrittenAt) {
 		t.Fatalf("the record's baseline is %d written at %s, want the winner's %d at %s", final.Record.BaselineSequence, final.Record.BaselineWrittenAt, first, won.Record.BaselineWrittenAt)
 	}
@@ -1786,7 +1786,7 @@ func TestANonHolderServesTheNewRecordAfterALoss(t *testing.T) {
 	rig.deleted(t, batch[0], batch[1])
 	fetch.open()
 	a.acknowledged(t, batch[2])
-	requireRecord(t, "the record before the loss", rig.frontierRecord(t), batch[2], nil, 2)
+	requireCensusRecord(t, "the record before the loss", rig.frontierRecord(t), batch[2], nil, 2)
 
 	b := rig.startHolder(t, "b")
 	served := func(what string, holds func(value float64, served bool) bool) {
@@ -1813,7 +1813,7 @@ func TestANonHolderServesTheNewRecordAfterALoss(t *testing.T) {
 		t.Fatalf("the holder's next batch settled as %+v, want %s through %d", end, censusEndRecordedInNewCount, later)
 	}
 	fresh := rig.frontierRecord(t)
-	requireRecord(t, "the new record", fresh, later, nil, 0)
+	requireCensusRecord(t, "the new record", fresh, later, nil, 0)
 	if fresh.Record.BaselineSequence != batch[2] {
 		t.Fatalf("the new record's baseline sequence is %d, want the durable's floor %d", fresh.Record.BaselineSequence, batch[2])
 	}
@@ -1851,7 +1851,7 @@ func TestTheCensusContinuesAfterAPinIDMismatch(t *testing.T) {
 		info, err := rig.consumers.CensusInfo(rig.ctx)
 		return fmt.Sprintf("%+v (%v)", info, err), err == nil && info.PinnedClientID != "" && info.PinnedClientID != pinned
 	})
-	requireRecord(t, "after the leader's move", rig.frontierRecord(t), second, nil, 0)
+	requireCensusRecord(t, "after the leader's move", rig.frontierRecord(t), second, nil, 0)
 	if got := a.observed(t); got != 2 {
 		t.Fatalf("the holder counted %d messages across the leader's move, want 2", got)
 	}
@@ -1882,7 +1882,7 @@ func (rig *frontierRig) removedAwaitedBeforeAFullBatch(t *testing.T) (awaited, f
 	rig.delivered(t, 3)
 	fetch.open()
 	started.await(t)
-	requireRecord(t, "after the stopped holder's start commit", rig.frontierRecord(t), awaited[2], awaited, 0)
+	requireCensusRecord(t, "after the stopped holder's start commit", rig.frontierRecord(t), awaited[2], awaited, 0)
 	started.kill()
 	a.ended(t)
 
@@ -1906,7 +1906,7 @@ func TestAStartReconcilesRemovedAwaitedMessagesBeforeJoiningAFullBatch(t *testin
 	started := b.hold(barrierCensusAfterStart)
 	b.start(t)
 	started.await(t)
-	requireRecord(t, "after the start that reconciled first", rig.frontierRecord(t), last, full, 3)
+	requireCensusRecord(t, "after the start that reconciled first", rig.frontierRecord(t), last, full, 3)
 	if got := b.observed(t); got != 0 {
 		t.Fatalf("the new holder counted %d messages at census-after-start, want none yet", got)
 	}
@@ -1916,13 +1916,13 @@ func TestAStartReconcilesRemovedAwaitedMessagesBeforeJoiningAFullBatch(t *testin
 	if got := b.observed(t); got != len(full) {
 		t.Fatalf("the new holder counted %d messages, want the batch's %d", got, len(full))
 	}
-	requireRecord(t, "after the full batch was counted", rig.frontierRecord(t), last, nil, 3)
+	requireCensusRecord(t, "after the full batch was counted", rig.frontierRecord(t), last, nil, 3)
 	reads := censusSample(t, b.met, streamCensusListReadsMetric, streamCensusListReadsMetric)
 	testwait.Until(t, "the holder's next read of the consumer list", func() (float64, bool) {
 		now := censusSample(t, b.met, streamCensusListReadsMetric, streamCensusListReadsMetric)
 		return now, now > reads
 	})
-	requireRecord(t, "after a later read of the consumer list", rig.frontierRecord(t), last, nil, 3)
+	requireCensusRecord(t, "after a later read of the consumer list", rig.frontierRecord(t), last, nil, 3)
 }
 
 // S22. In the same recovery setup, the stream get that would prove whether a recorded awaited
@@ -1949,7 +1949,7 @@ func TestAStartWithAnUnansweredAwaitedReadKeepsItsBoundedRecord(t *testing.T) {
 		t.Fatalf("UNKNOWN: the new holder sent %d stream gets, so none went unanswered", sent)
 	}
 	read := rig.frontierRecord(t)
-	requireRecord(t, "after the start that proved nothing", read, awaited[2], awaited, 0)
+	requireCensusRecord(t, "after the start that proved nothing", read, awaited[2], awaited, 0)
 	if read.Revision != before.Revision {
 		t.Fatalf("the record moved to revision %d at a start that proved nothing, want it at %d", read.Revision, before.Revision)
 	}
@@ -1961,7 +1961,7 @@ func TestAStartWithAnUnansweredAwaitedReadKeepsItsBoundedRecord(t *testing.T) {
 	}
 
 	b.acknowledged(t, last)
-	requireRecord(t, "once the reads answered again", rig.frontierRecord(t), last, nil, 3)
+	requireCensusRecord(t, "once the reads answered again", rig.frontierRecord(t), last, nil, 3)
 	if got := b.observed(t); got != len(full) {
 		t.Fatalf("the new holder counted %d messages, want the batch's %d", got, len(full))
 	}
@@ -1986,7 +1986,7 @@ func TestTheFirstCensusOnAnEmptyStreamDoesNotUnderflow(t *testing.T) {
 		t.Parallel()
 		rig := newFrontierRig(t)
 		a, fetch, baseline := baselined(t, rig)
-		requireRecord(t, "the baseline of a stream never written", baseline, 0, nil, 0)
+		requireCensusRecord(t, "the baseline of a stream never written", baseline, 0, nil, 0)
 		if baseline.Record.BaselineSequence != 0 {
 			t.Fatalf("the baseline sequence of a stream never written is %d, want 0", baseline.Record.BaselineSequence)
 		}
@@ -1996,7 +1996,7 @@ func TestTheFirstCensusOnAnEmptyStreamDoesNotUnderflow(t *testing.T) {
 		if got := a.observed(t); got != 1 {
 			t.Fatalf("the listener counted %d messages, want the first stored message once", got)
 		}
-		requireRecord(t, "after the first message", rig.frontierRecord(t), message, nil, 0)
+		requireCensusRecord(t, "after the first message", rig.frontierRecord(t), message, nil, 0)
 	})
 	t.Run("a stream emptied after writes", func(t *testing.T) {
 		t.Parallel()
@@ -2004,7 +2004,7 @@ func TestTheFirstCensusOnAnEmptyStreamDoesNotUnderflow(t *testing.T) {
 		written := rig.storedN(t, 3)
 		rig.purged(t)
 		a, fetch, baseline := baselined(t, rig)
-		requireRecord(t, "the baseline of an emptied stream", baseline, written[2], nil, 0)
+		requireCensusRecord(t, "the baseline of an emptied stream", baseline, written[2], nil, 0)
 		if baseline.Record.BaselineSequence != written[2]+1 {
 			t.Fatalf("the baseline sequence of the emptied stream is %d, want its first sequence %d", baseline.Record.BaselineSequence, written[2]+1)
 		}
@@ -2015,7 +2015,7 @@ func TestTheFirstCensusOnAnEmptyStreamDoesNotUnderflow(t *testing.T) {
 		if got := a.observed(t); got != 2 {
 			t.Fatalf("the listener counted %d messages, want the 2 stored after the baseline", got)
 		}
-		requireRecord(t, "after the first batch", rig.frontierRecord(t), later[2], nil, 1)
+		requireCensusRecord(t, "after the first batch", rig.frontierRecord(t), later[2], nil, 1)
 	})
 }
 
@@ -2083,7 +2083,7 @@ func TestARecordOfAnotherStreamIsNoRecordOfThisOne(t *testing.T) {
 			t.Fatalf("%s = %v, want 8", recipients, got)
 		}
 		read := rig.frontierRecord(t)
-		requireRecord(t, "after the new stream's messages were counted", read, stored[2], nil, 0)
+		requireCensusRecord(t, "after the new stream's messages were counted", read, stored[2], nil, 0)
 		if read.Record.Stream != renewed {
 			t.Fatalf("the record names the stream %q, want the new stream's %q", read.Record.Stream, renewed)
 		}
@@ -2185,7 +2185,7 @@ func TestARecordOfAnotherStreamIsNoRecordOfThisOne(t *testing.T) {
 			t.Fatalf("the holder counted %d messages in all, want %d: the old stream's 2 and each of the new stream's %d once, its message at %d among them", got, 2+len(stored), len(stored), left)
 		}
 		read := rig.frontierRecord(t)
-		requireRecord(t, "after the new stream's messages were counted", read, left, nil, 0)
+		requireCensusRecord(t, "after the new stream's messages were counted", read, left, nil, 0)
 		if read.Record.Stream != renewed {
 			t.Fatalf("the record names the stream %q, want the new stream's %q", read.Record.Stream, renewed)
 		}
@@ -2269,7 +2269,7 @@ func TestAStreamThatCarriesNoIdentityProvesNothing(t *testing.T) {
 		if got := a.observed(t); got != 2 {
 			t.Fatalf("the holder counted %d messages once the identity was back, want 2", got)
 		}
-		requireRecord(t, "once the identity was back", rig.frontierRecord(t), message, nil, 0)
+		requireCensusRecord(t, "once the identity was back", rig.frontierRecord(t), message, nil, 0)
 	})
 
 	t.Run("at the start, with no record", func(t *testing.T) {
@@ -2297,7 +2297,7 @@ func TestAStreamThatCarriesNoIdentityProvesNothing(t *testing.T) {
 		if got := a.observed(t); got != 1 {
 			t.Fatalf("the holder counted %d messages once the identity was back, want 1", got)
 		}
-		requireRecord(t, "once the identity was back", rig.frontierRecord(t), message, nil, 0)
+		requireCensusRecord(t, "once the identity was back", rig.frontierRecord(t), message, nil, 0)
 	})
 }
 
@@ -2410,7 +2410,7 @@ func TestACleanStopCommitsItsBatch(t *testing.T) {
 	relay.Arm(cleanStopLostSends)
 	a.Signal(t, syscall.SIGTERM)
 	testwait.Receive(t, "the stopped listener to exit", a.Exited)
-	requireRecord(t, "after the clean stop", wire.frontierRecord(t), message, nil, 0)
+	requireCensusRecord(t, "after the clean stop", wire.frontierRecord(t), message, nil, 0)
 	wire.awaitAcknowledged(t, message)
 	if sent := relay.Sent(); sent != cleanStopLostSends+1 {
 		t.Fatalf("the stopping listener sent the batch's commit %d times, want the %d the relay dropped and the one that landed", sent, cleanStopLostSends)
@@ -2423,7 +2423,7 @@ func TestACleanStopCommitsItsBatch(t *testing.T) {
 	wire.stored(t)
 	b.awaitCounted(t, 1)
 	last := wire.caughtUp(t)
-	requireRecord(t, "after the next holder's count", wire.frontierRecord(t), last, nil, 0)
+	requireCensusRecord(t, "after the next holder's count", wire.frontierRecord(t), last, nil, 0)
 	if got := b.counted(t); got != 1 {
 		t.Fatalf("the next holder counted %d team messages, want only the 1 stored after the stop", got)
 	}

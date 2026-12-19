@@ -108,7 +108,7 @@ func TestTheCensusCountsOnceAcrossALeaderMoveAndALostRecord(t *testing.T) {
 		return got, got == counted+len(held)+len(g)
 	})
 	last := wire.caughtUp(t)
-	requireRecord(t, "after G was counted", wire.frontierRecord(t), last, nil, 1)
+	requireCensusRecord(t, "after G was counted", wire.frontierRecord(t), last, nil, 1)
 	a.AwaitSample(t, censusstate.UncountedSeries, 1)
 	b.AwaitSample(t, censusstate.UncountedSeries, 1)
 	if got := censusResets(t, a, b); got != resets+1 {
