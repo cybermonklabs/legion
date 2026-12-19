@@ -165,7 +165,17 @@ async function sessionStart(raw: unknown): Promise<void> {
           source: input.source ?? null,
           transcript_path: input.transcript_path,
         }
-        if (sharedAppServer(pid, readMs())) {
+        let argsFailure = ""
+        const shared = sharedAppServer(pid, readMs(), (why) => {
+          argsFailure = why
+        })
+        if (argsFailure !== "") {
+          // Unread arguments cannot tell a process of its own from a shared app server, whose
+          // owner reads only its threads' records: either record could be the wrong one.
+          process.stderr.write(
+            `envoy: this session was not recorded, because the arguments of codex process ${pid} cannot be read (${argsFailure}); it gets no Envoy messages\n`,
+          )
+        } else if (shared) {
           const signal = AbortSignal.timeout(SHARED_RECORD_TIMEOUT_MS)
           let recorded = false
           try {

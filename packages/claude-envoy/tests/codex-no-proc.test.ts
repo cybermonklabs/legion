@@ -7,7 +7,7 @@
 
 import { afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs"
-import { join, resolve } from "node:path"
+import { basename, join, resolve } from "node:path"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
@@ -17,6 +17,7 @@ import {
   SESSION_START_HOOK_TIMEOUT_MS,
   sharedAppServer,
   sharedAppServerLater,
+  sharedCodexRecordFile,
 } from "../src/codex/codex-session-record"
 import { shellWord } from "../src/send-arguments"
 import { processReads, processStarted, processStartedLater } from "../src/session-identity"
@@ -57,6 +58,8 @@ const answering = join(root, "ps-answers")
 const hanging = join(root, "ps-hangs")
 /** Never answers; the hook's own, so its calls are counted alone. */
 const hookHanging = join(root, "ps-hangs-hook")
+/** Answers `-o lstart=` with `answering`'s start and never answers `-o args=`. */
+const startOnly = join(root, "ps-start-only")
 
 // After `root`'s own beforeAll, which makes the directory.
 beforeAll(() => {
@@ -66,6 +69,10 @@ beforeAll(() => {
   )
   standInPs("ps-hangs", "exec sleep 60")
   standInPs("ps-hangs-hook", "exec sleep 60")
+  standInPs(
+    "ps-start-only",
+    'case "$2" in lstart=) echo "Sat Nov 21 22:00:00 2026" ;; *) exec sleep 60 ;; esac',
+  )
 })
 
 /** Points the reads at no /proc and at `ps`. */
@@ -262,5 +269,64 @@ describe("the SessionStart hook with no /proc and a ps that never answers", () =
       ? readFileSync(`${hookHanging}.calls`, "utf8").trim().split("\n").length
       : 0
     expect(calls).toBeLessThanOrEqual(1)
+  })
+})
+
+/** Runs the Codex hook's `event` as Codex does, with `input` on its stdin and `data` as its
+ *  PLUGIN_DATA, in a process whose reads see no /proc and run the stand-in `ps` at `ps` (a preload
+ *  sets `processReads` there); answers its exit and what it printed. Its parent, this process, is
+ *  the codex process it reads (`codexProcessId`). */
+async function runCodexHook(
+  event: "session-start" | "session-end",
+  input: Readonly<Record<string, unknown>>,
+  ps: string,
+  data: string,
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  const preload = join(moduleRoot, `no-proc-preload-${basename(ps)}.ts`)
+  writeFileSync(
+    preload,
+    `import { processReads } from ${JSON.stringify(join(packageRoot, "src", "session-identity.ts"))}\n` +
+      `processReads.hasProc = false\nprocessReads.proc = ${JSON.stringify(join(root, "no-proc"))}\n` +
+      `processReads.ps = ${JSON.stringify(ps)}\n`,
+  )
+  const home = join(data, "home")
+  const hook = Bun.spawn(
+    [process.execPath, "--preload", preload, join(packageRoot, "hooks", "codex-hook.ts"), event],
+    {
+      env: {
+        CODEX_HOME: join(home, ".codex"),
+        HOME: home,
+        PATH: process.env["PATH"] ?? "",
+        PLUGIN_DATA: data,
+        ...NO_TRANSPILER_CACHE,
+      },
+      stdin: new TextEncoder().encode(JSON.stringify(input)),
+      stderr: "pipe",
+      stdout: "pipe",
+    },
+  )
+  const [exitCode, stdout, stderr] = await settled(
+    "the hook's exit and everything it printed",
+    Promise.all([hook.exited, new Response(hook.stdout).text(), new Response(hook.stderr).text()]),
+  )
+  return { exitCode, stdout, stderr }
+}
+
+describe("the SessionStart hook with no /proc and a ps that answers the start but never the arguments", () => {
+  test("records nothing and says why", async () => {
+    const data = join(root, "args-unread-start")
+    const session = "s-args-unread-start"
+    const { exitCode, stderr } = await runCodexHook(
+      "session-start",
+      { cwd: root, session_id: session, source: "startup", transcript_path: join(root, "t.jsonl") },
+      startOnly,
+      data,
+    )
+    expect(exitCode).toBe(0)
+    expect(stderr).toMatch(
+      /envoy: this session was not recorded, because the arguments of codex process \d+ cannot be read \(ps did not answer within \d+ ms\); it gets no Envoy messages/,
+    )
+    expect(existsSync(codexSessionRecordFile(data, process.pid))).toBe(false)
+    expect(existsSync(sharedCodexRecordFile(data, process.pid, session))).toBe(false)
   })
 })
