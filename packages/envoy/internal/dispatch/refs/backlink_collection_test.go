@@ -279,7 +279,7 @@ func requireBacklinkReadsBounded(t *testing.T, database *store.Store, single *st
 		if _, err := reporter.recordOnce(ctx, live.Definition); err != nil {
 			t.Fatalf("under plan_cache_mode %s, the report of definition %s: %v", mode, live.Definition, err)
 		}
-		if _, _, _, err := measured.sweepIssue(ctx, issue); err != nil {
+		if _, _, err := measured.sweepIssue(ctx, issue); err != nil {
 			t.Fatalf("under plan_cache_mode %s, the sweep of %s under definition %s: %v", mode, issue, live.Definition, err)
 		}
 		work := backlinkOwedTablesRead(t, database, single) - before
