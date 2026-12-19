@@ -91,7 +91,9 @@ var ghChildTestEnviron []string
 //     and ghroute.TargetOf routes by, so gh must read the one this command was routed for;
 //   - GH_TOKEN and GITHUB_TOKEN, which ghroute.TargetOf refuses for every call but the guard's own
 //     visibility read, which runs with the caller's token (ghVisibilityRead), as the shared check's
-//     fork-parent lookup does (answerParentLookup);
+//     fork-parent lookup does (answerParentLookup); that read drops both first where
+//     leakguard.VisibilityTokenOf answers DirectoryToken (ghGuardReadEnviron), and keeps both
+//     otherwise;
 //   - NO_COLOR, CLICOLOR, CLICOLOR_FORCE, COLORTERM, GLAMOUR_STYLE, GH_MDWIDTH and
 //     GH_SPINNER_DISABLED, how gh prints (go-gh pkg/term/env.go:162-173, cli
 //     pkg/markdown/markdown.go:20, internal/ghcmd/cmd.go:390);
@@ -153,8 +155,7 @@ var ghChildNames = map[string]bool{
 	"GIT_TERMINAL_PROMPT": true,
 	"GIT_AUTHOR_NAME":     true, "GIT_AUTHOR_EMAIL": true, "GIT_COMMITTER_NAME": true, "GIT_COMMITTER_EMAIL": true,
 	"LEGION_GH_PATH": true, "LEGION_GH_OWNERS_DIR": true,
-	ghconfig.SessionRESTBudgetVariable: true,
-	leakguard.CheckVar:                 true, leakguard.CheckerVar: true, leakguard.BytecodeCheckerVar: true, leakguard.RulesFileVar: true, wrappedGitAt: true,
+	leakguard.CheckVar: true, leakguard.CheckerVar: true, leakguard.BytecodeCheckerVar: true, leakguard.RulesFileVar: true, wrappedGitAt: true,
 	"LEGION_ROLE": true, "LEGION_ISSUE": true,
 	"DISPATCH_HOST": true, "DISPATCH_SESSION_ID": true, "ENVOY_SESSION_ID": true,
 	"CLAUDE_CODE_SESSION_ID": true, "CLAUDE_CODE_CHILD_SESSION": true,

@@ -16,8 +16,8 @@ import (
 // RetroOutcome is how a retro Legion ran as a task of no phase, after its issue's close or beside
 // its merge, ended: the retro's own report took it (RetroOutcomePassed), or something other than a
 // report ended it (RetroOutcomeStopped): the 24-hour bound, a `todo` that put the issue back in
-// the workflow, or the merger's return of the issue out of merging. It is "" while the retro is
-// open, and in a row that holds no retro of no phase.
+// the workflow, the merger's return of the issue out of merging, or the start of a next change of
+// the issue. It is "" while the retro is open, and in a row that holds no retro of no phase.
 type RetroOutcome string
 
 const (
@@ -28,8 +28,8 @@ const (
 // RetroEndCause is what ended a retro of no phase: its report (RetroEndReport), its bound
 // (RetroEndBound), the issue's return to `todo` (RetroEndTodo), the merger's return of the issue
 // out of merging (RetroEndReturn), or the start of a next change of the issue, which takes it into
-// a new generation while an earlier run's retro beside the merge is open (RetroEndNextChange). It
-// is "" exactly where the outcome is, while the retro is open.
+// a new generation while an earlier run's retro, beside the merge or after the close, is open
+// (RetroEndNextChange). It is "" exactly where the outcome is, while the retro is open.
 type RetroEndCause string
 
 const (
@@ -37,17 +37,19 @@ const (
 	RetroEndBound  RetroEndCause = "bound"
 	RetroEndTodo   RetroEndCause = "todo"
 	RetroEndReturn RetroEndCause = "return"
-	// RetroEndNextChange is the end of a run's open retro beside the merge at the start of the
-	// issue's next change (workflow's StartNextChange), which leaves verifying for a new generation
-	// whose issue takes no task of that retro (RetroTaskHolds), as RetroEndReturn is the end of one
-	// at the merger's return out of merging.
+	// RetroEndNextChange is the end of a run's open retro of no phase at the start of the issue's
+	// next change (workflow's StartNextChange), which takes the issue into a new generation whose
+	// issue takes no task of that retro (RetroTaskHolds), as RetroEndReturn is the end of a retro
+	// beside the merge at the merger's return out of merging. The retro it ends is the one beside
+	// the merge where the change leaves verifying, or the one after the close where a request for
+	// new work starts the change at done.
 	RetroEndNextChange RetroEndCause = "next_change"
 )
 
 // RunRetro is the one row of table run_retros for an issue and a run (its generation): when the
-// run started, when its retro started, and, for the retro Legion runs after the issue's close, the
-// moment that retro opened, its bound, the claim of its agent, its end and how it ended. It is
-// the one source of the rule that an issue whose last run had its retro gets none after its
+// run started, when its retro started, and, for a retro of no phase, opened after the issue's close
+// or beside its merge, the moment it opened, its bound, the claim of its agent, its end and how it
+// ended. It is the one source of the rule that an issue whose last run had its retro gets none after its
 // close and of every fence that rule's retro stands behind: the outbox start, the completion
 // route, the linger and the pod gate. Migration 20261126164240_run_retros adds the table and
 // fills each recorded issue's current run from what the database held then; from then on the
@@ -59,14 +61,14 @@ const (
 // merges of the issue's set at that start while the run had no start, the earliest known merged_at
 // among them, so each merge the run counted then stays a merge of the run (workflow's runStart).
 // A merge with no merged_at counts at any start and does not move it.
-// RetroStartedAt is when a retro step of the run
-// first started, whatever its result and whether before the close or after, and nil while none
-// has. OpenedAt, BoundAt, Agent and Entry belong to the retro after a close: OpenedAt is when the
-// close opened it, BoundAt is RetroAfterCloseBound after the retro step's start, Agent is the
-// claim token of the agent that does it, and Entry is the phase entry of a retro that was already
-// running at the close (its completion is taken on that entry), 0 for every other row. EndedAt,
-// Outcome and EndedBy are set together when it ends. The table's checks hold each of these
-// pairings, so a row that breaks one is refused at its write rather than read back.
+// RetroStartedAt is when a retro step of the run first started, whatever its result and whether
+// before the close or after, and nil while none has. OpenedAt, BoundAt, Agent and Entry belong to
+// the retro of no phase, opened after the close or beside the merge. OpenedAt is when it opened,
+// BoundAt is RetroAfterCloseBound after the retro step's start, and Agent is the claim token of
+// its agent. Entry is the phase entry of a retro already running at the close (its completion is
+// taken on that entry), 0 otherwise. EndedAt, Outcome and EndedBy are set together when it ends.
+// The table's checks hold each of these pairings, so a row that breaks one is refused at its
+// write rather than read back.
 //
 // RetroBesideMerge is the line the run walks (migration 20261201090000_run_retro_beside_merge):
 // true where the pass of its task's last step moves the issue into merging and gives the retro to
@@ -89,6 +91,7 @@ type RunRetro struct {
 	Outcome          RetroOutcome
 	EndedBy          RetroEndCause
 	RetroBesideMerge bool
+	TaskAttestations bool
 }
 
 // RetroHad is whether a retro step of the run has started: the fact the close reads to decide
@@ -123,7 +126,7 @@ func (r RunRetro) EndedHow() string {
 
 // runRetroColumns is every column of run_retros in the order scanRunRetro reads them.
 const runRetroColumns = `issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, entry,
-	ended_at, outcome, ended_by, retro_beside_merge`
+	ended_at, outcome, ended_by, retro_beside_merge, task_attestations`
 
 // MarkRunStarted records that the run (issue, generation) of tree started at at, keeping the
 // earliest start the row already holds; a row that already holds that tree and a start no later
@@ -132,14 +135,22 @@ const runRetroColumns = `issue, generation, tree, started_at, retro_started_at, 
 // row of, which writes that run's start before its retro's (workflow's markRunStartedAtRetro). A
 // row it inserts walks the line besideMerge names (RunRetro.RetroBesideMerge): the retro beside
 // the merge for a run its first phase starts, and the line of the release before for a run whose
-// retro step starts with no row, which stands in that retro now. A row it finds keeps its line,
-// which only the run's first write chooses.
+// retro step starts with no row, which stands in that retro now. Its completion rules
+// (RunRetro.TaskAttestations) are the column's default for a run its first phase starts, the task
+// attestations as migration 20261206214137 sets it, and false for a run whose retro step starts
+// with no row, a run of the release before, which keeps that release's rules. A row it finds
+// keeps its line and its rules, which only the run's first write chooses.
 func (s *Postgres) MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time, besideMerge bool) error {
-	if _, err := tx.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, retro_beside_merge) values ($1, $2, $3, $4, $5)
+	const conflict = `
 		on conflict (issue, generation) do update set tree = excluded.tree,
 		started_at = least(run_retros.started_at, excluded.started_at)
-		where run_retros.tree is distinct from excluded.tree or excluded.started_at < run_retros.started_at`,
-		issue, int64(generation), tree, at, besideMerge); err != nil {
+		where run_retros.tree is distinct from excluded.tree or excluded.started_at < run_retros.started_at`
+	query := `insert into run_retros (issue, generation, tree, started_at, retro_beside_merge) values ($1, $2, $3, $4, $5)` + conflict
+	if !besideMerge {
+		query = `insert into run_retros (issue, generation, tree, started_at, retro_beside_merge, task_attestations)
+		values ($1, $2, $3, $4, $5, false)` + conflict
+	}
+	if _, err := tx.Exec(ctx, query, issue, int64(generation), tree, at, besideMerge); err != nil {
 		return fmt.Errorf("mark run %d of %s started: %w", generation, issue, err)
 	}
 	return nil
@@ -337,13 +348,15 @@ func (s *Postgres) RetrosOfTreeEndedSince(ctx context.Context, tx pgx.Tx, tree s
 // keeps the earlier start and the first retro start of the two, and the line of the one that
 // started first.
 func (s *Postgres) CarryRunRetro(ctx context.Context, tx pgx.Tx, issue string, fromGen, toGen uint64, toTree string) error {
-	if _, err := tx.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, retro_started_at, retro_beside_merge)
-		select issue, $3, $4, started_at, retro_started_at, retro_beside_merge from run_retros where issue = $1 and generation = $2
+	if _, err := tx.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, retro_started_at, retro_beside_merge, task_attestations)
+		select issue, $3, $4, started_at, retro_started_at, retro_beside_merge, task_attestations from run_retros where issue = $1 and generation = $2
 		on conflict (issue, generation) do update set tree = excluded.tree,
 		started_at = least(run_retros.started_at, excluded.started_at),
 		retro_started_at = coalesce(run_retros.retro_started_at, excluded.retro_started_at),
 		retro_beside_merge = case when excluded.started_at < run_retros.started_at
-			then excluded.retro_beside_merge else run_retros.retro_beside_merge end`,
+			then excluded.retro_beside_merge else run_retros.retro_beside_merge end,
+		task_attestations = case when excluded.started_at < run_retros.started_at
+			then excluded.task_attestations else run_retros.task_attestations end`,
 		issue, int64(fromGen), int64(toGen), toTree); err != nil {
 		return fmt.Errorf("carry run %d of %s to run %d in %s: %w", fromGen, issue, toGen, toTree, err)
 	}
@@ -370,7 +383,7 @@ func scanRunRetro(row scanner) (RunRetro, error) {
 	var generation int64
 	var agent, outcome, endedBy string
 	if err := row.Scan(&r.Issue, &generation, &r.Tree, &r.StartedAt, &r.RetroStartedAt, &r.OpenedAt, &r.BoundAt,
-		&agent, &r.Entry, &r.EndedAt, &outcome, &endedBy, &r.RetroBesideMerge); err != nil {
+		&agent, &r.Entry, &r.EndedAt, &outcome, &endedBy, &r.RetroBesideMerge, &r.TaskAttestations); err != nil {
 		return RunRetro{}, err
 	}
 	r.Generation, r.Agent, r.Outcome, r.EndedBy = uint64(generation), claim.Token(agent), RetroOutcome(outcome), RetroEndCause(endedBy)

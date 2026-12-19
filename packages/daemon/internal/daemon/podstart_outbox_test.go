@@ -183,7 +183,7 @@ func runsPromptly(t *testing.T, runner *outbox, what string, row record.OutboxRo
 // held, the outbox runner its stop rows run through, the runtime, and the log of its machines,
 // whose starts go through one pod start gate (podGated). tree is whether its tree's lifecycle is
 // opened, as admission opens it: a tree close of a tree with none reserves no cleanup and is
-// decided on the claim alone (reservedTreeClose), which is the close that reads the claim.
+// decided on the claim alone (validateTreeClose), which is the close that reads the claim.
 type podStopRig struct {
 	pool   *store.Pool
 	st     *store.Store
@@ -229,7 +229,9 @@ func testerSuspendRow(t *testing.T, _ *podStopRig) record.OutboxRow {
 func testerReleaseRow(t *testing.T, r *podStopRig) record.OutboxRow {
 	t.Helper()
 	marked, err := r.st.ReleaseIdleIssue(context.Background(), "legion", pauseIssue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
-		return idleReleaseRows(view, workflow.IdleDecision{Release: true, Claims: []store.ReleasedClaim{{Role: claim.RoleTester}}}, time.Now())
+		return idleReleaseRows(view, workflow.IdleDecision{Release: true, Claims: []store.ReleasedClaim{
+			{Token: mustClaimToken(t, pauseIssue, claim.RoleTester), Role: claim.RoleTester},
+		}}, time.Now())
 	}, nil)
 	if err != nil || !marked {
 		t.Fatalf("mark the release of %s = %t, %v", pauseIssue, marked, err)

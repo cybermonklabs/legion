@@ -74,7 +74,7 @@ func TestASpecDecisionNobodyInItsTreeHearsGoesToTheController(t *testing.T) {
 				runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
 				row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", decision, time.Now()))
 				for attempt := range 2 {
-					if err := runner.notice(ctx, row, decision); err != nil {
+					if err := runner.execute(ctx, row); err != nil {
 						t.Fatalf("attempt %d: %v", attempt, err)
 					}
 				}
@@ -116,7 +116,7 @@ func TestTheMachinerysNoticeToAStoppedTreeWritesNoParkedDecision(t *testing.T) {
 	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
 	notice := record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: "LEGION-2 is backlog"}
 	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", notice, time.Now()))
-	if err := runner.notice(ctx, row, notice); err != nil {
+	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("notice: %v", err)
 	}
 	if got := parkedDecisions(t, pool); len(got) != 0 {
@@ -155,7 +155,7 @@ func TestASpecDecisionThatNamesNoPersonIsNotRelayed(t *testing.T) {
 			publisher := &holderPublisher{}
 			runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
 			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", tc.notice, time.Now()))
-			if err := runner.notice(ctx, row, tc.notice); err != nil {
+			if err := runner.execute(ctx, row); err != nil {
 				t.Fatalf("notice: %v", err)
 			}
 			if got := parkedDecisions(t, pool); len(got) != 0 {
@@ -214,7 +214,7 @@ func TestAChangesRequestAnApprovalWithNoSequenceFollowedIsNotRelayed(t *testing.
 			notice := record.Notice{Kind: "design-changes-requested", Version: 3, Reason: "name the rollback path", Actor: "user:alice",
 				Ref: "dispatch://LEGION-1/spec", Review: tc.review}
 			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", notice, time.Now()))
-			if err := runner.notice(ctx, row, notice); err != nil {
+			if err := runner.execute(ctx, row); err != nil {
 				t.Fatalf("notice: %v", err)
 			}
 			told, kept := parkedDecisions(t, pool), keptDecisions(t, pool, records, "LEGION-1")
@@ -244,7 +244,7 @@ func TestGatedStepsKeepADecisionForEachDocumentAPersonReviewed(t *testing.T) {
 	spec := record.Notice{Kind: "design-approved", Version: 4, Actor: "user:alice", Ref: "dispatch://LEGION-1/spec"}
 	for _, decision := range []record.Notice{criteria, spec} {
 		row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", decision, time.Now()))
-		if err := runner.notice(ctx, row, decision); err != nil {
+		if err := runner.execute(ctx, row); err != nil {
 			t.Fatalf("relay the approval of %s: %v", decision.Ref, err)
 		}
 	}
@@ -293,7 +293,7 @@ func TestALateChangesRequestLeavesTheNewerParkedDecision(t *testing.T) {
 	relay := func(notice record.Notice) {
 		t.Helper()
 		row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", notice, time.Now()))
-		if err := runner.notice(ctx, row, notice); err != nil {
+		if err := runner.execute(ctx, row); err != nil {
 			t.Fatalf("relay the changes request at version %d: %v", notice.Version, err)
 		}
 	}
@@ -373,9 +373,9 @@ func TestOnlyADeliveredStartHoldsTheDecisionsItNamed(t *testing.T) {
 	sup.deps.Store = keptClaimStore{Store: outboxTreeStore(t, pool, issue.Key)}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now, engine: wakeEngine(records, nil, time.Now),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-1"}, nil
-		},
+		}},
 	}
 	start := func(generation uint64, id int64) record.OutboxRow {
 		row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect, Generation: generation,
@@ -470,9 +470,9 @@ func TestACatchUpLeavesOutWhatAQueuedStartClaims(t *testing.T) {
 	sup.deps.Store = keptClaimStore{Store: outboxTreeStore(t, pool, root.Key)}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-1"}, nil
-		},
+		}},
 	}
 	if err := runner.execute(ctx, start); err != nil {
 		t.Fatalf("deliver the start: %v", err)
@@ -528,9 +528,9 @@ func TestADecisionAStaleStartReleasesReachesTheRunningArchitect(t *testing.T) {
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now, engine: wakeEngine(records, nil, time.Now),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-1"}, nil
-		},
+		}},
 	}
 	if err := runner.execute(ctx, stale); err != nil {
 		t.Fatalf("run generation 2's start: %v", err)
@@ -583,9 +583,9 @@ func TestARetriedStartDeliversItsTaskOnce(t *testing.T) {
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-1"}, nil
-		},
+		}},
 	}
 	start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect, Generation: 1,
 		Task: "a person decided on the tree: " + ref, Kept: &record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: ref, At: at}}}}, time.Now())
@@ -663,9 +663,9 @@ func TestAStartWhoseForgetFailedIsNotDeliveredAgainAfterItsTurn(t *testing.T) {
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-1"}, nil
-		},
+		}},
 	}
 	start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect, Generation: 1,
 		Task: "a person decided on the tree: " + ref, Kept: &record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: ref, At: at}}}}, time.Now())
@@ -747,7 +747,7 @@ func TestOnlyADeliveredCatchUpForgetsTheDecisionsItNamed(t *testing.T) {
 				Generation: 1, Launch: 1, Decided: "a person decided on the tree",
 				Kept: &record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: spec, At: at}}}}}
 			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", catchUp, time.Now()))
-			if err := runner.notice(ctx, row, catchUp); err != nil {
+			if err := runner.execute(ctx, row); err != nil {
 				t.Fatalf("run the catch-up: %v", err)
 			}
 			if left := keptDecisions(t, pool, records, "LEGION-1"); len(left) != tc.stillKept {
@@ -781,9 +781,9 @@ func TestAStartThatFindsTheRootArchitectRunningNamesEachKeptDecisionOnce(t *test
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		handlers: []intake.Handler{engine, admission}, engine: engine, now: time.Now, log: quietLogger(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-		},
+		}},
 	}
 	if err := runner.execute(ctx, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: 1}, time.Now())); err != nil {
 		t.Fatalf("start the architect: %v", err)

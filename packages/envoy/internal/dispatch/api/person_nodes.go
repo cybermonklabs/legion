@@ -39,9 +39,15 @@ type personNode struct {
 	// Title is the first line of the node's text, cut to personNodeTitleRunes. A comment its
 	// author deleted keeps its row with the title "", the body the delete cleared. TitleTree is
 	// that title as the tree a reader is shown, for a caller that sent `Dispatch-Trees: 1`
-	// (personNodeTitleTrees), and absent otherwise and for an empty title.
-	Title     string                   `json:"title"`
-	TitleTree displaymodel.DisplayTree `json:"title_tree,omitempty"`
+	// (personNodeTitleTrees), and absent otherwise and for an empty title. TitlePiece is whether
+	// Title is read as a piece of the node's text, a U+FEFF it starts with being its first
+	// character, rather than as the whole text it starts (refs.FirstLineWithin): the rule the
+	// title was cut by, carried to the read of TitleTree. The page read sends it only beside
+	// TitleTree, so the page reads the title's references by the rule the tree was read by, and a
+	// caller that asked for no trees reads the bytes it read before.
+	Title      string                   `json:"title"`
+	TitlePiece bool                     `json:"title_piece,omitempty" description:"True where title is a piece of the node's text rather than its start, so a U+FEFF it starts with is its first character, as title_tree reads it. Absent where title starts the node's text, whose one leading U+FEFF is a byte order mark. Sent only beside title_tree, for a caller that sent Dispatch-Trees: 1."`
+	TitleTree  displaymodel.DisplayTree `json:"title_tree,omitempty"`
 	// CreatedAt is when the node was written, which is the order the page reads in.
 	CreatedAt time.Time `json:"created_at"`
 	// Href is the dashboard path the row opens, as askItemRefExpression answers one for an ask:
@@ -362,7 +368,7 @@ func (s *server) readPersonNodes(ctx context.Context, caller, credential model.A
 			return personNodes{}, false, err
 		}
 		row.State, row.Visibility = refs.StoredStateAndVisibility(stored)
-		row.Title = refs.FirstLineWithin(body, s.deps.Origins, personNodeTitleRunes)
+		row.Title, row.TitlePiece = refs.FirstLineWithin(body, s.deps.Origins, personNodeTitleRunes)
 		row.CreatedAt = row.CreatedAt.UTC()
 		if editedAt != nil {
 			edited := editedAt.UTC()
@@ -431,12 +437,18 @@ func (s *server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
 // trees. A title is the first line of a stored text, cut to personNodeTitleRunes, which no writer
 // stores a tree of, so it is read where it stands (shapeBuilt), as an edge's excerpt is, in the
 // mode of the row's kind (texttrees.ModeOfKind): a comment's in the body mode its body is read in,
-// every other kind's in the latest one.
+// every other kind's in the latest one. It is read by the rule it was cut by (TitlePiece): as the
+// whole text it starts where it starts the node's text, and as a piece of it otherwise
+// (firstLineIn).
 func personNodeTitleTrees(rows []personNode, trees bool) {
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index := range rows {
 			row := &rows[index]
-			reader.textIn(texttrees.ModeOfKind(row.Kind), &row.TitleTree, row.Title)
+			reader.firstLineIn(texttrees.ModeOfKind(row.Kind), &row.TitleTree, row.Title, row.TitlePiece)
 		}
 	})
+	for index := range rows {
+		row := &rows[index]
+		row.TitlePiece = row.TitlePiece && len(row.TitleTree) != 0
+	}
 }

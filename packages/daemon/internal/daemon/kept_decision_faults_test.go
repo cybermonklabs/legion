@@ -457,11 +457,11 @@ func (r *keptRun) isSoughtCatchUp(row record.OutboxRow) bool {
 	return ok
 }
 
-// reachesItsPublish is whether a run of the catch-up now would publish it, read as the notice
-// executor reads it (deliverNotice): the row still stands under the lease it holds, a newer
-// catch-up does not supersede it, its architect did not stop with its finished tree, no wake of
-// that architect is to be made or awaited, and no earlier notice of that architect fences it. A
-// fenced row answers the fencing row, which a seek runs first (clearFence).
+// reachesItsPublish is whether a run of the catch-up now would publish it, read as the notice's
+// validator and executor read it (validateNotice, deliverNotice): the row still stands under the
+// lease it holds, a newer catch-up does not supersede it, its architect did not stop with its
+// finished tree, no wake of that architect is to be made or awaited, and no earlier notice of that
+// architect fences it. A fenced row answers the fencing row, which a seek runs first (clearFence).
 func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
 	issue, tree, _, err := r.runner.readNoticeTree(r.ctx, c.row, c.notice)
 	if errors.Is(err, errNoticeRowGone) || errors.Is(err, errNoticeUnroutable) {
@@ -698,7 +698,7 @@ func (r *keptRun) seekToldAgain() keptSeekPlan {
 }
 
 // holdBack keeps outbox row id out of every step of the drive: its next attempt moves an hour
-// out, which no step reaches, as a lane's backoff keeps a failed row waiting (record.RetryBackoff)
+// out, which no step reaches, as a lane's backoff keeps a failed row waiting (fault.Backoff)
 // where the run's compressed retry leaves it due at once (retryRow). A drop of its issue's
 // catch-ups deletes it, and quiesce brings it due if one never came (runLeftoverRow).
 func (r *keptRun) holdBack(id int64) {

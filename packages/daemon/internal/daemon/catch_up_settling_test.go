@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -239,7 +240,7 @@ func TestAReadyLeavesTheCatchUpThatIsPublishingWhatItNamed(t *testing.T) {
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
 		supervisor: sup, project: "legion", now: func() time.Time { return now }, engine: wakeEngine(records, nil, func() time.Time { return now })}
 
-	if err := runner.notice(ctx, leased, payload); err != nil {
+	if err := runner.execute(ctx, leased); err != nil {
 		t.Fatalf("run the publishing catch-up: %v", err)
 	}
 	publisher.ranHook(t)
@@ -280,7 +281,7 @@ func TestAReceiptTimeoutOnASupersededCatchUpHandsOverWhatItNamed(t *testing.T) {
 	now := time.Now()
 	keepDecision(t, pool, records, "LEGION-1", ask, time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC))
 	keptCatchUp(t, pool, records, "LEGION-1", 1, now)
-	leased, payload := leaseCatchUp(t, pool, records, "LEGION-1", now)
+	leased, _ := leaseCatchUp(t, pool, records, "LEGION-1", now)
 
 	// The root is re-admitted while the catch-up is publishing, which is what supersedes it
 	// (catchUpSuperseded reads the root's generation against the catch-up's), and the listener then
@@ -295,14 +296,14 @@ func TestAReceiptTimeoutOnASupersededCatchUpHandsOverWhatItNamed(t *testing.T) {
 					return err
 				}
 				stored.Generation = 2
-				return records.PutIssue(ctx, tx, *stored)
+				return recordtest.WriteIssue(ctx, tx, records, *stored)
 			})
 		},
 	}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
 		supervisor: sup, project: "legion", now: func() time.Time { return now }, engine: wakeEngine(records, nil, func() time.Time { return now })}
 
-	if err := runner.notice(ctx, leased, payload); err != nil {
+	if err := runner.execute(ctx, leased); err != nil {
 		t.Fatalf("run the catch-up whose receipt timed out: %v", err)
 	}
 	publisher.ranHook(t)
@@ -359,7 +360,7 @@ func TestACatchUpWhoseReholdsAreSpentHandsOverWhatItNamed(t *testing.T) {
 		notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses-architect"})}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
 		supervisor: sup, project: "legion", now: func() time.Time { return now }, engine: wakeEngine(records, nil, func() time.Time { return now })}
-	if err := runner.notice(ctx, leased, payload); err != nil {
+	if err := runner.execute(ctx, leased); err != nil {
 		t.Fatalf("run the catch-up whose last receipt timed out: %v", err)
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {

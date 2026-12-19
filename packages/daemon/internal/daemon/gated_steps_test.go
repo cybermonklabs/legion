@@ -106,7 +106,7 @@ func TestGatedStepsPublishWithoutADispatchClientIsRefused(t *testing.T) {
 
 // The router's 404 of a Dispatch that has no route for a write (dispatch.NoRoute) is a wait only
 // for a kind whose route a Dispatch may not serve yet: the record lane's step records and plans,
-// and the role holders' publication (waitsForTheRoute). The outbox's execute, which each row's run
+// and the role holders' publication (their descriptors' outboxkit.Retry.RouteWait). The outbox's execute, which each row's run
 // passes, decides it by the row's kind, so a step record and a plan wait here though their
 // executors say nothing of that answer, and the wait wraps nothing of Dispatch's refusal, so no
 // permanentRefusal ends the row on it. The gated steps' publication, whose route stands on every
@@ -213,10 +213,10 @@ func TestBootQueuesEveryRecordedGatePublication(t *testing.T) {
 			{key: done, shown: record.DoneStatus, pairs: []record.DesignGateDocument{spec}},
 			{key: ungated, shown: "in_progress"},
 		} {
-			if err := records.PutIssue(ctx, tx, record.Issue{Key: seed.key, Repo: "acme/widgets", DefaultBranch: "main",
+			if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: seed.key, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: seed.key, Tree: seed.key,
 				Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: seed.shown,
-				Rank: seed.key, HandedOver: true, LastDispatchSeq: 1}); err != nil {
+				Rank: seed.key, HandedOver: true, LastDispatchSeq: 1}, phase.Implementing); err != nil {
 				return err
 			}
 			for _, pair := range seed.pairs {

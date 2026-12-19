@@ -223,6 +223,30 @@ test("folds write no Yjs update or undo step, map across edits, and reveal aroun
   );
 });
 
+// A list item's fold hides only blocks below the top level. With the fold set the document's
+// only decorations, its unfold leaves the view an empty set to compare with that fold set, and
+// the view draws the item again only where the two compare unequal.
+for (const [place, seed] of [
+  ["alone in its document", "- Parent\n  - Child\n"],
+  ["with a sibling item", "- Parent\n  - Child\n- Sibling\n"],
+] as const) {
+  test(`unfolding a list item ${place} shows its child list at once, with no other change to draw it`, async () => {
+    await withMarksEditor(seed, ({ view }) => {
+      const parent = listItem(view.state.doc, "Parent").pos;
+      const childList = () => {
+        const list = view.dom.querySelector("li ul");
+        if (!list) throw new Error("Missing child list");
+        return list;
+      };
+      expect(toggleFold(view, parent)).toBe(true);
+      expect(childList().getAttribute("hidden")).toBe("until-found");
+      expect(toggleFold(view, parent)).toBe(true);
+      expect(outlineFoldsKey.getState(view.state)?.folds.size).toBe(0);
+      expect(childList().hasAttribute("hidden")).toBe(false);
+    });
+  });
+}
+
 test("a synthetic beforematch reveals all containing folds without changing document state", async () => {
   await withMarksEditor(
     "# Heading\n\n- Parent\n  - Needle\n\n# End\n",

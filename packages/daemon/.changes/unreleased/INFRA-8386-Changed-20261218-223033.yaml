@@ -1,0 +1,13 @@
+kind: Changed
+body: >-
+  Each outbox kind has one descriptor (`internal/daemon/outbox_descriptors.go`): the check that
+  decides whether a row is still owed, the work it does, and how a failure of that work is read.
+  The stale checks of a supervise row, a notice, a controller notice, a merge read and an issue
+  branch, task branch or close of task pull requests now run before the row's work; a row they
+  finish writes the line its check always wrote and one more, `outbox row dropped by its
+  validator`, which names the row's kind, its issue and why. A tree close keeps its checks after
+  it reserves the tree's cleanup, and writes no such line. A row's work, its retries, its refusals
+  and its GitHub rate-limit deferrals are otherwise unchanged.
+time: 2026-12-18T22:30:33Z
+custom:
+    Issue: INFRA-8386

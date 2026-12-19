@@ -197,7 +197,7 @@ func (r *reviewRangeLive) controlNoRecordNoCommit() {
 	if got := r.reviewedHead(issue.key); got != issue.first {
 		r.t.Fatalf("phases.reviewed_head of %s's reviewer before the clear = %q, want %s, the head its review of round 1 read", issue.key, got, issue.first)
 	}
-	tag, err := r.st.Pool().Exec(context.Background(), "update phases set reviewed_head = '' where issue = $1 and role = $2", issue.key, string(claim.RoleReviewer))
+	tag, err := r.st.Pool().Exec(context.Background(), "update phases set reviewed_head = '', reviewed_heads = '{}'::jsonb where issue = $1 and role = $2", issue.key, string(claim.RoleReviewer))
 	if err != nil || tag.RowsAffected() != 1 {
 		r.t.Fatalf("clear phases.reviewed_head of %s's reviewer = %v rows, %v; want 1 row and no error", issue.key, tag.RowsAffected(), err)
 	}
@@ -378,7 +378,9 @@ func (r *reviewRangeLive) pullRequestHead(key string) string {
 // it moves its issue on. The pull request itself (GET /pulls/{number}) answers at that head too,
 // on a base tip of its own, mergeable and clean: a reviewer's launch reads its base from it, at
 // the head the record holds (readReviewBase), and the daemon's own read of the pull request
-// (readIssuePullRequest) finds the head the envelopes left. Every other route is a 404, as in
+// (readIssuePullRequest) finds the head the envelopes left. Each launch of one of Legion's roles
+// reads its repository's role file before it starts (repositoryRoles.fetch), which
+// answerRoleFileRead answers after the stand-in's own answers. Every other route is a 404, as in
 // handoffRecordsDaemonGitHub, so that read's read of the reviews fails and is logged.
 type reviewRangeGitHub struct {
 	url   string
@@ -445,6 +447,9 @@ func (g *reviewRangeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 	default:
+		if answerRoleFileRead(w, r) {
+			return
+		}
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 	}

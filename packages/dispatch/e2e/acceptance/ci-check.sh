@@ -44,7 +44,7 @@
 # Dispatch stores, as a result's role, the role its recording session holds on the issue, so
 # before its first result the run gives its own session the tester role of k1's issue, as the
 # Legion daemon of PROJECT publishes it (`hold_roles`, lib.sh), which the shared bearer may write
-# only on a server with DISPATCH_LEGION_STATUS_SCOPE off and a PROJECT with proven sessions off.
+# only on a PROJECT with proven sessions off.
 #
 # It writes nine issues in PROJECT and closes every one of them, also when a check fails; on exit
 # it deletes the pull_request_heads rows it staged and empties the fake GitHub. Nothing it writes
@@ -306,7 +306,7 @@ stage_head() {
     -v state="$5" -v issue="$2" -v title="$2 the ci-check acceptance run" <<'SQL'
 insert into pull_request_heads
   (repo, number, head_sha, state, issue_key, attribution_source, title, attribution_rule, checked_at)
-values (:'repo', :'number', :'sha', :'state', :'issue', 'title_body', :'title', 12, now())
+values (:'repo', :'number', :'sha', :'state', :'issue', 'title_body', :'title', 14, now())
 on conflict (repo, number) do update set
   head_sha = excluded.head_sha, state = excluded.state, issue_key = excluded.issue_key,
   title = excluded.title, attribution_rule = excluded.attribution_rule, checked_at = excluded.checked_at;
@@ -421,13 +421,15 @@ no_line() {
   pass "$1" "$2"
 }
 
-# derived SECTION WHAT ID VERDICT SHA CASE NUMBER WORDS [RUN]: the last output holds the derived
-# result of check ID, VERDICT at SHA by ci from RUN (contracts) concluded CASE, at the head of pull
-# request NUMBER, and its pull-request body line, which names the run and no recorder.
+# derived SECTION WHAT ID VERDICT SHA CASE NUMBER WORDS [RUN [STATE]]: the last output holds the
+# derived result of check ID, VERDICT at SHA by ci from RUN (contracts) concluded CASE, at the head
+# of pull request NUMBER, or at its final head where STATE (open) is merged, and its pull-request
+# body line, which names the run and no recorder.
 derived() {
-  local run_name="${9:-contracts}"
+  local run_name="${9:-contracts}" place="the head of pull request #$7"
+  [[ "${10:-open}" != merged ]] || place="the final head of merged pull request #$7"
   line "$1" "$2" \
-    "- $3 (before_merge): $4 at $5 by ci (CI run $run_name, $6), that commit is the head of pull request #$7. $8"
+    "- $3 (before_merge): $4 at $5 by ci (CI run $run_name, $6), that commit is $place. $8"
   line "$1" "$3's pull-request body line, under the head's line, names CI run $run_name" \
     "    Pull request line: - Check $3 (before_merge): $4 at $5, from CI run $run_name. $8"
 }
@@ -453,10 +455,10 @@ SQL
 
 # --- setup ---------------------------------------------------------------------------------------
 
-# PROJECT's default repository, where it has one (`default_repo` on GET /api/v1/projects, stored
-# under the name the repository is called today): every issue of the project resolves to it, so a
-# recorded result's commit must be one it holds, and the fake serves it. Where PROJECT has none,
-# the run drives a repository of its own, which no project has as its default.
+# PROJECT's default repository, where it has one (`default_repo` on GET /api/v1/projects): every
+# issue of the project resolves to it, so a recorded result's commit must be one it holds, and the
+# fake serves it. Where PROJECT has none, the run drives a repository of its own, which no project
+# has as its default.
 get "/api/v1/projects"
 want_status 200 setup "the projects answer"
 default_repo="$(jq -r --arg p "$project" \
@@ -637,8 +639,8 @@ no_rows k2 "check_results holds no row for $k2_fail's c-ci" "$k2_fail_artifact" 
 
 stage_head k2 "$k2_open" 101 "$open_sha" merged
 results k2 "$k2_open"
-derived k2 "the merged pull request's head still answers with the pass" c-ci pass "$open_sha" \
-  success 101 "$ci_words"
+derived k2 "the merged pull request's final head still answers with the pass" c-ci pass \
+  "$open_sha" success 101 "$ci_words" contracts merged
 
 ci_issue k2 "three checks CI proves, at one head" \
   "$(check_block c-contracts contracts "The contracts job passes at the head.")" \

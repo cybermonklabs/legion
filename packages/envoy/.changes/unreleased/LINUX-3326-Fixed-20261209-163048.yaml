@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Each Dispatch writing box keeps its own undo history, so one Ctrl+Z (Cmd+Z on a Mac) takes back
+  a run of typed words in Chromium, Firefox and WebKit, even when the page changes between keys.
+  A pause over 500 ms or a move of the caret ends the run. Picks, slash commands, delivery-mode
+  picks, attachment references, Quote replies, pastes and cuts each take one undo step. Moving
+  text within a box also takes one step. Undo restores the text and selection before the edit,
+  including a backward selection, and redo restores the text and selection the edit left. Two
+  boxes that show one ask's unsent answer or reply share one history.
+time: 2026-12-09T16:30:48Z
+custom:
+  Issue: LINUX-3326
