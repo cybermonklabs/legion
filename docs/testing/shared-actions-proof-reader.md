@@ -492,6 +492,7 @@ The creation commit is the commit the event fields name: a dispatch's own commit
 A head run and a base or measurement run that supply reports of one suite need equal effective inputs, but for `request_id`: `legion gh` gives each dispatch its own, and it only titles the run.
 A row whose `ci.yaml` inputs cannot be read fails.
 A difference stands only in the keys an `input_exceptions` entry names for a report, which may be only `migration-base` and `job`.
+An exception names each report of a pair whose inputs differ, the baseline's report included: the reader checks the base or measurement run's reports and the head run's alike, and a report that no entry names with every key that differs fails the head row.
 A `job` difference stands only where the base or measurement run is a one-job dispatch whose requested job, whose one started job and the report's suite agree, such as a pull request's own run, whose `job` is empty, against a one-job dispatch of the base; otherwise the head row fails, naming the report and the `job` difference.
 Any other difference fails the head row, naming the report, the keys and the base run.
 
