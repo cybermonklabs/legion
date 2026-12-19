@@ -1094,31 +1094,60 @@ esac
   expect(failedJob.stdout.toString()).not.toContain("VERDICT pass");
   expect(failedJob.stderr.toString()).toContain("PodFailurePolicy");
   expect(failedJob.stderr.toString()).toContain("test process exited 137");
-  for (const verdict of ["FAIL", "SKIP", "MISSING"]) {
-    writeFileSync(
-      join(fixture, "verdict.tsv"),
-      `1\tTestArtifact\t${verdict}\t${verdict === "MISSING" ? "none" : "./internal/intake"}`
-    );
-    const failed = client(
+  const verdictOf = (rows: string, out: string, tests = "TestArtifact") => {
+    writeFileSync(join(fixture, "verdict.tsv"), rows);
+    const run = client(
       repo,
       [
         "--ref",
         "HEAD",
         "--step",
-        "packages/daemon:./internal/intake:TestArtifact",
+        `packages/daemon:./internal/intake:${tests}`,
         "--session",
         "abc",
         "--session-title",
         "fixture",
         "--out",
-        join(dir, verdict),
+        join(dir, out),
       ],
       { LEGION_BUILD_JOB_SETTINGS: settings, FIXTURE: fixture, PATH: `${bin}:${process.env.PATH}` }
     );
-    expect(failed.exitCode).toBe(1);
-    expect(failed.stdout.toString()).toContain(`RESULT TestArtifact ${verdict.toLowerCase()}`);
-    expect(failed.stdout.toString()).toContain("VERDICT fail");
+    return { code: run.exitCode, stdout: run.stdout.toString() };
+  };
+  for (const verdict of ["FAIL", "MISSING"]) {
+    const where = verdict === "MISSING" ? "none" : "./internal/intake";
+    const failed = verdictOf(`1\tTestArtifact\t${verdict}\t${where}`, verdict);
+    expect(failed.code).toBe(1);
+    expect(failed.stdout).toContain(`RESULT TestArtifact ${verdict.toLowerCase()}`);
+    expect(failed.stdout).toContain("VERDICT fail");
   }
+  // A requested test that skipped is no pass, and no failure either: the verdict names it apart.
+  const skipped = verdictOf("1\tTestArtifact\tSKIP\t./internal/intake\n", "SKIP");
+  expect(skipped.code).toBe(4);
+  expect(skipped.stdout).toContain("RESULT TestArtifact skip packages=./internal/intake\n");
+  expect(skipped.stdout).toContain("VERDICT skip tests=TestArtifact\n");
+  expect(skipped.stdout).not.toContain("VERDICT fail");
+  const besidePass = verdictOf(
+    "1\tTestArtifact\tSKIP\t./internal/intake\n1\tTestOther\tPASS\t./internal/intake\n",
+    "skip-beside-pass",
+    "TestArtifact,TestOther"
+  );
+  expect(besidePass.code).toBe(4);
+  expect(besidePass.stdout).toContain("VERDICT skip tests=TestArtifact\n");
+  const besideFail = verdictOf(
+    "1\tTestArtifact\tSKIP\t./internal/intake\n1\tTestOther\tFAIL\t./internal/intake\n",
+    "skip-beside-fail",
+    "TestArtifact,TestOther"
+  );
+  expect(besideFail.code).toBe(1);
+  expect(besideFail.stdout).toContain("VERDICT fail");
+  writeFileSync(join(fixture, "run.json"), '{"step_exit_codes":[1]}\n');
+  const skippedInAFailedStep = verdictOf(
+    "1\tTestArtifact\tSKIP\t./internal/intake\n",
+    "skip-failed-step"
+  );
+  expect(skippedInAFailedStep.code).toBe(1);
+  expect(skippedInAFailedStep.stdout).toContain("VERDICT fail");
   writeFileSync(join(fixture, "verdict.tsv"), "1\tTestArtifact\tPASS\t./internal/intake\n");
   writeFileSync(join(fixture, "run.json"), '{"step_exit_codes":[1]}\n');
   const broken = client(
