@@ -671,6 +671,24 @@ harness_test(
     ],
 )
 
+# The natural row of a take-over whose old pod lives on (cmd/listener
+# forced_order_old_pod_lives_on_test.go) as forced-order.sh runs it, and what it reads: the
+# 100-run target and the ten 400-run parts below share both, and each names its own -count.
+_OLD_POD_LIVES_ON_RUN = [
+    "-C",
+    "packages/envoy",
+    "-run",
+    "^TestForcedOrderATakeOverWhoseOldPodLivesOnSendsTheNextOwnerEveryMessageOnceInStreamOrder$$/^natural$$",
+]
+
+_OLD_POD_LIVES_ON_DATA = [
+    ":files",
+    ":forced_order_go_srcs",
+    "//:go_work",
+    "//packages/envoy/cmd/listener:all_files",
+    "//packages/envoy/internal/testnats:all_files",
+]
+
 # A take-over whose old pod lives on (cmd/listener forced_order_old_pod_lives_on_test.go), in its
 # natural form: a registration reaches the old pod after the next owner's restart, with no hold on
 # the server's delivery loop, so whether the old pod's relay pulls the consumer the next owner
@@ -684,23 +702,13 @@ harness_test(
     name = "forced_order_old_pod_lives_on_test",
     timeout = "long",
     src = "forced-order.sh",
-    args = [
-        "-C",
-        "packages/envoy",
-        "-run",
-        "^TestForcedOrderATakeOverWhoseOldPodLivesOnSendsTheNextOwnerEveryMessageOnceInStreamOrder$$/^natural$$",
+    args = _OLD_POD_LIVES_ON_RUN + [
         "-count",
         "100",
         "./cmd/listener/",
     ],
     checkout = True,
-    data = [
-        ":files",
-        ":forced_order_go_srcs",
-        "//:go_work",
-        "//packages/envoy/cmd/listener:all_files",
-        "//packages/envoy/internal/testnats:all_files",
-    ],
+    data = _OLD_POD_LIVES_ON_DATA,
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "13m"},
     tags = [
@@ -710,33 +718,24 @@ harness_test(
 )
 
 # The same natural row 4,000 times, in 10 parts of 400 that run side by side, for a change's final
-# head: main's relay failed it 1 time in 1,300 stress runs, and 4,000 passing runs miss a fault of
-# that rate with odds of (1 - 1/1300)^4000, about 1 in 22 (e^-3.08), and bound what is left below
-# 3/4000, about 1 in 1,333, at 95 per cent. Merge groups, the daily run and a dispatch of
-# test-x86_64 run it (merge-group-placement); a pull request runs the 100 runs above.
+# head: a relay that acts outside its term failed it 1 time in 1,300 stress runs, and 4,000
+# passing runs miss a fault of that rate with odds of (1 - 1/1300)^4000, about 1 in 22 (e^-3.08),
+# and bound what is left below 3/4000, about 1 in 1,333, at 95 per cent. Merge groups, the daily
+# run and a dispatch of test-x86_64 run it (merge-group-placement); a pull request runs the 100
+# runs above.
 # keep
 [
     harness_test(
         name = "forced_order_old_pod_lives_on_stress_%d_test" % part,
         timeout = "long",
         src = "forced-order.sh",
-        args = [
-            "-C",
-            "packages/envoy",
-            "-run",
-            "^TestForcedOrderATakeOverWhoseOldPodLivesOnSendsTheNextOwnerEveryMessageOnceInStreamOrder$$/^natural$$",
+        args = _OLD_POD_LIVES_ON_RUN + [
             "-count",
             "400",
             "./cmd/listener/",
         ],
         checkout = True,
-        data = [
-            ":files",
-            ":forced_order_go_srcs",
-            "//:go_work",
-            "//packages/envoy/cmd/listener:all_files",
-            "//packages/envoy/internal/testnats:all_files",
-        ],
+        data = _OLD_POD_LIVES_ON_DATA,
         deadline = 2700,
         env = {"GO_TEST_TIMEOUT": "40m"},
         tags = [
