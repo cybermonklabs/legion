@@ -88,7 +88,8 @@ func write(ctx context.Context, conn Requester, subject string, body []byte) err
 	requestCtx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer cancel()
 	err := request(requestCtx, conn, subject, body, nil)
-	if err != nil {
+	var refusal *APIError
+	if err != nil && !errors.As(err, &refusal) {
 		return fmt.Errorf("request %s unanswered or unusable; the write may have been applied: %w", subject, err)
 	}
 	return err
