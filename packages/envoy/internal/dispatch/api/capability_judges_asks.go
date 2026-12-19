@@ -366,7 +366,7 @@ func (s *server) judgeAskDecline(ctx context.Context, q queryer, caller ruleCall
 	if declineChangesNothing(ask, body, person) {
 		return nil
 	}
-	if person, err = actSessionOf(person, body.Actor); err != nil {
+	if _, err := actSessionOf(person, body.Actor); err != nil {
 		return err
 	}
 	if body.Reason != nil {
