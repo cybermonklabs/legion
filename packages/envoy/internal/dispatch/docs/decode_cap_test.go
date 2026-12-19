@@ -336,10 +336,40 @@ func settleAnswered(t *testing.T, service *Service, artifactID string) {
 	requireRoomNotFailed(t, service, artifactID)
 }
 
-// withheldAnswerLines is what settlement logged of withholding answers from their blocks
-// (withholdAnswersPastDecodeCap, withholdAnswersWithoutRoom).
+// withheldAnswerLines is what settlement logged of withholding answers it keeps in step while
+// another build serves from blocks the document has no room for (withholdAnswersWithoutRoom).
 func withheldAnswerLines(logs *storetest.LockedLog) string {
 	return logs.Lines("settlement withholds restored answers from their blocks")
+}
+
+// withheldRepairLines is what settlement logged of withholding its repairs from a document at the
+// decode cap (withholdRepairsPastDecodeCap).
+func withheldRepairLines(logs *storetest.LockedLog) string {
+	return logs.Lines("settlement withholds its repairs from a document at the decode cap")
+}
+
+// requireWithheldRepairs requires settlement to have logged that it withheld withheld repairs from
+// artifactID's document at the decode cap, and why (withholdRepairsPastDecodeCap).
+func requireWithheldRepairs(t *testing.T, logs *storetest.LockedLog, artifactID string, withheld int) {
+	t.Helper()
+	lines := withheldRepairLines(logs)
+	if !strings.Contains(lines, "room="+artifactID+" ") || !strings.Contains(lines, fmt.Sprintf(" withheld=%d ", withheld)) ||
+		!strings.Contains(lines, fmt.Sprintf("holding more than the %d items", maxUpdateItems)) {
+		t.Fatalf("settlement logged, of withholding repairs:\n%s\nwant %d repairs of %s withheld at the decode cap", lines, withheld, artifactID)
+	}
+}
+
+// requireStoredHistoryDecodes requires artifactID's stored history to decode within the decode
+// cap, as the next load of the document decodes it.
+func requireStoredHistoryDecodes(t *testing.T, service *Service, artifactID string) {
+	t.Helper()
+	loaded, err := service.persistence.Load(context.Background(), artifactID)
+	if err != nil {
+		t.Fatalf("load the stored history: %v", err)
+	}
+	if err := crdt.ApplyUpdateV1(newDocumentCopy(), loaded.Update, nil); err != nil {
+		t.Errorf("the stored history no longer decodes: %v", err)
+	}
 }
 
 // requireRendersAnswer requires the live document to render text, the answer settlement returned.
@@ -360,11 +390,25 @@ func requireRendersAnswer(t *testing.T, service *Service, artifactID, text strin
 // weighed.
 func countRoomStructs(doc *crdt.Doc) uint64 { return uint64(doc.StructCount()) }
 
+// clockSum is the sum of doc's state vector, capped at the largest uint64 rather than wrapped
+// (plusCapped): the fixtures' measure of a document past the decode cap by its clocks alone
+// (pushPastClockSum) or in its structs too (pushUndecodable), and of a fork whose parked structs
+// its clocks leave out (TestAWriteLeavingParkedStructsPastTheDecodeCapIsRefusedAsUndecodable).
+// Every struct takes at least one clock and a struct of typed text one for each character, so the
+// sum bounds a document's structs from above and says nothing past that; no write is weighed on it.
+func clockSum(doc *crdt.Doc) uint64 {
+	var clocks uint64
+	for _, clock := range doc.StateVector() {
+		clocks = plusCapped(clocks, clock)
+	}
+	return clocks
+}
+
 // A document whose clocks sum past the decode cap only because people typed and deleted a lot in it
 // holds far fewer structs than the cap, and the sweep still sweeps it: the mark comes off, which
-// changes the document, and the sweep neither records nor logs leaving it alone. Its clocks are past
-// the ceiling the sweep asks first, so the document is counted, but the count with what the sweep
-// adds at most answers without a copy.
+// changes the document, and the sweep neither records nor logs leaving it alone. Its clocks sum
+// past the cap, but its struct total with what the sweep adds at most (structCeiling) answers
+// without a copy.
 func TestTheMarkSweepStillSweepsADocumentOnlyItsClockSumPutsPastTheDecodeCap(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)
@@ -423,14 +467,14 @@ func TestSettlementStillReturnsAnAnswerToADocumentOnlyItsClockSumPutsPastTheDeco
 	settleAnswered(t, service, artifactID)
 	requireWrittenTo(t, service, artifactID, room, before)
 	requireRendersAnswer(t, service, artifactID, text)
-	if lines := withheldAnswerLines(logs); lines != "" {
+	if lines := withheldRepairLines(logs) + withheldAnswerLines(logs); lines != "" {
 		t.Fatalf("settlement withheld an answer from a document that decodes:\n%s", lines)
 	}
 }
 
-// Each of the three writes on a document well short of the decode cap is answered by the ceiling of
-// its struct total, the clock sum with what it parks, and what the write adds at most
-// (structCeiling), and the write writes.
+// Each of the three writes on a document well short of the decode cap is answered by its struct
+// total, StructCount with what it parks (structCeiling), and what the write adds at most, and the
+// write writes.
 func TestServerWritesWellShortOfTheDecodeCapAreNeverCounted(t *testing.T) {
 	t.Parallel()
 	t.Run("the sweep", func(t *testing.T) {

@@ -493,23 +493,6 @@ func answerHasRoom(tree, block *pmdoc.Node, attrs pmdoc.Attrs) (bool, error) {
 	return weigh(document, grown) == nil, nil
 }
 
-// withoutIndexes is items but those at the indexes dropped names, in their order, in items' own
-// array.
-//
-// kept for one release: roll-window-attributes
-func withoutIndexes[T any](items []T, dropped map[int]bool) []T {
-	if len(dropped) == 0 {
-		return items
-	}
-	kept := items[:0]
-	for index, item := range items {
-		if !dropped[index] {
-			kept = append(kept, item)
-		}
-	}
-	return kept
-}
-
 // withoutStoredAskAttributes takes the seven attributes a version can store
 // (pmdoc.ServerAttributesInMarkdown) off node, an ask block, and reports whether it held any: the write once
 // the fleet is one build to a block whose ask no write knows - one settlement cannot read and no

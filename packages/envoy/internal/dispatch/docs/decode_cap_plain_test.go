@@ -18,13 +18,19 @@ import (
 	"log/slog"
 	"maps"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 	"weak"
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // typeAndDelete has browser type n characters one at a time at the front of text, in one edit,
@@ -232,9 +238,7 @@ func TestSettlementWithholdsAnAnswerFromADocumentAtOrPastTheDecodeCapAndCountsNo
 
 			settleAnswered(t, service, artifactID)
 			requireLeftAsItWas(t, service, artifactID, room, before)
-			if lines := withheldAnswerLines(logs); !strings.Contains(lines, "withheld=1") || !strings.Contains(lines, fmt.Sprintf("holding more than the %d items", maxUpdateItems)) {
-				t.Fatalf("settlement logged, of withholding answers:\n%s\nwant the one answer withheld at the decode cap", lines)
-			}
+			requireWithheldRepairs(t, logs, artifactID, 1)
 			var stored []byte
 			if err := service.store.Pool.QueryRow(context.Background(), `
 				select answer from asks where block_artifact_id = $1
@@ -245,6 +249,168 @@ func TestSettlementWithholdsAnAnswerFromADocumentAtOrPastTheDecodeCapAndCountsNo
 				t.Fatalf("the ask whose answer settlement withheld holds %s, want its answer", stored)
 			}
 		})
+	}
+}
+
+// settleWithheldAtTheDecodeCap carries artifactID's room to the decode cap exactly (pushToTheCap)
+// and settles it, and requires the settlement to leave the room byte for byte as it was, within the
+// cap and with its stored history still decoding, to count no failure, and to log that it withheld
+// withheld repairs (withholdRepairsPastDecodeCap).
+func settleWithheldAtTheDecodeCap(t *testing.T, service *Service, artifactID string, logs *storetest.LockedLog, withheld int) {
+	t.Helper()
+	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("load the room: %v", err)
+	}
+	room := pushToTheCap(t, service, artifactID)
+	before := crdt.EncodeStateAsUpdateV1(room, nil)
+
+	settleAnswered(t, service, artifactID)
+	if structs := countRoomStructs(room); structs > maxUpdateItems {
+		t.Errorf("settlement carried the room to %d structs, past the %d cap", structs, maxUpdateItems)
+	}
+	requireStoredHistoryDecodes(t, service, artifactID)
+	requireLeftAsItWas(t, service, artifactID, room, before)
+	requireWithheldRepairs(t, logs, artifactID, withheld)
+}
+
+// While one build serves, settlement writes into an ask's block the state its ask holds -
+// answered, resolved or declined, who decided it and when - where the block lacks it, as it does
+// once a route left it out of a document at the decode cap (KeepAskBlockInStep). Each adds items to
+// the document, so on a document at the cap settlement withholds it: the ask keeps its decision,
+// the room is left byte for byte as it was, its stored history still decodes, and the settlement
+// counts no failure.
+func TestOneBuildsSettlementLeavesADecidedAsksBlockAtTheDecodeCapAsItWas(t *testing.T) {
+	// Not parallel: each row holds a document of a million structs in its room and a browser's
+	// copy of it.
+	text := "Ship it on Friday."
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	for _, test := range []struct {
+		name   string
+		decide func(t *testing.T, service *Service, askID string)
+		state  string
+	}{
+		{"answered", func(t *testing.T, service *Service, askID string) {
+			answerAskOnItsNode(t, service, askID, model.AskAnswer{User: "alice", Selected: []string{}, Text: &text, At: time.Now().UTC()})
+		}, "answered"},
+		{"resolved", func(t *testing.T, service *Service, askID string) {
+			resolveAskOnItsNode(t, service, askID, model.AskResolution{Kind: "resolved", Reason: "Waived.", Actor: alice, At: time.Now().UTC()})
+		}, "resolved"},
+		{"declined", func(t *testing.T, service *Service, askID string) {
+			resolveAskOnItsNode(t, service, askID, model.AskResolution{Kind: model.AskResolutionDeclined, Reason: "Not mine to decide.", Actor: alice, At: time.Now().UTC()})
+		}, "resolved"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			logs, logger := testLogger(slog.LevelInfo)
+			service, artifactID := newTestServiceTo(t, logger)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "Before.\n\n:::ask{#ask-block urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n\nContext.\n")
+			service.settleRoom(artifactID, 0)
+			test.decide(t, service, blockAskOn(t, service, artifactID, "ask-block").ID)
+
+			settleWithheldAtTheDecodeCap(t, service, artifactID, logs, 1)
+			if ask := blockAskOn(t, service, artifactID, "ask-block"); ask.State != test.state {
+				t.Fatalf("the ask whose block settlement left as it was reads %q, want %q", ask.State, test.state)
+			}
+		})
+	}
+}
+
+// A copy of an ask on another document shows its source's state, which settlement writes into the
+// copy's block once the source is resolved (SettleCopiesOf marks the copy owed). On a copy at the
+// decode cap settlement withholds it: the copy is left byte for byte as it was, its stored history
+// still decodes, and the settlement counts no failure.
+func TestSettlementLeavesACopyAtTheDecodeCapAsItWasOnceItsSourceIsResolved(t *testing.T) {
+	logs, logger := testLogger(slog.LevelInfo)
+	service, original := newTestServiceTo(t, logger)
+	service.settle = time.Hour
+	block := ":::ask{#ship urgency=\"med\" multiple=\"false\"}\nWrite the changelog?\n:::\n"
+	seedServiceText(t, service, original, "Context\n\n"+block)
+	settleCurrentGeneration(t, service, original)
+	copied := createIssueDocument(t, service.store, 1, "# Copy")
+	seedServiceText(t, service, copied, "Before.\n\n"+block)
+	settleCurrentGeneration(t, service, copied)
+	if count := asksOn(t, service, copied); count != 0 {
+		t.Fatalf("the copy opened %d asks, want none", count)
+	}
+	resolveAskOnItsNode(t, service, blockAskOn(t, service, original, "ship").ID,
+		model.AskResolution{Kind: "resolved", Reason: "Waived.", Actor: model.Actor{Kind: "user", ID: "alice"}, At: time.Now().UTC()})
+
+	settleWithheldAtTheDecodeCap(t, service, copied, logs, 1)
+}
+
+// A browser can put any value on a decision's server attributes, and settlement writes back the one
+// the store holds (reconcileDecisionBlocks), a new item in the document. On a document at the
+// decode cap settlement withholds it: the forged value stays, the room is left byte for byte as it
+// was, its stored history still decodes, and the settlement counts no failure.
+func TestSettlementLeavesADecisionsAttributeAtTheDecodeCapAsItWas(t *testing.T) {
+	ctx := context.Background()
+	logs, logger := testLogger(slog.LevelInfo)
+	service, artifactID := newTestServiceTo(t, logger)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Before.\n\n:::decision{#d1}\nThe corpus stays on one machine.\n:::\n\nContext.\n")
+	service.settleRoom(artifactID, 0)
+	if !slices.Contains(decisionServerAttributes(), "decided_by") {
+		t.Fatalf("the decision type's server attributes are %v, want decided_by among them", decisionServerAttributes())
+	}
+	var refKey string
+	if err := service.store.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1`, artifactID).Scan(&refKey); err != nil {
+		t.Fatalf("read the document's reference: %v", err)
+	}
+	// The store holds who decided, so settlement's repair writes that value, not a deletion.
+	deciders, err := graphstore.CurrentOut(ctx, service.store.Pool, refs.BlockNodeKind, refs.BlockAddress(refKey, "d1"), []string{graphstore.TupleDecidedBy})
+	if err != nil || len(deciders) != 1 || deciders[0].ToID == "mallory" {
+		t.Fatalf("the store holds the decided_by %+v (%v), want one decider other than mallory", deciders, err)
+	}
+	editAsPeer(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+			if node.Type == decisionType {
+				node.Attrs.Block["decided_by"] = "mallory"
+			}
+			return true
+		})
+		return tree
+	})
+
+	settleWithheldAtTheDecodeCap(t, service, artifactID, logs, 1)
+}
+
+// A check's broken ci_check comes off in a repair that deletes it (reconcileCICheckBlocks), which
+// adds no struct, so settlement still writes it on a document at the decode cap: the block loses
+// its ci_check, the document stays within the cap and its stored history decodes, and settlement
+// withholds nothing.
+func TestSettlementStillDeletesABrokenCICheckAtTheDecodeCap(t *testing.T) {
+	logs, logger := testLogger(slog.LevelInfo)
+	service, artifactID := newTestServiceTo(t, logger)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Before.\n\n"+ciCheckOf("c1", ciCheckKept)+"\nContext.\n")
+	service.settleRoom(artifactID, 0)
+	if checks := liveCIChecks(t, service, artifactID); checks["c1"] == "" {
+		t.Fatalf("the seeded check carries the ci_checks %v, want c1's", checks)
+	}
+	// A browser takes the negative control off, which breaks the ci_check's rule.
+	editAsPeer(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+		for _, node := range checkBlockNodes(tree) {
+			delete(node.Attrs.Block, "negative_control")
+		}
+		return tree
+	})
+	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("load the room: %v", err)
+	}
+	room := pushToTheCap(t, service, artifactID)
+	before := crdt.EncodeStateAsUpdateV1(room, nil)
+
+	settleAnswered(t, service, artifactID)
+	requireWrittenTo(t, service, artifactID, room, before)
+	if checks := liveCIChecks(t, service, artifactID); checks["c1"] != "" {
+		t.Fatalf("the live document's ci_checks are %v, want c1's taken off", checks)
+	}
+	if structs := countRoomStructs(room); structs > maxUpdateItems {
+		t.Fatalf("settlement carried the room to %d structs, past the %d cap", structs, maxUpdateItems)
+	}
+	requireStoredHistoryDecodes(t, service, artifactID)
+	if lines := withheldRepairLines(logs); lines != "" {
+		t.Fatalf("settlement withheld a deletion that adds no struct:\n%s", lines)
 	}
 }
 

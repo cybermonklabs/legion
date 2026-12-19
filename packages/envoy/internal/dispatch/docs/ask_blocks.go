@@ -91,25 +91,18 @@ type settlementReconciliation struct {
 	// serves (rollWindowAskAttributes), in document order, which withholdAnswersWithoutRoom weighs.
 	// kept for one release: roll-window-attributes
 	inStep []answerInStep
-	// answeredRepairs are the repairs this settlement made to the block of an answered ask, its
-	// own or a copy's source's (repairAskInStep), which withholdAnswersPastDecodeCap drops where
-	// the repairs would carry the document past the decode cap.
-	// kept for one release: roll-window-attributes
-	// kept for one release: stored-ask-state
-	answeredRepairs []answerRepair
 }
 
 // answerInStep is an ask block settlement wrote an answer's words into (repairAskInStep): the
 // block in the tree settlement reconciled, its attributes as settlement found them, the write with
-// the words and the one without them (askReadableWriteWithheld), and the indexes of the repair and
-// of the block.repaired the write made, -1 for none.
+// the words and the one without them (askReadableWriteWithheld), and the index of the repair.
 //
 // kept for one release: roll-window-attributes
 type answerInStep struct {
 	node            *pmdoc.Node
 	found           pmdoc.BlockValues
 	write, withheld func(*pmdoc.Node) bool
-	repair, event   int
+	repair          int
 }
 
 // writeOpenedAskTies plans, in the settlement's transaction that opened them, the shaped ties of
@@ -400,9 +393,11 @@ func (r *settlementReconciliation) planRemovalRetractions(ctx context.Context, t
 
 // blockRepair repeats an attribute repair on the live block with blockID (repairLive): a
 // server-owned attribute of a waiting block, or ci_check or ci_repo on a check that breaks a rule.
-// attributes is how many map items set can add to the block it lands on, and bounded is false for
-// a repair that rewrites the block's content (decidedWording), which no count of attributes
-// bounds, as serverWrite.bounded says the same of a server write (addedStructs).
+// attributes is how many map items set can add to the block it lands on, none for a set that only
+// deletes (repairDeleting), and bounded is false for a repair that rewrites the block's content
+// (decidedWording), which no count of attributes bounds, as serverWrite.bounded says the same of a
+// server write (addedStructs). event is the index in events of the event the repair emits, -1 for
+// none (emit).
 type blockRepair struct {
 	blockID    string
 	blockType  string
@@ -410,12 +405,19 @@ type blockRepair struct {
 	set        func(*pmdoc.Node) bool
 	attributes int
 	bounded    bool
+	event      int
+}
+
+// addsStructs reports whether the repair can add a struct to the document it is written into
+// (addedStructs): every repair but one whose set only deletes attributes.
+func (repair blockRepair) addsStructs() bool {
+	return !repair.bounded || repair.attributes > 0
 }
 
 // askRepair is the repair set makes to the ask block carrying blockID, where set writes the block's
 // server attributes and nothing else (repair names each such set).
 func askRepair(blockID string, set func(*pmdoc.Node) bool) blockRepair {
-	return blockRepair{blockID: blockID, waiting: true, set: set, attributes: len(pmdoc.ServerAttributes(askType)), bounded: true}
+	return blockRepair{blockID: blockID, waiting: true, set: set, attributes: len(pmdoc.ServerAttributes(askType)), bounded: true, event: -1}
 }
 
 // askType is the block type of an ask, the one type that waits on a person
@@ -453,7 +455,18 @@ func (r *settlementReconciliation) repair(node *pmdoc.Node, blockID string, set 
 	if !set(node) {
 		return false
 	}
-	r.repairs = append(r.repairs, blockRepair{blockID: blockID, blockType: node.Type, set: set, attributes: len(pmdoc.ServerAttributes(node.Type)), bounded: true})
+	r.repairs = append(r.repairs, blockRepair{blockID: blockID, blockType: node.Type, set: set, attributes: len(pmdoc.ServerAttributes(node.Type)), bounded: true, event: -1})
+	return true
+}
+
+// repairDeleting is repair for a set that only deletes attributes, the deletion of a check's
+// broken ci_check or ci_repo (reconcileCICheckBlocks), which adds no struct to the document it is
+// written into: a deletion marks the attribute's one item deleted and writes none (addedStructs).
+func (r *settlementReconciliation) repairDeleting(node *pmdoc.Node, blockID string, set func(*pmdoc.Node) bool) bool {
+	if !r.repair(node, blockID, set) {
+		return false
+	}
+	r.repairs[len(r.repairs)-1].attributes = 0
 	return true
 }
 
@@ -466,9 +479,19 @@ func (r *settlementReconciliation) repairAsk(node *pmdoc.Node, blockID string, s
 		return false
 	}
 	if event != nil {
-		r.events = append(r.events, *event)
+		r.emit(*event, len(r.repairs)-1)
 	}
 	return true
+}
+
+// emit appends event, the one the repairs at the indexes repairs names emit (blockRepair.event):
+// a block.repaired or a block.invalid names the block a repair writes, and goes with the repairs
+// that write it where none of them is written (withoutRepairs).
+func (r *settlementReconciliation) emit(event model.Event, repairs ...int) {
+	for _, repair := range repairs {
+		r.repairs[repair].event = len(r.events)
+	}
+	r.events = append(r.events, event)
 }
 
 // repairAskInStep is repairAsk with askReadableWrite, settlement's write to a block of ask, or
@@ -483,10 +506,7 @@ func (r *settlementReconciliation) repairAskInStep(node *pmdoc.Node, blockID str
 	// kept for one release: roll-window-attributes
 	found := maps.Clone(node.Attrs.Block)
 	// kept for one release: roll-window-attributes
-	repair, eventAt := len(r.repairs), len(r.events)
-	if event == nil {
-		eventAt = -1
-	}
+	repair := len(r.repairs)
 	write := askReadableWrite(twoBuilds, ask, copied)
 	if !r.repairAsk(node, blockID, write, event) {
 		return false
@@ -495,71 +515,93 @@ func (r *settlementReconciliation) repairAskInStep(node *pmdoc.Node, blockID str
 	if twoBuilds && wroteAnswerWords(found, node) {
 		r.inStep = append(r.inStep, answerInStep{
 			node: node, found: found, write: write, withheld: askReadableWriteWithheld(ask, copied),
-			repair: repair, event: eventAt,
+			repair: repair,
 		})
-	}
-	// kept for one release: roll-window-attributes
-	// kept for one release: stored-ask-state
-	if ask.State == asks.StateAnswered {
-		r.answeredRepairs = append(r.answeredRepairs, answerRepair{repair: repair, event: eventAt})
 	}
 	return true
 }
 
-// answerRepair is one repair settlement made to the block of an answered ask (repairAskInStep):
-// the index of its repair in repairs, and of the block.repaired it emits in events, -1 for none.
-//
-// kept for one release: roll-window-attributes
-// kept for one release: stored-ask-state
-type answerRepair struct{ repair, event int }
-
-// withholdAnswersPastDecodeCap drops every repair this settlement made to the block of an
-// answered ask (answeredRepairs), with the block.repaired each emits, where the repairs, answers
-// and all, would leave the room's document they will be written into (writeLive) past the decode
-// cap (Service.leavesPastDecodeCap), asked with the repairs as the write and their bound as what it
-// adds (addedStructs). Every such repair adds to the document what its ask holds - the state,
-// who answered and when, and while another build serves the answer's words - and the document
-// has room for none of it: the block stays as it was and the ask keeps its answer, as an answer a
-// full document has no room for is kept (withholdAnswersWithoutRoom). The other repairs are
-// written as the settlement made them. It is asked here, before anything is written, only when an
-// answered ask's block would be repaired, since near the cap it counts the document and writes the
-// repairs on a copy of it, and it is answered the way a full document is rather than as a failed
-// write: three failures in a row fail the room (maxSettleFailures), and the ask already keeps the
-// answer. The warning of answers withheld goes to logger, the settling service's (logTo).
-//
-// kept for one release: roll-window-attributes
-// kept for one release: stored-ask-state
-func (r *settlementReconciliation) withholdAnswersPastDecodeCap(logger *slog.Logger, artifactID string, leavesPastDecodeCap func(serverWrite) bool) {
-	if len(r.answeredRepairs) == 0 {
+// withholdRepairsPastDecodeCap drops every repair this settlement planned that can add a struct to
+// the document (blockRepair.addsStructs), with each event only such repairs emit (withoutRepairs),
+// where the repairs, all of them, would leave the room's document they will be written into
+// (writeLive) past the decode cap (Service.leavesPastDecodeCap), asked with the repairs as the
+// write and their bound as what it adds (addedStructs). It is asked once every repair is planned -
+// the ask blocks' (reconcileAskBlocks), the check blocks' (reconcileCICheckBlocks) and the
+// decisions' (reconcileDecisionBlocks) - and before any is written, since near the cap it counts
+// the document and writes the repairs on a copy of it. What a dropped repair would write stays
+// where it is: an ask keeps its state, answer and resolution, the store a decision's attributes,
+// and the block is left as it was, so the next settlement of a document with room for it plans it
+// again. A repair that only deletes attributes adds no struct, and is written as the settlement
+// planned it. A document at the cap is answered the way a full document is rather than as a failed
+// write: three failures in a row fail the room (maxSettleFailures). The warning of repairs
+// withheld goes to logger, the settling service's (logTo).
+func (r *settlementReconciliation) withholdRepairsPastDecodeCap(logger *slog.Logger, artifactID string, leavesPastDecodeCap func(serverWrite) bool) {
+	adds, bounded := r.addedStructs()
+	if bounded && adds == 0 {
 		return
 	}
-	adds, bounded := r.addedStructs()
 	if !leavesPastDecodeCap(serverWrite{adds: adds, bounded: bounded, apply: func(copied *crdt.Doc) { _ = r.writeLive(copied, nil) }}) {
 		return
 	}
-	droppedRepairs, droppedEvents := make(map[int]bool, len(r.answeredRepairs)), make(map[int]bool, len(r.answeredRepairs))
-	for _, answer := range r.answeredRepairs {
-		droppedRepairs[answer.repair] = true
-		if answer.event >= 0 {
-			droppedEvents[answer.event] = true
-		}
-	}
-	logTo(logger).Warn("dispatch: settlement withholds restored answers from their blocks", "room", artifactID,
-		"withheld", len(r.answeredRepairs), "answers", len(r.answeredRepairs), "reason", errPastDecodeCap)
-	repairs := r.repairs[:0]
+	dropped := make(map[int]bool, len(r.repairs))
 	for index, repair := range r.repairs {
-		if !droppedRepairs[index] {
-			repairs = append(repairs, repair)
+		if repair.addsStructs() {
+			dropped[index] = true
 		}
 	}
-	events := r.events[:0]
-	for index, event := range r.events {
-		if !droppedEvents[index] {
-			events = append(events, event)
+	logTo(logger).Warn("dispatch: settlement withholds its repairs from a document at the decode cap", "room", artifactID,
+		"withheld", len(dropped), "repairs", len(r.repairs), "reason", errPastDecodeCap)
+	r.withoutRepairs(dropped)
+}
+
+// withoutRepairs takes the repairs at the indexes dropped names out of the reconciliation, and
+// with them each event that only repairs it drops emit (blockRepair.event): an event a repair it
+// keeps emits too stays, as the one block.repaired of a decided ask's wording and its attributes
+// does. The rest of each keep their order, and each repair kept the index of its event.
+func (r *settlementReconciliation) withoutRepairs(dropped map[int]bool) {
+	gone := map[int]bool{}
+	for index, repair := range r.repairs {
+		if repair.event >= 0 && dropped[index] {
+			gone[repair.event] = true
 		}
 	}
-	// Every answer the roll window would weigh is one of the answers dropped (repairAskInStep).
-	r.repairs, r.events, r.answeredRepairs, r.inStep = repairs, events, nil, nil
+	for index, repair := range r.repairs {
+		if repair.event >= 0 && !dropped[index] {
+			delete(gone, repair.event)
+		}
+	}
+	r.repairs = withoutIndexes(r.repairs, dropped)
+	if len(gone) == 0 {
+		return
+	}
+	moved, kept := make([]int, len(r.events)), 0
+	for index := range r.events {
+		moved[index] = kept
+		if !gone[index] {
+			kept++
+		}
+	}
+	for index := range r.repairs {
+		if event := r.repairs[index].event; event >= 0 {
+			r.repairs[index].event = moved[event]
+		}
+	}
+	r.events = withoutIndexes(r.events, gone)
+}
+
+// withoutIndexes is items but those at the indexes dropped names, in their order, in items' own
+// array.
+func withoutIndexes[T any](items []T, dropped map[int]bool) []T {
+	if len(dropped) == 0 {
+		return items
+	}
+	kept := items[:0]
+	for index, item := range items {
+		if !dropped[index] {
+			kept = append(kept, item)
+		}
+	}
+	return kept
 }
 
 // addedStructs bounds the structs the reconciliation's repairs add to the document they are
@@ -639,7 +681,7 @@ func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logge
 		r.returnAnswersWithRoom(tree, before, returned)
 	}
 	withheld := 0
-	droppedRepairs, droppedEvents := map[int]bool{}, map[int]bool{}
+	dropped := map[int]bool{}
 	for index, answer := range r.inStep {
 		switch {
 		case returned[index]:
@@ -647,17 +689,13 @@ func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logge
 		case changes[index]:
 			r.repairs[answer.repair].set = answer.withheld
 		default:
-			droppedRepairs[answer.repair] = true
-			if answer.event >= 0 {
-				droppedEvents[answer.event] = true
-			}
+			dropped[answer.repair] = true
 		}
 		withheld++
 	}
 	logTo(logger).Warn("dispatch: settlement withholds restored answers from their blocks", "room", artifactID,
 		"withheld", withheld, "answers", len(r.inStep), "reason", LoggedError(err))
-	r.repairs = withoutIndexes(r.repairs, droppedRepairs)
-	r.events = withoutIndexes(r.events, droppedEvents)
+	r.withoutRepairs(dropped)
 	r.inStep = nil
 }
 
@@ -988,7 +1026,7 @@ func (s *Service) reconcileAskBlocks(
 		}
 		delete(rows, invalid.id)
 		if reconciled.repair(invalid.node, invalid.id, askInvalidAttribute(reason)) {
-			reconciled.events = append(reconciled.events, documentAskEvent(
+			reconciled.emit(documentAskEvent(
 				owner,
 				artifactID,
 				"block.invalid",
@@ -998,7 +1036,7 @@ func (s *Service) reconcileAskBlocks(
 					Reason:      reason,
 					DisturbedBy: actor,
 				},
-			))
+			), len(reconciled.repairs)-1)
 		}
 		// Once the fleet is one build, an invalid block keeps none of the attributes a version can
 		// store where it has no ask row and is no copy (R10), which stays, an indexed one what a
@@ -1147,7 +1185,7 @@ func (s *Service) reconcileAskBlocks(
 			reconciled.events = append(reconciled.events, documentAskEvent(owner, artifactID, eventType, actor, payload))
 		}
 
-		reworded := false
+		reworded := -1
 		// The close's withdrawal decides nothing (closeWithdrawn): on a closed issue the block of
 		// an ask the close withdrew keeps the wording a person gave it, which the settlement after
 		// the reopen, left owed by the reopen's ask-state write, takes into the restored ask.
@@ -1164,8 +1202,8 @@ func (s *Service) reconcileAskBlocks(
 					"ask", ask.ID, "artifact", artifactID, "block", block.id, "error", LoggedError(err))
 			case changed:
 				// The wording is the block's content, which no count of attributes bounds.
-				reconciled.repairs = append(reconciled.repairs, blockRepair{blockID: block.id, waiting: true, set: decidedWording(ask)})
-				reworded = true
+				reworded = len(reconciled.repairs)
+				reconciled.repairs = append(reconciled.repairs, blockRepair{blockID: block.id, waiting: true, set: decidedWording(ask), event: -1})
 				s.log().Info("dispatch: wrote a decided ask's wording back into its block",
 					"ask", ask.ID, "artifact", artifactID, "block", block.id, "state", ask.State)
 			}
@@ -1232,11 +1270,14 @@ func (s *Service) reconcileAskBlocks(
 		if !stated {
 			kept = shown(ask)
 		}
-		if reworded {
-			// One block.repaired names both repairs: the wording's, and the server attributes'
-			// when they changed too.
-			reconciled.events = append(reconciled.events, repaired)
-			reconciled.repairAskInStep(block.node, block.id, twoBuilds, kept, "", nil)
+		if reworded >= 0 {
+			// One block.repaired names both repairs: the wording's, and the server attributes' when
+			// they changed too.
+			repairs := []int{reworded}
+			if reconciled.repairAskInStep(block.node, block.id, twoBuilds, kept, "", nil) {
+				repairs = append(repairs, len(reconciled.repairs)-1)
+			}
+			reconciled.emit(repaired, repairs...)
 		} else {
 			reconciled.repairAskInStep(block.node, block.id, twoBuilds, kept, "", &repaired)
 		}

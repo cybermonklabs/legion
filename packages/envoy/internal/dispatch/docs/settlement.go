@@ -677,9 +677,6 @@ func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcom
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
-	// What settlement writes of an answer into its block waits on the decode cap first: where the
-	// repairs would carry the document past it, no answer's repair is written.
-	reconciliation.withholdAnswersPastDecodeCap(s.logger, st.room, func(write serverWrite) bool { return s.leavesPastDecodeCap(st.doc, write) })
 	// What settlement writes of the answers it keeps in step while another build serves is weighed
 	// against the document as settlement read it, before any other repair is planned on it.
 	// kept for one release: roll-window-attributes
@@ -690,6 +687,10 @@ func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcom
 	if err := reconciliation.reconcileDecisionBlocks(ctx, st.tx, st.room, st.reconciled); err != nil {
 		return settleDone, st.abandon(err)
 	}
+	// What settlement writes into the room waits on the decode cap first, once every repair is
+	// planned: where the repairs would carry the document past it, none that can add a struct is
+	// written.
+	reconciliation.withholdRepairsPastDecodeCap(s.logger, st.room, func(write serverWrite) bool { return s.leavesPastDecodeCap(st.doc, write) })
 	if st.issueClosed {
 		for index := range reconciliation.events {
 			reconciliation.events[index].Actor = SettlementActor
