@@ -2511,7 +2511,11 @@ Each failed watched run has the key
 
 A `refresh-held-alert` tells of a stale-plugin refresh held past `worker_background_hours` whose
 telling its owner architect cannot take: the telling's delivery to that architect ends
-undelivered, or waits because the architect's claim is suspended other than by the idle release.
+undelivered, or waits because the architect's claim is suspended other than by the idle release
+and the delivery does not start it again.
+A tree root's architect that its own exit suspended, of an issue a wake reaches, is started again
+by the delivery while the project is not paused, and takes the telling itself, with no message and
+no alert.
 At each such ending the daemon writes the telling on the held role's issue as a Dispatch message,
 and queues one alert.
 The project's controller gets no copy.

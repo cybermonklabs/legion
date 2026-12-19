@@ -1559,11 +1559,13 @@ The architect cannot take the notice in each of these cases:
 
 - The delivery to the owner fails.
 
-- The owner's claim is suspended other than by the idle release, in a tree that does not linger.
+- The owner's claim is suspended other than by the idle release, in a tree that does not linger,
+  and the delivery does not start it again.
   The owner's own notice then keeps waiting, and reaches the owner when its claim resumes.
 
-Where the wake reaches the issue, an owner that the idle release stopped is woken and told, with no
-message and no alert.
+Where the wake reaches the issue, an owner that the idle release stopped is woken and told, and,
+while the project is not paused, a tree root's architect that its own exit suspended is started
+again and told, each with no message and no alert.
 The message and the alert hold the telling, why the architect did not take it, and the operator's
 commands that end the hold: `legion claims suspend` then `legion claims resume`, and
 `legion claims stop`, which they do not name for a tree's root architect.

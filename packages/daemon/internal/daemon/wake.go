@@ -414,9 +414,11 @@ func (r *outbox) wakeForDelivery(ctx context.Context, token claim.Token, detail 
 }
 
 // claimWake is the one read of a claim a delivery row's attempt makes, and what it decides about a
-// wake of that claim, for both the rows that wake a released claim (deliveryWake) and the kept role
-// messages that wait past their hour only while a wake is coming (keptRoleMessageEnded,
-// wakeComing). machine is nil where no claim is supervised, and then nothing else is set.
+// wake of that claim, for the rows that wake a released claim (deliveryWake), the hold-back of a
+// held refresh's telling, which writes nothing for an owner that wake brings back (deliverNotice),
+// and the kept role messages that wait past their hour only while a wake is coming
+// (keptRoleMessageEnded, wakeComing). machine is nil where no claim is supervised, and then nothing
+// else is set.
 type claimWake struct {
 	machine *supervise.Machine
 	view    supervise.ClaimView
@@ -425,17 +427,29 @@ type claimWake struct {
 	// record issue is: a delivery row resumes it (deliveryWake; exitWake for the exit's).
 	resume bool
 	issue  record.Issue
+	// paused is a project's pause standing at this read of a claim its own exit suspended
+	// (supervise.PauseHolding), under which exitWake resumes nothing.
+	paused bool
 	// parked is a launch the wake pacing parked over no process (parkedLaunch), due at turn.
 	parked bool
 	turn   time.Time
 }
 
+// bringsBack is whether this attempt's wake (deliveryWake) brings the claim back for its delivery:
+// a released claim of a wakeable issue, which the attempt wakes, or a claim its own exit suspended
+// of such an issue, which the attempt resumes or a start already queued for its role does
+// (exitWake), unless a project's pause holds that resume.
+func (w claimWake) bringsBack() bool {
+	return w.resume && !w.paused
+}
+
 // claimWakeOf reads the claim of token from its machine's View and decides whether a wake of it
 // is to be made or is under way: a released claim of a wakeable issue, a claim its own exit
-// suspended of a wakeable issue, or a launch the wake pacing parked. A claim of an issue that has
-// left the workflow, or whose tree lingers, is not woken but for wakeableIssue's exceptions: that
-// pod is a close's to stop. An outbox with no supervisor — a test's, which supervises nothing —
-// reads no claim: there is no machine to read a claim's state from.
+// suspended of a wakeable issue, with whether a project's pause holds its resume, or a launch the
+// wake pacing parked. A claim of an issue that has left the workflow, or whose tree lingers, is not
+// woken but for wakeableIssue's exceptions: that pod is a close's to stop. An outbox with no
+// supervisor — a test's, which supervises nothing — reads no claim: there is no machine to read a
+// claim's state from.
 func (r *outbox) claimWakeOf(ctx context.Context, token claim.Token) (claimWake, error) {
 	if r.supervisor == nil {
 		return claimWake{}, nil
@@ -454,6 +468,9 @@ func (r *outbox) claimWakeOf(ctx context.Context, token claim.Token) (claimWake,
 		return claimWake{}, err
 	}
 	wake.resume, wake.issue = wakeable, issue
+	if wake.view.ExitSuspended() {
+		_, wake.paused = supervise.PauseHolding(r.supervisor.deps.Paused, false)
+	}
 	return wake, nil
 }
 
@@ -574,11 +591,12 @@ func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claim
 // finds the claim running and finishes without acting (the outbox's start executor,
 // record.SuperviseRequest.ExitWake), so no stale task reaches the session.
 //
-// The pause is read before the start. While a project's pause stands (Deps.Paused), nothing is
-// resumed and the delivery holds as a notice to a suspended root architect holds: the pause's
-// resume is what starts roles again.
+// The pause is the attempt's own read of it (claimWake.paused), made before the start, which the
+// hold-back of a held refresh's telling reads too (claimWake.bringsBack). While a project's pause
+// stands (Deps.Paused), nothing is resumed and the delivery holds as a notice to a suspended root
+// architect holds: the pause's resume is what starts roles again.
 func (r *outbox) exitWake(ctx context.Context, token claim.Token, wake claimWake, detail string) (waits bool, turn time.Time, err error) {
-	if _, held := supervise.PauseHolding(r.supervisor.deps.Paused, false); held {
+	if wake.paused {
 		return false, time.Time{}, nil
 	}
 	var queued bool

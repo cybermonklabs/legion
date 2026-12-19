@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // unheardSince is the start of the hold every telling of these tests names, and unheardSinceText
@@ -262,14 +263,16 @@ type unheardOptions struct {
 	records  func(record.Store) record.Store
 }
 
-// unheardRig is the tree noticeTree builds as a held role's telling meets it, an outbox over it at
-// the rig's clock, which only the test moves, a Dispatch stand-in, an alert route whose topic is a
-// Pub/Sub stand-in (or that has none), and the outbox's and the route's log as JSON lines. It notes
-// the id of each message and alert row it finds queued before each run (note), by issue.
+// unheardRig is the tree noticeTree builds as a held role's telling meets it, with its root's
+// record as noticeTree wrote it, an outbox over it at the rig's clock, which only the test moves,
+// a Dispatch stand-in, an alert route whose topic is a Pub/Sub stand-in (or that has none), and
+// the outbox's and the route's log as JSON lines. It notes the id of each message and alert row it
+// finds queued before each run (note), by issue.
 type unheardRig struct {
 	t          *testing.T
 	ctx        context.Context
 	pool       *store.Pool
+	root       record.Issue
 	records    record.Store
 	listener   *unheardListener
 	dispatch   *unheardDispatch
@@ -287,7 +290,7 @@ func newUnheardRig(t *testing.T, opts unheardOptions) *unheardRig {
 	r := &unheardRig{t: t, ctx: context.Background(), pool: isolatedOutboxPool(t), records: record.NewStore(),
 		listener: newUnheardListener(), dispatch: &unheardDispatch{postingDispatch: postingDispatch{t: t}}, topic: &pubsubStandin{},
 		opts: opts, clock: time.Now().UTC().Truncate(time.Microsecond), messageIDs: map[string][]int64{}, alertIDs: map[string][]int64{}}
-	noticeTree(t, r.pool, r.records, opts.lingers)
+	r.root = noticeTree(t, r.pool, r.records, opts.lingers)
 	registerProjectControllerAs(t, r.pool.Config().ConnString(), "LEGION", "ses_controller")
 	r.listener.holds(legionController, "ses_controller", notify.StateLive)
 	records := r.records
@@ -343,6 +346,25 @@ func (r *unheardRig) withClaims(claims []supervise.Claim) {
 func (r *unheardRig) architectOf(issue string, state supervise.ClaimState, by supervise.SuspendSource) supervise.Claim {
 	return supervise.Claim{Token: mustClaimToken(r.t, issue, claim.RoleArchitect), Tree: "LEGION-1", Issue: issue, Role: claim.RoleArchitect,
 		State: state, SuspendedBy: by, Session: "ses_architect_" + strings.ToLower(issue)}
+}
+
+// leaveUnderOperator records the rig's root as it stands once it left the workflow while the
+// operator runs a tree under its key (workflow's leaveUnderOperator): the operator's lifecycle of
+// the tree open, and the root's phase done at the status of the move, with no linger, since that
+// leave takes none.
+func (r *unheardRig) leaveUnderOperator() {
+	r.t.Helper()
+	st, err := store.Open(r.ctx, r.pool.Config().ConnString())
+	if err != nil {
+		r.t.Fatalf("open the store: %v", err)
+	}
+	defer st.Close()
+	if _, err := st.OpenTreeLifecycle(r.ctx, "legion", r.root.Key, treelifecycle.AuthorityOperator); err != nil {
+		r.t.Fatalf("open the operator's lifecycle of %s: %v", r.root.Key, err)
+	}
+	left := r.root
+	left.Phase, left.Status = phase.Done, "backlog"
+	putOutboxIssue(r.t, r.pool, r.records, left)
 }
 
 // queue enqueues notice on issue, due at the rig's clock, and answers its row with its id.

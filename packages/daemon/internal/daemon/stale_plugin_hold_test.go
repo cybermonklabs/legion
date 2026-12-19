@@ -52,6 +52,40 @@ const (
 	stalePassLine = "daemon: the stale-plugin pass posted its claims"
 )
 
+// reportedSettled is reportedWith of the report that nothing of the process's own runs, dated now:
+// an automatic stale-plugin refresh replaces a worker's process only once that process has
+// reported so (supervise.ReplacementHold).
+func reportedSettled(t *testing.T, sup *supervisor, claims ...supervise.Claim) []supervise.Claim {
+	t.Helper()
+	return reportedWith(t, sup, claim.SessionActivity{At: time.Now()}, claims...)
+}
+
+// reportedWith writes each of claims to the store of sup, which holds every claim a boot
+// restores, and then activity as its process's report onto the claim's generation
+// (outboxClaimStore.PutClaimActivity, by the store's own rules). It answers the claims with the
+// report the store then holds on each, which is how a boot and a sweep read them.
+func reportedWith(t *testing.T, sup *supervisor, activity claim.SessionActivity, claims ...supervise.Claim) []supervise.Claim {
+	t.Helper()
+	ctx := context.Background()
+	rows := sup.deps.Store.(*outboxClaimStore)
+	reported := make([]supervise.Claim, 0, len(claims))
+	for _, c := range claims {
+		if err := rows.PutClaim(ctx, c); err != nil {
+			t.Fatalf("store %s: %v", c.Token, err)
+		}
+		if known, err := rows.PutClaimActivity(ctx, c.Token, c.Generation, activity); err != nil || !known {
+			t.Fatalf("report the activity of %s's process: known %v, %v", c.Token, known, err)
+		}
+		report, held, err := rows.ClaimActivity(ctx, c.Token, c.Generation)
+		if err != nil || !held {
+			t.Fatalf("read the report of %s back: held %v, %v", c.Token, held, err)
+		}
+		c.ActivityAt, c.ActivityBackground, c.ActivityKinds = report.At, report.Background, report.Kinds
+		reported = append(reported, c)
+	}
+	return reported
+}
+
 // runningJobAt is a session's report that an async job of its own runs, read at at, as the store
 // keeps it (microseconds, UTC).
 func runningJobAt(at time.Time) claim.SessionActivity {
