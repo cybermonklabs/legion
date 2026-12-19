@@ -1569,7 +1569,7 @@ func main() {
 	// keeps the way to open the bucket on the lease's connection and joins the lease once a grant
 	// lets it open the bucket (joinDeliveryLease, below); podLease is the lease from whichever of
 	// the two, and what reads the lease outside the receive loop reads it there, so it follows the
-	// join.
+	// join (durableReceiver.lease has the order a join publishes its lease in).
 	//
 	// An edge listener opens no lease and dials no lease connection: its grant holds no call of the
 	// listener state bucket (natsgrant.Edge), so every request of that connection would be refused,
@@ -2185,7 +2185,6 @@ func main() {
 	receiver := newDurableReceiver(durableReceiverOptions{
 		client:   client,
 		consumer: consumer,
-		lease:    deliveryLease,
 		handle:   jetStreamDeliveryHandler(deliveryConfig),
 		// The term elects the pod that relays its machine's session consumers: that ends with it.
 		relays: relays,
@@ -2202,7 +2201,7 @@ func main() {
 		},
 		logger: logger,
 		timing: productionReceiveConfig(),
-	})
+	}, deliveryLease)
 	// A replaced connection invalidates the subscription; the receive loop subscribes again on the
 	// connection the client now holds.
 	client.AddReconnectHook(receiver.reconnected)

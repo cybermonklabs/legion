@@ -68,7 +68,7 @@ func TestAPodThatCannotPrepareItsDurableAloneTriesAgain(t *testing.T) {
 			refused:  func(err error) { t.Errorf("refused the durable: %v", err) },
 			logger:   logging.NewWithWriter("box-stuck-unleased", logs),
 			timing:   timing,
-		})
+		}, nil)
 		receiver.Start(nil)
 		t.Cleanup(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

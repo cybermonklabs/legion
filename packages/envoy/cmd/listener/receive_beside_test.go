@@ -56,8 +56,8 @@ func startBesideRig(t *testing.T, machineID string) *besideRig {
 	relaysB.relays.receiptWait = 10 * time.Minute
 	b := newReceiverRig(t, relaysA.url, machineID, "pod-b", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
 	options := b.receiver.durableReceiverOptions
-	options.lease, options.relays = b.lease, relaysB.relays
-	b.receiver = newDurableReceiver(options)
+	options.relays = relaysB.relays
+	b.receiver = newDurableReceiver(options, b.lease)
 	relaysB.relays.formerSettle = func() time.Duration { return relayRestartWait(b.lease) }
 	return &besideRig{a: a, b: b, url: relaysA.url, standIn: standIn, podA: first.listener(), podB: relaysB.relays.inbox}
 }
@@ -71,11 +71,11 @@ func (rig *besideRig) startWaitingPod(t *testing.T, machineID string) (*receiver
 	relaysC := newRelayRigUnownedOn(t, relayRigClient(t, rig.url), rig.url, relayPauseFirst, relayPauseMax)
 	relaysC.relays.receiptWait = 10 * time.Minute
 	c := newReceiverRig(t, rig.url, machineID, "pod-c", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
-	// Made from the rig's options, which leave the lease out (newDurableReceiver), so it receives
-	// without one until a row hands it its lease through its join.
+	// Made from the rig's options with no lease, so it receives without one until a row hands it
+	// its lease through its join.
 	options := c.receiver.durableReceiverOptions
 	options.relays = relaysC.relays
-	c.receiver = newDurableReceiver(options)
+	c.receiver = newDurableReceiver(options, nil)
 	c.receiver.Start(nil)
 	c.awaitState(t, receiveAwaitingBinding, 10*time.Second)
 	return c, relaysC

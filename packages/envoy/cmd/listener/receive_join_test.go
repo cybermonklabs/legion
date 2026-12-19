@@ -49,13 +49,13 @@ func startJoiningReceiverRigVia(t *testing.T, busURI, stateURI, machineID string
 	handle, _ := recordingHandler()
 	rig := newReceiverRigVia(t, busURI, stateURI, machineID, "pod-a", handle, testReceiveTiming(), leaseTiming)
 	// The rig's own receiver was made with its lease; this one is made without, from the same
-	// options (newDurableReceiver leaves the lease out of them), and it is the one the rig's
-	// reconnect hook and cleanup reach, since both read rig.receiver when they run.
+	// options, and it is the one the rig's reconnect hook and cleanup reach, since both read
+	// rig.receiver when they run.
 	options := joiningOptions{durableReceiverOptions: rig.receiver.durableReceiverOptions}
 	if adjust != nil {
 		adjust(rig, &options)
 	}
-	rig.receiver = newDurableReceiver(options.durableReceiverOptions)
+	rig.receiver = newDurableReceiver(options.durableReceiverOptions, nil)
 	rig.receiver.Start(options.loops)
 	return rig
 }

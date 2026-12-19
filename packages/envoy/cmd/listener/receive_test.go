@@ -153,12 +153,11 @@ func newReceiverRigAs(t *testing.T, busURI, stateURI, seed, machineID, instance 
 	rig.receiver = newDurableReceiver(durableReceiverOptions{
 		client:   client,
 		consumer: rig.consumer,
-		lease:    rig.lease,
 		handle:   handle,
 		refused:  func(err error) { t.Errorf("%s refused the durable: %v", instance, err) },
 		logger:   logger,
 		timing:   timing,
-	})
+	}, rig.lease)
 	client.AddReconnectHook(func(ctx context.Context, conn *natsgo.Conn) error {
 		if earlier := rig.earlierHook.Load(); earlier != nil {
 			if err := (*earlier)(conn); err != nil {

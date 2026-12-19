@@ -110,7 +110,7 @@ func receivingWithoutALease(t *testing.T, client *bus.Client, consumer string, l
 		refused:  func(err error) { t.Errorf("the receive loop refused the durable %s: %v", consumer, err) },
 		logger:   logging.NewWithWriter("test", logs),
 		timing:   testReceiveTiming(),
-	})
+	}, nil)
 	client.AddReconnectHook(receiver.reconnected)
 	receiver.Start(nil)
 	t.Cleanup(func() {

@@ -318,9 +318,6 @@ type receiveReport struct {
 type durableReceiverOptions struct {
 	client   *bus.Client
 	consumer string
-	// lease is this pod's delivery lease when its start opened the listener state bucket; nil runs
-	// without one (listenerwire.LeaseUnavailable) until a lease joins (durableReceiver.join).
-	lease *lease
 	// handle delivers one message and settles it.
 	handle durableHandler
 	// relays are this listener's session-consumer relays, which the term elects: a term that
@@ -351,15 +348,18 @@ type durableReceiver struct {
 	durableReceiverOptions
 
 	// lease is this pod's delivery lease, nil while it runs without one
-	// (listenerwire.LeaseUnavailable): the option's at the start, and set once more, by the receive
-	// loop alone, when a lease joins a pod that started without one (joinTerm, run), from which
-	// instant holding is the lease's. It is an atomic because the handler, /healthz, the self-health
-	// monitor and the shutdown read it on goroutines of their own.
-	lease atomic.Pointer[lease]
-	// joined is the lease a pod that started without one was handed once its grant let it open the
-	// listener state bucket (join), and joinCtx ends when it is handed: the term this pod serves
-	// without a lease stops preparing then (serve), or, once it receives, is handed to that lease
-	// (receive, joinTerm).
+	// (listenerwire.LeaseUnavailable). It is an atomic because the handler, /healthz, the
+	// self-health monitor and the shutdown read it on goroutines of their own. joined is the lease
+	// a pod that started without one was handed once its grant let it open the listener state
+	// bucket, and joinCtx ends when it is handed: the term this pod serves without a lease stops
+	// preparing then (serve), or, once it receives, is handed to that lease (receive, joinTerm).
+	//
+	// A pod that starts with a lease has it in lease from newDurableReceiver on. A lease that joins
+	// a pod that started without one is published in this order: main's join stores it as the pod's
+	// lease (podLease in main), which everything outside the receive loop reads, and starts it;
+	// join stores it in joined and ends joinCtx; and the receive loop alone stores it in lease as
+	// it hands its term over (joinTerm, run), from which instant holding is the lease's.
+	lease      atomic.Pointer[lease]
 	joined     atomic.Pointer[lease]
 	joinCtx    context.Context
 	joinCancel context.CancelFunc
@@ -425,14 +425,15 @@ type durableReceiver struct {
 	failAlarm      alarmThrottle
 }
 
-func newDurableReceiver(options durableReceiverOptions) *durableReceiver {
+// newDurableReceiver makes the receiver of options, with startLease as this pod's delivery lease
+// when its start opened the listener state bucket, and nil to run without one until a lease joins
+// (join).
+func newDurableReceiver(options durableReceiverOptions, startLease *lease) *durableReceiver {
 	r := &durableReceiver{
 		durableReceiverOptions: options,
 		reconnects:             make(chan struct{}, 1),
 	}
-	r.lease.Store(options.lease)
-	// The receiver's own field is the lease from here on; the option's copy would only go stale.
-	r.durableReceiverOptions.lease = nil
+	r.lease.Store(startLease)
 	r.joinCtx, r.joinCancel = context.WithCancel(context.Background())
 	r.clientConn.Store(options.client.Conn)
 	return r
