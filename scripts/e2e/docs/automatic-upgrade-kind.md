@@ -54,7 +54,7 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
 |`part1-the-release-takes-the-pod-after-the-push`|the next release takes the pod and the implementer stands suspended, with no round opened in part 1|
 |`part1-the-task-resumes-in-its-session`|the released worker's backstop brings the implementer back in one new pod of the second image alone; its first turn carries the turns of its session before the release, and the daemon lists the same session|
 |`part1-the-work-is-recovered-after-the-release`|the new pod's workspace holds work 1 and origin does; the task stands in implementing at its generation, its claim has not failed, and the question is open|
-|`part2-the-plan-names-a-slot-the-pod-was-built-without`|while the implementer's turn of work 2 runs, the driver gives version 2 of the plan, which changes waiting task `b` to `implementer:followup`; the daemon names that agent `implementer-2`, a slot the pod was built without, and opens an update round over the pod|
+|`part2-the-plan-names-a-slot-the-pod-was-built-without`|while the implementer's turn of work 2 runs, the driver gives version 2 of the plan, which changes waiting task `b` to `implementer:followup` and adds task `c`, which needs `a` and `b`, with the step `reviewer`; the daemon names `b`'s agent `implementer-2`, a slot the pod was built without, and opens an update round over the pod|
 |`part2-the-first-round-keeps-the-pod-with-unpushed-work`|the round's read finds work 2 and keeps the pod: the round ends with no replacement, the keep names the pod and the work, and origin does not hold work 2|
 |`part2-the-role-pushes-the-work-in-a-later-turn`|a turn that opened after the keep pushes work 2, and origin's issue branch holds it; the stand-in keeps that turn open|
 |`part2-a-second-round-replaces-the-pod`|a second round opens over the pod and, at its bound, replaces it with a pod built with the slot `implementer-2` while the push's turn still runs|
@@ -62,7 +62,8 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
 |`no-controller-took-a-turn`|the project's controller sent no model request and was never launched|
 
 The driver gives version 2 as `register_plan` does once it has read the document (`nameSecondImplementer`): the plan's checks (`plan.Refusals`), then `intake.PlanGiven` under the route's own id, with version 1 as the plan in force the route read, applied through the workflow.
-The workflow takes it because it changes only waiting task `b` and keeps running task `a`, its step and its agent; its naming of agents keeps `a`'s implementer and gives the key `followup` the agent `implementer-2` (`record.NameAgents`).
+The workflow takes it because it changes only waiting task `b`, adds waiting task `c` and keeps running task `a`, its step and its agent; its naming of agents keeps `a`'s implementer, gives the key `followup` the agent `implementer-2`, and gives `c`'s reviewer the name `reviewer` that `b`'s reviewer had (`record.NameAgents`).
+Task `c`'s reviewer attests the work of `a` and `b`, which `register_plan` asks of every task that implements.
 The plan's agents include those of waiting tasks, so the pod lacks a slot while `b` cannot start yet; the drift, the rounds, their reads, the keep, the replacement and the resume are the daemon's own.
 Where no turn of the implementer opens on its own where the driver waits for one (the refusal's message, or the resume after the second round), the driver delivers a task through the operator's API and `report.json` records it as a person's act.
 
