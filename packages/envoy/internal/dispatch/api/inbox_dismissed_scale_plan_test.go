@@ -192,9 +192,11 @@ func dismissedScaleArgs(args []any) []any {
 // its work is counted. A statement that changes, locks or signals - an insert, update, delete or
 // merge, a CTE holding one, a `for update`/`for share` row lock, an advisory lock (taken directly
 // or through public.owner_lock, which the store's owner locks call), a notify or a sequence - and
-// the transaction's own control (begin, commit, set) are counted in statements and effects alone,
-// since EXPLAIN ANALYZE would run the change. Any other statement stops the row by name: what it
-// costs cannot be read here, so it is not left uncounted in silence.
+// the transaction's own control (begin, commit, set, and a select of set_config, which the store's
+// statement bounds and lock waits send) are counted in statements and effects alone, since EXPLAIN
+// ANALYZE would run the change, and a set_config run again outside its transaction reads none of
+// the settings that transaction set. Any other statement stops the row by name: what it costs
+// cannot be read here, so it is not left uncounted in silence.
 const (
 	dismissedScaleRead   = "read"
 	dismissedScaleEffect = "effect"
@@ -204,6 +206,7 @@ var (
 	dismissedScaleComment  = regexp.MustCompile(`(?s)--[^\n]*|/\*.*?\*/`)
 	dismissedScaleChanging = regexp.MustCompile(`(?is)\b(insert\s+into|update\s+\S+\s+set|delete\s+from|merge\s+into)\b`)
 	dismissedScaleLocking  = regexp.MustCompile(`(?is)\bfor\s+(no\s+key\s+update|update|key\s+share|share)\b|\bpg_(try_)?advisory_x?act_lock|\bpg_(try_)?advisory_lock|\bpg_notify\b|\bnextval\s*\(|\bowner_lock\s*\(`)
+	dismissedScaleSetting  = regexp.MustCompile(`(?is)\bset_config\s*\(`)
 )
 
 func dismissedScaleKind(sql string) (string, bool) {
@@ -215,7 +218,7 @@ func dismissedScaleKind(sql string) (string, bool) {
 	case "insert", "update", "delete", "merge", "copy", "notify":
 		return dismissedScaleEffect, true
 	case "select", "with", "values":
-		if dismissedScaleChanging.MatchString(text) || dismissedScaleLocking.MatchString(text) {
+		if dismissedScaleChanging.MatchString(text) || dismissedScaleLocking.MatchString(text) || dismissedScaleSetting.MatchString(text) {
 			return dismissedScaleEffect, true
 		}
 		return dismissedScaleRead, true
