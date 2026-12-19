@@ -1,7 +1,7 @@
 -- How many tuples graph_edges' tuple arm sorts for the issue whose key psql binds as :'key'
 -- (`psql -v key=<KEY> -f` this file): the tuples into the issue that the arm's sub-select keeps
 -- before its `distinct on` sorts them, its filter as the newest restatement of the view states it
--- (store/migrations/20261218220100_graph_edges_node_link_probe.up.sql). It reads graph_tuples
+-- (store/migrations/20261218043224_graph_edges_block_ref_probe_by_source.up.sql). It reads graph_tuples
 -- through graph_tuples_as_of_in by the issue, as the view's read of one issue does, and writes
 -- nothing. refs.TestThePreviewTupleCountIsTheTuplesTheEdgeReadSorts holds it to the rows that
 -- read's plan sorts.

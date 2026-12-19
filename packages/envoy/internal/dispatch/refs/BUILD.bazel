@@ -134,7 +134,6 @@ go_test(
         "item_windows_marker_test.go",
         "item_windows_owed_test.go",
         "moment_seams_test.go",
-        "node_link_index_test.go",
         "one_hop_fixture_test.go",
         "outgoing_rows_test.go",
         "owner_lock_test.go",
