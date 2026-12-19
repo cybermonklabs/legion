@@ -236,9 +236,8 @@ func (c grantCall) failure(err error) error {
 // was opened with has ended and which never reached GitHub, leave the merge's outcome unknown
 // (failure): a later step merges again, once the broker has released a new grant.
 func (c grantCall) mergeFailure(err error) error {
-	var limited *githubapp.RateLimitError
 	var status *githubapp.StatusError
-	if err != nil && !errors.As(err, &limited) && errors.As(err, &status) &&
+	if _, limited := githubapp.AsRateLimit(err); err != nil && !limited && errors.As(err, &status) &&
 		status.Status >= http.StatusBadRequest && status.Status < http.StatusInternalServerError &&
 		status.Status != http.StatusTooManyRequests && status.Status != http.StatusProxyAuthRequired {
 		return &mergebot.MergeRefusal{Reason: githubapp.StatusText(status.Status, c.redact(status.Body))}

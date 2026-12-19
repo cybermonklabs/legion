@@ -183,8 +183,7 @@ func mergeBotGroupV2Of(group mergebot.Group, viewer model.Viewer) mergeBotGroupV
 	}
 	var waits *string
 	if group.Waits != "" {
-		code := string(group.Waits)
-		waits = &code
+		waits = new(string(group.Waits))
 	}
 	return mergeBotGroupV2{
 		ID: group.ID.String(), PassAt: group.PassAt.UTC(), BaseSHA: group.BaseSHA, Members: members, Size: group.Size,

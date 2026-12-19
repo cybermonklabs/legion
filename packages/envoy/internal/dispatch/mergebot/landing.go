@@ -104,25 +104,25 @@ func (l *landing) step(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	mainAt, first := l.s.BaseSHA, true
+	mainAt := l.s.BaseSHA
 	for i, unit := range StagingUnits(l.s.Members) {
 		done, commit, err := l.landed(ctx, merges, unit, mainAt)
 		if err != nil || done == unitStopped {
 			return err
 		}
 		if done == unitLanded {
-			mainAt, first = commit, false
+			mainAt = commit
 			continue
 		}
 		if mode == ModeDrain {
 			return l.end(ctx, drainReason)
 		}
 		rest := l.s.Members[slices.IndexFunc(l.s.Members, func(m Member) bool { return m.Number == unit[0].Number }):]
-		landedNow, commit, err := l.mergeUnit(ctx, seen, unit, rest, mainAt, first && i == 0)
+		landedNow, commit, err := l.mergeUnit(ctx, seen, unit, rest, mainAt, i == 0)
 		if err != nil || !landedNow {
 			return err
 		}
-		mainAt, first = commit, false
+		mainAt = commit
 	}
 	return l.finish(ctx, mainAt, seen.snapshot.DefaultBranch)
 }

@@ -19,6 +19,21 @@ const (
 	stagingVerdict  = "ci-ok"
 )
 
+// stagingBot is App 5341240's bot user, whose push of a staging ref starts the staging run.
+// GitHub's /users/legion-implementer%5Bbot%5D answers id 343353655, and main's commits by the bot
+// carry 343353655+legion-implementer[bot]@users.noreply.github.com. The check matches the id as
+// well as the login: an older App's bot user, id 271566630, held this login before its rename to
+// trajectory-s-legion-implementer[bot].
+var stagingBot = runActor{Login: "legion-implementer[bot]", ID: 343353655}
+
+func checkRunActor(out *result, run int64, field string, actor *runActor) {
+	if actor == nil || actor.Login == "" || actor.ID <= 0 {
+		out.unread("run %d %s is missing or unreadable", run, field)
+	} else if *actor != stagingBot {
+		out.fail("run %d %s is %s (%d), not %s (%d)", run, field, actor.Login, actor.ID, stagingBot.Login, stagingBot.ID)
+	}
+}
+
 const cacheArtifact = "bazel-bep-"
 
 func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingRecord) error {
@@ -113,6 +128,8 @@ func checkStaging(r *stagingRecord, o options) result {
 	if r.Run.Path != stagingWorkflow {
 		out.fail("run %d is of workflow %q, not %s", r.Run.ID, r.Run.Path, stagingWorkflow)
 	}
+	checkRunActor(&out, r.Run.ID, "actor", r.Run.Actor)
+	checkRunActor(&out, r.Run.ID, "triggering_actor", r.Run.TriggeringActor)
 	if !stagingRef.MatchString(r.Run.HeadBranch) {
 		out.fail("head_branch %q is not a two-level staging ref", r.Run.HeadBranch)
 	}

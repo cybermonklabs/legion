@@ -25,6 +25,15 @@ type workflowRun struct {
 	HeadRepository struct {
 		FullName string `json:"full_name"`
 	} `json:"head_repository"`
+	// Actor started the run and TriggeringActor started this attempt, as GitHub names them.
+	// A record from before they were collected holds neither.
+	Actor           *runActor `json:"actor,omitempty"`
+	TriggeringActor *runActor `json:"triggering_actor,omitempty"`
+}
+
+type runActor struct {
+	Login string `json:"login"`
+	ID    int64  `json:"id"`
 }
 
 type job struct {
