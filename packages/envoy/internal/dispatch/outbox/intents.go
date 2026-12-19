@@ -726,7 +726,6 @@ func (o *Outbox) intentPasses(ctx context.Context, hold *duty.Hold, lost chan<- 
 	due, adopt := true, true
 	for {
 		if due {
-			due = false
 			full, failedPass, fenced, adoption := o.relayDueIntents(ctx, hold, adopt)
 			if ctx.Err() != nil {
 				return

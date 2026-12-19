@@ -152,14 +152,18 @@ func killBeforeDeliveryCommit(t *testing.T, encoded string) {
 	served.beforeDeliveryCommit = func(ctx context.Context, tx pgx.Tx, write deliveryWrite) error {
 		intents, err := readDeliveryIntents(ctx, tx, `post_id = $1`, write.PostID)
 		if err != nil || len(intents) == 0 {
-			fmt.Fprintf(os.Stdout, "%s%v (%d intents of comment %s)\n", killCopyRefused, err, len(intents), write.PostID)
+			if _, printErr := fmt.Fprintf(os.Stdout, "%s%v (%d intents of comment %s)\n", killCopyRefused, err, len(intents), write.PostID); printErr != nil {
+				return fmt.Errorf("print the refusal for the parent: %w", printErr)
+			}
 			return errorf(apicode.DatabaseUnavailable, "the write held no delivery intent before its commit")
 		}
 		ids := make([]string, 0, len(intents))
 		for _, intent := range intents {
 			ids = append(ids, intent.ID)
 		}
-		fmt.Fprintf(os.Stdout, "%s%s %s\n", killCopyHeld, write.PostID, strings.Join(ids, ","))
+		if _, err := fmt.Fprintf(os.Stdout, "%s%s %s\n", killCopyHeld, write.PostID, strings.Join(ids, ",")); err != nil {
+			return fmt.Errorf("print the held intents for the parent: %w", err)
+		}
 		if err := syscall.Kill(os.Getpid(), syscall.SIGKILL); err != nil {
 			return fmt.Errorf("send the copy SIGKILL: %w", err)
 		}

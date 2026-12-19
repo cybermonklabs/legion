@@ -885,11 +885,13 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 	// not reach its destination, or ctx ended - is still relaying, or has answered: its turn stops
 	// it before its send, or it sends and settles, or ctx's end ends it. Each is read here, so no
 	// relay launched ahead outlives the batch, and the owner whose early settle it held off
-	// (settleOwner, in publishBatch) is settled at the batch's end, after it.
+	// (settleOwner, in publishBatch) is settled at the batch's end, after it. Its answer is kept on
+	// the send (err), as settle keeps each answer, and changes no state: its chain was held back or
+	// ctx ended, so the loop settles nothing from it.
 	for _, c := range chains {
 		for _, send := range c.sends {
 			if send.launchedAhead {
-				<-send.answer
+				send.err = <-send.answer
 				send.launchedAhead = false
 			}
 		}

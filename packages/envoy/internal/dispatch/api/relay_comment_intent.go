@@ -71,7 +71,7 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	if err != nil {
 		return relayAttemptState{}, err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	// The row lock is a statement over comment_deliveries alone, as the Retry's claim
 	// (claimCommentDeliveryAttempt) takes it: a `for update` whose from-list named comments or
@@ -312,7 +312,7 @@ func (s *server) recordCommentIntentResolution(
 	if err != nil {
 		return model.CommentDelivery{}, claim, false, err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if err := lockCommentAttemptTx(ctx, tx, comment.ID, target.Target, claim.attempt); err != nil {
 		return model.CommentDelivery{}, claim, false, err
 	}
@@ -383,7 +383,7 @@ func (s *server) undoStoppedMentionResolution(
 		if err != nil {
 			return err
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		if err := lockCommentAttemptTx(ctx, tx, intent.PostID, intent.Target, intent.Attempt); err != nil {
 			return err
 		}

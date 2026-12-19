@@ -186,7 +186,7 @@ var itemRowWriters = map[string]map[string]string{
 		"writeAskBatch": "the owner locks of the batch's asks, taken first in the transaction it " +
 			"opens (lockAskOwners, events.LockOwnerRows)",
 	},
-	"internal/dispatch/outbox/intents.go": {
+	"internal/dispatch/outbox/intents_adoption.go": {
 		"adoptAttempt": relayClaimException,
 	},
 	"internal/dispatch/refs/comment_nodes.go": {
@@ -623,10 +623,10 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"writeComments": itemRowNoOwnerLock,
 		"writeMessages": itemRowNoOwnerLock,
 	},
-	"internal/dispatch/api/broadcasts.go":       {"writeBroadcast": itemRowNoOwnerLock},
-	"internal/dispatch/docs/decided_wording.go": {"restoreWordings": itemRowNoOwnerLock},
-	"internal/dispatch/api/relay_intent.go":     {"intentClaimMirrorSQL": itemRowNoOwnerLock},
-	"internal/dispatch/outbox/intents.go":       {"adoptAttempt": itemRowNoOwnerLock},
+	"internal/dispatch/api/broadcasts.go":          {"writeBroadcast": itemRowNoOwnerLock},
+	"internal/dispatch/docs/decided_wording.go":    {"restoreWordings": itemRowNoOwnerLock},
+	"internal/dispatch/api/relay_intent.go":        {"intentClaimMirrorSQL": itemRowNoOwnerLock},
+	"internal/dispatch/outbox/intents_adoption.go": {"adoptAttempt": itemRowNoOwnerLock},
 	"internal/cipher/natshold/store.go": {
 		"DeleteCohort": itemRowNoOwnerLock,
 		"Move":         itemRowNoOwnerLock,

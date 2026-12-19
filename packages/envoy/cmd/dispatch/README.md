@@ -4804,8 +4804,9 @@ Migration `20261218032553_delivery_intents` creates `delivery_intents`, one row 
 `delivery_intents_pending` on `next_attempt_at` where `state` is `pending` is what the intent pass reads its due intents through.
 A statement trigger after insert sends `pg_notify('dispatch_delivery_intents', '')` once for each insert statement, whatever it inserted; what the notice is there for is an intent committed with no new event — a Retry's, and an adoption's — which no event's batch would wake the outbox's holder for, as `0107` wakes it for events.
 The migration also adds `comment_mentions.added_at`, nullable with no default, which dates a mention an edit added and is null for a mention written with its comment, so a read at a past time keeps the mentions that existed at the cut.
-Expand only: a new table with its indexes and trigger, and one nullable column with no default.
-The release before this one neither reads nor writes either, so the two builds run against the widened schema at once.
+It also adds `comment_deliveries.requested_by`, nullable with no default, which records whose Retry opened or resumed the attempt, as `message_deliveries.requested_by` does for a message (`0054`): the relay names it as the actor of the attempt's `comment.delivery` receipt and of its graph write, and names the comment's author where it is null, for an attempt the comment's create or edit opened.
+Expand only: a new table with its indexes and trigger, and two nullable columns with no default.
+The release before this one reads and writes none of the three, so the two builds run against the widened schema at once.
 Its census answers `0`: it refuses and rewrites no row.
 
 Migration `20261114081435_message_deliveries_session_taken` creates `message_deliveries_session_taken` on `message_deliveries (session_id, created_at desc) include (message_id, state)` where `state` is `sent` or `queued`, and `20261114081436_drop_message_deliveries_session_created` drops `0147`'s index behind it.

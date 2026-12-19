@@ -657,13 +657,6 @@ func newAsOfRigOn(t *testing.T, database *store.Store, serving testServerOptions
 	return &asOfRig{brokerTokenRig: rig, key: newBrokerCaller(t)}
 }
 
-// newAsOfRigOnLoggingTo is newAsOfRigOn on a server that writes its lines to logger
-// (testServerOptions.logger; nil is the default logger).
-func newAsOfRigOnLoggingTo(t *testing.T, database *store.Store, logger *slog.Logger) *asOfRig {
-	t.Helper()
-	return newAsOfRigOn(t, database, testServerOptions{logger: logger})
-}
-
 // callers are the four credentials every row is read with, each said to the stub broker: a
 // read-only token, INFRA-4619's read entry's token (readOnlyToken); a read-only token that holds
 // person, the token narrowed from a machine login's (ciphertokentest.NarrowedAnswers), here

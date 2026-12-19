@@ -187,11 +187,15 @@ func relayUntilKilled(t *testing.T, encoded string) {
 	broker := events.NewBroker()
 	_, background := relayAPI(t, database, broker, marker.Listener)
 	if background.RelayIntent == nil {
-		fmt.Fprintln(os.Stdout, relayKillNoRelay)
+		if _, err := fmt.Fprintln(os.Stdout, relayKillNoRelay); err != nil {
+			t.Errorf("print the missing relay for the parent: %v", err)
+		}
 		t.Fatal("the API server's Background has no RelayIntent: the relay is dispatch://INFRA-7343's W4")
 	}
 	kill := func(intent model.DeliveryIntent) {
-		fmt.Fprintf(os.Stdout, "%s%s %s\n", relayKillAt, marker.Point, intent.ID)
+		if _, err := fmt.Fprintf(os.Stdout, "%s%s %s\n", relayKillAt, marker.Point, intent.ID); err != nil {
+			t.Errorf("print the kill point for the parent: %v", err)
+		}
 		if err := syscall.Kill(os.Getpid(), syscall.SIGKILL); err != nil {
 			t.Errorf("send the copy SIGKILL: %v", err)
 		}

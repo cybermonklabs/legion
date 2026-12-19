@@ -543,8 +543,8 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	// A delivery intent's claim mirrored onto its attempt row - the relay's re-take of it
 	// (intentClaimMirrorSQL) and the outbox's adoption of an older build's attempt
 	// (Outbox.adoptAttempt): comment_deliveries or message_deliveries, neither of them projected.
-	"packages/envoy/internal/dispatch/api/relay_intent.go#api.intentClaimMirrorSQL: update table":    {},
-	"packages/envoy/internal/dispatch/outbox/intents.go#outbox.*Outbox.adoptAttempt: update claimed": {},
+	"packages/envoy/internal/dispatch/api/relay_intent.go#api.intentClaimMirrorSQL: update table":             {},
+	"packages/envoy/internal/dispatch/outbox/intents_adoption.go#outbox.*Outbox.adoptAttempt: update claimed": {},
 	// The row of a project's delivery-rank setting its create writes (createProjectFrom):
 	// project_rank_orders (deliveryrank.SettingTable), not projected.
 	"packages/envoy/internal/dispatch/api/projects.go#api.*server.createProjectFrom: insert into deliveryrank.SettingTable": {},

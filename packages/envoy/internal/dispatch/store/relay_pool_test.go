@@ -86,7 +86,7 @@ func TestAMarkedStatementRunsOnTheRelayPoolAndAnUnmarkedOneOnTheShared(t *testin
 	if err != nil {
 		t.Fatalf("open a marked transaction: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	var inTransaction string
 	if err := tx.QueryRow(ctx, "select current_setting('application_name')").Scan(&inTransaction); err != nil {
 		t.Fatalf("read inside a marked transaction: %v", err)

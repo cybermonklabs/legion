@@ -60,7 +60,7 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	if err != nil {
 		return relayAttemptState{}, err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	var deleted bool
 	attempt, err := scanMessageDelivery(tx.QueryRow(ctx, `
@@ -270,7 +270,7 @@ func (s *server) prepareMessageIntentSend(
 	if err != nil {
 		return pendingMessageDelivery{}, false, err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	if message.IssueKey != nil {
 		var deleted bool
@@ -357,7 +357,7 @@ func (s *server) renewMessageIntentClaim(
 	if err != nil {
 		return pending, false, err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	next := pending
 	held, err := renewMessageIntentClaimTx(ctx, tx, message.ID, intentID, &next)
 	if err != nil || !held {
@@ -406,7 +406,7 @@ func (s *server) unpinStoppedMessageIntent(
 		if err != nil {
 			return err
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		if err := lockMessageAttemptTx(ctx, tx, intent.PostID, pending.attempt); err != nil {
 			return err
 		}

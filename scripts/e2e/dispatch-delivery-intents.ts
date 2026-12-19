@@ -392,7 +392,7 @@ async function call(
   body?: Json
 ): Promise<unknown> {
   const response = await fetch(url, {
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: body === undefined ? null : JSON.stringify(body),
     headers: body === undefined ? headers : { ...headers, "Content-Type": "application/json" },
     method,
     signal: AbortSignal.timeout(requestTimeoutMs),
@@ -502,7 +502,16 @@ function writeRowsOf(marker: string): { comments: number; attempts: number } {
       `where c.body like ${like})`,
     "count the write's rows"
   );
-  const [comments, attempts] = read.split("|").map(Number);
+  const [comments, attempts, ...rest] = read.split("|").map(Number);
+  if (
+    comments === undefined ||
+    attempts === undefined ||
+    rest.length > 0 ||
+    Number.isNaN(comments) ||
+    Number.isNaN(attempts)
+  ) {
+    throw new Error(`the write's row counts read ${JSON.stringify(read)}, not two numbers`);
+  }
   return { comments, attempts };
 }
 
@@ -674,8 +683,11 @@ if (mode === "timing") {
     return times.sort((left, right) => left - right);
   };
   // The nearest-rank percentile: the smallest time at or above the fraction of the run.
-  const percentileOf = (sorted: number[], fraction: number) =>
-    sorted[Math.max(1, Math.ceil(fraction * sorted.length)) - 1];
+  const percentileOf = (sorted: number[], fraction: number): number => {
+    const at = sorted[Math.max(1, Math.ceil(fraction * sorted.length)) - 1];
+    if (at === undefined) throw new Error(`no percentile of ${sorted.length} times`);
+    return at;
+  };
   const times = serverTimes(0);
   if (times.length !== timingCreates) {
     setupFailed(
@@ -975,7 +987,7 @@ await runCase("rolled-back", async () => {
     const written = (await comment(issueKey, `session:${sessionA}`, marker)) as Json;
     answered = `201 ${String(written.id)}`;
   } catch (error) {
-    answered = (error instanceof Error ? error.message : String(error)).split("\n")[0];
+    answered = (error instanceof Error ? error.message : String(error)).split("\n")[0] ?? "";
   }
   note(`with DISPATCH_TEST_DELIVERY_COMMIT=rollback the comment answered: ${answered}`);
   await restartDispatch();

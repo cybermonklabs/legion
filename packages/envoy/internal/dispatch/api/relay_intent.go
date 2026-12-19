@@ -344,7 +344,7 @@ func (s *server) settleRelayIntent(
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	var receipt *settledAttempt
 	var wrote bool
@@ -591,7 +591,7 @@ func (s *server) recordIntentRetry(
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `
 		update delivery_intents
 		set attempt_count = attempt_count + 1,
