@@ -524,6 +524,8 @@ MODULES = {
         "Cores.Workflow.Faults.L15",
         "Cores.Workflow.Faults.LackingNamesNothing",
         "Cores.Workflow.Faults.LackingWaits",
+        "Cores.Workflow.Faults.LateCloseCleared",
+        "Cores.Workflow.Faults.LateMergeCleared",
         "Cores.Workflow.Faults.LateReportTaken",
         "Cores.Workflow.Faults.LateReviewAnyTask",
         "Cores.Workflow.Faults.MainGateStalls",
@@ -622,6 +624,7 @@ MODULES = {
         "Cores.Workflow.OnMainRejoin",
         "Cores.Workflow.OnMainRerun",
         "Cores.Workflow.OwnHeadRead",
+        "Cores.Workflow.OwnPullChange",
         "Cores.Workflow.Proofs",
         "Cores.Workflow.ProofsBase",
         "Cores.Workflow.PullHeadRules",
@@ -903,6 +906,14 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.LackingWaits": [
         "Cores.Workflow.LackingRules",
+    ],
+    "Cores.Workflow.Faults.LateCloseCleared": [
+        "Cores.Workflow.Faults.StaleEvidenceStalls",
+        "Cores.Workflow.MergerNoPullRules",
+        "Cores.Workflow.OwnPullChange",
+    ],
+    "Cores.Workflow.Faults.LateMergeCleared": [
+        "Cores.Workflow.Faults.LateCloseCleared",
     ],
     "Cores.Workflow.Faults.LateReportTaken": [
         "Cores.Workflow.AttestRules",
@@ -1284,6 +1295,9 @@ MODULES = {
     "Cores.Workflow.OwnHeadRead": [
         "Cores.Workflow.SettleAttest",
         "Cores.Workflow.Witnesses.OwnHeadRead",
+    ],
+    "Cores.Workflow.OwnPullChange": [
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Progress": [
         "Cores.Workflow.Fact",
