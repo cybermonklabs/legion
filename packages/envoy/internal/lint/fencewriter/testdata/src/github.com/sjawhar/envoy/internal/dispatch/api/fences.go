@@ -19,6 +19,7 @@ func names(query func(string, ...any)) {
 	query(`INSERT INTO public.legion_fences (project_key) values ($1)`)                   // want `^fencewriter: a write of legion_fences outside`
 	query(`insert into "legion_fences" (project_key) values ($1)`)                        // want `^fencewriter: a write of legion_fences outside`
 	query(`merge into legion_fences using x on true when matched then do nothing`)        // want `^fencewriter: a write of legion_fences outside`
+	query(`merge into only legion_fences using x on true when matched then do nothing`)   // want `^fencewriter: a write of legion_fences outside`
 	query(`copy legion_fences from stdin`)                                                // want `^fencewriter: a write of legion_fences outside`
 	query(`update legion_fences set epoch = 3`)                                           // want `^fencewriter: a write of legion_fences outside`
 	query(`update only legion_fences set epoch = 3`)                                      // want `^fencewriter: a write of legion_fences outside`
@@ -26,6 +27,7 @@ func names(query func(string, ...any)) {
 	query(`truncate legion_fences`)                                                       // want `^fencewriter: a write of legion_fences outside`
 	query(`truncate table request_keys, legion_fences`)                                   // want `^fencewriter: a write of legion_fences outside`
 	query(`truncate request_keys, only legion_fences`)                                    // want `^fencewriter: a write of legion_fences outside`
+	query(`truncate request_keys *, legion_fences`)                                       // want `^fencewriter: a write of legion_fences outside`
 	query(`insert into legion_fences_archive (project_key) values ($1)`)                  // allowed: another table whose name starts the same way
 	query(`select coalesce((select epoch from legion_fences where project_key = $1), 0)`) // allowed: a read
 	query("insert into " + fenceTable() + " (project_key) values ($1)")                   // allowed: a table name built at run time is beyond the rule

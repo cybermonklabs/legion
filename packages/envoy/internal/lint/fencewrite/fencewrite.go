@@ -21,24 +21,25 @@
 // name hands the parameter, through the callers' own parameters they hand on
 // (newMentionSender to newMentionSenderOn).
 //
-// In every function it reaches it reports what keyedwrite reports (keyedwrite.Guard.Judge): a
-// write statement, or one whose SQL it cannot read, on the shared pool or on another pool or
-// connection, a CopyFrom or a SendBatch on one, a transaction another pool's own Begin, BeginTx or
-// BeginFunc opens but a read-only one, and such a statement sent through an interface that may hold
-// a pool on a path that hands it one. And it reports each transaction of the shared pool, its
-// Begin or BeginTx or pgx's BeginFunc or BeginTxFunc handed it, begun on a context that is not the
-// request's (contexts): the request's own (http.Request.Context), a context store.WithFenceStep
-// gives legion.TransactionStep's step or the step store.FenceStepOf reads off a request's context,
-// or one derived from such a context, the context a function of another module or of package
-// context returns from its first context argument and one of the module from what its returns
-// give. Any other context, context.Background or TODO, a struct field no reached function fills
-// from a request's, a package variable, holds none of the request's values, the fence's step among
-// them. A context parameter is the request's until a reached call hands it one that is not,
-// through a function value handed down too (retryRecord's write); and a parameter handed contexts
-// made in several functions is judged by one made in a function Allowed does not name, where there
-// is one. Stops and Allowed name, each with its reason, the functions it does not follow and those
-// whose writes, and the contexts made in them, it leaves; it stops at keyedwrite.PoolStops too,
-// the shared pool's own statement methods, which it judges at their calls.
+// In every function it reaches it reports what keyedwrite reports (keyedwrite.Guard.Judge): a write
+// statement, or one whose SQL it cannot read, on the shared pool or on another pool or connection,
+// a CopyFrom or a SendBatch on one, a transaction another pool's own Begin, BeginTx or BeginFunc
+// opens but a read-only one, and such a statement sent through an interface that may hold a pool on
+// a path that hands it one. And it reports each transaction of the shared pool, its Begin or
+// BeginTx or pgx's BeginFunc or BeginTxFunc handed it, begun on a context that is not the request's
+// (contexts): the request's own (http.Request.Context), a context store.WithFenceStep gives a call
+// of legion.TransactionStep written in place as its step, or the step store.FenceStepOf reads off a
+// request's context, or one derived from such a context, the context a function of another module
+// or of package context returns from its first context argument and one of the module from what its
+// returns give; a nil context is taken as the request's, since pgx begins no transaction on one.
+// Any other context, context.Background or TODO, a struct field no reached function fills from a
+// request's, a package variable, holds none of the request's values, the fence's step among them. A
+// context parameter is the request's until a reached call hands it one that is not, through a
+// function value handed down too (retryRecord's write); and a parameter handed contexts made in
+// several functions is judged by one made in a function Allowed does not name, where there is one.
+// Stops and Allowed name, each with its reason, the functions it does not follow and those whose
+// writes, and the contexts made in them, it leaves; it stops at keyedwrite.PoolStops too, the
+// shared pool's own statement methods, which it judges at their calls.
 //
 // It reads the write routes the Legion daemon's client calls from the source of every non-test file
 // of its package, ClientDir, read from disk relative to the repository root (ReadClient, which
@@ -68,7 +69,9 @@
 //     parameters, not an implementation's.
 //   - A function returned through a longer chain of returned calls than program.Program.Returned
 //     follows.
-//   - A Replay is followed only where a route's declaration names one. A Replay function the keyed
+//   - A Replay is followed from a route's declaration only where the declaration names one; one it
+//     does not name is followed only where the walk reaches it otherwise, as the issue PATCH's
+//     KeyedFor (patchIssueKeyedRoute) reaches replayStatusChange. A Replay function the keyed
 //     layer's own tables hand replayRecovered for a /api/v1 route file is followed only where a
 //     declaration names the same function, and no Reread is followed.
 //   - For a field, the context rule reads only the writers the walk reached, so an unreached

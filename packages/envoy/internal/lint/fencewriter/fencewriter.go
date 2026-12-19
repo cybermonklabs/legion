@@ -9,11 +9,11 @@
 // else would move a fence past both, and a deposed daemon's write in flight could commit after
 // the new leader saw its raise return.
 //
-// The rule reads each statement as package sqltext folds it, in every non-test file of the
-// module, for a write of the table under any of the names a statement gives it, and each
-// pgx.Identifier literal naming the table, which a CopyFrom takes. A table name built at run time
-// is beyond it. A test writes the fence directly on purpose, to seed a state, so test files are
-// outside it, as are the migrations, which no Go analyzer reads.
+// The rule reads each statement as package sqltext folds it, in every non-test file of the module,
+// for a write of the table under any of the names a statement gives it, and each pgx.Identifier
+// composite literal one of whose elements is the string literal legion_fences, which a CopyFrom
+// takes. A table name built at run time is beyond it. A test writes the fence directly on purpose,
+// to seed a state, so test files are outside it, as are the migrations, which no Go analyzer reads.
 package fencewriter
 
 import (
@@ -52,8 +52,8 @@ var fenceTable = sqltext.TablePattern("legion_fences")
 
 // fenceWrite matches a write of the table, its words apart by \s+ so this source folds to no write
 // of its own.
-var fenceWrite = regexp.MustCompile(`(?i)\b(?:(?:insert\s+into|merge\s+into|copy|update(?:\s+only)?|delete\s+from(?:\s+only)?)\s+` + fenceTable +
-	`|truncate\s+(?:table\s+)?(?:(?:only\s+)?[\w."]+\s*,\s*)*(?:only\s+)?` + fenceTable + `)`)
+var fenceWrite = regexp.MustCompile(`(?i)\b(?:(?:insert\s+into|merge\s+into(?:\s+only)?|copy|update(?:\s+only)?|delete\s+from(?:\s+only)?)\s+` + fenceTable +
+	`|truncate\s+(?:table\s+)?(?:(?:only\s+)?[\w."]+(?:\s*\*)?\s*,\s*)*(?:only\s+)?` + fenceTable + `)`)
 
 func run(pass *analysis.Pass) (any, error) {
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)

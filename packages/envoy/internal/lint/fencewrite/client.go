@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -112,12 +113,12 @@ func repositoryRoot(pass *analysis.Pass) (string, bool) {
 // ReadClient is every write call the daemon's client makes, read from the source of each non-test
 // Go file of ClientDir under root, the repository root, in the order of their names: each call
 // <receiver>.<transport>(ctx, http.Method<X>, <path>, …) of a transport method (request,
-// requestKeyed, call or callKeyed) whose X is not Get, but in the bodies of those four, which
-// forward their callers' method and path; its pattern built from the path's string literals, each
-// other operand of the path standing for one wildcard, a query dropped. A transport call whose
-// method is no http.Method* name or whose path it cannot read is a problem, named by its file and
-// line. It reads no route: a caller matches each call to the route whose Shape is the call's method
-// and pattern.
+// requestKeyed, call or callKeyed), on any receiver, whose X is not Get, but in the bodies of those
+// four, which forward their callers' method and path; its pattern built from the path's string
+// literals, each other operand of the path standing for one wildcard, a query dropped. A transport
+// call whose method is no http.Method* name or whose path it cannot read is a problem, named by its
+// file and line. It reads no route: a caller matches each call to the route whose Shape is the
+// call's method and pattern.
 func ReadClient(root string) ([]ClientCall, []string, error) {
 	dir := filepath.Join(root, filepath.FromSlash(ClientDir))
 	entries, err := os.ReadDir(dir)
@@ -169,12 +170,8 @@ func readClientFile(path, source string) ([]ClientCall, []string, error) {
 		if !ok || !slices.Contains(clientTransports, selector.Sel.Name) {
 			return true
 		}
-		receiver, ok := selector.X.(*ast.Ident)
-		if !ok {
-			return true
-		}
 		line := fset.Position(call.Pos()).Line
-		where := fmt.Sprintf("%s:%d: %s.%s", source, line, receiver.Name, selector.Sel.Name)
+		where := fmt.Sprintf("%s:%d: %s.%s", source, line, types.ExprString(selector.X), selector.Sel.Name)
 		if len(call.Args) < 3 {
 			problems = append(problems, fmt.Sprintf("%s with %d arguments, want ctx, a method and a path", where, len(call.Args)))
 			return true
