@@ -13,12 +13,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The tests of the guard of a next change (R22): the next change a defect starts
-// starts exactly when no run of its issue is open, of any generation, and only then
-// (startChangeIfDue). A task that waits on its inputs, or whose start waits, holds no change, since
-// it has no open run. When a run of an issue in verifying ends, the start of its next change is
-// judged again (SettleFact, changeAfterRunEnds), so the change starts at the end of the last open
-// run with no other event.
+// The tests of the guard of a next change (R22). With a reason recorded and the change's moment
+// come (changeDue), the change a defect or a failed check asks for does not start while any run of
+// its issue is open, of any generation (startChangeIfDue's read of the open runs): the retro beside
+// the merge holds it, as an older generation's run does. A task that waits on its inputs, or whose
+// start waits, holds no change, since it has no open run. When a run of an issue in verifying ends,
+// the start of its next change is judged again (SettleFact, changeAfterRunEnds), so the change
+// starts at the end of the last open run, the retro's report for one, with no other event.
 
 // openRunsDefect is the text of the defect these tests record.
 const openRunsDefect = "The retry never stops past its budget."

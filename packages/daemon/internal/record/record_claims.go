@@ -307,8 +307,14 @@ func (c RoleClaim) GivenEntryOf(role claim.Role) int64 {
 }
 
 // TreeLingers says whether tree lingers after its close: its root is recorded with a linger
-// deadline, which re-admission clears. Linger holds every member where it stood, so nothing in such
-// a tree transitions, starts a worker, or records a completion.
+// deadline, which a re-admission or a request on the root clears (Issue.Lingers; a request that
+// waits for its merge read clears it only once the read answers). Linger holds each member where
+// it stood, and the table's transitions of a running tree do not run in it, but three paths still
+// move a member or start an agent there: a member's close on the checks of its goal writes it done
+// (workflow's closeOnChecks, closeLingeringMember); a merge that lands stands its member in
+// verifying (workflow's closeMerged, through takeMerge); and a later done on a root a park
+// lingered opens that root's retro after its close, whose start resumes the root's agent
+// (workflow's leave, retroAtClose).
 func TreeLingers(ctx context.Context, store Store, tx pgx.Tx, tree string) (bool, error) {
 	root, err := store.Issue(ctx, tx, tree)
 	return root != nil && root.Lingers(), err

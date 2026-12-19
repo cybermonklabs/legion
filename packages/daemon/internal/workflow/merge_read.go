@@ -370,16 +370,24 @@ func requestRow(issue record.Issue, req Request, now time.Time) record.Defect {
 // (admit's strandedRequest and applyMergeRead), where the record decided that its work merged
 // (RouteRequest) or the merge read found the merge: at done its tree's run starts the change it
 // asked for (StartRequestedChange, with a request that reaches the todo the record took), and in
-// verifying the judge of the close does once its tree runs. A later request of a person while a
-// person's request waits for its merge read is kept beside it (pendingRequestEvent), and the change
-// the read starts carries both. A door whose request the record answers while a read waits ends
-// that read and keeps the read's request where the door's may not take its place (RouteRequest,
-// through endPendingRead): a request that reaches a todo the record already took, whoever asked the
-// read, and a request of another asker over a person's read. And a move out of todo that ends a
-// person's request waiting for its merge read keeps that request (closedHistoryMove, through
-// endPendingRead). The row stands carried by no change until a start of a run carries it
-// (requestCarriedOn). A request of a person ends with no pull request only on its asker's own
-// done, or any person's where it names none (personClosedPast, doneOnClosed).
+// verifying the judge of the close does (startChangeIfDue), which the controller's tick reaches as
+// do other events: once the change's moment has come (changeDue) and no run of the child is open,
+// it starts the change in place unless the root lingers, whether or not the tree runs. A root the
+// workflow closed or parked lingers until a re-admission or a request on it clears the linger,
+// which for a request that waits for its merge read is when the read answers
+// (record.Issue.Lingers). The change then waits at admitted, and only the waiting line starts its
+// first phase: never before its tree runs and it takes a slot, and later where the line holds it
+// longer, at the design gate for one (record.Waiting, record.LineFirstPhase). A later request of a
+// person while a person's request waits for its merge read is kept beside it
+// (pendingRequestEvent), and the change the read starts carries both. A door whose request the
+// record answers while a read waits ends that read and keeps the read's request where the door's
+// may not take its place (RouteRequest, through endPendingRead): a request that reaches a todo the
+// record already took, whoever asked the read, and a request of another asker over a person's
+// read. And a move out of todo that ends a person's request waiting for its merge read keeps that
+// request (closedHistoryMove, through endPendingRead). The row stands carried by no change until a
+// start of a run carries it (requestCarriedOn). A request of a person ends with no pull request
+// only on its asker's own done, or any person's where it names none (personClosedPast,
+// doneOnClosed).
 func (e *Engine) KeepRequest(ctx context.Context, tx pgx.Tx, issue record.Issue, req Request) error {
 	if _, err := e.store.PutDefect(ctx, tx, requestRow(issue, req, e.now())); err != nil {
 		return err
