@@ -869,21 +869,17 @@ export function useAskAnswerForm({
       onChangeEnd?.();
     }
   });
-  // A change whose words differ from the answer it replaces is writing under way, which the
-  // Inbox keeps the ask's row for after the row leaves its list (`answer-changes.ts`). Only that
-  // fact leaves the form: the words stay its own. A change sent, cancelled or unmounted is over.
+  // An open change is writing under way, whatever its words or pick hold: back at the recorded
+  // words, or with only another option picked, the reader is still in it, and the focus may be in
+  // it. The Inbox keeps the ask's row for it after the row leaves its list (`answer-changes.ts`).
+  // Only that fact leaves the form: the words stay its own. A change sent, cancelled or unmounted
+  // is over.
   useEffect(() => {
     if (!changing) return;
     const form = Symbol(ask.id);
-    const recorded = replacing.current?.text ?? "";
-    const mark = () => markAnswerChange(ask.id, form, changeWords.read() !== recorded);
-    mark();
-    const stop = changeWords.subscribe(mark);
-    return () => {
-      stop();
-      markAnswerChange(ask.id, form, false);
-    };
-  }, [ask.id, changeWords, changing]);
+    markAnswerChange(ask.id, form, true);
+    return () => markAnswerChange(ask.id, form, false);
+  }, [ask.id, changing]);
   const hasOptions = (displayedAsk.options ?? []).length > 0;
   const isApproval = displayedAsk.kind === "approval";
   // Answer is held as the Inbox holds its answer (`useInboxSendHold`), and says "Answering…" only

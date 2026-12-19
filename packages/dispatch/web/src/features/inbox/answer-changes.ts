@@ -1,11 +1,11 @@
 import { useSyncExternalStore } from "react";
 
 /**
- * The asks whose recorded answer a form is changing with words other than that answer's: writing
- * under way, for which the Inbox keeps the ask's row on screen after it leaves the list
- * (`changeUnderWay` in `pane-selection.ts`). The words stay the form's own and no draft
- * (`changeAnswerWords` in `useAskAnswerForm.ts`): this holds only that a change is under way, by
- * ask and by the form making it.
+ * The asks whose recorded answer a form is changing - its Change answer open, whatever its words
+ * or pick hold: writing under way, for which the Inbox keeps the ask's row on screen after it
+ * leaves the list (`changeUnderWay` in `pane-selection.ts`). The words stay the form's own and no
+ * draft (`changeAnswerWords` in `useAskAnswerForm.ts`): this holds only that a change is under
+ * way, by ask and by the form making it.
  */
 const changing = new Map<string, Set<symbol>>();
 const listeners = new Set<() => void>();
@@ -26,7 +26,7 @@ export function markAnswerChange(askId: string, form: symbol, underWay: boolean)
   for (const listener of [...listeners]) listener();
 }
 
-/** Whether a form is changing `askId`'s recorded answer with words other than that answer's. */
+/** Whether a form is changing `askId`'s recorded answer. */
 export function answerChangeUnderWay(askId: string): boolean {
   return changing.has(askId);
 }

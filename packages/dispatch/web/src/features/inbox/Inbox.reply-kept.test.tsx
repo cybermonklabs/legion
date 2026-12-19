@@ -1092,6 +1092,30 @@ test("beside the list, an answered question's thread whose recorded answer the r
   }
 });
 
+test("beside the list, a focused change with no edits stays when its thread leaves and releases on Cancel", async () => {
+  const user = userEvent.setup();
+  const width = widenToReadingPane();
+  const reads = ownAnsweredAskThread();
+  const { queryClient, unmount } = renderInbox(buildInboxPath({ item: "reply:ask-done" }));
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    await user.click(await within(pane).findByRole("button", { name: "Change answer" }));
+    const box = await within(pane).findByLabelText("Your answer");
+    await user.click(box);
+    await reads.leave(queryClient);
+    expect(within(pane).getByLabelText("Your answer")).toBe(box);
+    expect(box).toHaveFocus();
+    await user.keyboard("{End}o");
+    expect(box).toHaveValue("Ship it.o");
+    await user.click(within(pane).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(selectedIds()).toEqual([NEXT]));
+  } finally {
+    unmount();
+    width();
+    reads.restore();
+  }
+});
+
 // A cancelled change leaves nothing under way: the column lets the thread go, as for a row with
 // nothing written in it.
 test("beside the list, an answered question's thread kept for a change of its recorded answer lets the column move on once the reader cancels the change", async () => {
@@ -1111,6 +1135,36 @@ test("beside the list, an answered question's thread kept for a change of its re
   } finally {
     unmount();
     width();
+    reads.restore();
+  }
+});
+
+// The reader's own Dismiss takes the thread out as they asked, a change open in it or not: the
+// change's words are the form's own and go with it, as they do with any row the reader dismisses.
+test("beside the list, the reader's own Dismiss from the column's head takes an answered question's thread out while a change of its recorded answer is open, and the next row is selected", async () => {
+  const user = userEvent.setup();
+  const width = widenToReadingPane();
+  const reads = ownAnsweredAskThread();
+  const settle = Promise.withResolvers<{ dismissed: number }>();
+  const dismisses = answerInboxDismisses().mockReturnValue(settle.promise);
+  const { unmount } = renderInbox(buildInboxPath({ item: "reply:ask-done" }));
+  try {
+    const { pane } = await reads.change(user);
+    await user.click(within(pane).getByRole("button", { name: /^Dismiss/ }));
+    await waitFor(() => expect(dismisses).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(rowIds()).toEqual([NEXT]), { timeout: 2000 });
+    await waitFor(() => expect(selectedIds()).toEqual([NEXT]), { timeout: 2000 });
+    const next = screen.getByTestId("inbox-pane");
+    expect(within(next).getByTestId(`ask-${NEXT}`)).toBeTruthy();
+    expect(within(next).queryByRole("button", { name: "Cancel" })).toBeNull();
+    expect(screen.queryByText(LEFT_LINE)).toBeNull();
+  } finally {
+    await act(async () => {
+      settle.resolve({ dismissed: 1 });
+    });
+    unmount();
+    width();
+    dismisses.mockRestore();
     reads.restore();
   }
 });

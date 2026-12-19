@@ -244,7 +244,7 @@ import {
   UNASSIGNED_FILTER_VALUE,
 } from "./sections";
 import { isSnoozed } from "./snooze";
-import { threadReplyWritten } from "./ThreadBody";
+import { askReplyWritten, threadReplyWritten } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
 import { ThreadTitle } from "./ThreadTitle";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
@@ -2085,18 +2085,19 @@ function InboxBody({
   // A change of a recorded answer starting or ending draws the page again, so the column takes
   // or lets go of the row it keeps for it (`changeUnderWay`).
   useAnswerChanges();
+  const changeUnderWay = (row: InboxListRow): boolean =>
+    row.kind === "answered"
+      ? answerChangeUnderWay(row.answered.id)
+      : row.kind === "thread" &&
+        row.thread.kind === "ask" &&
+        answerChangeUnderWay(row.thread.thread_id);
   const paneSelection = usePaneSelection({
     bulkSnoozing,
     candidates,
     // An ask's thread row in the Inbox, and in Done the ask's own row: its id moves when its
     // dismissed thread goes back into the Inbox or into Done (`rowId`), so the row leaves Done
     // while the ask stays in it.
-    changeUnderWay: (row) =>
-      row.kind === "answered"
-        ? answerChangeUnderWay(row.answered.id)
-        : row.kind === "thread" &&
-          row.thread.kind === "ask" &&
-          answerChangeUnderWay(row.thread.thread_id),
+    changeUnderWay,
     columns,
     drawUndrawnRow,
     filter,
@@ -2122,12 +2123,17 @@ function InboxBody({
     pane,
     presented,
     region: regionRef,
-    // The focus is read here, in the render of the commit that drops the row, while the column
-    // still holds it: that commit would take the column, and the focus with it (`paneRow`).
+    // Read focus before the row is dropped, while the column still holds it. Change answer has
+    // its own non-sticky hold so cancelling it releases the row, even when its box had focus.
     replyUnderWay: (row) =>
-      row.kind === "thread" &&
-      ((focusInPane() && document.activeElement !== null && takesText(document.activeElement)) ||
-        threadReplyWritten(queryClient, row.thread)),
+      (row.kind === "thread" || row.kind === "answered") &&
+      ((!changeUnderWay(row) &&
+        focusInPane() &&
+        document.activeElement !== null &&
+        takesText(document.activeElement)) ||
+        (row.kind === "thread"
+          ? threadReplyWritten(queryClient, row.thread)
+          : askReplyWritten(row.answered.id))),
     rowsReady: !threadRowsPending,
     snoozeRefused,
     snoozing,
@@ -4451,6 +4457,15 @@ function InboxBody({
     const left: ReadonlySet<string> = subjectLeft
       ? new Set([...cardsLeft, rowId(subject)])
       : cardsLeft;
+    // An answered row whose dismissed thread moved out of or into Done changes its id (`rowId`)
+    // while its ask stays listed under the other one: the row draws no control for the id it
+    // left, but the ask has not left the view, so the page says nothing left.
+    const askStillListed =
+      subject?.kind === "answered" &&
+      threads.rows.some(
+        (row) => row.kind === "answered" && row.answered.id === subject.answered.id
+      );
+    const someLeft = cardsLeft.size > 0 || (subjectLeft && !askStillListed);
     // The row's reading pane: the same one beside the list and in the reading view. Its head's
     // approval chip tells this list of a review from its press (`reviewedHere`).
     const readingPane =
@@ -4499,7 +4514,7 @@ function InboxBody({
                 <div hidden={readingView}>{aboveList(credentialElementTiming)}</div>
                 {/* Leave the phone header mounted: its navigation button tells the shell
                 not to draw a second header. */}
-                {notices(left.size > 0)}
+                {notices(someLeft)}
                 {mode === "columns" ? (
                   // The two columns are a grid of two fractions, so the share the reader dragged the
                   // divider to is exactly the share the pane takes, at any width; the divider is the

@@ -104,9 +104,9 @@ export interface PaneSelectionOptions {
   bulkSnoozing: ReadonlySet<string>;
   /** Every row the list could hold before its five fields narrow it (`Inbox`'s `candidates`). */
   candidates: readonly InboxListRow[];
-  /** Whether the reader is changing this row's recorded answer with words other than that
-   *  answer's (`answer-changes.ts`). Read at every commit, not held: a change sent or cancelled
-   *  lets the row go, since its words leave with the form that held them. */
+  /** Whether the reader is changing this row's recorded answer: its Change answer is open
+   *  (`answer-changes.ts`). Read at every commit, not held: a change sent or cancelled lets the
+   *  row go, since its words leave with the form that held them. */
   changeUnderWay: (row: InboxListRow) => boolean;
   /** Whether the reading column stands beside the list (`READING_PANE_QUERY`, 1280 px). There a
    *  row is always selected - the first one the reader can see, until they pick another - and
@@ -148,9 +148,9 @@ export interface PaneSelectionOptions {
    *  the column's width - where a hand-off's target is looked up, so the drawer's list never
    *  reaches into the page under it. */
   region: RefObject<HTMLElement | null>;
-  /** Whether the reader's reply is under way in the column on this thread row: its box holds
-   *  words they have not sent, or the focus is in a field of the column that takes text. Asked at
-   *  the commit that drops the row, as `answerDraft` is asked of a question (`paneRow`). */
+  /** Whether a reply is under way in the column on this thread or answered row: its box holds
+   *  words not sent, or the focus is in a field of the column that takes text. Asked at the
+   *  commit that drops the row, as `answerDraft` is asked of a question (`paneRow`). */
   replyUnderWay: (row: InboxListRow) => boolean;
   /** Whether the list holds every row it will draw from this read: the asks' read has landed, and
    *  either the list can hold no thread row at all (`canListThreadRows`) or the thread side is
@@ -650,9 +650,9 @@ export function usePaneSelection({
    * answer or a reply they are in the middle of writing is never taken off the screen under their
    * hands. A thread their own write took out - their Dismiss, the bar's, their landed Send
    * (`leftByReader`) - leaves as they asked. A change the reader is making to their recorded
-   * answer, its words other than the answer's (`changeUnderWay`), keeps the row too, but only
-   * while the change is under way: its words are the change form's own, so once it is sent or
-   * cancelled nothing is left to keep the row for, and the row goes.
+   * answer (`changeUnderWay`) keeps the row too, but only while the change is open, and not past
+   * their own write: its words are the change form's own, so once it is sent or cancelled, or the
+   * row is gone by their own Dismiss, nothing is left to keep the row for, and the row goes.
    *
    * Their own send. An answer's row may leave before the write's response, since Dispatch takes
    * the ask and its thread out of the Inbox as it records the answer, and any row may leave by a
@@ -684,8 +684,10 @@ export function usePaneSelection({
       !ownSendLanded(openId) &&
       (subject.writing ||
         (subject.row.kind === "ask" && answerDraft(openId) !== "") ||
-        (subject.row.kind === "thread" && !leftByReader(openId) && replyUnderWay(subject.row)));
-    const keptForWriting = writing || changeUnderWay(subject.row);
+        ((subject.row.kind === "thread" || subject.row.kind === "answered") &&
+          !leftByReader(openId) &&
+          replyUnderWay(subject.row)));
+    const keptForWriting = writing || (!leftByReader(openId) && changeUnderWay(subject.row));
     const kept = ownSendHeld(subject.row) || keptForWriting;
     const row = candidates.find((candidate) => rowId(candidate) === openId) ?? subject.row;
     paneSubject.current = kept ? { kept: true, keptForWriting, row, writing } : undefined;

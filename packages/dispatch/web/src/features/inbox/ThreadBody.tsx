@@ -290,6 +290,11 @@ export function threadSendKey(threadId: string): readonly unknown[] {
   return [INBOX_THREAD_SEND, threadId];
 }
 
+/** Ask reply and answer text live under the ask rather than the displayed row's id. */
+export function askReplyWritten(askId: string): boolean {
+  return replyDraft(askId) !== "" || answerDraft(askId) !== "";
+}
+
 /** Whether the reader holds words for the thread's box that they have not sent, as the box drawn
  *  for the thread again would show them: an ask's thread draws the ask's card, whose reply and
  *  answer drafts are the ask's (`reply-drafts.ts`, `answer-drafts.ts`); every other thread's box
@@ -298,7 +303,7 @@ export function threadSendKey(threadId: string): readonly unknown[] {
  *  (`paneRow` in `pane-selection.ts`). */
 export function threadReplyWritten(client: QueryClient, thread: MyReplyRow): boolean {
   if (thread.kind === "ask") {
-    return replyDraft(thread.thread_id) !== "" || answerDraft(thread.thread_id) !== "";
+    return askReplyWritten(thread.thread_id);
   }
   const sendKey = threadSendKey(thread.thread_id);
   return (
