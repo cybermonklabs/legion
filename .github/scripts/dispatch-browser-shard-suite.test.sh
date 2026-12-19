@@ -43,7 +43,7 @@ fixture() {
   : > "$dir/repo/packages/dispatch/e2e/second stub.e2e.ts"
   : > "$dir/repo/packages/dispatch/e2e/first.e2e.ts"
   : > "$dir/repo/packages/dispatch/e2e/broker-approval.e2e.ts"
-  printf 'print("21001 21002 21003 21004 21005 21006 21007 21008 21009")\n' \
+  printf 'print("21001 21002 21003 21004 21005 21006 21007 21008")\n' \
     > "$dir/repo/packages/dispatch/e2e/dispatch-browser-ports.py"
   cp "$script_dir/dispatch-browser-shard-suite.sh" \
     "$script_dir/dispatch-browser-shard-record.sh" \
@@ -512,7 +512,7 @@ run_target() {
   shift 2
   set +e
   out=$(cd "$dir/repo/packages/dispatch" &&
-    env -u DISPATCH_E2E_PG_CONNECTIONS -u DISPATCH_E2E_LEGACY_WEB_DIST -u RUNNER_TEMP \
+    env -u DISPATCH_E2E_PG_CONNECTIONS -u DISPATCH_E2E_LEGACY_WEB_DIST -u RUNNER_TEMP -u DISPATCH_E2E_STUB_PORT \
       PATH="$dir/runfiles/declared/bun:$dir/bin:$PATH" CONTROL="$dir/control" MODE="$mode" \
       TEST_SRCDIR="$dir/runfiles" "${temp_env[@]}" GITHUB_WORKSPACE="$dir/repo" \
       TEST_UNDECLARED_OUTPUTS_DIR="$dir/outputs" PGBIN="$dir/runfiles/declared/postgresql" \
@@ -531,7 +531,7 @@ run_target "$dir" success --target 101 pull-request stub --web-dist declared/web
 check 'succeeds without Postgres or binaries' "$(is "$status" 0)"
 check 'resolves the declared web build' "$(is "$(cat "$dir/control/web-dist")" "$dir/runfiles/declared/web")"
 check 'does not start a file store' "$([ ! -e "$dir/control/store.pid" ] && echo true || echo false)"
-check 'passes the allocated stub port to Playwright' "$(is "$(cat "$dir/control/stub-port")" 21009)"
+check 'leaves the stub port to Playwright' "$(is "$(cat "$dir/control/stub-port")" unset)"
 check 'names the stub projects and no real project' \
   "$([ "$(grep -c '^--project=stub' "$dir/control/browser.argv")" = 3 ] &&
     ! grep -q '^--project=chromium$' "$dir/control/browser.argv" && echo true || echo false)"

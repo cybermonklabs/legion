@@ -590,7 +590,6 @@ filegroup(
     name = "e2e_group_inputs",
     srcs = [
         "bunfig.toml",
-        "e2e/dispatch-browser-ports.py",
         "e2e/package.json",
         "e2e/tsconfig.json",
         "package.json",
@@ -908,8 +907,9 @@ sh_binary(
 )
 
 # What a real-stack group reads beside its specs and the built app: the fake accounts' tokens, the
-# server and store scripts, the store's migrations and the held-port helper.
+# server and store scripts, the store's port helper, the store's migrations and the held-port helper.
 _REAL_BROWSER_DATA = [
+    "e2e/dispatch-browser-ports.py",
     "e2e/fake-broker-account-token",
     "e2e/fake-listener-account-token",
     "e2e/run-server.sh",

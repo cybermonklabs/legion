@@ -242,14 +242,14 @@ it), and so does an import whose path is computed, unless it is inside a callbac
 in the browser (`page.evaluate`, `evaluateHandle`), whose module the served web build offers.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
-starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
-SIGINT and leaves running on a SIGTERM: measured on playwright 1.64.1, a signalled mixed run
-exited 143 with every stack of this suite gone and that static server still serving its fixed
-port, so the
-next run holding a stubbed row was refused with
-`http://127.0.0.1:4319/index.html is already used`. It is Playwright's own leak, not this
-suite's - a run of the stubbed layer alone, which installs no signal handler here, leaks the
-same server - so `kill` that process, or use a Ctrl-C, which stops everything.
+starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright itself stops
+on a SIGINT and not on a SIGTERM or a SIGKILL: measured on playwright 1.64.1, before the server
+watched its stdin, a signalled mixed run exited 143 with every stack of this suite gone and that
+server still serving, and a run of the stubbed layer alone, which installs no signal handler
+here, left the same server. The server
+stops by itself when its stdin closes: Playwright gives it a pipe as stdin, and the kernel closes
+the runner's end when the runner exits for any reason, so a signalled run leaves no server behind
+(e2e/stub/static-server.ts).
 
 Playwright's UI mode starts the stacks itself. The UI server runs `globalSetup`
 when a client connects rather than when it begins listening, so a session
@@ -2363,8 +2363,9 @@ environment is cut to `HOME`, `PATH` and `DISPATCH_E2E_PROCESSES`
 (e2e/__tests__/row-configurations.test.ts), so a project declared only when a variable is set
 would be invisible to it.
 Its origin is its own, a static file server over this tree's web dist rather than a Dispatch server
-(e2e/stub/origin.ts), which is also what gives it a configuration key of its own: `chromium`
-runs the same engine at the same viewport, and the origin is what tells the two apart.
+(e2e/stub/origin.ts). That listing starts no server, so there its origin and `chromium`'s both
+name port 0 and the two share a configuration key; no row runs in both, because `chromium`
+ignores `stubSpecs`.
 Each names a `testIgnore` of its own because `e2e/playwright.config.ts`'s own `testIgnore` holds
 `stubSpecs`, to keep a project that names neither selector from picking these rows up; a
 project's `testIgnore` replaces this one's, so an array without `stubSpecs` is what lets these
@@ -2525,13 +2526,11 @@ stubbed layer's own origin (e2e/stub/static-server.ts). The harness is the pool'
 `globalSetup` starts (e2e/harness-pool.ts).
 It is declared for a run that holds a stubbed row and for no other (e2e/stub/selection.ts
 says which runs those are and why the question has to be asked at all).
-`reuseExistingServer: false`, deliberately, and it is the one thing that makes the fixed
-port safe. The port has to be fixed because Playwright polls a URL before the command it
-starts exists; reusing whatever answers it would let a second checkout on one machine
-replay this one's rows against that one's `web/dist`, silently, since the probe only asks
-for a document every build serves. Refusing instead makes the collision a message:
-Playwright says the port is in use and names it, and `DISPATCH_E2E_STUB_PORT` moves this
-run off it.
+The server binds port 0, so no two runs on one machine can meet on a port and no run can
+replay its rows against another checkout's `web/dist`. It prints the address it got, and the
+declaration's `wait` reads that line (`stubListening`, e2e/stub/origin.ts) and stores the port
+as `DISPATCH_E2E_STUB_PORT` before any worker starts; each worker loads this config again and
+takes the stub projects' `baseURL` from it.
 
 `cwd`:
 Playwright runs a `webServer` command in the config's own directory, and every

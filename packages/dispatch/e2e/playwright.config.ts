@@ -25,7 +25,7 @@ import { binaryB, harnessProcessCount } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
 import { measuring } from "./measure";
 import { plainHttpHost, plainHttpOrigin } from "./plain-http-origin";
-import { stubOrigin } from "./stub/origin";
+import { stubListening, stubOrigin } from "./stub/origin";
 import { stubSelection } from "./stub/selection";
 
 // Plain-HTTP origin and proxy specs run only in the plain-HTTP project because their first
@@ -556,8 +556,9 @@ export default defineConfig({
   // or skip stacks (e2e/README.md, "The Playwright configuration").
   globalSetup: fileURLToPath(new URL("./global-setup.ts", import.meta.url)),
   globalTeardown: fileURLToPath(new URL("./global-teardown.ts", import.meta.url)),
-  // Starts the stubbed SPA static server only for stub replay runs with `reuseExistingServer: false`
-  // to refuse another checkout's server (e2e/README.md, "The Playwright configuration").
+  // Starts the stubbed SPA static server only for stub replay runs. It binds port 0, and `wait`
+  // reads its port from the line it prints into DISPATCH_E2E_STUB_PORT, which the workers' own load
+  // of this config reads (e2e/stub/origin.ts; e2e/README.md, "The Playwright configuration").
   webServer:
     !stub.holdsStubRow || stub.recording
       ? undefined
@@ -566,10 +567,9 @@ export default defineConfig({
           // Sets `webServer` cwd to the package root because Playwright runs it in the config dir
           // while package commands use the root (e2e/README.md, "The Playwright configuration").
           cwd: fileURLToPath(new URL("..", import.meta.url)),
-          reuseExistingServer: false,
           stdout: "pipe",
           timeout: 60_000,
-          url: `${stubOrigin()}/index.html`,
+          wait: { stdout: stubListening },
         },
   // Omits stub projects on deployed runs via `stub.declared` so projects and `webServer` stay
   // aligned and deployed runs test the target (e2e/README.md, "The Playwright configuration").

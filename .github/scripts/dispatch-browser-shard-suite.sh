@@ -391,25 +391,24 @@ for project in ${projects//$'\n'/ }; do
 done
 [ "${#stack_projects[@]}" -gt 0 ] || { echo "::error::the $lane lane names no $stack project" >&2; exit 1; }
 projects=${stack_projects[*]}
+
+if [ "$stack" = real ]; then
+
 # Read from a file, not a command substitution: this body expands none while its signal traps are
 # set (start_of says why).
 python3 "$GITHUB_WORKSPACE/packages/dispatch/e2e/dispatch-browser-ports.py" > "$RUNNER_TEMP/ports"
 IFS= read -r ports < "$RUNNER_TEMP/ports" || :
-read -r master master_grpc filer filer_grpc volume volume_grpc s3 s3_grpc stub extra <<< "$ports"
-for port in "$master" "$master_grpc" "$filer" "$filer_grpc" "$volume" "$volume_grpc" "$s3" "$s3_grpc" "$stub"; do
+read -r master master_grpc filer filer_grpc volume volume_grpc s3 s3_grpc extra <<< "$ports"
+for port in "$master" "$master_grpc" "$filer" "$filer_grpc" "$volume" "$volume_grpc" "$s3" "$s3_grpc"; do
   [[ $port =~ ^[1-9][0-9]*$ ]] || { echo "::error::port allocator returned invalid ports: $ports" >&2; exit 1; }
 done
 [ -z "${extra:-}" ] || { echo "::error::port allocator returned extra values: $ports" >&2; exit 1; }
 export SEAWEED_MASTER_PORT=$master SEAWEED_MASTER_GRPC_PORT=$master_grpc
 export SEAWEED_FILER_PORT=$filer SEAWEED_FILER_GRPC_PORT=$filer_grpc
-export DISPATCH_E2E_STUB_PORT=$stub
 store_ports=(-master.port="$master" -master.port.grpc="$master_grpc"
   -filer.port="$filer" -filer.port.grpc="$filer_grpc"
   -volume.port="$volume" -volume.port.grpc="$volume_grpc"
   -s3.port="$s3" -s3.port.grpc="$s3_grpc")
-
-
-if [ "$stack" = real ]; then
 
 # The file store belongs to this target, never to an earlier workflow step or another lane.
 # Keep the image's volume flags and the single-node Raft flags used by the browser job.

@@ -523,11 +523,11 @@ through the store, as production's does. CI ran it as a `docker run` of this
 repository's copy of the SeaweedFS image; a job inside a container can neither start a
 container nor reach one, so that image's `weed` binary is baked into this job's image
 (.github/docker/browser.Dockerfile) and started by the shard wrapper in the background.
-A group target picks its own loopback ports for the master, filer, volume server, S3 gateway
+A real-stack group target picks its own loopback ports for the master, filer, volume server, S3 gateway
 and their gRPC listeners with `packages/dispatch/e2e/dispatch-browser-ports.py`; it passes the
-master and filer ports to `one-collection.sh` and the S3 port to the harness. The helper also
-picks the stub static server's port. These sockets close before the servers bind, so a concurrent
-bind can still fail startup; the target must not reuse a server it did not start.
+master and filer ports to `one-collection.sh` and the S3 port to the harness. These sockets close
+before the servers bind, so a concurrent bind can still fail startup; the target must not reuse a
+server it did not start.
 The data directory and log go under the target's private $RUNNER_TEMP.
 
 The three flags after `-dir` are the image's, not weed's own defaults, and they come
