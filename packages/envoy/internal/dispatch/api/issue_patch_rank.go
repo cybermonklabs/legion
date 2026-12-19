@@ -37,7 +37,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		// The neighbours are held to the request's one read of what the writer sees (viewerAt),
 		// the read the sight gate made of the request's caller, so a move resolves its caller no
 		// second time.
-		viewer, err := s.viewerAt(ctx, call.writer.caller)
+		caller := call.writer.actor
+		caller.Credential = call.writer.credential
+		viewer, err := access.Resolve(ctx, s.deps.Store.Pool, caller)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
