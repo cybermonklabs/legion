@@ -15,6 +15,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/api",
+        "//packages/envoy/internal/cipher/appops",
         "//packages/envoy/internal/cipher/approval",
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/exchange",
@@ -66,6 +67,7 @@ go_test(
     embed = [":config"],
     deps = [
         "//packages/envoy/internal/cipher/api",
+        "//packages/envoy/internal/cipher/appops",
         "//packages/envoy/internal/cipher/approval",
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/exchange",
