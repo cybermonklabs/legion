@@ -90,6 +90,7 @@ filegroup(
         "//packages/cipher-client:package.json",
         "//packages/claude-envoy:package.json",
         "//packages/contracts:package.json",
+        "//packages/design:package.json",
         "//packages/dispatch:e2e/package.json",
         "//packages/dispatch:package.json",
         "//packages/envoy-client:package.json",
@@ -387,6 +388,8 @@ exports_files(
 
 # Files the harnesses of .github/scripts read, each named in the data of the harness that reads it;
 # and //packages/envoy:squawk_migrations, which reads Squawk's image from .github/ci-images.yaml.
+# The tests of packages/envoy/internal/testnats read .github/ci-images.yaml for the clustered hub's
+# NATS image.
 # keep
 exports_files(
     [
@@ -406,6 +409,7 @@ exports_files(
         "//packages/envoy:__pkg__",
         # TestMergeBotStagingRuntime's GitHub stand-in admits only the dispatch inputs ci.yaml declares.
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/testnats:__pkg__",
     ],
 )
 
@@ -742,6 +746,7 @@ filegroup(
         "//packages/daemon/internal/workspace:all_files",
         "//packages/daemon/internal/xdgstate:all_files",
         "//packages/daemon/internal/yamlerr:all_files",
+        "//packages/design:all_files",
         "//packages/dispatch:all_files",
         "//packages/envoy:all_files",
         "//packages/envoy-client:all_files",
@@ -852,6 +857,8 @@ filegroup(
         "//packages/envoy/internal/cipher/identity/identitytest:all_files",
         "//packages/envoy/internal/cipher/identity/kubernetes:all_files",
         "//packages/envoy/internal/cipher/judge:all_files",
+        "//packages/envoy/internal/cipher/kmssign:all_files",
+        "//packages/envoy/internal/cipher/kmssign/kmssigntest:all_files",
         "//packages/envoy/internal/cipher/leasetime:all_files",
         "//packages/envoy/internal/cipher/logmask:all_files",
         "//packages/envoy/internal/cipher/machine:all_files",
@@ -922,6 +929,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/asof:all_files",
         "//packages/envoy/internal/dispatch/auth:all_files",
         "//packages/envoy/internal/dispatch/benchtime:all_files",
+        "//packages/envoy/internal/dispatch/boardrank:all_files",
         "//packages/envoy/internal/dispatch/bytelru:all_files",
         "//packages/envoy/internal/dispatch/cipher:all_files",
         "//packages/envoy/internal/dispatch/cireconcile:all_files",
@@ -969,6 +977,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/hnswfreeze/freezetest:all_files",
         "//packages/envoy/internal/dispatch/horizontest:all_files",
         "//packages/envoy/internal/dispatch/identity:all_files",
+        "//packages/envoy/internal/dispatch/issuelist:all_files",
         "//packages/envoy/internal/dispatch/itemblocks:all_files",
         "//packages/envoy/internal/dispatch/legion:all_files",
         "//packages/envoy/internal/dispatch/legion/legionbench:all_files",
@@ -1114,6 +1123,7 @@ filegroup(
         "//packages/envoy/internal/testcleanup:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:all_files",
+        "//packages/envoy/internal/testnats/cmd/clickhouserig:all_files",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets:all_files",
         "//packages/envoy/internal/testnats/cmd/loopbackhost:all_files",
         "//packages/envoy/internal/testnats/cmd/natsd:all_files",
@@ -1143,6 +1153,7 @@ filegroup(
         "//packages/envoy/loadtest/browsertype:all_files",
         "//packages/envoy/loadtest/cmd/webhook-corpus:all_files",
         "//packages/envoy/loadtest/listenerclient:all_files",
+        "//packages/envoy/loadtest/natsmem:all_files",
         "//packages/envoy/lockwaittest:all_files",
         "//packages/envoy/mergegroupcancel:all_files",
         "//packages/envoy/mergegroupcancel/mergegroupcanceltest:all_files",
@@ -1163,6 +1174,7 @@ filegroup(
         "//packages/envoy/scripts:all_files",
         "//packages/envoy/scripts/approve:all_files",
         "//packages/envoy/sessiontiming:all_files",
+        "//packages/envoy/startgate:all_files",
         "//packages/envoy/steprecord:all_files",
         "//packages/envoy/subjectforms:all_files",
         "//packages/envoy/testcheckout:all_files",
