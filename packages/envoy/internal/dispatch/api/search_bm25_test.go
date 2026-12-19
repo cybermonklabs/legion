@@ -474,6 +474,21 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		// websearch_to_tsquery, as an em space is: a plain word, not a phrase.
 		{"日本語\u3000テスト", "日本語\u3000テスト", ``, []string{}},
 		{"alpha\u2003beta", "alpha\u2003beta", ``, []string{}},
+		// websearch_to_tsquery splits a word at its marks ( ) ! & | <, and reads the parts as words
+		// side by side, where phraseto_tsquery reads them as a phrase: a word that holds one is a
+		// plain word, as `v72(b)` in a rule's name or a call such as `f(x)`.
+		{`rule v72(b) frozen object keeps address and bytes`, `rule v72(b) frozen object keeps address and bytes`, ``, []string{}},
+		{`f(x)`, `f(x)`, ``, []string{}},
+		{`foo.bar(baz)`, `foo.bar(baz)`, ``, []string{}},
+		{`x!y`, `x!y`, ``, []string{}},
+		{`3(a)`, `3(a)`, ``, []string{}},
+		{`a/b`, `a/b`, ``, []string{}},
+		{`x[1]`, `x[1]`, ``, []string{}},
+		{`INFRA-8556`, `INFRA-8556`, ``, []string{}},
+		{`search_items`, `search_items`, ``, []string{}},
+		// An exclusion or an OR next to such a mark is still Postgres's operator.
+		{`f(-x)`, `f`, `'f' & !'x'`, []string{"exclude"}},
+		{`x(OR)y`, `x y`, `'x' | 'y'`, []string{"or"}},
 	}
 	for _, c := range cases {
 		engine, err := readSearchEngine(t.Context(), database.Pool, c.q)
