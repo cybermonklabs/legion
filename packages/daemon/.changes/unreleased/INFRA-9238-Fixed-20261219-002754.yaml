@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    A phase task that waits to adopt the working copy an issue's roles share no longer waits for
+    another claim's background work, nor for the report another claim's turn end is owed. Only the
+    waiting claim's own background work, and its own turn-end report, still hold it. Another
+    claim's turn or send in flight still holds it, and the end of that turn sends the task. Before,
+    a claim that kept a job running, such as a wait on a remote build, while it took a turn every
+    few minutes held another role's phase task for hours: the task waited for the job between
+    those turns and for each turn while it ran.
+time: 2026-12-19T00:27:54Z
+custom:
+    Issue: INFRA-9238
