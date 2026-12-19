@@ -31,5 +31,5 @@ func parseIssueDueDate(raw json.RawMessage) (day *string, provided bool, err err
 	if err != nil || parsed.Year() < 1 || parsed.Format(time.DateOnly) != value {
 		return nil, true, errorf(apicode.DueDateInput, `due_date must be a calendar day "YYYY-MM-DD" from 0001-01-01 to 9999-12-31 (got %q)`, value)
 	}
-	return &value, true, nil
+	return nil, true, nil
 }
