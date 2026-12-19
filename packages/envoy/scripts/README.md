@@ -414,10 +414,28 @@ broker mints at the IAM and token exchange stands (`BROKER_AIRLOCK_TEST_IAM_CRED
 `BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL`); a POST of `{"expires_in": <seconds>}` to
 `AIRLOCK_ANTHROPIC_ANSWER_URL` changes the lifetime the exchange answers.
 
+`POD_GITHUB_WRITE` is a pod's GitHub profile, as `GITHUB_WRITE` is a deployment's: a value token
+of `GITHUB_WRITE`'s permissions on the owner `acme` (installation 8, which holds them), asked for
+by the service the pod session enrols as, behind the kind `podgithub`, which binds `github.com`,
+`api.github.com` and `uploads.github.com`. Its source is `AIRLOCK_POD_GITHUB_APP`, a copy of the
+App tagged with that kind. With `DEV_AIRLOCK_PROXIED_GITHUB=1` the `github-tls` stand answers
+them on 127.0.0.7:443, and the brokers are told that address for them and may dial them there;
+`scripts/e2e/pod-airlock.sh` sets it and points the machine's own `/etc/hosts` at that address.
+Without it the stack says nothing of those names, so a call through the proxy resolves them as
+it resolves any host and reaches GitHub, as `airlock-check.sh`'s k7 and k9 do.
+`DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME` (a Go duration, an hour unless set) is how long the GitHub
+stand's installation tokens last; every route refuses a token 401 once its `expires_at` has
+passed. The GitHub stand serves git over HTTP for each bare repository under
+`AIRLOCK_GITHUB_GIT_ROOT`, a clone or a fetch to a token of `contents` at read and a push to one
+at write, redirects a job's log to S by its address for a token of `actions` at read, and answers
+every call it took at `AIRLOCK_GITHUB_CALLS_URL`, each credential named by its SHA-256 alone.
+
 Options: `--keep-values` and `--no-kind`, the two negative controls
 (`BROKER_AIRLOCK_TEST_KEEP_VALUES` and `BROKER_AIRLOCK_TEST_NO_KIND`),
 `--idle-seconds N` (`BROKER_AIRLOCK_IDLE_SECONDS`; check k9's control sets 60),
-`--one-broker`, and `--help`. A usage error exits 2.
+`--one-broker`, and `--help`. A usage error exits 2, and so does a
+`DEV_AIRLOCK_PROXIED_GITHUB` other than `1` or a `DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME` that is no
+duration.
 
 `dev-airlock.test.sh` proves the driver's own decisions behind fake binaries — the
 work directories under `TMPDIR`, two brokers with the whole airlock block on one
