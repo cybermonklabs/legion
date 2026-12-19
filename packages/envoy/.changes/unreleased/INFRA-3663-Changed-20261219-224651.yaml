@@ -1,0 +1,5 @@
+kind: Changed
+body: The listener can opt into interest retention for notification CI copies after all consumers support it, while retaining other notifications for up to 72 hours.
+time: 2026-12-19T22:46:51Z
+custom:
+  Issue: INFRA-3663

@@ -798,6 +798,17 @@ func githubTopicKinds() []string {
 	return slices.Compact(kinds)
 }
 
+// GithubFiltersWithoutCI selects the known GitHub kinds under prefix, except CI copies.
+func GithubFiltersWithoutCI(prefix string) []string {
+	filters := make([]string, 0, 2*len(GithubTopicKinds))
+	for _, kind := range GithubTopicKinds {
+		if kind != "ci" {
+			filters = append(filters, prefix+"."+kind, prefix+"."+kind+".>")
+		}
+	}
+	return filters
+}
+
 // GithubPRNumber returns a non-negative integer encoded as a JSON number or decimal-digit string.
 func GithubPRNumber(value any) string {
 	switch number := value.(type) {

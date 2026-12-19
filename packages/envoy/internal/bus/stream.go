@@ -1081,14 +1081,8 @@ func versionNumber(field string) int {
 // for the whole window whether or not the message is still stored (nats-server v2.15.4
 // server/stream.go, purgeMsgIds).
 //
-// Its retention is interest: a stored message stays while some durable whose filter covers it has
-// not acknowledged it, and never past the age. AddressedDurable, which nothing reads, covers every
-// lane addressed to one reader who may be away, so each of those messages stays the whole window;
-// every other message leaves once each durable that covers it has acknowledged it, and at once when
-// none does. A full stream refuses a new message (DiscardNew) rather than drop a stored one. The
-// refused publish's sender gets ErrStreamFull, which is not an ErrRefused: the same publish is
-// taken once room is made. A create writes limits retention and holdAddressedLanes switches it
-// after it has made the durable, so no stored message is ever left uncovered by the switch.
+// A stream starts with limits retention. WithInterestRetention switches it only after the unread
+// durable covers the non-CI subjects. A full stream refuses new messages (DiscardNew).
 //
 // It carries the consumer cap (streamMaxConsumers) as well, which a create takes on every
 // nats-server; an update that changes a deployed stream's cap needs streamMaxConsumersFloor or
@@ -1096,7 +1090,7 @@ func versionNumber(field string) int {
 var streamCfg = &nats.StreamConfig{
 	Name:         Stream,
 	Subjects:     streamCarriedSubjects,
-	Retention:    nats.InterestPolicy,
+	Retention:    nats.LimitsPolicy,
 	MaxConsumers: streamMaxConsumers,
 	MaxAge:       streamDuplicateWindow,
 	Duplicates:   streamDuplicateWindow,

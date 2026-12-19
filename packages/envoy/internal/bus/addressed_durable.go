@@ -11,57 +11,26 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// AddressedDurable is the stream's durable that nothing reads. Its filter covers each lane whose
-// message is addressed to one reader who may be away (addressedFilters), and it never acknowledges
-// a message, so under the stream's interest retention (streamCfg) it holds each of those messages
-// until the stream's MaxAge removes it. Every other message leaves the stream once each durable
-// whose filter covers it has acknowledged it, and at once when none covers it: a reader that
-// stores what it reads (ClickHouse's, Dispatch's and each daemon's durables) holds its own
-// subjects while it is away. A session's own consumer is deleted when the session stops, so what a
-// session that comes back is handed is what this durable held for it, and whatever another
-// durable has not yet acknowledged. The owning listener's start and its keeper create it before
-// they switch the retention, and create it again when it is gone (holdAddressedLanes).
-const AddressedDurable = "addressed-lanes"
+// AddressedDurable is the unread durable that keeps non-CI messages to the stream's age.
+const AddressedDurable = "keep-to-max-age"
 
-// addressedFilters are the lanes AddressedDurable holds: each one's message is for one reader who
-// may be away when it is stored, or is read back by the sequence a duplicate verdict names, which
-// needs the copy to stay as long as the stream's duplicate window lasts:
-//   - each session's inbox, in both forms, with the forwards of the role messages its session
-//     holds (contracts.AgentSubject), and a team's topic;
-//   - the failed-delivery report of either;
-//   - the listener's kept lane, which holds a role message no live session could take for the
-//     role's next holder, the resume lane and the takeover lane (listenerOwnStreamLanes);
-//   - a hand-off to a stopped Legion agent (listenerwire.LegionHandoffSubject), whose stored copy
-//     the send route reads back on a duplicate (cmd/listener's answerHandedOff);
-//   - the wake reports, the shared subject (LegionWakeTopic), whose copy a second listener reads
-//     back (cmd/listener's storeWakeCopies), and each project's (IsLegionWakeSubject);
-//   - an earlier daemon's notice for one project's controller (ControllerNoticeRole);
-//   - a session's GhostWispr dictation (contracts.GhostWisprSubject);
-//   - a person's Slack and WhatsApp messages (contracts.SlackSubject, contracts.WhatsappSubject),
-//     which an agent follows rather than receives on its inbox, so a controller that stopped
-//     reads those sent while it was away.
-//
-// A role message itself goes over core NATS and is never stored (RoleLane), so its stored forms are
-// the forward on its holder's inbox and its copy on the kept lane.
-var addressedFilters = []string{
-	contracts.AgentTopicPrefix + ">",
-	NotificationTopicPrefix + "team.>",
-	ExceptionTopicPrefix + contracts.AgentTopicPrefix + ">",
-	ExceptionTopicPrefix + NotificationTopicPrefix + "team.>",
-	KeptTopicPrefix + ">",
-	SessionResumeSubjectPrefix + ">",
-	TakeoverSubjectPrefix + ">",
-	listenerwire.LegionHandoffSubject("*", ">"),
-	LegionWakeTopic,
-	contracts.LegionNoticeTopicPrefix + "*.wake",
-	contracts.LegionNoticeTopicPrefix + "*" + contracts.ControllerNoticeSuffix,
-	contracts.GhostWisprTopicPrefix + ">",
-	NotificationTopicPrefix + "slack.>",
-	NotificationTopicPrefix + "whatsapp.>",
+// keeperFilters follows the deployed stream's subjects except GitHub CI copies. Reading the
+// deployed list also covers subjects added by another build during a rolling release.
+func keeperFilters(subjects []string) []string {
+	var filters []string
+	for _, subject := range subjects {
+		if subject == contracts.GithubTopicPrefix+">" {
+			filters = append(filters, contracts.GithubFiltersWithoutCI(contracts.GithubTopicPrefix+"*.*")...)
+		} else {
+			filters = append(filters, subject)
+		}
+	}
+	return filters
 }
+
+var addressedFilters = keeperFilters(streamCarriedSubjects)
 
 // AddressedFilters reports every filter subject AddressedDurable is declared with
 // (addressedFilters). Each call returns a fresh slice.
@@ -79,6 +48,7 @@ func AddressedDurableConfig() nats.ConsumerConfig {
 		Durable:        AddressedDurable,
 		FilterSubjects: AddressedFilters(),
 		AckPolicy:      nats.AckExplicitPolicy,
+		MaxDeliver:     -1,
 		DeliverPolicy:  nats.DeliverAllPolicy,
 		ReplayPolicy:   nats.ReplayInstantPolicy,
 	}
@@ -103,8 +73,9 @@ var errAddressedDurableFixed = errors.New("differs in a setting no update change
 // changes neither its acknowledgement floor nor what it holds. It reports whether the durable holds
 // the addressed lanes afterwards. A durable whose acknowledgement policy or deliver subject differs
 // is left as it is and reported with errAddressedDurableFixed: it may hold nothing.
-func ensureAddressedDurable(ctx context.Context, js nats.JetStreamContext) (bool, error) {
+func ensureAddressedDurable(ctx context.Context, js nats.JetStreamContext, subjects []string) (bool, error) {
 	want := AddressedDurableConfig()
+	want.FilterSubjects = keeperFilters(subjects)
 	info, err := js.ConsumerInfo(Stream, AddressedDurable, nats.Context(ctx))
 	if errors.Is(err, nats.ErrConsumerNotFound) {
 		if _, err := js.AddConsumer(Stream, &want, nats.Context(ctx)); err != nil {
@@ -161,7 +132,7 @@ func holdAddressedLanes(ctx context.Context, logger *slog.Logger, js nats.JetStr
 	if newerBuild(info) {
 		return false, nil
 	}
-	if _, err := ensureAddressedDurable(ctx, js); err != nil {
+	if _, err := ensureAddressedDurable(ctx, js, info.Config.Subjects); err != nil {
 		if grantRefused(err) || errors.Is(err, ErrPublishDenied) {
 			lanes.refused.Store(true)
 			level := slog.LevelInfo
@@ -174,7 +145,7 @@ func holdAddressedLanes(ctx context.Context, logger *slog.Logger, js nats.JetStr
 		}
 		return false, err
 	}
-	if info.Config.Retention == cfg.Retention {
+	if cfg.Retention != nats.InterestPolicy || info.Config.Retention == cfg.Retention {
 		return false, nil
 	}
 	retained := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {

@@ -493,6 +493,26 @@ var streamGenerations = map[int]struct {
 			"notifications.envoy.takeover.>",
 		},
 	},
+	// Generation 6 adds the opt-in retention transition without changing the carried subjects.
+	6: {
+		maxAge:     72 * time.Hour,
+		duplicates: 72 * time.Hour,
+		subjects: []string{
+			"notifications.agent.>",
+			"notifications.dispatch.>",
+			"notifications.github.>",
+			"notifications.slack.>",
+			"notifications.legion.>",
+			"notifications.ghostwispr.>",
+			"notifications.whatsapp.>",
+			"notifications.team.>",
+			"notifications.envoy.exceptions.notifications.agent.>",
+			"notifications.envoy.exceptions.notifications.team.>",
+			"notifications.envoy.kept.>",
+			"notifications.envoy.resume.>",
+			"notifications.envoy.takeover.>",
+		},
+	},
 }
 
 // The stream this build ensures has exactly the settings pinned for its generation: a change to

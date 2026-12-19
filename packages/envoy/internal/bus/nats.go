@@ -47,6 +47,7 @@ type connectOpts struct {
 	name                        string
 	replicas                    int
 	streamMaxBytes              int64
+	interestRetention           bool
 	keepInterval                time.Duration
 	keepClock                   clock.Clock
 	pullClock                   clock.Clock
@@ -190,7 +191,15 @@ func (o connectOpts) streamConfig() nats.StreamConfig {
 	cfg := *streamCfg
 	cfg.Replicas = o.replicas
 	cfg.MaxBytes = o.streamMaxBytes
+	if o.interestRetention {
+		cfg.Retention = nats.InterestPolicy
+	}
 	return cfg
+}
+
+// WithInterestRetention enables the transition after all stream consumers support it.
+func WithInterestRetention(enabled bool) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.interestRetention = enabled })
 }
 
 // AcknowledgementClock supplies deadline contexts for publish windows and stored publishes.
