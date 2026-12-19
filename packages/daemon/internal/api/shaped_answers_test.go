@@ -728,6 +728,39 @@ func valueStripCases() map[string]valueStripCase {
 				{ID: 7, Consumer: "legion-go-SHAPES-github", Reason: record.IntakeGiveUpReason(undeclaredValue)},
 			}}},
 		},
+		// A pod recording the contract before shapedAnswersContract and the claim-words entry's
+		// number is served every claim view as the state its claim is stored in: the three words
+		// arrived at the entry, after the field, and the pod's older process reads `state` with an
+		// enumeration of the stored states. A view stored queued reads `queued` either way. The
+		// pod's claim at the entry's number states its own contract and is in no pod's reckoning
+		// (podContracts), so the pod alone at it is served this daemon's own body. The field is
+		// older than the floor, so the case names no value that arrived with it.
+		droppedClaimWord: {
+			state: func(*testing.T) State { return claimWordsEveryState() }, low: shapedAnswersContract - 1, high: entryNumber(claimWordsContract),
+			carries: func(t *testing.T, body []byte) bool {
+				return slices.ContainsFunc(slices.Collect(maps.Values(claimStatesServed(t, body))), func(state string) bool {
+					return state == string(ClaimStarting) || state == string(ClaimRunning) || state == string(ClaimFailedToStart)
+				})
+			},
+			stays: func(t *testing.T, whole, mixed []byte) {
+				stored := map[string]string{}
+				for key, issue := range claimWordsEveryState().Issues {
+					stored[key+" architect"] = string(issue.Architect.stored)
+					for role, worker := range issue.Workers {
+						stored[key+" "+string(role)] = string(worker.Claim.stored)
+					}
+				}
+				served := claimStatesServed(t, mixed)
+				for at := range claimStatesServed(t, whole) {
+					if served[at] != stored[at] {
+						t.Errorf("the {%d, %d} pod is served %s as %q, want %q, the state it is stored in: the pod's %d process refuses the whole body for a claim word",
+							shapedAnswersContract-1, entryNumber(claimWordsContract), at, served[at], stored[at], shapedAnswersContract-1)
+					}
+				}
+			},
+			// An architect whose state is a word no row declares.
+			undeclaredIssue: Issue{Key: "SHAPES-6", Architect: &ClaimView{Session: "ses_architect_shapes_6", State: undeclaredValue}},
+		},
 	}
 }
 
@@ -770,6 +803,36 @@ func failureCausesServed(t *testing.T, body []byte) map[string]string {
 		}
 	}
 	return causes
+}
+
+// claimStatesServed is the `state` of every claim view a served body carries, keyed by the issue
+// and the view (the architect's or a worker's role).
+func claimStatesServed(t *testing.T, body []byte) map[string]string {
+	t.Helper()
+	type view struct {
+		State string `json:"state"`
+	}
+	var state struct {
+		Issues map[string]struct {
+			Architect *view `json:"architect"`
+			Workers   map[string]struct {
+				Claim view `json:"claim"`
+			} `json:"workers"`
+		} `json:"issues"`
+	}
+	if err := json.Unmarshal(body, &state); err != nil {
+		t.Fatalf("decode the state %s: %v", body, err)
+	}
+	served := map[string]string{}
+	for key, issue := range state.Issues {
+		if issue.Architect != nil {
+			served[key+" architect"] = issue.Architect.State
+		}
+		for role, worker := range issue.Workers {
+			served[key+" "+role] = worker.Claim.State
+		}
+	}
+	return served
 }
 
 // giveUpReasonsServed is the reason of every open give-up a served body lists in

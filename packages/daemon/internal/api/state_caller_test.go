@@ -1427,7 +1427,9 @@ func withoutLowestContract(t *testing.T, body []byte) string {
 // ServingFloor, which is below fixAttemptsContract as every number this is called with is.
 // Below deliveryRankContract the caller sees no admission.rank and sees the root's board place as rootRank.
 // Below the claim-suspension-removed entry the caller is served `strandedClaims: []`, the stand-in
-// its reader requires (withStrandedClaimsStandIn).
+// its reader requires (withStrandedClaimsStandIn). Below the claim-words entry each claim view is
+// served the state its claim is stored in, in place of its word, and no `inTurn`
+// (servedStoredClaimStates).
 func servedShape(want map[string]any, contract int) {
 	settings := want["settings"].(map[string]any)
 	if contract < entryNumber(claimSuspensionRemovedContract) {
@@ -1462,8 +1464,11 @@ func servedShape(want map[string]any, contract int) {
 	if contract < fixAttemptsContract {
 		settings["max_fix_attempts"] = float64(3)
 	}
-	for _, issue := range want["issues"].(map[string]any) {
+	for key, issue := range want["issues"].(map[string]any) {
 		issue := issue.(map[string]any)
+		if contract < entryNumber(claimWordsContract) {
+			servedStoredClaimStates(key, issue)
+		}
 		if contract < entryNumber(tasksContract) {
 			delete(issue, "tasks")
 		}
@@ -1505,6 +1510,29 @@ func servedShape(want map[string]any, contract int) {
 		workers, _ := issue["workers"].(map[string]any)
 		for _, worker := range workers {
 			delete(worker.(map[string]any), "pass")
+		}
+	}
+}
+
+// servedStoredClaimStates puts on each claim view of issue, the decoded issue at key of a state
+// composed from a fixture (composedFixture), what a caller below the claim-words entry is served of
+// it (withStoredClaimStates, withoutInTurn): the state its claim is stored in
+// (fixtureStoredStates) in place of its word, and no `inTurn`. composedFixture fails on a claim
+// that table names no state for, so every view of such a state is named in it.
+func servedStoredClaimStates(key string, issue map[string]any) {
+	put := func(at string, view map[string]any) {
+		if stored, named := fixtureStoredStates[at]; named {
+			view["state"] = string(stored)
+		}
+		delete(view, "inTurn")
+	}
+	if architect, carries := issue["architect"].(map[string]any); carries {
+		put(key+" architect", architect)
+	}
+	workers, _ := issue["workers"].(map[string]any)
+	for role, worker := range workers {
+		if view, held := worker.(map[string]any)["claim"].(map[string]any); held {
+			put(key+" "+role, view)
 		}
 	}
 }

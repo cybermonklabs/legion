@@ -55,7 +55,7 @@ A session the compaction left refused is the fresh session's, and so is a claim 
 legion claims retry --claim <token> --operator-token-file <file> --fresh-session
 ```
 
-It reaches a claim whose agent is registered, ready or idle, one that is failed or retired, and one stored working that no process stands behind — one idle between the ladder's sends, one an operator stopped (`legion claims stop` retires the claim it stops), a failed one, a dead architect its project's controller has no other way back from, and an architect, a root's or a child's, as much as a phase worker (`freshSession`, `packages/daemon/internal/api/freshsession.go`).
+It reaches a claim whose agent is registered, ready or idle, one that is failed or queued, and one stored working that no process stands behind — one idle between the ladder's sends, one an operator stopped (`legion claims stop` leaves the claim it stops queued, its session kept), a failed one, a dead architect its project's controller has no other way back from, and an architect, a root's or a child's, as much as a phase worker (`freshSession`, `packages/daemon/internal/api/freshsession.go`).
 It ends the claim's session where the request arrives — a live agent and the claim no process stands behind alike — forgets the session that claim recorded, and starts it again.
 A phase worker comes back with the task of the phase its issue stands in now, and an architect with its catch-up: a root's architect with its whole tree's, and a child's own architect with its issue's and every issue's under it.
 A claim no process stands behind comes back with the task its dead turn held, which that end takes back and its start sends again.

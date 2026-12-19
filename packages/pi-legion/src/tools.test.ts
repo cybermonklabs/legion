@@ -3893,6 +3893,7 @@ test("an architect's operation set is the tree's operations and none of the agen
     expect(available).toEqual([
       "register_gate",
       "register_plan",
+      "stop_task",
       "release_children",
       "request_backward_move",
       "retry_or_escalate",

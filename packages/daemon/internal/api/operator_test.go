@@ -94,9 +94,11 @@ func TestSpawnCreatesTheClaimQueuesItsTaskAndLaunchesIt(t *testing.T) {
 	}
 	var got OperatorClaim
 	decodeInto(t, recorder, &got)
+	// The operator's claim view serves the claim's word (ClaimWordOf): starting for a claim
+	// written launching.
 	if got.Token != architectToken || got.Tree != "LEGION-208" || got.Issue != "LEGION-208" ||
-		got.Role != claim.RoleArchitect || got.Generation != 1 || got.State != string(supervise.StateLaunching) {
-		t.Fatalf("spawn answered %+v, want the architect claim launched at generation 1", got)
+		got.Role != claim.RoleArchitect || got.Generation != 1 || got.State != string(ClaimStarting) || got.InTurn {
+		t.Fatalf("spawn answered %+v, want the architect claim launched at generation 1, starting and in no turn", got)
 	}
 	if got.Locator == nil || got.Locator.Claim != architectToken {
 		t.Fatalf("spawn answered locator %+v, want the launch's", got.Locator)
@@ -142,9 +144,9 @@ func TestTheOperatorsSpawnLaunchesWhileTheWakeQueueIsSpent(t *testing.T) {
 	}
 	var got OperatorClaim
 	decodeInto(t, recorder, &got)
-	if got.State != string(supervise.StateLaunching) || got.Locator == nil {
-		t.Fatalf("spawn answered %s recording %+v, want %s recording the process it launched",
-			got.State, got.Locator, supervise.StateLaunching)
+	if got.State != string(ClaimStarting) || got.Locator == nil {
+		t.Fatalf("spawn answered %s recording %+v, want %s (written launching) recording the process it launched",
+			got.State, got.Locator, ClaimStarting)
 	}
 	if spawns := h.runtime.CallsOf("Spawn"); len(spawns) != 1 || spawns[0].Spec.Claim != architectToken {
 		t.Fatalf("spawns = %+v, want the one launch the route made inside the request", spawns)
@@ -360,9 +362,9 @@ func TestTheOperatorsRetryRelaunchesAFailedClaimOnItsKeptSessionWithFreshBudgets
 	}
 	var got OperatorClaim
 	decodeInto(t, recorder, &got)
-	if got.State != string(supervise.StateLaunching) || got.Generation != failed.Generation+1 ||
+	if got.State != string(ClaimStarting) || got.Generation != failed.Generation+1 ||
 		got.Budgets != (BudgetsView{}) || got.SessionFile != failed.SessionFile {
-		t.Fatalf("retry answered %+v, want the claim launching at generation %d with fresh budgets on %s",
+		t.Fatalf("retry answered %+v, want the claim starting (written launching) at generation %d with fresh budgets on %s",
 			got, failed.Generation+1, failed.SessionFile)
 	}
 	startEnded(h, architectToken)
@@ -566,8 +568,8 @@ func TestTheOperatorsRetryOfAFailedPhaseWorkerOnAHeldIssueRetriesThePhase(t *tes
 	}
 	var got OperatorClaim
 	decodeInto(t, recorder, &got)
-	if got.Token != workerToken || got.State != string(supervise.StateFailed) {
-		t.Errorf("retry answered %+v, want the worker as it is until the phase's start runs", got)
+	if got.Token != workerToken || got.State != string(ClaimFailedToStart) {
+		t.Errorf("retry answered %+v, want the worker as it is, failed to start, until the phase's start runs", got)
 	}
 	applied := facts.recorded()
 	if len(applied) != 1 {

@@ -741,8 +741,8 @@ What each part is for:
 
   With `tester`, the first read of the issue's checks after its merge hands the tester the check's
   first look in its session, a fresh one where the task had no tester step. At the close, a
-  child's claims are retired, and a root's claims have their sessions ended with the rest of its
-  tree for the linger and are retired when the linger ends. With `off`, no check opens at all, and
+  child's claims have their sessions ended, and a root's claims have theirs ended with the rest of
+  its tree for the linger. With `off`, no check opens at all, and
   the close waits for none. The loader
   refuses any other value,
   naming the key and the value it read. The check's record carries the role, written when the
@@ -1773,7 +1773,7 @@ same model access as the workers and a volume of its own, which its Sandbox owns
 dies, and resumes the same session, unless two launches of that session in a row end before it
 finishes another turn, or the session is older than `controller_session_max_age_hours` (72 by
 default) when the daemon relaunches it: then the daemon starts a fresh session instead. The
-daemon's retry of a failed or retired controller also starts a fresh session when a name of the
+daemon's retry of a controller that failed to start or was stopped also starts a fresh session when a name of the
 recorded session is held for another claim, or for none. The daemon stops no live controller for
 its age. You start nothing, and
 `legion controller start` against this daemon is refused: one controller runs per project. Nobody
@@ -1787,9 +1787,9 @@ the kubelet evicts under memory pressure.
 To hand the controller back to a person, set `controller: operator`, drop
 `runtime.kubernetes.resources.controller` and `runtime.kubernetes.pod.controller_service_account` (the daemon refuses each of those keys unless `controller: daemon`)
 and restart the daemon: at boot it stops its own controller's claim and releases the pod, deleting
-the volume its Sandbox owned, and retires the claim with the session it recorded; you then start
+the volume its Sandbox owned, and leaves the claim queued with the session it recorded; you then start
 the controller on your machine as below.
-Switching to `controller: daemon` again relaunches the retired claim after the keeper's first
+Switching to `controller: daemon` again relaunches that claim after the keeper's first
 one-minute wait, on fresh budgets, in a pod with a new, empty volume: it resumes the session it
 recorded, which the session database keeps, unless that session is older than
 `controller_session_max_age_hours` or a name of it is held for another claim or for none, when it
@@ -1803,8 +1803,7 @@ rolling back the image. If you must roll back, do it in this order:
 1. Remove `controller`, `runtime.kubernetes.resources.controller` and `runtime.kubernetes.pod.controller_service_account` from `legion.yaml`: the
    earlier release refuses each as an unknown key, and without them this release runs
    `controller: operator`. Restart this release once with that file. Do not skip this boot: only
-   this release ends the stopped controller's registration. An unfiltered `legion claims list`
-   does not show a retired controller, because that claim has no tree. With shell tracing off,
+   this release ends the stopped controller's registration. With shell tracing off,
    set `DAEMON_URL` to the daemon's reachable URL, `OPERATOR_TOKEN_FILE` to its operator-token
    file, and `PROJECT_TOKEN` to the project token, then read the controller claim by token:
 
@@ -1813,7 +1812,7 @@ rolling back the image. If you must roll back, do it in this order:
      curl -fsS -H @- "$DAEMON_URL/legion/v1/operator/claims?token=legion-$PROJECT_TOKEN-controller"
    ```
 
-   The boot is done when the answer's `claims` array shows the controller as `retired`.
+   The boot is done when the answer's `claims` array shows the controller as `queued`.
    If the boot is refused, stop and follow the refusal's entry in
    [Troubleshooting](/legion/legion/troubleshooting/).
 2. Stop that daemon: the earlier release must not run beside it for the same project, and while it
@@ -1821,7 +1820,7 @@ rolling back the image. If you must roll back, do it in this order:
 3. `<project>` is your `project` lowercased with every character outside `a-z0-9` dropped
    (`project: LEGION` gives `legion-legion-controller`). Run
    `select token, state from claims where token = 'legion-<project>-controller';`, which must
-   return exactly one row, `retired`; then
+   return exactly one row, `queued`; then
    `delete from claims where token = 'legion-<project>-controller';`, which must answer
    `DELETE 1`. Never delete by role: other projects' daemons may share the database. If either
    answer is anything else, do not start the earlier release.
@@ -2222,11 +2221,11 @@ Closing the terminal leaves the project without one, and the daemon logs
   round read longest ago, although the read is the only moment the line prints — the wait an
   operator acts on is the one a head has sat through.
 
-  The `agents in a tool call` line names every working claim whose agent is in a tool call the
+  The `agents in a tool call` line names every claim in a turn whose agent is in a tool call the
   daemon has seen the start of and no end of: how many, and each by issue and role with the tool,
   the call id the stream's start and end frames pair by, and when the daemon received that start
-  (`none` when no agent is in one). A retired claim keeps the call it was last in on
-  its record, and the line leaves it out, since no turn of that claim is in flight. It is the
+  (`none` when no agent is in one). A claim out of a turn, queued or running between turns, keeps
+  the call it was last in on its record, and the line leaves it out, since no turn of that claim is in flight. It is the
   shape a stalled turn leaves behind, which is what `worker_stall_backstop_hours` above acts on,
   so a call that has been open for hours is the one to look at. The call's arguments are in no
   column of this surface or any other: the daemon keeps their length and a fingerprint alone,

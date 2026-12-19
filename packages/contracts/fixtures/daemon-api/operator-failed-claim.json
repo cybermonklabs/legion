@@ -4,7 +4,8 @@
   "issue": "LEGION-208",
   "role": "architect",
   "generation": 4,
-  "state": "failed",
+  "state": "failed to start",
+  "inTurn": false,
   "session": "ses_architect",
   "sessionFile": "/sessions/ses_architect.jsonl",
   "budgets": {

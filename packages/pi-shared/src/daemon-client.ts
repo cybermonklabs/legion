@@ -487,7 +487,6 @@ function retiredClaimRefusal(error: unknown): boolean {
  * replacement. A process above it is told that the daemon is older and nothing of a cure: the
  * lane relaunches an Oh My Pi process above the daemon onto the daemon's plugin too, which is
  * older than this build. */
- * pod update round or the next pod its issue is given replaces it. A process below the daemon waits
 function contractStanding(mine: number, daemon: number | undefined): string {
   if (daemon === undefined) {
     return `This build speaks daemon API contract ${mine}. The daemon stated no contract, so this build cannot say which side is behind.`;

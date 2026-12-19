@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
@@ -3196,7 +3197,7 @@ func (r *outbox) issueInWorkflow(ctx context.Context, key string) (bool, error) 
 // listener from that change on refuses to keep a publish that names no source session, since no
 // sender would be told if the copy expired, and answers notify.ErrNoHolder with nothing kept, so
 // the row is the message's keeper and waits, tried again on its backoff, as a hook prompt's row
-// does. The row's end, a claim that failed or is over or an hour that passed
+// does. The row's end, a claim that failed to start or is over or an hour that passed
 // (keptRoleMessageEnded), ends the row with the Info line "outbox phase-ended message finished
 // undelivered: no live session holds the role" and the end's why, and no message on the issue
 // names it, as one names an undelivered hook prompt: the role's next task from the daemon names
@@ -3316,7 +3317,7 @@ func (r *outbox) retireLookTask(ctx context.Context, row record.OutboxRow, paylo
 // and the row is then the prompt's keeper: it waits on its backoff while a session of the role can
 // still come within keptRoleMessageHoldBound of the later of the row's making and the role's last
 // ready (keptRoleMessageEnded), or while the wake pacing holds the role's launch. Its end, a claim
-// that failed or is over or an hour that passed (keptRoleMessageEnded), is a failure no retry
+// that failed to start or is over or an hour that passed (keptRoleMessageEnded), is a failure no retry
 // repairs, which finishes the row undelivered with a message on the issue (permanentRefusal,
 // finishRefused, tellHookPromptUndelivered).
 //
@@ -3367,7 +3368,7 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 // (record.LaneRoleMessage), so it waits behind no architect notice of its issue, and it stops
 // nothing it reaches.
 //
-// The row's end, a claim that failed or is over or an hour that passed (keptRoleMessageEnded),
+// The row's end, a claim that failed to start or is over or an hour that passed (keptRoleMessageEnded),
 // ends the row with the Info line "outbox cap prompt finished undelivered: no live session holds
 // the role" and the end's why, as a phase-ended message's end does, and posts
 // nothing on the issue. For the review round cap, the cap's message on the issue names each agent
@@ -3828,9 +3829,11 @@ type stateMessage struct {
 
 // stateEvent is one event of a stateMessage: one state row's payload with its project and run taken
 // off, its sequence (OutboxRow.StateSeq) put on, and the kind the contract names it by. A change
-// (record.StateChange) names its issue and each field the write moved; an admission
-// (record.StateAdmission) carries the judged admission block (record.AdmissionBlock, including
-// `p0Holders` and without `p0Bound`, which the state route adds separately); a boot
+// (record.StateChange) names its issue and each field the write moved, as a reader at this daemon's
+// own contract reads it (api.StateChangesAt): a claim's word and whether it is in a turn rather
+// than the state the row holds, and `[]` where the write moved nothing that reader sees; an
+// admission (record.StateAdmission) carries the judged admission block (record.AdmissionBlock,
+// including `p0Holders` and without `p0Bound`, which the state route adds separately); a boot
 // (record.StateBoot) carries the settings and the schema version stateevent.Boot names.
 type stateEvent struct {
 	Seq           int64                     `json:"seq"`
@@ -3842,13 +3845,36 @@ type stateEvent struct {
 	SchemaVersion *int64                    `json:"schemaVersion,omitempty"`
 }
 
+// MarshalJSON writes a change's `changes` whatever it holds, `[]` for a change that names no field
+// at this daemon's contract, and every other kind's event as its fields say.
+func (e stateEvent) MarshalJSON() ([]byte, error) {
+	type wire stateEvent
+	if e.Kind != "change" {
+		return json.Marshal(wire(e))
+	}
+	changes := e.Changes
+	if changes == nil {
+		changes = []record.StateFieldChange{}
+	}
+	return json.Marshal(struct {
+		Seq     int64                     `json:"seq"`
+		Kind    string                    `json:"kind"`
+		Issue   string                    `json:"issue"`
+		Changes []record.StateFieldChange `json:"changes"`
+	}{Seq: e.Seq, Kind: e.Kind, Issue: e.Issue, Changes: changes})
+}
+
 // stateEventOf is row's event, encoded, and the project and the run its payload names.
 func stateEventOf(row record.OutboxRow, payload record.OutboxPayload) (json.RawMessage, string, string, error) {
 	var event stateEvent
 	var project, run string
 	switch value := payload.(type) {
 	case record.StateChange:
-		event = stateEvent{Kind: "change", Issue: value.Issue, Changes: value.Changes}
+		changes, err := api.StateChangesAt(value.Changes, api.DaemonAPIVersion())
+		if err != nil {
+			return nil, "", "", fmt.Errorf("outbox row %d: %w", row.ID, err)
+		}
+		event = stateEvent{Kind: "change", Issue: value.Issue, Changes: changes}
 		project, run = value.Project, value.Run
 	case record.StateAdmission:
 		event = stateEvent{Kind: "admission", Admission: value.Admission}

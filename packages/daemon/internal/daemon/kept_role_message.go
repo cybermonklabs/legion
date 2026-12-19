@@ -73,7 +73,7 @@ func (e *keptRoleMessageUndelivered) Unwrap() error { return e.cause }
 // errKeptRoleMessagePastItsHour (errors.Is).
 var (
 	errKeptRoleMessagePastItsHour   = errors.New("the message's hour has passed")
-	errKeptRoleMessageRoleNotComing = errors.New("the role's claim failed or is over")
+	errKeptRoleMessageRoleNotComing = errors.New("the role's claim failed to start or is over")
 )
 
 // pastItsHour is the cause of a kept role message whose hour has passed, after naming the moment
@@ -107,7 +107,7 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 		}
 		if gone != "" {
 			return &keptRoleMessageUndelivered{what: m.what, cause: errKeptRoleMessageRoleNotComing,
-				why: fmt.Sprintf("%s's claim is %s, so no session of it will hold the role again", m.who, gone)}, nil
+				why: fmt.Sprintf("%s's claim %s, so no session of it will hold the role again", m.who, gone)}, nil
 		}
 		if launch.parked {
 			return nil, nil
@@ -123,15 +123,16 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 	return nil, nil
 }
 
-// claimNotComing names the claim of view where no session of it will hold its role again, and is
-// "" for every other claim: "failed" for a failed claim, and "over" for an over one, a queued claim
-// whose issue left the workflow for good, which the store marks (claims.over, read with the
-// issue's claims, record.Store.IssueClaims). A queued claim that is not over holds its role, and
-// its next start brings a session of it back. A claim the store holds no row of is not over.
+// claimNotComing says, in the claim words, why no session of view's claim will hold its role
+// again, and is "" for every other claim: "failed to start" for a failed claim, and "is over" for
+// an over one, a queued claim whose issue left the workflow for good, which the store marks
+// (claims.over, read with the issue's claims, record.Store.IssueClaims). A queued claim that is
+// not over holds its role, and its next start brings a session of it back. A claim the store holds
+// no row of is not over.
 func (r *outbox) claimNotComing(ctx context.Context, view supervise.ClaimView) (string, error) {
 	switch view.State {
 	case supervise.StateFailed:
-		return string(view.State), nil
+		return "failed to start", nil
 	case supervise.StateQueued:
 		var claims []record.IssueClaim
 		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) (err error) {
@@ -141,7 +142,7 @@ func (r *outbox) claimNotComing(ctx context.Context, view supervise.ClaimView) (
 			return "", fmt.Errorf("read whether claim %s is over: %w", view.Token, err)
 		}
 		if slices.ContainsFunc(claims, func(c record.IssueClaim) bool { return c.Token == view.Token && c.Over }) {
-			return "over", nil
+			return "is over", nil
 		}
 	}
 	return "", nil
@@ -151,7 +152,7 @@ func (r *outbox) claimNotComing(ctx context.Context, view supervise.ClaimView) (
 // reads the role's claim once (claimLaunchOf), then:
 //
 //   - The row's end, read before anything publishes (keptRoleMessageEnded): a role whose claim
-//     failed or is over, or an hour that passed with no launch held by the wake pacing. It is
+//     failed to start or is over, or an hour that passed with no launch held by the wake pacing. It is
 //     answered as the *keptRoleMessageUndelivered, with no error, and the executor words the end.
 //   - A launch the wake pacing holds is waited for until it runs, the claim read again at its turn
 //     or parkedWakeBound on, whichever comes first (parkedWait).

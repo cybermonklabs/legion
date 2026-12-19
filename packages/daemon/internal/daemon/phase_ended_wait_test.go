@@ -126,17 +126,17 @@ func TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce(t *testing.T) {
 		name string
 		// claim makes the tester's claim on the runner's issue.
 		claim func(t *testing.T, runner *outbox, sup *supervisor, pool *store.Pool)
-		// ended is the word the row's end line names the claim by, "" for a row that waits.
+		// ended is what the row's end line says of the claim, "" for a row that waits.
 		ended string
 	}{
-		{name: "failed", ended: "failed", claim: func(t *testing.T, _ *outbox, sup *supervisor, _ *store.Pool) {
+		{name: "failed", ended: "failed to start", claim: func(t *testing.T, _ *outbox, sup *supervisor, _ *store.Pool) {
 			if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleTester),
 				Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1, ServingGeneration: 1,
 				State: supervise.StateFailed}, ""); err != nil {
 				t.Fatalf("create the failed tester's claim: %v", err)
 			}
 		}},
-		{name: "over", ended: "over", claim: func(t *testing.T, runner *outbox, _ *supervisor, pool *store.Pool) {
+		{name: "over", ended: "is over", claim: func(t *testing.T, runner *outbox, _ *supervisor, pool *store.Pool) {
 			recordedQueuedClaim(t, runner, claim.RoleTester)
 			if _, err := pool.Exec(context.Background(), `update issues set status = 'done' where key = 'LEGION-208'`); err != nil {
 				t.Fatalf("close LEGION-208: %v", err)
@@ -174,8 +174,8 @@ func TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce(t *testing.T) {
 			if left != 0 {
 				t.Fatalf("phase-ended rows left = %d, want the row ended at once", left)
 			}
-			if len(ended) != 1 || !strings.Contains(ended[0], "the role's claim is "+tc.ended) {
-				t.Fatalf("the row's end lines are %q, want one naming the %s claim", ended, tc.ended)
+			if len(ended) != 1 || !strings.Contains(ended[0], "the role's claim "+tc.ended) {
+				t.Fatalf("the row's end lines are %q, want one saying the role's claim %s", ended, tc.ended)
 			}
 		})
 	}

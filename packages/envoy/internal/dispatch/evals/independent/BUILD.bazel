@@ -19,6 +19,7 @@ go_test(
     name = "independent_test",
     srcs = [
         "imports_test.go",
+        "in_turn_test.go",
         "read_test.go",
     ],
     data = [

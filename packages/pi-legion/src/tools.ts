@@ -401,7 +401,7 @@ const SUMMARY_LEGEND =
  * (dispatch://INFRA-329), so the controller acted on a read whose middle it never saw. Every
  * recorded key is named, whatever the size: a summary that drops issues to fit is the bug this
  * replaces. What costs the bytes is the per-claim detail, so only an issue Legion still runs
- * carries it — a `done` issue's claims are retired and an `unrecorded` one (an operator's claim)
+ * carries it — a `done` issue's claims run nothing and an `unrecorded` one (an operator's claim)
  * has none — and `read_state` with a filter answers the rest in full.
  */
 function stateSummary(state: LegionState): string {
@@ -1225,7 +1225,7 @@ export function createLegionTool(deps: {
         "another Dispatch project before any write (ISSUE_OF_ANOTHER_PROJECT). " +
         "Follow the controller's role and deployment instructions for moves to backlog or icebox. Cite the reason on the issue. " +
         "To restart a root, set it to backlog. Use read_state on the root to check its architect and worker claims. " +
-        "Set it to todo only when all those claims are queued, failed or retired. Read last_seq again before that write. " +
+        "Set it to todo only when each of those claims is queued or failed to start. Read last_seq again before that write. " +
         "If a claim has not stopped, or three ISSUE_CHANGED refusals prevent the todo write, comment within 10 minutes of the backlog write. " +
         "Start the comment with 'Parked by Legion while it waits on:' and name the reason the restart cannot finish. " +
         "End the turn and check again on the next wake. " +
@@ -1279,59 +1279,59 @@ export function createLegionTool(deps: {
         "stops the agent if it runs, forgets the session, and starts the agent, which loses everything that session held. A " +
         "phase worker that comes back owing no task is started through its issue's current phase, so it has that phase's work. " +
         "The answer is empty when the agent came back and its start is under way or queued: the daemon answers once it has " +
-        "written the agent's claim launching, or once it has queued the start of the agent's phase, which runs at once while " +
-        "the issue holds its admission slot, and read_state shows how the start ended, running or failed with the start's failure. " +
+        "written the agent's claim starting, or once it has queued the start of the agent's phase, which runs at once while " +
+        "the issue holds its admission slot, and read_state shows how the start ended, running or failed to start with the start's failure. " +
         "phaseNotRestarted says why nothing " +
         "restarted the agent's phase, where the agent came back owing no task and the workflow refused that restart: the " +
         "agent is running, and no work was handed to it. It names a start that waits for an admission slot, where the issue " +
-        "holds none while its phase keeps one, and the issues the issue waits on: a failed or retired agent's claim stays " +
-        "failed or retired, with its session left behind, until the slot comes; ask for nothing more of it. It names a start " +
+        "holds none while its phase keeps one, and the issues the issue waits on: an agent's claim that failed to start " +
+        "stays so, with its session left behind, until the slot comes; ask for nothing more of it. It names a start " +
         "refused after this request let the agent go, and the state its claim stands in after that: read that state " +
         "in read_state. " +
-        "It reaches an agent whose claim is stored working and that no process stands behind: the daemon reads that agent's " +
+        "It reaches an agent whose claim is running in a turn (inTurn) and that no process stands behind: the daemon reads that agent's " +
         "process when the request arrives, ends its session over the dead process, and starts it again in a new session " +
         "with the task its dead turn held. " +
         "The daemon refuses it for an agent whose claim's process that read finds running " +
-        "(CLAIM_IN_A_TURN; where the claim is no longer working after that read, the sentence says " +
+        "(CLAIM_IN_A_TURN; where the claim is no longer in a turn after that read, the sentence says " +
         "so and names its state), for an agent whose session is being compacted, whose process is not read at " +
         "all (CLAIM_IN_A_TURN), for an agent whose process the runtime would not answer for, for " +
         "one whose claim records no process to read, and for one whose claim moved under the request and that a later view " +
-        "finds no longer working before a second read or that a second read finds gone once more, each left exactly as the request found it " +
+        "finds no longer in a turn before a second read or that a second read finds gone once more, each left exactly as the request found it " +
         "(CLAIM_UNSETTLED; an agent whose claim moved is otherwise answered as that second read finds it), for an agent " +
         "whose claim is between states — " +
-        "queued, with its launch in flight, or left working under a relaunch the " +
+        "queued with its launch in flight, or left in a turn under a relaunch the " +
         "wake pacing parked (CLAIM_UNSETTLED) — and for role controller. " +
         "compact (issue, role) shortens one agent's session instead: the daemon has Oh My Pi write a text summary of the " +
         "session so far, and the agent keeps its session, its workspace and everything it knows of its issue and is sent " +
         "whatever task it owes again. Try compact first for an agent whose session a provider keeps refusing, and " +
         "fresh_session for an agent whose claim no process stands behind, which compact refuses and fresh_session reaches. The answer " +
         "says whether the session was compacted and, when it was not, why; the agent is back either way. The daemon " +
-        "refuses it for an agent whose claim is queued, failed or retired, and for one whose claim is stored working " +
+        "refuses it for an agent whose claim is queued or failed to start, and for one whose claim is running in a turn " +
         "and that no process stands behind (CLAIM_NOT_RUNNING: fresh_session reaches both), for an " +
         "agent whose process the daemon reads as running (CLAIM_IN_A_TURN; where the claim is no " +
-        "longer working after that read, the sentence says so and names its state), for an agent whose " +
+        "longer in a turn after that read, the sentence says so and names its state), for an agent whose " +
         "session is being compacted already (CLAIM_IN_A_TURN), for an agent whose process the " +
         "runtime would not answer for, for one whose claim records no process to read, and for one " +
-        "whose claim moved out of working before that read " +
-        "(CLAIM_UNSETTLED), for an agent whose claim is between states — queued, with its launch in " +
-        "flight, registered and not ready yet, which fresh_session " +
-        "reaches, or left working under a relaunch the wake pacing parked " +
+        "whose claim moved out of its turn before that read " +
+        "(CLAIM_UNSETTLED), for an agent whose claim is between states — queued with its launch in " +
+        "flight, starting and not ready yet, which fresh_session " +
+        "reaches, or left in a turn under a relaunch the wake pacing parked " +
         "(CLAIM_UNSETTLED) — for an agent whose role runs on Claude Code (CLAIM_NOT_ON_OMP) " +
         "and for role controller. " +
         "stop and retry (issue, role), with fresh_session and compact, are the actions on an agent, " +
         "each naming one agent by its issue and role; the two " +
         "are the operator's own. Each answers " +
-        "the claim's state after it. " +
+        "the claim's word after it: queued, starting, running or failed to start. " +
         "stop ends the agent: the daemon stops it at once, also in a turn, which loses that turn, and " +
-        "retires it with its session kept on record. Only retry, or a start of its issue's phase, runs " +
+        "leaves its claim queued with its session kept on record. Only retry, or a start of its issue's phase, runs " +
         "it again. The daemon refuses stop for a tree's root architect, which ends only with its tree: to " +
         "stop the tree's work, set the root issue to backlog. " +
-        "retry starts an agent that failed, or that a stop retired, again in the session its claim recorded, with " +
+        "retry starts an agent that failed to start, or that a stop left queued, again in the session its claim recorded, with " +
         "new launch budgets. A phase worker is started through its issue's current phase, so it has that " +
-        "phase's work, and the answer can show it failed or retired until that start runs. Where that start waits " +
+        "phase's work, and the answer can show it failed to start or queued until that start runs. Where that start waits " +
         "for an admission slot its issue does not hold, the answer's phaseNotRestarted says so, naming the issues " +
-        "its issue waits on, and the agent stays failed or retired until the slot comes. The daemon refuses " +
-        "retry for an agent whose claim is stored working (CLAIM_IN_A_TURN). The two " +
+        "its issue waits on, and the agent stays as it is until the slot comes. The daemon refuses " +
+        "retry for an agent whose claim is running in a turn (CLAIM_IN_A_TURN). The two " +
         "refuse role controller as fresh_session and compact do. " +
         "Each refusal says what the claim does now and which operation reaches each state. It " +
         "names no moment to come back at: ask again later, and read the claim's state in " +

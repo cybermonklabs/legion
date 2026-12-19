@@ -150,7 +150,8 @@
         "implementer": {
           "claim": {
             "session": "ses_implementer_207",
-            "state": "working",
+            "state": "running",
+            "inTurn": true,
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-207-implementer",
@@ -259,7 +260,8 @@
       "defaultBranch": "main",
       "architect": {
         "session": "ses_architect_208",
-        "state": "ready",
+        "state": "running",
+        "inTurn": false,
         "locator": {
           "runtime": "sandbox",
           "claim": "legion-legion-legion-208-architect",
@@ -304,7 +306,8 @@
         "implementer": {
           "claim": {
             "session": "ses_implementer_208",
-            "state": "working",
+            "state": "running",
+            "inTurn": true,
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-208-implementer",
@@ -363,6 +366,7 @@
           "claim": {
             "session": "ses_planner_208",
             "state": "queued",
+            "inTurn": false,
             "pluginContract": 46,
             "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
             "updateHead": "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",
@@ -534,7 +538,8 @@
         "implementer": {
           "claim": {
             "session": "ses_implementer_210",
-            "state": "failed",
+            "state": "failed to start",
+            "inTurn": false,
             "pluginContract": 0,
             "updateState": "none",
             "failure": {
@@ -625,6 +630,7 @@
           "claim": {
             "session": "ses_implementer_211",
             "state": "queued",
+            "inTurn": false,
             "pluginContract": 0,
             "updateState": "none",
             "pendingTask": {
@@ -712,6 +718,7 @@
           "claim": {
             "session": "ses_tester_212",
             "state": "queued",
+            "inTurn": false,
             "pluginContract": 0,
             "updateState": "none"
           },
@@ -888,6 +895,7 @@
       "architect": {
         "session": "ses_architect_218",
         "state": "queued",
+        "inTurn": false,
         "pluginContract": 0,
         "updateState": "none"
       },
@@ -896,7 +904,8 @@
         "implementer": {
           "claim": {
             "session": "ses_implementer_218",
-            "state": "idle",
+            "state": "running",
+            "inTurn": false,
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-218-implementer",
@@ -919,7 +928,8 @@
         "reviewer": {
           "claim": {
             "session": "ses_reviewer_218",
-            "state": "idle",
+            "state": "running",
+            "inTurn": false,
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-218-reviewer",
@@ -1031,6 +1041,7 @@
       "architect": {
         "session": "ses_architect_219",
         "state": "queued",
+        "inTurn": false,
         "pluginContract": 0,
         "updateState": "none"
       },
@@ -1039,7 +1050,8 @@
         "implementer": {
           "claim": {
             "session": "ses_implementer_219",
-            "state": "registered",
+            "state": "starting",
+            "inTurn": false,
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-219-implementer",
@@ -1068,7 +1080,8 @@
         "reviewer": {
           "claim": {
             "session": "ses_reviewer_219",
-            "state": "idle",
+            "state": "running",
+            "inTurn": false,
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-219-reviewer",
@@ -1196,7 +1209,8 @@
       "defaultBranch": "main",
       "architect": {
         "session": "ses_architect_220",
-        "state": "failed",
+        "state": "failed to start",
+        "inTurn": false,
         "pluginContract": 0,
         "updateState": "none",
         "failure": {
@@ -1216,7 +1230,8 @@
         "implementer": {
           "claim": {
             "session": "ses_implementer_220",
-            "state": "working",
+            "state": "running",
+            "inTurn": true,
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-220-implementer",
@@ -1375,7 +1390,8 @@
         "checker": {
           "claim": {
             "session": "ses_checker_241",
-            "state": "failed",
+            "state": "failed to start",
+            "inTurn": false,
             "pluginContract": 0,
             "updateState": "none",
             "failure": {

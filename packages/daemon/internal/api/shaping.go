@@ -398,6 +398,11 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		if strip < entryNumber(claimStartContract) {
 			action.PhaseNotRestarted = ""
 		}
+		// The claim-words entry's row: a value, so it follows restore (fieldArrivals.heldBack says
+		// why). A caller below the entry reads the state with an enumeration of the stored states.
+		if restore < entryNumber(claimWordsContract) && action.stored != "" {
+			action.State = string(action.stored)
+		}
 		return action, took
 	case answerUnparsed:
 		// The identity too, and for a reason of its own: no plugin parses these bodies, so no

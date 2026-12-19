@@ -289,7 +289,7 @@ const schemas: Record<string, z.ZodType> = {
   "fresh-session.json": LegionFreshSessionResponse,
   "compact.json": LegionCompactResponse,
   // Two of the controller's four agent actions, stop and retry (the agent-actions contract): the
-  // claim's state after each, and whose suspension is over the agent.
+  // claim's word after each.
   "agent-stop.json": LegionAgentActionResponse,
   "agent-retry.json": LegionAgentActionResponse,
   "issue-pod-update.json": LegionPodUpdateResponse,
@@ -3984,6 +3984,19 @@ test("a gate registration names a basis by its document, its version and a reaso
   ).toBeTrue();
 });
 
+/** The claim word of each state a claim is stored in, as the daemon's claim-words entry reads it
+ *  (`ClaimWordOf` in `internal/api/state.go`), written out here rather than read from the daemon. */
+const STORED_CLAIM_WORDS: Readonly<Record<string, string>> = {
+  queued: "queued",
+  launching: "starting",
+  shim_connected: "starting",
+  registered: "starting",
+  ready: "running",
+  working: "running",
+  idle: "running",
+  failed: "failed to start",
+};
+
 // A plugin from 152 to 189 reads the repositories block with contract 152's schema
 // (`repositoriesAt152`), which requires `owners`, `mapped`, `refused` and `withoutWebhookApp`: the
 // block this daemon writes refuses there, and with it the whole state. A plugin from 193 on reads
@@ -4064,7 +4077,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // (`withoutPodHold`); contract 250's, which takes `priority` off each issue and off its
   // `waitingLine`; contract 256's, which takes `lastDeathAt` and `lastStartFailureAt` off each
   // claim view; and contract 275's, which takes `dispatchCredential` off the state. Above them
-  // stand twelve entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
+  // stand thirteen entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
   // the `gatedSteps` of each issue with a step on an ancestor's basis (`api`'s `withoutGateBasis`);
   // the state-seq entry's, entry 20261125174131's (dispatch://INFRA-3931), which takes `stateSeq`,
   // `stateId` and `stateRun` off the daemon block; the P0 start's, entry 20261125181047's, which
@@ -4085,9 +4098,12 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // (dispatch://INFRA-5910), entry 20261204221307's, which serves each issue without its
   // `pullRequests` (`withoutPullRequests`) and leaves `pullRequest`, the task's own, else the
   // newest open one, as it is; the launch-profile entry's, entry 20261205232616's, which serves
-  // each claim view without its `launchProfile` (`withoutLaunchProfile`); and the
+  // each claim view without its `launchProfile` (`withoutLaunchProfile`); the
   // claim-registration-view entry's, entry 20261218141000's, which serves each claim view without
-  // its `registrationDeadline`, `launchFailures` and `launchFailureLimit` (`withoutRegistrationView`).
+  // its `registrationDeadline`, `launchFailures` and `launchFailureLimit` (`withoutRegistrationView`);
+  // and the claim-words entry's, entry 20261218142500's, which serves each claim view without its
+  // `inTurn` (`withoutInTurn`), its value strip serving the state the claim is stored in in place of
+  // its word (`withStoredClaimStates`).
   // So the golden's issues, rows, claim views and daemon block are compared without them. One
   // value strip stands above 199 as well: `caches`, the source of the repository-cache-room row,
   // arrived at contract 213, so that row is served here without its `source`, every other field of
@@ -4134,9 +4150,13 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   }
   // The caller is served each claim view without the two cause times contract 256 added (the
   // daemon's `withoutCauseTimes`), without the `launchProfile` the launch-profile entry added
-  // (the daemon's `withoutLaunchProfile`), and without the three keys the claim-registration-view
-  // entry added (the daemon's `withoutRegistrationView`).
-  const narrowedClaimView = (view: unknown): unknown => {
+  // (the daemon's `withoutLaunchProfile`), without the three keys the claim-registration-view
+  // entry added (the daemon's `withoutRegistrationView`), and without the `inTurn` the claim-words
+  // entry added, with the state its claim is stored in in place of its word. That state is the
+  // served body's own view's, held here to be one whose word and `inTurn` are the golden's
+  // (`STORED_CLAIM_WORDS`).
+  const servedIssues = served.issues as Record<string, Record<string, unknown> | undefined>;
+  const narrowedClaimView = (view: unknown, below: unknown): unknown => {
     if (!isJsonObject(view)) {
       return view;
     }
@@ -4147,9 +4167,21 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       registrationDeadline: _registrationDeadline,
       launchFailures: _launchFailures,
       launchFailureLimit: _launchFailureLimit,
+      inTurn,
       ...kept
     } = view;
-    return kept;
+    if (!isJsonObject(below)) {
+      // The served body holds no view here: a claim of a role of the deployment, which the served
+      // body leaves out and `belowDeploymentRoles` takes off the golden below.
+      return kept;
+    }
+    expect(
+      typeof below.state === "string" &&
+        STORED_CLAIM_WORDS[below.state] === kept.state &&
+        (below.state === "working") === inTurn,
+      `the state golden's claim view ${JSON.stringify(view)} is served below the claim-words entry as ${JSON.stringify(below.state)}, which is no state of its word and inTurn`
+    ).toBeTrue();
+    return { ...kept, state: below.state };
   };
   const narrowedIssues = Object.fromEntries(
     Object.entries(rest.issues as Record<string, Record<string, unknown>>).map(([key, issue]) => {
@@ -4192,17 +4224,28 @@ test("a reader at contract 152 parses the repositories block served below 202", 
           ({ plan: _plan, ...row }) => row
         );
       }
+      const servedIssue = servedIssues[key];
       if (kept.architect !== undefined) {
-        narrowed.architect = narrowedClaimView(kept.architect);
+        narrowed.architect = narrowedClaimView(kept.architect, servedIssue?.architect);
       }
       if (isJsonObject(kept.workers)) {
+        const servedWorkers = isJsonObject(servedIssue?.workers) ? servedIssue.workers : {};
         narrowed.workers = Object.fromEntries(
-          Object.entries(kept.workers).map(([role, worker]) => [
-            role,
-            isJsonObject(worker) && worker.claim !== undefined
-              ? { ...worker, claim: narrowedClaimView(worker.claim) }
-              : worker,
-          ])
+          Object.entries(kept.workers).map(([role, worker]) => {
+            const servedWorker = servedWorkers[role];
+            return [
+              role,
+              isJsonObject(worker) && worker.claim !== undefined
+                ? {
+                    ...worker,
+                    claim: narrowedClaimView(
+                      worker.claim,
+                      isJsonObject(servedWorker) ? servedWorker.claim : undefined
+                    ),
+                  }
+                : worker,
+            ];
+          })
         );
       }
       return [key, narrowed];
@@ -5118,7 +5161,8 @@ test("state carrying an operator's claim on an issue no workflow records is pars
   const spawned = state.issues["AC91849371-900"];
   expect(spawned?.phase).toBe("unrecorded");
   expect(spawned?.status).toBe("unrecorded");
-  expect(spawned?.architect?.state).toBe("idle");
+  expect(spawned?.architect?.state).toBe("running");
+  expect(spawned?.architect?.inTurn).toBeFalse();
 });
 
 // The locator is the runtime's nested shape. No plugin code reads a locator's members, so the
@@ -5152,9 +5196,38 @@ test("a locator keeps the runtime's nested shape and drops what is not in it", (
 
 test("a claim state is one the supervisor has", () => {
   const mutated = fixture("operator-claim.json") as Record<string, unknown>;
-  mutated.state = "running";
+  mutated.state = "in a turn";
 
   expect(LegionOperatorClaimResponse.safeParse(mutated).success).toBeFalse();
+});
+
+// From the daemon API's claim-words entry each claim view serves one of the four claim words and
+// `inTurn` beside it; an operator's claim always carries `inTurn`, and a claim view may leave it
+// out, as a daemon serves a reader below the entry.
+test("a claim carries one of the claim words and whether it is in a turn", () => {
+  for (const word of ["queued", "starting", "running", "failed to start"]) {
+    const operator = { ...fixtureBody("operator-claim.json"), state: word, inTurn: false };
+    expect(LegionOperatorClaimResponse.safeParse(operator).error?.issues ?? [], word).toEqual([]);
+  }
+  const { inTurn: _inTurn, ...withoutInTurn } = fixtureBody("operator-claim.json");
+  expect(LegionOperatorClaimResponse.safeParse(withoutInTurn).success).toBeFalse();
+  expect(
+    LegionOperatorClaimResponse.safeParse({ ...fixtureBody("operator-claim.json"), inTurn: "yes" })
+      .success
+  ).toBeFalse();
+
+  const state = fixture("state.json") as {
+    issues: Record<string, { architect?: Record<string, unknown> }>;
+  };
+  const architect = state.issues["LEGION-208"]?.architect;
+  if (architect === undefined) {
+    throw new Error("state fixture lacks LEGION-208's architect");
+  }
+  expect(architect.inTurn).toBeBoolean();
+  delete architect.inTurn;
+  expect(LegionStateResponse.safeParse(state).error?.issues ?? []).toEqual([]);
+  architect.inTurn = 1;
+  expect(LegionStateResponse.safeParse(state).success).toBeFalse();
 });
 
 test("a register response without its secret is refused", () => {
@@ -5378,6 +5451,26 @@ test("a state change carries the step role and a claim of a role the deployment 
       changeMessage({ field: "claim", role: "controller", old: null, new: "working" })
     ).success
   ).toBeFalse();
+});
+
+// From the claim-words entry the lane serves a claim change as the claim's word and an `inTurn`
+// change as whether the claim is in a turn, each naming the claim's role and only where it moved,
+// so a write that moved neither (a claim from ready to idle) is a change event of no field, which
+// keeps its sequence. A word is no `inTurn` value and a boolean no claim value.
+test("a state change carries a claim's word and whether it is in a turn, and may name no field", () => {
+  const parses = (change: Record<string, unknown>) =>
+    legionStateMessage.safeParse(changeMessage(change)).success;
+  expect(parses({ field: "claim", role: "implementer", old: "starting", new: "running" })).toBeTrue();
+  expect(parses({ field: "claim", role: "implementer", old: "running", new: "failed to start" })).toBeTrue();
+  expect(parses({ field: "inTurn", role: "implementer", old: false, new: true })).toBeTrue();
+  expect(parses({ field: "inTurn", role: "checker", old: null, new: false })).toBeTrue();
+  expect(parses({ field: "inTurn", old: true, new: false })).toBeFalse();
+  expect(parses({ field: "inTurn", role: "implementer", old: false, new: "running" })).toBeFalse();
+  expect(parses({ field: "claim", role: "implementer", old: null, new: true })).toBeFalse();
+
+  const none = { ...stateMessage(), seq: 41, events: [{ seq: 41, kind: "change", issue: "INFRA-12", changes: [] }] };
+  expect(legionStateMessage.safeParse(none).error?.issues ?? []).toEqual([]);
+  expect<unknown>(legionStateMessage.parse(none)).toEqual(none);
 });
 
 // A reader applies a message whose `firstSeq` follows the sequence it holds and reads a later one

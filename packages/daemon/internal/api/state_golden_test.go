@@ -265,7 +265,67 @@ func composedFixture(t *testing.T, path string) State {
 			line.LegacyRootRank = line.OwnRank
 		}
 	}
+	withFixtureStoredStates(t, path, state)
 	return state
+}
+
+// fixtureStoredStates is the state each claim of the composed state fixtures is stored in, by
+// `<issue> <role>` (`architect` for an issue's architect): what internal/daemon's seeds store
+// (state_fixtures_test.go). A fixture carries each claim's word and its inTurn, from which the
+// stored state cannot always be read back (`running` that is not in a turn is ready or idle), and
+// this package's tests serve the fixtures to callers below the claim-words entry, who are served
+// the stored state (withStoredClaimStates). The daemon's own view keeps that state beside the word
+// (ClaimViewOf); a fixture read back from its file has lost it, so this table gives it back.
+var fixtureStoredStates = map[string]supervise.ClaimState{
+	"LEGION-207 implementer":   supervise.StateWorking,
+	"LEGION-208 architect":     supervise.StateReady,
+	"LEGION-208 implementer":   supervise.StateWorking,
+	"LEGION-208 planner":       supervise.StateQueued,
+	"LEGION-210 implementer":   supervise.StateFailed,
+	"LEGION-211 implementer":   supervise.StateQueued,
+	"LEGION-212 tester":        supervise.StateQueued,
+	"LEGION-218 architect":     supervise.StateQueued,
+	"LEGION-218 implementer":   supervise.StateIdle,
+	"LEGION-218 reviewer":      supervise.StateIdle,
+	"LEGION-219 architect":     supervise.StateQueued,
+	"LEGION-219 implementer":   supervise.StateRegistered,
+	"LEGION-219 reviewer":      supervise.StateIdle,
+	"LEGION-220 architect":     supervise.StateFailed,
+	"LEGION-220 implementer":   supervise.StateWorking,
+	"LEGION-241 checker":       supervise.StateFailed,
+	"AC91849371-900 architect": supervise.StateIdle,
+}
+
+// withFixtureStoredStates gives each claim view of state, the composed fixture at path, the state
+// its claim is stored in (fixtureStoredStates). It fails on a claim the table names no state for,
+// and on one whose stored state is not what the fixture carries: its word and its inTurn are not
+// that state's (ClaimWordOf, InTurn), or, in a fixture of the release before the claim-words
+// entry, the state itself is another.
+func withFixtureStoredStates(t *testing.T, path string, state State) {
+	t.Helper()
+	stored := func(at string, view ClaimView) ClaimView {
+		t.Helper()
+		held, named := fixtureStoredStates[at]
+		switch {
+		case !named:
+			t.Fatalf("%s carries the claim view of %s, and fixtureStoredStates names no state it is stored in", path, at)
+		case view.State != string(ClaimWordOf(held)) && view.State != string(held),
+			view.InTurn != nil && *view.InTurn != InTurn(held):
+			t.Fatalf("%s serves %s as %q, inTurn %v, which a claim fixtureStoredStates says is stored %s is not", path, at, view.State, view.InTurn, held)
+		}
+		view.stored = held
+		return view
+	}
+	for key, issue := range state.Issues {
+		if issue.Architect != nil {
+			issue.Architect = new(stored(key+" architect", *issue.Architect))
+		}
+		for role, worker := range issue.Workers {
+			worker.Claim = stored(key+" "+string(role), worker.Claim)
+			issue.Workers[role] = worker
+		}
+		state.Issues[key] = issue
+	}
 }
 
 // keepNullPriorities puts back each `priority` the file at path writes as null, on an issue and on
@@ -653,7 +713,8 @@ func TestErrorResponseGolden(t *testing.T) {
 	golden(t, "error.json", claim.SameAgentRefusal)
 }
 
-// operatorClaim carries every optional an operator's view of a claim has.
+// operatorClaim carries every optional an operator's view of a claim has. Its claim is in a turn,
+// as its step says (a call whose end the daemon has not received), so it reads running, in a turn.
 func operatorClaim() OperatorClaim {
 	delivered := time.Date(2026, 9, 22, 9, 31, 4, 0, time.UTC)
 	lastSendFailure := time.Date(2026, 9, 22, 9, 31, 2, 0, time.UTC)
@@ -663,7 +724,8 @@ func operatorClaim() OperatorClaim {
 		Issue:       "LEGION-209",
 		Role:        claim.RoleImplementer,
 		Generation:  2,
-		State:       "working",
+		State:       string(ClaimRunning),
+		InTurn:      true,
 		Session:     "ses_implementer_209",
 		SessionFile: "/srv/legion/state/home/.omp/agent/sessions/ses_implementer_209.jsonl",
 		Locator: &runtime.Locator{
@@ -730,7 +792,7 @@ func TestFailedOperatorClaimGolden(t *testing.T) {
 		Issue:           "LEGION-208",
 		Role:            claim.RoleArchitect,
 		Generation:      4,
-		State:           "failed",
+		State:           string(ClaimFailedToStart),
 		Session:         "ses_architect",
 		SessionFile:     "/sessions/ses_architect.jsonl",
 		Budgets:         BudgetsView{LaunchFailures: 3},
@@ -759,7 +821,7 @@ func TestOperatorClaimsGolden(t *testing.T) {
 			Issue:      "LEGION-208",
 			Role:       claim.RoleArchitect,
 			Generation: 0,
-			State:      "queued",
+			State:      string(ClaimQueued),
 		},
 		operatorClaim(),
 		{
@@ -768,7 +830,7 @@ func TestOperatorClaimsGolden(t *testing.T) {
 			Issue:          "LEGION-211",
 			Role:           claim.RoleTester,
 			Generation:     3,
-			State:          "launching",
+			State:          string(ClaimStarting),
 			Budgets:        BudgetsView{LaunchFailures: 2},
 			LeakCheckCause: "the shared public leak check could not be installed: the pod's launcher did not answer the install of leak-check-v3 within 2m0s",
 		},
@@ -787,7 +849,7 @@ func TestOperatorClaimsPageGolden(t *testing.T) {
 			Issue:      "LEGION-208",
 			Role:       claim.RoleArchitect,
 			Generation: 0,
-			State:      "queued",
+			State:      string(ClaimQueued),
 		},
 		operatorClaim(),
 	}, Next: string(operatorClaim().Token)})
@@ -820,11 +882,11 @@ func TestTask310RouteGoldens(t *testing.T) {
 	})
 	golden(t, "fresh-session.json", FreshSessionResponse{})
 	golden(t, "compact.json", CompactResponse{Reason: "Nothing to hand off (already compacted)"})
-	golden(t, "agent-stop.json", AgentActionResponse{State: string(supervise.StateQueued)})
+	golden(t, "agent-stop.json", AgentActionResponse{State: string(ClaimQueued)})
 	// The controller's retry of a failed tester whose phase's start waits for its issue's slot
-	// (dispatch://INFRA-5649 R1): the claim stays failed, and the sentence names the wait.
+	// (dispatch://INFRA-5649 R1): the claim stays failed to start, and the sentence names the wait.
 	golden(t, "agent-retry.json", AgentActionResponse{
-		State:             string(supervise.StateFailed),
+		State:             string(ClaimFailedToStart),
 		PhaseNotRestarted: "legion-legion-legion-209-tester stays failed, and the start of its phase testing waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state",
 	})
 	golden(t, "gate-register.json", GateRegisterResponse{})
