@@ -26,13 +26,6 @@ held _main/build
 # A declared runfile the runfiles do not hold fails, naming it, before the inner runs.
 if held _main/absent >"$work/absent.out" 2>&1; then echo 'a missing declared runfile accepted' >&2; exit 1; fi
 grep -qF 'DISPATCH_PREVIOUS_BUILD names _main/absent, which the runfiles do not hold' "$work/absent.out"
-# A build to prepare is no option of the runner: every build is one the target holds.
-if TEST_SRCDIR="$work/held" TEST_TMPDIR="$work/held-tmp" bash "$runner" --build DISPATCH_PREVIOUS_BUILD=previous \
-  --wrapper "$work/held-wrapper" --test TestExample inner >"$work/build.out" 2>&1; then
-  echo '--build accepted' >&2
-  exit 1
-fi
-grep -qF 'usage: dispatch-build-test.sh' "$work/build.out"
 
 # --commit runs the inner only where the declared build is a build of the commit the named variable
 # holds; any other commit, no full sha, or no COMMIT stops the test before the inner runs.

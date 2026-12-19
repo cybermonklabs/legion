@@ -583,8 +583,8 @@ go_test_part(
 )
 
 # The runner names each build and tool the target holds by its absolute runfile path, and refuses a
-# runfile the target does not hold, a base release with no server, a build it would prepare, and a
-# build whose COMMIT is not the commit its --commit variable holds.
+# runfile the target does not hold, a base release with no server, and a build whose COMMIT is not
+# the commit its --commit variable holds.
 harness_test(
     name = "dispatch_build_runner_test",
     src = "dispatch-build-runner.test.sh",

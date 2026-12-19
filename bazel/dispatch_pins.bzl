@@ -56,12 +56,12 @@ def _dispatch_build_pins_impl(rctx):
         fail("%s pins NEWEST_RELEASE_COMMIT, which no pin holds: a CI leg passes it in %s" % (path, NEWEST_RELEASE_VARIABLE))
     pins["NEWEST_RELEASE_COMMIT"] = newest_release(pins, rctx.getenv(NEWEST_RELEASE_VARIABLE))
     rctx.file("BUILD.bazel", "")
-    rctx.file("pins.bzl", "\"\"\"The values of %s (bazel/dispatch_pins.bzl).\"\"\"\n\nPINS = %s\n" % (path, json.encode_indent(pins, indent = "    ")))
+    rctx.file("pins.bzl", "\"\"\"The values of %s, and NEWEST_RELEASE_COMMIT (bazel/dispatch_pins.bzl).\"\"\"\n\nPINS = %s\n" % (path, json.encode_indent(pins, indent = "    ")))
 
 dispatch_build_pins = repository_rule(
     implementation = _dispatch_build_pins_impl,
     attrs = {
         "pins": attr.label(allow_single_file = True, mandatory = True, doc = "The pins file: //packages/envoy/scripts:dispatch-build-pins.txt."),
     },
-    doc = "pins.bzl, whose PINS holds each NAME=value line of the pins file.",
+    doc = "pins.bzl, whose PINS holds each NAME=value line of the pins file and NEWEST_RELEASE_COMMIT.",
 )

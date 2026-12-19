@@ -48,9 +48,10 @@ on:
         required: false
       two-builds-previous:
         description: >-
-          A commit or tag in this ref's history: run the release comparison (the tests tagged
-          release-comparison) with it as the previous build. release-envoy-listener.yaml names the
-          release before each one it tags. Not on main, and not beside job.
+          A release of main in this ref's history, as a commit or tag: run the release comparison
+          (the tests tagged release-comparison) with it as the previous build.
+          release-envoy-listener.yaml names the release before each one it tags. Not on main, and
+          not beside job.
         type: string
         required: false
       # The merge bot's two inputs (seven inputs in all, of GitHub's 25). merge-bot-staging true,

@@ -504,7 +504,7 @@ new_case() {
     STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_SHALLOW STUB_BASE_MISSING STUB_ANCESTOR_EXIT CI_LEG_FRESH \
     STUB_TEST_WORK_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
-    BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_OMP_REPO STUB_DISPATCH_MODE STUB_NEWEST_RELEASE STUB_DMESG STUB_DMESG_EXIT \
+    BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_OMP_REPO STUB_DISPATCH_MODE STUB_NEWEST_RELEASE TWO_BUILDS_PREVIOUS STUB_DMESG STUB_DMESG_EXIT \
     STUB_ORDINARY_STALL STUB_CANCEL_SECONDS STUB_END_AT_SECOND CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by
   event=pull_request
   ref=refs/pull/7/merge
@@ -2151,6 +2151,8 @@ check "writes the repository variable for the service step" \
   "$(is "$(cat "$temp/runtime.bazelrc.d/newest-release.bazelrc")" "test:ci --repo_env=DISPATCH_NEWEST_RELEASE_COMMIT=$newest_sha")"
 check "records the variable with the test it is for" \
   "$(is "$(cat "$temp/leg/newest-release")" "DISPATCH_NEWEST_RELEASE_COMMIT=$newest_sha $newest_test")"
+check "asks git whether the release is in main's history at the change base" \
+  "$(is "$(grep '^merge-base' <<<"$git_calls")" "merge-base --is-ancestor $newest_sha refs/remotes/origin/main")"
 leg service test-x86_64 1
 check "the service step exits 0" "$(is "$status" 0)"
 check "the frozen runtime.bazelrc passes the commit in --repo_env" \
@@ -2189,6 +2191,16 @@ leg prepare test-x86_64 1
 check "exits 1" "$(is "$status" 1)"
 check "names the answer and the test" \
   "$(contains "$err" "dispatch-build-prepare.sh resolve previous printed \"legion-envoy-v40.22.0\", not the full sha of a commit, for $newest_test")"
+check "writes no option and no record" \
+  "$(is "$(test -e "$temp/runtime.bazelrc.d/newest-release.bazelrc" && echo option) $(test -e "$temp/leg/newest-release" && echo record)" " ")"
+
+new_case "a release outside the history of the change base fails prepare by name, naming the dispatch's input"
+select_leg test-x86_64 1 "[\"$newest_test\"]" '[]' '.legs["test-x86_64"]["1"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all STUB_NEWEST_RELEASE=$newest_sha STUB_ANCESTOR_EXIT=1 TWO_BUILDS_PREVIOUS=legion-envoy-v40.7.0
+leg prepare test-x86_64 1
+check "exits 1" "$(is "$status" 1)"
+check "names the commit, the test and the input" \
+  "$(contains "$err" "the newest release $newest_sha is no commit of main in the history of the change base, so $newest_test cannot run beside it: two-builds-previous (TWO_BUILDS_PREVIOUS=legion-envoy-v40.7.0)")"
 check "writes no option and no record" \
   "$(is "$(test -e "$temp/runtime.bazelrc.d/newest-release.bazelrc" && echo option) $(test -e "$temp/leg/newest-release" && echo record)" " ")"
 
