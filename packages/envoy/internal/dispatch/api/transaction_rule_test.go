@@ -244,6 +244,62 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 	}
 }
 
+// A delete sent under an Idempotency-Key runs the keyed layer's step that marks the key committed
+// inside its transaction, just before its COMMIT (markRequestKeyCommitted, store.WithBeforeCommit).
+// The proxy passes that step's statement to Postgres and drops everything Postgres sends after it,
+// so the bound ends the transaction while the step waits for its answer, and the COMMIT is never
+// sent. The call answers 503 TRANSACTION_TIMEOUT, since nothing was written, not
+// TRANSACTION_OUTCOME_UNKNOWN; once Postgres has ended the call's backend the document's rows are
+// as they were, and the delete sent again under the same key removes the document.
+func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.T) {
+	// Not parallel: it holds the answer to a wall-clock bound, serverTransactionBound plus half a
+	// second, which the package's parallel tests can make a loaded machine miss.
+	limit := serverTransactionBound + 500*time.Millisecond
+	const key = "keyed-delete"
+	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
+	issue := createInteractionIssue(t, handler, "BOUND", "A keyed delete whose commit step the bound ends", "# Spec\n")
+	document := emptyDocument(t, handler, issue.Key, "Draft notes")
+	before := readTransactionRuleRows(t, database, issue.Key, document.ID)
+
+	proxy := newPostgresProxy(t, deps)
+	callHandler, callPID := proxiedConnectionHandler(t, deps, proxy)
+	proxy.dropAnswersFromStatementOf(callPID, "update request_keys set committed_at")
+	started := time.Now()
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- keyedRequest(t, callHandler, http.MethodDelete, "/api/v2/artifacts/"+document.ID, nil, "alice", key)
+	}()
+	response := answerWithin(t, "a keyed delete whose commit step's answer the proxy drops", started, limit, answered)
+	select {
+	case <-proxy.statementAnswerDropped:
+	default:
+		t.Fatalf("the keyed delete answered status=%d body=%s, and the proxy dropped the answer to no commit step of its backend %d, so the case proves nothing",
+			response.Code, response.Body.String(), callPID)
+	}
+	if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "TRANSACTION_TIMEOUT" {
+		t.Fatalf("a keyed delete the bound stopped in its commit step, before its COMMIT: status=%d body=%s, want 503 TRANSACTION_TIMEOUT: "+
+			"nothing was written", response.Code, response.Body.String())
+	}
+	requireBackendGoneBy(t, database, callPID, started.Add(limit))
+	if after := readTransactionRuleRows(t, database, issue.Key, document.ID); after != before {
+		t.Fatalf("a keyed delete that answered 503 TRANSACTION_TIMEOUT changed the document's rows from %+v to %+v", before, after)
+	}
+
+	again := keyedRequest(t, handler, http.MethodDelete, "/api/v2/artifacts/"+document.ID, nil, "alice", key)
+	if again.Code != http.StatusNoContent {
+		t.Fatalf("the keyed delete sent again under the same key after 503 TRANSACTION_TIMEOUT: status=%d body=%s, want 204",
+			again.Code, again.Body.String())
+	}
+	removed := before
+	removed.Artifacts, removed.Updates = 0, 0
+	removed.Events++
+	removed.Removals++
+	if after := readTransactionRuleRows(t, database, issue.Key, document.ID); after != removed {
+		t.Fatalf("the keyed delete and its second send left the document's rows %+v, from %+v: want one change and one event, %+v",
+			after, before, removed)
+	}
+}
+
 // lateLockWaitStart is how far into the bound the late-lock-wait case lets the issue's owner lock
 // go, so that the call's wait for the document's room lock starts there.
 const lateLockWaitStart = 3 * time.Second
@@ -323,13 +379,14 @@ const (
 )
 
 // postgresProxy is a TCP proxy between a test's pool and Postgres. It passes every message both
-// ways, with two faults of a network a test cannot otherwise make: it refuses every cancel request
+// ways, with the faults of a network a test cannot otherwise make: it refuses every cancel request
 // (the separate connection pgx opens to stop a statement when its context ends), so only Postgres's
-// own limits end a statement on the server; and, armed for a backend (dropNextCommitAnswerOf), it
+// own limits end a statement on the server; armed for a backend (dropNextCommitAnswerOf), it
 // passes that backend's next COMMIT to Postgres and drops everything Postgres sends on that
-// connection after it, as a link that loses the answer would. It reads each connection's backend
-// from the key data Postgres sends at its start, so the fault reaches the call's backend and no
-// other connection of the store.
+// connection after it, as a link that loses the answer would; and armed for a backend and a text
+// (dropAnswersFromStatementOf), it does the same from that backend's next statement holding the
+// text. It reads each connection's backend from the key data Postgres sends at its start, so a
+// fault reaches the call's backend and no other connection of the store.
 type postgresProxy struct {
 	listener         net.Listener
 	network, address string
@@ -338,9 +395,16 @@ type postgresProxy struct {
 	// commitAnswerDropped is closed once an armed COMMIT has gone to Postgres with its answer to be
 	// dropped.
 	commitAnswerDropped chan struct{}
-	mu                  sync.Mutex
-	open                []net.Conn
-	served              sync.WaitGroup
+	// statementArmed is the backend whose next statement holding statementText has everything after
+	// it dropped, 0 for none; statementText is set before statementArmed and read only once it
+	// names the backend. statementAnswerDropped is closed once such a statement has gone to
+	// Postgres.
+	statementArmed         atomic.Uint32
+	statementText          []byte
+	statementAnswerDropped chan struct{}
+	mu                     sync.Mutex
+	open                   []net.Conn
+	served                 sync.WaitGroup
 }
 
 // newPostgresProxy listens on a loopback port of its own and passes each connection to the
@@ -352,7 +416,7 @@ func newPostgresProxy(t *testing.T, deps Deps) *postgresProxy {
 	if err != nil {
 		t.Fatalf("listen for the proxy to Postgres: %v", err)
 	}
-	proxy := &postgresProxy{listener: listener, commitAnswerDropped: make(chan struct{})}
+	proxy := &postgresProxy{listener: listener, commitAnswerDropped: make(chan struct{}), statementAnswerDropped: make(chan struct{})}
 	proxy.network, proxy.address = pgconn.NetworkAddress(config.Host, config.Port)
 	proxy.served.Go(proxy.accept)
 	testcleanup.Add(t, func() {
@@ -376,6 +440,14 @@ func (p *postgresProxy) dial(ctx context.Context, _, _ string) (net.Conn, error)
 
 // dropNextCommitAnswerOf arms the proxy for the backend pid.
 func (p *postgresProxy) dropNextCommitAnswerOf(pid uint32) { p.armed.Store(pid) }
+
+// dropAnswersFromStatementOf arms the proxy for the backend pid and text: the backend's next
+// statement whose SQL holds text, sent as a simple query or parsed as an extended one, goes to
+// Postgres, and everything Postgres sends on that connection after it is dropped.
+func (p *postgresProxy) dropAnswersFromStatementOf(pid uint32, text string) {
+	p.statementText = []byte(text)
+	p.statementArmed.Store(pid)
+}
 
 func (p *postgresProxy) accept() {
 	for {
@@ -427,11 +499,17 @@ func (p *postgresProxy) serve(client net.Conn) {
 		if err != nil {
 			return
 		}
+		backend := pid.Load()
 		if message[0] == 'Q' && isCommitQuery(message[5:]) {
-			if backend := pid.Load(); backend != 0 && p.armed.CompareAndSwap(backend, 0) {
+			if backend != 0 && p.armed.CompareAndSwap(backend, 0) {
 				dropping.Store(true)
 				close(p.commitAnswerDropped)
 			}
+		}
+		if (message[0] == 'Q' || message[0] == 'P') && backend != 0 && p.statementArmed.Load() == backend &&
+			bytes.Contains(message[5:], p.statementText) && p.statementArmed.CompareAndSwap(backend, 0) {
+			dropping.Store(true)
+			close(p.statementAnswerDropped)
 		}
 		if _, err := upstream.Write(message); err != nil {
 			return
@@ -512,10 +590,11 @@ func isCommitQuery(body []byte) bool {
 // ended it. TRANSACTION_TIMEOUT is a statement the bound stopped before its COMMIT: by the
 // context's deadline, by Postgres's own limits the bound set (query_canceled for statement_timeout,
 // lock_not_available for lock_timeout, and transaction_timeout's FATAL, 25P04, at a statement or
-// at the COMMIT), or a COMMIT the bound ended before it was sent. TRANSACTION_OUTCOME_UNKNOWN is a
-// COMMIT that was sent and whose answer the bound cut off (commitUnderBound). A deadline of
-// another's, a limit of a request with no bound, and an error of the request's own once the bound
-// has passed, keep the 500 every failed statement answers.
+// at the COMMIT), or a COMMIT the bound ended before it was sent, the end of a commit step that ran
+// before it (store.BeforeCommitError) among them. TRANSACTION_OUTCOME_UNKNOWN is a COMMIT that was
+// sent and whose answer the bound cut off (commitUnderBound). A deadline of another's, a limit of a
+// request with no bound, and an error of the request's own once the bound has passed, keep the 500
+// every failed statement answers.
 func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T) {
 	t.Parallel()
 	past := time.Now().Add(-time.Second)
@@ -548,6 +627,9 @@ func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T
 		{"a COMMIT whose answer the bound cut off", bound, commit(bound, fmt.Errorf("commit: %w", context.DeadlineExceeded)),
 			http.StatusServiceUnavailable, "TRANSACTION_OUTCOME_UNKNOWN"},
 		{"a COMMIT the bound ended before it was sent", bound, commit(bound, unsentStatement{context.DeadlineExceeded}),
+			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
+		{"a commit step the bound ended before the COMMIT was sent", bound,
+			commit(bound, &store.BeforeCommitError{Err: fmt.Errorf("mark an idempotency key committed: %w", context.DeadlineExceeded)}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
 		{"a COMMIT Postgres refused at its statement_timeout", underWay, commit(underWay, &pgconn.PgError{Code: "57014"}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
