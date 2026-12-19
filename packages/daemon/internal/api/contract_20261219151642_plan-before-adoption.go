@@ -21,8 +21,11 @@ package api
 // moves beneath a released member and a person's backlog leaves of a child: where its next todo,
 // from release_children or rerun_child, runs it again at a first step, its plan is taken at
 // generation 0 and that step runs it, where it answered `409 PLAN_REFUSED` ("started its work
-// before Legion took plans") or `409 TASK_DONE`. No request or answer shape changes, and no value
-// table widens.
+// before Legion took plans") or `409 TASK_DONE`. Each such plan is the first plan of that run, so
+// it keeps entry 20261218021824 (plan-task-work-kept): it is refused `409 PLAN_REFUSED` where it
+// leaves out a task with an earlier run's implementation work, of the plan that step would carry
+// without it, the owners of a released issue judged in the tree its release leaves. No request or
+// answer shape changes, and no value table widens.
 const planBeforeAdoptionContract = 20261219151642
 
 func init() {

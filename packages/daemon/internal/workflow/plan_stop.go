@@ -304,7 +304,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	}
 	switch {
 	case !target.walk.Stored && beforeItsWork(*issue):
-		waiting, err := e.ownersPlanForFirstStep(ctx, tx, *issue)
+		waiting, err := ownersPlanForFirstStep(ctx, tx, e.store, *issue)
 		if err != nil {
 			return intake.Result{}, err
 		}

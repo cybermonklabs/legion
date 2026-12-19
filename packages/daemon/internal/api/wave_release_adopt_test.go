@@ -834,7 +834,9 @@ func TestReleaseAdoptsAParkedTreesMemberWithTheRecordsBeneathIt(t *testing.T) {
 	a.statuses.documents = map[string]string{memberDoc: member}
 	a.statuses.approvals = map[string]dispatch.Approval{memberDoc: {State: "none", LatestVersion: 1}}
 	a.statuses.plans = map[string]dispatch.DocumentVersion{}
-	a.statuses.givePlan(memberDoc, 1, taskBlock("a", "implementer reviewer"))
+	// The member's default steps ran at generation 2 and never merged, so the plan keeps task
+	// default: a first plan that leaves out a task with an earlier run's work is refused.
+	a.statuses.givePlan(memberDoc, 1, taskBlock(plan.DefaultTask, "implementer reviewer"))
 	siblingBefore := a.record(sibling)
 
 	if recorder := registerPlan(a.harness, a.architect.grant(t), member, memberDoc, 1); recorder.Code != http.StatusOK {
@@ -905,8 +907,9 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 	lingered := time.Now().Add(-time.Hour)
 	a.recordIssue(record.Issue{Key: parked, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: parked,
 		Phase: phase.Done, Generation: 3, Status: "backlog", DispatchStatus: "backlog", HandedOver: true, Rank: "C", LastDispatchSeq: 1, LingerUntil: &lingered})
-	a.recordIssue(record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: member,
-		Parent: record.ParentOf(parked), Phase: phase.Planning, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 1})
+	memberIssue := record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: member,
+		Parent: record.ParentOf(parked), Phase: phase.Admitted, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 1}
+	a.recordIssue(memberIssue)
 	project, err := claim.ProjectToken(testDispatchProject)
 	if err != nil {
 		t.Fatal(err)
@@ -915,7 +918,8 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The member's own architect gave version 1 in the parked tree, and its planner ran it there.
+	// The member's own architect gave version 1 in the parked tree, and its planner ran it there:
+	// the plan is written before the member is seeded at planning, so task a is the one that ran.
 	if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		v := record.PlanVersion{Issue: member, Generation: 2, Version: 1, ArtifactID: memberDoc, Source: record.PlanSourceOwner,
 			GivenBy: own, GivenAt: time.Now().Add(-2 * time.Hour)}
@@ -924,18 +928,12 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 			{Issue: member, Generation: 2, Task: "a", Position: 1, Role: "planner", Type: "planning", Agent: claim.Agent(claim.RolePlanner)},
 			{Issue: member, Generation: 2, Task: "a", Position: 2, Role: "implementer", Type: "implementation", Agent: claim.Agent(claim.RoleImplementer)},
 		}
-		if err := a.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
-			return err
-		}
-		stored, err := a.records.Plan(ctx, tx, member, 2)
-		if err != nil {
-			return err
-		}
-		running, _ := stored.TaskOf("a")
-		return a.records.MoveTask(ctx, tx, running.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
+		return a.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps)
 	}); err != nil {
 		t.Fatalf("seed the plan the member's own architect gave in the parked tree: %v", err)
 	}
+	memberIssue.Phase = phase.Planning
+	a.recordIssue(memberIssue)
 	block := func(text string) dispatch.DocumentBlock {
 		return dispatch.DocumentBlock{ID: "a", Type: plan.TaskBlockType, Attributes: map[string]string{"steps": "planner implementer"}, Text: text}
 	}
@@ -1041,11 +1039,15 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 //   - A parked member whose generation 0 holds a version of another document that the parked
 //     tree's architect gave: that architect is an earlier owner in the releasing tree, so the
 //     version is set aside, and the first step runs the releasing architect's plan.
+//   - A parked member whose own architect gave task a, whose implementer step ran at generation 2
+//     and never merged: once the release moves the member, that architect owns it in the releasing
+//     tree, so the first step would carry task a. A plan of task b alone is refused PLAN_REFUSED
+//     naming task a's work and writes nothing; a plan that keeps task a is taken.
 //   - A parked member in retro holding a live slot binding: a plan waiting at generation 0 changes
 //     no task of the binding's generation, so the binding stands.
 func TestAPlanGivenBeforeAReleaseWaitsWhereTheReleaseRunsAFirstStep(t *testing.T) {
 	const parked, member = "LEGION-800", "LEGION-801"
-	const doc, otherDoc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d81", "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d82"
+	const doc, otherDoc, dropDoc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d81", "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d82", "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d86"
 	project, err := claim.ProjectToken(testDispatchProject)
 	if err != nil {
 		t.Fatal(err)
@@ -1140,11 +1142,22 @@ func TestAPlanGivenBeforeAReleaseWaitsWhereTheReleaseRunsAFirstStep(t *testing.T
 
 	t.Run("an earlier owner's version at generation 0 is set aside, and the first step runs the release's plan", func(t *testing.T) {
 		a := newAdoptionHarness(t, 2)
-		parkedTree(t, a, phase.Planning, 2, "in_progress", "in_progress")
+		parkedTree(t, a, phase.Admitted, 2, "in_progress", "in_progress")
 		parkedArchitect, err := claim.NewToken(project, parked, claim.RoleArchitect)
 		if err != nil {
 			t.Fatal(err)
 		}
+		own, err := claim.NewToken(project, member, claim.RoleArchitect)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The member's own architect gave task a at its generation, and its implementer ran it: the
+		// plan its first step would carry without the release's, since the member's own architect
+		// owns it in the releasing tree too.
+		putPlan(t, a, 2, otherDoc, own)
+		working := a.record(member)
+		working.Phase = phase.Implementing
+		a.recordIssue(working)
 		putPlan(t, a, 0, otherDoc, parkedArchitect)
 		if recorder := registerPlan(a.harness, a.architect.grant(t), member, doc, 2); recorder.Code != http.StatusOK {
 			t.Fatalf("register_plan of another document over the parked tree's architect's = %d %s, want it taken", recorder.Code, recorder.Body)
@@ -1153,6 +1166,33 @@ func TestAPlanGivenBeforeAReleaseWaitsWhereTheReleaseRunsAFirstStep(t *testing.T
 			t.Fatalf("release of %s = %d %s, want released", member, release.Code, release.Body)
 		}
 		runs(t, a, 4, doc, 2)
+	})
+
+	t.Run("a release's plan that leaves out the member's own task with work is refused", func(t *testing.T) {
+		a := newAdoptionHarness(t, 2)
+		parkedTree(t, a, phase.Admitted, 2, "in_progress", "in_progress")
+		own, err := claim.NewToken(project, member, claim.RoleArchitect)
+		if err != nil {
+			t.Fatal(err)
+		}
+		putPlan(t, a, 2, otherDoc, own)
+		working := a.record(member)
+		working.Phase = phase.Implementing
+		a.recordIssue(working)
+		a.statuses.documents[dropDoc] = member
+		a.statuses.approvals[dropDoc] = dispatch.Approval{State: "none", LatestVersion: 1}
+		a.statuses.givePlan(dropDoc, 1, taskBlock("b", "planner implementer"))
+		dropped := registerPlan(a.harness, a.architect.grant(t), member, dropDoc, 1)
+		if body := dropped.Body.String(); dropped.Code != http.StatusConflict || !strings.Contains(body, `"code":"PLAN_REFUSED"`) ||
+			!strings.Contains(body, "task a has implementation work") || !strings.Contains(body, "in generation 2") {
+			t.Fatalf("a release's plan without task a = %d %s, want 409 PLAN_REFUSED naming task a's work of generation 2", dropped.Code, body)
+		}
+		if waiting := a.planAt(member, 0); waiting != nil {
+			t.Fatalf("the refused plan wrote %+v at generation 0, want nothing", waiting.Version)
+		}
+		if kept := registerPlan(a.harness, a.architect.grant(t), member, doc, 2); kept.Code != http.StatusOK {
+			t.Fatalf("a release's plan that keeps task a = %d %s, want it taken", kept.Code, kept.Body)
+		}
 	})
 
 	t.Run("a plan waiting at generation 0 leaves the member's live slot binding", func(t *testing.T) {

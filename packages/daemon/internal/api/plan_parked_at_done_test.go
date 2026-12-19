@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -98,4 +99,59 @@ func TestAPlanGivenBeforeARecordParkedAtDoneRunsAgainIsItsFirstStep(t *testing.T
 			t.Fatalf("the refused plan wrote %+v at generation 0, want nothing", waiting.Version)
 		}
 	})
+}
+
+// A plan waiting at generation 0 for a recorded issue is the first plan of the run the issue's next
+// first step starts, so it keeps the rule a run's first plan keeps: it is refused PLAN_REFUSED
+// where it leaves out a task with implementation work an earlier run left, of the plan that step
+// would carry without it. Here LEGION-803's task a ran its implementer step at generation 2 and
+// never merged, and the record was then parked at done in the architect's own tree. A plan of task
+// b alone is refused, naming task a's work, and writes nothing at generation 0. The control is a
+// plan that keeps task a, which is taken there.
+func TestAPlanWaitingForAFirstStepKeepsAnEarlierRunsWork(t *testing.T) {
+	const key = "LEGION-803"
+	const keeps, drops = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d84", "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d85"
+	a := newAdoptionHarness(t, 2)
+	issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: adoptionTree, Project: testDispatchProject, Title: key,
+		Parent: record.ParentOf(adoptionTree), Phase: phase.Admitted, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 1}
+	a.recordIssue(issue)
+	// The plan is written before the issue is seeded at implementing, so task a is the task whose
+	// implementer step ran at generation 2.
+	if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		v := record.PlanVersion{Issue: key, Generation: 2, Version: 1, ArtifactID: keeps, Source: record.PlanSourceOwner,
+			GivenBy: a.architect.token, GivenAt: time.Now().Add(-2 * time.Hour)}
+		task := record.PlanTask{Issue: key, Generation: 2, Task: "a", PlanVersion: 1, BlockText: "Do the change.", State: record.TaskWaiting}
+		steps := []record.PlanStep{
+			{Issue: key, Generation: 2, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: claim.Agent(claim.RoleImplementer)},
+		}
+		return a.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps)
+	}); err != nil {
+		t.Fatalf("seed the plan of task a at generation 2: %v", err)
+	}
+	issue.Phase = phase.Implementing
+	a.recordIssue(issue)
+	issue.Phase, issue.Status, issue.DispatchStatus = phase.Done, "backlog", "backlog"
+	a.recordIssue(issue)
+	a.shows(key, "backlog", adoptionTree, 2, false)
+	a.statuses.documents = map[string]string{keeps: key, drops: key}
+	a.statuses.approvals = map[string]dispatch.Approval{keeps: {State: "none", LatestVersion: 2}, drops: {State: "none", LatestVersion: 1}}
+	a.statuses.plans = map[string]dispatch.DocumentVersion{}
+	a.statuses.givePlan(keeps, 1, taskBlock("a", "implementer"))
+	a.statuses.givePlan(keeps, 2, taskBlock("a", "planner implementer"))
+	a.statuses.givePlan(drops, 1, taskBlock("b", "planner implementer"))
+
+	recorder := registerPlan(a.harness, a.architect.grant(t), key, drops, 1)
+	if body := recorder.Body.String(); recorder.Code != http.StatusConflict || !strings.Contains(body, `"code":"PLAN_REFUSED"`) ||
+		!strings.Contains(body, "task a has implementation work") || !strings.Contains(body, "in generation 2") {
+		t.Fatalf("register_plan of a plan without task a = %d %s, want 409 PLAN_REFUSED naming task a's work of generation 2", recorder.Code, body)
+	}
+	if waiting := a.planAt(key, 0); waiting != nil {
+		t.Fatalf("the refused plan wrote %+v at generation 0, want nothing", waiting.Version)
+	}
+	if recorder := registerPlan(a.harness, a.architect.grant(t), key, keeps, 2); recorder.Code != http.StatusOK {
+		t.Fatalf("register_plan of a plan that keeps task a = %d %s, want it taken", recorder.Code, recorder.Body)
+	}
+	if waiting := a.planAt(key, 0); waiting == nil || waiting.Version.ArtifactID != keeps || waiting.Version.Version != 2 {
+		t.Fatalf("the plan at generation 0 = %+v, want version 2 of the plan that keeps task a", waiting)
+	}
 }

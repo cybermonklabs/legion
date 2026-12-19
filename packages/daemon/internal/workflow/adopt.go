@@ -168,6 +168,25 @@ func (e *Engine) Moving(ctx context.Context, tx pgx.Tx, member record.Issue) (mo
 	return subtreeOf(member, members), true, nil
 }
 
+// afterRelease reads the records as they will stand once a release moved moving into tree, for a
+// judgement of who owns an issue made before that release (firstRunOf): the members of tree it
+// answers hold moving too, so the architect of each record the release takes along, the released
+// issue's own among them, is an architect of tree (record.ArchitectOfTree), as it will be. It
+// answers every other read as the store it wraps does, and writes nothing of its own.
+type afterRelease struct {
+	record.Store
+	tree   string
+	moving []record.Issue
+}
+
+func (a afterRelease) TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]record.Issue, error) {
+	members, err := a.Store.TreeIssues(ctx, tx, tree)
+	if err != nil || tree != a.tree {
+		return members, err
+	}
+	return append(members, a.moving...), nil
+}
+
 // subtreeOf is member and every record of members beneath it by each record's own parent
 // (record.Issue.Parent), member first and each parent before its children. The tree's root stands
 // beneath no member, and a record already taken is not taken again, so a cycle of parents ends.

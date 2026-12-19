@@ -138,7 +138,7 @@ func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return e.tellNotTaken(ctx, tx, issue, group, append(earlier, owners...))
 	}
 	if stored == nil {
-		if stored, err = e.ownersPlanForFirstStep(ctx, tx, issue); err != nil {
+		if stored, err = ownersPlanForFirstStep(ctx, tx, e.store, issue); err != nil {
 			return err
 		}
 	}
@@ -146,13 +146,15 @@ func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issu
 }
 
 // ownersPlanForFirstStep reads the owner's fallback plan when issue's current generation holds
-// none. A next change takes no earlier generation's plan, since that plan describes the work that
-// merged, so without its own plan it takes the project's default steps.
-func (e *Engine) ownersPlanForFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.StoredPlan, error) {
+// none, judging its owners over owners (record.OwnersNewestPlan): the engine's store for the run's
+// own step, and for a plan given before a release the tree as that release leaves it (firstRunOf).
+// A next change takes no earlier generation's plan, since that plan describes the work that merged,
+// so without its own plan it takes the project's default steps.
+func ownersPlanForFirstStep(ctx context.Context, tx pgx.Tx, owners record.Store, issue record.Issue) (*record.StoredPlan, error) {
 	if record.OnNextChange(issue) {
 		return nil, nil
 	}
-	return record.OwnersNewestPlan(ctx, e.store, tx, issue)
+	return record.OwnersNewestPlan(ctx, owners, tx, issue)
 }
 
 // takeFirstPlan writes stored, the plan the first step of issue's run walks, at the run's
