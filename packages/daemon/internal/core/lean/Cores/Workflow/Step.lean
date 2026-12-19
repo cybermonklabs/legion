@@ -482,7 +482,7 @@ def reenterReview (st : Stepping) (ti : Nat) : Stepping :=
 /-- One whole pass of Go's `settleAttestations` (`attest.go`): the finish (`finishAttested`), then, over the tasks the
 finish left, each stale join rejoined, each wait for attestation whose work stands released and moved on (its merge's
 gate read on the way), rejoined where its work was rejected, or entered at its review again where its approval is not
-of its pull request's head. -/
+of its pull request's head, and each wait for attestation before a first join rejoined. -/
 def settlePass (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -507,6 +507,13 @@ def settlePass (st : Stepping) : Stepping := Id.run do
     -- A step's work stands once its row completed, or on a reviewer's own approval (doc.go): a row
     -- of any role not completed, or no row at all (the zero row `rowAt` answers), stands not yet.
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
+      -- A task that implements nothing and waits for attestation with no joined head waits before its first join (a
+      -- request for changes there sent an input back, `returnAttested`), so no report of its own stands: once its
+      -- inputs pass again (its join ready), it is rejoined (LEGION 2026-12-19 11:30:16Z, option (a), INFRA-6532;
+      -- the core's skip at `core/workflow/attest.go:1026-1027` on #10082's 6f689188, main's at
+      -- `workflow/attestation.go:712-716` on fe34fe7a).
+      if !implements t && t.joinedHead == "" then
+        st := rejoinAttester st ti
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
     -- An attester whose own evidence for an input it reads is stale rejoins rather than move on: only its attesting

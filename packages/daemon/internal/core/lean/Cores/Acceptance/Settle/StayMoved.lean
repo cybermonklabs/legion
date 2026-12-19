@@ -75,7 +75,8 @@ theorem notReadyOut_is_not_a_settle :
   have hlen : (finishedTasks notReadyCase.s).length = 2 := by decide +kernel
   have hL2 : ∀ k, k < 2 →
       ¬ (RejoinsIdle notReadyCase.s (notReadyCase.s.tasks.getD k default) ∨
-        RejoinsWaiting notReadyCase.s (notReadyCase.s.tasks.getD k default)) ∧
+        RejoinsWaiting notReadyCase.s (notReadyCase.s.tasks.getD k default) ∨
+        RejoinsUnjoined notReadyCase.s (notReadyCase.s.tasks.getD k default)) ∧
       ¬ SettleAttest.MovesOn notReadyCase.s (notReadyCase.s.tasks.getD k default) ∧
       ¬ ReentersReview notReadyCase.s (notReadyCase.s.tasks.getD k default) := by decide +kernel
   have hne : notReadyOut.s.tasks ≠ finishedTasks notReadyCase.s := by decide +kernel

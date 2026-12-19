@@ -6146,6 +6146,46 @@
       "name": "Workflow.Faults.MergePullIgnored.after_end_open_starts",
       "module": "Cores.Workflow.Faults.MergePullIgnored",
       "test": "TestLean_Faults_MergePullIgnored_after_end_open_starts"
+    },
+    {
+      "name": "Workflow.SettleAttest.unjoined_rejoins",
+      "module": "Cores.Workflow.SettleAttest",
+      "test": "TestLean_SettleAttest_unjoined_rejoins"
+    },
+    {
+      "name": "Workflow.FirstJoinRules.unjoined_in",
+      "module": "Cores.Workflow.FirstJoinRules",
+      "test": "TestLean_FirstJoinRules_unjoined_in"
+    },
+    {
+      "name": "Workflow.FirstJoinRules.fj_rejoins",
+      "module": "Cores.Workflow.FirstJoinRules",
+      "test": "TestLean_FirstJoinRules_fj_rejoins"
+    },
+    {
+      "name": "Workflow.FirstJoinRules.fj_settle_rejoins",
+      "module": "Cores.Workflow.FirstJoinRules",
+      "test": "TestLean_FirstJoinRules_fj_settle_rejoins"
+    },
+    {
+      "name": "Workflow.FirstJoinRules.joined_waits",
+      "module": "Cores.Workflow.FirstJoinRules",
+      "test": "TestLean_FirstJoinRules_joined_waits"
+    },
+    {
+      "name": "Workflow.FirstJoinRules.not_ready_waits",
+      "module": "Cores.Workflow.FirstJoinRules",
+      "test": "TestLean_FirstJoinRules_not_ready_waits"
+    },
+    {
+      "name": "Workflow.Faults.FirstJoinStalls.plant_fixed",
+      "module": "Cores.Workflow.Faults.FirstJoinStalls",
+      "test": "TestLean_Faults_FirstJoinStalls_plant_fixed"
+    },
+    {
+      "name": "Workflow.Faults.FirstJoinStalls.never_rejoined",
+      "module": "Cores.Workflow.Faults.FirstJoinStalls",
+      "test": "TestLean_Faults_FirstJoinStalls_never_rejoined"
     }
   ],
   "faults": [
@@ -8055,6 +8095,16 @@
       "test": "TestLean_Faults_MergePullIgnored_refutes",
       "valid": "Workflow.Faults.MergePullIgnored.control",
       "valid_test": "TestLean_Faults_MergePullIgnored_control"
+    },
+    {
+      "id": "first-join-stalls",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.FirstJoinStalls",
+      "refutes": "Workflow.FirstJoinRules.unjoined_in",
+      "witness": "Workflow.Faults.FirstJoinStalls.refutes",
+      "test": "TestLean_Faults_FirstJoinStalls_refutes",
+      "valid": "Workflow.Faults.FirstJoinStalls.control",
+      "valid_test": "TestLean_Faults_FirstJoinStalls_control"
     }
   ]
 }

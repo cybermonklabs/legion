@@ -193,6 +193,8 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
     return .yield st
   let row := rowAt st.s.rows t.id t.«at» step.role
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
+    if !implements t && t.joinedHead == "" then
+      return .yield (rejoinAttester st ti)
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
   if !implements t && !onMain t && (rejected || !joinedCurrent settled.tasks t || ownEvidenceStale settled t) then
@@ -289,6 +291,15 @@ def ReentersReview (s : State) (t : Task) : Prop :=
       (WorkRejected s t ∨ joinedCurrent s.tasks t = false ∨ ownEvidenceStale s t = true)) ∧
     ¬ ReviewLets s t
 
+/-- LEGION's ruling of 2026-12-19 11:30:16Z (option (a), INFRA-6532; ClassifyJoinWait's case (iii), ProgressProof's
+`fj_moves`): a task that implements nothing, running and waiting for attestation at a place of its line, its join
+ready, whose work does not stand, and with no joined head. It waits before its first join: a request for changes at
+that join sent an input back (`returnAttested`) before any join of its own, so it has no report a later settle could
+stand on and its step's start was the one held behind the join. Once its inputs pass again it is rejoined. -/
+def RejoinsUnjoined (s : State) (t : Task) : Prop :=
+  implements t = false ∧ t.joinedHead = "" ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧
+    (stepAt t t.«at»).2 = true ∧ ¬ WorkStandsDoc s t
+
 instance (s : State) (t : Task) : Decidable (JoinReady s t) := by unfold JoinReady; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStands s t) := by unfold WorkStands; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStandsDoc s t) := by unfold WorkStandsDoc; infer_instance
@@ -299,6 +310,7 @@ instance (s : State) (t : Task) : Decidable (WaitsSettled s t) := by unfold Wait
 instance (s : State) (t : Task) : Decidable (RejoinsWaiting s t) := by unfold RejoinsWaiting; infer_instance
 instance (s : State) (t : Task) : Decidable (MovesOn s t) := by unfold MovesOn; infer_instance
 instance (s : State) (t : Task) : Decidable (ReentersReview s t) := by unfold ReentersReview; infer_instance
+instance (s : State) (t : Task) : Decidable (RejoinsUnjoined s t) := by unfold RejoinsUnjoined; infer_instance
 
 /-- doc.go lines 654-656: `t` back at its first attesting place, running, its Pass and JoinAttempt raised, its join
 asked. -/

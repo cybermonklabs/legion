@@ -170,6 +170,8 @@ import Cores.Workflow.MergeOnMainRules
 import Cores.Workflow.Faults.MergeOnMainOwesMerger
 import Cores.Workflow.MergePullRules
 import Cores.Workflow.Faults.MergePullIgnored
+import Cores.Workflow.FirstJoinRules
+import Cores.Workflow.Faults.FirstJoinStalls
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

@@ -92,7 +92,7 @@ theorem pass_rejoins_stale (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup)
   refine hA.2.1 ?_ hok
   rcases hs with hp | hw
   · exact Or.inl ⟨hi, hmn, hjr, Or.inr ⟨hp, hst'⟩, Or.inl hp⟩
-  · exact Or.inr ⟨hi, hmn, hw, Or.inr (Or.inr hst')⟩
+  · exact Or.inr (Or.inl ⟨hi, hmn, hw, Or.inr (Or.inr hst')⟩)
 
 /-- The rerun of the done attesters rejoins every done attester `rerunsDone` takes (LEGION 2026-12-18 08:34Z, under
 guard (a) of 15:08Z), at its first attesting place, its join asked. -/

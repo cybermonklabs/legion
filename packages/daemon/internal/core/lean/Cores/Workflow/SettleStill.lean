@@ -773,9 +773,12 @@ def NoMove (x : Stepping) : Prop :=
     GateRead (x.s.tasks.getD k default) ∧ ¬ GateOpensAt (settleAt x k) k) ∧
   ∀ k, k < x.s.tasks.length → ¬ ReentersReview x.s (x.s.tasks.getD k default)
 
-/-- Task `j` of `x` rejoins by the rule, its first attesting place on its line. -/
+/-- Task `j` of `x` rejoins by the rule, its first attesting place on its line: a stale join, a wait at a step whose
+work stands that sends it back, or a wait for attestation before its first join (`RejoinsUnjoined`, LEGION
+2026-12-19 11:30:16Z). -/
 def RuleRejoins (x : Stepping) (j : Nat) : Prop :=
-  (RejoinsIdle x.s (x.s.tasks.getD j default) ∨ RejoinsWaiting x.s (x.s.tasks.getD j default)) ∧
+  (RejoinsIdle x.s (x.s.tasks.getD j default) ∨ RejoinsWaiting x.s (x.s.tasks.getD j default) ∨
+      RejoinsUnjoined x.s (x.s.tasks.getD j default)) ∧
     (stepAt (x.s.tasks.getD j default) (firstAttesting (x.s.tasks.getD j default))).2 = true
 
 instance (x : Stepping) (j : Nat) : Decidable (RuleRejoins x j) := by unfold RuleRejoins; infer_instance
@@ -819,24 +822,28 @@ def Claim (x : Stepping) (k : Nat) (c : Stepping) : Prop :=
   Finished c ∧ Keeps x.s c.s
 
 theorem rule_finish {x : Stepping} {k : Nat} (hk : k < x.s.tasks.length)
-    (hr : RejoinsIdle x.s (x.s.tasks.getD k default) ∨ RejoinsWaiting x.s (x.s.tasks.getD k default)) :
+    (hr : RejoinsIdle x.s (x.s.tasks.getD k default) ∨ RejoinsWaiting x.s (x.s.tasks.getD k default) ∨
+      RejoinsUnjoined x.s (x.s.tasks.getD k default)) :
     (finishAttested x).s.tasks.getD k default = x.s.tasks.getD k default := by
-  rcases hr with hr | hr
+  rcases hr with hr | hr | hr
   · rcases hr.2.2.2.1 with hc | ⟨-, hs⟩
     · exact finishAttested_keeps x hk hc
     · exact finishAttested_keeps_stale x hk hs
   · exact ((whole_finishAttested x).2 k).of_ne (by rw [hr.2.2.1.1]; decide)
+  · exact ((whole_finishAttested x).2 k).of_ne (by rw [hr.2.2.1]; decide)
 
 theorem moves_finish {x : Stepping} {k : Nat} (hm : SettleAttest.MovesOn x.s (x.s.tasks.getD k default)) :
     (finishAttested x).s.tasks.getD k default = x.s.tasks.getD k default :=
   ((whole_finishAttested x).2 k).of_ne (by rw [hm.1.1]; decide)
 
-theorem moves_not_rule {s : State} {t : Task} (hm : SettleAttest.MovesOn s t) : ¬ (RejoinsIdle s t ∨ RejoinsWaiting s t) := by
-  rintro (h | h)
+theorem moves_not_rule {s : State} {t : Task} (hm : SettleAttest.MovesOn s t) :
+    ¬ (RejoinsIdle s t ∨ RejoinsWaiting s t ∨ RejoinsUnjoined s t) := by
+  rintro (h | h | h)
   · rcases h.2.2.2.2 with hp | ⟨-, hw, -⟩
     · rw [hm.1.1] at hp; exact absurd hp (by decide)
     · rw [hm.1.2.1] at hw; exact absurd hw (by decide)
   · exact hm.2.1 ⟨h.1, h.2.1, h.2.2.2⟩
+  · exact h.2.2.2.2.2.2 hm.1.2.2.2.2
 
 /-- One step of a pass that moves no task keeps `Claim`; a held task's step is its ancestry read alone. -/
 theorem claim_step {x c c' : Stepping} {k : Nat} (hk : k < x.s.tasks.length) (hm : NoMove x)
@@ -857,7 +864,8 @@ theorem claim_step {x c c' : Stepping} {k : Nat} (hk : k < x.s.tasks.length) (hm
     · by_cases hlt : j < k
       · simp only [hlt, ↓reduceIte, Nat.lt_succ_of_lt hlt]
       · simp only [hlt, ↓reduceIte, show ¬ j < k + 1 by omega]
-  by_cases hr : RejoinsIdle x.s (x.s.tasks.getD k default) ∨ RejoinsWaiting x.s (x.s.tasks.getD k default)
+  by_cases hr : RejoinsIdle x.s (x.s.tasks.getD k default) ∨ RejoinsWaiting x.s (x.s.tasks.getD k default) ∨
+      RejoinsUnjoined x.s (x.s.tasks.getD k default)
   · have hFT := rule_finish hk hr
     have hnm : ¬ SettleAttest.MovesOn x.s (x.s.tasks.getD k default) := fun h => moves_not_rule h hr
     by_cases hok : (stepAt (x.s.tasks.getD k default) (firstAttesting (x.s.tasks.getD k default))).2 = true
@@ -865,14 +873,16 @@ theorem claim_step {x c c' : Stepping} {k : Nat} (hk : k < x.s.tasks.length) (hm
       subst hc'
       have hi : implements (c.s.tasks.getD k default) = false := by
         rw [hck, hFT]
-        rcases hr with hr | hr
+        rcases hr with hr | hr | hr
+        · exact hr.1
         · exact hr.1
         · exact hr.1
       have hd : isDone (c.s.tasks.getD k default) = false := by
         rw [hck, hFT]
-        rcases hr with hr | hr
+        rcases hr with hr | hr | hr
         · rcases hr.2.2.2.2 with hp | ⟨hp, -⟩ <;> (unfold isDone; rw [hp]; decide)
         · unfold isDone; rw [hr.2.2.1.1]; decide
+        · unfold isDone; rw [hr.2.2.1]; decide
       refine ⟨⟨by simp [rejoinedFrom, hlen], fun j hj => ?_, finished_rejoin hF hkc hi hd,
         hK.trans ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩, fun h => absurd h hnm⟩
       by_cases hjk : j = k
@@ -1045,13 +1055,21 @@ theorem reenters_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Ta
   · rw [hrow]
     exact hl h1 h2
 
-theorem no_rule_rejoined {s : State} {t : Task} (h : RejoinsIdle s (Rejoined t) ∨ RejoinsWaiting s (Rejoined t)) :
-    False := by
-  rcases h with h | h
+theorem unjoined_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task} (h : RejoinsUnjoined y.s t) :
+    RejoinsUnjoined x.s t := by
+  refine ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, ready_back hy h.2.2.2.2.1, h.2.2.2.2.2.1, fun hs => h.2.2.2.2.2.2 ?_⟩
+  unfold WorkStandsDoc at hs ⊢
+  rw [stepRow_back hy t]
+  exact hs
+
+theorem no_rule_rejoined {s : State} {t : Task}
+    (h : RejoinsIdle s (Rejoined t) ∨ RejoinsWaiting s (Rejoined t) ∨ RejoinsUnjoined s (Rejoined t)) : False := by
+  rcases h with h | h | h
   · rcases h.2.2.2.2 with hp | ⟨-, hw, -⟩
     · exact absurd (show TaskRunning = TaskPassed from hp) (by decide)
     · exact absurd (show WaitJoin = "" from hw) (by decide)
   · exact absurd (show WaitJoin = WaitAttestation from h.2.2.1.2.1) (by decide)
+  · exact absurd (show WaitJoin = WaitAttestation from h.2.2.2.1) (by decide)
 
 /-- **A pass that moves no task on leaves a state the next pass keeps.** Its finish changes nothing (the state is
 finished: `Finished`); its rule rejoins nothing (a task it would rejoin on the output, the pass rejoined, and a rejoined
@@ -1090,15 +1108,17 @@ theorem pass_after_still (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha
       rw [if_neg hnr] at hok
       rcases hTF with hTF | ⟨-, hTF⟩
       · rw [hTF] at hr hok
-        rcases hr with hr | hr
+        rcases hr with hr | hr | hr
         · exact hnr ⟨Or.inl (idle_back hQy hr), hok⟩
-        · exact hnr ⟨Or.inr (waiting_back hQy hr), hok⟩
+        · exact hnr ⟨Or.inr (Or.inl (waiting_back hQy hr)), hok⟩
+        · exact hnr ⟨Or.inr (Or.inr (unjoined_back hQy hr)), hok⟩
       · rw [hTF] at hr
-        rcases hr with hr | hr
+        rcases hr with hr | hr | hr
         · rcases hr.2.2.2.2 with hp | ⟨hp, -⟩
           · exact absurd (show TaskDone = TaskPassed from hp) (by decide)
           · exact absurd (show TaskDone = TaskRunning from hp) (by decide)
         · exact absurd (show TaskDone = TaskRunning from hr.2.2.1.1) (by decide)
+        · exact absurd (show TaskDone = TaskRunning from hr.2.2.1) (by decide)
   · have hU : y.s.tasks.getD k default = x.s.tasks.getD k default := by
       rw [hyk] at hmv ⊢
       unfold after at hmv ⊢

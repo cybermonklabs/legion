@@ -476,10 +476,12 @@ theorem still_clear (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha : x.
     have hFj : (finishAttested x).s.tasks.getD j default = x.s.tasks.getD j default :=
       (hW j).of_ne (by rw [hxj]; simp only [beq_iff_eq] at hvu; rw [hvu]; exact verifying_ne_passed)
     have hnr : ¬ RuleRejoins x j := fun hr => by
-      rcases hr.1 with h | h
+      rcases hr.1 with h | h | h
       · rcases h.2.2.2.2 with hp | ⟨hp, -⟩ <;> rw [hxj] at hp <;> simp only [beq_iff_eq] at hvu <;>
           rw [hvu] at hp <;> exact absurd hp (by decide)
       · have hp := h.2.2.1.1
+        rw [hxj] at hp; simp only [beq_iff_eq] at hvu; rw [hvu] at hp; exact absurd hp (by decide)
+      · have hp := h.2.2.1
         rw [hxj] at hp; simp only [beq_iff_eq] at hvu; rw [hvu] at hp; exact absurd hp (by decide)
     have hy : (settlePass x).s.tasks.getD j default = x.s.tasks[j] := by
       rw [hyj j hj]; unfold after; rw [if_neg hnr, hFj, hxj]

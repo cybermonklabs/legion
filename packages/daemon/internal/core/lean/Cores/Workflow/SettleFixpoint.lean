@@ -224,7 +224,7 @@ theorem pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup)
   have hlen : ∀ k, k ≤ n → (settleAt x k).effects.length ≤ x.effects.length := fun k hk => by
     rw [← hxe]; exact (hlen' k hk).le
   have hnorej : ∀ k, k < n → (RejoinsIdle x.s (x.s.tasks.getD k default) ∨
-      RejoinsWaiting x.s (x.s.tasks.getD k default)) →
+      RejoinsWaiting x.s (x.s.tasks.getD k default) ∨ RejoinsUnjoined x.s (x.s.tasks.getD k default)) →
       (stepAt (x.s.tasks.getD k default) (firstAttesting (x.s.tasks.getD k default))).2 = false := by
     intro k hk hr
     cases hok : (stepAt (x.s.tasks.getD k default) (firstAttesting (x.s.tasks.getD k default))).2
@@ -276,7 +276,8 @@ theorem pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup)
     have hs := hsteps k hk
     unfold SettleStep at hs
     dsimp only at hs
-    by_cases hr : RejoinsIdle x.s (x.s.tasks.getD k default) ∨ RejoinsWaiting x.s (x.s.tasks.getD k default)
+    by_cases hr : RejoinsIdle x.s (x.s.tasks.getD k default) ∨ RejoinsWaiting x.s (x.s.tasks.getD k default) ∨
+        RejoinsUnjoined x.s (x.s.tasks.getD k default)
     · exact Or.inl ((hs.1 hr).2 (hnorej k hk hr))
     · by_cases hmv : SettleAttest.MovesOn x.s (x.s.tasks.getD k default)
       · have hms := hs.2.1 hmv
