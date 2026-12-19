@@ -1,0 +1,74 @@
+# Never merged: the outage block of c-rebuild-outage alone, before any outage run (INFRA-8857, plan
+# v56, t-smoke's loop), on each runner class the listener builds on. The block is
+# .github/scratch/outage-block.sh, which this commit adds beside this file. A push to the branch
+# below runs it. On each runner it must show, from inside the block:
+#   - a refused connection to each host the listener's lock names;
+#   - the same from a container of the test Docker, which reaches no resolver outside its networks
+#     and so connects to an address resolved on the runner (curl --resolve);
+#   - a container of the test Docker reached through its published port;
+#   - a pull of the listener's base from the repository's ghcr.io copy that succeeds;
+# and then the job ends and reports from outside the block.
+name: Scratch outage block
+
+on:
+  push:
+    branches: [scratch/smoke-outage-block]
+
+permissions:
+  contents: read
+
+jobs:
+  block:
+    name: block (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      # The nginx copy of .github/ci-images.yaml: it serves on port 80 and holds curl.
+      PROBE_SOURCE: ghcr.io/cybermonklabs/legion/ci@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+      PROBE_IMAGE: legion-outage/probe:nginx
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The test Docker, and no remote-cache input: the job reads no secret.
+      - uses: ./.github/actions/setup-bazel
+        with:
+          test-docker: 'true'
+      - uses: ./.github/actions/install-crane
+      # Before the block: the test Docker cannot pull, so the job's own Docker pulls the probe's
+      # image and hands it over.
+      - name: Put the probe container's image in the test Docker
+        shell: bash
+        run: |
+          docker pull "$PROBE_SOURCE"
+          docker tag "$PROBE_SOURCE" "$PROBE_IMAGE"
+          docker image save "$PROBE_IMAGE" | docker --host "$LEGION_TEST_DOCKER_HOST" image load
+      - name: Pin the registry's addresses
+        run: bash .github/scratch/outage-block.sh pin
+      - name: Close the block
+        run: bash .github/scratch/outage-block.sh close
+      - name: Probe from inside the block
+        shell: bash
+        run: |
+          bash .github/scratch/outage-block.sh join $$
+          echo "this step's cgroup: $(cat /proc/self/cgroup)"
+          base=$(awk '/name = "base_debian_bookworm_slim"/ { found = 1 } found && /digest = / { gsub(/[",]/, "", $3); digest = $3 } found && /image = / { gsub(/[",]/, "", $3); print $3 "@" digest; exit }' MODULE.bazel)
+          mapfile -t hosts < <(bash .github/scratch/outage-block.sh lock-hosts)
+          echo "the hosts the listener's lock names: ${hosts[*]}"
+          failed=0
+          bash .github/scratch/outage-block.sh refused "${hosts[@]}" || failed=1
+          bash .github/scratch/outage-block.sh container-refused "${hosts[@]}" || failed=1
+          bash .github/scratch/outage-block.sh published || failed=1
+          bash .github/scratch/outage-block.sh pull "$base" || failed=1
+          exit "$failed"
+      - name: Report from outside the block
+        if: ${{ always() }}
+        run: |
+          echo "this step's cgroup: $(cat /proc/self/cgroup)"
+          echo "outage block: the job on ${{ matrix.runner }} reached its last step"
