@@ -7,9 +7,13 @@ import (
 	"strings"
 )
 
-// Input is one search hit as the search statement gives it to a reranker. Text is already the
-// first 600 characters of the hit's search text with each run of white space made one space, so a
-// reranker sends it as it is.
+// Input is one search hit as the search statement gives it to a reranker, in the form the
+// 2026-12-19 measurement of dispatch://INFRA-5540 sent. OwnerKey and OwnerTitle are the owning
+// issue's key and title, or, for a document of a project, the project's key and the document's
+// name. DocumentName is the name of the document the hit is or sits on, whatever its kind: a
+// comment or an ask on a document carries that document's name too. Text is already the first 600
+// characters of the hit's search text with each run of white space made one space and none at
+// either end, so a reranker sends it as it is.
 type Input struct {
 	Kind, OwnerKey, OwnerTitle, DocumentName, Text string
 }
@@ -30,7 +34,10 @@ func document(in Input) string {
 }
 
 // documentHead joins with " · " the parts of in that are not empty: its kind; its owner's key and
-// title, when it has an owner key; and its document's name, when it is a document.
+// title, when it has an owner key; and its document's name, whenever it has one. This is the head
+// the measurement built for every hit (its build_payload3.py), so an ask on an issue's spec reads
+// "ask · INFRA-435: <title> · spec.md", and a document of a project reads
+// "document · INFRA: <name> · <name>".
 func documentHead(in Input) string {
 	parts := make([]string, 0, 3)
 	if in.Kind != "" {
@@ -39,7 +46,7 @@ func documentHead(in Input) string {
 	if in.OwnerKey != "" {
 		parts = append(parts, in.OwnerKey+": "+in.OwnerTitle)
 	}
-	if in.Kind == "document" && in.DocumentName != "" {
+	if in.DocumentName != "" {
 		parts = append(parts, in.DocumentName)
 	}
 	return strings.Join(parts, " · ")

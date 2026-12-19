@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -19,6 +20,14 @@ import (
 // azureRerankRoute is Cohere's rerank route on an Azure AI Foundry resource, appended to the
 // resource's base URL. It takes no api-version query: the route answers without one.
 const azureRerankRoute = "/models/v1/rerank"
+
+// azureResponseBodyLimit bounds the answer the client reads. Fifty results of an index and a
+// score take a few kilobytes, so an answer this long is a fault of the endpoint, not an order.
+const azureResponseBodyLimit = 1 << 20
+
+// azureDrainLimit is how much of an answer the client reads past its JSON before it closes the
+// body, so the connection goes back to the pool for the next search.
+const azureDrainLimit = 64 << 10
 
 // AzureConfig configures an AzureClient.
 type AzureConfig struct {
@@ -49,8 +58,9 @@ type AzureClient struct {
 }
 
 // NewAzure checks cfg's shape and returns an AzureClient; it makes no call, so a model service
-// that is down at boot never refuses boot. It does not require https, so a test can point it at
-// a local http server.
+// that is down at boot never refuses boot. It does not require https, as embed.NewAzure does not:
+// the settings that build it for Dispatch refuse a plain-http endpoint, and a test points it at a
+// local http server.
 func NewAzure(cfg AzureConfig) (*AzureClient, error) {
 	endpoint, err := url.Parse(cfg.Endpoint)
 	if err != nil {
@@ -132,12 +142,20 @@ func (c *AzureClient) Rerank(ctx context.Context, query string, inputs []Input) 
 		// clean one.
 		return nil, fmt.Errorf("rerank: azure rerank: %w", redact.CauseAt(err, c.endpoint, c.url))
 	}
-	defer response.Body.Close()
+	defer func() {
+		// Read what is left of the answer, up to a bound, so the connection is reused.
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, azureDrainLimit))
+		response.Body.Close()
+	}()
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		return nil, fmt.Errorf("rerank: azure rerank: HTTP %s", response.Status)
 	}
+	limited := &io.LimitedReader{R: response.Body, N: azureResponseBodyLimit + 1}
 	var decoded azureRerankResponse
-	if err := json.NewDecoder(response.Body).Decode(&decoded); err != nil {
+	if err := json.NewDecoder(limited).Decode(&decoded); err != nil {
+		if limited.N <= 0 {
+			return nil, fmt.Errorf("rerank: azure answered more than %d bytes", azureResponseBodyLimit)
+		}
 		return nil, fmt.Errorf("rerank: azure decode response: %w", err)
 	}
 	return azureOrder(decoded, len(inputs))
@@ -145,7 +163,8 @@ func (c *AzureClient) Rerank(ctx context.Context, query string, inputs []Input) 
 
 // azureOrder makes the deployment's results, best first, a permutation of the n inputs: the
 // results' indexes in their order, then every index they left out, in input order. An answer with
-// no results, a result with no index, and an index outside the inputs or given twice are errors.
+// no results field, a result with no index, and an index outside the inputs or given twice are
+// errors; an empty results list keeps the input order.
 func azureOrder(decoded azureRerankResponse, n int) ([]int, error) {
 	if decoded.Results == nil {
 		return nil, errors.New("rerank: azure answered no results")
