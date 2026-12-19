@@ -555,6 +555,7 @@ filegroup(
 # with the declared tar, as the repository rule does.
 tool_harness_test(
     name = "bun_checkout_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "bun-checkout.test.sh",
     data = ["bun-checkout.sh"],
     tools = ["tar"],

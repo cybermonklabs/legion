@@ -28,6 +28,7 @@ go_library(
 
 go_test(
     name = "metrics_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 104.3 s
     srcs = [
         "ask_scope_test.go",
         "breakdown_test.go",

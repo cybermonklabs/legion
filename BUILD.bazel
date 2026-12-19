@@ -54,7 +54,7 @@ gazelle(
 # keep
 harness_test(
     name = "gazelle_test",
-    timeout = "moderate",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 35.1 s
     src = "//bazel:gazelle-diff.sh",
     args = ["$(rlocationpath :gazelle_diff)"],
     data = [
@@ -159,13 +159,24 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Biome's configuration: the root biome.json, and .gitignore, which its vcs.useIgnoreFile reads.
+# Biome's configuration: the root biome.json, the sleep rule's plugin that an override of it names
+# (Biome runs under no configuration whose plugin it cannot read), and .gitignore, which its
+# vcs.useIgnoreFile reads.
 filegroup(
     name = "biome_config",
     srcs = [
         ".gitignore",
         "biome.json",
+        ":biome_sleep_plugin",
     ],
+    visibility = ["//visibility:public"],
+)
+
+# The sleep rule's Biome plugin, which an override of the root biome.json names, and one of each
+# nested configuration that runs the rule (packages/claude-envoy's and packages/test-fixtures').
+filegroup(
+    name = "biome_sleep_plugin",
+    srcs = [".github/biome/no-test-sleep.grit"],
     visibility = ["//visibility:public"],
 )
 
@@ -757,6 +768,7 @@ filegroup(
         "//packages/daemon/internal/testfifo:all_files",
         "//packages/daemon/internal/testgolden:all_files",
         "//packages/daemon/internal/testkernel:all_files",
+        "//packages/daemon/internal/testlaunch:all_files",
         "//packages/daemon/internal/testlog:all_files",
         "//packages/daemon/internal/testnats:all_files",
         "//packages/daemon/internal/testnkeys:all_files",
@@ -819,6 +831,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch-seed:all_files",
         "//packages/envoy/cmd/dispatch/nextrelease:all_files",
         "//packages/envoy/cmd/github-native-cost:all_files",
+        "//packages/envoy/cmd/intake-receiver:all_files",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/cmd/mcp:all_files",
         "//packages/envoy/cmd/merge-bot-check:all_files",
@@ -863,6 +876,7 @@ filegroup(
         "//packages/envoy/infra/seed:all_files",
         "//packages/envoy/infra/topology:all_files",
         "//packages/envoy/internal/alonetest:all_files",
+        "//packages/envoy/internal/bodybudget:all_files",
         "//packages/envoy/internal/buildversion:all_files",
         "//packages/envoy/internal/bus:all_files",
         "//packages/envoy/internal/bus/bustest:all_files",
@@ -948,6 +962,8 @@ filegroup(
         "//packages/envoy/internal/cmdtest:all_files",
         "//packages/envoy/internal/config:all_files",
         "//packages/envoy/internal/contracts:all_files",
+        "//packages/envoy/internal/contracts/contractstest:all_files",
+        "//packages/envoy/internal/contracts/fixturetest:all_files",
         "//packages/envoy/internal/cputest:all_files",
         "//packages/envoy/internal/ctxlock:all_files",
         "//packages/envoy/internal/dedupe:all_files",
@@ -959,6 +975,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/agentstream/agentstreamtest:all_files",
         "//packages/envoy/internal/dispatch/answerswindow:all_files",
         "//packages/envoy/internal/dispatch/api:all_files",
+        "//packages/envoy/internal/dispatch/api/answertreetest:all_files",
         "//packages/envoy/internal/dispatch/api/apicode:all_files",
         "//packages/envoy/internal/dispatch/api/apitest:all_files",
         "//packages/envoy/internal/dispatch/architecture:all_files",
@@ -1084,6 +1101,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/store/cmd/connections:all_files",
         "//packages/envoy/internal/dispatch/store/commitfaulttest:all_files",
         "//packages/envoy/internal/dispatch/store/dpopreplay:all_files",
+        "//packages/envoy/internal/dispatch/store/graphmigrationtest:all_files",
         "//packages/envoy/internal/dispatch/store/peoplestore:all_files",
         "//packages/envoy/internal/dispatch/store/pgclienttest:all_files",
         "//packages/envoy/internal/dispatch/store/projectowners:all_files",
@@ -1119,9 +1137,16 @@ filegroup(
         "//packages/envoy/internal/holdrecord:all_files",
         "//packages/envoy/internal/holdrecord/holdrecordtest:all_files",
         "//packages/envoy/internal/id:all_files",
+        "//packages/envoy/internal/intake/bodies:all_files",
+        "//packages/envoy/internal/intake/delivery:all_files",
+        "//packages/envoy/internal/intake/importtest:all_files",
+        "//packages/envoy/internal/intake/intaketest:all_files",
+        "//packages/envoy/internal/intake/receiver:all_files",
+        "//packages/envoy/internal/intake/stores:all_files",
         "//packages/envoy/internal/integration:all_files",
         "//packages/envoy/internal/kvchunk:all_files",
         "//packages/envoy/internal/kvchunk/kvchunktest:all_files",
+        "//packages/envoy/internal/kvpublish:all_files",
         "//packages/envoy/internal/kvwatch:all_files",
         "//packages/envoy/internal/kvwatch/kvwatchtest:all_files",
         "//packages/envoy/internal/legionagents:all_files",
@@ -1211,6 +1236,7 @@ filegroup(
         "//packages/envoy/internal/routing:all_files",
         "//packages/envoy/internal/runnerlog:all_files",
         "//packages/envoy/internal/serverwait:all_files",
+        "//packages/envoy/internal/serviceboot:all_files",
         "//packages/envoy/internal/session:all_files",
         "//packages/envoy/internal/shapetest:all_files",
         "//packages/envoy/internal/shellword:all_files",
@@ -1248,6 +1274,7 @@ filegroup(
         "//packages/envoy/internal/wirecheck:all_files",
         "//packages/envoy/legiontasks:all_files",
         "//packages/envoy/listenerwire:all_files",
+        "//packages/envoy/listenerwire/native:all_files",
         "//packages/envoy/listenfd:all_files",
         "//packages/envoy/loadtest:all_files",
         "//packages/envoy/loadtest/browsertype:all_files",
@@ -1259,6 +1286,7 @@ filegroup(
         "//packages/envoy/mergegroupcancel/mergegroupcanceltest:all_files",
         "//packages/envoy/migrationid:all_files",
         "//packages/envoy/modelreplay:all_files",
+        "//packages/envoy/modelreplay/deliverypromise:all_files",
         "//packages/envoy/modelreplay/fixturelock:all_files",
         "//packages/envoy/natsconn:all_files",
         "//packages/envoy/natscred:all_files",
@@ -1269,6 +1297,8 @@ filegroup(
         "//packages/envoy/oplimit:all_files",
         "//packages/envoy/pgdsn:all_files",
         "//packages/envoy/poolguard:all_files",
+        "//packages/envoy/positions:all_files",
+        "//packages/envoy/presence:all_files",
         "//packages/envoy/programfile:all_files",
         "//packages/envoy/roleholder:all_files",
         "//packages/envoy/scripts:all_files",

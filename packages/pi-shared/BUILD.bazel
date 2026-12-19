@@ -34,6 +34,7 @@ _LANE_DATA = glob(["**"]) + [
 # src/jj-attribution.test.ts). Its fixtures run jj: the declared tool, first on PATH.
 bun_test(
     name = "bun_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 73.6 s
     srcs = glob(
         ["**/*.test.ts"],
         exclude = ["src/jj-attribution.test.ts"],
@@ -47,11 +48,11 @@ bun_test(
 
 # Job test-arm64: the test script's second command (`bun run test:jj`: src/jj-attribution.test.ts
 # alone, at --timeout 520000, which the package's `"//"` note sizes). It runs jj, the declared
-# tool, first on PATH. Its Bazel timeout is above that guard, so a hung row ends at the guard the
-# note sizes.
+# tool, first on PATH. That guard and the target's timeout, short as it ran up to 24.2 s in CI's
+# passing runs of 2026-12-13 to 18, both bound a hung row; the shorter ends it.
 bun_test(
     name = "bun_test_jj_attribution",
-    timeout = "long",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = ["src/jj-attribution.test.ts"],
     before = _SAME_TEST_SCRIPT,
     data = _LANE_DATA,
@@ -62,6 +63,7 @@ bun_test(
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 75.8 s
     data = glob(["**"]) + [
         "//packages/contracts:api_documents",
         "//packages/envoy-client:test_support",

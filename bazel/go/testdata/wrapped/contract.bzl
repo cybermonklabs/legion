@@ -47,6 +47,8 @@ def wrapper_contract_tests():
         tools = ["go"],
         check = ":check",
         deadline = 65,
+        # The deadline stays 65 only under a timeout that holds it; under short it would be 60.
+        timeout = "moderate",
         tags = ["no-sandbox"],
     )
     go_test_part(
@@ -54,6 +56,7 @@ def wrapper_contract_tests():
         of = "pipeline_test",
         args = ["-test.run", "^TestNoTools$$"],
         cacheable = True,
+        timeout = "moderate",
     )
     go_test_part(
         name = "part_tools_test",
@@ -62,6 +65,7 @@ def wrapper_contract_tests():
         tools = ["go"],
         check = ":check",
         cacheable = True,
+        timeout = "moderate",
     )
     # A shared part runs its base's binary, compiled once, and its tools are its own: the base names
     # none, and the part runs that binary under with-tools.sh with the Go it declares.
@@ -105,9 +109,11 @@ def wrapper_contract_tests():
         args = ["-test.run", "^TestNoTools$$"],
         tags = ["external"],
         cacheable = True,
+        timeout = "moderate",
     )
     go_test_part(
         name = "network_cacheable_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         of = "pipeline_test",
         args = ["-test.run", "^TestNoTools$$"],
         tags = ["requires-network"],
@@ -119,6 +125,7 @@ def wrapper_contract_tests():
         args = ["-test.run", "^TestFullDeadline$$"],
         deadline = 480,
         cacheable = True,
+        timeout = "long",
     )
     # A part that is no test run of its own, as a rig's executable is: deadline = 0 drops the
     # deadline its base carries, so the part is the Go test binary itself, which a runner calls
@@ -129,6 +136,7 @@ def wrapper_contract_tests():
     # test binary alone, as this part is, though workflow_test has a check.
     go_test(
         name = "deadline_base_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         srcs = ["pipeline_test.go"],
         args = ["-test.run", "^TestNoTools$$"],
         env = {"WRAPPER_USER_ENV": "kept"},
@@ -137,6 +145,7 @@ def wrapper_contract_tests():
     )
     go_test_part(
         name = "no_deadline_part_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         of = "deadline_base_test",
         args = ["-test.run", "^TestNoTools$$"],
         deadline = 0,
@@ -146,6 +155,15 @@ def wrapper_contract_tests():
     _require(no_deadline_part["kind"] == "go_test", "no_deadline_part_test is a %s, not the Go test binary" % no_deadline_part["kind"])
     _require(not [tag for tag in no_deadline_part["tags"] if tag.startswith("deadline:")], "no_deadline_part_test kept a deadline tag: %r" % (no_deadline_part["tags"],))
     _require("deadline:65" in native.existing_rule("deadline_base_test")["tags"], "deadline_base_test lost the deadline no_deadline_part_test drops")
+    # A deadline longer than the timeout's seconds is cut to them (bazel/timeouts.bzl): a test that
+    # gives no timeout runs under short, so deadline.sh's TERM comes at 60 s, not 120.
+    go_test_part(
+        name = "cut_deadline_test",
+        of = "deadline_base_test",
+        args = ["-test.run", "^TestNoTools$$"],
+        deadline = 120,
+        cacheable = True,
+    )
     go_test(
         name = "plain_test",
         srcs = ["pipeline_test.go"],
@@ -155,6 +173,7 @@ def wrapper_contract_tests():
     )
     go_test(
         name = "no_deadline_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         srcs = ["pipeline_test.go"],
         args = ["-test.run", "^TestTools$$"],
         env = {"WRAPPER_USER_ENV": "kept"},
@@ -165,6 +184,9 @@ def wrapper_contract_tests():
     for name, deadline in [("fixed_plain_test", None), ("fixed_wrapped_test", 65)]:
         go_test(
             name = name,
+            # main's timeout kept: its package changed after the measurement, and no run has passed
+            # the current tree.
+            timeout = "moderate",
             srcs = ["pipeline_test.go"],
             args = ["-test.run", "^TestFixedServiceVariables$$"],
             env = {
@@ -180,6 +202,7 @@ def wrapper_contract_tests():
         _require("LEGION_TEST_PG_DSN" in public["env_inherit"], name + " lost unrelated job service inputs")
     go_test_part(
         name = "fixed_part_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         of = "fixed_wrapped_test",
         args = ["-test.run", "^TestFixedServiceVariables$$"],
     )
@@ -189,6 +212,7 @@ def wrapper_contract_tests():
     _require("LEGION_TEST_PG_DSN" in fixed_part["env_inherit"], "part lost unrelated job service inputs")
     go_test(
         name = "service_pipeline_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         srcs = ["pipeline_test.go"],
         args = ["-test.run", "^TestServicesTools$$"],
         env = {"WRAPPER_USER_ENV": "kept"},
@@ -200,6 +224,7 @@ def wrapper_contract_tests():
     )
     go_test_part(
         name = "service_part_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         of = "service_pipeline_test",
         args = ["-test.run", "^TestServicesTools$$"],
         tools = ["go"],
@@ -207,6 +232,7 @@ def wrapper_contract_tests():
     )
     go_test_part(
         name = "network_service_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         of = "service_pipeline_test",
         args = ["-test.run", "^TestNoTools$$"],
         tags = ["requires-network"],
@@ -214,6 +240,7 @@ def wrapper_contract_tests():
     )
     go_test_part(
         name = "cacheable_service_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         of = "service_pipeline_test",
         args = ["-test.run", "^TestNoTools$$"],
         tags = ["local"],
@@ -221,6 +248,7 @@ def wrapper_contract_tests():
     )
     go_test_part(
         name = "external_service_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         of = "service_pipeline_test",
         args = ["-test.run", "^TestServicesTools$$"],
         tools = ["go"],
@@ -232,6 +260,7 @@ def wrapper_contract_tests():
     # makes it external.
     go_test_part(
         name = "job_service_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         of = "service_pipeline_test",
         args = ["-test.run", "^TestServicesTools$$"],
         tools = ["go"],
@@ -240,12 +269,14 @@ def wrapper_contract_tests():
     )
     go_test_part(
         name = "no_service_part_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         of = "service_pipeline_test",
         args = ["-test.run", "^TestNoServices$$"],
         tags = ["no-test-services"],
     )
     go_test(
         name = "tagged_service_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         srcs = ["pipeline_test.go", "service_tagged_test.go"],
         env = {"WRAPPER_USER_ENV": "kept"},
         services = ["postgres"],
@@ -311,7 +342,12 @@ def wrapper_contract_tests():
     _require("external" in native.existing_rule("explicit_external_test")["tags"], "cacheable removed an explicit external tag")
     _require("external" in native.existing_rule("network_cacheable_test")["tags"], "cacheable removed requires-network protection")
     _require("external" in native.existing_rule("pipeline_test")["tags"], "undeclared inputs lost their external protection")
-    _require(native.existing_rule("full_deadline_test")["timeout"] == "long", "480 s deadline lost its Bazel timeout category")
+    _require(native.existing_rule("full_deadline_test")["timeout"] == "long", "480 s deadline lost the Bazel timeout it gives")
+    cut = native.existing_rule("cut_deadline_test")
+    _require(cut["timeout"] == "short", "a test that gives no timeout runs under %r, want short" % (cut["timeout"],))
+    _require(cut["args"][0] == "60", "a 120 s deadline under short reaches deadline.sh as %r, want 60, the timeout's seconds" % (cut["args"][0],))
+    _require("deadline:120" in cut["tags"], "the deadline tag lost the declared 120 s, got %r" % (cut["tags"],))
+    _require(native.existing_rule("plain_test")["timeout"] == "short", "an unwrapped test that gives no timeout runs under %r, want short" % (native.existing_rule("plain_test")["timeout"],))
     shared = native.existing_rule("shared_tools_part_test")
     _require(str(shared["srcs"][0]).endswith("//bazel/sh:deadline.sh"), "a shared part with tools lost its outer deadline")
     _require(shared["env"].get("LEGION_WRAPPED_TEST") == "$(rlocationpath :shared_tools_base_test_inner)", "a shared part with tools does not run its base's binary under with-tools.sh, got %r" % (shared["env"].get("LEGION_WRAPPED_TEST"),))
@@ -425,6 +461,7 @@ def shared_contract():
     ]:
         go_test(
             name = base,
+            timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
             srcs = ["pipeline_test.go"],
             args = ["-test.run", "^TestNoTools$$"],
             env = {"WRAPPER_USER_ENV": "kept"},
@@ -434,6 +471,7 @@ def shared_contract():
         )
         go_test_part(
             name = part,
+            timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
             of = base,
             args = ["-test.run", "^%s$$" % test],
             tools = ["go"],
@@ -451,6 +489,7 @@ def inherited_tool_contract():
     a runfile. A shared part and a part of its own both run under with_tools_test."""
     go_test(
         name = "inherited_tool_base_test",
+        timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
         srcs = ["pipeline_test.go"],
         args = ["-test.run", "^TestNoTools$$"],
         env = {"WRAPPER_USER_ENV": "kept"},
@@ -461,6 +500,7 @@ def inherited_tool_contract():
     for part, shared in [("inherited_tool_part_test", False), ("inherited_tool_shared_part_test", True)]:
         go_test_part(
             name = part,
+            timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
             of = "inherited_tool_base_test",
             args = ["-test.run", "^TestTools$$"],
             tools = ["go"],
