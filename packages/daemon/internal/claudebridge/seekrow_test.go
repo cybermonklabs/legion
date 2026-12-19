@@ -433,6 +433,69 @@ func TestARowLostBeforeTheEchoOfATakeByRowWaitsForThatEcho(t *testing.T) {
 	}
 }
 
+// A Send its row took while its step was open, whose row no sync can cover, is told what its echo
+// proves where the bridge acts on that echo before the row's take record is durable: the echo,
+// read while another batch was in flight, waits for a barrier of its own, the row's take record
+// waits behind that barrier, and the echo is acted on once the barrier is durable. The Send's
+// answer, or the transcript_unread line after its take_unrecorded answer, carries the report
+// row_unsaved. A bridge that stops waiting for the echo once it acts on it, before the echo's take
+// record is durable, answers the Send transcript_unread at the row's take record with no report,
+// and owes it no line that could carry one.
+func TestAnEchoActedOnBeforeTheTakeOfItsRowIsDurableStillReportsTheTake(t *testing.T) {
+	b, _ := identityWriter(t)
+	b.native = map[string]struct{}{dispatchUUID: {}}
+	b.rows.lost = map[string]struct{}{dispatchUUID: {}}
+	answer := make(chan InboxAnswer, 1)
+	send := delivery{id: "send", uuid: dispatchUUID, message: "dispatch-send", receipts: true, answer: answer}
+	b.handedOver(send)
+	b.input, b.taking = nativeStep{uuid: dispatchUUID, seek: true}, []delivery{send}
+	receipts := newReceiptsWatch("receipts")
+	receipts.unsynced = true
+	b.receiptConns = map[*receiptsWatch]struct{}{receipts: {}}
+	b.acknowledged(receiptAck{ID: "earlier", UUID: otherUUID, Of: JournalAckSettled})
+	b.readClaude(nativeTestLine(`{"type":"user","isReplay":true,"uuid":"` + dispatchUUID + `","message":{"content":[{"type":"text","text":"words"}]}}`))
+	settleJournal(t, b)
+	b.takeSought()
+	settleJournal(t, b)
+	if len(b.journalFlight) != 1 || len(b.journalFlight[0].records) != 1 || b.journalFlight[0].records[0].Evidence != JournalEvidenceRow {
+		t.Fatalf("the batch in flight as the echo is acted on is %+v, want the take record of the Send's row alone", b.journalFlight)
+	}
+	echo := b.nextOutput()
+	if echo == nil {
+		t.Fatal("the echo is still held once its barrier is durable")
+	}
+	b.actOn(echo)
+	for b.journalFlight != nil {
+		settleJournal(t, b)
+	}
+	var got InboxAnswer
+	select {
+	case got = <-answer:
+	default:
+		t.Fatal("the Send has no answer once the journal is idle")
+	}
+	var taken *takenReport
+	switch {
+	case got.ID == "send" && !got.OK && got.Code == codeTranscriptUnread:
+		taken = got.Taken
+	case got.ID == "send" && !got.OK && got.Code == codeTakeUnrecorded:
+		select {
+		case line := <-receipts.lines:
+			if line.Kind != codeTranscriptUnread || line.ID != "send" {
+				t.Fatalf("the receipts connection got %+v, want the Send's %s line", line, codeTranscriptUnread)
+			}
+			taken = line.Taken
+		default:
+			t.Fatalf("the Send got %s, and no %s line follows once the journal is idle", codeTakeUnrecorded, codeTranscriptUnread)
+		}
+	default:
+		t.Fatalf("the Send got %+v, want %s, or %s and then its %s line", got, codeTranscriptUnread, codeTakeUnrecorded, codeTranscriptUnread)
+	}
+	if !reflect.DeepEqual(taken, &takenReport{Reason: takenRowUnsaved}) {
+		t.Fatalf("the Send's %s answer, or the line after it, carries the report %+v, want row_unsaved alone", got.Code, taken)
+	}
+}
+
 // An echo that comes within the read gap after the frame's start takes it as before, though its
 // row is in the transcript, and ends the reads for it: read gaps that pass while its step is still
 // open start none.

@@ -764,20 +764,24 @@ func (b *bridge) takeSought() {
 	b.decideTaken(uuid, JournalEvidenceRow)
 }
 
-// awaitsEcho is whether the take of a rests on its row alone while its step is open (takeSought):
-// its echo, or a result naming it alone, may still come and prove the take apart from that row
-// (provesRowTake). Claude Code echoes the frame only once the model answer's first content block
-// has ended, often more than a second after it wrote the row, and a transcript_unread answer, or
-// line, goes out once on its connection, with the report the journal holds then (takenOf). So a
-// row of such a take that no sync can cover any more waits as one a sync can still cover does
-// (answerSynced, publishReceipts), until that echo or result, or the step's end (clearStep).
+// awaitsEcho is whether the take of a rests on its row alone while evidence apart from that row
+// may still prove it: its step is open (takeSought), so its echo, or a result naming it alone, may
+// still come, or one has come whose take record is not durable yet (provesRowTake, provingTakes).
+// Claude Code echoes the frame only once the model answer's first content block has ended, often
+// more than a second after it wrote the row, and a transcript_unread answer, or line, goes out once
+// on its connection, with the report the journal holds then (takenOf). So a row of such a take that
+// no sync can cover any more waits as one a sync can still cover does (answerSynced,
+// publishReceipts), until the take record of that echo or result is durable, or until the step
+// ends with neither (clearStep).
 func (b *bridge) awaitsEcho(a JournalAttempt) bool {
-	return a.UUID != "" && b.input.rowTaken.uuid == a.UUID
+	_, proving := b.provingTakes[a]
+	return proving || a.UUID != "" && b.input.rowTaken.uuid == a.UUID
 }
 
 // clearStep clears the open step (nativeStep) at its end. A take its row alone proved (takeSought)
 // whose echo has not come waits for it no more (awaitsEcho): where no sync can cover its row, its
-// transcript_unread line follows now (publishReceipts), with no report of the take.
+// transcript_unread line follows now (publishReceipts), with no report of the take. One whose echo
+// came waits on for that echo's take record (provesRowTake).
 func (b *bridge) clearStep() {
 	rowTaken := b.input.rowTaken
 	b.input = nativeStep{}
@@ -788,20 +792,26 @@ func (b *bridge) clearStep() {
 
 // provesRowTake journals evidence, the echo of d or a result naming d alone, which came after its
 // row took d (takeSought), as a take record of its own: where no sync can cover that row, the echo
-// or result still proves the take. Until it came, d's take waited for it (awaitsEcho), so d's
-// transcript_unread line, and any later transcript_unread answer of its attempt, carries the
-// report of the take (takenOf), at this start and after a restart. Only the client of a person's
-// Send that takes receipts reads that report. Once a sync covers the row nothing reads the
-// evidence, and a take record after the ack of the take's settled line would owe that line again
-// (receiptsOwed).
+// or result still proves the take. d's take waits for that evidence until its record is durable
+// (awaitsEcho, provingTakes): the take record of d's row, ahead of this one in the journal, can be
+// durable first, and the report of the take rests on this one (takenOf). So d's transcript_unread
+// answer or line, and any later transcript_unread answer of its attempt, carries that report, at
+// this start and after a restart. Only the client of a person's Send that takes receipts reads that
+// report. Once a sync covers the row nothing reads the evidence, and a take record after the ack
+// of the take's settled line would owe that line again (receiptsOwed).
 func (b *bridge) provesRowTake(d delivery, evidence string) {
 	if !d.receipts || d.message == "" {
 		return
 	}
-	if synced, _, _ := b.rows.rowSync(b.rowOf(JournalAttempt{ID: d.id, UUID: d.uuid})); synced {
+	a := JournalAttempt{ID: d.id, UUID: d.uuid}
+	if synced, _, _ := b.rows.rowSync(b.rowOf(a)); synced {
 		return
 	}
-	b.record(&journalOp{records: []JournalRecord{b.takeRecord(d, evidence)}, durable: func() {}, unwritable: keepTrying})
+	if b.provingTakes == nil {
+		b.provingTakes = make(map[JournalAttempt]struct{})
+	}
+	b.provingTakes[a] = struct{}{}
+	b.record(&journalOp{records: []JournalRecord{b.takeRecord(d, evidence)}, durable: func() { delete(b.provingTakes, a) }, unwritable: keepTrying})
 }
 
 // takeRecord is the take record of d on evidence (JournalTake), naming the row its take rests on

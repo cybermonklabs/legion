@@ -541,6 +541,10 @@ type bridge struct {
 	// journal holds (indexTakes), which the take's cannot-tell answer and line carry (takenOf).
 	takenReports map[JournalAttempt]takenReport
 	takeEvidence map[JournalAttempt]string
+	// provingTakes is each attempt whose take its row alone proved while its step was open, and
+	// whose echo, or a result naming it alone, came since, until the take record of that evidence
+	// is durable (provesRowTake, awaitsEcho).
+	provingTakes map[JournalAttempt]struct{}
 	// handingOff is the request for the handoff record of the line at the queue's head, nil where
 	// none waits, and recordedHandoffs each attempt whose handoff a client recorded in this
 	// process (handoffmark.go).
