@@ -100,7 +100,7 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 				if store == "interest row" {
 					storeRawRow(t, rig.harness.registry, rig.harness.client, sessionID, row.topics...)
 				} else {
-					if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: row.topics}); err != nil {
+					if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: row.topics}, nil); err != nil {
 						t.Fatalf("write %s's known-session record naming %v: %v", sessionID, row.topics, err)
 					}
 					waitFor(t, "the known-session store to hold "+sessionID+"'s record", func() bool {
@@ -111,7 +111,7 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 				if row.narrowed {
 					conn := testnats.Connect(t, url)
 					t.Cleanup(conn.Close)
-					js, err := conn.JetStream()
+					js, err := conn.JetStream(testnats.MaxWait(t))
 					if err != nil {
 						t.Fatalf("open JetStream: %v", err)
 					}
@@ -180,7 +180,7 @@ func TestAPublishOnATopicNoStreamSubjectCapturesLeavesBothCountsOut(t *testing.T
 		t.Fatalf("UNKNOWN: the deployed stream captures %s; the row needs a topic no stream subject captures", topic)
 	}
 	storeRawRow(t, rig.harness.registry, rig.harness.client, sessionID, topic)
-	if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: []string{topic}}); err != nil {
+	if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: []string{topic}}, nil); err != nil {
 		t.Fatalf("write %s's known-session record naming %s: %v", sessionID, topic, err)
 	}
 	waitFor(t, "the known-session store to hold "+sessionID+"'s record", func() bool {
@@ -211,16 +211,17 @@ func countOrNone(p *int) int {
 	return *p
 }
 
-// retireStreamSubject plays an operator retiring subject from the stream: it removes it.
+// retireStreamSubject plays an operator retiring subject from the stream: it removes it. Its read
+// and its update wait as long as the test may (streamUpdateWithin), not nats.go's 5 s.
 func retireStreamSubject(t *testing.T, js natsgo.JetStreamContext, subject string) {
 	t.Helper()
-	info, err := js.StreamInfo(bus.Stream)
+	info, err := js.StreamInfo(bus.Stream, streamUpdateWithin(t))
 	if err != nil {
 		t.Fatalf("read %s: %v", bus.Stream, err)
 	}
 	config := info.Config
 	config.Subjects = slices.DeleteFunc(slices.Clone(config.Subjects), func(kept string) bool { return kept == subject })
-	if _, err := js.UpdateStream(&config); err != nil {
+	if _, err := js.UpdateStream(&config, streamUpdateWithin(t)); err != nil {
 		t.Fatalf("retire %s: %v", subject, err)
 	}
 }
@@ -264,7 +265,7 @@ func TestATransportRowsReadOfTheSubjectsOutlastsTheDeployedWait(t *testing.T) {
 	client := transportRowClient(t, relay.URL())
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
@@ -323,12 +324,12 @@ func TestAPublishCountsItsRecipientsByTheTransportItsSendTakes(t *testing.T) {
 	waitForRegistry(t, rig.harness.registry)
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
 	storeRawRow(t, rig.harness.registry, client, sessionID, topic)
-	if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: []string{topic}}); err != nil {
+	if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: []string{topic}}, nil); err != nil {
 		t.Fatalf("write %s's known-session record naming %s: %v", sessionID, topic, err)
 	}
 	waitFor(t, "the known-session store to hold "+sessionID+"'s record", func() bool {
@@ -415,7 +416,7 @@ func publishRouteTransportRow(t *testing.T, sessionID, topic string, premiseHold
 	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream)
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
@@ -458,7 +459,7 @@ func publishRouteTransportRow(t *testing.T, sessionID, topic string, premiseHold
 	rig.stillClock()
 	waitForRegistry(t, rig.harness.registry)
 	storeRawRow(t, rig.harness.registry, client, sessionID, topic)
-	if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: []string{topic}}); err != nil {
+	if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: []string{topic}}, nil); err != nil {
 		t.Fatalf("write %s's known-session record naming %s: %v", sessionID, topic, err)
 	}
 	waitFor(t, "the known-session store to hold "+sessionID+"'s record", func() bool {

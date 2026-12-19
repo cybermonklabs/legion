@@ -4,6 +4,7 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 # node: and bun:.
 bun_test(
     name = "bun_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 82.9 s
     srcs = glob(["src/**/*.test.ts"]),
     data = glob(
         ["**"],
@@ -14,7 +15,9 @@ bun_test(
 # Job test-arm64: the package's typecheck (`bun run typecheck`).
 bun_script_test(
     name = "typecheck",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 33.1 s
     data = glob(["**"]),
+    tools = ["node"],
 )
 
 # The sources a package that imports @legion/test-fixtures reads: its modules, its manifest, whose

@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -44,8 +45,8 @@ const (
 // TestOpenAPIDocumentLive proves discovery, credential admission and the two route indexes on
 // real Dispatch processes. A missing input fails the proof rather than skipping a subtest.
 func TestOpenAPIDocumentLive(t *testing.T) {
-	if strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv)) == "" {
-		t.Fatalf("%s is required", storetest.DatabaseURLEnv)
+	if _, set, _ := testdb.Server(); !set {
+		t.Fatalf("%s is required", testdb.DatabaseURLEnv)
 	}
 	head := openAPILiveBinary(t, e2eDispatchBinEnv)
 	base := openAPILiveBinary(t, e2eBaseBinEnv)
