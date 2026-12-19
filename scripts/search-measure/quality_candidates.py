@@ -65,6 +65,9 @@ def _candidate_row(record, rule, opened):
         "held_out": held_out(record_id),
         "unreadable": [],
         "opened": opened,
+        # Set version 3 and later record when each query was asked and where it was read from.
+        "asked_at": record["searched_at"],
+        "source": f"search record {record_id}",
     }
 
 

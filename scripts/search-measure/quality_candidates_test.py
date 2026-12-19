@@ -249,9 +249,11 @@ class CandidatesTest(unittest.TestCase):
             (P2_ID, "where is the parcel label", False, "question", {"project": "BETA"}, [f"doc:{DOC_UUID}"]),
             (P3_ID, "parcel label", True, "short", {"status": "todo"}, [f"comment:{COMMENT_UUID}"]),
         ]
-        expected_keys = ["id", "part", "text", "cut", "class", "filters", "caller", "held_out", "unreadable", "opened"]
+        expected_keys = ["id", "part", "text", "cut", "class", "filters", "caller", "held_out", "unreadable", "opened",
+                         "asked_at", "source"]
         self.assertTrue(any(row["held_out"] for row in rows))
         self.assertTrue(any(not row["held_out"] for row in rows))
+        searched_at = {record["id"]: record["searched_at"] for record in self.records}
         for row, (qid, text, cut, query_class, filters, opened) in zip(rows, expected_rows, strict=True):
             self.assertEqual(list(row.keys()), expected_keys)
             self.assertEqual(row["part"], "c")
@@ -264,6 +266,9 @@ class CandidatesTest(unittest.TestCase):
             self.assertEqual(row["class"], classify(text, rule))
             self.assertEqual(row["class"], query_class)
             self.assertEqual(row["held_out"], held_out(qid))
+            # Set version 3 records when each query was asked and where it was read from.
+            self.assertEqual(row["asked_at"], searched_at[qid])
+            self.assertEqual(row["source"], f"search record {qid}")
 
         with self.assertRaises(SetRefused):
             read_set(uploaded_bytes, ISSUE)
