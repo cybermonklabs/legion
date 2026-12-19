@@ -77,11 +77,13 @@ const (
 const callerArchRepo = "callers/arch"
 
 // callerServer is a server setting the table has rows for: whether it mounts the test hooks
-// (Deps.TestHooksEnabled). Every row a deployment mounts and both sockets are sent to a server
-// with them off, and each test hook to a server with them on, the only one that mounts it.
-type callerServer struct{ hooks bool }
+// (Deps.TestHooksEnabled), and whether issue creation needs person or issue-create
+// (Deps.IssueCreateScope). Every row a deployment mounts and both sockets are sent to a server
+// with both off, each test hook to a server with the test hooks on, the only one that mounts it,
+// and the two issue-create mounts to a server with the scope on too.
+type callerServer struct{ hooks, issueCreateScope bool }
 
-var callerServers = []callerServer{{hooks: false}, {hooks: true}}
+var callerServers = []callerServer{{}, {hooks: true}, {issueCreateScope: true}}
 
 func callerSetting(on bool) string {
 	if on {
@@ -90,7 +92,27 @@ func callerSetting(on bool) string {
 	return "off"
 }
 
-func (s callerServer) String() string { return "test hooks " + callerSetting(s.hooks) }
+// issueCreateScopeSetting is the server's issue-create scope as a row of the table names it: "on",
+// and "" where it is off, which the table leaves out of a row.
+func (s callerServer) issueCreateScopeSetting() string {
+	if s.issueCreateScope {
+		return "on"
+	}
+	return ""
+}
+
+// sends is whether the server is sent mount: one it mounts, and with the scope on only a mount
+// whose answer the scope decides.
+func (s callerServer) sends(mount callerMount) bool {
+	return mount.hook == s.hooks && (!s.issueCreateScope || slices.Contains(callerIssueCreateMounts, mount.name()))
+}
+
+func (s callerServer) String() string {
+	if s.issueCreateScope {
+		return "test hooks " + callerSetting(s.hooks) + ", issue-create scope on"
+	}
+	return "test hooks " + callerSetting(s.hooks)
+}
 
 // callerIdentity is the sign-in of a world's server: a browser's session cookie
 // (identity.CookieIdentity), else an Identity-Aware Proxy assertion (identity.IAPIdentity), else
@@ -190,6 +212,7 @@ func (rule callerIAPRule) Person(claims oidc.Claims) (string, error) {
 // the two service-account tokens and the cut of the read-only token that carries one. drive is
 // the reads' world's seeded store, and tour the writes' world's tour; each world has one of them.
 type callerWorld struct {
+	server   callerServer
 	handler  http.Handler
 	database *store.Store
 	deps     Deps
@@ -251,6 +274,7 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 	drive.rig = newBrokerTokenRigOn(t, testServerOptions{
 		store:                    raw,
 		testHooks:                server.hooks,
+		issueCreateScope:         server.issueCreateScope,
 		searchItemsWorkerRuns:    true,
 		app:                      &auth.AppConfig{ClientID: driveAppClientID, PEM: callerAppKey(t)},
 		githubAPIBase:            callerReadsGitHub(t, githubBase),
@@ -297,7 +321,7 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 		}
 	}
 	world := &callerWorld{
-		handler: drive.rig.handler, database: raw, deps: drive.rig.deps, served: drive.rig.served,
+		server: server, handler: drive.rig.handler, database: raw, deps: drive.rig.deps, served: drive.rig.served,
 		broker: drive.rig.broker, key: drive.caller, session: driveSession, drive: drive,
 	}
 	world.equip(t, service, iap)
@@ -332,6 +356,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 	handler, traced, deps, served := newRegisteredTestServer(t, testServerOptions{
 		store:                    database,
 		testHooks:                server.hooks,
+		issueCreateScope:         server.issueCreateScope,
 		envoyURL:                 listenerURL,
 		app:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: callerAppKey(t)},
 		githubAPIBase:            githubURL,
@@ -369,7 +394,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 		statements:     statements,
 	}
 	world := &callerWorld{
-		handler: handler, database: traced, deps: deps, served: served,
+		server: server, handler: handler, database: traced, deps: deps, served: served,
 		broker: brokerTokens, key: newBrokerCaller(t), session: tourSession, tour: tour,
 	}
 	world.equip(t, service, iap)

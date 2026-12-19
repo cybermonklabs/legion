@@ -122,18 +122,19 @@ func (reply callerReply) leavesItsTarget() bool {
 // server.
 type callerAnswer struct {
 	Method, Pattern string
-	// Hooks is the server's setting, on or off.
-	Hooks, Caller string
-	Status        int
+	// Hooks is the server's test hooks, on or off, and IssueCreateScope its Deps.IssueCreateScope,
+	// "on" or "" for off (callerServer.issueCreateScopeSetting).
+	Hooks, IssueCreateScope, Caller string
+	Status                          int
 	// Code, WWWAuthenticate and Connection are empty where the answer carries none.
 	Code, WWWAuthenticate, Connection string
 }
 
 // callerRow names a row: its mount, its server and its caller.
-type callerRow struct{ pattern, method, hooks, caller string }
+type callerRow struct{ pattern, method, hooks, issueCreateScope, caller string }
 
 func (answer callerAnswer) row() callerRow {
-	return callerRow{answer.Pattern, answer.Method, answer.Hooks, answer.Caller}
+	return callerRow{answer.Pattern, answer.Method, answer.Hooks, answer.IssueCreateScope, answer.Caller}
 }
 
 // reply is the parts of the row's answer the table holds.
@@ -143,7 +144,11 @@ func (answer callerAnswer) reply() callerReply {
 
 // where names the row's mount, caller and server in words.
 func (answer callerAnswer) where() string {
-	return fmt.Sprintf("%s %s as %s, on a server with test hooks %s", answer.Method, answer.Pattern, answer.Caller, answer.Hooks)
+	where := fmt.Sprintf("%s %s as %s, on a server with test hooks %s", answer.Method, answer.Pattern, answer.Caller, answer.Hooks)
+	if answer.IssueCreateScope != "" {
+		where += " and the issue-create scope " + answer.IssueCreateScope
+	}
+	return where
 }
 
 // callerAnswers is the table as its file holds it.
@@ -152,33 +157,36 @@ type callerAnswers struct {
 	Command    string `json:"command"`
 	// Callers is each kind of caller by its id, in the order a mount is sent them.
 	Callers []callerEntry `json:"callers"`
-	// Mounts is each mount of each server, sorted by pattern, method and then hooks, one to a
-	// line, with the answer of each kind of caller there.
+	// Mounts is each mount of each server, sorted by pattern, method, hooks and then issue-create
+	// scope, one to a line, with the answer of each kind of caller there.
 	Mounts []callerMountAnswers `json:"mounts"`
 }
 
 // callerMountAnswers is one mount of one server in the table: its rows, each kind of caller's
 // answer by its id, written as callerReply.String writes it.
 type callerMountAnswers struct {
-	Method  string            `json:"method"`
-	Pattern string            `json:"pattern"`
-	Hooks   string            `json:"hooks"`
-	Answers map[string]string `json:"answers"`
+	Method           string            `json:"method"`
+	Pattern          string            `json:"pattern"`
+	Hooks            string            `json:"hooks"`
+	IssueCreateScope string            `json:"issue_create_scope,omitempty"`
+	Answers          map[string]string `json:"answers"`
 }
 
 // callerTableOf is the table of rows, one entry for each mount of each server.
 func callerTableOf(rows []callerAnswer) callerAnswers {
-	byMount := map[[3]string]map[string]string{}
+	byMount := map[[4]string]map[string]string{}
 	for _, row := range rows {
-		name := [3]string{row.Pattern, row.Method, row.Hooks}
+		name := [4]string{row.Pattern, row.Method, row.Hooks, row.IssueCreateScope}
 		if byMount[name] == nil {
 			byMount[name] = map[string]string{}
 		}
 		byMount[name][row.Caller] = row.reply().String()
 	}
 	table := callerAnswers{BaseCommit: callerAnswersBaseCommit, Command: callerAnswersCommand, Callers: callerEntries()}
-	for _, name := range slices.SortedFunc(maps.Keys(byMount), func(a, b [3]string) int { return slices.Compare(a[:], b[:]) }) {
-		table.Mounts = append(table.Mounts, callerMountAnswers{Pattern: name[0], Method: name[1], Hooks: name[2], Answers: byMount[name]})
+	for _, name := range slices.SortedFunc(maps.Keys(byMount), func(a, b [4]string) int { return slices.Compare(a[:], b[:]) }) {
+		table.Mounts = append(table.Mounts, callerMountAnswers{
+			Pattern: name[0], Method: name[1], Hooks: name[2], IssueCreateScope: name[3], Answers: byMount[name],
+		})
 	}
 	return table
 }
@@ -194,7 +202,7 @@ func (table callerAnswers) rows(t *testing.T) []callerAnswer {
 				t.Fatalf("%s holds %s %s's answer to %s as %v", callerAnswersPath, mount.Method, mount.Pattern, caller, err)
 			}
 			rows = append(rows, callerAnswer{
-				Method: mount.Method, Pattern: mount.Pattern, Hooks: mount.Hooks, Caller: caller,
+				Method: mount.Method, Pattern: mount.Pattern, Hooks: mount.Hooks, IssueCreateScope: mount.IssueCreateScope, Caller: caller,
 				Status: reply.status, Code: reply.code, WWWAuthenticate: reply.challenge, Connection: reply.connection,
 			})
 		}

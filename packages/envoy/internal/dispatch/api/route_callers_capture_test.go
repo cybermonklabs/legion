@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // captureCallerAnswers makes TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit write the table
@@ -53,11 +54,19 @@ const (
 	callerMachineSession  = "ses_caller_machine1"
 	callerJobSession      = "ses_caller_job00001"
 	callerAccountSession  = "ses_caller_account1"
+	callerCreatorSession  = "ses_caller_creator1"
 )
 
 // callerResultsRepo is the repository a CI job's results token names its run in: a spec check
 // result's run is of its project's default repository (spec_results_test.go).
 const callerResultsRepo = specResultsRepository
+
+// callerUnkeyedMounts are the three /api/v1 writes whose handler the base let answer a request with
+// no credential where it carried no Idempotency-Key; with one, the base answered it 401.
+var callerUnkeyedMounts = []string{"POST /api/v1/comments/{id}/reply", "POST /api/v1/messages/{id}/reply", "POST /api/v1/messages/{id}/deliveries/{attempt}/accept"}
+
+// callerIssueCreateMounts are the two writes Deps.IssueCreateScope decides an answer of.
+var callerIssueCreateMounts = []string{"POST /api/v1/issues", "POST /api/v2/issues"}
 
 // callerSend is one request without its credential, which each kind of caller presents as its
 // own (capturedCaller.present).
@@ -71,6 +80,24 @@ type callerSend struct {
 	// header is each header the request carries beside its credential, such as an
 	// Idempotency-Key.
 	header http.Header
+	// bearerActor is whether a bearer whose credential proves no session sends the JSON body with
+	// the world's session as its actor where the body names none (withBearerActor): the route
+	// records such a writer only as the session its body names (bearerSessionActor), and a
+	// credential that proves a session writes as that session with no actor named.
+	bearerActor bool
+}
+
+// withBearerActor is send as a bearer whose credential proves no session sends it: where
+// bearerActor is set and the JSON body names no actor, the body names session.
+func (s callerSend) withBearerActor(session string) callerSend {
+	body, isMap := s.body.(map[string]any)
+	if !s.bearerActor || s.raw != nil || !isMap || body["actor"] != nil {
+		return s
+	}
+	named := maps.Clone(body)
+	named["actor"] = map[string]any{"kind": "session", "id": session}
+	s.body = named
+	return s
 }
 
 // request is send carrying authorization and dpop, "" for none.
@@ -121,11 +148,14 @@ func (s callerSend) rekeyed() callerSend {
 // personal token lists no project, so it sees no private project, every project of a world being
 // private; the shared token, the service-account tokens, an approve-only token, a machine nobody
 // signed in on and an account entry naming no project, which list nothing, and the other project's
-// daemon, which names its own, see none of the request's rows either.
+// daemon and the issue creator, which name the other project, see none of the request's rows either.
 type capturedCaller struct {
 	// id names the kind in a row of the table, and what says what its credential is.
 	id, what string
-	present  func(t *testing.T, w *callerWorld, send callerSend, target callerTarget) *http.Request
+	// only, where it is not nil, is the mounts the kind is sent on; every other kind is sent on
+	// every mount.
+	only    []string
+	present func(t *testing.T, w *callerWorld, send callerSend, target callerTarget) *http.Request
 }
 
 // capturedCallers is every kind of caller, in the order each mount is sent them. The project's own
@@ -134,6 +164,12 @@ var capturedCallers = []capturedCaller{
 	{id: "none", what: "no credential",
 		present: func(t *testing.T, _ *callerWorld, send callerSend, _ callerTarget) *http.Request {
 			return send.request(t, "", "")
+		}},
+	{id: "none-unkeyed", what: "no credential and no Idempotency-Key", only: callerUnkeyedMounts,
+		present: func(t *testing.T, _ *callerWorld, send callerSend, _ callerTarget) *http.Request {
+			request := send.request(t, "", "")
+			request.Header.Del(contracts.IdempotencyKeyHeader)
+			return request
 		}},
 	{id: "cookie", what: "alice's sign-in cookie", present: callerCookie("alice")},
 	{id: "cookie-changed-login", what: "alice's sign-in cookie, sending the Dispatch-Login " + callerOutsider + ": a press another person made, " +
@@ -239,6 +275,12 @@ var capturedCallers = []capturedCaller{
 		present: callerCookie(callerRestricted)},
 	{id: "outsider", what: "the sign-in cookie of " + callerOutsider + ", a full member whom no list names, who does not see the private projects the request's rows are in",
 		present: callerCookie(callerOutsider)},
+	{id: "issue-creator", what: "the broker token of " + callerCreatorSession + ", a marked project controller's: acting for alice, named for " + callerOtherProject +
+		" alone and holding issue-create, while the body names the request's project",
+		only: callerIssueCreateMounts,
+		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
+			return w.sessionToken(callerCreatorSession, model.ScopeIssueCreate, []string{callerOtherProject})
+		})},
 	{id: "daemon", what: "the broker token of the Legion daemon of the request's project: session " + legionDaemonSessionPrefix +
 		"<project>, legion-status, acting for alice, named scope [<project>]",
 		present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
@@ -274,10 +316,10 @@ func callerPressed(present func(*testing.T, *callerWorld, callerSend, callerTarg
 }
 
 // callerPresentsBearer presents a bearer token: a personal token, the shared token or a
-// service-account token.
+// service-account token, none of which proves a session (callerSend.withBearerActor).
 func callerPresentsBearer(token func(*testing.T, *callerWorld, callerTarget) string) func(*testing.T, *callerWorld, callerSend, callerTarget) *http.Request {
 	return func(t *testing.T, w *callerWorld, send callerSend, target callerTarget) *http.Request {
-		return send.request(t, "Bearer "+token(t, w, target), "")
+		return send.withBearerActor(w.session).request(t, "Bearer "+token(t, w, target), "")
 	}
 }
 
@@ -340,17 +382,6 @@ func (mount callerMount) sessionOf(target string) string {
 	return ""
 }
 
-// callerRecordingMux records each pattern register mounts on it.
-type callerRecordingMux struct{ patterns []string }
-
-func (m *callerRecordingMux) Handle(pattern string, _ http.Handler) {
-	m.patterns = append(m.patterns, pattern)
-}
-
-func (m *callerRecordingMux) HandleFunc(pattern string, _ func(http.ResponseWriter, *http.Request)) {
-	m.patterns = append(m.patterns, pattern)
-}
-
 // callerDocumentService is a document service that serves the document socket and nothing else:
 // register reads only that of Deps.Docs to mount the socket, and callerMounts' server reads
 // nothing.
@@ -376,7 +407,7 @@ func callerMounts(t *testing.T) []callerMount {
 	t.Helper()
 	lifetime, end := context.WithCancel(context.Background())
 	defer end()
-	mux := &callerRecordingMux{}
+	mux := &routing.RecordingMux{}
 	served := register(mux, lifetime, Deps{Docs: callerDocumentService{}})
 	deployed := map[string]bool{}
 	for _, route := range served.routes() {
@@ -388,15 +419,15 @@ func callerMounts(t *testing.T) []callerMount {
 		mount.hook = !deployed[mount.name()]
 		mounts = append(mounts, mount)
 	}
-	for _, pattern := range mux.patterns {
-		if deployed[pattern] {
+	for _, mounted := range mux.Mounts {
+		if deployed[mounted.Pattern] {
 			continue
 		}
-		method, path, _ := strings.Cut(pattern, " ")
+		method, path, _ := strings.Cut(mounted.Pattern, " ")
 		mounts = append(mounts, callerMount{method: method, pattern: path, socket: true})
 	}
 	if sockets := len(mounts) - len(readOnlyTable()); sockets != 2 {
-		t.Fatalf("register mounted %d mounts beside the route table's rows, want the two sockets: %v", sockets, mux.patterns)
+		t.Fatalf("register mounted %d mounts beside the route table's rows, want the two sockets: %v", sockets, mux.Mounts)
 	}
 	return mounts
 }
@@ -468,15 +499,18 @@ type callerBuilt struct {
 	target callerTarget
 }
 
-// answers sends mount's valid request on w as each kind of caller in turn, and takes each answer
-// (take). A mount that writes is sent a target made fresh for each caller that follows an answer
-// which may have changed the last one (leavesItsTarget), so no caller finds what another's call
-// changed.
-func (run *callerRun) answers(t *testing.T, w *callerWorld, server callerServer, mount callerMount, build func(t *testing.T) callerBuilt) {
+// answers sends mount's valid request on w as each kind of caller in turn that is sent on it, and
+// takes each answer (take). A mount that writes is sent a target made fresh for each caller that
+// follows an answer which may have changed the last one (leavesItsTarget), so no caller finds what
+// another's call changed.
+func (run *callerRun) answers(t *testing.T, w *callerWorld, mount callerMount, build func(t *testing.T) callerBuilt) {
 	t.Helper()
 	var built callerBuilt
 	untouched := false
 	for _, kind := range capturedCallers {
+		if kind.only != nil && !slices.Contains(kind.only, mount.name()) {
+			continue
+		}
 		if untouched {
 			built.send = built.send.rekeyed()
 		} else {
@@ -485,8 +519,8 @@ func (run *callerRun) answers(t *testing.T, w *callerWorld, server callerServer,
 		reply := w.send(t, mount, kind.present(t, w, built.send, built.target))
 		untouched = !mount.writes() || reply.leavesItsTarget()
 		answer := callerAnswer{
-			Method: mount.method, Pattern: mount.pattern, Hooks: callerSetting(server.hooks), Caller: kind.id,
-			Status: reply.status, Code: reply.code, WWWAuthenticate: reply.challenge, Connection: reply.connection,
+			Method: mount.method, Pattern: mount.pattern, Hooks: callerSetting(w.server.hooks), IssueCreateScope: w.server.issueCreateScopeSetting(),
+			Caller: kind.id, Status: reply.status, Code: reply.code, WWWAuthenticate: reply.challenge, Connection: reply.connection,
 		}
 		if want, ok := run.take(answer, mount, kind); ok && callerRuleChecks != nil {
 			callerRuleChecks.judge(t, run, w, mount, kind, built, want)
@@ -537,7 +571,7 @@ func (run *callerRun) take(got callerAnswer, mount callerMount, kind capturedCal
 // baseOf is the base's answer to each kind of caller on row's mount and server, by its id.
 func (run *callerRun) baseOf(row callerAnswer) func(caller string) (callerAnswer, bool) {
 	return func(caller string) (callerAnswer, bool) {
-		answer, ok := run.want[callerRow{row.Pattern, row.Method, row.Hooks, caller}]
+		answer, ok := run.want[callerRow{row.Pattern, row.Method, row.Hooks, row.IssueCreateScope, caller}]
 		return answer, ok
 	}
 }
@@ -566,8 +600,9 @@ func (w *callerWorld) send(t *testing.T, mount callerMount, request *http.Reques
 // each kind of caller. The mounts are read from the code (callerMounts): each row of the route
 // table, the test hooks among them, and the two sockets. Each is sent its valid request
 // (callerRequests) as each kind of caller (capturedCallers), on a server that mounts it: a test
-// hook on one with the test hooks on, and every other mount on one with them off. Once every
-// mount has been sent, each pass is a subtest of its own:
+// hook on one with the test hooks on, and every other mount on one with them off; the two
+// issue-create mounts also on one with Deps.IssueCreateScope on. Once every mount has been sent,
+// each pass is a subtest of its own:
 //
 //   - (a) Each answer's status, code, WWW-Authenticate and Connection must be its row's of
 //     testdata/caller_answers_base.json, or, where a decision changes the row, the answer the
@@ -618,12 +653,15 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			for _, reads := range []bool{true, false} {
 				var sent []callerMount
 				for _, mount := range mounts {
-					if mount.hook == server.hooks && (mount.method == http.MethodGet) == reads {
+					if server.sends(mount) && (mount.method == http.MethodGet) == reads {
 						sent = append(sent, mount)
 					}
 				}
+				if len(sent) == 0 {
+					continue
+				}
 				lanes := 1
-				if !reads && !server.hooks {
+				if !reads && server == (callerServer{}) {
 					lanes = callerWriteLanes
 				}
 				for lane := range lanes {
@@ -642,7 +680,7 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 						for at := lane; at < len(sent); at += lanes {
 							mount := sent[at]
 							t.Run(mount.name(), func(t *testing.T) {
-								run.answers(t, world, server, mount, requests[mount.name()](t, world, mount))
+								run.answers(t, world, mount, requests[mount.name()](t, world, mount))
 							})
 						}
 					})
