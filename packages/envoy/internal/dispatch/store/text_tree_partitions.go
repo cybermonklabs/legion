@@ -190,9 +190,9 @@ func isNoTextTreePartition(err error) bool {
 const textTreesPartitioningVersionList = "20261217203929, 20261217203930, 20261217203931"
 
 // TextTreesRollbackVersionsDelete deletes the versions of the three migrations that partition
-// text_trees, so that the next boot of a build that holds them runs them again. M3's .down.sql never
-// runs it: its header gives it in the by-hand command, and CheckTextTreesPartitioned names it as the
-// remedy.
+// text_trees, so that the next boot of a build that holds them runs them again. No down file of the
+// three runs it: 20261217203931_text_trees_partitioned.down.sql's header gives it in the by-hand
+// command, and CheckTextTreesPartitioned names it as the remedy.
 const TextTreesRollbackVersionsDelete = "delete from public.schema_migrations where version in (" + textTreesPartitioningVersionList + ");"
 
 // CheckTextTreesPartitioned refuses the state a revert of INFRA-9244 leaves: text_trees a plain
@@ -213,7 +213,7 @@ func CheckTextTreesPartitioned(ctx context.Context, q Queryer) error {
 		return nil
 	}
 	return fmt.Errorf("text_trees is not partitioned (relkind %q) although schema_migrations records %d of the 3 migrations that partition it (%s): "+
-		"a revert of INFRA-9244 ran 20261217203931_text_trees_partitioned.down.sql, and this build stores display trees only in a partitioned text_trees. "+
+		"a revert of INFRA-9244 ran the down files of 20261217203931, 20261217203930 and 20261217203929, and this build stores display trees only in a partitioned text_trees. "+
 		"To serve this build, run %s on its database and restart it: its next boot partitions text_trees again",
 		kind, recorded, textTreesPartitioningVersionList, TextTreesRollbackVersionsDelete)
 }

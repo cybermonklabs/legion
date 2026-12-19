@@ -18,6 +18,8 @@
 -- and an anti-wraparound one waits.
 --
 -- The release before this one keeps serving: it names only text_trees and its columns. Rollback:
--- an image rollback alone; M3's .down.sql drops the constraint.
+-- an image rollback alone; this file's .down.sql makes the constraint NOT VALID again, second of
+-- the three partitioning migrations' down files (20261217203931_text_trees_partitioned.down.sql
+-- gives their order).
 set local statement_timeout = '120s';
 alter table public.text_trees validate constraint text_trees_legacy_versions;

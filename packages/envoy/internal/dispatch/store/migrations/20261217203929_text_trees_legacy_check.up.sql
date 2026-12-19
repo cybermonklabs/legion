@@ -27,7 +27,8 @@
 --
 -- The release before this one keeps serving: it names only text_trees and its columns, and stores
 -- at its own version, below H. Rollback: an image rollback alone; the constraint costs a build
--- below H nothing, and M3's .down.sql drops it.
+-- below H nothing, and this file's .down.sql drops it, last of the three partitioning migrations'
+-- down files (20261217203931_text_trees_partitioned.down.sql gives their order).
 set local lock_timeout = '1s';
 lock table public.text_trees in access exclusive mode;
 do $$

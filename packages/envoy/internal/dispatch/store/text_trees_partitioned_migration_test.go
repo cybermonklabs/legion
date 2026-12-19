@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"math"
 	"slices"
 	"strconv"
@@ -197,10 +198,11 @@ func TestMigrationsPartitionTextTreesByVersionAndAttachTheTableAsItStands(t *tes
 	}
 }
 
-// TestTheSwapsRollbackLeavesTextTreesAsItWas runs M3's .down.sql, as an operator or a revert's
-// forward migration would, over the partitioned table with a partition of version 11 beside the
-// legacy one: text_trees is the plain table again, with its oid, its rows, its key's name and no
-// CHECK constraint, and the version-11 partition, a cache, is gone.
+// TestTheSwapsRollbackLeavesTextTreesAsItWas runs the three down files one at a time, as an
+// operator or a revert's forward migrations would, over the partitioned table with a partition of
+// version 11 beside the legacy one. M3's leaves text_trees the plain table again, with its oid, its
+// rows, its key's name and M1's CHECK as M2 left it, validated, and the version-11 partition, a
+// cache, is gone; M2's makes the CHECK NOT VALID again; M1's drops it.
 func TestTheSwapsRollbackLeavesTextTreesAsItWas(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -221,7 +223,6 @@ func TestTheSwapsRollbackLeavesTextTreesAsItWas(t *testing.T) {
 	if err := runTextTreesDown(t, store); err != nil {
 		t.Fatalf("run M3's rollback: %v", err)
 	}
-
 	var oid uint32
 	var kind, key string
 	var checks, partitions int
@@ -230,25 +231,129 @@ func TestTheSwapsRollbackLeavesTextTreesAsItWas(t *testing.T) {
 		(select count(*)::int from pg_constraint where conrelid = c.oid and contype = 'c'),
 		(select count(*)::int from pg_class where relname like 'text_trees\_%' and relkind in ('r', 'p') and relname <> 'text_tree_rebuild' and relname <> 'text_tree_builds')
 		from pg_class c where c.oid = 'public.text_trees'::regclass`).Scan(&oid, &kind, &key, &checks, &partitions); err != nil {
-		t.Fatalf("read text_trees after the rollback: %v", err)
+		t.Fatalf("read text_trees after M3's rollback: %v", err)
 	}
-	if oid != tableOID || kind != "r" || key != "text_trees_pkey" || checks != 0 || partitions != 0 {
-		t.Errorf("after the rollback text_trees is table %d of kind %q with key %q, %d check constraints and %d other text_trees_ tables; want table %d, r, text_trees_pkey, none and none",
+	if oid != tableOID || kind != "r" || key != "text_trees_pkey" || checks != 1 || partitions != 0 {
+		t.Errorf("after M3's rollback text_trees is table %d of kind %q with key %q, %d check constraints and %d other text_trees_ tables; want table %d, r, text_trees_pkey, one (M1's) and none",
 			oid, kind, key, checks, partitions, tableOID)
+	}
+	if definition, validated, held := textTreesLegacyCheck(t, store); !held || !validated || definition != "CHECK ((version < 11))" {
+		t.Errorf("after M3's rollback M1's CHECK is %q, validated %t, held %t; want CHECK ((version < 11)), validated, as M2 left it", definition, validated, held)
+	}
+
+	if err := runInOneTransaction(t, store, textTreesDownFile(t, textTreesDownFiles[1])); err != nil {
+		t.Fatalf("run M2's rollback: %v", err)
+	}
+	if definition, validated, held := textTreesLegacyCheck(t, store); !held || validated || definition != "CHECK ((version < 11)) NOT VALID" {
+		t.Errorf("after M2's rollback M1's CHECK is %q, validated %t, held %t; want CHECK ((version < 11)) NOT VALID, as M1 added it", definition, validated, held)
+	}
+	if err := runInOneTransaction(t, store, textTreesDownFile(t, textTreesDownFiles[2])); err != nil {
+		t.Fatalf("run M1's rollback: %v", err)
+	}
+	if definition, _, held := textTreesLegacyCheck(t, store); held {
+		t.Errorf("after M1's rollback text_trees still holds M1's CHECK %q", definition)
+	}
+	if err := store.Pool.QueryRow(ctx, `select 'public.text_trees'::regclass::oid`).Scan(&oid); err != nil || oid != tableOID {
+		t.Errorf("after the three rollbacks text_trees is table %d (%v), want %d", oid, err, tableOID)
 	}
 	if got := countAtVersion(t, store, 10); got != 2 {
 		t.Errorf("a read at version 10 after the rollback answers %d rows, want 2", got)
 	}
 }
 
+// TestTheValidationsRollbackMakesTheCheckNotValidAgainReadingNoRow runs M2's .down.sql over a plain
+// text_trees whose CHECK M2 validated. Postgres cannot take back a validation, so the file drops the
+// CHECK and adds it again NOT VALID with its name and expression, in one transaction: a change of
+// the catalog that reads no row, so the table's seq_scan count does not move across it. The control
+// is M2 itself over the same table, whose validation scans it and moves the count. The NOT VALID
+// CHECK still refuses a new row at or above its bound.
+func TestTheValidationsRollbackMakesTheCheckNotValidAgainReadingNoRow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, textTreesLegacyCheckVersion-1)
+	insertTextTrees(t, store, 10, 3, "rows a scan would read")
+	if err := store.migrate(ctx, migrationsThrough(t, textTreesLegacyCheckVersion)); err != nil {
+		t.Fatalf("migrate through %d: %v", textTreesLegacyCheckVersion, err)
+	}
+	var relid uint32
+	if err := store.Pool.QueryRow(ctx, `select 'public.text_trees'::regclass::oid`).Scan(&relid); err != nil {
+		t.Fatal(err)
+	}
+	before := readTableReads(t, store.Pool, relid)
+	if err := store.migrate(ctx, migrationsThrough(t, textTreesLegacyValidateVersion)); err != nil {
+		t.Fatalf("migrate through %d: %v", textTreesLegacyValidateVersion, err)
+	}
+	validatedReads := readTableReads(t, store.Pool, relid)
+	if validatedReads.SeqScans == before.SeqScans {
+		t.Fatalf("control: M2's validation left text_trees' seq_scan at %d, want its scan of the table counted", before.SeqScans)
+	}
+	definition, validated, held := textTreesLegacyCheck(t, store)
+	if !held || !validated {
+		t.Fatalf("control: after M2 M1's CHECK is %q, validated %t, held %t; want it validated", definition, validated, held)
+	}
+
+	if err := runInOneTransaction(t, store, textTreesDownFile(t, textTreesDownFiles[1])); err != nil {
+		t.Fatalf("run M2's rollback: %v", err)
+	}
+	if after := readTableReads(t, store.Pool, relid); after.SeqScans != validatedReads.SeqScans {
+		t.Errorf("M2's rollback moved text_trees' seq_scan from %d to %d, want it to read no row", validatedReads.SeqScans, after.SeqScans)
+	}
+	if again, validatedAgain, heldAgain := textTreesLegacyCheck(t, store); !heldAgain || validatedAgain || again != definition+" NOT VALID" {
+		t.Errorf("after M2's rollback M1's CHECK is %q, validated %t, held %t; want %s NOT VALID, not validated", again, validatedAgain, heldAgain, definition)
+	}
+	if _, err := store.Pool.Exec(ctx, `insert into text_trees (sum, mode, version, tree) values (sha256('eleven'), 0, 11, '\x7b7d')`); !isSQLState(err, "23514") {
+		t.Errorf("a store at version 11 after M2's rollback answered %v, want the NOT VALID CHECK to refuse it (23514)", err)
+	}
+}
+
+// textTreesDownFiles are the down files of the three partitioning migrations, in the order a
+// rollback runs them: M3's, which takes text_trees back to the plain table with M1's CHECK
+// validated; M2's, which makes the CHECK NOT VALID again; and M1's, which drops it.
+var textTreesDownFiles = []string{
+	"20261217203931_text_trees_partitioned.down.sql",
+	"20261217203930_text_trees_legacy_validate.down.sql",
+	"20261217203929_text_trees_legacy_check.down.sql",
+}
+
+// textTreesDownFile is the text of name in the migrations directory.
+func textTreesDownFile(t *testing.T, name string) string {
+	t.Helper()
+	down, err := migrationFiles.ReadFile("migrations/" + name)
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	return string(down)
+}
+
 // textTreesDown is M3's .down.sql.
 func textTreesDown(t *testing.T) string {
 	t.Helper()
-	down, err := migrationFiles.ReadFile("migrations/20261217203931_text_trees_partitioned.down.sql")
-	if err != nil {
-		t.Fatalf("read M3's rollback: %v", err)
+	return textTreesDownFile(t, textTreesDownFiles[0])
+}
+
+// textTreesRollback is the text of the three down files, in the order a rollback runs them.
+func textTreesRollback(t *testing.T) []string {
+	t.Helper()
+	files := make([]string, 0, len(textTreesDownFiles))
+	for _, name := range textTreesDownFiles {
+		files = append(files, textTreesDownFile(t, name))
 	}
-	return string(down)
+	return files
+}
+
+// textTreesLegacyCheck is M1's CHECK on text_trees as pg_get_constraintdef writes it and whether it
+// is validated; held is false where text_trees has no such constraint.
+func textTreesLegacyCheck(t *testing.T, store *Store) (definition string, validated, held bool) {
+	t.Helper()
+	err := store.Pool.QueryRow(context.Background(), `select pg_get_constraintdef(oid), convalidated from pg_constraint
+		where conrelid = 'public.text_trees'::regclass and conname = 'text_trees_legacy_versions'`).Scan(&definition, &validated)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, false
+	}
+	if err != nil {
+		t.Fatalf("read M1's CHECK on text_trees: %v", err)
+	}
+	return definition, validated, true
 }
 
 // runInOneTransaction runs statements on store's database in one transaction, as psql -1 runs its
@@ -276,19 +381,111 @@ func runTextTreesDown(t *testing.T, store *Store) error {
 	return runInOneTransaction(t, store, textTreesDown(t))
 }
 
-// runTextTreesDownByHand runs the rollback by hand as down.sql's header gives it: the file and
-// TextTreesRollbackVersionsDelete in one transaction.
+// runTextTreesRollback runs the three down files on store's database in their order, in one
+// transaction, and returns the first error.
+func runTextTreesRollback(t *testing.T, store *Store) error {
+	t.Helper()
+	return runInOneTransaction(t, store, textTreesRollback(t)...)
+}
+
+// textTreesByHandStatements reads the by-hand rollback that M3's .down.sql header gives, its line
+// that starts with `psql `, and answers what psql runs: each -c command and each -f file, read from
+// the migrations directory, in the command's order, and the files it names. It fails t unless the
+// command runs them in one transaction (-1), stops at the first error (-v ON_ERROR_STOP=1) and names
+// the database by "$DATABASE_URL" after -d, or where it holds a word this reading does not know.
+func textTreesByHandStatements(t *testing.T) (statements, files []string) {
+	t.Helper()
+	var command string
+	for line := range strings.Lines(textTreesDown(t)) {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(strings.TrimPrefix(line, "--")), "psql "); ok {
+			command = rest
+		}
+	}
+	if command == "" {
+		t.Fatal("M3's .down.sql header gives no by-hand psql command")
+	}
+	words := shellWords(t, command)
+	oneTransaction, stops, database := false, false, ""
+	for i := 0; i < len(words); i++ {
+		next := func() string {
+			t.Helper()
+			if i+1 == len(words) {
+				t.Fatalf("the by-hand command ends at %s, which takes an argument", words[i])
+			}
+			i++
+			return words[i]
+		}
+		switch words[i] {
+		case "-1":
+			oneTransaction = true
+		case "-v":
+			stops = next() == "ON_ERROR_STOP=1" || stops
+		case "-d":
+			database = next()
+		case "-c":
+			statements = append(statements, next())
+		case "-f":
+			name := next()
+			files = append(files, name)
+			statements = append(statements, textTreesDownFile(t, name))
+		default:
+			t.Fatalf("the by-hand command %q holds %q, which this reading does not know", command, words[i])
+		}
+	}
+	if !oneTransaction || !stops || database != "$DATABASE_URL" {
+		t.Fatalf("the by-hand command %q runs in one transaction %t and stops at an error %t, on %q; want both, on $DATABASE_URL", command, oneTransaction, stops, database)
+	}
+	return statements, files
+}
+
+// shellWords splits command into its words as a POSIX shell does for the header's command: at
+// spaces outside double quotes, each double-quoted run kept whole and its quotes dropped.
+func shellWords(t *testing.T, command string) []string {
+	t.Helper()
+	var words []string
+	var word strings.Builder
+	quoted, inWord := false, false
+	for _, r := range command {
+		switch {
+		case r == '"':
+			quoted, inWord = !quoted, true
+		case r == ' ' && !quoted:
+			if inWord {
+				words = append(words, word.String())
+				word.Reset()
+				inWord = false
+			}
+		default:
+			word.WriteRune(r)
+			inWord = true
+		}
+	}
+	if quoted {
+		t.Fatalf("the by-hand command %q leaves a double quote open", command)
+	}
+	if inWord {
+		words = append(words, word.String())
+	}
+	return words
+}
+
+// runTextTreesDownByHand runs the by-hand rollback as M3's .down.sql header gives it
+// (textTreesByHandStatements), all of it in one transaction, as psql -1 does.
 func runTextTreesDownByHand(t *testing.T, store *Store) error {
 	t.Helper()
-	return runInOneTransaction(t, store, textTreesDown(t), TextTreesRollbackVersionsDelete)
+	statements, _ := textTreesByHandStatements(t)
+	return runInOneTransaction(t, store, statements...)
 }
 
 // revertSet is the migration set of a build that reverts INFRA-9244: none of the three
-// partitioning files, and M3's .down.sql under a version of its own.
+// partitioning files, and their three down files under versions of their own, in a rollback's
+// order.
 func revertSet(t *testing.T) fstest.MapFS {
 	t.Helper()
 	revert := migrationsWithout(t, "20261217203929_text_trees_legacy_check", "20261217203930_text_trees_legacy_validate", "20261217203931_text_trees_partitioned")
-	revert["migrations/20261217203932_text_trees_unpartitioned.up.sql"] = &fstest.MapFile{Data: []byte(textTreesDown(t))}
+	for i, name := range []string{"20261217203932_text_trees_unpartitioned", "20261217203933_text_trees_legacy_unvalidated", "20261217203934_text_trees_legacy_unchecked"} {
+		revert["migrations/"+name+".up.sql"] = &fstest.MapFile{Data: []byte(textTreesDownFile(t, textTreesDownFiles[i]))}
+	}
 	return revert
 }
 
@@ -366,8 +563,10 @@ func partitioningVersionsRecorded(t *testing.T, store *Store) []int64 {
 // legacy partition covering no version, and production's once its bound passes H - M3's .down.sql
 // still takes text_trees back: it drops the partitioned parent with its partitions, and a
 // standalone text_trees_v<N> a pass left, and makes text_trees as 20261105121325 made it, empty,
-// since its rows are a cache. It leaves the three partitioning migrations' versions recorded: only
-// the by-hand procedure deletes them.
+// since its rows are a cache, with M1's CHECK validated under the bound M1 would add now: one above
+// the highest version of the parent's rows and of text_tree_builds, here 15. M2's and M1's down
+// files then leave the table as it was before M1. None deletes a version row: only the by-hand
+// procedure does.
 func TestTheSwapsRollbackMakesTextTreesAgainOnceRetentionDroppedTheLegacyPartition(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -390,9 +589,19 @@ func TestTheSwapsRollbackMakesTextTreesAgainOnceRetentionDroppedTheLegacyPartiti
 	if _, err := store.Pool.Exec(ctx, `alter table public.text_trees detach partition public.text_trees_v13`); err != nil {
 		t.Fatal(err)
 	}
+	insertTextTrees(t, store, 14, 1, "v14")
 
 	if err := runTextTreesDown(t, store); err != nil {
 		t.Fatalf("run M3's rollback with the legacy partition gone: %v", err)
+	}
+	if kind := textTreesKind(t, store); kind != "r" {
+		t.Errorf("after M3's rollback text_trees is of kind %q, want the plain table r", kind)
+	}
+	if definition, validated, held := textTreesLegacyCheck(t, store); !held || !validated || definition != "CHECK ((version < 15))" {
+		t.Errorf("after M3's rollback M1's CHECK is %q, validated %t, held %t; want CHECK ((version < 15)), validated", definition, validated, held)
+	}
+	if err := runInOneTransaction(t, store, textTreesRollback(t)[1:]...); err != nil {
+		t.Fatalf("run M2's and M1's rollbacks: %v", err)
 	}
 	if got := textTreesShape(t, store); !slices.Equal(got, original) {
 		t.Errorf("after the rollback text_trees is\n  %s\nwant it as 20261105121325 made it:\n  %s", strings.Join(got, "\n  "), strings.Join(original, "\n  "))
@@ -401,31 +610,41 @@ func TestTheSwapsRollbackMakesTextTreesAgainOnceRetentionDroppedTheLegacyPartiti
 		t.Errorf("after the rollback the tables %v are left, want none", others)
 	}
 	if recorded := partitioningVersionsRecorded(t, store); len(recorded) != 3 {
-		t.Errorf("after the rollback schema_migrations records %v of the partitioning migrations' versions, want all three: down.sql deletes none", recorded)
+		t.Errorf("after the rollback schema_migrations records %v of the partitioning migrations' versions, want all three: no down file deletes one", recorded)
 	}
 }
 
-// The rollback by hand, as down.sql's header gives it - the file and the delete of the three
-// versions in one transaction - then the next boot of a build that holds the partitioning
-// migrations: the boot runs them again, since the versions are gone, and a store lands in a
-// partition. The header's command names the delete this test runs, the one the boot's refusal
-// names (TextTreesRollbackVersionsDelete).
+// The by-hand rollback end to end, as M3's .down.sql header gives it, parsed from the header and
+// run as psql -1 runs it: the lock_timeout, M3's, M2's and M1's down files in that order and the
+// delete of the three versions, in one transaction. text_trees is afterwards the plain table with
+// no CHECK and the legacy rows, and no partitioning version is recorded; the next boot of a build
+// that holds the partitioning migrations runs them again and a store lands in a partition. The
+// header's command names the delete the boot's refusal names (TextTreesRollbackVersionsDelete).
 func TestARollbackByHandThenTheNextBootPartitionsTextTreesAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	if down := textTreesDown(t); !strings.Contains(down, `psql -1 -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -c "set local lock_timeout = '5s'" -f 20261217203931_text_trees_partitioned.down.sql -c "`+TextTreesRollbackVersionsDelete+`"`) {
-		t.Errorf("down.sql's header does not give the by-hand command with %q", TextTreesRollbackVersionsDelete)
+	statements, files := textTreesByHandStatements(t)
+	if !slices.Equal(files, textTreesDownFiles) {
+		t.Errorf("the by-hand command runs the files %v, want the three down files in the order %v", files, textTreesDownFiles)
+	}
+	if len(statements) < 2 || statements[0] != "set local lock_timeout = '5s'" || statements[len(statements)-1] != TextTreesRollbackVersionsDelete {
+		t.Errorf("the by-hand command runs %d statements, the first %.40q and the last %.80q; want the lock_timeout first and %q last", len(statements), statements[0], statements[len(statements)-1], TextTreesRollbackVersionsDelete)
 	}
 	store := openTestStore(t)
 	insertTextTrees(t, store, 0, 2, "seed")
 	if err := runTextTreesDownByHand(t, store); err != nil {
-		t.Fatalf("run M3's rollback by hand: %v", err)
+		t.Fatalf("run the rollback by hand: %v", err)
 	}
 	kind := textTreesKind(t, store)
 	if kind != "r" {
 		t.Fatalf("control: text_trees is of kind %q after the rollback, want the plain table r", kind)
 	}
-
+	if definition, _, held := textTreesLegacyCheck(t, store); held {
+		t.Errorf("after the rollback by hand text_trees still holds M1's CHECK %q", definition)
+	}
+	if recorded := partitioningVersionsRecorded(t, store); len(recorded) != 0 {
+		t.Errorf("after the rollback by hand schema_migrations records %v of the partitioning migrations' versions, want none", recorded)
+	}
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate after the rollback: %v", err)
 	}
@@ -453,11 +672,12 @@ func TestARollbackByHandThenTheNextBootPartitionsTextTreesAgain(t *testing.T) {
 	}
 }
 
-// M3's .down.sql shipped as a revert's forward migration: the revert build's set holds none of the
-// three partitioning files and holds the rollback under a version of its own. The runner leaves the
-// three recorded versions with no file as they are, runs the rollback - its first lock among them -
-// and records it; text_trees is the plain table again and the three versions stay recorded, so a
-// later boot of a build that holds them does not partition the table behind the revert's back.
+// The three down files shipped as a revert's forward migrations: the revert build's set holds none
+// of the three partitioning files and holds their down files under versions of their own, in a
+// rollback's order. The runner leaves the three recorded versions with no file as they are, runs the
+// rollbacks - their first locks among them - and records them; text_trees is the plain table again
+// with no CHECK and the three versions stay recorded, so a later boot of a build that holds them does
+// not partition the table behind the revert's back.
 func TestTheSwapsRollbackRunsAsARevertsForwardMigration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -466,18 +686,21 @@ func TestTheSwapsRollbackRunsAsARevertsForwardMigration(t *testing.T) {
 	if err := EnsureTextTreePartition(ctx, store.Pool, 12); err != nil {
 		t.Fatalf("make the partition of version 12: %v", err)
 	}
-	const revertVersion = 20261217203932
+	revertVersions := []int64{20261217203932, 20261217203933, 20261217203934}
 	if err := store.migrate(ctx, revertSet(t)); err != nil {
 		t.Fatalf("migrate the revert build's set: %v", err)
 	}
 	var kind string
-	var revertRecorded bool
+	var revertsRecorded int
 	if err := store.Pool.QueryRow(ctx, `select (select relkind::text from pg_class where oid = 'public.text_trees'::regclass),
-		exists(select from schema_migrations where version = $1)`, revertVersion).Scan(&kind, &revertRecorded); err != nil {
+		(select count(*)::int from schema_migrations where version = any($1))`, revertVersions).Scan(&kind, &revertsRecorded); err != nil {
 		t.Fatal(err)
 	}
-	if kind != "r" || !revertRecorded {
-		t.Errorf("after the revert build's migrations text_trees is of kind %q and its rollback recorded %t, want the plain table r and the rollback recorded", kind, revertRecorded)
+	if kind != "r" || revertsRecorded != len(revertVersions) {
+		t.Errorf("after the revert build's migrations text_trees is of kind %q and %d of its rollbacks are recorded, want the plain table r and all %d", kind, revertsRecorded, len(revertVersions))
+	}
+	if definition, _, held := textTreesLegacyCheck(t, store); held {
+		t.Errorf("after the revert text_trees still holds M1's CHECK %q", definition)
 	}
 	if recorded := partitioningVersionsRecorded(t, store); len(recorded) != 3 {
 		t.Errorf("after the revert build's migrations schema_migrations records %v of the partitioning migrations' versions, want all three", recorded)
@@ -490,7 +713,7 @@ func TestTheSwapsRollbackRunsAsARevertsForwardMigration(t *testing.T) {
 	}
 }
 
-// A revert's forward migration ran M3's .down.sql, and then a process of this build boots - a pod
+// A revert's forward migrations ran the three down files, and then a process of this build boots - a pod
 // recreated during the revert's roll, or a rollback of the revert. Its migrations run nothing, the
 // three versions being recorded, so text_trees stays the plain table the revert serves, and its
 // boot's check refuses that state, naming the delete that lets a boot partition the table again.
@@ -534,15 +757,15 @@ func TestABootOfThisBuildAfterARevertRefusesAndLeavesTheRevertServing(t *testing
 	}
 }
 
-// M3's .down.sql over a text_trees that is already the plain table - run a second time by hand, or
-// shipped by a revert on a database whose boot already took it back - changes nothing: the table,
-// its rows and the old build's cache stay.
+// The three down files over a text_trees that is already the plain table with no CHECK - the
+// rollback run a second time by hand, or shipped by a revert on a database whose boot already took
+// it back - change nothing: the table, its rows and the old build's cache stay.
 func TestTheSwapsRollbackChangesNothingOnAPlainTextTrees(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openTestStore(t)
-	if err := runTextTreesDown(t, store); err != nil {
-		t.Fatalf("run M3's rollback: %v", err)
+	if err := runTextTreesRollback(t, store); err != nil {
+		t.Fatalf("run the rollback: %v", err)
 	}
 	insertTextTrees(t, store, 10, 3, "the old build's cache")
 	var before uint32
@@ -551,8 +774,8 @@ func TestTheSwapsRollbackChangesNothingOnAPlainTextTrees(t *testing.T) {
 	}
 	shape := textTreesShape(t, store)
 
-	if err := runTextTreesDown(t, store); err != nil {
-		t.Fatalf("run M3's rollback a second time: %v", err)
+	if err := runTextTreesRollback(t, store); err != nil {
+		t.Fatalf("run the rollback a second time: %v", err)
 	}
 	var after uint32
 	if err := store.Pool.QueryRow(ctx, `select 'public.text_trees'::regclass::oid`).Scan(&after); err != nil {
@@ -597,22 +820,32 @@ func textTreesLocksHeldAfter(t *testing.T, store *Store, statements ...string) [
 	return modes
 }
 
-// M3's .down.sql over a plain text_trees without M1's CHECK - a second run by hand, or a revert's
-// migration on a database already taken back - takes no lock on text_trees in any mode: its
+// Over a plain text_trees - a second run by hand, or a revert's migrations on a database already
+// taken back - no down file takes a lock on text_trees in any mode where it has nothing to change:
+// M3's whether or not the table holds M1's CHECK, and M2's and M1's once the CHECK is gone. Its
 // transaction holds none once the file has run. A lock of any mode would queue behind, or hold back,
 // the reads and stores of text_trees. The control takes SHARE, a mode reads do not wait on, and the
 // same check finds it.
 func TestTheSwapsRollbackTakesNoLockOnAPlainTextTreesWithoutM1sCheck(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
-	if err := runTextTreesDown(t, store); err != nil {
-		t.Fatalf("run M3's rollback: %v", err)
+	if err := runTextTreesRollback(t, store); err != nil {
+		t.Fatalf("run the rollback: %v", err)
 	}
 	if held := textTreesLocksHeldAfter(t, store, `lock table public.text_trees in share mode`); !slices.Contains(held, "ShareLock") {
 		t.Fatalf("control: a transaction that locked text_trees in SHARE mode holds %v on it, want ShareLock among them", held)
 	}
-	if held := textTreesLocksHeldAfter(t, store, textTreesDown(t)); len(held) != 0 {
-		t.Errorf("M3's rollback over the plain text_trees holds %v on it, want no lock", held)
+	for i, down := range textTreesRollback(t) {
+		if held := textTreesLocksHeldAfter(t, store, down); len(held) != 0 {
+			t.Errorf("%s over the plain text_trees with no CHECK holds %v on it, want no lock", textTreesDownFiles[i], held)
+		}
+	}
+	checked := openMigratedTestStore(t, textTreesLegacyValidateVersion)
+	if _, _, held := textTreesLegacyCheck(t, checked); !held {
+		t.Fatal("control: text_trees holds no CHECK after M2")
+	}
+	if held := textTreesLocksHeldAfter(t, checked, textTreesDown(t)); len(held) != 0 {
+		t.Errorf("M3's rollback over the plain text_trees with M1's CHECK holds %v on it, want no lock", held)
 	}
 }
 
@@ -681,14 +914,16 @@ func TestTheSwapsRollbackWaitsOnALeftoverHoldingNoLockOnTextTrees(t *testing.T) 
 	}
 }
 
-// M3's .down.sql over each state a retention pass can leave beside an attached partition of version
+// The down files over each state a retention pass can leave beside an attached partition of version
 // 12: text_trees_legacy detached and not yet dropped, whose index still holds the name
 // text_trees_version that the remade table's index takes; a standalone text_trees_v10 left the same
-// way; and text_trees_legacy left detach-pending. In each, text_trees is afterwards the plain table
-// as 20261105121325 made it, and no other text_trees_ table is left.
+// way; and text_trees_legacy left detach-pending. In each, M3's leaves text_trees the plain table as
+// M2 left it, with M1's CHECK validated, its bound read from the legacy table, and no other
+// text_trees_ table; M2's and M1's then leave it as 20261105121325 made it.
 func TestTheSwapsRollbackTakesBackEveryStateARetentionPassLeaves(t *testing.T) {
 	t.Parallel()
 	original := textTreesShape(t, openMigratedTestStore(t, textTreesLegacyCheckVersion-1))
+	afterValidation := textTreesShape(t, openMigratedTestStore(t, textTreesLegacyValidateVersion))
 	for _, state := range []struct {
 		name  string
 		leave func(t *testing.T, store *Store)
@@ -718,20 +953,27 @@ func TestTheSwapsRollbackTakesBackEveryStateARetentionPassLeaves(t *testing.T) {
 			if err := runTextTreesDown(t, store); err != nil {
 				t.Fatalf("run M3's rollback: %v", err)
 			}
-			if got := textTreesShape(t, store); !slices.Equal(got, original) {
-				t.Errorf("after the rollback text_trees is\n  %s\nwant it as 20261105121325 made it:\n  %s", strings.Join(got, "\n  "), strings.Join(original, "\n  "))
+			if got := textTreesShape(t, store); !slices.Equal(got, afterValidation) {
+				t.Errorf("after M3's rollback text_trees is\n  %s\nwant it as M2 left it:\n  %s", strings.Join(got, "\n  "), strings.Join(afterValidation, "\n  "))
 			}
 			if others := textTreeTablesBesides(t, store); len(others) != 0 {
-				t.Errorf("after the rollback the tables %v are left, want none", others)
+				t.Errorf("after M3's rollback the tables %v are left, want none", others)
+			}
+			if err := runInOneTransaction(t, store, textTreesRollback(t)[1:]...); err != nil {
+				t.Fatalf("run M2's and M1's rollbacks: %v", err)
+			}
+			if got := textTreesShape(t, store); !slices.Equal(got, original) {
+				t.Errorf("after the rollback text_trees is\n  %s\nwant it as 20261105121325 made it:\n  %s", strings.Join(got, "\n  "), strings.Join(original, "\n  "))
 			}
 		})
 	}
 }
 
 // M1 committed and M2 or M3 failed, so text_trees is still the plain table and carries the CHECK
-// M1 added. M3's .down.sql run by hand drops that CHECK and touches nothing else - the table keeps
-// its oid, its rows and its shape from before M1 - so a store at a version at or above M1's bound
-// lands, and the next boot runs M1 again rather than failing on the CHECK's name (42710).
+// M1 added, NOT VALID. The rollback by hand drops that CHECK in M1's down file - M3's and M2's find
+// nothing to change - and touches nothing else: the table keeps its oid, its rows and its shape from
+// before M1, so a store at a version at or above M1's bound lands, and the next boot runs M1 again
+// rather than failing on the CHECK's name (42710).
 func TestTheSwapsRollbackDropsM1sCheckFromAPlainTextTrees(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -751,7 +993,7 @@ func TestTheSwapsRollbackDropsM1sCheckFromAPlainTextTrees(t *testing.T) {
 	}
 
 	if err := runTextTreesDownByHand(t, store); err != nil {
-		t.Fatalf("run M3's rollback by hand: %v", err)
+		t.Fatalf("run the rollback by hand: %v", err)
 	}
 	var after uint32
 	if err := store.Pool.QueryRow(ctx, `select 'public.text_trees'::regclass::oid`).Scan(&after); err != nil {

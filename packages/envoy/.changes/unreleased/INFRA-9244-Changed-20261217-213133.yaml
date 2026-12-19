@@ -6,8 +6,9 @@ body: |-
   A partition a newer build's retention left detach-pending is repaired - finished and attached again with its rows - only by the boot, the display tree fill before its first store, and retention, one process at a time under a session advisory lock; a store at its version returns at once with an error naming it, so no request waits on the repair.
   The retention's bound is unchanged.
   Its line `dispatch: display tree retention dropped older versions` now gives the tables it dropped (`partitions`), the ones whose drop it skipped and the cursors it deleted, and `dispatch: display tree retention progress` is gone.
-  A revert of this change must ship `20261217203931`'s `.down.sql` as a forward migration with it; it takes `text_trees` back whether retention has dropped, detached or left pending the legacy partition or not, drops only M1's check on a table still plain, and leaves the three migrations' versions recorded.
-  A process of this build that boots over that state refuses to start, naming the remedy: delete the three versions (the `.down.sql` header gives the by-hand command), and its next boot partitions the table again.
+  Each of the three migrations has a `.down.sql` that restores the schema from before its own up file: `20261217203931`'s takes `text_trees` back to the plain table with the validated check, whether retention has dropped, detached or left pending the legacy partition or not; `20261217203930`'s makes the check `NOT VALID` again, reading no row; `20261217203929`'s drops it.
+  A revert of this change must ship the three as forward migrations with it, in that order; none deletes a row of `schema_migrations`, so the three migrations' versions stay recorded.
+  A process of this build that boots over that state refuses to start, naming the remedy: delete the three versions (`20261217203931`'s `.down.sql` header gives the by-hand command, which runs the three files and that delete in one transaction), and its next boot partitions the table again.
   No display-tree version raise may deploy before this change is live.
 time: 2026-12-17T21:31:33Z
 custom:

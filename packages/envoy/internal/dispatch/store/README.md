@@ -337,7 +337,9 @@ A pass stopped before its fill finished drops no version; every tick after the f
 `DISPATCH_TEXT_TREE_FILL=off`, read once at boot, defers both: the process takes no lease of the fill's, stores no tree of the fill's, drops none and moves no cursor, and logs `dispatch: the display tree fill is deferred; this process fills and drops no display tree` once (`setting=DISPATCH_TEXT_TREE_FILL value=off`).
 A process started later with the setting `on`, or unset, takes the pass up past its last key.
 A read never waits on the fill, on or off: a text with no tree at the version the reading build runs at is read from its markdown on the request, answered, and its tree stored after the answer.
-A revert of INFRA-9244 ships `20261217203931`'s `.down.sql` as a forward migration; that file's header gives what it does in each state of `text_trees` and the by-hand command.
+Each of the three partitioning migrations has a `.down.sql` that restores the schema from before its own up file, so a rollback runs them in the order `20261217203931`, `20261217203930`, `20261217203929`: the first takes `text_trees` back to the plain table with `text_trees_legacy_versions` validated, the second makes that check `NOT VALID` again, reading no row, and the third drops it.
+None deletes a row of `schema_migrations`.
+A revert of INFRA-9244 ships the three as forward migrations in that order; `20261217203931`'s header gives what it does in each state of `text_trees` and the by-hand command, which runs the three files and the delete of the three versions in one transaction.
 
 **The keyword table holds each past version of the searchable text.**
 Migration `20261120021308_search_text_versions` creates two tables, with no foreign key.
