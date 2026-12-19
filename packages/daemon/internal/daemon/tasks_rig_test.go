@@ -265,7 +265,8 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig 
 // on a timer of that clock, and the next role of the pod starts only then. Every agent of the pod
 // is the rig's, which loads no session, so the load ends tasksRigLoadSettle after its agent
 // registers rather than the gate's own 30 s (overrides.podLoadSettle): the next start still waits
-// for that registration. The outbox sweeps its lanes every second, as the idle rig's does. The
+// for that registration. The outbox sweeps its lanes every second, as the idle rig's does, and
+// defers the rows the step records' rig holds (stepRecordsRig.heldOutbox), none by default. The
 // first boot makes the pod; a boot after a restart (restartAttestation) keeps it, so each issue's
 // pod, its disk and the runtime's record of each launch outlive the daemon, as a deployment's
 // restart leaves them.
@@ -286,6 +287,7 @@ func (r *tasksRig) boot() {
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.githubURL
 	o.taskConfirmedApplied = r.confirmations.add
+	o.holdOutbox = r.heldOutbox.holds
 	o.totalsClock = r.readClock
 	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)

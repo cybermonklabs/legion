@@ -26,8 +26,9 @@ import (
 // unattestedShape is one plan the classification gives: plan is version 1; removeWhileAWorks, where
 // set, is the block a later version deletes while a's implementer works, which register_plan is
 // given at version 2; ownerAccepts says c's one step is the owner's acceptance, which the owner's
-// pane works alone (stepClaimant.workAlone), so the walk waits for the issue at accepting, gives a
-// the time to be done, and has the owner sign c off, walking on only where the sign-off is taken;
+// pane works alone (stepClaimant.workAlone), so the walk holds c's join (the issue's task_branch
+// outbox rows), has the owner sign c off while c waits for it, lets the join land, gives a the time
+// to be done, has the owner sign c off again, and walks on only where that sign-off is taken;
 // sharedKey says a's own tester names the key of a's implementer, so the walk also checks that
 // another agent passed a's tester step; control is the plan whose a has an independent attesting
 // reader.
@@ -90,27 +91,38 @@ func TestAnImplementationTaskReachesDoneOnlyWithAnIndependentAttestation(t *test
 					return
 				}
 			}
+			if shape.ownerAccepts {
+				r.heldOutbox.hold(r.key, record.OutboxKindTaskBranch)
+			}
 			step, _ := taskStepOf(starts["a"].prompt)
 			r.workStep(starts["a"].agent, step)
 			walkOn := true
 			if shape.ownerAccepts {
 				r.waitPhase(phase.Accepting)
+				waiting := r.taskRows()["c"].wait
+				status, body := r.ownerSignOff()
+				t.Logf("SIGNOFF while c waits for its join (step wait %q): %d %s", waiting, status, body)
+				r.heldOutbox.releaseKind(r.key, record.OutboxKindTaskBranch)
 				testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "c's acceptance step to open after its join", func() bool {
 					row := r.taskRows()["c"]
 					return row.open && row.wait == record.StepWaitNone
 				})
 				testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool { return r.taskStates()["a"] == record.TaskDone })
-				owner := r.worker(claim.RoleArchitect)
-				owner.ownTurn()
-				status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": owner.grant(), "issue": r.key}, false)
-				owner.endTurn()
-				t.Logf("c stands at the owner's acceptance; a is %s with passing attestations %v; the owner's sign-off of c = %d %s",
-					r.taskStates()["a"], r.attestationsOf("a"), status, body)
+				before := r.headsOf("c")
+				status, body = r.ownerSignOff()
+				t.Logf("SIGNOFF once c's join landed: %d %s; a is %s with passing attestations %v, a's last commit %s; c before %s; c after %s",
+					status, body, r.taskStates()["a"], r.attestationsOf("a"), r.lasts["a"], before, r.headsOf("c"))
 				walkOn = status == http.StatusOK
 			}
 			for walkOn && !r.done {
 				c, next := r.nextStep("the next step of " + r.key)
 				r.workStep(c, next)
+			}
+			if shape.ownerAccepts {
+				r.githubMu.Lock()
+				merged := fmt.Sprint(r.merged)
+				r.githubMu.Unlock()
+				t.Logf("SIGNOFF walk end: issue done %v, c %s, merges by pull request %s", r.done, r.headsOf("c"), merged)
 			}
 			aDone := r.taskStates()["a"] == record.TaskDone
 			passes := r.attestationsOf("a")
@@ -236,4 +248,31 @@ func (r *tasksRig) stepAgents(task string) string {
 		r.t.Fatal(err)
 	}
 	return out.String()
+}
+
+// ownerSignOff is the owner, the tree's architect, signing the issue off through its own route
+// in a turn of its own, answered as the daemon's status and body.
+func (r *tasksRig) ownerSignOff() (int, string) {
+	r.t.Helper()
+	owner := r.worker(claim.RoleArchitect)
+	owner.ownTurn()
+	status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": owner.grant(), "issue": r.key}, false)
+	owner.endTurn()
+	return status, string(body)
+}
+
+// headsOf is task as the store holds it, `<state> passed=<head> joined=<head> branch=<name>@<GitHub's head>`.
+func (r *tasksRig) headsOf(task string) string {
+	r.t.Helper()
+	var state, passed, joined, branch string
+	if err := r.st.Pool().QueryRow(context.Background(), `select state, passed_head, joined_head, branch from plan_tasks
+		where issue = $1 and task = $2 and generation = (select generation from issues where key = $1)`, r.key, task).
+		Scan(&state, &passed, &joined, &branch); err != nil {
+		r.t.Fatalf("read task %s of %s: %v", task, r.key, err)
+	}
+	head, err := r.repo.TryHead(branch)
+	if err != nil {
+		head = "(" + err.Error() + ")"
+	}
+	return fmt.Sprintf("%s passed=%s joined=%s branch=%s@%s", state, passed, joined, branch, head)
 }
