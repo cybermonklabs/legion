@@ -501,6 +501,8 @@ MODULES = {
         "Cores.Workflow.Faults.AwaitAgentRetakes",
         "Cores.Workflow.Faults.AwaitDropsOwed",
         "Cores.Workflow.Faults.AwaitLosesSince",
+        "Cores.Workflow.Faults.CarriedAttestListed",
+        "Cores.Workflow.Faults.CarriedJoinReadsHead",
         "Cores.Workflow.Faults.CloseEarly",
         "Cores.Workflow.Faults.Compare",
         "Cores.Workflow.Faults.DeliveredDiscards",
@@ -522,11 +524,13 @@ MODULES = {
         "Cores.Workflow.Faults.HandOffKeepsWait",
         "Cores.Workflow.Faults.HandOffOpensRun",
         "Cores.Workflow.Faults.HeadsUnrecorded",
+        "Cores.Workflow.Faults.KeptStartsBare",
         "Cores.Workflow.Faults.L15",
         "Cores.Workflow.Faults.LackingNamesNothing",
         "Cores.Workflow.Faults.LackingWaits",
         "Cores.Workflow.Faults.LateReportTaken",
         "Cores.Workflow.Faults.LateReviewAnyTask",
+        "Cores.Workflow.Faults.LaterStartsKept",
         "Cores.Workflow.Faults.MainGateStalls",
         "Cores.Workflow.Faults.MergeAtClosedPull",
         "Cores.Workflow.Faults.MergeMissingWaits",
@@ -600,6 +604,7 @@ MODULES = {
         "Cores.Workflow.Faults.StartWhileBusy",
         "Cores.Workflow.Faults.UnreadJoinUnready",
         "Cores.Workflow.Faults.UnreadWaits",
+        "Cores.Workflow.Faults.VersionStartsEnded",
         "Cores.Workflow.Faults.WorkPointCloses",
         "Cores.Workflow.Faults.WorkUnstoodWaits",
         "Cores.Workflow.FirstJoinRules",
@@ -662,6 +667,7 @@ MODULES = {
         "Cores.Workflow.Step",
         "Cores.Workflow.Types",
         "Cores.Workflow.UnreadRules",
+        "Cores.Workflow.VersionRules",
         "Cores.Workflow.Witnesses.DoneInputs",
         "Cores.Workflow.Witnesses.DraftLinked",
         "Cores.Workflow.Witnesses.EntryZeroRuns",
@@ -775,6 +781,7 @@ MODULES = {
         "Cores.Workflow.PullHeadRules",
         "Cores.Workflow.ReviewHandler",
         "Cores.Workflow.Step",
+        "Cores.Workflow.VersionRules",
     ],
     "Cores.Workflow.Faults.ApprovalBehindWaits": [
         "Cores.Workflow.Witnesses.PullHead",
@@ -828,6 +835,12 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.AwaitLosesSince": [
         "Cores.Workflow.HandOffEndsWait",
+    ],
+    "Cores.Workflow.Faults.CarriedAttestListed": [
+        "Cores.Workflow.VersionRules",
+    ],
+    "Cores.Workflow.Faults.CarriedJoinReadsHead": [
+        "Cores.Workflow.VersionRules",
     ],
     "Cores.Workflow.Faults.CloseEarly": [
         "Cores.Workflow.C5",
@@ -901,6 +914,9 @@ MODULES = {
     "Cores.Workflow.Faults.HeadsUnrecorded": [
         "Cores.Workflow.Proofs",
     ],
+    "Cores.Workflow.Faults.KeptStartsBare": [
+        "Cores.Workflow.VersionRules",
+    ],
     "Cores.Workflow.Faults.L15": [
         "Cores.Workflow.C5",
         "Cores.Workflow.Proofs",
@@ -918,6 +934,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.LateReviewAnyTask": [
         "Cores.Workflow.CaseRules",
+    ],
+    "Cores.Workflow.Faults.LaterStartsKept": [
+        "Cores.Workflow.VersionRules",
     ],
     "Cores.Workflow.Faults.MainGateStalls": [
         "Cores.Workflow.Witnesses.MainGateRoute",
@@ -1031,6 +1050,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.ProgressUnreadWaits": [
         "Cores.Workflow.ProgressStated",
+    ],
+    "Cores.Workflow.Faults.ProgressVersionOverEnded": [
+        "Cores.Workflow.Witnesses.HeadsRoutes",
     ],
     "Cores.Workflow.Faults.ProgressWaitingOnMain": [
         "Cores.Workflow.ProgressHeads",
@@ -1188,6 +1210,9 @@ MODULES = {
         "Cores.Workflow.UnreadRules",
         "Cores.Workflow.Witnesses.UnreadReturn",
     ],
+    "Cores.Workflow.Faults.VersionStartsEnded": [
+        "Cores.Workflow.VersionRules",
+    ],
     "Cores.Workflow.Faults.WorkPointCloses": [
         "Cores.Workflow.C5",
     ],
@@ -1297,6 +1322,10 @@ MODULES = {
     ],
     "Cores.Workflow.OnMainRerun": [
         "Cores.Workflow.StaleEvidenceRules",
+    ],
+    "Cores.Workflow.OutOfWorkflowFrame": [
+        "Cores.Workflow.Fact",
+        "Cores.Workflow.StartRunFrame",
     ],
     "Cores.Workflow.OwnHeadRead": [
         "Cores.Workflow.SettleAttest",
@@ -1412,6 +1441,7 @@ MODULES = {
         "Cores.Workflow.C5Queue",
         "Cores.Workflow.DoneOnlyStep",
         "Cores.Workflow.Faults.HeadsUnrecorded",
+        "Cores.Workflow.OutOfWorkflowFrame",
         "Cores.Workflow.ProgressClose",
         "Cores.Workflow.ProofsSettle",
         "Cores.Workflow.Rows.InputsOf",
@@ -1774,6 +1804,9 @@ MODULES = {
     "Cores.Workflow.UnreadRules": [
         "Cores.Workflow.LackingRules",
     ],
+    "Cores.Workflow.VersionRules": [
+        "Cores.Workflow.RejoinMono",
+    ],
     "Cores.Workflow.Witnesses.DoneInputs": [
         "Cores.Workflow.Proofs",
     ],
@@ -1989,12 +2022,14 @@ ENTRIES = {
             "Cores.Workflow.Faults.ProgressReadmitOwes",
             "Cores.Workflow.Faults.ProgressTreeClearStall",
             "Cores.Workflow.Faults.ProgressUnreadWaits",
+            "Cores.Workflow.Faults.ProgressVersionOverEnded",
             "Cores.Workflow.Faults.ProgressWaitingOnMain",
             "Cores.Workflow.Faults.RerunWithdrawsOwe",
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
             "Cores.Workflow.Faults.StartWhileBusy",
             "Cores.Workflow.MergedNeverBackStep",
+            "Cores.Workflow.OutOfWorkflowFrame",
             "Cores.Workflow.ProgressCloseActs",
             "Cores.Workflow.ProgressCloseCx",
             "Cores.Workflow.ProgressCloseCx2",

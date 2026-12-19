@@ -62,6 +62,7 @@
       "Cores.Workflow.StartAgentWhole",
       "Cores.Workflow.Faults.AttestWaitKeepsOwed",
       "Cores.Workflow.StartRunFrame",
+      "Cores.Workflow.OutOfWorkflowFrame",
       "Cores.Workflow.StartRunOnce",
       "Cores.Workflow.Faults.HandOffOpensRun",
       "Cores.Workflow.SettleRerun",
@@ -90,6 +91,7 @@
       "Cores.Workflow.Faults.ProgressTreeClearStall",
       "Cores.Workflow.ProgressSelfCoveredStep10",
       "Cores.Workflow.Faults.ProgressWaitingOnMain",
+      "Cores.Workflow.Faults.ProgressVersionOverEnded",
       "Cores.Workflow.Witnesses.ReachMergeMissing",
       "Cores.Workflow.Witnesses.ReachFinishedOnMain",
       "Cores.Workflow.Witnesses.HeadsRoutes",
@@ -5329,6 +5331,11 @@
       "test": "TestLean_run_keeps_open_runs_apart"
     },
     {
+      "name": "Workflow.step_outOfWorkflow",
+      "module": "Cores.Workflow.OutOfWorkflowFrame",
+      "test": "TestLean_step_outOfWorkflow"
+    },
+    {
       "name": "Workflow.handoff_opens_one_run",
       "module": "Cores.Workflow.StartRunOnce",
       "test": "TestLean_handoff_opens_one_run"
@@ -6669,9 +6676,14 @@
       "test": "TestLean_Witnesses_HeadsRoutes_endChangeNoMerge_route"
     },
     {
-      "name": "Workflow.Witnesses.HeadsRoutes.versionOverEnded_route_breaks",
+      "name": "Workflow.Witnesses.HeadsRoutes.keptRequest_stalls",
       "module": "Cores.Workflow.Witnesses.HeadsRoutes",
-      "test": "TestLean_Witnesses_HeadsRoutes_versionOverEnded_route_breaks"
+      "test": "TestLean_Witnesses_HeadsRoutes_keptRequest_stalls"
+    },
+    {
+      "name": "Workflow.Witnesses.HeadsRoutes.keptChange_moves",
+      "module": "Cores.Workflow.Witnesses.HeadsRoutes",
+      "test": "TestLean_Witnesses_HeadsRoutes_keptChange_moves"
     },
     {
       "name": "Workflow.Progress.Heads.factOf_headsKept",
@@ -7194,6 +7206,151 @@
       "test": "TestLean_Faults_MergePullIgnored_after_end_open_starts"
     },
     {
+      "name": "Workflow.VersionRules.identical_writes_nothing",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_identical_writes_nothing"
+    },
+    {
+      "name": "Workflow.VersionRules.out_of_workflow_starts_nothing",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_out_of_workflow_starts_nothing"
+    },
+    {
+      "name": "Workflow.VersionRules.opens_one_change",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_opens_one_change"
+    },
+    {
+      "name": "Workflow.VersionRules.at_work_as_today",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_at_work_as_today"
+    },
+    {
+      "name": "Workflow.VersionRules.in_change_join",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_in_change_join"
+    },
+    {
+      "name": "Workflow.VersionRules.openChange_marks",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_openChange_marks"
+    },
+    {
+      "name": "Workflow.VersionRules.kept_joined_merged",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_kept_joined_merged"
+    },
+    {
+      "name": "Workflow.VersionRules.carried_unmerged_base",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_carried_unmerged_base"
+    },
+    {
+      "name": "Workflow.VersionRules.probe_case",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_probe_case"
+    },
+    {
+      "name": "Workflow.VersionRules.unmerged_control",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_unmerged_control"
+    },
+    {
+      "name": "Workflow.VersionRules.merged_control",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_merged_control"
+    },
+    {
+      "name": "Workflow.VersionRules.in_change_control",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_in_change_control"
+    },
+    {
+      "name": "Workflow.Faults.VersionStartsEnded.version_rule",
+      "module": "Cores.Workflow.Faults.VersionStartsEnded",
+      "test": "TestLean_Faults_VersionStartsEnded_version_rule"
+    },
+    {
+      "name": "Workflow.Faults.VersionStartsEnded.plant_starts_old",
+      "module": "Cores.Workflow.Faults.VersionStartsEnded",
+      "test": "TestLean_Faults_VersionStartsEnded_plant_starts_old"
+    },
+    {
+      "name": "Workflow.Faults.VersionStartsEnded.plant_starts_out",
+      "module": "Cores.Workflow.Faults.VersionStartsEnded",
+      "test": "TestLean_Faults_VersionStartsEnded_plant_starts_out"
+    },
+    {
+      "name": "Workflow.Faults.CarriedJoinReadsHead.carried_join_rule",
+      "module": "Cores.Workflow.Faults.CarriedJoinReadsHead",
+      "test": "TestLean_Faults_CarriedJoinReadsHead_carried_join_rule"
+    },
+    {
+      "name": "Workflow.Faults.CarriedJoinReadsHead.probe_red",
+      "module": "Cores.Workflow.Faults.CarriedJoinReadsHead",
+      "test": "TestLean_Faults_CarriedJoinReadsHead_probe_red"
+    },
+    {
+      "name": "Workflow.Faults.CarriedJoinReadsHead.unmerged_red",
+      "module": "Cores.Workflow.Faults.CarriedJoinReadsHead",
+      "test": "TestLean_Faults_CarriedJoinReadsHead_unmerged_red"
+    },
+    {
+      "name": "Workflow.VersionRules.kept_starts_as_change",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_kept_starts_as_change"
+    },
+    {
+      "name": "Workflow.VersionRules.starts_one_change",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_starts_one_change"
+    },
+    {
+      "name": "Workflow.VersionRules.judge_as_today",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_judge_as_today"
+    },
+    {
+      "name": "Workflow.VersionRules.attested_not_carried",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_attested_not_carried"
+    },
+    {
+      "name": "Workflow.VersionRules.attested_agrees_join",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_attested_agrees_join"
+    },
+    {
+      "name": "Workflow.Faults.KeptStartsBare.kept_rule",
+      "module": "Cores.Workflow.Faults.KeptStartsBare",
+      "test": "TestLean_Faults_KeptStartsBare_kept_rule"
+    },
+    {
+      "name": "Workflow.Faults.KeptStartsBare.plant_bare",
+      "module": "Cores.Workflow.Faults.KeptStartsBare",
+      "test": "TestLean_Faults_KeptStartsBare_plant_bare"
+    },
+    {
+      "name": "Workflow.Faults.KeptStartsBare.probe_green",
+      "module": "Cores.Workflow.Faults.KeptStartsBare",
+      "test": "TestLean_Faults_KeptStartsBare_probe_green"
+    },
+    {
+      "name": "Workflow.Faults.CarriedAttestListed.attest_rule",
+      "module": "Cores.Workflow.Faults.CarriedAttestListed",
+      "test": "TestLean_Faults_CarriedAttestListed_attest_rule"
+    },
+    {
+      "name": "Workflow.Faults.CarriedAttestListed.plant_listed",
+      "module": "Cores.Workflow.Faults.CarriedAttestListed",
+      "test": "TestLean_Faults_CarriedAttestListed_plant_listed"
+    },
+    {
+      "name": "Workflow.Faults.CarriedAttestListed.probe_green",
+      "module": "Cores.Workflow.Faults.CarriedAttestListed",
+      "test": "TestLean_Faults_CarriedAttestListed_probe_green"
+    },
+    {
       "name": "Workflow.SignOffRules.passHead_signOff",
       "module": "Cores.Workflow.SignOffRules",
       "test": "TestLean_SignOffRules_passHead_signOff"
@@ -7247,6 +7404,31 @@
       "name": "Workflow.Faults.SignOffRefused.plant_acceptance_alone",
       "module": "Cores.Workflow.Faults.SignOffRefused",
       "test": "TestLean_Faults_SignOffRefused_plant_acceptance_alone"
+    },
+    {
+      "name": "Workflow.VersionRules.later_over_kept_starts_nothing",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_later_over_kept_starts_nothing"
+    },
+    {
+      "name": "Workflow.VersionRules.as_before_but_kept",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_as_before_but_kept"
+    },
+    {
+      "name": "Workflow.Faults.LaterStartsKept.later_rule",
+      "module": "Cores.Workflow.Faults.LaterStartsKept",
+      "test": "TestLean_Faults_LaterStartsKept_later_rule"
+    },
+    {
+      "name": "Workflow.Faults.LaterStartsKept.plant_starts_x",
+      "module": "Cores.Workflow.Faults.LaterStartsKept",
+      "test": "TestLean_Faults_LaterStartsKept_plant_starts_x"
+    },
+    {
+      "name": "Workflow.Faults.LaterStartsKept.probe_green",
+      "module": "Cores.Workflow.Faults.LaterStartsKept",
+      "test": "TestLean_Faults_LaterStartsKept_probe_green"
     },
     {
       "name": "Workflow.SignOffRules.signsOff_not_joining",
@@ -9265,6 +9447,16 @@
       "valid_test": "TestLean_Faults_ProgressWaitingOnMain_control"
     },
     {
+      "id": "progress-version-over-ended",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ProgressVersionOverEnded",
+      "refutes": "Workflow.Progress.Heads.factOf_headsKept",
+      "witness": "Workflow.Faults.ProgressVersionOverEnded.refutes",
+      "test": "TestLean_Faults_ProgressVersionOverEnded_refutes",
+      "valid": "Workflow.Faults.ProgressVersionOverEnded.control",
+      "valid_test": "TestLean_Faults_ProgressVersionOverEnded_control"
+    },
+    {
       "id": "finished-attester-uncovered-settle-keeps-done",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.FinishedAttesterUncovered",
@@ -9605,6 +9797,46 @@
       "valid_test": "TestLean_Faults_MergePullIgnored_control"
     },
     {
+      "id": "version-starts-ended",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.VersionStartsEnded",
+      "refutes": "Workflow.Faults.VersionStartsEnded.version_rule",
+      "witness": "Workflow.Faults.VersionStartsEnded.refutes",
+      "test": "TestLean_Faults_VersionStartsEnded_refutes",
+      "valid": "Workflow.Faults.VersionStartsEnded.control",
+      "valid_test": "TestLean_Faults_VersionStartsEnded_control"
+    },
+    {
+      "id": "carried-join-reads-head",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.CarriedJoinReadsHead",
+      "refutes": "Workflow.Faults.CarriedJoinReadsHead.carried_join_rule",
+      "witness": "Workflow.Faults.CarriedJoinReadsHead.refutes",
+      "test": "TestLean_Faults_CarriedJoinReadsHead_refutes",
+      "valid": "Workflow.Faults.CarriedJoinReadsHead.control",
+      "valid_test": "TestLean_Faults_CarriedJoinReadsHead_control"
+    },
+    {
+      "id": "kept-starts-bare",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.KeptStartsBare",
+      "refutes": "Workflow.Faults.KeptStartsBare.kept_rule",
+      "witness": "Workflow.Faults.KeptStartsBare.refutes",
+      "test": "TestLean_Faults_KeptStartsBare_refutes",
+      "valid": "Workflow.Faults.KeptStartsBare.control",
+      "valid_test": "TestLean_Faults_KeptStartsBare_control"
+    },
+    {
+      "id": "carried-attest-listed",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.CarriedAttestListed",
+      "refutes": "Workflow.Faults.CarriedAttestListed.attest_rule",
+      "witness": "Workflow.Faults.CarriedAttestListed.refutes",
+      "test": "TestLean_Faults_CarriedAttestListed_refutes",
+      "valid": "Workflow.Faults.CarriedAttestListed.control",
+      "valid_test": "TestLean_Faults_CarriedAttestListed_control"
+    },
+    {
       "id": "sign-off-no-commit",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.SignOffRefused",
@@ -9623,6 +9855,16 @@
       "test": "TestLean_Faults_SignOffRefused_refutes_alone",
       "valid": "Workflow.Faults.SignOffRefused.control",
       "valid_test": "TestLean_Faults_SignOffRefused_control"
+    },
+    {
+      "id": "later-starts-kept",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LaterStartsKept",
+      "refutes": "Workflow.Faults.LaterStartsKept.later_rule",
+      "witness": "Workflow.Faults.LaterStartsKept.refutes",
+      "test": "TestLean_Faults_LaterStartsKept_refutes",
+      "valid": "Workflow.Faults.LaterStartsKept.control",
+      "valid_test": "TestLean_Faults_LaterStartsKept_control"
     },
     {
       "id": "sign-off-before-join",

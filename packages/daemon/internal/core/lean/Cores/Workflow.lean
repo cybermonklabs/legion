@@ -209,8 +209,14 @@ import Cores.Workflow.MergeOnMainRules
 import Cores.Workflow.Faults.MergeOnMainOwesMerger
 import Cores.Workflow.MergePullRules
 import Cores.Workflow.Faults.MergePullIgnored
+import Cores.Workflow.VersionRules
+import Cores.Workflow.Faults.VersionStartsEnded
+import Cores.Workflow.Faults.CarriedJoinReadsHead
+import Cores.Workflow.Faults.KeptStartsBare
+import Cores.Workflow.Faults.CarriedAttestListed
 import Cores.Workflow.SignOffRules
 import Cores.Workflow.Faults.SignOffRefused
+import Cores.Workflow.Faults.LaterStartsKept
 import Cores.Workflow.Faults.SignOffBeforeJoin
 import Cores.Workflow.FirstJoinRules
 import Cores.Workflow.Faults.FirstJoinStalls

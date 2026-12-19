@@ -1,6 +1,7 @@
 import Cores.Workflow.Step
 import Cores.Workflow.PullHeadRules
 import Cores.Workflow.ReviewHandler
+import Cores.Workflow.VersionRules
 
 /-!
 # The engine's fact over one issue, as the runner applies it
@@ -564,18 +565,32 @@ def AttestsAnInput (s : State) (task : String) : Prop :=
 
 instance (s : State) (task : String) : Decidable (AttestsAnInput s task) := by unfold AttestsAnInput; infer_instance
 
-/-- **Named gap** (kind G, the #10082 finding of 2026-12-19, FactNext; LEGION to rule): the issue's tasks have ended:
-it is out of the workflow, a task verifying stands (the issue in verifying: Go's loader reads the done merging task as
-verifying, `corerun/workflowcore/line.go:213-216`, `record_holds.go:116-117`), or every task is done. Go accepts a
-version of the plan there and starts its new task (`plan_given.go:226-231, 330-332, 378-380, 411-413, 508, 653-695`,
-`tasks.go:185-207`; nothing reads the issue's phase, `api/plan.go:165-232, 314-342`, `request.go:27-72`), though that
-task may need a task an end left done at an empty passed head (`endChange`, `next_change.go:593-605`). The proposed
-Go fix refuses such a version under the fact lock beside the linger refusal (red test
-`TestAVersionOverAnIssueInVerifyingIsRefused`); until it lands `replan` carries `¬ VersionOverEnded`. -/
-def VersionOverEnded (s : State) : Prop :=
-  s.outOfWorkflow = true ∨ (∃ t ∈ s.tasks, t.state = TaskVerifying) ∨ (s.tasks ≠ [] ∧ ∀ t ∈ s.tasks, t.state = TaskDone)
+/-- **A version over the issue's running change** (LEGION 2026-12-19 05:54:34Z and 06:25:46Z, #10082;
+`VersionRules.lean`): in the workflow, and over an issue in verifying (`VersionRules.verifying`: the loader reads the
+done merging task as verifying, `corerun/workflowcore/line.go:213-216`) only a version that adds no task, which is taken
+as today (`VersionRules.at_work_as_today`); one that adds a task opens one next change instead
+(`EngineWrite.versionChange`, `VersionRules.starts_one_change`). An identical version writes nothing
+(`VersionRules.identical_writes_nothing`). Out of the workflow a version is written and starts nothing
+(`VersionRules.out_of_workflow_starts_nothing`): the write admits any version there, and no core event takes the issue
+back into the workflow (`step_outOfWorkflow`). Every other version is taken and started as today. -/
+def VersionAtWork (s : State) (tasks : List Task) : Prop :=
+  s.outOfWorkflow = false → VersionRules.verifying s = true → ∀ t' ∈ tasks, ∃ t ∈ s.tasks, t.id = t'.id
 
-instance (s : State) : Decidable (VersionOverEnded s) := by unfold VersionOverEnded; infer_instance
+instance (s : State) (tasks : List Task) : Decidable (VersionAtWork s tasks) := by
+  unfold VersionAtWork; infer_instance
+
+/-- **Where a version's request for new work is the judge's to place, not the issue's** (Go's `RequestInPlace` false,
+`workflow/merge_read.go:256-276`): the issue is out of the workflow or at done, or it lingers — a root that is
+`Readmittable` (`record/record.go:676-678`), which admission re-admits — or it is a child of another root whose tree
+runs nothing, which is Go's `!record.TreeLive` for a child that does not linger, and its root with no record
+(`TreeWaits` reads both, `workflow/core_doors.go:152-166`, loaded at `corerun/workflowcore/load.go:134`: the record
+holds no root, or the root neither lingers nor runs, `record.TreeRunning`). Elsewhere, a root in verifying and in the
+workflow that does not linger, the version opens its change in place (`EngineWrite.versionChange`,
+`VersionRules.starts_one_change`). -/
+def VersionKeptPlace (s : State) : Prop :=
+  s.outOfWorkflow = true ∨ s.lingers = true ∨ (s.tree ≠ s.issue ∧ s.treeWaits = true)
+
+instance (s : State) : Decidable (VersionKeptPlace s) := by unfold VersionKeptPlace; infer_instance
 
 /-- One write of the engine between two core events of an issue. Go loads the State from the record for every event
 (`corerun/apply.go:215`, `corerun/workflowcore/load.go:42-160`) and saves only some of the core's changes
@@ -698,7 +713,10 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   changes. It goes back, stays, or goes one
   place on from a step that attests nothing (`EngineMoveAhead`); an unstarted task it starts only where the task has no
   needs: Go's start of a task with needs waits for its join (`moveTask`, `workflow/line.go:532-546`, `joinsNeeds`
-  `:617-619`), which is `joinStart`. A passed, verifying or done task it never
+  `:617-619`), which is `joinStart`, so the start reads no need's state; and only while the issue does not stand in
+  verifying: there the change is over, and a task waiting at no act is one a kept request added, whose move is the
+  judge's change (`versionKept`, `keptChange`; LEGION 2026-12-19 09:17:15Z, Main's classification of 2026-12-19,
+  `ClassifyKeptChild`). A passed, verifying or done task it never
   moves: `PhaseAt` makes a passed, done or left task stand in done (`record/plan.go:767-769`), no table has a row out of
   done (`table.go:145-232`), so `transition` returns early (`engine_transition.go:81-88`); the one move out of
   verifying, the close on the checks, moves the merging task to done and leaves in one transaction (`arrive` then
@@ -712,6 +730,7 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   which stays its place (`:125-126`, `Row.ToPlace`); where that step attests and the task implements, its own pass there
   stands, since an attesting step passes only through the approval that writes it (`attestation.go:165-211`,
   `review.go:1775`). On the verifying branch the merger's completion is owed only where a merger run was given
+  (`next_change.go:697-705`). Go owes no start of a task that stands at its merge while its own pull request merged into
   another issue's branch (`engine_phase_start.go:151-170`, `steps.go:563-575`). Go rewrites the running steps in the
   same write (`moveTask`, `workflow/line.go:559-563`). The joined head of a task that implements nothing it keeps, or
   writes as the head its pass records (`SetJoinedHeads` beside `SetPassedHead`, `engine_transition.go:150-158`, never
@@ -748,7 +767,7 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
           (evidenceOf s.evidence t.id t.id t.«at»).1.sourceHead = t.passedHead ∧
           (evidenceOf s.evidence t.id t.id t.«at»).1.verdict = VerdictPass) →
       (isDone t = true → ¬ Unstarted (taskAt s i)) →
-      (Unstarted (taskAt s i) → ¬ Unstarted t → (taskAt s i).needs = []) →
+      (Unstarted (taskAt s i) → ¬ Unstarted t → (taskAt s i).needs = [] ∧ VersionRules.verifying s = false) →
       ¬ ((taskAt s i).state = TaskPassed ∨ isDone (taskAt s i) = true) →
       (isDone t = true ∧ t.wait = "" ∨ t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true ∨
         t.state = TaskPassed ∧ t.wait = "" ∧ s.attests = true ∧ merges t = false ∧ 0 < t.line.length ∧
@@ -909,7 +928,7 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   (`ATTESTATION_WAITING`, `api/attestation.go:43-54`); at any other step the core takes it and moves the task with no
   joined head. If the class comes back refused by Go, this premise becomes that guard's contract; if a stall, LEGION
   rules. The route is `JoinedHead.lateRunJoin_breaks` (`ProgressJoinedHead.lean`). -/
-  | readyJoin (s : State) (i : Nat) : ReadyAt s i →
+  | readyJoin (s : State) (i : Nat) : ReadyAt s i → VersionRules.verifying s = false →
       (∀ r ∈ s.runs, r.task = (taskAt s i).id → r.place ≠ 1) → EngineWrite s (joinStart s i) [] []
   /-- G10. The run's start recorded (`markRunStarted`, `workflow/engine_phase_start.go:228-256`, from `arrive` out of
   admitted, `engine_transition.go:481-499`; `record.MarkRunStarted`, `record/run_retro.go:131-157`): where no row of the
@@ -943,7 +962,7 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
       (∀ t ∈ s.tasks, Unstarted t ∨
         (t.«at» = 1 ∧ t.state = TaskRunning ∧ t.wait ≠ WaitAttestation ∧ phaseAt t ≠ Retro ∧ phaseAt t ≠ Merging)) →
       (∀ t ∈ s.tasks, ¬ Unstarted t → t.wait = WaitJoin ∨ t.needs = []) →
-      (∀ r ∈ s.runs, ∀ t ∈ s.tasks, t.id = r.task → t.«at» = r.place → ¬ Unstarted t ∧ t.wait ≠ WaitJoin) →
+      (∀ r ∈ s.runs, ∀ t ∈ s.tasks, t.id = r.task → r.place ≤ t.«at» → ¬ Unstarted t ∧ t.wait ≠ WaitJoin) →
       (∀ t ∈ s.tasks, t.joinedHead = "" → t.joinedInputs = []) →
       EngineWrite s { s with attests := true, tasks } [] []
   /-- G11. The owner's sign-off (`signOff`, `workflow/engine_acceptance.go:279-321`, past `signOffRefusal`
@@ -979,8 +998,9 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   changed waits at no act (`record/plan.go:1554-1556`, `PutPlan`); removed tasks and their rows and pull requests go
   (`:519-531`, `closeRemovedPullRequests` `:564-597`); the plan's roles are the version's (`:535`). A passed task's line
   does not change: `mergeMovedToPassed` (`plan_given.go:394-415`, refused at `:354-355`) refuses a version whose sink
-  is a task that does not merge now and whose steps passed. Not over an issue whose tasks ended: the named gap
-  `VersionOverEnded` (Go accepts it today). **Plan contract (L)**: a task with no implementer needs a task (`noImplementer`,
+  is a task that does not merge now and whose steps passed. A version over an issue in verifying that adds a task is
+  the next change it opens (`versionChange`), not this write (`VersionAtWork`, LEGION 2026-12-19 05:54:34Z).
+  **Plan contract (L)**: a task with no implementer needs a task (`noImplementer`,
   `plan/validate_steps.go:99-108`; Go's test `TestATaskThatNeedsAnotherTaskMayHaveNoImplementer`,
   `plan/validate_test.go:774`), and each step of an implementing phase implements (`ImplementingImplements`). A task the
   version adds has no run of its id (a Go guard): runs hang off the stored
@@ -992,16 +1012,92 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   (`record/plan.go:924-927`; Go's test `TestAVersionsNewTaskHoldsNoJoin`, `record/plan_test.go`), ProgressProof
   2026-12-19, for `JoinedHeadKept`'s `InputsJ`. -/
   | replan (s : State) (tasks : List Task) (rows : List Row) (planRoles : List String) : s.lingers = false →
-      ¬ VersionOverEnded s →
+      VersionAtWork s tasks →
       (∀ t ∈ s.tasks, ¬ Unstarted t → ∃ t' ∈ tasks, t' = { t with line := t'.line } ∧ t.line <+: t'.line ∧
         (∀ st ∈ t'.line.drop t.line.length, st.phase = Retro ∨ st.phase = Merging) ∧
         (t'.line ≠ t.line → t.state ≠ TaskPassed)) →
       (∀ t' ∈ tasks, (∀ t ∈ s.tasks, t.id = t'.id → Unstarted t) → Unstarted t') →
       (tasks.map (·.id)).Nodup → RowsOnLines s tasks rows → (∀ t' ∈ tasks, implements t' = false → t'.needs ≠ []) →
       (∀ t' ∈ tasks, ImplementingImplements t') →
-      (∀ t' ∈ tasks, (∀ t ∈ s.tasks, t.id = t'.id → Unstarted t) → ∀ r ∈ s.runs, r.task = t'.id → r.place ≠ t'.«at») →
+      (∀ t' ∈ tasks, (∀ t ∈ s.tasks, t.id = t'.id → Unstarted t) → ∀ r ∈ s.runs, r.task = t'.id → ¬ r.place ≤ t'.«at») →
       (∀ t' ∈ tasks, (∀ t ∈ s.tasks, t.id = t'.id → Unstarted t) → t'.joinedHead = "" → t'.joinedInputs = []) →
       EngineWrite s { s with tasks, rows, planRoles } [] []
+  /-- **A version over an issue in verifying that adds a task opens one next change** (LEGION 2026-12-19 05:54:34Z and
+  06:25:46Z, #10082; `VersionRules.opens_one_change`, `VersionRules.starts_one_change`): the version written
+  (`VersionRules.written`, `writeVersion`, `plan_given.go:496-541`), then one change started through the door of a
+  request for new work (`StartRequestedChange`, `merge_read.go:334-356`, into `StartNextChange`,
+  `next_change.go:90-204`): the issue's generation raised, the merger owed nothing, the rows and runs cleared
+  (`ClearChangeGeneration`, `record/store_generation.go:296-311`), the plan carried with its run state
+  (`CarryPlan(g, g+1, carried)`, `record/plan.go:1523-1587`), the verifying merging task done, and each task whose steps
+  passed in the ended change marked where its work did not merge there (`endedUnmerged`, `VersionRules.openChange`):
+  such a need joins as nothing (`joinIds`, LEGION 06:25:46Z). Each added task waits at no act until the change's gate
+  (`VersionRules.gate`: the engine's starts, `engineMove`). The version keeps every task of the plan in force, each
+  started (`compareVersion` takes a started task's text alone, `plan_given.go:322-357`, as `replan`), and its ids are
+  distinct (the plan's key). The issue stands in verifying with every task finished, waiting for nothing: the merge's
+  take leaves its merging task verifying and every other task passed at its line's end, the end of a change every
+  task done and its merging one verifying (`endTasks`). Where the request is the judge's to place
+  (`VersionKeptPlace`), the version is written and starts nothing instead (`versionKept`). **Plan contract (L)**, as
+  on `replan` (ProgressProof 2026-12-19, for `JoinedHeadKept`): a task of the version with no implementer needs a task
+  (`noImplementer`, `plan/validate_steps.go:99-108`), each step of an implementing phase implements
+  (`ImplementingImplements`), and a task it writes that waits at no act holds no joined inputs where it holds no joined
+  head (the version writes no join, `record/plan.go:924-927`). -/
+  | versionChange (s : State) (v : VersionRules.Version) : s.lingers = false → s.outOfWorkflow = false →
+      VersionRules.verifying s = true → VersionRules.added s v ≠ [] →
+      (∀ t ∈ s.tasks, (t.state = TaskPassed ∨ isDone t = true) ∧ t.wait = "") →
+      (∀ t ∈ s.tasks, ∃ t' ∈ v.tasks, t'.id = t.id) → (v.tasks.map (·.id)).Nodup →
+      (∀ t' ∈ v.tasks, implements t' = false → t'.needs ≠ []) → (∀ t' ∈ v.tasks, ImplementingImplements t') →
+      (∀ t' ∈ VersionRules.written s v, (∀ t ∈ s.tasks, t.id = t'.id → Unstarted t) → t'.joinedHead = "" →
+        t'.joinedInputs = []) →
+      EngineWrite s (VersionRules.openChange s (VersionRules.written s v)) [] []
+  /-- **A version whose request is the judge's to place is written and starts nothing** (LEGION 2026-12-19 09:17:15Z,
+  #10082; `VersionRules.kept_starts_as_change`, `VersionRules.later_over_kept_starts_nothing`): the version written
+  (`VersionRules.written`), its request kept as its row for the judge of the close (`KeepRequest`,
+  `workflow/merge_read.go:367-390`), and no start — the issue does not start its change in place
+  (`VersionKeptPlace`: Go's `RequestInPlace` false, `merge_read.go:256-276`). A later version over the kept request
+  is written and starts nothing either (`later_over_kept_starts_nothing`), so each task the version adds waits at no
+  act until the judge opens the change (`keptChange`). The version keeps every task of the plan in force, and its ids
+  are distinct.
+
+  **The kept child's move** (Main's classification of 2026-12-19, `ClassifyKeptChild`; it replaces the named gap this
+  docstring carried): where the place is a child whose tree runs nothing (`VersionKeptPlace`'s third case), the task
+  this write adds waits at no act, and the engine's own start is refused while the issue stands in verifying. Its
+  move is the judge's change at the controller's next tick (`keptChange`): the tick reaches `statusRepairTick`,
+  `judgeEachOnChecks` (`workflow/status_repair.go:234`, the walk `workflow/close_wait.go:1517-1543`), `judgeClose`
+  (`close_wait.go:1538`) and `startChangeIfDue` (`close_wait.go:1266`). The re-admission's doors never reach the
+  judge for a child in verifying: `readmitRequest` records the observation and moves nothing where the request waits
+  (`admit/merged_new_work.go:24-37`), and `reenterStrandedChildren` skips a child that is not at done
+  (`admit/admit.go:5663`, in `:5658-5684`). The state is kernel-checked in `Witnesses.HeadsRoutes.keptRequest_stalls`
+  (`keptChild`, `keptState`: `Inv`, in the workflow, the request kept), and `keptChange_moves` is its release: the
+  judge's change marks the carried needs, the added task's join answers and it starts. **Plan contract (L)**, as on
+  `versionChange`, and no task the version adds or keeps waiting at no act has a run of its id at its place (as
+  `replan`'s run clause: runs hang off the stored task's identity, `record/step_starts.go:574-575`). -/
+  | versionKept (s : State) (v : VersionRules.Version) : s.lingers = false → VersionKeptPlace s →
+      VersionRules.verifying s = true →
+      (∀ t ∈ s.tasks, (t.state = TaskPassed ∨ isDone t = true ∨ Unstarted t) ∧ t.wait = "") →
+      (∀ t ∈ s.tasks, ∃ t' ∈ v.tasks, t'.id = t.id) → (v.tasks.map (·.id)).Nodup →
+      (∀ t' ∈ v.tasks, implements t' = false → t'.needs ≠ []) → (∀ t' ∈ v.tasks, ImplementingImplements t') →
+      (∀ t' ∈ VersionRules.written s v, (∀ t ∈ s.tasks, t.id = t'.id → Unstarted t) → ∀ r ∈ s.runs,
+        r.task = t'.id → ¬ r.place ≤ t'.«at») →
+      (∀ t' ∈ VersionRules.written s v, (∀ t ∈ s.tasks, t.id = t'.id → Unstarted t) → t'.joinedHead = "" →
+        t'.joinedInputs = []) →
+      EngineWrite s { s with tasks := VersionRules.written s v } [] []
+  /-- **The judge of the close opens the change a kept request waited for** (`startChangeIfDue`,
+  `workflow/next_change.go:737-777`, from `judgeClose` `close_wait.go:1266`, `changeAfterRunEnds` `run_end.go:621` and
+  `productionFail` `check.go:792`; `VersionRules.judgeStart`, `VersionRules.kept_starts_as_change`): the plan in force
+  carried into the next change, as `versionChange` carries a version's (`VersionRules.openChange`). The judge owes no
+  notice: it runs on the close's own events. For a kept child the event is the controller's tick (Main's
+  classification of 2026-12-19, `ClassifyKeptChild`): `ControllerTick` reaches `statusRepairTick`,
+  `judgeEachOnChecks` (`workflow/status_repair.go:234`, `close_wait.go:1517-1543`) and `judgeClose` (`:1538`), so the wait
+  is at most one controller interval. The issue stands in verifying, in the workflow, with a task of the plan waiting
+  at no act — the kept request — and every other task finished, waiting for nothing. The tree does not linger
+  (`s.lingers = false`): that is `startChangeIfDue`'s only tree test (`record.TreeLingers` of the issue's tree,
+  `next_change.go:772`, before `StartNextChange` `:775`), and the copy's `lingers` is that same read
+  (`corerun/workflowcore/load.go:71`), not the issue's own `Lingers()`. A kept child under a lingering root is the
+  close's excluded configuration (1), the tree's linger (`Progress.NoHolds`, `Progress.Holds.lingers_cx`). -/
+  | keptChange (s : State) : s.lingers = false → s.outOfWorkflow = false → VersionRules.verifying s = true →
+      s.tasks.any VersionRules.unstarted = true →
+      (∀ t ∈ s.tasks, (t.state = TaskPassed ∨ isDone t = true ∨ Unstarted t) ∧ t.wait = "") →
+      EngineWrite s (VersionRules.openChange s s.tasks) [] []
   /-- G23, W5 (replacing `readmitFresh`). A new generation with no plan rows: a re-admission that carries nothing
   (`readmit`, `admit/admit.go:2242-2345, 2486-2500`), a next change (`StartNextChange`,
   `workflow/next_change.go:94-205`), a child's re-entry (`ReenterChild`, `engine_children.go:121-205`) and an
@@ -1189,7 +1285,7 @@ inductive CloseAct : State → Act → Prop
       (∀ t ∈ s.tasks, Unstarted t ∨
         (t.«at» = 1 ∧ t.state = TaskRunning ∧ t.wait ≠ WaitAttestation ∧ phaseAt t ≠ Retro ∧ phaseAt t ≠ Merging)) →
       (∀ t ∈ s.tasks, ¬ Unstarted t → t.wait = WaitJoin ∨ t.needs = []) →
-      (∀ r ∈ s.runs, ∀ t ∈ s.tasks, t.id = r.task → t.«at» = r.place → ¬ Unstarted t ∧ t.wait ≠ WaitJoin) →
+      (∀ r ∈ s.runs, ∀ t ∈ s.tasks, t.id = r.task → r.place ≤ t.«at» → ¬ Unstarted t ∧ t.wait ≠ WaitJoin) →
       (∀ t ∈ s.tasks, t.joinedHead = "" → t.joinedInputs = []) →
       CloseAct s (.write { s with attests := true, tasks })
   /-- The hand-off of a ready task's start to the core where its agent is busy (`Events.AwaitAgent`,
@@ -1203,7 +1299,8 @@ its start is left owed but where its first step is a merge and its own pull requ
 branch. -/
 theorem readyWrite_engineMove (s : State) (i : Nat) (hi : i < s.tasks.length)
     (hU : Unstarted (taskAt s i)) (h1 : (stepAt { taskAt s i with «at» := 1, joinUnqueued := false } 1).2 = true)
-    (hN : (taskAt s i).needs = []) :
+    (hN : (taskAt s i).needs = [])
+    (hV : VersionRules.verifying s = false) :
     EngineWrite s { readyWrite s i with runningAgents := s.runningAgents }
       (if ¬ (phaseAt { taskAt s i with «at» := 1, joinUnqueued := false } = Merging ∧
           s.pullRequest.state = PullRequestMerged ∧ s.pullRequest.mergedIntoIssueBase = true)
@@ -1220,7 +1317,7 @@ theorem readyWrite_engineMove (s : State) (i : Nat) (hi : i < s.tasks.length)
     (fun hD => absurd hD (by
       show ¬ (((taskAt s i).state == TaskVerifying || (taskAt s i).state == TaskDone) = true)
       rw [hU.1]; decide))
-    (fun _ _ => hN)
+    (fun _ _ => ⟨hN, hV⟩)
     (fun hD => absurd hD (by
       show ¬ ((taskAt s i).state = TaskPassed ∨
         ((taskAt s i).state == TaskVerifying || (taskAt s i).state == TaskDone) = true)

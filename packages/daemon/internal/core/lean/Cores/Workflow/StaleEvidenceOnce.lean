@@ -150,7 +150,7 @@ theorem joinInputs_sorted (tasks : List Task) (t : Task) (h : (joinInputs tasks 
     InputsSorted (joinInputs tasks t).1 := by
   unfold joinInputs at h ⊢
   dsimp only at h ⊢
-  generalize hr : forIn (m := Id) (t.needs ++ implementationInputs tasks t)
+  generalize hr : forIn (m := Id) (joinIds tasks t)
     ((none : Option (List Input × Bool)), ([] : List Input)) _ = r at h ⊢
   have key := forIn_eq_early hr (fun _ b => b.1 = none ∧ InputsSorted b.2) (fun b => b.1 = some ([], false))
     ⟨rfl, List.Pairwise.nil⟩ (by
@@ -778,43 +778,48 @@ theorem onMain_failure_refused (s : State) (r : Report)
   rintro ⟨-, hR⟩
   exact hR (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ((attestationRefused_copy s r).mpr (by rw [h]; decide)))))))
 
-/-- A join is ready only where each input it joins has passed. -/
+/-- A join is ready only where each input it joins has passed: each id it reads, and each carried need it skips (the
+carried case reads only a passed need). -/
 theorem joinInputs_ready_passed (tasks : List Task) (t : Task) (h : (joinInputs tasks t).2 = true) :
     ∀ id ∈ t.needs ++ implementationInputs tasks t, stepsPassed (taskOf tasks id).1 = true := by
-  unfold joinInputs at h
-  dsimp only at h
-  generalize hr : forIn (m := Id) (t.needs ++ implementationInputs tasks t)
-    ((none : Option (List Input × Bool)), ([] : List Input)) _ = r at h
-  have key := forIn_eq_early hr
-    (fun n b => b.1 = none ∧ ∀ m < n, stepsPassed (taskOf tasks ((t.needs ++ implementationInputs tasks t).getD m
-      default)).1 = true)
-    (fun b => b.1 = some ([], false)) ⟨rfl, fun m hm => absurd hm (Nat.not_lt_zero _)⟩ (by
-      intro n _ b hb
-      obtain ⟨hb1, hb2⟩ := hb
-      split
-      · exact Or.inr ⟨_, rfl, rfl⟩
-      · rename_i hc
-        have hp : stepsPassed (taskOf tasks ((t.needs ++ implementationInputs tasks t).getD n default)).1 = true := by
-          cases hs : stepsPassed (taskOf tasks ((t.needs ++ implementationInputs tasks t).getD n default)).1
-          · exact (hc (by rw [hs]; simp)).elim
-          · rfl
-        have hstep : ∀ m < n + 1, stepsPassed (taskOf tasks ((t.needs ++ implementationInputs tasks t).getD m
-            default)).1 = true := fun m hm => by
-          rcases Nat.lt_succ_iff_lt_or_eq.mp hm with hm | rfl
-          · exact hb2 m hm
-          · exact hp
+  have hj : ∀ id ∈ joinIds tasks t, stepsPassed (taskOf tasks id).1 = true := by
+    unfold joinInputs at h
+    dsimp only at h
+    generalize hr : forIn (m := Id) (joinIds tasks t)
+      ((none : Option (List Input × Bool)), ([] : List Input)) _ = r at h
+    have key := forIn_eq_early hr
+      (fun n b => b.1 = none ∧ ∀ m < n, stepsPassed (taskOf tasks ((joinIds tasks t).getD m default)).1 = true)
+      (fun b => b.1 = some ([], false)) ⟨rfl, fun m hm => absurd hm (Nat.not_lt_zero _)⟩ (by
+        intro n _ b hb
+        obtain ⟨hb1, hb2⟩ := hb
         split
-        · exact Or.inl ⟨_, rfl, rfl, hstep⟩
-        · exact Or.inl ⟨_, rfl, rfl, hstep⟩)
-  obtain ⟨o, acc⟩ := r
-  rcases key with hq | ⟨hp1, hp2⟩
-  · dsimp only at hq
-    subst hq
-    exact absurd h (by simp [Id.run])
-  · intro id hid
-    obtain ⟨m, hm, rfl⟩ := List.getElem_of_mem hid
-    have := hp2 m hm
-    simpa [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hm] using this
+        · exact Or.inr ⟨_, rfl, rfl⟩
+        · rename_i hc
+          have hp : stepsPassed (taskOf tasks ((joinIds tasks t).getD n default)).1 = true := by
+            cases hs : stepsPassed (taskOf tasks ((joinIds tasks t).getD n default)).1
+            · exact (hc (by rw [hs]; simp)).elim
+            · rfl
+          have hstep : ∀ m < n + 1, stepsPassed (taskOf tasks ((joinIds tasks t).getD m default)).1 = true :=
+            fun m hm => by
+              rcases Nat.lt_succ_iff_lt_or_eq.mp hm with hm | rfl
+              · exact hb2 m hm
+              · exact hp
+          split
+          · exact Or.inl ⟨_, rfl, rfl, hstep⟩
+          · exact Or.inl ⟨_, rfl, rfl, hstep⟩)
+    obtain ⟨o, acc⟩ := r
+    rcases key with hq | ⟨hp1, hp2⟩
+    · dsimp only at hq
+      subst hq
+      exact absurd h (by simp [Id.run])
+    · intro id hid
+      obtain ⟨m, hm, rfl⟩ := List.getElem_of_mem hid
+      have := hp2 m hm
+      simpa [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hm] using this
+  intro id hid
+  by_cases hc : carriedUnmerged (taskOf tasks id).1 = true
+  · exact carriedUnmerged_passed hc
+  · exact hj id (List.mem_filter.mpr ⟨hid, by simpa using hc⟩)
 
 /-- A completion's inputs are ready only where each input it attests, other than the attester itself, has passed. -/
 theorem completion_ready_passed (s : State) (t : Task) (p : Int64) (himp : implements t = false)

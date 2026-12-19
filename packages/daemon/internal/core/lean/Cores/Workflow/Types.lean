@@ -239,6 +239,13 @@ structure Task where
   readCompared : List Input := []
   /-- Whether `readCompared` names the inputs the read of the task's own head compared (see `readCompared`). -/
   readComparedKnown : Bool := false
+  /-- The task was carried into the issue's next change from the run before it, which ended, and its work did not merge
+  there: its passed head was empty, or not on main (`onMain` read on the ended change, at the carry, before the change's
+  clear deletes the merged pull request rows, `record/store_generation.go:296-311`). Rule (1)'s change (LEGION
+  2026-12-19 05:54:34Z) carries the plan with its run state (`record.Store.CarryPlan(g, g+1, carried)`,
+  `record/plan.go:1523-1587`) and so marks each task it kept. Such a need joins as nothing (`joinIds`, `Attest.lean`;
+  LEGION 2026-12-19 06:25:46Z). -/
+  endedUnmerged : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where

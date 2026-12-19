@@ -31,8 +31,13 @@ set_option linter.unusedSimpArgs false
 
 theorem view_eq {u v : Task} (h : view u = view v) :
     u.id = v.id ∧ u.needs = v.needs ∧ u.line = v.line ∧ u.passedHead = v.passedHead ∧
-      u.joinedHead = v.joinedHead ∧ stepsPassed u = stepsPassed v := by
+      u.joinedHead = v.joinedHead ∧ stepsPassed u = stepsPassed v ∧ u.endedUnmerged = v.endedUnmerged := by
   simpa [view] using h
+
+theorem carriedUnmerged_view {u v : Task} (h : view u = view v) : carriedUnmerged u = carriedUnmerged v := by
+  obtain ⟨-, -, -, -, -, hs, he⟩ := view_eq h
+  unfold carriedUnmerged
+  rw [hs, he]
 
 theorem ids_of_view {a b : List Task} (h : a.map view = b.map view) : a.map (·.id) = b.map (·.id) := by
   have := congrArg (List.map Prod.fst) h
@@ -102,7 +107,7 @@ theorem forIn_congr_ids {β : Type} {a b : List Task} (h : a.map (·.id) = b.map
 theorem implementationInputs_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
     implementationInputs a t = implementationInputs b t := by
   have hneeds : a.map (fun u => u.needs.length) = b.map (fun u => u.needs.length) := by
-    have := congrArg (List.map (fun v : String × List String × List LineStep × String × String × Bool =>
+    have := congrArg (List.map (fun v : String × List String × List LineStep × String × String × Bool × Bool =>
       v.2.1.length)) h
     simpa [List.map_map, Function.comp_def, view] using this
   have hfuel : needsFuel a t = needsFuel b t := by unfold needsFuel; rw [hneeds]
@@ -114,10 +119,18 @@ theorem implementationInputs_view {a b : List Task} (h : a.map view = b.map view
   congr 1
   exact forIn_congr_ids (ids_of_view h) _ _ fun u v r huv => by simp only [huv]
 
+/-- Tasks the join readers read alike give a join the same ids. -/
+theorem joinIds_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
+    joinIds a t = joinIds b t := by
+  unfold joinIds
+  rw [implementationInputs_view h t]
+  refine List.filter_congr fun id _ => ?_
+  rw [carriedUnmerged_view (taskOf_view h id).2]
+
 theorem joinInputs_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
     joinInputs a t = joinInputs b t := by
   unfold joinInputs
-  rw [implementationInputs_view h t]
+  rw [joinIds_view h t]
   dsimp only
   congr 1
   congr 1
@@ -130,7 +143,7 @@ theorem joinInputs_view {a b : List Task} (h : a.map view = b.map view) (t : Tas
   obtain ⟨v, ok'⟩ := q
   dsimp only at hok hv ⊢
   subst hok
-  obtain ⟨-, -, -, hp, hj, hs⟩ := view_eq hv
+  obtain ⟨-, -, -, hp, hj, hs, -⟩ := view_eq hv
   rw [hp, hj, hs]
 
 theorem joinedCurrent_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
@@ -1868,6 +1881,11 @@ theorem attestedInputs_view {s s' : State} (ha : s.attests = s'.attests) (h : s.
     (t : Task) (p : Int64) : attestedInputs s t p = attestedInputs s' t p := by
   unfold attestedInputs
   rw [ha, implementationInputs_view h t]
+  dsimp only
+  split <;> try rfl
+  split <;> try rfl
+  split <;> try rfl
+  exact List.filter_congr fun id _ => by rw [(view_eq (taskOf_view h id).2).2.2.2.2.2.2]
 
 /-- What `ownEvidenceStale` answers depends on the plan's attests, the evidence, and the tasks' `view` alone. -/
 theorem ownEvidenceStale_congr {s s' : State} (ha : s.attests = s'.attests) (he : s.evidence = s'.evidence)

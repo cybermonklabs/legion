@@ -2893,7 +2893,8 @@ var witnessesHeadsRoutes = leanlink.NewTheorems("../../lean", "Cores.Workflow.Wi
 	"Workflow.Witnesses.HeadsRoutes.r4",
 	"Workflow.Witnesses.HeadsRoutes.endedRerun_route",
 	"Workflow.Witnesses.HeadsRoutes.endChangeNoMerge_route",
-	"Workflow.Witnesses.HeadsRoutes.versionOverEnded_route_breaks")
+	"Workflow.Witnesses.HeadsRoutes.keptRequest_stalls",
+	"Workflow.Witnesses.HeadsRoutes.keptChange_moves")
 
 func TestLean_Witnesses_HeadsRoutes_r1(t *testing.T) {
 	witnessesHeadsRoutes.Check(t, "Workflow.Witnesses.HeadsRoutes.r1")
@@ -2919,8 +2920,12 @@ func TestLean_Witnesses_HeadsRoutes_endChangeNoMerge_route(t *testing.T) {
 	witnessesHeadsRoutes.Check(t, "Workflow.Witnesses.HeadsRoutes.endChangeNoMerge_route")
 }
 
-func TestLean_Witnesses_HeadsRoutes_versionOverEnded_route_breaks(t *testing.T) {
-	witnessesHeadsRoutes.Check(t, "Workflow.Witnesses.HeadsRoutes.versionOverEnded_route_breaks")
+func TestLean_Witnesses_HeadsRoutes_keptRequest_stalls(t *testing.T) {
+	witnessesHeadsRoutes.Check(t, "Workflow.Witnesses.HeadsRoutes.keptRequest_stalls")
+}
+
+func TestLean_Witnesses_HeadsRoutes_keptChange_moves(t *testing.T) {
+	witnessesHeadsRoutes.Check(t, "Workflow.Witnesses.HeadsRoutes.keptChange_moves")
 }
 
 var progressHeads = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressHeads",
@@ -3842,6 +3847,211 @@ func TestLean_Faults_MergePullIgnored_control(t *testing.T) {
 	faultsMergePullIgnored.Check(t, "Workflow.Faults.MergePullIgnored.control")
 }
 
+var versionRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.VersionRules",
+	"Workflow.VersionRules.identical_writes_nothing",
+	"Workflow.VersionRules.out_of_workflow_starts_nothing",
+	"Workflow.VersionRules.opens_one_change",
+	"Workflow.VersionRules.at_work_as_today",
+	"Workflow.VersionRules.in_change_join",
+	"Workflow.VersionRules.openChange_marks",
+	"Workflow.VersionRules.kept_joined_merged",
+	"Workflow.VersionRules.carried_unmerged_base",
+	"Workflow.VersionRules.probe_case",
+	"Workflow.VersionRules.unmerged_control",
+	"Workflow.VersionRules.merged_control",
+	"Workflow.VersionRules.in_change_control",
+	"Workflow.VersionRules.kept_starts_as_change",
+	"Workflow.VersionRules.starts_one_change",
+	"Workflow.VersionRules.judge_as_today",
+	"Workflow.VersionRules.attested_not_carried",
+	"Workflow.VersionRules.attested_agrees_join",
+	"Workflow.VersionRules.later_over_kept_starts_nothing",
+	"Workflow.VersionRules.as_before_but_kept")
+
+func TestLean_VersionRules_identical_writes_nothing(t *testing.T) {
+	versionRules.Check(t, "Workflow.VersionRules.identical_writes_nothing")
+}
+
+func TestLean_VersionRules_out_of_workflow_starts_nothing(t *testing.T) {
+	versionRules.Check(t, "Workflow.VersionRules.out_of_workflow_starts_nothing")
+}
+
+func TestLean_VersionRules_opens_one_change(t *testing.T) {
+	versionRules.Check(t, "Workflow.VersionRules.opens_one_change")
+}
+
+func TestLean_VersionRules_at_work_as_today(t *testing.T) {
+	versionRules.Check(t, "Workflow.VersionRules.at_work_as_today")
+}
+
+func TestLean_VersionRules_in_change_join(t *testing.T) {
+	versionRules.Check(t, "Workflow.VersionRules.in_change_join")
+}
+
+func TestLean_VersionRules_openChange_marks(t *testing.T) {
+	versionRules.Check(t, "Workflow.VersionRules.openChange_marks")
+}
+
+func TestLean_VersionRules_kept_joined_merged(t *testing.T) {
+	versionRules.Check(t, "Workflow.VersionRules.kept_joined_merged")
+}
+
+func TestLean_VersionRules_carried_unmerged_base(t *testing.T) {
+	versionRules.Check(t, "Workflow.VersionRules.carried_unmerged_base")
+}
+
+func TestLean_VersionRules_probe_case(t *testing.T) {
+	versionRules.Check(t, "Workflow.VersionRules.probe_case")
+}
+
+func TestLean_VersionRules_unmerged_control(t *testing.T) {
+	versionRules.Check(t, "Workflow.VersionRules.unmerged_control")
+}
+
+func TestLean_VersionRules_merged_control(t *testing.T) {
+	versionRules.Check(t, "Workflow.VersionRules.merged_control")
+}
+
+func TestLean_VersionRules_in_change_control(t *testing.T) {
+	versionRules.Check(t, "Workflow.VersionRules.in_change_control")
+}
+
+func TestLean_VersionRules_kept_starts_as_change(t *testing.T) {
+	versionRules.Check(t, "Workflow.VersionRules.kept_starts_as_change")
+}
+
+func TestLean_VersionRules_starts_one_change(t *testing.T) {
+	versionRules.Check(t, "Workflow.VersionRules.starts_one_change")
+}
+
+func TestLean_VersionRules_judge_as_today(t *testing.T) {
+	versionRules.Check(t, "Workflow.VersionRules.judge_as_today")
+}
+
+func TestLean_VersionRules_attested_not_carried(t *testing.T) {
+	versionRules.Check(t, "Workflow.VersionRules.attested_not_carried")
+}
+
+func TestLean_VersionRules_attested_agrees_join(t *testing.T) {
+	versionRules.Check(t, "Workflow.VersionRules.attested_agrees_join")
+}
+
+func TestLean_VersionRules_later_over_kept_starts_nothing(t *testing.T) {
+	versionRules.Check(t, "Workflow.VersionRules.later_over_kept_starts_nothing")
+}
+
+func TestLean_VersionRules_as_before_but_kept(t *testing.T) {
+	versionRules.Check(t, "Workflow.VersionRules.as_before_but_kept")
+}
+
+var faultsVersionStartsEnded = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.VersionStartsEnded",
+	"Workflow.Faults.VersionStartsEnded.version_rule",
+	"Workflow.Faults.VersionStartsEnded.plant_starts_old",
+	"Workflow.Faults.VersionStartsEnded.plant_starts_out",
+	"Workflow.Faults.VersionStartsEnded.refutes",
+	"Workflow.Faults.VersionStartsEnded.control")
+
+func TestLean_Faults_VersionStartsEnded_version_rule(t *testing.T) {
+	faultsVersionStartsEnded.Check(t, "Workflow.Faults.VersionStartsEnded.version_rule")
+}
+
+func TestLean_Faults_VersionStartsEnded_plant_starts_old(t *testing.T) {
+	faultsVersionStartsEnded.Check(t, "Workflow.Faults.VersionStartsEnded.plant_starts_old")
+}
+
+func TestLean_Faults_VersionStartsEnded_plant_starts_out(t *testing.T) {
+	faultsVersionStartsEnded.Check(t, "Workflow.Faults.VersionStartsEnded.plant_starts_out")
+}
+
+func TestLean_Faults_VersionStartsEnded_refutes(t *testing.T) {
+	faultsVersionStartsEnded.Check(t, "Workflow.Faults.VersionStartsEnded.refutes")
+}
+
+func TestLean_Faults_VersionStartsEnded_control(t *testing.T) {
+	faultsVersionStartsEnded.Check(t, "Workflow.Faults.VersionStartsEnded.control")
+}
+
+var faultsCarriedJoinReadsHead = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.CarriedJoinReadsHead",
+	"Workflow.Faults.CarriedJoinReadsHead.carried_join_rule",
+	"Workflow.Faults.CarriedJoinReadsHead.probe_red",
+	"Workflow.Faults.CarriedJoinReadsHead.unmerged_red",
+	"Workflow.Faults.CarriedJoinReadsHead.refutes",
+	"Workflow.Faults.CarriedJoinReadsHead.control")
+
+func TestLean_Faults_CarriedJoinReadsHead_carried_join_rule(t *testing.T) {
+	faultsCarriedJoinReadsHead.Check(t, "Workflow.Faults.CarriedJoinReadsHead.carried_join_rule")
+}
+
+func TestLean_Faults_CarriedJoinReadsHead_probe_red(t *testing.T) {
+	faultsCarriedJoinReadsHead.Check(t, "Workflow.Faults.CarriedJoinReadsHead.probe_red")
+}
+
+func TestLean_Faults_CarriedJoinReadsHead_unmerged_red(t *testing.T) {
+	faultsCarriedJoinReadsHead.Check(t, "Workflow.Faults.CarriedJoinReadsHead.unmerged_red")
+}
+
+func TestLean_Faults_CarriedJoinReadsHead_refutes(t *testing.T) {
+	faultsCarriedJoinReadsHead.Check(t, "Workflow.Faults.CarriedJoinReadsHead.refutes")
+}
+
+func TestLean_Faults_CarriedJoinReadsHead_control(t *testing.T) {
+	faultsCarriedJoinReadsHead.Check(t, "Workflow.Faults.CarriedJoinReadsHead.control")
+}
+
+var faultsKeptStartsBare = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.KeptStartsBare",
+	"Workflow.Faults.KeptStartsBare.kept_rule",
+	"Workflow.Faults.KeptStartsBare.plant_bare",
+	"Workflow.Faults.KeptStartsBare.probe_green",
+	"Workflow.Faults.KeptStartsBare.refutes",
+	"Workflow.Faults.KeptStartsBare.control")
+
+func TestLean_Faults_KeptStartsBare_kept_rule(t *testing.T) {
+	faultsKeptStartsBare.Check(t, "Workflow.Faults.KeptStartsBare.kept_rule")
+}
+
+func TestLean_Faults_KeptStartsBare_plant_bare(t *testing.T) {
+	faultsKeptStartsBare.Check(t, "Workflow.Faults.KeptStartsBare.plant_bare")
+}
+
+func TestLean_Faults_KeptStartsBare_probe_green(t *testing.T) {
+	faultsKeptStartsBare.Check(t, "Workflow.Faults.KeptStartsBare.probe_green")
+}
+
+func TestLean_Faults_KeptStartsBare_refutes(t *testing.T) {
+	faultsKeptStartsBare.Check(t, "Workflow.Faults.KeptStartsBare.refutes")
+}
+
+func TestLean_Faults_KeptStartsBare_control(t *testing.T) {
+	faultsKeptStartsBare.Check(t, "Workflow.Faults.KeptStartsBare.control")
+}
+
+var faultsCarriedAttestListed = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.CarriedAttestListed",
+	"Workflow.Faults.CarriedAttestListed.attest_rule",
+	"Workflow.Faults.CarriedAttestListed.plant_listed",
+	"Workflow.Faults.CarriedAttestListed.probe_green",
+	"Workflow.Faults.CarriedAttestListed.refutes",
+	"Workflow.Faults.CarriedAttestListed.control")
+
+func TestLean_Faults_CarriedAttestListed_attest_rule(t *testing.T) {
+	faultsCarriedAttestListed.Check(t, "Workflow.Faults.CarriedAttestListed.attest_rule")
+}
+
+func TestLean_Faults_CarriedAttestListed_plant_listed(t *testing.T) {
+	faultsCarriedAttestListed.Check(t, "Workflow.Faults.CarriedAttestListed.plant_listed")
+}
+
+func TestLean_Faults_CarriedAttestListed_probe_green(t *testing.T) {
+	faultsCarriedAttestListed.Check(t, "Workflow.Faults.CarriedAttestListed.probe_green")
+}
+
+func TestLean_Faults_CarriedAttestListed_refutes(t *testing.T) {
+	faultsCarriedAttestListed.Check(t, "Workflow.Faults.CarriedAttestListed.refutes")
+}
+
+func TestLean_Faults_CarriedAttestListed_control(t *testing.T) {
+	faultsCarriedAttestListed.Check(t, "Workflow.Faults.CarriedAttestListed.control")
+}
+
 var signOffRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.SignOffRules",
 	"Workflow.SignOffRules.passHead_signOff",
 	"Workflow.SignOffRules.passHead_implements",
@@ -3914,6 +4124,33 @@ func TestLean_Faults_SignOffRefused_refutes_alone(t *testing.T) {
 
 func TestLean_Faults_SignOffRefused_control(t *testing.T) {
 	faultsSignOffRefused.Check(t, "Workflow.Faults.SignOffRefused.control")
+}
+
+var faultsLaterStartsKept = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.LaterStartsKept",
+	"Workflow.Faults.LaterStartsKept.later_rule",
+	"Workflow.Faults.LaterStartsKept.plant_starts_x",
+	"Workflow.Faults.LaterStartsKept.probe_green",
+	"Workflow.Faults.LaterStartsKept.refutes",
+	"Workflow.Faults.LaterStartsKept.control")
+
+func TestLean_Faults_LaterStartsKept_later_rule(t *testing.T) {
+	faultsLaterStartsKept.Check(t, "Workflow.Faults.LaterStartsKept.later_rule")
+}
+
+func TestLean_Faults_LaterStartsKept_plant_starts_x(t *testing.T) {
+	faultsLaterStartsKept.Check(t, "Workflow.Faults.LaterStartsKept.plant_starts_x")
+}
+
+func TestLean_Faults_LaterStartsKept_probe_green(t *testing.T) {
+	faultsLaterStartsKept.Check(t, "Workflow.Faults.LaterStartsKept.probe_green")
+}
+
+func TestLean_Faults_LaterStartsKept_refutes(t *testing.T) {
+	faultsLaterStartsKept.Check(t, "Workflow.Faults.LaterStartsKept.refutes")
+}
+
+func TestLean_Faults_LaterStartsKept_control(t *testing.T) {
+	faultsLaterStartsKept.Check(t, "Workflow.Faults.LaterStartsKept.control")
 }
 
 var signOffJoinWaitRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.SignOffRules",

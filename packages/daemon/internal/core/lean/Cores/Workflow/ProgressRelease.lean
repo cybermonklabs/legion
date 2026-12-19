@@ -661,7 +661,7 @@ theorem acceptance_releases (s : State) (i : Nat) (hi : i < s.tasks.length)
       (s.tasks.getD i default).passedHead = "") with hcase | hcase
   · obtain ⟨ha, hr, he⟩ := hcase
     have hnp : ¬ Heads.PastRecord (s.tasks.getD i default) (s.tasks.getD i default).«at» :=
-      fun hpr => (hH.2.1 _ htm) ha hSt (Or.inr hpr) he
+      fun hpr => (hH.2.1 _ htm) ha hSt (Or.inr hpr) (Heads.notCarried_running hidle.1) he
     have hS0 : Heads.Shape (signedOff (s.tasks.getD i default) (s.tasks.getD i default).passedHead) :=
       (Heads.shape_congr (u := signedOff (s.tasks.getD i default) (s.tasks.getD i default).passedHead)
         (v := s.tasks.getD i default) rfl).2 hSt
@@ -841,7 +841,7 @@ theorem engineMove_releases (s : State) (i : Nat) (t : Task) (hi : i < s.tasks.l
     exact absurd hd (by decide)
   have hrec : s.attests = true → HeadRecordedAt t → t.passedHead ≠ "" := fun ha _ => by
     rcases hhead with h | h
-    · rw [h]; exact hG ha hS hP
+    · rw [h]; exact hG ha hS hP fun hc => hfin (Or.inr hc.1)
     · exact h.1
   have h := EngineWrite.engineMove s i t false s.runningAgents hi ht hpass hhead hA hrec
     (fun hp => absurd hd (by unfold isDone; rw [hp]; decide)) (fun _ => hsU) (fun hU => absurd hU hsU) hfin
@@ -979,9 +979,20 @@ left to the fact but where its first step is a merge whose own pull request merg
 start of its run (`EngineWrite.startRun`, `CloseAct.startRun`) gives it: the task is started, idle, its run open (M3).
 Restated 2026-12-19 with ProgressProof's narrowing of `readyMove` (`hN0`, no needs: Go joins a task with needs,
 `workflow/line.go:532-546`, `joinsNeeds` `:617-619`); a ready task with needs is `startReady_join_releases`', so the two
-still cover M9. -/
+still cover M9.
+
+**M9's kept case** (`hV`; Main's classification of 2026-12-19, `ClassifyKeptChild`): the engine starts no task while
+the issue stands in verifying. A task that waits at no act there is one a kept request added
+(`EngineWrite.versionKept`), and its move is the judge's change at the controller's next tick
+(`EngineWrite.keptChange`): the controller's tick reaches `statusRepairTick`, `judgeEachOnChecks`
+(`workflow/status_repair.go:234`, the walk `workflow/close_wait.go:1517-1543`), `judgeClose` (`close_wait.go:1538`)
+and `startChangeIfDue` (`close_wait.go:1266`, `workflow/next_change.go:737-777`), whose only tree test is
+`record.TreeLingers` (`:772`) before `StartNextChange` (`:775`). The tick is the timed engine event, so the wait is at
+most one controller interval, and the judge owes no notice. `Witnesses.HeadsRoutes.keptChange_moves` is the release,
+kernel-checked: that change carries the plan, marks the ended change's work unmerged, and the added task's join answers
+at once. -/
 theorem startReady_releases (s : State) (i : Nat) (r : OpenRun) (hR : ReadyAt s i)
-    (hN : (s.tasks.map (·.id)).Nodup)
+    (hN : (s.tasks.map (·.id)).Nodup) (hV : VersionRules.verifying s = false)
     (hM : (stepAt (s.tasks.getD i default) 1).1.phase = Merging → s.pullRequest.state = PullRequestMerged →
       s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true)
     (hrg : r.generation = s.generation) (hrt : r.task = (s.tasks.getD i default).id) (hrp : r.place = 1)
@@ -1012,7 +1023,7 @@ theorem startReady_releases (s : State) (i : Nat) (r : OpenRun) (hR : ReadyAt s 
   have hg1 : s1.generation = s.generation := by rw [hs1]; exact fG
   have hW1 : EngineWrite s s1 (if ¬ (phaseAt t1 = Merging ∧ s.pullRequest.state = PullRequestMerged ∧
       s.pullRequest.mergedIntoIssueBase = true) then [(t.id, 1)] else []) [] := by
-    have h := readyWrite_engineMove s i hi hu hstep1 hN0
+    have h := readyWrite_engineMove s i hi hu hstep1 hN0 hV
     rw [← hra1] at h
     exact h
   have hlt1 : i < s1.tasks.length := by rw [hT1, List.length_set]; exact hi
@@ -1039,9 +1050,13 @@ theorem startReady_releases (s : State) (i : Nat) (r : OpenRun) (hR : ReadyAt s 
 ready task that joins its needs is the close's `CloseAct.readyJoin` (`EngineWrite.readyJoin`, `joinStart`): the task
 runs at its first step (place 1), waiting for its join, its handoff cleared; its case is M5 (`NextMove.join`). The
 join's answer (naming a head on an attesting plan, `hhead`) and the start of its run (`join_run`) then give the start:
-the task is started, idle, its run open (M3). -/
+the task is started, idle, its run open (M3). The engine starts no task while the issue stands in verifying (`hV`):
+there the change is over, and a task waiting at no act is one a kept request added, whose move is the judge's change at
+the controller's next tick (`EngineWrite.keptChange`, M9's kept case above, `startReady_releases`). No run of the task
+stands at its first step place (`hRun`, `EngineWrite.readyJoin`'s named gap, ClassifyLateCompletion). -/
 theorem startReady_join_releases (s : State) (i : Nat) (head : String) (inputs : List Input) (blocked : Bool)
-    (r : OpenRun) (hR : ReadyAt s i) (hN : (s.tasks.map (·.id)).Nodup)
+    (r : OpenRun) (hR : ReadyAt s i) (hN : (s.tasks.map (·.id)).Nodup) (hV : VersionRules.verifying s = false)
+    (hRun : ∀ r' ∈ s.runs, r'.task = (s.tasks.getD i default).id → r'.place ≠ 1)
     (hM : (stepAt (s.tasks.getD i default) 1).1.phase = Merging → s.pullRequest.state = PullRequestMerged →
       s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true)
     (hrg : r.generation = s.generation) (hrt : r.task = (s.tasks.getD i default).id) (hrp : r.place = 1)
@@ -1090,7 +1105,8 @@ theorem startReady_join_releases (s : State) (i : Nat) (head : String) (inputs :
       rw [hpr1, hch1]
       exact hM hph' hm)
     (by rw [hru1, hen1]; exact hE) (fun ha => hhead (hat1 ▸ ha))
-  exact ⟨CloseAct.readyJoin s i hR, EngineWrite.readyJoin s i hR, hget, fun _ => NextMove.join hu.1 rfl, hW2, hW3,
+  exact ⟨CloseAct.readyJoin s i hR hRun, EngineWrite.readyJoin s i hR hV hRun, hget, fun _ => NextMove.join hu.1 rfl,
+    hW2, hW3,
     hC3, hget3, hidle, fun h => by have h3 : (1 : Int64) = 0 := h.2.2; exact absurd h3 (by decide), hopen⟩
 
 /-- **M9 for the run's task with no plan** (`noPlanTask`, id `""`, the one task a new generation with no plan rows
@@ -1109,14 +1125,11 @@ theorem noPlan_releases (s : State) (tasks : List Task) (planRoles : List String
     (hP : ∀ t' ∈ tasks, implements t' = false → t'.needs ≠ []) (hI : ∀ t' ∈ tasks, ImplementingImplements t')
     (hJI : ∀ t' ∈ tasks, t'.joinedHead = "" → t'.joinedInputs = []) (hR : ∀ r ∈ s.runs, r.task = "") :
     EngineWrite s { s with tasks, rows := [], planRoles } [] [] ∧ noPlanTask TaskRunning 0 line ∉ tasks := by
-  have hV : ¬ VersionOverEnded s := by
-    rintro (h | ⟨t, ht, hv⟩ | ⟨-, hall⟩)
-    · rw [hwf] at h; exact absurd h (by decide)
-    · rw [hT, List.mem_singleton] at ht
-      subst ht
-      exact absurd hv (show TaskRunning ≠ TaskVerifying by decide)
-    · have h := hall (noPlanTask TaskRunning 0 line) (by rw [hT]; exact List.mem_singleton_self _)
-      exact absurd h (show TaskRunning ≠ TaskDone by decide)
+  have hV : VersionAtWork s tasks := by
+    intro _ hv
+    unfold VersionRules.verifying at hv
+    rw [hT] at hv
+    exact absurd hv (by simp [noPlanTask, TaskRunning, TaskVerifying])
   have hRows : RowsOnLines s tasks [] := by
     refine ⟨fun w hw => absurd hw List.not_mem_nil, fun w _ h => ?_⟩
     obtain ⟨t, ht, _, u, hu, huid, _⟩ := h
@@ -1124,7 +1137,7 @@ theorem noPlan_releases (s : State) (tasks : List Task) (planRoles : List String
     subst hu
     exact absurd huid.symm (hid t ht)
   refine ⟨EngineWrite.replan s tasks [] planRoles hl hV (fun t ht hnu => ?_) (fun t' ht' _ => hU t' ht') hN hRows hP
-    hI (fun t' ht' _ r hr he => hid t' ht' (he.symm.trans (hR r hr))) (fun t' ht' _ => hJI t' ht'),
+    hI (fun t' ht' _ r hr he _ => hid t' ht' (he.symm.trans (hR r hr))) (fun t' ht' _ => hJI t' ht'),
     fun hm => hid _ hm rfl⟩
   rw [hT, List.mem_singleton] at ht
   subst ht

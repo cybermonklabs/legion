@@ -645,6 +645,13 @@ func TestLean_run_keeps_open_runs_apart(t *testing.T) {
 	saStartRunFrame.Check(t, "Workflow.run_keeps_open_runs_apart")
 }
 
+var saOutOfWorkflowFrame = leanlink.NewTheorems("../../lean", "Cores.Workflow.OutOfWorkflowFrame",
+	"Workflow.step_outOfWorkflow")
+
+func TestLean_step_outOfWorkflow(t *testing.T) {
+	saOutOfWorkflowFrame.Check(t, "Workflow.step_outOfWorkflow")
+}
+
 var saStartRunOnce = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartRunOnce",
 	"Workflow.handoff_opens_one_run", "Workflow.settle_start_clears", "Workflow.settle_start_ends_none",
 	"Workflow.handoff_one_run", "Workflow.PromotionStart.starts_once", "Workflow.CallerRunFault.caller_run_breaks",

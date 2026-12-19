@@ -124,22 +124,32 @@ step place is an acceptance. It reads `a` and `u`'s line alone. -/
 def Reads (a : Bool) (u : Task) : Prop := a = true ∧ implements u = false ∧ LastAccept u
 
 /-- `u` keeps the field on a plan whose attests is `a`: where the field reads it, it has a joined head, or it runs and
-waits for its join, or it runs and waits for its attestation (a request for changes at its first join writes that
-wait with no joined head, `fj_moves`, and the settle rejoins it once its inputs pass again, LEGION 2026-12-19
-11:30:16Z, `FirstJoinRules.fj_settle_rejoins`), or it has not started, or it ended (done or verifying: the end of
-every task, `EngineWrite.endTasks`, ends one that waits for its first join too; no write moves an ended task back to a
-step but a rejoin, which waits for its join). -/
+waits for its join, or it runs and waits for its attestation at or past its first attesting place (a request for
+changes at its first join writes that wait with no joined head, `fj_moves`, and the settle rejoins it once its inputs
+pass again, LEGION 2026-12-19 11:30:16Z, `FirstJoinRules.fj_settle_rejoins`: back to its first attesting place, never
+forward), or it has not started, or it ended (done or verifying: the end of every task, `EngineWrite.endTasks`, ends
+one that waits for its first join too; no write moves an ended task back to a step but a rejoin, which waits for its
+join). -/
 def JGt (a : Bool) (u : Task) : Prop :=
   Reads a u → u.joinedHead ≠ "" ∨ (u.wait = WaitJoin ∧ u.state = TaskRunning) ∨
-    (u.wait = WaitAttestation ∧ u.state = TaskRunning) ∨ Unstarted u ∨ u.state = TaskDone ∨ u.state = TaskVerifying
+    (u.wait = WaitAttestation ∧ u.state = TaskRunning ∧ firstAttesting u ≤ u.«at») ∨ Unstarted u ∨
+    u.state = TaskDone ∨ u.state = TaskVerifying
 
-/-- A task of `s` with a run at its current place has a joined head where the field reads it. The runs are the issue's
-generation's (the loader drops a run of another generation, `corerun/workflowcore/load.go:604-607`), so the copy's
-`Run` carries no generation. A run at another place is not read: Go keeps an ended run of the generation (`RunOfClaim`
-takes the open run, else the latest, `record/step_starts.go:761-763`), and a task stopped and added again by a version,
-with no joined head, keeps its old ended run at its old place (ProgressProof's C8Readd, FactNext 2026-12-19). -/
+/-- A task of `s` with a run at or before its current place has a joined head where the field reads it. The runs are
+the issue's generation's (the loader drops a run of another generation, `corerun/workflowcore/load.go:604-607`), so the
+copy's `Run` carries no generation. A run past the task's place is not read: Go keeps an ended run of the generation
+(`RunOfClaim` takes the open run, else the latest, `record/step_starts.go:761-763`), and a task stopped and added again
+by a version, with no joined head, keeps its old ended run at its old place (ProgressProof's C8Readd, FactNext
+2026-12-19) while it stands at place 0. Reading the runs at or before the place (ProgressProof 2026-12-19) keeps the
+field across the settle's rejoin, which moves a task back to its first attesting place. -/
 def RunJ (a : Bool) (s : State) : Prop :=
-  ∀ r ∈ s.runs, ∀ u ∈ s.tasks, u.id = r.task → u.«at» = r.place → Reads a u → u.joinedHead ≠ ""
+  ∀ r ∈ s.runs, ∀ u ∈ s.tasks, u.id = r.task → r.place ≤ u.«at» → Reads a u → u.joinedHead ≠ ""
+
+/-- A task the field reads with a passed head has a joined head: the engine's head writes write both (`passHead`),
+and the core's pass of a task that implements nothing records its joined head as its passed head (`passHead`,
+`Attest.lean`). -/
+def PassedJ (a : Bool) (s : State) : Prop :=
+  ∀ u ∈ s.tasks, Reads a u → u.passedHead ≠ "" → u.joinedHead ≠ ""
 
 /-- A task the field reads with no joined head has no joined inputs: only a join's answer writes them, with its head
 (`EngineWrite.joinAnswer`; the core's report writes the report's commit with its read's inputs, `keepAttestations`, a
@@ -147,16 +157,27 @@ read's answer takes a task with a run, `EngineWrite.readAnswer`). -/
 def InputsJ (a : Bool) (s : State) : Prop :=
   ∀ u ∈ s.tasks, Reads a u → u.joinedHead = "" → u.joinedInputs = []
 
-/-- **The invariant.** Every task with no implementer has a need (the plan contract); a task with a run has a joined
-head where the field reads it; every task keeps `JGt`; one the field reads with no joined head has no joined inputs
-(`InputsJ`: the settle rejoins a task waiting for its attestation with no joined head, since no join of its needs is
-current on it); each step of an implementing phase implements (`ImplementingImplements`, a plan contract: the core's
-pull-request event moves only a task standing at an implementing step, which the field then does not read); and each
-step that implements stands at a step place (`Rows.ImplementsAtSteps`, a copy of `Rows.Contract`'s, which `Inv`
-carries: no retro implements, so a line walked beside its merge implements where the line does, `runStarted`). -/
+/-- A task the field reads, carried unmerged from an ended change (`endedUnmerged`) with no joined head, has no run: the
+change that carries it clears the runs (`VersionRules.openChange`), and no run is added for a task with no joined head
+that does not run its step. The settle's rerun of a done attester (`rerunDone`) takes such a task back to its first
+attesting place, so no run of it stands there (ProgressProof 2026-12-19, for `RunJ`). -/
+def CarriedJ (a : Bool) (s : State) : Prop :=
+  ∀ u ∈ s.tasks, Reads a u → u.joinedHead = "" → u.endedUnmerged = true → ∀ r ∈ s.runs, r.task ≠ u.id
+
+/-- **The invariant.** Every task with no implementer has a need (the plan contract); a task with a run at or before
+its place has a joined head where the field reads it; every task keeps `JGt`; one the field reads with no joined head
+has no joined inputs (`InputsJ`: the settle rejoins a task waiting for its attestation with no joined head, since no
+join of its needs is current on it); each step of an implementing phase implements (`ImplementingImplements`, a plan
+contract: the core's pull-request event moves only a task standing at an implementing step, which the field then does
+not read); each step that implements stands at a step place (`Rows.ImplementsAtSteps`, a copy of `Rows.Contract`'s,
+which `Inv` carries: no retro implements, so a line walked beside its merge implements where the line does,
+`runStarted`); a task the field reads with a passed head has a joined head (`PassedJ`: the merge gate's wait,
+`EngineWrite.waitAttest`, takes a task with a passed head); and one carried unmerged with no joined head has no run
+(`CarriedJ`). -/
 def JoinedHeadKept (s : State) : Prop :=
   (∀ u ∈ s.tasks, implements u = false → u.needs ≠ []) ∧ RunJ s.attests s ∧ (∀ u ∈ s.tasks, JGt s.attests u) ∧
-    InputsJ s.attests s ∧ (∀ u ∈ s.tasks, ImplementingImplements u) ∧ ∀ u ∈ s.tasks, Rows.ImplementsAtSteps u
+    InputsJ s.attests s ∧ (∀ u ∈ s.tasks, ImplementingImplements u) ∧ (∀ u ∈ s.tasks, Rows.ImplementsAtSteps u) ∧
+    PassedJ s.attests s ∧ CarriedJ s.attests s
 
 /-! The invariant decides on a concrete state (`LastAccept` by its index form), so a witness or a planted fault decides
 it with `decide +kernel`. -/
@@ -165,6 +186,8 @@ noncomputable instance (a : Bool) (u : Task) : Decidable (Reads a u) := by unfol
 noncomputable instance (a : Bool) (u : Task) : Decidable (JGt a u) := by unfold JGt Unstarted; infer_instance
 noncomputable instance (a : Bool) (s : State) : Decidable (RunJ a s) := by unfold RunJ; infer_instance
 noncomputable instance (a : Bool) (s : State) : Decidable (InputsJ a s) := by unfold InputsJ; infer_instance
+noncomputable instance (a : Bool) (s : State) : Decidable (PassedJ a s) := by unfold PassedJ; infer_instance
+noncomputable instance (a : Bool) (s : State) : Decidable (CarriedJ a s) := by unfold CarriedJ; infer_instance
 instance (u : Task) : Decidable (Rows.ImplementsAtSteps u) := by unfold Rows.ImplementsAtSteps; infer_instance
 noncomputable instance (s : State) : Decidable (JoinedHeadKept s) := by unfold JoinedHeadKept; infer_instance
 
@@ -181,10 +204,11 @@ def JG (s : State) (u : Task) : Prop :=
 /-- The invariant gives `JG` of each task. -/
 theorem jg_of_kept {s : State} (h : JoinedHeadKept s) {u : Task} (hu : u ∈ s.tasks) : JG s u := by
   intro ha hi hl h0 hd hv
-  rcases h.2.2.1 u hu ⟨ha, hi, hl⟩ with hj | ⟨hw, -⟩ | ⟨hw, -⟩ | hU | hD | hV
+  rcases h.2.2.1 u hu ⟨ha, hi, hl⟩ with hj | ⟨hw, -⟩ | ⟨hw, -, -⟩ | hU | hD | hV
   · exact Or.inl hj
   · by_cases hj : u.joinedHead = ""
-    · exact Or.inr (Or.inl ⟨hw, fun r hr hid hp => h.2.1 r hr u hu hid.symm hp.symm ⟨ha, hi, hl⟩ hj⟩)
+    · exact Or.inr (Or.inl ⟨hw, fun r hr hid hp =>
+        h.2.1 r hr u hu hid.symm (by rw [hp]; exact Int64.le_refl _) ⟨ha, hi, hl⟩ hj⟩)
     · exact Or.inl hj
   · exact Or.inr (Or.inr hw)
   · exact absurd hU.2.2 h0
@@ -237,9 +261,9 @@ theorem runJ_of_heads {a : Bool} {s : State} (h : ∀ r ∈ s.runs, ∀ u ∈ s.
 /-- `RunJ` on a plan that does not attest: the field reads no task. -/
 theorem runJ_of_false {s : State} : RunJ false s := fun _ _ _ _ _ _ hR => absurd hR.1 (by decide)
 
-/-- No `RunJ` where a task the field reads has a run at its place and no joined head. -/
+/-- No `RunJ` where a task the field reads has a run at or before its place and no joined head. -/
 theorem not_runJ {a : Bool} {s : State} {r : Run} {u : Task} (hr : r ∈ s.runs) (hu : u ∈ s.tasks)
-    (hid : u.id = r.task) (hp : u.«at» = r.place) (hR : Reads a u) (hj : u.joinedHead = "") : ¬ RunJ a s :=
+    (hid : u.id = r.task) (hp : r.place ≤ u.«at») (hR : Reads a u) (hj : u.joinedHead = "") : ¬ RunJ a s :=
   fun h => h r hr u hu hid hp hR hj
 
 namespace Routes
@@ -549,12 +573,14 @@ def oldX : Task :=
 /-- The `x` a version adds in its place: not started, no joined head. -/
 def newX : Task := { oldX with joinedHead := "" }
 
+/-- The state before the version: `x` not started, with a joined head, and a run of its id at place 0 (the copy admits
+a run at any place; Go opens a run only at a step place, so the version's premise holds there). -/
 def rpState : State :=
   { (default : State) with
     issue := "LEG-9", tree := "LEG-9", generation := 2, owner := "LEG-9/architect", attests := true,
     tasks := [doneA, oldX],
     runs := [{ (default : Run) with
-               task := "x", place := 1, role := Tester, claim := "LEG-9/tester", entry := 1, given := true }] }
+               task := "x", place := 0, role := Tester, claim := "LEG-9/tester", entry := 1, given := true }] }
 
 def rpTasks : List Task := [doneA, newX]
 
@@ -579,13 +605,14 @@ open Routes in
 where a run of the id `x` stands, meets every other premise of `replan`; the run then counts for a task the field
 reads that has no joined head: the state before keeps `RunJ`, the state after does not. -/
 theorem replan_rerun_breaks :
-    rpState.lingers = false ∧ ¬ VersionOverEnded rpState ∧
+    rpState.lingers = false ∧ VersionAtWork rpState rpTasks ∧
       (∀ t ∈ rpState.tasks, ¬ Unstarted t → ∃ t' ∈ rpTasks, t' = { t with line := t'.line } ∧ t.line <+: t'.line ∧
         (∀ st ∈ t'.line.drop t.line.length, st.phase = Retro ∨ st.phase = Merging) ∧
         (t'.line ≠ t.line → t.state ≠ TaskPassed)) ∧
       (∀ t' ∈ rpTasks, (∀ t ∈ rpState.tasks, t.id = t'.id → Unstarted t) → Unstarted t') ∧
       (rpTasks.map (·.id)).Nodup ∧ (∀ t' ∈ rpTasks, implements t' = false → t'.needs ≠ []) ∧
-      ¬ (∀ t' ∈ rpTasks, (∀ t ∈ rpState.tasks, t.id = t'.id → Unstarted t) → ∀ r ∈ rpState.runs, r.task ≠ t'.id) ∧
+      ¬ (∀ t' ∈ rpTasks, (∀ t ∈ rpState.tasks, t.id = t'.id → Unstarted t) → ∀ r ∈ rpState.runs, r.task = t'.id →
+        ¬ r.place ≤ t'.«at») ∧
       RunJ rpState.attests rpState ∧
       ¬ RunJ ({ rpState with tasks := rpTasks, rows := [], planRoles := [] } : State).attests
         { rpState with tasks := rpTasks, rows := [], planRoles := [] } := by
@@ -593,7 +620,7 @@ theorem replan_rerun_breaks :
     by decide +kernel, by decide +kernel, by unfold Unstarted; decide +kernel,
     runJ_of_heads (by decide +kernel),
     not_runJ (r := rpState.runs.getD 0 default) (u := newX) (by decide +kernel) (by decide +kernel) rfl
-      ⟨rfl, by decide +kernel, lastAccept_line rfl tested_lastAccept⟩ rfl⟩
+      (by decide +kernel) ⟨rfl, by decide +kernel, lastAccept_line rfl tested_lastAccept⟩ rfl⟩
 
 open Routes in
 /-- **Route of `EngineWrite.runStarted`'s run clause.** The run's start recorded where a run of `x`, which waits for its
@@ -605,13 +632,14 @@ theorem runStarted_join_breaks :
       (∀ t ∈ rsState.tasks, Unstarted t ∨
         (t.«at» = 1 ∧ t.state = TaskRunning ∧ t.wait ≠ WaitAttestation ∧ phaseAt t ≠ Retro ∧ phaseAt t ≠ Merging)) ∧
       (∀ t ∈ rsState.tasks, ¬ Unstarted t → t.wait = WaitJoin ∨ t.needs = []) ∧
-      ¬ (∀ r ∈ rsState.runs, ∀ t ∈ rsState.tasks, t.id = r.task → ¬ Unstarted t ∧ t.wait ≠ WaitJoin) ∧
+      ¬ (∀ r ∈ rsState.runs, ∀ t ∈ rsState.tasks, t.id = r.task → r.place ≤ t.«at» → ¬ Unstarted t ∧
+        t.wait ≠ WaitJoin) ∧
       RunJ rsState.attests rsState ∧
       ¬ RunJ ({ rsState with attests := true } : State).attests { rsState with attests := true } := by
   refine ⟨rfl, by unfold Unstarted; decide +kernel, by unfold Unstarted; decide +kernel,
     by unfold Unstarted; decide +kernel, runJ_of_false,
     not_runJ (r := rsState.runs.getD 0 default) (u := joiningX) (by decide +kernel) (by decide +kernel) rfl
-      ⟨rfl, by decide +kernel, lastAccept_line rfl tested_lastAccept⟩ rfl⟩
+      (by decide +kernel) ⟨rfl, by decide +kernel, lastAccept_line rfl tested_lastAccept⟩ rfl⟩
 
 namespace Routes
 
@@ -637,7 +665,8 @@ theorem runStartedInputs_breaks :
       (∀ t ∈ riState.tasks, Unstarted t ∨
         (t.«at» = 1 ∧ t.state = TaskRunning ∧ t.wait ≠ WaitAttestation ∧ phaseAt t ≠ Retro ∧ phaseAt t ≠ Merging)) ∧
       (∀ t ∈ riState.tasks, ¬ Unstarted t → t.wait = WaitJoin ∨ t.needs = []) ∧
-      (∀ r ∈ riState.runs, ∀ t ∈ riState.tasks, t.id = r.task → ¬ Unstarted t ∧ t.wait ≠ WaitJoin) ∧
+      (∀ r ∈ riState.runs, ∀ t ∈ riState.tasks, t.id = r.task → r.place ≤ t.«at» → ¬ Unstarted t ∧
+        t.wait ≠ WaitJoin) ∧
       ¬ (∀ t ∈ riState.tasks, t.joinedHead = "" → t.joinedInputs = []) ∧
       InputsJ riState.attests riState ∧
       ¬ InputsJ ({ riState with attests := true } : State).attests { riState with attests := true } := by

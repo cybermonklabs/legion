@@ -17,13 +17,16 @@ namespace Close
 
 /-! ## Two tasks of one view -/
 
-/-- The fields of a task the readers of the attestation read of it, but its state. -/
+/-- The fields of a task the readers of the attestation read of it, but its state: with the mark of a task carried from
+an ended change whose work did not merge (`endedUnmerged`), which the join (`joinIds`) and the attesters
+(`attestedInputs`) read (LEGION 2026-12-19 06:25:46Z and 07:25:55Z). -/
 def SameView (x y : Task) : Prop :=
   y.id = x.id ∧ y.line = x.line ∧ y.needs = x.needs ∧ y.passedHead = x.passedHead ∧ y.joinedHead = x.joinedHead ∧
     y.joinedInputs = x.joinedInputs ∧ y.pullState = x.pullState ∧ y.pullHead = x.pullHead ∧
-    y.pullMergedIntoIssueBase = x.pullMergedIntoIssueBase ∧ y.passedHeadOnMain = x.passedHeadOnMain
+    y.pullMergedIntoIssueBase = x.pullMergedIntoIssueBase ∧ y.passedHeadOnMain = x.passedHeadOnMain ∧
+    y.endedUnmerged = x.endedUnmerged
 
-theorem SameView.refl (x : Task) : SameView x x := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+theorem SameView.refl (x : Task) : SameView x x := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Two lists of tasks of one view at each index. -/
 def ViewsAgree (a b : List Task) : Prop := b.length = a.length ∧ ∀ j, SameView (a.getD j default) (b.getD j default)
@@ -203,17 +206,23 @@ theorem forIn_congr_mem {α β : Type} (l : List α) (init : β) {f g : α → �
     | done b => rfl
     | yield b => exact ih b fun a ha => h a (List.mem_cons_of_mem _ ha)
 
-/-- `joinInputs` reads the task of each id it joins, and the implementation inputs. -/
+/-- `joinInputs` reads the task of each id it joins (`joinIds`, a part of the needs and implementation inputs), and the
+implementation inputs. -/
 theorem joinInputs_congr {a b : List Task} {t : Task} (h1 : implementationInputs a t = implementationInputs b t)
     (h2 : ∀ id ∈ t.needs ++ implementationInputs b t, Workflow.taskOf a id = Workflow.taskOf b id) :
     joinInputs a t = joinInputs b t := by
+  have hj : joinIds a t = joinIds b t := by
+    unfold joinIds
+    rw [h1]
+    exact List.filter_congr fun id hid => by rw [h2 id hid]
   unfold joinInputs
-  rw [h1]
+  rw [hj]
   simp only [Id.run]
   congr 1
   apply forIn_congr_mem
   intro id hid r
-  rw [h2 id hid]
+  have hid' := (List.mem_filter.1 hid).1
+  rw [h2 id hid']
 
 theorem joinedCurrent_congr {a b : List Task} {t : Task} (h : joinInputs a t = joinInputs b t) :
     joinedCurrent a t = joinedCurrent b t := by
@@ -234,14 +243,16 @@ theorem inputsDone_congr {a b : List Task} {t : Task}
       simp only [List.all_cons, hl x List.mem_cons_self, ih fun id hid => hl id (List.mem_cons_of_mem _ hid)]
   exact key _ h
 
-/-- `joinInputs` is ready where every id it joins names a task that passed at a head. -/
+/-- `joinInputs` is ready where every id it joins (`joinIds`: a need or implementation input but one carried from an
+ended change whose work did not merge) names a task that passed at a head. Restated 2026-12-19 (kind: copy change by a
+decided rule, LEGION 06:25:46Z): it read every need and implementation input before the carried case. -/
 theorem joinInputs_ready {tasks : List Task} {t : Task}
-    (h : ∀ id ∈ t.needs ++ implementationInputs tasks t, (Workflow.taskOf tasks id).2 = true ∧
+    (h : ∀ id ∈ joinIds tasks t, (Workflow.taskOf tasks id).2 = true ∧
       stepsPassed (Workflow.taskOf tasks id).1 = true ∧ (Workflow.taskOf tasks id).1.passedHead ≠ "") :
     (joinInputs tasks t).2 = true := by
   unfold joinInputs
   simp only [Id.run]
-  generalize t.needs ++ implementationInputs tasks t = L at h
+  generalize joinIds tasks t = L at h
   have key : ∀ (l : List String) (acc : List Input), (∀ id ∈ l, (Workflow.taskOf tasks id).2 = true ∧
       stepsPassed (Workflow.taskOf tasks id).1 = true ∧ (Workflow.taskOf tasks id).1.passedHead ≠ "") →
       ∃ out : List Input, (forIn (m := Id) l ((none : Option (List Input × Bool)), acc) fun id r =>

@@ -585,13 +585,17 @@ theorem joinInputs_low {a b : List Task} (h : LowerLe a b) (t : Task) (hr : (joi
     joinInputs b t = joinInputs a t := by
   have hp := joinInputs_passed b t hr
   rw [implementationInputs_low h t] at hp
+  have hids : joinIds b t = joinIds a t := by
+    unfold joinIds
+    rw [implementationInputs_low h t]
+    exact List.filter_congr fun id hid => by rw [h.taskOf_passed id (hp id hid)]
   unfold joinInputs
-  rw [implementationInputs_low h t]
+  rw [hids]
   dsimp only
   congr 2
   apply forIn_congr_mem
   intro id hid r
-  rw [h.taskOf_passed id (hp id hid)]
+  rw [h.taskOf_passed id (hp id (List.mem_filter.mp hid).1)]
 
 theorem joinedCurrent_low {a b : List Task} (h : LowerLe a b) (t : Task) (hr : (joinInputs b t).2 = true) :
     joinedCurrent b t = joinedCurrent a t := by

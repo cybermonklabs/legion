@@ -1329,6 +1329,9 @@ theorem write_passReadHead {s s' : State} {Q R : List (String × Int64)} (hw : E
   | readyJoin i _ =>
     exact passReadHead_of_evidence (clearHandoff_evidence _ i) h
   | endTasks ts _ _ => exact h
+  | versionChange => exact h
+  | versionKept => exact h
+  | keptChange => exact h
   | newRun s' _ _ _ _ _ _ _ _ _ _ _ _ _ he =>
     have he' : s'.evidence = [] := congrArg State.evidence he
     intro a ha
