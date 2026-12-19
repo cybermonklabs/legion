@@ -261,11 +261,18 @@ func describe(lines []line) string {
 // such directory when spec is empty), and that commit.
 func checkout(t *testing.T, spec string) (dir, commit string) {
 	t.Helper()
+	return checkoutOf(t, spec)
+}
+
+// checkoutOf is checkout of a repository git init makes with init's further options, such as
+// --object-format=sha256.
+func checkoutOf(t *testing.T, spec string, initOptions ...string) (dir, commit string) {
+	t.Helper()
 	dir = t.TempDir()
 	if spec != "" {
 		copyFS(t, filepath.Join(dir, ".dispatch", "spec"), spec)
 	}
-	git(t, dir, "init", "-q")
+	git(t, dir, append([]string{"init", "-q"}, initOptions...)...)
 	git(t, dir, "add", "-A")
 	git(t, dir, "commit", "-q", "--allow-empty", "-m", "the probe checks")
 	return dir, strings.TrimSpace(git(t, dir, "rev-parse", "HEAD"))
