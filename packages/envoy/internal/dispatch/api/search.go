@@ -97,30 +97,13 @@ const (
 	// statement this code runs reads 14.7 to 17.2 s cold there, which no reserve within the bound
 	// leaves room for, and 0.30 to 0.44 s warm.
 	searchEmbedWaitReserve = 1700 * time.Millisecond
-	// searchEmbedBudget is how long a search of the present that a caller waits on waits for its
-	// query embedding, counted from when the embedding began on the server's clock. The search takes
-	// the vector where it answers by then, or before the read and its capped count answer where that
-	// is later, the shape INFRA-7302's spec gives a write's related-item check; otherwise it ends the
-	// embedding and answers by keywords from its read (queryEmbedding.collect). INFRA-8556's rule of
-	// 2026-12-19 is that the budget may drop the meaning half of at most 1% of searches. A search
-	// sends two calls at once (queryEmbedders), and of the 1,167 pairs of production's query
-	// embeddings that ran together in the search records of 2026-12-17T20:15Z to 2026-12-18T20:15Z
-	// and 2026-12-19T05:45Z to 17:45Z, the faster of the two answered after 600 ms in 16.5%, after
-	// 875 ms in 1.54%, after 900 ms in 0.51% and after 925 ms in 0.17%. The cost is the wait: a
-	// search whose two calls both land slow waits up to 900 ms. Today nothing bounds the embedding:
-	// production's query embeddings of 2026-12-19T05:45Z to 17:45Z had a p95 of 865 ms and a maximum
-	// of 2,381 ms, so 900 ms with two calls, whose faster call's p95 is 838 ms and whose tail the
-	// budget cuts at 900 ms, is no slower than today. INFRA-6722's spec v21 R2 asks a search's p95 to
-	// be at most 1 s, the embedding counted
-	// (dispatch://INFRA-6722/artifact/spec@v21#r-response-times, "Search: p95 at most 1 s"): on a
-	// fast keyword read a search's p95 is about 838 ms plus the page statement, 0.30 to 0.44 s warm
-	// (searchEmbedWaitReserve), over that 1 s by about 0.15 to 0.3 s, which only the 600 ms plan
-	// met. In the records of 2026-12-19, though, the keyword read (p50 1,087 ms) outlasted the
-	// embedding in 84% of the searches, which waited under 1 ms for it. An answer run's search
-	// (waitForMeaning) has no budget: R2 bounds the search a caller reads, and an answer run's
-	// search is the question answerer's own, bounded by its run's deadline and the embedding's own
-	// bound, so ending its embedding at the budget would give the model keyword hits for a bound the
-	// run is not judged by.
+	// searchEmbedBudget bounds how long an interactive search waits for its query embedding,
+	// measured from the embedding's start. If the keyword read and capped count finish later, the
+	// search also accepts an embedding that answered before they finished. Otherwise it cancels
+	// the embedding and returns the keyword result (queryEmbedding.collect). The two query calls
+	// are hedged; production records must establish their same-query latency and loss rates.
+	// Answer runs (waitForMeaning) do not use this budget: their embedding is bounded by its own
+	// timeout and the run's deadline.
 	searchEmbedBudget = 900 * time.Millisecond
 	// searchMeaningFloor is the lowest cosine similarity a meaning-leg row may score to reach legs
 	// at all: below it, a row is noise, not a weak match, and letting it through would put a row
