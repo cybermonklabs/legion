@@ -12,11 +12,13 @@ import (
 )
 
 // The worker's clone of a repository takes the object format of the commits it is first asked
-// about, and judges a question at heads of that format; a question whose commits are of the other
-// format is refused, naming both. Each subtest's origin is a bare repository of its format, with
-// one base on main and three heads on it: one that edits the line a protected head edits, and one
-// that edits a line five lines away from it. The formats, their lengths and the other format's
-// head are written here rather than read from commitid's table, so a table that drops one fails.
+// about, and judges a question at heads of that format; a later question whose head is of the
+// other format is refused, naming both. Each subtest's origin is a bare repository of its format,
+// with one base on main and three heads on it: one that edits the line a protected head edits, and
+// one that edits a line five lines away from it. The formats, their lengths and the other format's
+// head are written here rather than read from commitid's table, so a table that drops one fails;
+// the other format's head goes in a request of its own, so the subtest's own format is judged
+// whatever the table says of the other.
 func TestTheConflictWorkerJudgesASHA256Repository(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -39,7 +41,6 @@ func TestTheConflictWorkerJudgesASHA256Repository(t *testing.T) {
 			r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: origin.base, Questions: []conflicts.Question{
 				{Head: origin.conflicting, Protected: origin.protected},
 				{Head: origin.clean, Protected: origin.protected},
-				{Head: row.otherHead, Protected: origin.protected},
 			}})
 			if err != nil {
 				t.Fatalf("a %s request: %v", row.format, err)
@@ -50,11 +51,17 @@ func TestTheConflictWorkerJudgesASHA256Repository(t *testing.T) {
 			if a := r.Answers[1]; a.Verdict != conflicts.VerdictClean {
 				t.Errorf("the head that edits another line: %+v, want clean", a)
 			}
-			if a := r.Answers[2]; a.Verdict != conflicts.VerdictError || !strings.Contains(a.Error, row.format) || !strings.Contains(a.Error, row.other) {
-				t.Errorf("a head of the other format: %+v, want an error naming %s and %s", a, row.format, row.other)
-			}
 			if got := gitOutput(t, filepath.Join(gitDir, "o", "r"), "rev-parse", "--show-object-format"); got != row.format {
 				t.Errorf("the worker's clone is %s, want %s", got, row.format)
+			}
+			other, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: origin.base, Questions: []conflicts.Question{
+				{Head: row.otherHead, Protected: origin.protected},
+			}})
+			if err != nil {
+				t.Fatalf("a request at a %s head in a %s clone: %v", row.other, row.format, err)
+			}
+			if a := other.Answers[0]; a.Verdict != conflicts.VerdictError || !strings.Contains(a.Error, row.format) || !strings.Contains(a.Error, row.other) {
+				t.Errorf("a head of the other format: %+v, want an error naming %s and %s", a, row.format, row.other)
 			}
 		})
 	}
