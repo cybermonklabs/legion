@@ -151,6 +151,14 @@ class Expressions(unittest.TestCase):
             with self.assertRaises(Refused):
                 evaluator.evaluate(expression)
 
+    def test_repository_variables_read_as_given_or_unset(self):
+        self.assertEqual(Evaluator({}).evaluate("vars.QUALITY_REPORT"), "")
+        self.assertTrue(Evaluator({}).evaluate("vars.QUALITY_REPORT != 'off'"))
+        given = Evaluator({"vars": {"QUALITY_REPORT": "off"}})
+        self.assertEqual(given.evaluate("vars.quality_report"), "off")
+        self.assertFalse(given.evaluate("vars.QUALITY_REPORT != 'off'"))
+        self.assertEqual(given.evaluate("vars.OTHER"), "")
+
     def test_matrix_and_cache_switch_values(self):
         evaluator = Evaluator({"matrix": {"job": "lint", "leg": 2}})
         self.assertEqual(interpolate("${{ matrix.job }}-${{ matrix.leg }}", evaluator), "lint-2")

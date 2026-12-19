@@ -3,7 +3,7 @@
 // The migration half of the two-build suite: a release boots over a database the next release's
 // runner has booted, as a rolling update and the auto-deployer's version-only rollback need, and as
 // this lane needs once a release that judges the applied text is the previous build
-// (cmd/dispatch/README.md, "A recorded version under another file").
+// (the package documentation of internal/pgmigrate).
 
 package main
 
