@@ -199,12 +199,12 @@ theorem implementationInputs_rej {a b : List Task} (h : RejoinLe a b) (t : Task)
   exact forIn_congr_ids h.ids _ _ fun u v r huv => by simp only [huv]
 
 /-- Where the join of `t` is ready, each task it joins passed. -/
-theorem joinInputs_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t).2 = true) :
-    ∀ id ∈ t.needs ++ implementationInputs tasks t, stepsPassed (Workflow.taskOf tasks id).1 = true := by
+theorem joinIds_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t).2 = true) :
+    ∀ id ∈ joinIds tasks t, stepsPassed (Workflow.taskOf tasks id).1 = true := by
   unfold joinInputs at hr
   simp only [Id.run_bind] at hr
   revert hr
-  generalize t.needs ++ implementationInputs tasks t = L
+  generalize joinIds tasks t = L
   intro hr
   split at hr
   · rename_i r heq
@@ -226,18 +226,31 @@ theorem joinInputs_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks
         simpa using hc.1.2
       · split <;> exact ⟨_, rfl⟩
 
+/-- Where the join of `t` is ready, each need and implementation input of it passed: one the join reads by
+`joinIds_passed`, and a carried need it skips because the carried case reads only a passed need. -/
+theorem joinInputs_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t).2 = true) :
+    ∀ id ∈ t.needs ++ implementationInputs tasks t, stepsPassed (Workflow.taskOf tasks id).1 = true := by
+  intro id hid
+  by_cases hc : carriedUnmerged (Workflow.taskOf tasks id).1 = true
+  · exact carriedUnmerged_passed hc
+  · exact joinIds_passed tasks t hr id (List.mem_filter.mpr ⟨hid, by simpa using hc⟩)
+
 /-- Where the join of `t` is ready on `b`, it is the same join on `a`. -/
 theorem joinInputs_rej {a b : List Task} (h : RejoinLe a b) (t : Task) (hr : (joinInputs b t).2 = true) :
     joinInputs b t = joinInputs a t := by
   have hp := joinInputs_passed b t hr
   rw [implementationInputs_rej h t] at hp
+  have hids : joinIds b t = joinIds a t := by
+    unfold joinIds
+    rw [implementationInputs_rej h t]
+    exact List.filter_congr fun id hid => by rw [h.taskOf_passed id (hp id hid)]
   unfold joinInputs
-  rw [implementationInputs_rej h t]
+  rw [hids]
   dsimp only
   congr 2
   apply forIn_congr_mem
   intro id hid r
-  rw [h.taskOf_passed id (hp id hid)]
+  rw [h.taskOf_passed id (hp id (List.mem_filter.mp hid).1)]
 
 theorem joinedCurrent_rej {a b : List Task} (h : RejoinLe a b) (t : Task) (hr : (joinInputs b t).2 = true) :
     joinedCurrent b t = joinedCurrent a t := by

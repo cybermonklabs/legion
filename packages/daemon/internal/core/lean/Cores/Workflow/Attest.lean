@@ -127,9 +127,32 @@ def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
 def putInput (inputs : List Input) («in» : Input) : List Input :=
   put inputs «in» fun x y => compare x.key y.key
 
+/-- LEGION's decision of 2026-12-19 06:25:46Z (INFRA-6532, rule (1)'s change boundary): a need carried from an ended
+change joins only as what of it merged. Where its work merged (its own pull request merged to main, or its passed head
+stands on main: the copy's one on-main fact, `onMain`, read on the ended change at the carry) it is an input as any need
+is, at its passed head. Where it did not, its passed head empty or unmerged, the carry marks it (`endedUnmerged`) and it
+is no join input: it joins as nothing, and the join takes the base. The case reads a need whose steps passed, as the
+ended change left it: a carried need the running change sends back to work (a rejoin, a return) is the change's own work
+again, and its join waits for it to pass as any need's does. No need of a running change is so marked: its join reads
+its needs as before. -/
+def carriedUnmerged (u : Task) : Bool :=
+  u.endedUnmerged && stepsPassed u
+
+/-- A carried need that did not merge passed: the case reads a need whose steps passed. -/
+theorem carriedUnmerged_passed {u : Task} (h : carriedUnmerged u = true) : stepsPassed u = true := by
+  unfold carriedUnmerged at h
+  simp only [Bool.and_eq_true] at h
+  exact h.2
+
+/-- The ids a join reads: each need and each implementation input (Go's `slices.Concat(row.Needs,
+p.ImplementationInputs(task))`, `record/attestations.go:92`), but a carried need that did not merge
+(`carriedUnmerged`). -/
+def joinIds (tasks : List Task) (t : Task) : List String :=
+  (t.needs ++ implementationInputs tasks t).filter fun id => !carriedUnmerged (taskOf tasks id).1
+
 def joinInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
   let mut inputs : List Input := []
-  for id in t.needs ++ implementationInputs tasks t do
+  for id in joinIds tasks t do
     let (need, ok) := taskOf tasks id
     if !ok || !stepsPassed need || need.passedHead == "" then
       return ([], false)

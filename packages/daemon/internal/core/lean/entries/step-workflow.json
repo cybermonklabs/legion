@@ -6146,6 +6146,96 @@
       "name": "Workflow.Faults.MergePullIgnored.after_end_open_starts",
       "module": "Cores.Workflow.Faults.MergePullIgnored",
       "test": "TestLean_Faults_MergePullIgnored_after_end_open_starts"
+    },
+    {
+      "name": "Workflow.VersionRules.identical_writes_nothing",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_identical_writes_nothing"
+    },
+    {
+      "name": "Workflow.VersionRules.out_of_workflow_starts_nothing",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_out_of_workflow_starts_nothing"
+    },
+    {
+      "name": "Workflow.VersionRules.opens_one_change",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_opens_one_change"
+    },
+    {
+      "name": "Workflow.VersionRules.at_work_as_today",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_at_work_as_today"
+    },
+    {
+      "name": "Workflow.VersionRules.in_change_join",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_in_change_join"
+    },
+    {
+      "name": "Workflow.VersionRules.openChange_marks",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_openChange_marks"
+    },
+    {
+      "name": "Workflow.VersionRules.kept_joined_merged",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_kept_joined_merged"
+    },
+    {
+      "name": "Workflow.VersionRules.carried_unmerged_base",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_carried_unmerged_base"
+    },
+    {
+      "name": "Workflow.VersionRules.probe_case",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_probe_case"
+    },
+    {
+      "name": "Workflow.VersionRules.unmerged_control",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_unmerged_control"
+    },
+    {
+      "name": "Workflow.VersionRules.merged_control",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_merged_control"
+    },
+    {
+      "name": "Workflow.VersionRules.in_change_control",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_in_change_control"
+    },
+    {
+      "name": "Workflow.Faults.VersionStartsEnded.version_rule",
+      "module": "Cores.Workflow.Faults.VersionStartsEnded",
+      "test": "TestLean_Faults_VersionStartsEnded_version_rule"
+    },
+    {
+      "name": "Workflow.Faults.VersionStartsEnded.plant_starts_old",
+      "module": "Cores.Workflow.Faults.VersionStartsEnded",
+      "test": "TestLean_Faults_VersionStartsEnded_plant_starts_old"
+    },
+    {
+      "name": "Workflow.Faults.VersionStartsEnded.plant_starts_out",
+      "module": "Cores.Workflow.Faults.VersionStartsEnded",
+      "test": "TestLean_Faults_VersionStartsEnded_plant_starts_out"
+    },
+    {
+      "name": "Workflow.Faults.CarriedJoinReadsHead.carried_join_rule",
+      "module": "Cores.Workflow.Faults.CarriedJoinReadsHead",
+      "test": "TestLean_Faults_CarriedJoinReadsHead_carried_join_rule"
+    },
+    {
+      "name": "Workflow.Faults.CarriedJoinReadsHead.probe_red",
+      "module": "Cores.Workflow.Faults.CarriedJoinReadsHead",
+      "test": "TestLean_Faults_CarriedJoinReadsHead_probe_red"
+    },
+    {
+      "name": "Workflow.Faults.CarriedJoinReadsHead.unmerged_red",
+      "module": "Cores.Workflow.Faults.CarriedJoinReadsHead",
+      "test": "TestLean_Faults_CarriedJoinReadsHead_unmerged_red"
     }
   ],
   "faults": [
@@ -8055,6 +8145,26 @@
       "test": "TestLean_Faults_MergePullIgnored_refutes",
       "valid": "Workflow.Faults.MergePullIgnored.control",
       "valid_test": "TestLean_Faults_MergePullIgnored_control"
+    },
+    {
+      "id": "version-starts-ended",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.VersionStartsEnded",
+      "refutes": "Workflow.Faults.VersionStartsEnded.version_rule",
+      "witness": "Workflow.Faults.VersionStartsEnded.refutes",
+      "test": "TestLean_Faults_VersionStartsEnded_refutes",
+      "valid": "Workflow.Faults.VersionStartsEnded.control",
+      "valid_test": "TestLean_Faults_VersionStartsEnded_control"
+    },
+    {
+      "id": "carried-join-reads-head",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.CarriedJoinReadsHead",
+      "refutes": "Workflow.Faults.CarriedJoinReadsHead.carried_join_rule",
+      "witness": "Workflow.Faults.CarriedJoinReadsHead.refutes",
+      "test": "TestLean_Faults_CarriedJoinReadsHead_refutes",
+      "valid": "Workflow.Faults.CarriedJoinReadsHead.control",
+      "valid_test": "TestLean_Faults_CarriedJoinReadsHead_control"
     }
   ]
 }
