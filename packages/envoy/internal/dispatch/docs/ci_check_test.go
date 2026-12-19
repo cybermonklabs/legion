@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
@@ -454,5 +455,55 @@ func TestSettlementRefusesACICheckNamingCIOKTheDocumentDidNotHoldBeforeTheEnd(t 
 				t.Fatalf("settlement emitted %+v, want one block.invalid of c1 for %q", got, ciCheckRuleCIOK)
 			}
 		})
+	}
+}
+
+// ciOKBaselineHeldRead is ciOKBaselineQuery held 6 s in Postgres before it answers, as a document
+// with thousands of versions written after contracts.CIOKEvidenceEnd holds the walk cold.
+const ciOKBaselineHeldRead = `
+		select coalesce(markdown, '') from artifact_versions, pg_sleep(6)
+		where artifact_id = $1::uuid and created_at < $2
+		order by number desc limit 1
+	`
+
+// A settlement whose read of the document's newest version from before contracts.CIOKEvidenceEnd
+// runs past ciOKBaselineBound ends that read there and settles: its transaction ends far inside
+// the 5 s each transaction keeps, the browser's ci-ok check is left as it is, since settlement
+// cannot tell it from one the document held, no block.invalid is added, and the warning that says
+// so is logged.
+func TestASettlementWhoseCIOKBaselineReadRunsPastItsBoundLeavesTheCheckAndEndsInTime(t *testing.T) {
+	t.Parallel()
+	const ciOK = `negative_control="Break the build and watch the run fail." ci_check="ci-ok"`
+	database, service := blockIndexService(t)
+	logs, logger := testLogger(slog.LevelWarn)
+	service.logger = logger
+	service.ciOKBaselineRead = ciOKBaselineHeldRead
+	document := writeIndexedDocument(t, database, service, "verification", ciCheckOf("c1", ciCheckKept))
+	browserReplaceText(t, service, document, ciCheckOf("c1", ciOK), model.Actor{Kind: "user", ID: "bob"})
+	waitForLandedAppends(t, service, document)
+	state := service.room(document)
+	state.mu.Lock()
+	generation := state.roomGeneration
+	state.mu.Unlock()
+	began := time.Now()
+	service.settleRoom(document, generation)
+	took := time.Since(began)
+	if took > 3*time.Second {
+		t.Errorf("the settlement took %s with its baseline read held 6 s, want under 3s: the read ran past its bound inside the transaction", took)
+	}
+	state.mu.Lock()
+	failed, failures := state.failed, state.settleFailures
+	state.mu.Unlock()
+	if failed != nil || failures != 0 {
+		t.Fatalf("settlement failed (%v, %d failures), want it settled", failed, failures)
+	}
+	if checks := liveCIChecks(t, service, document); checks["c1"] != "ci-ok" {
+		t.Errorf("the live document's ci_check of c1 is %q after settlement, want ci-ok left as it is", checks["c1"])
+	}
+	if got := invalidChecks(t, database); len(got) != 0 {
+		t.Errorf("settlement emitted %+v, want no refusal", got)
+	}
+	if !strings.Contains(logs.String(), "dispatch: settlement leaves each ci_check naming ci-ok as it is") {
+		t.Errorf("the settlement logged %q, want the warning that it leaves each ci-ok check as it is", logs.String())
 	}
 }

@@ -312,6 +312,10 @@ type Service struct {
 	// (roomState.settling). Nil outside tests; tests use it to hold a settlement past its commit,
 	// where it holds no lock any more, and see what waits for it to return.
 	afterSettleTransaction func(room string)
+	// ciOKBaselineRead replaces ciOKBaselineQuery, the settlement's read of a document's newest
+	// version from before contracts.CIOKEvidenceEnd. Empty outside tests; tests use it to hold
+	// that read past its bound.
+	ciOKBaselineRead string
 	// beforeAwarenessWatch is given a room's awareness before the relay registers its own
 	// observer on it (awarenessRelay.watchRoomAwareness). Nil outside tests; tests use it to put
 	// an observer of their own ahead of the relay's, since ygo fires a room's update observers in

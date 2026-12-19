@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -366,12 +368,14 @@ func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, intr
 // that carried it before ci-ok stopped proving checks keeps it. The baseline is that version and
 // not the latest one, since other writers store the live room as a version without this repair
 // (a document edit's snapshot, a comment's anchor), and a browser's check they stored would read as
-// held. Where that version's text does not read back, settlement cannot tell such a check from one
-// the document held, leaves every ci_check naming ci-ok as it is, and logs so to logger.
+// held. Where that version's text does not read back, or its read runs past ciOKBaselineBound,
+// settlement cannot tell such a check from one the document held, leaves every ci_check naming
+// ci-ok as it is, and logs so to logger. baseline is the read (ciOKBaselineQuery outside tests).
 func (r *settlementReconciliation) reconcileCICheckBlocks(
 	ctx context.Context,
 	tx pgx.Tx,
 	logger *slog.Logger,
+	baseline string,
 	artifactID string,
 	owner artifactOwner,
 	tree *pmdoc.Node,
@@ -390,7 +394,7 @@ func (r *settlementReconciliation) reconcileCICheckBlocks(
 			}
 			if rule == "" && contracts.NamesCIOK(check.CICheck) {
 				if !heldRead {
-					if held, heldReadable, err = ciOKBaseline(ctx, tx, artifactID); err != nil {
+					if held, heldReadable, err = ciOKBaseline(ctx, tx, baseline, artifactID); err != nil {
 						return err
 					}
 					heldRead = true
@@ -423,22 +427,84 @@ func (r *settlementReconciliation) reconcileCICheckBlocks(
 	return nil
 }
 
-// ciOKBaseline is the check blocks of the newest version of artifactID written before
-// contracts.CIOKEvidenceEnd, by block id as the rules read them, read through tx, and whether its
-// text reads back: none, read back, where the document has no version from before then, so each
-// ci_check naming ci-ok in it is one a write introduced.
-func ciOKBaseline(ctx context.Context, tx pgx.Tx, artifactID string) (map[string]CheckAttributes, bool, error) {
-	var markdown string
-	err := tx.QueryRow(ctx, `
+// ciOKBaselineQuery is ciOKBaseline's read: $1 the document's id, $2 contracts.CIOKEvidenceEnd.
+const ciOKBaselineQuery = `
 		select coalesce(markdown, '') from artifact_versions
 		where artifact_id = $1::uuid and created_at < $2
 		order by number desc limit 1
-	`, artifactID, contracts.CIOKEvidenceEnd).Scan(&markdown)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return map[string]CheckAttributes{}, true, nil
+	`
+
+// ciOKBaselineBound bounds ciOKBaseline's read inside the settlement's transaction. The read walks
+// the document's versions down artifact_versions' (artifact_id, number) key from the newest to the
+// first written before contracts.CIOKEvidenceEnd, one heap row for each version written after it,
+// so its cost grows with every version the document gains after that instant: at 0.687 ms a page
+// read cold, a second reads about 1,450 of them. Unbounded, a document past that count would hold
+// each settlement's transaction past its 5 s, and the settlement would roll back and run again for
+// as long as the document lives.
+const ciOKBaselineBound = time.Second
+
+// The bound is in force before the read is parsed, as a try's lock_timeout is (store's rowTrySet),
+// set in the read's savepoint and put back before it is released.
+const (
+	ciOKBaselineBoundSet     = `select set_config('dispatch.ci_ok_statement_timeout', current_setting('statement_timeout'), true), set_config('statement_timeout', $1, true)`
+	ciOKBaselineBoundRestore = `select set_config('statement_timeout', current_setting('dispatch.ci_ok_statement_timeout'), true)`
+)
+
+// ciOKBaselineReadOf is s's read of a document's newest version from before
+// contracts.CIOKEvidenceEnd: ciOKBaselineQuery, or the read a test set (ciOKBaselineRead).
+func (s *Service) ciOKBaselineReadOf() string {
+	if s.ciOKBaselineRead != "" {
+		return s.ciOKBaselineRead
 	}
+	return ciOKBaselineQuery
+}
+
+// ciOKBaseline is the check blocks of the newest version of artifactID written before
+// contracts.CIOKEvidenceEnd, by block id as the rules read them, read through tx by read, and
+// whether its text reads back: none, read back, where the document has no version from before
+// then, so each ci_check naming ci-ok in it is one a write introduced. The read runs in a
+// savepoint under ciOKBaselineBound, or what is left of ctx's deadline where that is less; a read
+// Postgres ends there rolls the savepoint back and answers that it does not read back.
+func ciOKBaseline(ctx context.Context, tx pgx.Tx, read string, artifactID string) (map[string]CheckAttributes, bool, error) {
+	bound := ciOKBaselineBound
+	if deadline, ok := ctx.Deadline(); ok {
+		bound = min(bound, time.Until(deadline))
+	}
+	if bound < time.Millisecond {
+		return nil, false, nil
+	}
+	failed := func(err error) error {
+		return fmt.Errorf("read document %s's newest version from before %s: %w", artifactID, contracts.CIOKEvidenceEnd.Format(time.RFC3339), err)
+	}
+	savepoint, err := tx.Begin(ctx)
 	if err != nil {
-		return nil, false, fmt.Errorf("read document %s's newest version from before %s: %w", artifactID, contracts.CIOKEvidenceEnd.Format(time.RFC3339), err)
+		return nil, false, failed(err)
+	}
+	defer savepoint.Rollback(ctx)
+	if _, err := savepoint.Exec(ctx, ciOKBaselineBoundSet, strconv.FormatInt(bound.Milliseconds(), 10)); err != nil {
+		return nil, false, failed(err)
+	}
+	var markdown string
+	err = savepoint.QueryRow(ctx, read, artifactID, contracts.CIOKEvidenceEnd).Scan(&markdown)
+	var pgErr *pgconn.PgError
+	if ctx.Err() == nil && errors.As(err, &pgErr) && pgErr.Code == "57014" {
+		if err := savepoint.Rollback(ctx); err != nil {
+			return nil, false, failed(err)
+		}
+		return nil, false, nil
+	}
+	found := !errors.Is(err, pgx.ErrNoRows)
+	if err != nil && found {
+		return nil, false, failed(err)
+	}
+	if _, err := savepoint.Exec(ctx, ciOKBaselineBoundRestore); err != nil {
+		return nil, false, failed(err)
+	}
+	if err := savepoint.Commit(ctx); err != nil {
+		return nil, false, failed(err)
+	}
+	if !found {
+		return map[string]CheckAttributes{}, true, nil
 	}
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
