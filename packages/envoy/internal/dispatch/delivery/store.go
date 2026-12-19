@@ -797,10 +797,20 @@ var ErrRunAttemptMoved = errors.New("the run's stored attempt is not the attempt
 // it cannot reach a job row first. Taking the run first keeps the order of the previous release.
 // Sorting by name also keeps this write from cycling with a transaction that locks job rows alone.
 func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64, attempt *int, jobs []DeliveryRunJob, complete bool) error {
+	write, err := runJobsWrite(ctx, repo, runID, attempt, jobs, complete)
+	if err != nil {
+		return err
+	}
+	return appliedOnce(ctx, pool, effectRunJobs, write)
+}
+
+// runJobsWrite is UpsertRunJobs' write of one listing, to run on the pool or in the transaction
+// that claims the effect it writes, and its refusal of a complete listing with a running job.
+func runJobsWrite(ctx context.Context, repo string, runID int64, attempt *int, jobs []DeliveryRunJob, complete bool) (func(q dbWriter) error, error) {
 	if complete {
 		for _, job := range jobs {
 			if jobUnfinished(job) {
-				return fmt.Errorf("complete jobs write for run %d includes running job %q", runID, job.Name)
+				return nil, fmt.Errorf("complete jobs write for run %d includes running job %q", runID, job.Name)
 			}
 		}
 	}
@@ -847,8 +857,8 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 	}
 	// An empty listing (GitHub has not created a running run's jobs yet) writes the run row alone:
 	// its arrays are empty, and the jobs' upsert inserts nothing.
-	var found, current bool
-	return appliedOnce(ctx, pool, effectRunJobs, func(q dbWriter) error {
+	return func(q dbWriter) error {
+		var found, current bool
 		if err := q.QueryRow(ctx, `
 		with locked as materialized (
 			select repo, run_id, run_attempt from delivery_runs where repo = $1 and run_id = $2 for no key update
@@ -885,7 +895,7 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 			return fmt.Errorf("write the jobs of attempt %s of run %d of %s: %w", attemptText(attempt), runID, repo, ErrRunAttemptMoved)
 		}
 		return nil
-	})
+	}, nil
 }
 
 func attemptText(attempt *int) string {

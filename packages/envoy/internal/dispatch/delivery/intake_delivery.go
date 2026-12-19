@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/laneaccept"
 )
 
 // intakeDelivery is one subscription of an intake's: the client it subscribed on, the
@@ -91,9 +92,10 @@ type intakeDelivery struct {
 }
 
 // intakeMessage is one message on its way to its key's handler, with its envelope when keying
-// decoded it, so the handler does not decode it again, and the key it runs under. Keying decodes
-// every message it wants, a pull request's, a workflow run's and a push's alike, so the envelope
-// is absent only when that decode failed and deliver reports the failure.
+// decoded it, so the handler does not decode it again, and the key it runs under. The GitHub
+// intake's keying judges every message it wants by the lane rule (intakeKey), which decodes it, and
+// hands on none the rule refuses, so each message it hands on carries its envelope; the job
+// intake's keys none.
 //
 // It is instead work that is not a message when work is set (HeldDurable.Queue): the key's
 // goroutine runs it in its turn, under the delivery's handling context, and the item holds no
@@ -781,18 +783,25 @@ func (d *intakeDelivery) mayAnswer() bool {
 // decided with no decode at all, so it holds none of the intake's in-flight slots
 // (intakeMaxAckPending).
 //
-// Every wanted message is decoded, and one whose subject names a repository other than the one
-// its payload names is not wanted. That message is the second copy the listener publishes of a
-// renamed repository's envelopes, under the repository's former name (internal/ghrename): the
-// same event_id, the same dedupe_key and the same payload as the original, differing only in its
-// topic. Keyed by its own subject it would key differently from the original, so keyedRunner
-// would start a goroutine for each and two handlers would run at once on one pull request's row,
-// each doing the full FetchPullRequest and paging the same commits, where the older answer can
-// be written last; and a push's copy would hand the importer one push twice. Dropping the copy
-// loses nothing: the original carries that same event to that same handler. The two repositories
-// are compared one subject segment at a time -- contracts.SanitizeSubjectSegment of the payload's
-// owner and of its name against subject tokens 2 and 3, since a name may hold a dot, which the
-// sanitizer replaces -- and without case, as GitHub compares repository names.
+// Every message of those shapes is judged by the lane rule (acceptEnvelope,
+// laneaccept.Notification), which decodes its envelope. One the rule refuses is a message GitHub's
+// lane's publisher, the webhook listener, did not publish there, such as a direct get's answer a
+// user had the stream store under the subject: it is not wanted, so it is acknowledged and applied
+// nowhere, and refused names the rule it broke, which the intake counts (Intake.key). refused is
+// empty for every other message.
+//
+// A message the rule takes whose subject names a repository other than the one its payload names
+// is not wanted. That message is the second copy the listener publishes of a renamed repository's
+// envelopes, under the repository's former name (internal/ghrename): the same event_id, the same
+// dedupe_key and the same payload as the original, differing only in its topic. Keyed by its own
+// subject it would key differently from the original, so keyedRunner would start a goroutine for
+// each and two handlers would run at once on one pull request's row, each doing the full
+// FetchPullRequest and paging the same commits, where the older answer can be written last; and a
+// push's copy would hand the importer one push twice. Dropping the copy loses nothing: the original
+// carries that same event to that same handler. The two repositories are compared one subject
+// segment at a time -- contracts.SanitizeSubjectSegment of the payload's owner and of its name
+// against subject tokens 2 and 3, since a name may hold a dot, which the sanitizer replaces -- and
+// without case, as GitHub compares repository names.
 //
 // The envelope decode costs nothing new: the envelope decoded here is handed on (intakeMessage),
 // and deliver would otherwise decode it itself. The payload is another matter -- route parses the
@@ -806,16 +815,15 @@ func (d *intakeDelivery) mayAnswer() bool {
 //
 // A message this cannot judge is wanted rather than dropped on a comparison that could not be
 // made, and a pull request or a workflow run keeps the key it had before the rule. The canonical
-// repository is the one the payload names, and a message whose envelope does not decode, whose
-// payload does not decode, or whose payload names no repository that splits into an owner and a
-// name -- an empty repo above all -- names none to compare the subject with. A pull request and a
-// push are keyed by their subjects whatever the payload holds. A workflow message whose envelope
-// or payload does not decode is keyed by its subject, and its handler logs it; an envelope that
-// does not decode is handed on undecoded, so deliver reports the decode failure.
-func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (key string, envelope *contracts.Envelope, wanted bool) {
+// repository is the one the payload names, and a message whose payload does not decode, or whose
+// payload names no repository that splits into an owner and a name -- an empty repo above all --
+// names none to compare the subject with. A pull request and a push are keyed by their subjects
+// whatever the payload holds. A workflow message whose payload does not decode is keyed by its
+// subject, and its handler logs it.
+func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (key string, envelope *contracts.Envelope, wanted bool, refused laneaccept.Reason) {
 	tokens := strings.Split(msg.Subject, ".")
 	if len(tokens) < 5 || tokens[0] != "notifications" || tokens[1] != "github" {
-		return "", nil, false
+		return "", nil, false, ""
 	}
 	window := slices.ContainsFunc(windowRepos, func(repo string) bool { return subjectNamesRepo(tokens, repo) })
 	pullRequest := tokens[4] == "pr" && (len(tokens) == 6 || len(tokens) == 7 && (tokens[6] == "checks" || window && tokens[6] == "review"))
@@ -825,26 +833,26 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (k
 	branchPush := tokens[4] == "push" && len(tokens) == 7 && tokens[5] == "branch"
 	authority := len(tokens) == 5 && contracts.IsGitHubAuthorityKind(tokens[4])
 	if !pullRequest && !mergeGroup && !workflow && !branchPush && !authority {
-		return "", nil, false
+		return "", nil, false, ""
 	}
-	decoded, err := decodeEnvelope(msg.Data)
-	if err != nil {
-		return subjectKey(msg.Subject, tokens), nil, true
+	decoded, reason := acceptEnvelope(msg)
+	if reason != laneaccept.OK {
+		return "", nil, false, reason
 	}
 	var event struct {
 		Repo  string `json:"repo"`
 		RunID string `json:"run_id"`
 	}
 	if err := json.Unmarshal([]byte(decoded.Payload), &event); err != nil {
-		return subjectKey(msg.Subject, tokens), &decoded, true
+		return subjectKey(msg.Subject, tokens), &decoded, true, ""
 	}
 	if !subjectNamesRepo(tokens, event.Repo) {
-		return "", nil, false
+		return "", nil, false, ""
 	}
 	if workflow {
-		return "workflow " + event.Repo + "#" + event.RunID, &decoded, true
+		return "workflow " + event.Repo + "#" + event.RunID, &decoded, true, ""
 	}
-	return subjectKey(msg.Subject, tokens), &decoded, true
+	return subjectKey(msg.Subject, tokens), &decoded, true, ""
 }
 
 // subjectKey is the key a message keeps when its subject is all there is to key it by: a pull
@@ -882,9 +890,9 @@ func subjectNamesRepo(tokens []string, repo string) bool {
 		strings.EqualFold(contracts.SanitizeSubjectSegment(name), tokens[3])
 }
 
-// decodeEnvelope decodes one message's envelope. A var so a test can count the decodes.
-var decodeEnvelope = func(data []byte) (contracts.Envelope, error) {
-	var envelope contracts.Envelope
-	err := json.Unmarshal(data, &envelope)
-	return envelope, err
+// acceptEnvelope judges one message of GitHub's lane by the lane rule (laneaccept.Notification),
+// and answers its envelope and the rule's reason. A var so a test can count the decodes, which the
+// rule makes.
+var acceptEnvelope = func(msg *natsgo.Msg) (contracts.Envelope, laneaccept.Reason) {
+	return laneaccept.Notification(msg.Subject, msg.Header, msg.Data)
 }

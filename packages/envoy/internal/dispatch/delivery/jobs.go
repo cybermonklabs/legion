@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/laneaccept"
 )
 
 // JobIntake records the jobs of a deploy run Dispatch already tracks as each job finishes, from the
@@ -29,6 +31,11 @@ import (
 // jobs finishing together would queue every merge behind them. Intake's own durable filters every
 // GitHub subject, so it is handed job messages too, and acks them by their subject with no decode
 // (intakeKey).
+//
+// It applies a message only where the lane rule takes it (laneaccept.Notification), and a job
+// event's delivery once: the read a burst makes writes its listing in the transaction that claims
+// each of the burst's deliveries (effectJob), so a delivery seen again, such as a message a user
+// had the stream store again, reads and writes nothing (JobIntake.receive, storeJobListing).
 type JobIntake struct {
 	pool   *store.Pool
 	github *githubapp.Client
@@ -51,6 +58,10 @@ type JobIntake struct {
 	// App.
 	reads chan struct{}
 
+	// dropped counts each message the lane rule refused (deliver, RegisterNotificationDropped);
+	// StartIntakes sets it, and nil counts none.
+	dropped *metrics.Counter
+
 	mu      sync.Mutex
 	pending map[runKey]*pendingRun
 }
@@ -61,11 +72,12 @@ type runKey struct {
 }
 
 // pendingRun is one run's burst: when its first event arrived, the production rule the newest
-// event read, and the timer that reads the run's jobs once the burst goes quiet or has waited
-// jobMaxWait.
+// event read, the GitHub deliveries of its events, which its read's write claims, and the timer
+// that reads the run's jobs once the burst goes quiet or has waited jobMaxWait.
 type pendingRun struct {
 	first      time.Time
 	production Production
+	deliveries []string
 	timer      clock.Timer
 }
 
@@ -127,9 +139,11 @@ func jobConsumerConfig(*intakeTuning) natsgo.ConsumerConfig {
 	}
 }
 
-// deliver acks a job message on receipt, then hands its payload to receive. Acking first is safe:
-// the run's end event (Intake) and the reconcile both read every job of a run, so a process that
-// dies with a read pending loses only the early signal, and a message never waits on GitHub.
+// deliver acks a job message on receipt, then hands its payload to receive, where the lane rule
+// takes it (laneaccept.Notification): a message the rule refuses is counted under its reason,
+// reader dispatch_job, and applied nowhere. Acking first is safe: the run's end event (Intake) and
+// the reconcile both read every job of a run, so a process that dies with a read pending loses only
+// the early signal, and a message never waits on GitHub.
 //
 // A message it is handed once this intake has stopped is handed back instead, unread and
 // unacknowledged (intakeDelivery.giveBack): its read would run under the cancelled Run context
@@ -152,19 +166,20 @@ func (j *JobIntake) deliver(d *intakeDelivery, message intakeMessage) {
 	// outside tests): a stop waits for this handler. One NATS has not taken by then goes on without
 	// it, and a failure is logged, as before: the event's read below does not depend on it.
 	callNATS(d.tuning, "acknowledge job message", func() (struct{}, error) { return struct{}{}, msg.Ack() }, "subject", msg.Subject)
-	var envelope contracts.Envelope
-	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
-		d.tuning.log.Error("dispatch delivery: decode job envelope", "subject", msg.Subject, "error", err)
+	envelope, refused := laneaccept.Notification(msg.Subject, msg.Header, msg.Data)
+	if refused != laneaccept.OK {
+		CountNotificationDropped(j.dropped, readerJob, refused)
 		return
 	}
 	ctx, cancel := context.WithTimeout(j.ctx, jobCheckTimeout)
 	defer cancel()
-	j.receive(ctx, envelope.Payload)
+	j.receive(withDeliveryID(ctx, envelope.SourceEventID), envelope.Payload)
 }
 
 // receive schedules a read of the run a job event names, when it is a run of the deploy repository
-// Dispatch already tracks: the repository is checked against the cached settings, and any other
-// event costs at most one indexed read (RunTracked).
+// Dispatch already tracks and the event's GitHub delivery, which ctx carries (withDeliveryID), has
+// not had its jobs written before (effectJob): the repository is checked against the cached
+// settings, and any other event costs at most two indexed reads (RunTracked, effectClaimed).
 func (j *JobIntake) receive(ctx context.Context, payload string) {
 	var job struct {
 		Kind  string `json:"kind"`
@@ -191,16 +206,24 @@ func (j *JobIntake) receive(ctx context.Context, payload string) {
 	if !tracked {
 		return
 	}
-	j.schedule(runKey{repo: job.Repo, runID: runID}, settings.Production())
+	written, err := effectClaimed(ctx, j.pool, effectJob)
+	if err != nil {
+		j.tuning.log.Error("dispatch delivery: read whether a job event's delivery was applied", "repo", job.Repo, "run_id", runID, "error", err)
+		return
+	}
+	if written {
+		return
+	}
+	j.schedule(runKey{repo: job.Repo, runID: runID}, settings.Production(), deliveryIDOf(ctx))
 }
 
 // schedule starts a run's burst or moves its read to jobQuiet after this event, but never past
-// jobMaxWait after the burst's first event, on the intake's clock. A later event replaces
-// production so a settings update observed before that event governs the deferred read. The read's
-// timer is armed for its moment as the wait from the clock's present at the arm, so a clock that
-// moved since the event's reading fires it at that moment all the same, or at once once it has
-// passed.
-func (j *JobIntake) schedule(key runKey, production Production) {
+// jobMaxWait after the burst's first event, on the intake's clock, and adds the event's GitHub
+// delivery, "" for none, to the burst's. A later event replaces production so a settings update
+// observed before that event governs the deferred read. The read's timer is armed for its moment as
+// the wait from the clock's present at the arm, so a clock that moved since the event's reading
+// fires it at that moment all the same, or at once once it has passed.
+func (j *JobIntake) schedule(key runKey, production Production, delivery string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	now := j.clock.Now()
@@ -212,6 +235,9 @@ func (j *JobIntake) schedule(key runKey, production Production) {
 		run.timer.Stop()
 	}
 	run.production = production
+	if delivery != "" {
+		run.deliveries = append(run.deliveries, delivery)
+	}
 	due := now.Add(jobQuiet)
 	if limit := run.first.Add(jobMaxWait); limit.Before(due) {
 		due = limit
@@ -239,15 +265,16 @@ func (j *JobIntake) fire(key runKey, run *pendingRun) {
 	defer func() { <-j.reads }()
 	ctx, cancel := j.clock.WithTimeout(j.ctx, j.tuning.messageTimeout)
 	defer cancel()
-	j.read(ctx, key, run.production)
+	j.read(ctx, key, run.production, run.deliveries)
 }
 
-// read lists the run's jobs from GitHub and stores that listing. It marks the run's jobs complete
-// only when the same listing shows every job finished, so a listing taken before the run ended
-// never marks the run complete because another consumer recorded its end meanwhile. A job event
-// names no attempt, so the listing is written as of the attempt the run's row names as it begins:
-// a listing that lands after a write of another attempt stores nothing (UpsertRunJobs).
-func (j *JobIntake) read(ctx context.Context, key runKey, production Production) {
+// read lists the run's jobs from GitHub and stores that listing for the GitHub deliveries of the
+// burst that called for it (storeJobListing). It marks the run's jobs complete only when the same
+// listing shows every job finished, so a listing taken before the run ended never marks the run
+// complete because another consumer recorded its end meanwhile. A job event names no attempt, so
+// the listing is written as of the attempt the run's row names as it begins: a listing that lands
+// after a write of another attempt stores nothing (UpsertRunJobs).
+func (j *JobIntake) read(ctx context.Context, key runKey, production Production, deliveries []string) {
 	owner, repo, err := refs.SplitGitHubRepo(key.repo)
 	if err != nil {
 		j.tuning.log.Error("dispatch delivery: job run repository", "repo", key.repo, "error", err)
@@ -264,9 +291,41 @@ func (j *JobIntake) read(ctx context.Context, key runKey, production Production)
 		return
 	}
 	jobs := RunJobs(key.repo, key.runID, fetched, production)
-	if err := UpsertRunJobs(ctx, j.pool, key.repo, key.runID, attempt, jobs, JobsComplete(jobs)); err != nil {
+	if err := storeJobListing(ctx, j.pool, deliveries, key.repo, key.runID, attempt, jobs, JobsComplete(jobs)); err != nil {
 		j.tuning.log.Error("dispatch delivery: store the jobs of a running deploy run", "repo", key.repo, "run_id", key.runID, "error", err)
 	}
+}
+
+// storeJobListing writes a run's jobs as a burst of job events read them (UpsertRunJobs' write), in
+// one transaction with the claim of each of the burst's GitHub deliveries' job effect (effectJob),
+// and writes nothing where every one of those deliveries had its jobs written before: a delivery
+// receive found unwritten whose read lost the race to another burst's write of it. A burst of
+// events with no delivery claims nothing and writes its listing.
+func storeJobListing(ctx context.Context, pool *store.Pool, deliveries []string, repo string, runID int64, attempt *int, jobs []DeliveryRunJob, complete bool) error {
+	write, err := runJobsWrite(ctx, repo, runID, attempt, jobs, complete)
+	if err != nil {
+		return err
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	fresh := len(deliveries) == 0
+	for _, delivery := range deliveries {
+		claimed, err := claimEffect(withDeliveryID(ctx, delivery), tx, effectJob)
+		if err != nil {
+			return err
+		}
+		fresh = fresh || claimed
+	}
+	if !fresh {
+		return nil
+	}
+	if err := write(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (j *JobIntake) stopPending() {

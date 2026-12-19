@@ -325,12 +325,20 @@ func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, c
 // while the event waits. A dismissal touches the row, even when its opinion is older; a submitted
 // review and a pull request event that applies stamp the row themselves. write answers whether
 // it wrote.
+//
+// The transaction first claims the window's facts for the delivery ctx carries (claimEffect,
+// effectWindowFacts), and writes nothing where that delivery wrote them before: a pull request
+// event applies at a time equal to the newest applied, so the same event stored again would
+// otherwise write its head and flags back over a later event of the same second.
 func writeWindowFacts(ctx context.Context, pool *store.Pool, repo string, number int, head string, touch bool, write func(pgx.Tx) (bool, error)) (bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	if claimed, err := claimEffect(ctx, tx, effectWindowFacts); err != nil || !claimed {
+		return false, err
+	}
 	onConflict := "do update set updated_at = pull_request_window_facts.updated_at where false"
 	if touch {
 		onConflict = "do update set updated_at = clock_timestamp()"

@@ -246,7 +246,7 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 			if row.window != nil {
 				cancels = nil
 			}
-			if key, _, wanted := intakeKey(&natsgo.Msg{Subject: row.subject, Data: data}, row.window, cancels); key != row.want || wanted != (row.want != "") {
+			if key, _, wanted, _ := intakeKey(laneMessage(row.subject, data), row.window, cancels); key != row.want || wanted != (row.want != "") {
 				t.Errorf("%s: intakeKey = %q, wanted %t; want %q", row.name, key, wanted, row.want)
 			}
 		}

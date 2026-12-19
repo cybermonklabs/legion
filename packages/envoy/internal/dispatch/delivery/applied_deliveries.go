@@ -11,17 +11,20 @@ import (
 )
 
 // A GitHub delivery can reach the intake more than once: NATS hands an envelope back after a
-// handler error, and Dispatch's redelivery sweep asks GitHub to send the deliveries of the last
-// three days again. applied_deliveries records each effect a delivery applied, keyed by GitHub's
-// delivery id (the envelope's SourceEventID) and the effect's name, in the transaction of the
-// effect: a delivery seen again writes none of the effects it applied, and a failed apply records
-// nothing, so its redelivery applies it again. The reconcile's own writes carry no delivery and
-// are not keyed.
+// handler error, Dispatch's redelivery sweep asks GitHub to send the deliveries of the last three
+// days again, and any user that may pull from a consumer of the notification stream can have the
+// stream store a delivered message again, under its own subject and headers, once the stream's
+// duplicate window has passed. applied_deliveries records each effect a delivery applied, keyed by
+// GitHub's delivery id (the envelope's SourceEventID) and the effect's name, in the transaction of
+// the effect: a delivery seen again writes none of the effects it applied, and a failed apply
+// records nothing, so its redelivery applies it again. The reconcile's own writes carry no
+// delivery and are not keyed.
 
 // The effects a delivery applies, each one write of its own: a pull request's head row with the
 // attribution event it appends, its delivery row, a run, its jobs, each issue.deployed a delivery
-// writes, the production deploys it records, and the authority a GitHub authority event ends
-// (applyGitHubAuthority).
+// writes, the production deploys it records, the authority a GitHub authority event ends
+// (applyGitHubAuthority), the merge window's facts a pull request event or a review writes
+// (writeWindowFacts), and the jobs a job event's read lists (JobIntake.read).
 const (
 	effectPullRequestHead = "pull_request_head"
 	effectAttribution     = "attribution_event"
@@ -31,6 +34,8 @@ const (
 	effectDeployedEvent   = "deployed_event"
 	effectDeployRecorded  = "deploy_recorded"
 	effectGitHubAuthority = "github_authority"
+	effectWindowFacts     = "window_facts"
+	effectJob             = "job"
 )
 
 // AppliedDeliveriesKept is how long a delivery's effects stay recorded: more than twice the three

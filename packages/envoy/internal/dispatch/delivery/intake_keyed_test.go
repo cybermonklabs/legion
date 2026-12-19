@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/laneaccept"
 )
 
 // heldPullRequests is a fake GitHub pull request read that records each fetch's start and end by
@@ -238,18 +239,18 @@ func TestAPullRequestHeldOnGitHubHoldsBackOnlyItsOwnMessages(t *testing.T) {
 // repository's review and merge group are decoded:
 // TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames.)
 func TestSubjectsTheIntakeDoesNotWantAreAcknowledgedWithoutADecode(t *testing.T) {
-	// Not parallel: the row replaces the package variable decodeEnvelope, which every intake in
+	// Not parallel: the row replaces the package variable acceptEnvelope, which every intake in
 	// the process decodes with, so another test's intake would count in decodes.
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	var decodes atomic.Int64
-	decode := decodeEnvelope
-	decodeEnvelope = func(data []byte) (contracts.Envelope, error) {
+	accept := acceptEnvelope
+	acceptEnvelope = func(msg *natsgo.Msg) (contracts.Envelope, laneaccept.Reason) {
 		decodes.Add(1)
-		return decode(data)
+		return accept(msg)
 	}
 	// Before startIntake, so it is restored only once the intake has stopped.
-	t.Cleanup(func() { decodeEnvelope = decode })
+	t.Cleanup(func() { acceptEnvelope = accept })
 	natsClient := intakeTestClient(t)
 	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
@@ -634,7 +635,7 @@ func TestABindThatReturnsAfterTheSignalStopsByTheBudgetFromTheSignal(t *testing.
 // yet routed when the intake stops, is negatively acknowledged rather than handled, and the next
 // process to bind the durable handles it.
 func TestAMessageInTheClientBufferAtStopIsGivenBack(t *testing.T) {
-	// Not parallel: the row replaces the package variable decodeEnvelope, which every intake in
+	// Not parallel: the row replaces the package variable acceptEnvelope, which every intake in
 	// the process decodes with, so another test's intake would hold its first decode.
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
@@ -642,17 +643,17 @@ func TestAMessageInTheClientBufferAtStopIsGivenBack(t *testing.T) {
 	// behind it stay in the client's buffer meanwhile.
 	blocked, unblock := make(chan struct{}), make(chan struct{})
 	var first sync.Once
-	decode := decodeEnvelope
-	decodeEnvelope = func(data []byte) (contracts.Envelope, error) {
+	accept := acceptEnvelope
+	acceptEnvelope = func(msg *natsgo.Msg) (contracts.Envelope, laneaccept.Reason) {
 		hold := false
 		first.Do(func() { hold = true })
 		if hold {
 			close(blocked)
 			<-unblock
 		}
-		return decode(data)
+		return accept(msg)
 	}
-	t.Cleanup(func() { decodeEnvelope = decode })
+	t.Cleanup(func() { acceptEnvelope = accept })
 	fake := newFakeGitHub(t)
 	held := holdPullRequestOne(fake)
 	github := fake.newTestClient()
@@ -1067,20 +1068,33 @@ func githubEnvelopeData(t *testing.T, topic, payload string) []byte {
 	return data
 }
 
+// laneMessage is data stored under subject as GitHub's lane's publisher stores it: under the
+// message id the lane rule takes (laneaccept.MsgID) where data decodes as an envelope.
+func laneMessage(subject string, data []byte) *natsgo.Msg {
+	msg := &natsgo.Msg{Subject: subject, Data: data, Header: natsgo.Header{}}
+	var envelope contracts.Envelope
+	if json.Unmarshal(data, &envelope) == nil {
+		msg.Header.Set(natsgo.MsgIdHdr, laneaccept.MsgID(envelope))
+	}
+	return msg
+}
+
 // intakeKeyWithoutWindow is intakeKey of an intake with the merge window and the merge-group
 // cancel off, for a test that hands a durable its key function.
 func intakeKeyWithoutWindow(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
-	return intakeKey(msg, nil, nil)
+	key, envelope, wanted, _ := intakeKey(msg, nil, nil)
+	return key, envelope, wanted
 }
 
 // The repository a message's subject names decides whether the intake wants it: the one the
 // payload names is the canonical one, and a subject naming another is the copy the listener
 // publishes under a renamed repository's former name (internal/ghrename), which the original
-// already carries to the same handler. A message that names no repository to compare -- an
-// envelope or a payload that does not decode, or a payload with no repo -- is wanted, since it
-// cannot be judged, and a pull request or a workflow run is keyed as it was keyed before the rule.
-// A push of a branch is wanted under its subject's repository, whether or not its envelope
-// decodes, and a push of a tag is not wanted at all. The settlement of a pull request's checks is
+// already carries to the same handler. A message whose body is no envelope is refused by the lane
+// rule (laneaccept.Notification) and not wanted. A message that names no repository to compare -- a
+// payload that does not decode, or a payload with no repo -- is wanted, since it cannot be judged,
+// and a pull request or a workflow run is keyed as it was keyed before the rule. A push of a branch
+// is wanted under its subject's repository whatever its payload holds, and a push of a tag is not
+// wanted at all. The settlement of a pull request's checks is
 // keyed with the pull request in every repository, the window's or not, since it marks the issues
 // holding the pull request; a review is keyed with the pull request, for a repository of the merge
 // window's alone, and a merge group by its repository, for a repository of the merge window's or of
@@ -1109,6 +1123,9 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 		key      string
 		wanted   bool
 		envelope bool
+		// refused is the rule the lane rule refuses the row's message by, none for a message it takes
+		// or does not judge.
+		refused laneaccept.Reason
 		// windowOff runs the row with no merge window repository; every other row runs with
 		// cybermonklabs/legion the window's one repository.
 		windowOff bool
@@ -1174,12 +1191,12 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 		{
 			name:    "a pull request whose envelope does not decode",
 			subject: "notifications.github.sjawhar.legion.pr.42", data: []byte("{not an envelope"),
-			key: "pr sjawhar/legion#42", wanted: true,
+			refused: laneaccept.NotAnEnvelope,
 		},
 		{
 			name:    "a workflow run whose envelope does not decode",
 			subject: "notifications.github.sjawhar.legion.workflow.deploy_yml.completed", data: []byte("{not an envelope"),
-			key: "workflow notifications.github.sjawhar.legion.workflow.deploy_yml.completed", wanted: true,
+			refused: laneaccept.NotAnEnvelope,
 		},
 		{
 			name:    "a pull request whose payload does not decode",
@@ -1233,7 +1250,7 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 		{
 			name:    "a push of a branch whose envelope does not decode",
 			subject: "notifications.github.sjawhar.legion.push.branch.main", data: []byte("{not an envelope"),
-			key: "push sjawhar/legion", wanted: true,
+			refused: laneaccept.NotAnEnvelope,
 		},
 		{name: "a job", subject: "notifications.github.cybermonklabs.legion.job.500.completed", payload: prPayload},
 	} {
@@ -1246,9 +1263,9 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 			if tc.windowOff {
 				repos = nil
 			}
-			key, envelope, wanted := intakeKey(&natsgo.Msg{Subject: tc.subject, Data: data}, repos, nil)
-			if wanted != tc.wanted || key != tc.key {
-				t.Fatalf("intakeKey(%s) = key %q, wanted %t; want key %q, wanted %t", tc.subject, key, wanted, tc.key, tc.wanted)
+			key, envelope, wanted, refused := intakeKey(laneMessage(tc.subject, data), repos, nil)
+			if wanted != tc.wanted || key != tc.key || refused != tc.refused {
+				t.Fatalf("intakeKey(%s) = key %q, wanted %t, refused %q; want key %q, wanted %t, refused %q", tc.subject, key, wanted, refused, tc.key, tc.wanted, tc.refused)
 			}
 			if (envelope != nil) != tc.envelope {
 				t.Fatalf("intakeKey(%s) handed on envelope %v, want handed on = %t: a decode the handler would otherwise redo is handed on, and one that failed is not",
@@ -1297,7 +1314,7 @@ func TestTheCopyUnderARepositorysFormerNameRunsNoSecondHandler(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encode the envelope of %s: %v", item.Topic, err)
 		}
-		if key, _, wanted := intakeKey(&natsgo.Msg{Subject: item.Topic, Data: data}, nil, nil); wanted {
+		if key, _, wanted, _ := intakeKey(laneMessage(item.Topic, data), nil, nil); wanted {
 			keys[key]++
 		}
 	}
