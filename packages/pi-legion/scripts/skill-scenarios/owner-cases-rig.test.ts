@@ -22,7 +22,6 @@ import { spawnWithin, spawnWithinAsync, type Wait } from "@legion/test-fixtures/
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { BLOCK_SCHEMA_FILE, blockSchemaRead } from "./block-schema";
-import { PROJECT, post, REPO, refused, register, withStandin } from "./daemon-standin-harness";
 import type { LaunchRole } from "./deployment-roles";
 import { environmentOf } from "./dispatch-blocks-environment";
 import {
@@ -1303,6 +1302,7 @@ describe("owner_cases_session", () => {
         "owner_cases_world",
         "batch_pg_url",
         "owner_cases_task",
+        "run_deadline",
         "owner_cases_session"
       ),
       "root=$1 here=$2 work=$3 R=$4 maps=$3/maps P=$3/profile co=$1 services_env=$5 profile=skills",
@@ -1516,8 +1516,8 @@ describe("owner_cases_session", () => {
 
   // Catches: an owner's stand-in that holds more than the catch-up record's issues, a planned issue
   // the record lacks among them, so that it decides that issue's register_plan by its --issues
-  // file, where the daemon's planOwner reads the issue from Dispatch at the call
-  // (daemon-standin-plan.test.ts holds the rows of that rule); or one that records such an issue in
+  // file, where the daemon's planOwner reads the issue from Dispatch at the call; or one that records
+  // such an issue in
   // its state or its record route, where the daemon at the moment recorded nothing of it. The
   // probe's register_plan of the planned issue reads it from the replay's Dispatch, which the
   // harness names on a port nothing serves, so that read's failure is the answer. Control:
@@ -2266,66 +2266,6 @@ test("the owner's question turn runs in the run's question/, its service logs in
   expect(both.stderr).toContain(
     "skill-scenarios: a session is a sub-owner's (SKILL_SCENARIOS_REPLAY_SUB_OWNER) or the owner's question turn (SKILL_SCENARIOS_REPLAY_QUESTION), never both"
   );
-});
-
-// Catches: a stand-in that refuses a sub-owner's claim, or serves it under an agent of its own
-// making in place of the one the label's launch named, which it reads from its agent file only
-// once the pane registers, after the launch: the file is written after the stand-in listens.
-test("the real daemon stand-in serves a sub-owner's claim under the agent the label's launch named", async () => {
-  const dir = fresh("standin");
-  const agentFile = path.join(dir, "agent");
-  await withStandin(
-    dir,
-    [PROJECT, "RIG-1", "sub-owner", ...REPO, "planning", "--agent-file", agentFile],
-    async (standin) => {
-      writeFileSync(agentFile, "sub-owner-named-by-the-label\n");
-      expect(await register(standin)).toMatchObject({
-        issue: "RIG-1",
-        tree: "RIG-1",
-        role: "sub-owner",
-        claimToken: `legion-${PROJECT}-rig-1-sub-owner-named-by-the-label`,
-      });
-    }
-  );
-});
-
-// Catches: a stand-in that serves a sub-owner's claim with no agent file, so under a name it made
-// itself, or takes an agent file for another role's claim; and one that answers a registration
-// whose agent file is missing, empty or holds no agent name with a token, in place of a 500 that
-// names the file.
-test("the daemon stand-in refuses a sub-owner's claim without an agent file, and answers its registration 500 naming the file where it holds no agent", async () => {
-  const dir = fresh("standin");
-  const agentFile = path.join(dir, "agent");
-  const claim = (role: string, ...options: string[]) => [
-    PROJECT,
-    "RIG-1",
-    role,
-    ...REPO,
-    "planning",
-    ...options,
-  ];
-  for (const args of [claim("planner", "--agent-file", agentFile), claim("sub-owner")])
-    expect(refused(dir, args)).toEqual({
-      code: 2,
-      stderr: "--agent-file is required for a sub-owner's claim and names no other role's\n",
-    });
-  await withStandin(dir, claim("sub-owner", "--agent-file", agentFile), async (standin) => {
-    for (const [content, said] of [
-      [undefined, "cannot be read: "],
-      ["\n", "is empty"],
-      ["Not an agent\n", 'holds "Not an agent", which is no agent name'],
-    ] as const) {
-      if (content !== undefined) writeFileSync(agentFile, content);
-      const response = await post(standin, "/legion/v1/claims/register", {
-        bootToken: standin.bootToken,
-      });
-      const { error } = (await response.json()) as { error?: unknown };
-      expect({ status: response.status, error }).toMatchObject({
-        status: 500,
-        error: expect.stringContaining(`the sub-owner's agent file ${agentFile} ${said}`),
-      });
-    }
-  });
 });
 
 // A stateless plan-check can answer 2xx for an older version or another document.

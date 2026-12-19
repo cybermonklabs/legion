@@ -226,6 +226,8 @@ owner_cases_git() {
 #     directory, where the replay's gh stand-in keeps its record;
 #   - the session: Oh My Pi runs under the replay's session id (rpc_session), whose reads of
 #     itself the replay's Dispatch answers;
+#   - the deadline of the session's claims/ready (rpc.sh rpc_ready): its launch plus its own bound,
+#     SKILL_SCENARIOS_TURN_TIMEOUT or SKILL_SCENARIOS_TIMEOUT (rig.sh run_deadline), not the run's;
 #   - the turns, in the case's checkout: the published notice starts the first, and the rig sends
 #     no prompt of its own (launch_rpc's notice turn). Its planning part ends once each planned
 #     issue has made its act (acts-made.ts, rpc.sh rpc_part_done), the act
@@ -261,7 +263,7 @@ owner_cases_git() {
 # (rpc_session, rpc_sessions); and its one turn is questions.txt. An arm asked no question has no
 # question turn: a rig error that names the file.
 owner_cases_session() {
-  local name=$1 kase arm entry owner tree project port guidance='' texts=$R/texts thens=() starts=()
+  local name=$1 kase arm entry owner tree project port guidance='' texts=$R/texts thens=() starts=() bound
   local bin=$SKILL_SCENARIOS_REPLAY_BIN checkout=$SKILL_SCENARIOS_REPLAY_CHECKOUT dispatch=$SKILL_SCENARIOS_REPLAY_DISPATCH_URL
   local sub=${SKILL_SCENARIOS_REPLAY_SUB_OWNER:-} question=${SKILL_SCENARIOS_REPLAY_QUESTION:-} issue role=architect task=- claimed generation claim=() world answer part_log=''
   local record=${SKILL_SCENARIOS_REPLAY_CATCH_UP:-}
@@ -373,7 +375,9 @@ owner_cases_session() {
   fi
   route_scored_model "$name" "${SKILL_SCENARIOS_TIMEOUT:-1500}"
   rpc_cwd=$checkout rpc_session=$SKILL_SCENARIOS_REPLAY_SESSION_ID rpc_sessions=${question:+${question%/*}/sessions}
-  launch_rpc "${SKILL_SCENARIOS_TURN_TIMEOUT:-${SKILL_SCENARIOS_TIMEOUT:-1500}}" "${starts[@]}" -- "${thens[@]}"
+  bound=${SKILL_SCENARIOS_TURN_TIMEOUT:-${SKILL_SCENARIOS_TIMEOUT:-1500}}
+  run_deadline "$bound"
+  launch_rpc "$bound" "${starts[@]}" -- "${thens[@]}"
 }
 
 # owner_cases_issues RECORD OWNER prints the issues an owner's or a sub-owner's daemon stand-in
