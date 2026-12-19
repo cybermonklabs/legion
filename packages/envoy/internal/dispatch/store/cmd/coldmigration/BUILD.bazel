@@ -35,7 +35,7 @@ go_test(
     services = ["postgres"],  # keep
     # exclusive: Bazel runs it alone in its leg, since a wall-clock bound fails when other targets
     # load the runner and its Postgres. external: a time is a reading of the runner that no input
-    # of the key holds, so each run that selects it takes the time again.
+    # of the key holds, so each leg that runs it takes the time again rather than a cached result.
     tags = [
         "exclusive",
         "external",
