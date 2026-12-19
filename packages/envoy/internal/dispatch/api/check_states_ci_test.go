@@ -3,6 +3,7 @@ package api
 //ci:reads packages/contracts/fixtures/checks-settlement/listener-rules.json TestEachCIRecordCaseGivesItsState reads the two check names past 2,048 runes that the listener's rules key by a cut and a digest
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -110,14 +111,54 @@ func ciRecordSHA(number int) string {
 	return fmt.Sprintf("%040d", number)
 }
 
+// ciWorkflowPath is the workflow file of the GitHub Actions suites the record helpers fold.
+const ciWorkflowPath = ".github/workflows/ci.yaml"
+
 // webhook records a run of pull request number of owner/repo at sha as the listener's webhook
-// route does.
+// route does: a GitHub Actions run alone in a suite of its own, whose id is the run's, and whose
+// workflow_run delivery it folds too, a pull_request run of ciWorkflowPath (workflowRun), so the
+// record holds what the selection needs to decide the run.
 func (r *ciRecordRig) webhook(owner, repo string, number int, sha, name string, id uint64, status, conclusion, observedAt string) {
 	r.t.Helper()
-	if err := r.store.Record(testnats.Context(r.t), contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number),
-		SHA: sha, CheckName: contracts.CheckNameKey(name), CheckRunID: id, URL: fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, id),
-		Status: status, Conclusion: conclusion, ObservedAt: observedAt}); err != nil {
-		r.t.Fatalf("record %s/%s#%d's run %d: %v", owner, repo, number, id, err)
+	completedAt := ""
+	if status == "completed" {
+		completedAt = observedAt
+	}
+	r.recordRun(contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
+		CheckName: contracts.CheckNameKey(name), CheckRunID: id, URL: fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, id),
+		Status: status, Conclusion: conclusion, ObservedAt: observedAt, CompletedAt: completedAt,
+		AppID: contracts.GithubActionsAppID, SuiteID: strconv.FormatUint(id, 10)})
+	r.workflowRun(owner, repo, number, sha, id, ciWorkflowPath, "pull_request", id, 1, ciAttemptStartedAt)
+}
+
+// actionsRun records a run of pull request number of owner/repo at sha as the listener's webhook
+// route does: a GitHub Actions run in suite, with its start and end, "" where it has none. It
+// folds no workflow_run delivery.
+func (r *ciRecordRig) actionsRun(owner, repo string, number int, sha, name string, id, suite uint64, status, conclusion, startedAt, completedAt string) {
+	r.t.Helper()
+	r.recordRun(contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
+		CheckName: contracts.CheckNameKey(name), CheckRunID: id, URL: fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, id),
+		Status: status, Conclusion: conclusion, ObservedAt: cmp.Or(completedAt, startedAt), StartedAt: startedAt, CompletedAt: completedAt,
+		AppID: contracts.GithubActionsAppID, SuiteID: strconv.FormatUint(suite, 10)})
+}
+
+// recordRun records observation through the listener's store (cistore.Store.Record).
+func (r *ciRecordRig) recordRun(observation contracts.CIObservation) {
+	r.t.Helper()
+	if err := r.store.Record(testnats.Context(r.t), observation); err != nil {
+		r.t.Fatalf("record %s/%s#%s's run %d: %v", observation.Owner, observation.Repo, observation.Number, observation.CheckRunID, err)
+	}
+}
+
+// workflowRun folds one workflow_run delivery of suite, one attempt of workflow run runID, into the
+// record of pull request number of owner/repo at sha, as the listener's webhook handler does
+// (cistore.Store.RecordSuiteEvent).
+func (r *ciRecordRig) workflowRun(owner, repo string, number int, sha string, suite uint64, path, event string, runID uint64, attempt int, runStartedAt string) {
+	r.t.Helper()
+	if err := r.store.RecordSuiteEvent(testnats.Context(r.t), contracts.SuiteEventObservation{Owner: owner, Repo: repo,
+		Number: strconv.Itoa(number), SHA: sha, SuiteID: strconv.FormatUint(suite, 10), Event: event, Path: path,
+		RunID: strconv.FormatUint(runID, 10), Attempt: attempt, RunStartedAt: runStartedAt}); err != nil {
+		r.t.Fatalf("fold %s/%s#%d's workflow run %d: %v", owner, repo, number, runID, err)
 	}
 }
 
@@ -435,13 +476,13 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 				for _, id := range []uint64{130, 131} {
 					object := long[id]
 					object["head_sha"] = sha
+					object["check_suite"] = map[string]any{"id": float64(id)}
 					observation, ok := contracts.GithubCIObservation("check_run", object, owner, repo, "50")
 					if !ok {
 						t.Fatalf("the fixture's run %d maps to no observation", id)
 					}
-					if err := r.store.Record(testnats.Context(t), observation); err != nil {
-						t.Fatalf("record the fixture's run %d: %v", id, err)
-					}
+					r.recordRun(observation)
+					r.workflowRun(owner, repo, 50, sha, id, ciWorkflowPath, "pull_request", id, 1, ciAttemptStartedAt)
 				}
 			},
 			want: map[string]ciStateWant{"k-long-a": no(model.PassSubjectReasonFail, "failure"), "k-long-b": yes}, settles: true},
@@ -494,7 +535,7 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 			reader = r.reader
 		}
 		head := checkStateHead{repo: owner + "/" + repo, sha: sha, checks: checks, pullRequests: row.prs}
-		answers, expiry, err := checkStatesCIAt(t.Context(), reader, head)
+		answers, expiry, _, err := checkStatesCIAt(t.Context(), reader, head)
 		if failed := err != nil; failed != row.failed || ciReadSettles(err) != row.settles {
 			t.Fatalf("%s: the read answered %v, want failed %t and settled %t", row.name, err, row.failed, row.settles)
 		}
@@ -782,6 +823,15 @@ func (r *ciSettlementRig) awaitDueMark(t *testing.T, issue string) {
 	testwait.Until(t, "a due mark of "+issue, func() (int, bool) {
 		marks := dueMarksHeld(t, r.database, issue)
 		return marks, marks > 0
+	})
+}
+
+// awaitDueMarks waits until issue holds at least want due marks.
+func (r *ciSettlementRig) awaitDueMarks(t *testing.T, issue string, want int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%d due marks of %s", want, issue), func() (int, bool) {
+		marks := dueMarksHeld(t, r.database, issue)
+		return marks, marks >= want
 	})
 }
 
@@ -1142,10 +1192,12 @@ func TestOneJobsResultIsPublishedWhileAnotherJobRuns(t *testing.T) {
 
 // reconcileStandIn is the CI reconcile's GitHub: it answers the App's installation, its token and
 // the repository's identity for ciJobRepository, each head's check runs as the test set them (an
-// empty listing where it set none, as GitHub answers a commit no run ran on), no check suite and no
-// status (the installation holds no Commit statuses), and logs every request it took. A test can
-// make a head's check-runs read answer a status of its choice (answer) or wait until it lets the
-// read go (hold). The settler's server has a stand-in of its own, which answers nothing.
+// empty listing where it set none, as GitHub answers a commit no run ran on), the head's workflow
+// runs (one for the suite of each check run the test set there, checkRunAnswer's), no check suite
+// and no status (the installation holds no Commit statuses), and logs
+// every request it took. A test can make a head's check-runs read answer a status of its choice
+// (answer) or wait until it lets the read go (hold). The settler's server has a stand-in of its
+// own, which answers nothing.
 type reconcileStandIn struct {
 	mu       sync.Mutex
 	runs     map[string][]map[string]any
@@ -1222,6 +1274,23 @@ func newReconcileStandIn(t *testing.T) (*reconcileStandIn, *githubapp.Client) {
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-suites", func(w http.ResponseWriter, r *http.Request) {
 		encode(w, map[string]any{"total_count": 0, "check_suites": []any{}})
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/actions/runs", func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		checkRuns := g.runs[r.URL.Query().Get("head_sha")]
+		g.mu.Unlock()
+		runs := []any{}
+		listed := map[any]bool{}
+		for _, run := range checkRuns {
+			suite := run["check_suite"].(map[string]any)["id"]
+			if page := r.URL.Query().Get("page"); listed[suite] || (page != "" && page != "1") {
+				continue
+			}
+			listed[suite] = true
+			runs = append(runs, map[string]any{"id": suite, "check_suite_id": suite, "event": "pull_request",
+				"path": ciWorkflowPath, "run_attempt": 1, "run_started_at": ciAttemptStartedAt})
+		}
+		encode(w, map[string]any{"total_count": len(runs), "workflow_runs": runs})
 	})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
@@ -1306,7 +1375,9 @@ func (g *reconcileStandIn) releaseAll() {
 	}
 }
 
-// checkRunAnswer is one check run of name at sha as GitHub's listing answers it.
+// checkRunAnswer is one check run of name at sha as GitHub's listing answers it: a GitHub Actions
+// run alone in a suite of its own, whose id is the run's, as the record helpers write one
+// (ciRecordRig.webhook), a pull_request run of ciWorkflowPath that the stand-in lists.
 func checkRunAnswer(sha, name string, id int64, status, conclusion string) map[string]any {
 	completed := any(nil)
 	if status == "completed" {
@@ -1316,7 +1387,7 @@ func checkRunAnswer(sha, name string, id int64, status, conclusion string) map[s
 		"id": id, "name": name, "status": status, "conclusion": conclusion, "head_sha": sha,
 		"started_at": ciRunCompletedAt, "completed_at": completed,
 		"html_url": fmt.Sprintf("https://github.com/%s/runs/%d", ciJobRepository, id),
-		"app":      map[string]any{"id": 98765}, "check_suite": map[string]any{"id": 900, "head_branch": "legion/work"},
+		"app":      map[string]any{"id": 15368}, "check_suite": map[string]any{"id": id, "head_branch": "legion/work"},
 	}
 }
 
@@ -1360,7 +1431,7 @@ func (r *ciSettlementRig) reconcilePass(t *testing.T, client *githubapp.Client) 
 }
 
 // writeUnmarked writes a run of k3's job of pull request number at sha as the CI reconcile's
-// writer does (cistore.Writer.RecordRuns): a record no webhook marked.
+// writer does from a whole read of the head (unmarked): a record no webhook marked.
 func (r *ciSettlementRig) writeUnmarked(t *testing.T, number int, sha string, id uint64, status, conclusion string) {
 	t.Helper()
 	r.ci.unmarked(ciSettlementOwner, ciSettlementName, number, sha, checkStatesJob, id, status, conclusion)
@@ -1384,17 +1455,28 @@ func (r *ciRecordRig) writer() *cistore.Writer {
 }
 
 // unmarked writes a run of name of pull request number of owner/repo at sha as the CI reconcile's
-// writer does (cistore.Writer.RecordRuns): a record no webhook marked.
+// writer does from a whole read of the head (cistore.Writer.RecordHeadRuns and
+// RecordWorkflowRuns): a record no webhook marked, whose run is a GitHub Actions run alone in a
+// suite of its own, whose id is the run's, a pull_request run of ciWorkflowPath.
 func (r *ciRecordRig) unmarked(owner, repo string, number int, sha, name string, id uint64, status, conclusion string) {
 	r.t.Helper()
 	observed := ""
 	if status == "completed" {
 		observed = ciRunCompletedAt
 	}
-	if _, err := r.writer().RecordRuns(testnats.Context(r.t), []contracts.CIObservation{{Owner: owner, Repo: repo,
-		Number: strconv.Itoa(number), SHA: sha, CheckName: contracts.CheckNameKey(name), CheckRunID: id,
-		Status: status, Conclusion: conclusion, ObservedAt: observed}}); err != nil {
+	head := contracts.CIHead{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha}
+	suite := strconv.FormatUint(id, 10)
+	writer := r.writer()
+	if _, err := writer.RecordHeadRuns(testnats.Context(r.t), head, []contracts.CIObservation{{Owner: owner, Repo: repo,
+		Number: head.Number, SHA: sha, CheckName: contracts.CheckNameKey(name), CheckRunID: id,
+		Status: status, Conclusion: conclusion, ObservedAt: observed, CompletedAt: observed,
+		AppID: contracts.GithubActionsAppID, SuiteID: suite}}); err != nil {
 		r.t.Fatalf("write the unmarked record of %s/%s#%d: %v", owner, repo, number, err)
+	}
+	if _, err := writer.RecordWorkflowRuns(testnats.Context(r.t), head, []contracts.SuiteEventObservation{{Owner: owner, Repo: repo,
+		Number: head.Number, SHA: sha, SuiteID: suite, Event: "pull_request", Path: ciWorkflowPath, RunID: suite, Attempt: 1,
+		RunStartedAt: ciAttemptStartedAt}}, []string{suite}); err != nil {
+		r.t.Fatalf("write the unmarked record's suite of %s/%s#%d: %v", owner, repo, number, err)
 	}
 }
 
@@ -1991,7 +2073,8 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 				Number: "70", SHA: settledH6, CheckName: fmt.Sprintf("%s%04d", longName, i),
 				CheckRunID: uint64(1000 + i), Status: "completed", Conclusion: "success", ObservedAt: ciRunCompletedAt})
 		}
-		if _, err := rig.ci.writer().RecordRuns(testwait.Context(t), runs); !errors.Is(err, bus.ErrTooLarge) {
+		head := contracts.CIHead{Owner: ciSettlementOwner, Repo: ciSettlementName, Number: "70", SHA: settledH6}
+		if _, err := rig.ci.writer().RecordHeadRuns(testwait.Context(t), head, runs); !errors.Is(err, bus.ErrTooLarge) {
 			t.Fatalf("write an oversized batch into the settled record: %v, want ErrTooLarge", err)
 		}
 		if st := rig.ci.state(ciSettlementOwner, ciSettlementName, 70, settledH6); !st.Overflowed || !st.SettledEmitted {
@@ -2236,8 +2319,9 @@ func TestAWriteWhileTheCIRecordWatchsConnectionIsReplacedSettles(t *testing.T) {
 // holds k3's run in progress; a reconcile pass stamps the head, which the record carries, and keeps
 // when the record expires; the key expires with no other write (expireRecord), and marks nothing;
 // once its deadline has passed, a pass of the Reconciler it answers finds the record gone, reads
-// H6 again and writes the concluded run with no webhook mark, the listener settles it once that
-// pass has returned, the intake marks the issue, and the settle publishes k3 at H6 yes.
+// H6 again and writes the concluded run and its suite's facts with no webhook mark, which the
+// record watch marks for the suite the write adds, the listener settles it once that pass has
+// returned, the intake marks the issue, and the settle publishes k3 at H6 yes.
 func expiredAndRecovered(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *githubapp.Client, *cireconcile.Reconciler) {
 	t.Helper()
 	// The listener's summary loop starts once the recovering pass has returned (startSummaryLoop).
@@ -2273,8 +2357,8 @@ func expiredAndRecovered(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *gi
 	// watch's is left to move it back.
 	rig.startSummaryLoop(t)
 	rig.awaitSettlement(t, 70, 1)
-	if marks := dueMarksHeld(t, rig.database, rig.issue); marks != 1 {
-		t.Fatalf("the settlement of #70 at H6 the reconcile's write brought left %d marks of %s, want 1", marks, rig.issue)
+	if marks := dueMarksHeld(t, rig.database, rig.issue); marks != 2 {
+		t.Fatalf("the settlement of #70 at H6 the reconcile's write brought left %d marks of %s, want 2: the record watch's for the suite the write added, and the settlement's", marks, rig.issue)
 	}
 	rig.awaitSettled(t, 70, settledH6)
 	rig.awaitRecordProcessed(t, 70, settledH6)
@@ -2783,20 +2867,25 @@ func wantJobBAbsent(t *testing.T, rig *ciSettlementRig) {
 
 // TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState: with the listener's
 // verification on (ENVOY_CI_VERIFY), #70 of ACME-1 is open at H1, whose success of k3's job a verify
-// pass read, the listener settled and the settler published yes. A rerun's first webhook is its
-// terminal failure: the record stays settlement-ready, so the record watch marks nothing for that
-// write, and the listener asks Dispatch to verify the new snapshot.
+// pass read, the listener settled and the settler published yes. A rerun starts in a suite of its
+// own: its workflow_run delivery lands first, and the mark the record watch leaves for the suite's
+// facts is settled with nothing to publish (suiteRequested). The rerun's first check-run webhook is
+// its terminal failure: the record stays settlement-ready, and the record watch marks ACME-1 once
+// for that write, which moves the success into the record's other runs (cistore.State.Runs) that
+// the selection reads; the listener asks Dispatch to verify the new snapshot.
 //
 //   - (a) GitHub refuses the read for good (404): the verify pass marks ACME-1 before it deletes
-//     the request and never marks the record verified, and the settle publishes k3 no for fail.
+//     the request, a mark beside the rerun's, and never marks the record verified, and the settle
+//     publishes k3 no for fail.
 //   - (b) GitHub answers 500 to every read, the request is then deleted unanswered, as Dispatch
 //     deletes one whose read it gives up, and the listener gives the episode up at the request's
 //     next timeout: its record holds the give-up (VerifyStopped, the snapshot's hash, with no
-//     claim) and no settlement. The record watch marks ACME-1 for that write, and the settle
-//     publishes k3 no for fail while GitHub still answers 500.
+//     claim) and no settlement. The record watch marks ACME-1 for that write, beside the rerun's
+//     mark, and the settle publishes k3 no for fail while GitHub still answers 500.
 //   - (c) GitHub answers the failure: the verify pass marks the record verified and the listener
-//     settles it. Neither the verify pass nor the record watch marks, so ACME-1's one mark is the
-//     settlement's (handleChecksEnvelope), and the settle publishes k3 no for fail.
+//     settles it. Neither the verify pass nor the record watch marks beyond the rerun's write, so
+//     ACME-1's two marks are the rerun's and the settlement's (handleChecksEnvelope), and the
+//     settle publishes k3 no for fail.
 //
 // The server's stand-in logs no request. It fails at a settler that appends no
 // check.state_changed; with the verify pass's mark of a refusal off, (a) publishes nothing.
@@ -2805,12 +2894,13 @@ func TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState(t *test
 	t.Run("(a) GitHub refuses the read for good", func(t *testing.T) {
 		t.Parallel()
 		rig, standIn, reconciler := verifiedYes(t)
+		rig.suiteRequested(t, 70, eachHeadH1, 902)
 		before := rig.ci.state(ciSettlementOwner, ciSettlementName, 70, eachHeadH1)
 		standIn.answer(eachHeadH1, http.StatusNotFound)
 		reads := standIn.runsRead(eachHeadH1)
 		rig.record(70, eachHeadH1, checkStatesJob, 902, "completed", "failure")
 		verifyRead(t, reconciler, standIn, eachHeadH1, reads)
-		rig.awaitDueMark(t, rig.issue)
+		rig.awaitDueMarks(t, rig.issue, 2)
 		if after := rig.ci.state(ciSettlementOwner, ciSettlementName, 70, eachHeadH1); after.VerifiedRev != before.VerifiedRev {
 			t.Fatalf("the refused verify marked the record verified (revision %d to %d), want it left", before.VerifiedRev, after.VerifiedRev)
 		}
@@ -2820,6 +2910,7 @@ func TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState(t *test
 	t.Run("(b) the listener gives the episode up while GitHub answers 500", func(t *testing.T) {
 		t.Parallel()
 		rig, standIn, reconciler := verifiedYes(t)
+		rig.suiteRequested(t, 70, eachHeadH1, 902)
 		rig.stopSummary()
 		fake, passes := rig.summaryOnFakeClock(t)
 		standIn.answer(eachHeadH1, http.StatusInternalServerError)
@@ -2840,8 +2931,8 @@ func TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState(t *test
 		})
 		verifyRead(t, reconciler, standIn, eachHeadH1, reads)
 		rig.awaitRecordProcessed(t, 70, eachHeadH1)
-		if marks := dueMarks(t, rig.database); marks != 0 {
-			t.Fatalf("the rerun and a verify read that failed left %d marks, want none", marks)
+		if marks := dueMarks(t, rig.database); marks != 1 {
+			t.Fatalf("the rerun and a verify read that failed left %d marks, want the rerun's alone", marks)
 		}
 		// The listener writes the claim's one request once and never again: it gives the episode
 		// up only once the bucket no longer holds that request unanswered, or once the head's last
@@ -2866,13 +2957,14 @@ func TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState(t *test
 		if stopped.Claim != nil || stopped.VerifyStopped != stopped.Hash() || stopped.VerifyStops != 1 || stopped.SettledEmitted {
 			t.Fatalf("the listener's give-up of its deleted request left %+v, want the episode stopped once without a claim or settlement", stopped)
 		}
-		rig.awaitDueMark(t, rig.issue)
+		rig.awaitDueMarks(t, rig.issue, 2)
 		wantEvents(t, "the given-up rerun", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", eachHeadH1),
 			stateWant{"k3", eachHeadH1, "no", "fail"})
 	})
 	t.Run("(c) GitHub answers the failure", func(t *testing.T) {
 		t.Parallel()
 		rig, standIn, reconciler := verifiedYes(t)
+		rig.suiteRequested(t, 70, eachHeadH1, 902)
 		standIn.set(eachHeadH1, checkRunAnswer(eachHeadH1, checkStatesJob, 901, "completed", "success"),
 			checkRunAnswer(eachHeadH1, checkStatesJob, 902, "completed", "failure"))
 		reads := standIn.runsRead(eachHeadH1)
@@ -2880,12 +2972,23 @@ func TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState(t *test
 		verifyRead(t, reconciler, standIn, eachHeadH1, reads)
 		rig.awaitSettlement(t, 70, 2)
 		rig.awaitSettled(t, 70, eachHeadH1)
-		if marks := dueMarksHeld(t, rig.database, rig.issue); marks != 1 {
-			t.Fatalf("the verified failure left %d marks of %s, want 1: the settlement's", marks, rig.issue)
+		if marks := dueMarksHeld(t, rig.database, rig.issue); marks != 2 {
+			t.Fatalf("the verified failure left %d marks of %s, want 2: the rerun's and the settlement's", marks, rig.issue)
 		}
 		wantEvents(t, "the verified rerun", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", eachHeadH1),
 			stateWant{"k3", eachHeadH1, "no", "fail"})
 	})
+}
+
+// suiteRequested folds the workflow_run delivery of suite id, the suite record writes k3's job's
+// run id in at sha of pull request number, which GitHub sends as the suite starts, before the
+// run's check-run webhook, and settles the mark the record watch leaves for the suite's facts.
+// The record watch runs (startIntake).
+func (r *ciSettlementRig) suiteRequested(t *testing.T, number int, sha string, id uint64) {
+	t.Helper()
+	r.ci.workflowRun(ciSettlementOwner, ciSettlementName, number, sha, id, ciWorkflowPath, "pull_request", id, 1, ciAttemptStartedAt)
+	r.awaitRecordProcessed(t, number, sha)
+	settleOwed(t, r.checkStatesRig)
 }
 
 // verifiedYes is the start of TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState:
@@ -3036,9 +3139,10 @@ func (r *ciSettlementRig) headOf(t *testing.T, number int) string {
 	return head
 }
 
-// gatedWriter holds the reconcile's first write of a read (RecordRuns), made under the lock of the
-// pull request's head after its last check that the head is still current: entered is closed when
-// that write begins, which then waits until release is closed.
+// gatedWriter holds the reconcile's first write of a read (RecordWorkflowRuns where the record
+// lacks a suite's facts, else RecordHeadRuns), made under the lock of the pull request's head after
+// its last check that the head is still current: entered is closed when that write begins, which
+// then waits until release is closed.
 type gatedWriter struct {
 	entered, release chan struct{}
 	once             sync.Once
@@ -3054,12 +3158,22 @@ type gatedRecordWriter struct {
 	gate *gatedWriter
 }
 
-func (w *gatedRecordWriter) RecordRuns(ctx context.Context, observations []contracts.CIObservation) (bool, error) {
+// hold waits at the gate on the first write through it.
+func (w *gatedRecordWriter) hold() {
 	w.gate.once.Do(func() {
 		close(w.gate.entered)
 		<-w.gate.release
 	})
-	return w.Writer.RecordRuns(ctx, observations)
+}
+
+func (w *gatedRecordWriter) RecordWorkflowRuns(ctx context.Context, head contracts.CIHead, runs []contracts.SuiteEventObservation, suites []string) (bool, error) {
+	w.hold()
+	return w.Writer.RecordWorkflowRuns(ctx, head, runs, suites)
+}
+
+func (w *gatedRecordWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, observations []contracts.CIObservation) (bool, error) {
+	w.hold()
+	return w.Writer.RecordHeadRuns(ctx, head, observations)
 }
 
 // awaitRecordProcessed witnesses the record watch's statement: its deadline and mark commit
@@ -3155,11 +3269,23 @@ func (r *ciSettlementRig) oldWebhook(t *testing.T, number int, sha string, id ui
 		t.Fatalf("open a listener with an old webhook clock: %v", err)
 	}
 	testcleanup.Add(t, listener.StopWatch)
+	completedAt := ""
+	if status == "completed" {
+		completedAt = ciRunCompletedAt
+	}
+	suite := strconv.FormatUint(id, 10)
 	if err := listener.Record(testwait.Context(t), contracts.CIObservation{
 		Owner: ciSettlementOwner, Repo: ciSettlementName, Number: strconv.Itoa(number), SHA: sha,
 		CheckName: checkStatesJob, CheckRunID: id, Status: status, Conclusion: conclusion, ObservedAt: ciRunCompletedAt,
+		CompletedAt: completedAt, AppID: contracts.GithubActionsAppID, SuiteID: suite,
 	}); err != nil {
 		t.Fatalf("record the old-clock webhook: %v", err)
+	}
+	if err := listener.RecordSuiteEvent(testwait.Context(t), contracts.SuiteEventObservation{
+		Owner: ciSettlementOwner, Repo: ciSettlementName, Number: strconv.Itoa(number), SHA: sha,
+		SuiteID: suite, Event: "pull_request", Path: ciWorkflowPath, RunID: suite, Attempt: 1, RunStartedAt: ciAttemptStartedAt,
+	}); err != nil {
+		t.Fatalf("fold the old-clock workflow run: %v", err)
 	}
 }
 

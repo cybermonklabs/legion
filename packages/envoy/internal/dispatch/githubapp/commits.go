@@ -3,8 +3,8 @@ package githubapp
 // commits.go holds this package's reads about one repository's commits: whether the repository
 // holds a commit at all, and the reads a recorded check result is placed by — whether a
 // commit sits on a branch, a repository's default branch, and the reads of one pull request's
-// head a background pass fills Envoy's listener records in from (its check runs, its check suites
-// and its commit statuses).
+// head a background pass fills Envoy's listener records in from (its check runs, its check suites,
+// its commit statuses and its GitHub Actions workflow runs).
 // Each answers "Dispatch cannot see this repository" through CheckRepositoryResponse, the one
 // rule that says what unreadable means — delivery's own read of the pull requests GitHub names
 // for a commit (github_prs.go, through readGitHubPage's bounded retry) classifies its answer by
@@ -381,6 +381,42 @@ func (c *Client) CommitStatuses(ctx context.Context, token, owner, repo, sha str
 	return statuses, nil
 }
 
+// HeadWorkflowRun is one GitHub Actions workflow run of a head commit: its id, the id of the check
+// suite it runs as, the event that started it, lower case as GitHub spells it, its workflow file,
+// its attempt and when that attempt started, as GitHub gives it ("" where it gives none).
+type HeadWorkflowRun struct {
+	ID           int64  `json:"id"`
+	CheckSuiteID int64  `json:"check_suite_id"`
+	Event        string `json:"event"`
+	Path         string `json:"path"`
+	RunAttempt   int    `json:"run_attempt"`
+	RunStartedAt string `json:"run_started_at"`
+}
+
+// HeadWorkflowRuns lists GET /repos/{owner}/{repo}/actions/runs?head_sha={sha} within
+// PollResponseLimit, since each run carries its repository and its head repository whole, which
+// puts a full page past responseLimit. It takes of each run its id, its check suite's id, its
+// event, its workflow file and its attempt with that attempt's start. A check run and a check suite
+// name no workflow event; this listing is where GitHub pairs a suite with the event that started
+// its workflow. It gives each run's newest attempt alone. A token without Actions read is answered
+// 403, which is ErrRepositoryUnreadable as every 403 here is.
+func (c *Client) HeadWorkflowRuns(ctx context.Context, token, owner, repo, sha string, maxPages int, before func()) ([]HeadWorkflowRun, error) {
+	var runs []HeadWorkflowRun
+	err := scanObjects(ctx, c, token, owner+"/"+repo, RepoPath(owner, repo)+"/actions/runs?head_sha="+url.QueryEscape(sha),
+		"workflow runs", maxPages, before, appendPage(&runs),
+		func(body []byte) ([]HeadWorkflowRun, error) {
+			var answer struct {
+				Runs []HeadWorkflowRun `json:"workflow_runs"`
+			}
+			err := json.Unmarshal(body, &answer)
+			return answer.Runs, err
+		}, func(*HeadWorkflowRun) string { return "" })
+	if err != nil {
+		return nil, err
+	}
+	return runs, nil
+}
+
 func appendPage[Item any](items *[]Item) func([]Item) {
 	return func(page []Item) {
 		if *items == nil {
@@ -392,11 +428,13 @@ func appendPage[Item any](items *[]Item) func([]Item) {
 }
 
 func scanCommitObjects[Item any](ctx context.Context, c *Client, token, owner, repo, sha, endpoint, field string, maxPages int, before func(), visit func([]Item), decode func([]byte) ([]Item, error), missing func(*Item) string) error {
+	return scanObjects(ctx, c, token, owner+"/"+repo, RepoPath(owner, repo)+"/commits/"+url.PathEscape(sha)+endpoint, field, maxPages, before, visit, decode, missing)
+}
+
+func scanObjects[Item any](ctx context.Context, c *Client, token, repoFull, path, field string, maxPages int, before func(), visit func([]Item), decode func([]byte) ([]Item, error), missing func(*Item) string) error {
 	if c == nil {
 		return ErrNoAppKey
 	}
-	path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) + endpoint
-	repoFull := owner + "/" + repo
 	return c.walkPages(path, pageWalk{perPage: objectsPerPage, maxPages: maxPages, capped: PageLimitError(maxPages)}, func(target string, _ int) (*github.Response, bool, error) {
 		if before != nil {
 			before()

@@ -418,6 +418,7 @@ func TestTheCIPullRequestLineDropsIssueKeysFromTheChecksWords(t *testing.T) {
 		":::check{#c1 "+ciCheckKept+"}\n"+words+"\n:::\n")
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
 	fake.set(headCommit, completedRun(31, ciCheckRun, "success"))
+	fake.deliver(t, 7, headCommit)
 
 	check := checkOf(t, readResults(t, handler, issue.Key), "c1")
 	if check.Text != words {
@@ -486,6 +487,7 @@ func TestTheCIVerdictLineNamesTheRunOnlyWhenItKeepsEveryWordOfIt(t *testing.T) {
 		ciCheckBlock("c1", `negative_control="`+ciCheckNegativeControl+`" ci_check="`+run+`"`))
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
 	fake.set(headCommit, completedRun(31, run, "success"))
+	fake.deliver(t, 7, headCommit)
 
 	check := checkOf(t, readResults(t, handler, issue.Key), "c1")
 	if check.CI == nil {
@@ -630,6 +632,7 @@ func TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt(t *testing.T) {
 	uploadDocument(t, handler, "/api/v1/issues/"+ciIssue.Key, "verification.md", document.String())
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", ciIssue.Key)
 	fake.set(headCommit, completedRun(31, ciCheckRun, "success"))
+	fake.deliver(t, 7, headCommit)
 	read := readResults(t, handler, ciIssue.Key)
 
 	// The results are recorded on the same server, on an issue of another project in no

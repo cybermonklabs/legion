@@ -1,9 +1,11 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -23,33 +26,40 @@ import (
 // listener's record of each head in its CI bucket, read through delivery.CIRecords, a
 // cistore.Reader opened WithSettlerLookup, and never GitHub. It is the one file of the settler
 // that names cistore's types, so the read can move to another copy of the record by a change of
-// this file alone.
+// this file alone. The results read reads the same record through it too (readCIRecordedHead).
 
 // checkStateHead is one subject the settler reads CI at: a commit (sha) of one repository (repo,
 // `owner/name`), the checks to read there, each with the results recorded against it (validCICheck
 // reads them), and each pull request of that repository whose head the commit is or was
 // (pullRequests). The settler chooses the checks: a check whose `ci_repo` names another repository
-// is no check of this subject's CI (R3).
+// is no check of this subject's CI (R3). ciMap is the version of the CI checks map that the head
+// row of repo names (cichecks.ReadHeads), and mapFailed the error of that read, nil where it
+// answered.
 type checkStateHead struct {
 	repo, sha    string
 	checks       []displaymodel.CheckBlock
 	pullRequests []checkStatePullRequest
+	ciMap        cichecks.Map
+	mapFailed    error
 }
 
 // checkStatePullRequest is one pull request at a subject's commit: its number, and isFormer, which
 // says the commit is a former head of it, where false says the commit is its current open head.
 // At a commit two pull requests share, the commit can be a former head of one and the current head
-// of the other, so each carries its own.
+// of the other, so each carries its own. wholeRead is the commit its row's request for a whole
+// read names (pull_request_heads.ci_read_whole_sha, delivery.AttributedHead.CIReadWholeSHA), ""
+// where none stands or the commit is a former head.
 type checkStatePullRequest struct {
-	number   int
-	isFormer bool
+	number    int
+	isFormer  bool
+	wholeRead string
 }
 
 // checkStateCI is the read of one check CI proves at one subject: ci, its `ci` member as the
-// results route writes one (ciAnswerOf, ciUnconcluded), and result, the result its run derived,
-// nil unless the run passed or failed there. The derived result counts at the subject's commit as
-// the results route's does (deriveCIResults), and its role is ciResultRole, so a pass is a yes of
-// the role `ci`.
+// results route writes one (ciAnswerOfSelection, ciUnconcluded), and result, the result its runs
+// derived, nil unless they passed or failed there. The derived result counts at the subject's
+// commit as the results route's does (deriveCIResults), and its role is ciResultRole, so a pass
+// is a yes of the role `ci`.
 type checkStateCI struct {
 	ci     *model.CheckCI
 	result *displaymodel.CheckResult
@@ -73,64 +83,89 @@ type prExpiry struct {
 	multiKey, isFormer bool
 }
 
+// ciWholeReads is what a read of a subject asks of the CI reconcile, by pull request number: ask,
+// each pull request whose row a request for a whole read of the subject's commit is to be set on
+// (delivery.RequestCIWholeReads), and clear, each whose row's request for it is to be cleared
+// (delivery.ClearCIWholeRead).
+type ciWholeReads struct {
+	ask, clear []int
+}
+
 // checkStatesCIAt reads the CI of head's checks CI proves from the listener's record of head, and
-// answers each one's read by block id, the bucket's expiry of the records it read (ciExpiry), and
-// the read's error. A check CI proves is one validCICheck takes (it carries `ci_check`, keeps the
-// rules of such a check and holds no recorded result); every other check is an ordinary one,
-// whatever its `ci_check` says, and has no entry. Its run is the one its `ci_check` names, trimmed
-// (docs.CheckAttributesOfBlock), looked up in the record under the key the listener writes that
-// name under (contracts.CheckNameKey).
+// answers each one's read by block id, the bucket's expiry of the records it read (ciExpiry), what
+// it asks of the CI reconcile (ciWholeReads) and the read's error. A check CI proves is one
+// validCICheck takes (it carries `ci_check`, keeps the rules of such a check and holds no recorded
+// result); every other check is an ordinary one, whatever its `ci_check` says, and has no entry.
+// Its name is the one its `ci_check` names, trimmed (docs.CheckAttributesOfBlock), under the key
+// the listener writes that name under (contracts.CheckNameKey).
 //
 // It reads each pull request's record of head once (delivery.CIRecords.Head), in head's own
 // repository, and writes nothing. The records of every pull request at the commit are folded into
-// one (cistore.MergeStates), which answers the same in any order they are read in. A head with no
+// one (ciRecordedHeadOf), which answers the same in any order they are read in. A head with no
 // such check reads nothing. The answers are these:
 //
+//   - A read of the CI checks maps that failed (mapFailed) makes each check unread for the case
+//     read_failed, and the error is that read's: the settle tries again (ciReadSettles).
 //   - A read that failed (the bus did not answer, a record does not decode, or names another head)
 //     makes each check unread for the case read_failed, and the error is the read's: the settle
-//     tries again (ciReadSettles).
+//     tries again.
 //   - A record that overflowed (*cistore.OverflowError) makes each check unread for read_failed,
 //     and the error is that overflow, which no read mends: the settle settles (ciReadSettles), and
 //     ciExpiry carries the overflow's expiry, after which the keys beside it answer alone.
 //   - No record of any pull request makes each check unread for read_failed, at a current head
 //     and at a former head alike, with no error. So does a nil records, a process that runs with
 //     no CI bucket (NATS off).
-//   - Otherwise each check is read from its run as the results route reads one (ciAnswerOf): no
-//     run of its name is absent, a run that has not concluded is not_completed, success passes,
-//     neutral, skipped and cancelled prove nothing, and every other conclusion fails, with
-//     GitHub's word as the case where the event's cases list it, and failure where they do not.
+//   - Otherwise the selection decides each check (cichecks.Select) from the record's runs of the
+//     names it reads (cichecks.Map.RunNames) and its suites' facts, as the results read decides
+//     one from GitHub's runs (ciAnswerOfSelection). A check whose needed suite the record lacks,
+//     or whose record's runs are not whole, reads unread for read_failed. A failing conclusion
+//     the event's cases do not list is the case failure.
 //
-// Where a read failed, ciExpiry still carries each pull request whose read answered before or
-// after it.
-func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head checkStateHead) (map[string]checkStateCI, ciExpiry, error) {
+// Where the selection answered, and a check read unread for a suite the record lacks or for runs
+// that are not whole, the read asks for a whole read of the commit on the row of each pull
+// request the commit is the current head of whose record is not settled and whose row does not
+// ask for it already. A record is settled where its runs are whole and it holds the facts, or the
+// listed mark, of every GitHub Actions suite of its runs (cistore.State.HoldsEverySuite): a test
+// of the whole record, so one issue's settle never clears a request another issue's checks still
+// need. The read clears the request of each such pull request whose record is settled and whose
+// row asks for it. Where a read failed, ciExpiry still carries each pull request whose read
+// answered before or after it.
+func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head checkStateHead) (map[string]checkStateCI, ciExpiry, ciWholeReads, error) {
 	type provedCheck struct {
-		check displaymodel.CheckBlock
-		name  string
+		check     displaymodel.CheckBlock
+		name, key string
 	}
 	var proved []provedCheck
 	for _, check := range head.checks {
 		if validCICheck(check, len(check.Results) > 0) {
-			proved = append(proved, provedCheck{check: check, name: docs.CheckAttributesOfBlock(check).CICheck})
+			name := docs.CheckAttributesOfBlock(check).CICheck
+			proved = append(proved, provedCheck{check: check, name: name, key: contracts.CheckNameKey(name)})
 		}
 	}
 	if len(proved) == 0 {
-		return nil, ciExpiry{}, nil
+		return nil, ciExpiry{}, ciWholeReads{}, nil
 	}
 	// The settler publishes no pull-request body line, so the `ci` lines are written with no
 	// words kept (lineWords{} keeps no word that holds punctuation), and the database is not read
 	// for them.
 	words := lineWords{}
 	at := delivery.NewestHead{Repo: head.repo, HeadSHA: head.sha}
-	numbers := make([]string, 0, len(head.pullRequests))
+	labels := make([]string, 0, len(head.pullRequests))
+	numbers := make([]int, 0, len(head.pullRequests))
+	isFormer := make(map[int]bool, len(head.pullRequests))
+	current := false
 	for index, pr := range head.pullRequests {
 		if index == 0 || pr.number < at.Number {
 			at.Number = pr.number
 		}
-		numbers = append(numbers, "#"+strconv.Itoa(pr.number))
+		labels = append(labels, "#"+strconv.Itoa(pr.number))
+		numbers = append(numbers, pr.number)
+		isFormer[pr.number] = pr.isFormer
+		current = current || !pr.isFormer
 	}
 	subject := head.repo
-	if len(numbers) > 0 {
-		subject += " " + joinAnd(numbers)
+	if len(labels) > 0 {
+		subject += " " + joinAnd(labels)
 	}
 	unread := func(detail string) map[string]checkStateCI {
 		answers := make(map[string]checkStateCI, len(proved))
@@ -141,55 +176,67 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 		return answers
 	}
 	expiry := ciExpiry{byPR: map[int]prExpiry{}}
+	if head.mapFailed != nil {
+		return unread(fmt.Sprintf("Dispatch could not read the CI checks map of %s: %v.", head.repo, head.mapFailed)), expiry, ciWholeReads{}, head.mapFailed
+	}
 	owner, name, named := strings.Cut(head.repo, "/")
 	if !named {
 		err := fmt.Errorf("the repository %q names no owner", head.repo)
-		return unread(fmt.Sprintf("Dispatch could not read the listener's CI record of %s at %s: %v.", subject, head.sha, err)), expiry, err
+		return unread(fmt.Sprintf("Dispatch could not read the listener's CI record of %s at %s: %v.", subject, head.sha, err)), expiry, ciWholeReads{}, err
 	}
 	if records == nil {
-		return unread(fmt.Sprintf("Dispatch runs with no CI bucket, so it holds no record of %s at %s.", subject, head.sha)), expiry, nil
+		return unread(fmt.Sprintf("Dispatch runs with no CI bucket, so it holds no record of %s at %s.", subject, head.sha)), expiry, ciWholeReads{}, nil
 	}
-	var states []cistore.State
-	var failed, overflowed error
-	for _, pr := range head.pullRequests {
-		state, held, err := records.Head(ctx, owner, name, strconv.Itoa(pr.number), head.sha)
-		var overflow *cistore.OverflowError
+	reads, failed := readCIRecords(ctx, records, owner, name, numbers, head.sha)
+	var overflowed error
+	held := make(map[int]cistore.State, len(reads))
+	for _, read := range reads {
 		switch {
-		case errors.As(err, &overflow):
-			expiry.byPR[pr.number] = prExpiry{earliest: overflow.ExpiresAt, latest: overflow.LastExpiresAt,
-				multiKey: overflow.MultiKey, isFormer: pr.isFormer}
+		case read.overflow != nil:
+			expiry.byPR[read.number] = prExpiry{earliest: read.overflow.ExpiresAt, latest: read.overflow.LastExpiresAt,
+				multiKey: read.overflow.MultiKey, isFormer: isFormer[read.number]}
 			if overflowed == nil {
-				overflowed = err
+				overflowed = read.overflow
 			}
-		case err != nil:
-			if failed == nil {
-				failed = err
-			}
-		case held:
-			expiry.byPR[pr.number] = prExpiry{earliest: state.ExpiresAt, latest: state.LastExpiresAt,
-				multiKey: state.MultiKey, isFormer: pr.isFormer}
-			states = append(states, state)
+		case read.held:
+			expiry.byPR[read.number] = prExpiry{earliest: read.state.ExpiresAt, latest: read.state.LastExpiresAt,
+				multiKey: read.state.MultiKey, isFormer: isFormer[read.number]}
+			held[read.number] = read.state
 		}
 	}
 	switch {
 	case failed != nil:
-		return unread(fmt.Sprintf("Dispatch could not read the listener's CI record of %s at %s: %v.", subject, head.sha, failed)), expiry, failed
+		return unread(fmt.Sprintf("Dispatch could not read the listener's CI record of %s at %s: %v.", subject, head.sha, failed)), expiry, ciWholeReads{}, failed
 	case overflowed != nil:
-		return unread(fmt.Sprintf("The listener's CI record of %s at %s overflowed, so it holds no whole run list there.", subject, head.sha)), expiry, overflowed
-	case len(states) == 0:
-		return unread(fmt.Sprintf("The listener's CI bucket holds no record of %s at %s.", subject, head.sha)), expiry, nil
+		return unread(fmt.Sprintf("The listener's CI record of %s at %s overflowed, so it holds no whole run list there.", subject, head.sha)), expiry, ciWholeReads{}, overflowed
+	case len(held) == 0:
+		return unread(fmt.Sprintf("The listener's CI bucket holds no record of %s at %s.", subject, head.sha)), expiry, ciWholeReads{}, nil
 	}
-	record := cistore.MergeStates(states...)
-	answers := make(map[string]checkStateCI, len(proved))
+	recorded := ciRecordedHeadOf(reads)
+
+	names := make([]string, 0, len(proved))
 	for _, p := range proved {
-		var run *ciRun
-		if check, held := record.Checks[contracts.CheckNameKey(p.name)]; held {
-			run = &ciRun{id: int64(check.CheckRunID), name: p.name, status: check.Status, conclusion: check.Conclusion, htmlURL: check.URL}
-			if run.status == ciRunCompleted {
-				run.completedAt, _ = time.Parse(time.RFC3339, check.ObservedAt)
-			}
+		names = append(names, p.key)
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	wanted := head.ciMap.RunNames(names)
+	var runs []cichecks.Run
+	byID := map[int64]*ciRun{}
+	for _, run := range recorded.Runs {
+		if _, ok := wanted[run.Name]; ok {
+			runs = append(runs, run)
+			byID[run.ID] = ciRunOfSelection(run)
 		}
-		ci, result := ciAnswerOf(p.check, p.name, at, run, false, words)
+	}
+	selected := cichecks.Select(cichecks.Head{Map: head.ciMap, Runs: runs, Suites: recorded.Suites, OpenCurrent: current,
+		RunsWhole: recorded.RunsWhole, Repo: head.repo, Place: ciHeadPlace(at)}, names)
+	answers := make(map[string]checkStateCI, len(proved))
+	needsRead := !recorded.RunsWhole
+	for _, p := range proved {
+		answer := selected[p.key]
+		needsRead = needsRead || len(answer.Missing) > 0
+		ci, result := ciAnswerOfSelection(p.check, p.name, at, answer, byID, words)
 		if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {
 			// A conclusion the event's cases do not list fails, as the results route reads it,
 			// and the event, whose cases are a closed list, names it failure.
@@ -197,7 +244,156 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 		}
 		answers[p.check.BlockID] = checkStateCI{ci: ci, result: result}
 	}
-	return answers, expiry, nil
+
+	var whole ciWholeReads
+	for _, pr := range head.pullRequests {
+		if pr.isFormer {
+			continue
+		}
+		state, found := held[pr.number]
+		settled := found && state.RunsWhole && state.HoldsEverySuite()
+		switch {
+		case settled && pr.wholeRead == head.sha:
+			whole.clear = append(whole.clear, pr.number)
+		case !settled && needsRead && pr.wholeRead != head.sha:
+			whole.ask = append(whole.ask, pr.number)
+		}
+	}
+	return answers, expiry, whole, nil
+}
+
+// ciRecordedHead is what the listener's records of one head, across the pull requests at it, hold
+// for the selection (cichecks.Select), in cichecks' types: the results read may not name
+// cistore's (.golangci-boundaries.yml), so it reads the record through readCIRecordedHead alone.
+type ciRecordedHead struct {
+	// Found says the bucket holds a record of the head of some pull request read.
+	Found bool
+	// Overflowed says the record of some pull request read overflowed (cistore.OverflowError), so
+	// no whole run list of the head is held: where it is set, no other member is.
+	Overflowed bool
+	// RunsWhole says every found record's runs are whole (cistore.State.RunsWhole).
+	RunsWhole bool
+	// Runs is every run the found records hold, Checks' and Runs' alike, each once, by id.
+	Runs []cichecks.Run
+	// Suites is each GitHub Actions suite whose facts the found records hold (SuiteKnown) or that
+	// a listing of the head's workflow runs did not give (SuiteListed), by suite id. A suite
+	// absent is SuiteMissing, as cichecks.Head.Suites reads it.
+	Suites map[int64]cichecks.Suite
+	// HeldSuites is each suite that holds one of Runs, by suite id.
+	HeldSuites map[int64]bool
+}
+
+// readCIRecordedHead reads the record of owner/repo at sha of each pull request of numbers
+// (readCIRecords) and folds them into one (ciRecordedHeadOf). A nil records, a process with no CI
+// bucket, holds no record. The error is the first read that failed (the bus did not answer, a
+// record does not decode or names another head); an overflow is no error, but Overflowed.
+func readCIRecordedHead(ctx context.Context, records delivery.CIRecords, owner, repo string, numbers []int, sha string) (ciRecordedHead, error) {
+	reads, err := readCIRecords(ctx, records, owner, repo, numbers, sha)
+	if err != nil {
+		return ciRecordedHead{}, err
+	}
+	return ciRecordedHeadOf(reads), nil
+}
+
+// ciRecordRead is one pull request's read of its record at a head (readCIRecords): its number, and
+// the record where the bucket held one (held), or its overflow.
+type ciRecordRead struct {
+	number   int
+	state    cistore.State
+	held     bool
+	overflow *cistore.OverflowError
+}
+
+// readCIRecords reads the record of owner/repo at sha of each pull request of numbers once
+// (delivery.CIRecords.Head), and answers each read that answered, a record, none or an overflow,
+// with the first read that failed. It reads on past a failed read, so each answer is still seen.
+func readCIRecords(ctx context.Context, records delivery.CIRecords, owner, repo string, numbers []int, sha string) ([]ciRecordRead, error) {
+	if records == nil {
+		return nil, nil
+	}
+	reads := make([]ciRecordRead, 0, len(numbers))
+	var failed error
+	for _, number := range numbers {
+		state, held, err := records.Head(ctx, owner, repo, strconv.Itoa(number), sha)
+		var overflow *cistore.OverflowError
+		switch {
+		case errors.As(err, &overflow):
+			reads = append(reads, ciRecordRead{number: number, overflow: overflow})
+		case err != nil:
+			if failed == nil {
+				failed = err
+			}
+		default:
+			reads = append(reads, ciRecordRead{number: number, state: state, held: held})
+		}
+	}
+	return reads, failed
+}
+
+// ciRecordedHeadOf folds the records reads found into one (cistore.MergeStates), which answers the
+// same in any order they were read in, and gives it in cichecks' types.
+func ciRecordedHeadOf(reads []ciRecordRead) ciRecordedHead {
+	var states []cistore.State
+	for _, read := range reads {
+		switch {
+		case read.overflow != nil:
+			return ciRecordedHead{Overflowed: true}
+		case read.held:
+			states = append(states, read.state)
+		}
+	}
+	if len(states) == 0 {
+		return ciRecordedHead{}
+	}
+	record := cistore.MergeStates(states...)
+	head := ciRecordedHead{Found: true, RunsWhole: record.RunsWhole, Suites: map[int64]cichecks.Suite{}, HeldSuites: map[int64]bool{}}
+	add := func(key string, check cistore.Check) {
+		run := ciRecordedRun(key, check)
+		head.Runs = append(head.Runs, run)
+		if run.SuiteID != 0 {
+			head.HeldSuites[run.SuiteID] = true
+		}
+	}
+	for key, check := range record.Checks {
+		add(key, check)
+	}
+	for key, runs := range record.Runs {
+		for _, check := range runs {
+			add(key, check)
+		}
+	}
+	slices.SortFunc(head.Runs, func(a, b cichecks.Run) int { return cmp.Compare(a.ID, b.ID) })
+	for key, facts := range record.SuiteFacts {
+		id, err := strconv.ParseInt(key, 10, 64)
+		if err != nil {
+			continue
+		}
+		switch {
+		case facts.Known():
+			suite := cichecks.Suite{State: cichecks.SuiteKnown, Path: facts.Path, Event: facts.Event}
+			suite.WorkflowRunID, _ = strconv.ParseInt(facts.RunID, 10, 64)
+			for _, attempt := range facts.Attempts {
+				started, _ := time.Parse(time.RFC3339, attempt.StartedAt)
+				suite.Attempts = append(suite.Attempts, cichecks.Attempt{Number: attempt.Number, StartedAt: started})
+			}
+			head.Suites[id] = suite
+		case facts.Listed:
+			head.Suites[id] = cichecks.Suite{State: cichecks.SuiteListed}
+		}
+	}
+	return head
+}
+
+// ciRecordedRun is check, a run the record holds under key (contracts.CheckNameKey of its name), as
+// the selection reads a run. A field the record holds empty, or that does not read, is zero.
+func ciRecordedRun(key string, check cistore.Check) cichecks.Run {
+	run := cichecks.Run{ID: int64(check.CheckRunID), Name: cmp.Or(check.Name, key), Status: check.Status,
+		Conclusion: check.Conclusion, URL: check.URL}
+	run.AppID, _ = strconv.ParseInt(check.AppID, 10, 64)
+	run.SuiteID, _ = strconv.ParseInt(check.SuiteID, 10, 64)
+	run.StartedAt, _ = time.Parse(time.RFC3339, check.StartedAt)
+	run.CompletedAt, _ = time.Parse(time.RFC3339, check.CompletedAt)
+	return run
 }
 
 // ciCaseFailure is the case of a run that failed with a conclusion the event's cases do not list,

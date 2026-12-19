@@ -1,0 +1,49 @@
+kind: Changed
+body: |-
+  One selection (`internal/dispatch/cichecks`, `Select`) now decides each check CI proves at a head,
+  for the results read (`GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks`) and
+  for the stored check states alike, so `dispatch results` and the approval answer the same from
+  the same runs and facts.
+  - Only the CI App's run counts: the App that `.dispatch/ci-checks.yaml` names for the name under
+    `apps`, else its `app_id`, else GitHub Actions (App 15368). A run of the same name by any
+    other App proves nothing, and where it is the only run, the check reads `absent` and its
+    detail names that run's App.
+  - A check whose `ci_check` names no run that the rules keep at the head resolves through the
+    map's `checks`, read from the version that the repository's head row names. The mapped names'
+    runs decide it, each by these same rules. The check fails where one of them failed. It reads
+    `ambiguous` where one of them is ambiguous, `unread` where the read failed, `not_completed`
+    where one has not concluded, and `absent` where one has no run, naming each missing name. It
+    has no result for the first `neutral`, `skipped` or `cancelled` conclusion in the file's
+    order, and passes only where each mapped name passed. A pass or a fail through the map derives
+    one result, `ci-run:` and the runs' ids joined with `+`. A head that holds a run of the
+    check's own name is decided by that run, so an old head reads the same answer before and
+    after a rename.
+  - Of GitHub Actions runs, only those GitHub counts for the pull request count: a run whose
+    workflow ran on `push`, `pull_request`, `pull_request_review`, `pull_request_target`,
+    `deployment` or `deployment_status`. A run of another event, such as a hand-dispatched run,
+    proves a name only where the map's new `workflows` member names its workflow file. That entry
+    holds at every head, and a run of any other workflow proves nothing there.
+  - A skipped run counts for nothing. A copy of a job that a partial re-run did not run counts for
+    nothing. Where the counting runs are of one workflow file, the suite of the latest run decides.
+    Within a suite, runs that concluded alike decide, and a re-run decides by the attempt it
+    belongs to.
+  - Runs that no rule decides, such as passing and failing runs of two workflow files, or two jobs
+    of one name that disagree, read `ambiguous` (state `no_result`, no derived result). The detail
+    names each run with its workflow file and URL, and the recovery: a `workflows` entry for runs
+    of two or more workflow files, distinct job names or a new head for two runs of the name in
+    one attempt, and a new head where earlier attempts are not recorded.
+  - A competing run not yet completed holds the name `not_completed`.
+  The facts come from the listener's CI record, and the results read sends GitHub no request for
+  them and lists no workflow runs. At an open pull request's current head, a check whose GitHub
+  Actions suite's event is missing from the record reads `unread` (`read_failed`) until the CI
+  reconcile fills it. At a closed or former head, only facts that can change the answer are
+  needed. A check whose record's runs are not whole reads `unread` in the stored state. Where a
+  writer's results read lists a GitHub Actions run whose suite has no run in the record at an
+  open pull request's current head, it asks the reconcile for a whole read
+  (`pull_request_heads.ci_read_whole_sha`), every such head of the read in one statement
+  (`delivery.RequestCIWholeReads`), as the settler asks for every head of a settle. A read-only
+  caller's read stores nothing.
+  While a release rolls, a process of the build before this one decides as before.
+time: 2026-12-19T01:30:00Z
+custom:
+    Issue: INFRA-7388

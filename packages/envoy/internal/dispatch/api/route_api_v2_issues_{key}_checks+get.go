@@ -87,7 +87,35 @@ var _ = declareRow(func(s *server) routeRow {
 			"in another repository does not hold it back. ci is the read " +
 			"of the open pull request of the highest number among its heads, each subject carries " +
 			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +
-			"the head it was read at. ci's line, on the check and on each subject, marks each run of consecutive " +
+			"the head it was read at. One selection decides each check at each head, as the check-state settler " +
+			"decides it from the listener's CI record. A run of a name counts only by the CI App of that name: " +
+			"the App that the repository's .dispatch/ci-checks.yaml names for the name under apps, else the " +
+			"file's app_id, else GitHub Actions (App 15368); a run of that name by any other App proves nothing. " +
+			"The run of the check's own name decides where the head holds one; else each name that the file's " +
+			"checks member maps the check's name to must pass at that head, and a mapped name with no run there " +
+			"reads absent, never not_completed; else the check reads absent. The file's version is the one that " +
+			"the newest import of the repository's default branch found, and Dispatch keeps each version, so a " +
+			"check resolves the same at a head before and after a rename. An entry of checks names only check " +
+			"runs that each prove the old name, never a roll-up of other jobs and never a packed leg whose tests " +
+			"move from run to run. Of the runs of GitHub Actions, only those that GitHub counts for the pull " +
+			"request count: a run of a suite whose workflow event is push, pull_request, pull_request_review, " +
+			"pull_request_target, deployment or deployment_status, or is not known. A run of another event, such " +
+			"as workflow_dispatch, decides nothing, unless the file's workflows member names its workflow file for " +
+			"the name: then only the runs of that workflow count for the name, at every head and whatever their " +
+			"event. A skipped run counts for nothing, so it never replaces a run of its name. Within one suite, a " +
+			"run whose start, end and conclusion equal those of a run of its name with a lower id (GitHub's copy " +
+			"of a job that a partial re-run did not run) counts for nothing; runs that all concluded alike decide; " +
+			"else, where the suite holds one job of the name, its newest recorded attempt decides. Where the " +
+			"counting runs stand in suites of one workflow file, the suite of the name's latest counting run " +
+			"decides. Else ci reads no_result for the case ambiguous, and its detail names each run and the " +
+			"recovery: for runs of two or more workflow files, a workflows entry for the name in a pull request of " +
+			"that repository; for two or more runs of the name in one attempt of one suite, distinct job names or " +
+			"a new head; where earlier attempts of the suite are not recorded, a new head. Where the record lacks " +
+			"the facts of a GitHub Actions suite that the check needs, ci reads unread for read_failed. " +
+			"At an open pull request's current head where GitHub lists a GitHub Actions run whose " +
+			"check suite holds no run in that record, a writer's read asks the CI reconcile for a whole read of " +
+			"the head (pull_request_heads.ci_read_whole_sha); a read-only caller's read asks none. ci's line, on " +
+			"the check and on each subject, marks each run of consecutive " +
 			"dropped words with one … in its place. A check that names branches takes these reads only at the " +
 			"heads on its branches, and a check that is not yet due carries no ci. Where Dispatch holds no head of " +
 			"the issue, or none in the check's ci_repo where it carries one (the case no_head), ci names no " +
@@ -104,6 +132,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"an issue with no Verification document answers no checks. A caller that sent " +
 			"Dispatch-Trees: 1 is also given each check's text_tree, its whole content as the tree a reader is shown, " +
 			"links and references kept, and each result's observed_tree, the tree its observed text is shown as. " +
+			"Each check carries repo, the repository of its own issue as the read resolves it (the issue's own " +
+			"repository, the nearest one above it, or its project's default), which a basis of that repository does " +
+			"not name, so a client reads it here in place of a read of the issue. A result that another issue records " +
+			"against the check does not change it. repo is absent where the issue resolves to no repository and where " +
+			"that resolve did not answer. " +
 			"404 ISSUE_NOT_FOUND.",
 		Handler:  s.listIssueChecksV2,
 		Resource: "checks", Kind: kindCollection,

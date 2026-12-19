@@ -729,10 +729,12 @@ var keyedStored = []string{
 
 // keyedFixture is one Dispatch of the key table's tests: its identity (the clock, the caller and
 // what the stub broker says of the writer's and the read-only token), its stand-in GitHub, the
-// process the fixture was built through, and the issue.
+// listener's CI record every process of it reads, the process the fixture was built through, and
+// the issue.
 type keyedFixture struct {
 	identity *parityPair
 	github   *keyedGitHub
+	record   *ciRecordRig
 	origin   keyedProcess
 	issue    string
 }
@@ -752,10 +754,10 @@ type keyedProcess struct {
 // pull request for any commit, GitHub names pull request 62 for keyedUnheaded and keyedBehind, and
 // answers the first read of keyedUnheaded's pull requests 502; answers pull request 51 merged as
 // keyedMerge; carries keyedOnMain on main, holding keyedMerge; and lists a passing c1 run at
-// keyedHead.
+// keyedHead, which the listener's record of pull request 41 holds with its suite.
 func newKeyedFixture(t *testing.T, lapsing bool) *keyedFixture {
 	t.Helper()
-	fixture := &keyedFixture{identity: newParityIdentity(t, fixtureAppPEM(t)), github: newKeyedGitHub(t, lapsing)}
+	fixture := &keyedFixture{identity: newParityIdentity(t, fixtureAppPEM(t)), github: newKeyedGitHub(t, lapsing), record: newCIRecordRig(t)}
 	fixture.origin = fixture.process(t, nil)
 	handler, database := fixture.origin.rig.handler, fixture.origin.rig.database
 	fixture.issue = issueInRepository(t, handler, "KEYS", parityRepo, "Work whose results read GitHub").Key
@@ -787,6 +789,7 @@ func newKeyedFixture(t *testing.T, lapsing bool) *keyedFixture {
 	github.carries[onBranchKey(parityRepo, "main", keyedOnMain)] = true
 	github.carries[holdsKey(parityRepo, keyedOnMain, keyedMerge)] = true
 	github.runs[checkRunsKey(parityRepo, keyedHead)] = []map[string]any{completedRun(1, ciCheckRun, "success")}
+	deliverCIRuns(t, fixture.record, parityRepo, 41, keyedHead, github.runs[checkRunsKey(parityRepo, keyedHead)])
 	return fixture
 }
 
@@ -839,15 +842,21 @@ func newRefreshedPullFixture(t *testing.T) *keyedFixture {
 
 // process is a Dispatch process of the fixture on database, or on a database of its own where
 // database is nil: a server whose GitHub client, default-branch cache and claims start empty, on
-// the fixture's clock, stand-in and stub broker answers.
+// the fixture's clock, stand-in and stub broker answers, reading the fixture's listener CI record
+// where it holds one.
 func (f *keyedFixture) process(t *testing.T, database *store.Store) keyedProcess {
 	t.Helper()
+	var records CIRecords
+	if f.record != nil {
+		records = f.record.reader
+	}
 	process := keyedProcess{documentClock: clocktest.New(time.Now())}
 	process.rig = newBrokerTokenRigOn(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: f.identity.appKey},
 		githubAPIBase: f.github.url,
 		documentClock: process.documentClock,
 		store:         database,
+		ciRecords:     records,
 	})
 	process.rig.served.resultsClock = f.identity.clock.now
 	process.rig.broker.Says(parityWriterToken, f.identity.writing)

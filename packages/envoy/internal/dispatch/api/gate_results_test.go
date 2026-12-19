@@ -25,9 +25,10 @@ const (
 )
 
 // gateRig is an issue of acme/widgets with the Verification document verification, whose pull
-// request #70 is open at headCommit, on a server whose GitHub answers check runs from github, and
-// the merge bot's GateReader on that server's Deps. evidence is the snapshot's checks readinessAt
-// hands the gate, as the bot hands the window's view of the asked pull request.
+// request #70 is open at headCommit, on a server whose GitHub answers check runs from github and
+// which reads the listener's CI record github.record, and the merge bot's GateReader on that
+// server's Deps. evidence is the snapshot's checks readinessAt hands the gate, as the bot hands the
+// window's view of the asked pull request.
 type gateRig struct {
 	handler    http.Handler
 	served     *server
@@ -47,8 +48,7 @@ func newGateRig(t *testing.T, verification string, more ...string) gateRig {
 	for _, repo := range more {
 		repos[repo] = true
 	}
-	handler, database, served := resultsGitHubServed(t, repos, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	handler, database, served := resultsGitHubOfHeads(t, repos, github)
 	issue := issueInRepository(t, handler, "GATE", "acme/widgets", "The gate's answer at a head")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
 	writeHead(t, database, "acme/widgets", 70, headCommit, "open", issue.Key)
@@ -134,6 +134,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			evidence: mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck, "go-checks"}},
 			arrange: func(t *testing.T, r gateRig) {
 				r.github.set("acme/widgets", headCommit, completedRun(81, "go-checks", "success"))
+				r.github.deliver(t, "acme/widgets", 70, headCommit)
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -198,8 +199,9 @@ var gatePartHeads = map[int]string{70: headCommit, 71: newHeadCommit, 72: ciEach
 
 // newPartCIGateRig is newGateRig with p1 and c1, a check CI proves, both naming the part's branch:
 // #70, open on it, is a part and c1's one subject; #71 is open on the whole issue's branch and #72
-// on another. Each head's go-checks run passed, and p1 passed at #70's head. Its checks name
-// branches, so its test swaps pmdoc's schema manifest first (useTheNextReleasesManifest).
+// on another. Each head's go-checks run passed, and the listener's record of each head holds it,
+// and p1 passed at #70's head. Its checks name branches, so its test swaps pmdoc's schema manifest
+// first (useTheNextReleasesManifest).
 func newPartCIGateRig(t *testing.T) gateRig {
 	t.Helper()
 	const partBranch, wholeBranch, otherBranch = "legion/GATE-1-p1", "legion/GATE-1", "legion/GATE-1-other"
@@ -211,6 +213,7 @@ func newPartCIGateRig(t *testing.T) gateRig {
 	r.head(t, 72, otherBranch, gatePartHeads[72], nil)
 	for number, head := range gatePartHeads {
 		r.github.set(r.repo, head, completedRun(int64(number), "go-checks", "success"))
+		r.github.deliver(t, r.repo, number, head)
 	}
 	r.pass(t, "p1", headCommit)
 	return r

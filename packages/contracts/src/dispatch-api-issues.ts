@@ -466,8 +466,9 @@ export const CHECK_CI_CASES_ENDED = [
 
 /** The cases of such a check whose job has not ended at the head, or whose end could not be read:
  *  its run has not concluded, no run of its name is on the head, no head is held to read at,
- *  GitHub did not answer, a result of the job named no repository that could be resolved, or the
- *  read had not started when its batch's bound ended. Generated into Go as
+ *  GitHub did not answer, a result of the job named no repository that could be resolved, the
+ *  read had not started when its batch's bound ended, or the runs of its name at the head disagree
+ *  in a way no rule of Dispatch's selection decides. Generated into Go as
  *  `contracts.CheckCICasesNotEnded`. */
 export const CHECK_CI_CASES_NOT_ENDED = [
   "not_completed",
@@ -476,6 +477,7 @@ export const CHECK_CI_CASES_NOT_ENDED = [
   "github_unreadable",
   "read_failed",
   "not_started",
+  "ambiguous",
 ] as const;
 
 /** `check.state_changed`: the state of one `before_merge` check at one head, appended on the

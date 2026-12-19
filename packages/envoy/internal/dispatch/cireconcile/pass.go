@@ -31,7 +31,9 @@ import (
 // records by GitHub's name, which a head's read answers (githubName). readCarried says the pass
 // reads the head whole even where its record carries it (takeUpHead): the record waits on an end
 // that GitHub's CI rollup of the head says has come, which only a process's first pass learns and
-// marks (startOrder).
+// marks (startOrder). wholeAsked says the row's whole-read request names its head
+// (ci_read_whole_sha, delivery.RequestCIWholeReads): the pass reads the head whole whatever its
+// record says, and clears the request once the read's writes landed.
 type unreadHead struct {
 	repo        string
 	number      int
@@ -39,6 +41,7 @@ type unreadHead struct {
 	stamped     bool
 	expiresAt   pgtype.Timestamptz
 	readCarried bool
+	wholeAsked  bool
 }
 
 // headsQuerySelect and headsQueryOrder are the parts of the two reads of the heads a pass takes
@@ -48,9 +51,10 @@ type unreadHead struct {
 // whose ci_read_sha is not its head_sha. Every write of a row's head -- the `pull_request` event's,
 // the delivery reconcile's read, a read-through -- moves head_sha and leaves ci_read_sha where it
 // was, so a new head commit is unread with no writer having to say so, and a write that does not
-// move the head leaves a head the pass took up as it is. The partial index of migration
-// 20261130021129, pull_request_heads_ci_unread, holds exactly the rows its where clause reads, so
-// the read never touches a head a pass has taken up, nor a closed or merged pull request.
+// move the head leaves a head the pass took up as it is. It reads too the open heads, stamped or
+// not, whose whole-read request names their head (ci_read_whole_sha), whoever asked. Its plan
+// reads the open rows through the partial index pull_request_heads_open_stale and filters them,
+// so it never touches a closed or merged pull request.
 // openHeadsQuery reads every open head, stamped or not, as the pass that listed every open pull
 // request read every open head at each pass; it reads the open rows through the partial index
 // pull_request_heads_open_stale, and its order sorts them rather than reading them in an index's
@@ -72,7 +76,8 @@ type unreadHead struct {
 // is null.
 const (
 	headsQuerySelect = `
-	select h.repo, h.number, h.head_sha, h.ci_read_sha is not distinct from h.head_sha, h.ci_record_expires_at
+	select h.repo, h.number, h.head_sha, h.ci_read_sha is not distinct from h.head_sha, h.ci_record_expires_at,
+	  h.ci_read_whole_sha is not distinct from h.head_sha
 	from pull_request_heads h
 	left join unnest($6::text[], $7::bigint[], $8::text[], $9::timestamptz[]) as r(repo, number, sha, read_at)
 	  on r.repo = h.repo and r.number = h.number and r.sha = h.head_sha
@@ -88,8 +93,9 @@ const (
 
 // unreadHeadsQuery and openHeadsQuery are the two reads of the heads (above).
 const (
-	unreadHeadsQuery = headsQuerySelect + ` and h.ci_read_sha is distinct from h.head_sha and ` + authoritativeRow + headsQueryOrder
-	openHeadsQuery   = headsQuerySelect + ` and ` + authoritativeRow + headsQueryOrder
+	unreadHeadsQuery = headsQuerySelect + ` and (h.ci_read_sha is distinct from h.head_sha or h.ci_read_whole_sha = h.head_sha) and ` +
+		authoritativeRow + headsQueryOrder
+	openHeadsQuery = headsQuerySelect + ` and ` + authoritativeRow + headsQueryOrder
 )
 
 // authoritativeRow is the condition that row h of pull_request_heads is the one row of its pull
@@ -124,7 +130,7 @@ func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit
 	var heads []unreadHead
 	for rows.Next() {
 		var head unreadHead
-		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.stamped, &head.expiresAt); err != nil {
+		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.stamped, &head.expiresAt, &head.wholeAsked); err != nil {
 			return nil, held, err
 		}
 		heads = append(heads, head)
@@ -529,6 +535,16 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 	}
 }
 
+// clearWholeRead clears the whole-read request of head's row once the pass's whole read of the head
+// landed (delivery.ClearCIWholeRead), only where the request still names head's commit, so a
+// request a settle made of a later head stays. A clear that fails is logged; the request stays,
+// and the next pass reads the head whole again.
+func (r *Reconciler) clearWholeRead(ctx context.Context, head unreadHead) {
+	if err := delivery.ClearCIWholeRead(ctx, r.Pool, head.repo, head.number, head.sha); err != nil {
+		r.Logger.Warn("ci reconcile did not clear the whole-read request of a head it read whole", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+	}
+}
+
 // Pass runs one reconcile pass within ctx and logs exactly one INFO line for it: the pass line
 // (report), or, for a pass that could not bind the CI record writer, the line saying so. It also
 // records the pass in ci_reconcile_passes (passes.go), and how the pass ended, which the line
@@ -795,16 +811,20 @@ func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHe
 
 // takeUpHead takes up one head: it stamps a head whose records carry it on by itself, and reads
 // and records one whose records do not, or that has none (Pass), each by the listener the pass
-// runs beside as it began (carriesHead). A head the start order marked (unreadHead.readCarried) is
-// read and recorded as one whose record does not carry it, whatever its record says, and then
-// stamped or left by the record after the read, as every head read is. A read whose writes all
-// landed and repaired the head's record is named at INFO (noteRepair). A head whose records still
-// carry nothing after its read is left unread to read again, a stamped one among them
-// (leaveUnread): after a wait, named at INFO, beside a listener that marks records, and in the
-// round, named by no line of its own, beside the older listener, where such heads are some
-// hundreds a pass. A refused verify-stop clear instead leaves the head with no wait, so the next
-// pass reads it again. It answers the rate limit that ended the pass at this head, which leaves the
-// head as it was, and nil for every other outcome.
+// runs beside as it began (carriesHead). A head the start order marked (unreadHead.readCarried),
+// and a head whose row asks a whole read of it (unreadHead.wholeAsked), is read and recorded as one
+// whose record does not carry it, whatever its record says, and then stamped or left by the record
+// after the read, as every head read is; once the read's writes landed, the request is cleared
+// (clearWholeRead), and where they changed the head's record the issues that hold its pull request
+// are marked (markPullRequest), so the check states settler reads the record it asked for. A read
+// lists the head's workflow runs where its record lacks the facts of a GitHub Actions suite
+// (readWorkflowRuns). A read whose writes all landed and repaired the head's record is named at
+// INFO (noteRepair). A head whose records still carry nothing after its read is left unread to read
+// again, a stamped one among them (leaveUnread): after a wait, named at INFO, beside a listener
+// that marks records, and in the round, named by no line of its own, beside the older listener,
+// where such heads are some hundreds a pass. A refused verify-stop clear instead leaves the head
+// with no wait, so the next pass reads it again. It answers the rate limit that ended the pass at
+// this head, which leaves the head as it was, and nil for every other outcome.
 //
 // The head is read from GitHub, and what GitHub answered written, only while it is still the head
 // of its open pull request by the row that wins across the case spellings of its repository
@@ -839,7 +859,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		r.leftUnstamped(ctx, writer, head)
 		return nil
 	}
-	if carried && !head.readCarried {
+	if carried && !head.readCarried && !head.wholeAsked {
 		c.recorded++
 		r.stampRead(ctx, writer, head, c.marks, first.Created)
 		return nil
@@ -905,8 +925,9 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	if gitHubOwner, gitHubName, ok := r.learnGitHubName(head.repo, answer.suites); ok {
 		pull.owner, pull.repo = gitHubOwner, gitHubName
 	}
-	// before is the record the read's writes are judged against (noteRepair): the record under the
-	// key the writes go to, GitHub's name for the repository, as the bucket held it before them
+	// before is the record the read's writes are judged against (noteRepair), and the one whose
+	// GitHub Actions suites' facts the read does not list again (readWorkflowRuns): the record under
+	// the key the writes go to, GitHub's name for the repository, as the bucket held it before them
 	// (cistore's ReadHead). It is read here, before the writes, under that key alone: the look that
 	// took the head up (carriesHead) reads every spelling of the repository's name and answers no
 	// one key's record, and GitHub may spell the repository otherwise than the head was looked up
@@ -914,6 +935,13 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	// pass GitHub's name. A read that fails leaves the writes unjudged, and they name no repair.
 	before, err := writer.ReadHead(pull.owner, pull.repo, number, head.sha)
 	judged := err == nil
+	if err := r.readWorkflowRuns(ctx, pull, before, &answer, c); err != nil {
+		if at := r.stopAt(err, scope); at != nil {
+			r.leftUnstamped(ctx, writer, head)
+			return at
+		}
+		return nil
+	}
 	c.heads++
 	c.mark(pull)
 	var changed, landed bool
@@ -947,6 +975,17 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		r.headFailed(head, r.clock())
 		r.leftUnstamped(ctx, writer, head)
 		return nil
+	}
+	if head.wholeAsked {
+		// The record watch marks a write that adds a suite's facts, but not one that makes the
+		// record's runs whole, which a settle that asked for this read waits on.
+		if changed {
+			if err := r.markPullRequest(ctx, r.Pool, head.repo, head.number, head.sha); err != nil {
+				r.Logger.Warn("ci reconcile did not mark the issues that hold a pull request whose head it read whole",
+					"repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+			}
+		}
+		r.clearWholeRead(ctx, head)
 	}
 	var clearRefused bool
 	if first.Stopped {

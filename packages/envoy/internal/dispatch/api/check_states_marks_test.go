@@ -294,12 +294,14 @@ type markRow struct {
 }
 
 // ciOnlyColumns are the columns of pull_request_heads whose update alone marks nothing, each with
-// the value a row writes there: the CI reconcile's and the settler's stamps, and the bounds of the
-// pull request's open lifetime.
+// the value a row writes there: the CI reconcile's and the settler's stamps, the request for a
+// whole read that a settle or a results read sets, and the bounds of the pull request's open
+// lifetime.
 var ciOnlyColumns = []struct{ column, value string }{
 	{"ci_read_sha", `'` + headCommit + `'`},
 	{"ci_record_expires_at", `now() + interval '1 hour'`},
 	{"ci_gave_up_sha", `'` + headCommit + `'`},
+	{"ci_read_whole_sha", `'` + headCommit + `'`},
 	{"closed_at", `now()`},
 	{"opened_at", `now()`},
 	{"head_before_sha", `'` + newHeadCommit + `'`},
@@ -950,6 +952,7 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 		rig, linked := ciRecordWrites(t, checkStatesRigOptions{ciVerify: true})
 		standIn, client := newReconcileStandIn(t)
 		standIn.answer(eachHeadH1, http.StatusNotFound)
+		rig.suiteRequested(t, 70, eachHeadH1, 701)
 		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
 		verifyRead(t, rig.reconciler(t, client, nil), standIn, eachHeadH1, 0)
 		rig.awaitRecordProcessed(t, 70, eachHeadH1)
@@ -986,6 +989,7 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 		rig, linked := ciRecordWrites(t, checkStatesRigOptions{ciVerify: true})
 		standIn, client := newReconcileStandIn(t)
 		standIn.concluded(eachHeadH1, 701, "success")
+		rig.suiteRequested(t, 70, eachHeadH1, 701)
 		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
 		verifyRead(t, rig.reconciler(t, client, nil), standIn, eachHeadH1, 0)
 		rig.awaitSettlement(t, 70, 1)
@@ -996,6 +1000,7 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 	t.Run("a settlement of a pull request's checks, of a repository outside the merge window", func(t *testing.T) {
 		t.Parallel()
 		rig, linked := ciRecordWrites(t, checkStatesRigOptions{})
+		rig.suiteRequested(t, 70, eachHeadH1, 701)
 		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
 		rig.awaitSettlement(t, 70, 1)
 		rig.awaitSettled(t, 70, eachHeadH1)

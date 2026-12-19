@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -68,12 +69,14 @@ const ciEachHeadVerification = ":::check{#c1 negative_control=\"A build whose se
 
 // ciEachHeadGitHub is GitHub's listing of check runs, keyed by repository and commit, with the
 // count of the requests for each, and a hold that keeps the reads of one key waiting until their
-// caller gives up (ciHeldRead).
+// caller gives up (ciHeldRead). record is the listener's CI record the server reads
+// (resultsGitHubOfHeads), which deliver writes, nil where the server reads none.
 type ciEachHeadGitHub struct {
-	mu    sync.Mutex
-	runs  map[string][]map[string]any
-	asked map[string]int
-	held  map[string]*ciHeldRead
+	mu     sync.Mutex
+	runs   map[string][]map[string]any
+	asked  map[string]int
+	held   map[string]*ciHeldRead
+	record *ciRecordRig
 }
 
 func newCIEachHeadGitHub() *ciEachHeadGitHub {
@@ -88,6 +91,28 @@ func (g *ciEachHeadGitHub) set(repo, sha string, runs ...map[string]any) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.runs[ciEachHeadKey(repo, sha)] = runs
+}
+
+// deliver writes the runs GitHub lists for sha in repo into the listener's record of repo's pull
+// request number at sha, as GitHub's check_run and workflow_run webhooks do (deliverCIRuns), each
+// GitHub Actions suite as a pull request's run of ciDefaultWorkflow.
+func (g *ciEachHeadGitHub) deliver(t *testing.T, repo string, number int, sha string) {
+	t.Helper()
+	g.mu.Lock()
+	runs := g.runs[ciEachHeadKey(repo, sha)]
+	g.mu.Unlock()
+	deliverCIRuns(t, g.record, repo, number, sha, runs)
+}
+
+// resultsGitHubOfHeads is resultsGitHubServed over repos whose check runs github lists, reading the
+// listener's CI record github.record, which it makes.
+func resultsGitHubOfHeads(t *testing.T, repos map[string]bool, github *ciEachHeadGitHub) (http.Handler, *store.Store, *server) {
+	t.Helper()
+	github.record = newCIRecordRig(t)
+	options := resultsGitHubOptions(t, repos, nil, "main", func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	options.ciRecords = github.record.reader
+	handler, database, _, served := newRegisteredTestServer(t, options)
+	return handler, database, served
 }
 
 // hold keeps every read of sha in repo waiting until its caller gives up, or until t ends, and
@@ -194,15 +219,16 @@ func TestACheckCIProvesDerivesAResultAtEachOpenHead(t *testing.T) {
 	// Not parallel: it writes the package variable githubapp.RequestTimeout, which every results
 	// read of the test binary reads.
 	github := newCIEachHeadGitHub()
-	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	handler, database, served := resultsGitHubOfHeads(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, github)
 	issue := issueInRepository(t, handler, "RESEH", "acme/widgets", "A check CI proves at each head")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
 	writeHead(t, database, "acme/widgets", 70, ciEachHeadH1, "open", issue.Key)
 	writeHead(t, database, "acme/widgets", 71, ciEachHeadH2, "open", issue.Key)
 
 	github.set("acme/widgets", ciEachHeadH1, completedRun(51, "go-checks", "success"))
+	github.deliver(t, "acme/widgets", 70, ciEachHeadH1)
 	github.set("acme/widgets", ciEachHeadH2, completedRun(52, "go-checks", "success"))
+	github.deliver(t, "acme/widgets", 71, ciEachHeadH2)
 	subjects := ciEachHeadRead(t, handler, issue.Key)
 	ciEachHeadWants(t, "a success at H1", subjects, ciEachHeadH1, "yes", "")
 	ciEachHeadWants(t, "a success at H2", subjects, ciEachHeadH2, "yes", "")
@@ -211,14 +237,17 @@ func TestACheckCIProvesDerivesAResultAtEachOpenHead(t *testing.T) {
 	}
 
 	github.set("acme/widgets", ciEachHeadH1, completedRun(53, "go-checks", "failure"))
+	github.deliver(t, "acme/widgets", 70, ciEachHeadH1)
 	ciEachHeadWants(t, "a failure at H1", ciEachHeadRead(t, handler, issue.Key), ciEachHeadH1, "no", "fail")
 
 	github.set("acme/widgets", ciEachHeadH2, completedRun(54, "go-checks", "failure"), completedRun(55, "go-checks", "success"))
+	github.deliver(t, "acme/widgets", 71, ciEachHeadH2)
 	ciEachHeadWants(t, "the newer run's success at H2", ciEachHeadRead(t, handler, issue.Key), ciEachHeadH2, "yes", "")
 
 	t.Run("each head in its own repository", func(t *testing.T) {
 		writeHead(t, database, "acme/infra", 9, ciEachHeadH3, "open", issue.Key)
 		github.set("acme/infra", ciEachHeadH3, completedRun(56, "go-checks", "success"))
+		github.deliver(t, "acme/infra", 9, ciEachHeadH3)
 		ciEachHeadWants(t, "a success at H3 in acme/infra", ciEachHeadRead(t, handler, issue.Key), ciEachHeadH3, "yes", "")
 		if infra, widgets := github.requests("acme/infra", ciEachHeadH3), github.requests("acme/widgets", ciEachHeadH3); infra != 1 || widgets != 0 {
 			t.Fatalf("H3 was read %d times in acme/infra and %d in acme/widgets, want once in its own repository alone", infra, widgets)
