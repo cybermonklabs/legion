@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -27,7 +28,8 @@ type GateReader struct {
 	contentsMu sync.Mutex
 	contents   map[string]gateContentsToken
 	// faults, which only a test sets, holds the error a step of resultsOfChecks' ordinary read
-	// fails with, by the step's name, as if the step itself had failed
+	// fails with, by the step's name: the read itself and the attributed heads answer it in place of
+	// their own answer, and the comparison and the resolve answer their own error joined with it
 	// (TestTheGateAnswersEachFailedStepOfItsOrdinaryReadWithTheHeadsAlone).
 	faults map[string]error
 }
@@ -102,12 +104,12 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		if err != nil {
 			return mergebot.IssueResults{}, err
 		}
-		if reader == nil || g.faults["comparison"] != nil {
-			return mergebot.IssueResults{}, fmt.Errorf("read the checks of %s: the ordinary read answered no comparison", issueKey)
+		if planted := g.faults["comparison"]; reader == nil || planted != nil {
+			return mergebot.IssueResults{}, errors.Join(fmt.Errorf("read the checks of %s: the ordinary read answered no comparison", issueKey), planted)
 		}
 		resolved, answered := reader.repositoryOf(ctx, issueKey)
-		if !answered || g.faults["resolve"] != nil {
-			return mergebot.IssueResults{}, fmt.Errorf("read the repository of %s: the resolve did not answer", issueKey)
+		if planted := g.faults["resolve"]; !answered || planted != nil {
+			return mergebot.IssueResults{}, errors.Join(fmt.Errorf("read the repository of %s: the resolve did not answer", issueKey), planted)
 		}
 		heads, err := reader.attributedHeads(ctx, issueKey)
 		if err == nil {
