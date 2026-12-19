@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"slices"
@@ -25,10 +24,12 @@ import (
 )
 
 // armsTrace records each statement the server's pool starts and the backend it starts on, in
-// order (testServerOptions.tracer).
+// order (testServerOptions.tracer), and hands each, before pgx sends it, to the function a test
+// set (atStart).
 type armsTrace struct {
-	mu   sync.Mutex
-	sent []armsTraced
+	mu    sync.Mutex
+	sent  []armsTraced
+	start func(conn *pgx.Conn, sql string)
 }
 
 // armsTraced is one statement armsTrace recorded.
@@ -40,8 +41,20 @@ type armsTraced struct {
 func (r *armsTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	r.mu.Lock()
 	r.sent = append(r.sent, armsTraced{pid: conn.PgConn().PID(), sql: data.SQL})
+	start := r.start
 	r.mu.Unlock()
+	if start != nil {
+		start(conn, data.SQL)
+	}
 	return ctx
+}
+
+// atStart sets the function each statement is handed before pgx sends it, on the goroutine that
+// sends it.
+func (r *armsTrace) atStart(start func(conn *pgx.Conn, sql string)) {
+	r.mu.Lock()
+	r.start = start
+	r.mu.Unlock()
 }
 
 func (r *armsTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
@@ -433,15 +446,23 @@ func TestASearchWhoseExportFailsRunsTheOneStatement(t *testing.T) {
 // armsHeldMarker names the statement the cancellation test holds its arms on.
 const armsHeldMarker = "parallel arms held by the test"
 
-// A search that ends while its arms run cancels them: once it has returned, its client gone, the
-// backend that ran the arms' statement stops running it. The arms are held on pg_sleep in their
-// opening statement (beforeMeaningArmsOpen), which the test reads running in pg_stat_activity
-// before it cancels the search, so the probe can see them. pgx closes the arms' connection, and
-// Postgres ends the statement once it finds it closed, within client_connection_check_interval.
+// armsStopWithin is how soon after a search returns the backend of its cancelled arms must have
+// stopped: five times client_connection_check_interval, within which Postgres finds the
+// connection pgx closed, and well inside the 15 s the arms' statement_timeout would give them.
+const armsStopWithin = 5 * searchClientConnectionCheckInterval
+
+// A search that ends while its arms run cancels them, though its client is still there: within
+// armsStopWithin of its return, the backend that ran the arms' statement stops running it. The
+// arms are held on pg_sleep in their opening statement (beforeMeaningArmsOpen), and the search's
+// keyword read is held at its start (armsTrace.atStart) until the test reads the arms running in
+// pg_stat_activity, so the probe can see them; the test then terminates the meaning transaction's
+// backend, so the keyword read fails and the search ends with an error while the request's context
+// stands. pgx closes the arms' connection, and Postgres ends their statement once it finds it
+// closed, within client_connection_check_interval.
 //
 // The control is the same search on a server that leaves its arms running (server.keepMeaningArms):
-// once the search has returned, the backend still runs the arms' statement, so a row that reads it
-// stopped reads the cancel.
+// armsStopWithin after the search has returned, the backend still runs the arms' statement, so a
+// row that reads it stopped reads the cancel and not the bound the arms run under.
 func TestASearchThatEndsCancelsItsArms(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -455,6 +476,12 @@ func TestASearchThatEndsCancelsItsArms(t *testing.T) {
 			t.Parallel()
 			w := newArmsWorld(t, "PCAN", testServerOptions{}, NewMeaningVectorResidency())
 			target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PCAN"}})
+			running := func() (uint32, bool) {
+				var pid uint32
+				err := w.database.Pool.QueryRow(context.Background(), `select pid from pg_stat_activity
+					where state = 'active' and pid <> pg_backend_pid() and query like '%' || $1 || '%' limit 1`, armsHeldMarker).Scan(&pid)
+				return pid, err == nil
+			}
 			held := make(chan struct{})
 			var once sync.Once
 			w.served.keepMeaningArms = row.keep
@@ -462,32 +489,51 @@ func TestASearchThatEndsCancelsItsArms(t *testing.T) {
 				once.Do(func() { close(held) })
 				return open + "; select pg_sleep(60) /* " + armsHeldMarker + " */"
 			}
+			var arms uint32
+			var terminated error
+			var read sync.Once
+			w.trace.atStart(func(conn *pgx.Conn, sql string) {
+				if !strings.Contains(sql, "to_bm25query") {
+					return
+				}
+				read.Do(func() {
+					<-held
+					for range 6000 {
+						if pid, holds := running(); holds {
+							arms = pid
+							break
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
+					_, terminated = w.database.Pool.Exec(context.Background(), `select pg_terminate_backend($1, 5000)`, conn.PgConn().PID())
+				})
+			})
 			w.warmPool(t)
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			answered := make(chan *httptest.ResponseRecorder, 1)
-			go func() { answered <- serveSearch(w.handler, searchAs(target, "alice", "").WithContext(ctx)) }()
-			testwait.Receive(t, "the arms to hold their connection", held)
-			running := func() (uint32, bool) {
-				var pid uint32
-				err := w.database.Pool.QueryRow(context.Background(), `select pid from pg_stat_activity
-					where state = 'active' and pid <> pg_backend_pid() and query like '%' || $1 || '%' limit 1`, armsHeldMarker).Scan(&pid)
-				return pid, err == nil
+			response := serveSearch(w.handler, searchAs(target, "alice", ""))
+			if arms == 0 || terminated != nil {
+				t.Fatalf("the arms ran on backend %d before the keyword read, and terminating the meaning transaction's backend answered %v", arms, terminated)
 			}
-			pid := testwait.Until(t, "the arms' backend to run the held statement", running)
-			cancel()
-			testwait.Receive(t, "the cancelled search to return", answered)
+			if response.Code == http.StatusOK {
+				t.Fatalf("with its meaning transaction's backend terminated the search answered 200 %s", response.Body.String())
+			}
 			if row.keep {
-				defer seedExec(t, w.database, "end the arms left running", `select pg_terminate_backend($1)`, pid)
-				if still, held := running(); !held || still != pid {
-					t.Errorf("control: once the search returned, with nothing to cancel its arms, backend %d runs them %t, want it still running them", pid, held)
+				defer seedExec(t, w.database, "end the arms left running", `select pg_terminate_backend($1)`, arms)
+				testwait.Span(t, armsStopWithin, "an absence: a backend left running shows nothing to wait on, and one the closed connection ends ends within client_connection_check_interval, so the control reads it past armsStopWithin")
+				if still, holds := running(); !holds || still != arms {
+					t.Errorf("control: %s after the search answered %d, with nothing to cancel its arms, backend %d runs them %t, want it still running them",
+						armsStopWithin, response.Code, arms, holds)
 				}
 				return
 			}
-			testwait.Until(t, "the cancelled arms' backend to stop running their statement", func() (string, bool) {
-				still, held := running()
-				return fmt.Sprintf("backend %d runs the arms' statement: %t", still, held), !held
-			})
+			for stop := time.Now().Add(armsStopWithin); ; time.Sleep(10 * time.Millisecond) {
+				still, holds := running()
+				if !holds {
+					break
+				}
+				if time.Now().After(stop) {
+					t.Fatalf("%s after the search answered %d, backend %d still runs the arms' statement it should have cancelled", armsStopWithin, response.Code, still)
+				}
+			}
 		})
 	}
 }
