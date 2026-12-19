@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
 )
@@ -23,6 +24,11 @@ func CountedArgumentBytesForTest(arg any) int {
 // keeps its own Deadline, and a Store Open returns keeps the zero value, production's. The field
 // has no lock, so the caller sets it before s runs anything that reads it.
 func (s *Store) SetLockingDeadlineForTest(d clock.Deadline) { s.locking.Deadline = d }
+
+// SetLockingRetryBudgetForTest changes only s's migration retry budget, keeping production's
+// lock_timeout and lock watch. The caller sets it before any concurrent migration runner use,
+// as with SetLockingDeadlineForTest.
+func (s *Store) SetLockingRetryBudgetForTest(budget time.Duration) { s.locking.RetryBudget = budget }
 
 // HistoryFillWriteForTest is the write statement of entity's history fill, which each range of
 // FillHistory runs over the events whose id is between its $1 and $2. A test in another package

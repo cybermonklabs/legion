@@ -45,7 +45,6 @@ var shadows = [...]shadow{
 	{Table: "issue_components", Definition: issueComponentsShadow, Payload: issueComponentsPayloadShadow},
 	{Table: "priority_tuples", Definition: priorityTuplesShadow},
 	{Table: "projects", Definition: projectsShadow, Payload: projectsPayloadShadow},
-	{Table: "project_rank_orders", Definition: projectRankOrdersShadow},
 	{Table: "asks", Definition: asksShadow, Payload: asksPayloadShadow},
 	{Table: "ask_followers", Definition: askFollowersShadow, Payload: askFollowersPayloadShadow},
 	{Table: "comments", Definition: commentsShadow, Payload: commentsPayloadShadow},

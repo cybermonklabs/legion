@@ -33,19 +33,20 @@ import (
 //
 // Through the issue PATCH route, with the window's reconcile running as the server runs it (a
 // complete pass at its start, then a refresh on each wake of delivery.MergeWindowRefreshChannel)
-// and no GitHub event after the link: S (#401) names a P1 issue in its title and holds T (#402,
-// P2), whose change conflicts with S's. A P3 issue then links S. The link wakes the refresh of
-// the repository, which reads S, and S alone, once, with an installation token. While that read
-// is held, S's row keeps its P1 issue, which the results and the timeline read, and the window,
-// which the read is owed to, takes S's rank as not read: it posts no new success on the issue the
-// row held before the link, and each head S's rank decides is Not judged. Once the read
-// answers, S's row names the P3 issue and the evaluator posts S held by T and T free. The
+// and no GitHub event after the link: S (#401) names the highest of three issues on the board in
+// its title and holds T (#402, of the middle one), whose change conflicts with S's. The lowest
+// issue then links S. The link wakes the refresh of the repository, which reads S, and S alone,
+// once, with an installation token. While that read is held, S's row keeps its highest issue,
+// which the results and the timeline read, and the window, which the read is owed to, takes S's
+// rank as not read: it posts no new success on the issue the row held before the link, and each
+// head S's rank decides is Not judged. Once the read answers, S's row names the lowest issue and
+// the evaluator posts S held by T and T free. The
 // repository's last complete read stays the one the loop made at its start, so no periodic pass
 // made the read.
 //
 // Negative control: a link that only leaves the row unread
 // wakes nothing and is read by nothing until the delivery reconcile's next pass, which this test
-// does not run: no read of #401 begins, the row still names the P1 issue, unread, and the wait
+// does not run: no read of #401 begins, the row still names the highest issue, unread, and the wait
 // fails naming both. A window that takes the row's issue as read while its link's read is owed
 // posts nothing while the read is held, and the step that wants the two Not judged heads fails.
 func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) {
@@ -58,16 +59,18 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 		t.Fatalf("create project WIN: status=%d body=%s", response.Code, response.Body.String())
 	}
 	setDefaultRepository(t, handler, "WIN", mergewindowtest.Repo)
-	issue := func(title string, priority int) string {
+	// A new issue takes the last place of its project's board, so the board order is the order
+	// of these creates.
+	issue := func(title string) string {
 		t.Helper()
 		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-			map[string]any{"project": "WIN", "title": title, "priority": priority, "force": true}, "alice")
+			map[string]any{"project": "WIN", "title": title, "force": true}, "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("create %q: status=%d body=%s", title, response.Code, response.Body.String())
 		}
 		return decodeBody[model.Issue](t, response).Key
 	}
-	low, high, other := issue("S's first issue", 3), issue("S's second issue", 1), issue("T's work", 2)
+	high, other, low := issue("S's second issue"), issue("T's work"), issue("S's first issue")
 
 	base := h.Origin.SHA("main")
 	s := h.Commit(base, "s edits s", map[string]string{"s.txt": "s\n"})
