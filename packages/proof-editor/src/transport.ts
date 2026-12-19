@@ -230,7 +230,7 @@ export function createDocumentConnection({
         series?.closed();
       });
       this.addEventListener("close", (event) => {
-        series?.closed();
+        series?.socketClosed();
         if (isUpdateRefusedClose(event)) {
           // The websocket's own close listener runs before the provider's onClose and may open
           // its retry synchronously. Stop it before it can send this document a second time.

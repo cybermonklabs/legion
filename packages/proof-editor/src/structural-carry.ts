@@ -224,7 +224,10 @@ class Carry {
       if (input !== undefined) inputs.push(input);
       if (record !== undefined) pending.push(record);
     }
-    inputs.push(...this.units.pasteInputs());
+    const pasted = this.units.pasteInputs(
+      new Set(inputs.map(({ targetBlockId }) => targetBlockId))
+    );
+    inputs.push(...pasted.inputs);
     // Each unit is aligned on its own, or takes the fallback on its own: the other units of the
     // transaction align as ever, and every unit's matches count as evidence, which the
     // explanation of each unit's logged deletes then reads.
@@ -239,7 +242,7 @@ class Carry {
       fallbacks: aligned.flatMap(({ fallback }) => (fallback === undefined ? [] : [fallback])),
       moves: aligned.flatMap(({ moves }) => moves),
       pending,
-      taken: pastes.map(({ record }) => record.unitBlockId),
+      taken: [...pastes.map(({ record }) => record.unitBlockId), ...pasted.superseded],
       units: aligned.flatMap((unit) => {
         const runs = this.lostRuns(unit);
         const { target, targetBlockId } = unit;

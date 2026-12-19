@@ -194,10 +194,10 @@ export function seriesView(
 
 /**
  * `transaction` as the planner reads it. Where it applies a message of a reconnect's state answer
- * and deletes an element, visible before the series, whose live twin a message of the series
- * wrote a block id on, it reads as the whole answer in one frame would (`seriesView`), so the copy
- * an earlier message brought reads as added by it, and its writer as the replacer. Every other
- * transaction reads as it is.
+ * and the series so far deletes an element, visible before the series, whose live twin a message
+ * of the series wrote a block id on, it reads as the whole answer in one frame would
+ * (`seriesView`), so a copy or a delete an earlier message brought reads as its own, and the
+ * copy's writer as the replacer. Every other transaction reads as it is.
  */
 export function answerReading(
   transaction: Y.Transaction,

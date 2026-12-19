@@ -454,14 +454,25 @@ export class ReplacedUnits {
    * What the alignments of the pending records this transaction's paste takes read: it gives a
    * live list item or row the record's container id together with a textblock inside it the
    * unit's id. A lone paragraph with the unit's id, or one inside a container of another id, takes
-   * none. Each is aligned against the textblock as a replaced unit is against its twin.
+   * none. Each is aligned against the textblock as a replaced unit is against its twin. A record
+   * whose unit the transaction also replaces with its twin (`replaced`) gives no alignment, and
+   * the replacement takes it (`superseded`): a message of a reconnect's answer reads an earlier
+   * message's cut with the series, so its replacement already carries what the record holds.
    */
-  pasteInputs(): AlignmentInput[] {
+  pasteInputs(replaced: ReadonlySet<string>): {
+    readonly inputs: AlignmentInput[];
+    readonly superseded: string[];
+  } {
     const inputs: AlignmentInput[] = [];
-    if (this.pending.size === 0) return inputs;
+    const superseded: string[] = [];
+    if (this.pending.size === 0) return { inputs, superseded };
     const written = this.writtenElements();
     for (const [unitBlockId, element] of written) {
       const record = this.pending.record(unitBlockId);
+      if (record !== undefined && replaced.has(unitBlockId)) {
+        superseded.push(unitBlockId);
+        continue;
+      }
       const container = record === undefined ? undefined : written.get(record.containerBlockId);
       if (record === undefined || container === undefined || !isCarryContainer(container)) {
         continue;
@@ -491,7 +502,7 @@ export class ReplacedUnits {
       const logged = this.log.characters(unitBlockId);
       inputs.push(this.input(undefined, record, unitBlockId, tokens, target, logged, record.order));
     }
-    return inputs;
+    return { inputs, superseded };
   }
 
   /**

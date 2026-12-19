@@ -341,8 +341,9 @@ export class StructuralCarry {
    * frame, as the plan reads it: it holds back the record of each message of the series
    * (`AnswerSeries.holdsRecord`) until the plan reads one with the series (`reading`), the last
    * part comes, or the series ends (`seriesEnded`), and then records them once, as the series so
-   * far (`seriesView`). The series' later messages, and the page's own transactions at any time,
-   * record as they come.
+   * far (`seriesView`). A socket's close that keeps the series' set for the next connection's
+   * series is no end here: the log holds on until that series reads or ends. The series' later
+   * messages, and the page's own transactions at any time, record as they come.
    */
   private record(
     transaction: Y.Transaction,
@@ -369,8 +370,12 @@ export class StructuralCarry {
     this.log.record(transaction, excluded, this.unwrittenDeletes());
   }
 
-  /** Records what the log held back of a series that ended before it recorded it once. */
-  private readonly seriesEnded = (): void => {
+  /**
+   * Records what the log held back of a series that ended before it recorded it once, unless the
+   * next series begins with what it recorded (`kept`), which then holds it.
+   */
+  private readonly seriesEnded = (kept: boolean): void => {
+    if (kept) return;
     const held = this.held;
     this.held = undefined;
     this.seriesRecorded = false;

@@ -71,6 +71,7 @@ import {
   type Refusal,
   resetCarryWork,
 } from "../src/structural-carry-types";
+import { ReplacedUnits } from "../src/structural-carry-units";
 import {
   runTableAction,
   run as runTableTransaction,
@@ -240,15 +241,29 @@ type Answer =
 
 type Struct = Y.Item | Y.GC | Y.Skip;
 
+/** The bytes ygo cuts a state answer's messages to: its 64 KiB frame (`stateFrameBytes`). */
+const ANSWER_MESSAGE_BYTES = 64 * 1024;
+/** What ygo's splitter counts for a message's two counts, and for one count inside it. */
+const SPLIT_HEADER_BYTES = 10;
+const SPLIT_COUNT_BYTES = 5;
+
+type Range = { clock: number; len: number };
+
 /**
- * The state answer `state`, which `server` encoded for a page, cut as ygo cuts one that fits its
- * 64 KiB message (`crdt.SplitStateAsUpdateV1`, `sync.EncodeSyncStep2Split`), as each answer here
- * does: where the server holds a struct the page lacks, an Update with every such struct and the
- * deletes of their clients up to the server's clock of each; then the SyncStep2 that ends the
- * series, with the structs the server parks and every delete left, those of each client with no
- * struct in the first and those past a client's structs.
+ * The state answer `state`, which `server` encoded for `page`, cut as ygo cuts it
+ * (`crdt.SplitStateAsUpdateV1`, `sync.EncodeSyncStep2Split`) into Updates of at most `maxBytes`,
+ * then the SyncStep2 that ends the series. The structs the server holds go out client by client,
+ * highest first, in passes, each struct once the page holds what it names, a text cut where it
+ * does not fit; a client's deletes ride with its structs, up to the clock they reach. The
+ * SyncStep2 carries the structs the server parks, any no pass could place, and every delete
+ * left, which no answer here fills a message with.
  */
-function cutAsYgo(server: Y.Doc, state: Uint8Array): Uint8Array[] {
+function cutAsYgo(
+  server: Y.Doc,
+  state: Uint8Array,
+  page: Y.Doc,
+  maxBytes = ANSWER_MESSAGE_BYTES
+): Uint8Array[] {
   const { structs, ds } = Y.decodeUpdate(state);
   const held = new Map<number, Struct[]>();
   const parked = new Map<number, Struct[]>();
@@ -259,21 +274,124 @@ function cutAsYgo(server: Y.Doc, state: Uint8Array): Uint8Array[] {
     if (group !== undefined) group.push(struct);
     else if (!(struct instanceof Y.Skip)) into.set(client, [struct]);
   }
-  const withStructs = new Map<number, { clock: number; len: number }[]>();
-  const left = new Map<number, { clock: number; len: number }[]>();
-  const add = (into: typeof left, client: number, clock: number, len: number) => {
-    if (len > 0) into.set(client, [...(into.get(client) ?? []), { clock, len }]);
+  const left = new Map([...ds.clients].map(([client, ranges]) => [client, [...ranges]]));
+  const messages: Uint8Array[] = [];
+  let groups = new Map<number, Struct[]>();
+  let deletes = new Map<number, Range[]>();
+  let bytes = SPLIT_HEADER_BYTES;
+  const flush = () => {
+    if (groups.size === 0 && deletes.size === 0) return;
+    messages.push(encodeUpdate(groups, deletes));
+    groups = new Map();
+    deletes = new Map();
+    bytes = SPLIT_HEADER_BYTES;
   };
-  for (const [client, ranges] of ds.clients) {
-    const end = held.has(client) ? Y.getState(server.store, client) : 0;
-    for (const { clock, len } of ranges) {
-      add(withStructs, client, clock, Math.min(clock + len, end) - clock);
-      const from = Math.max(clock, end);
-      add(left, client, from, clock + len - from);
+  const holds = new Map<number, number>();
+  const holding = (client: number) => holds.get(client) ?? Y.getState(page.store, client);
+  const ready = (struct: Struct) =>
+    !(struct instanceof Y.Item) ||
+    [struct.origin, struct.rightOrigin, struct.parent].every(
+      (id) =>
+        !(id instanceof Y.ID) || id.client === struct.id.client || id.clock < holding(id.client)
+    );
+  const cost = (struct: Struct) => {
+    const encoder = new Y.UpdateEncoderV1();
+    struct.write(encoder, 0);
+    const { client, clock } = struct.id;
+    const header = groups.has(client)
+      ? 0
+      : SPLIT_COUNT_BYTES + varUintLength(client) + varUintLength(clock);
+    return encoder.toUint8Array().length + header;
+  };
+  const takeDeletes = (client: number) => {
+    const ranges = left.get(client) ?? [];
+    while (ranges.length > 0 && ranges[0].clock < holding(client)) {
+      const { clock, len } = ranges[0];
+      const taken = Math.min(clock + len, holding(client)) - clock;
+      const header = deletes.has(client) ? 0 : SPLIT_COUNT_BYTES + varUintLength(client);
+      const size = header + varUintLength(clock) + varUintLength(taken);
+      if (bytes + size > maxBytes && (groups.size > 0 || deletes.size > 0)) break;
+      bytes += size;
+      deletes.set(client, [...(deletes.get(client) ?? []), { clock, len: taken }]);
+      if (taken < len) ranges[0] = { clock: clock + taken, len: len - taken };
+      else ranges.shift();
+    }
+  };
+  const place = (struct: Struct) => {
+    for (let rest: Struct | undefined = struct; rest !== undefined; ) {
+      let piece = rest;
+      rest = undefined;
+      if (bytes + cost(piece) > maxBytes) {
+        flush();
+        if (bytes + cost(piece) > maxBytes && piece instanceof Y.Item) {
+          [piece, rest] = cutText(piece, (part) => bytes + cost(part) <= maxBytes);
+        }
+      }
+      const { client, clock } = piece.id;
+      bytes += cost(piece);
+      groups.set(client, [...(groups.get(client) ?? []), piece]);
+      holds.set(client, clock + piece.length);
+      takeDeletes(client);
+    }
+  };
+  const queues = [...held].sort(([a], [b]) => b - a).map(([, group]) => group);
+  for (let placed = true; placed; ) {
+    placed = false;
+    for (const queue of queues) {
+      while (queue.length > 0 && ready(queue[0])) {
+        place(queue.shift() as Struct);
+        placed = true;
+      }
     }
   }
-  const last = encodeUpdate(parked, left);
-  return held.size === 0 ? [last] : [encodeUpdate(held, withStructs), last];
+  flush();
+  for (const queue of queues) {
+    const [first] = queue;
+    if (first !== undefined)
+      parked.set(first.id.client, [...queue, ...(parked.get(first.id.client) ?? [])]);
+  }
+  messages.push(encodeUpdate(parked, new Map([...left].filter(([, ranges]) => ranges.length > 0))));
+  return messages;
+}
+
+/**
+ * `item`, a text, cut at the most characters for which `fits` holds, at least one, and never
+ * inside a surrogate pair: the first part, and the rest, which names the first as its origin.
+ */
+function cutText(item: Y.Item, fits: (part: Y.Item) => boolean): [Y.Item, Y.Item | undefined] {
+  const { content } = item;
+  if (!(content instanceof Y.ContentString)) return [item, undefined];
+  const { client, clock } = item.id;
+  const part = (from: number, to: number) =>
+    new Y.Item(
+      Y.createID(client, clock + from),
+      null,
+      from === 0 ? item.origin : Y.createID(client, clock + from - 1),
+      null,
+      item.rightOrigin,
+      item.parent,
+      item.parentSub,
+      new Y.ContentString(content.str.slice(from, to))
+    );
+  let low = 1;
+  let high = content.str.length;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (fits(part(0, middle))) low = middle;
+    else high = middle - 1;
+  }
+  const code = content.str.charCodeAt(low - 1);
+  if (low > 1 && low < content.str.length && code >= 0xd800 && code <= 0xdbff) low -= 1;
+  return low === content.str.length
+    ? [item, undefined]
+    : [part(0, low), part(low, content.str.length)];
+}
+
+/** How many bytes a VarUint of `value` takes. */
+function varUintLength(value: number): number {
+  let length = 1;
+  for (let rest = value; rest > 0x7f; rest = Math.floor(rest / 0x80)) length += 1;
+  return length;
 }
 
 /** A V1 update of `groups`' structs, each client's from its first, and of `deletes`. */
@@ -448,14 +566,15 @@ async function withRoom(
           carol,
           disconnect(page) {
             page.online = false;
-            page.series.closed();
+            page.series.socketClosed();
           },
           pages,
           reconnect(page, answer = "as ygo cuts it", between) {
             page.online = true;
             take(page.doc);
             const state = Y.encodeStateAsUpdate(server, Y.encodeStateVector(page.doc));
-            const messages = answer === "in one frame" ? [state] : cutAsYgo(server, state);
+            const messages =
+              answer === "in one frame" ? [state] : cutAsYgo(server, state, page.doc);
             const handed =
               answer === "as ygo cuts it, its SyncStep2 held back"
                 ? messages.length - 1
@@ -3103,6 +3222,23 @@ async function withoutTheSeries(run: () => Promise<void>): Promise<void> {
 }
 
 /**
+ * Runs `run` with what a series recorded dropped at its socket's close, a control: the next
+ * connection's series begins with nothing, as before a series kept its set.
+ */
+async function withoutTheKeptSet(run: () => Promise<void>): Promise<void> {
+  const drop = spyOn(AnswerSeries.prototype, "socketClosed").mockImplementation(function (
+    this: AnswerSeries
+  ) {
+    this.closed();
+  });
+  try {
+    await run();
+  } finally {
+    drop.mockRestore();
+  }
+}
+
+/**
  * The carry plans of every page while `run` runs, in order: each that carries, deletes or keeps
  * a record, as JSON without the live element it names.
  */
@@ -3234,15 +3370,20 @@ describe("a reconnect's state answer, which ygo cuts into messages, brings Alice
       const cut = await plansOf(() => play(initial, between, kept));
       expect(cut).toEqual(await plansOf(() => play(initial, reconnecting("in one frame"), kept)));
     });
-    test(`${steps}; Bob reconnects, and his socket drops after the answer's first message, which brings Alice's copy; he reconnects, and the next connection's answer brings the delete alone, read as today, since the series ended with its socket: ${alone[2]}, planned as with each message read alone`, async () => {
+    const dropping = async (room: Room) => {
+      room.reconnect(room.bob, "as ygo cuts it, the socket dropping after one");
+      await room.settle();
+      room.reconnect(room.bob);
+      await room.settle();
+    };
+    test(`${steps}; Bob reconnects, and his socket drops after the answer's first message, which brings Alice's copy; he reconnects, and the next connection's answer brings the delete alone, read with what the series kept at its socket's close: ${kept[2]}, planned as from the answer in one frame`, async () => {
       const initial = seed();
-      const dropping = async (room: Room) => {
-        room.reconnect(room.bob, "as ygo cuts it, the socket dropping after one");
-        await room.settle();
-        room.reconnect(room.bob);
-        await room.settle();
-      };
-      const read = await plansOf(() => play(initial, dropping, alone));
+      const read = await plansOf(() => play(initial, dropping, kept));
+      expect(read).toEqual(await plansOf(() => play(initial, reconnecting("in one frame"), kept)));
+    });
+    test(`${steps}; Bob reconnects, and his socket drops after the answer's first message, which brings Alice's copy; he reconnects, and the next connection's answer brings the delete alone, with what the series recorded dropped at its socket's close (a control): ${alone[2]}, planned as with each message read alone`, async () => {
+      const initial = seed();
+      const read = await plansOf(() => withoutTheKeptSet(() => play(initial, dropping, alone)));
       expect(read).toEqual(
         await plansOf(() => withoutTheSeries(() => play(initial, dropping, alone)))
       );
@@ -3336,6 +3477,137 @@ describe("a reconnect's state answer, which ygo cuts into messages, brings Alice
   });
   test("in xdy Alice types z after x, which every page gets; while Bob is offline, he deletes d, and Alice deletes her z and Tabs; Bob reconnects, the answer as ygo cuts it, and its SyncStep2 never comes; his log records each message as it comes (a control): his d stands after x from the first message", async () => {
     expect(await neighbourOfD(false)).toEqual([[["d", "x"]], [["d", "x"]]]);
+  });
+
+  // Carol's item is her own, and her client is the highest, so ygo's cut takes her structs first
+  // and her deletes of the item with the first of them, her q; her paste after it does not fit
+  // that message, so the delete goes out before every message of Alice's copy. The item's block
+  // ids are fixed and the clock starts at one moment, so two plays plan alike.
+  const PASTE = "p".repeat(70_000);
+  const CUT_OPTIONS = {
+    author: SEED_AUTHOR,
+    carol: true,
+    clients: { alice: 2, bob: 3, carol: 4 },
+    relay: "room" as const,
+  };
+  /**
+   * The plans of every page, as `plansOf` reads them, once Bob reconnects with `answer`; what every
+   * page and the server then read of the unit; and of the answer as ygo cuts it, how many
+   * messages it has and which deletes Carol's item and which brings Alice's copy.
+   */
+  const pastedBeforeTheTab = async (answer: Answer) => {
+    const read = { order: [] as number[], looks: [] as string[][], plans: [] as string[] };
+    read.plans = await plansOf(() =>
+      withRoom("- first\n- last\n", CUT_OPTIONS, async (room) => {
+        setSystemTime(new Date("2026-12-01T00:00:00Z"));
+        const { bob, carol } = room;
+        if (carol === undefined) throw new Error("the room has no Carol");
+        const { state } = carol.view;
+        const [item] = parse("- xdy\n").child(0).toJSON().content;
+        item.attrs.blockId = "carols-item";
+        item.content[0].attrs.blockId = "carols-text";
+        const at = 1 + state.doc.child(0).child(0).nodeSize;
+        carol.view.dispatch(state.tr.insert(at, state.schema.nodeFromJSON(item)));
+        room.sync();
+        await room.settle();
+        const unitId = textblockId(bob.view.state.doc, "xdy");
+        expect(unitId).toBe("carols-text");
+        const original = elementById(bob.doc, unitId)._item;
+        if (original === null) throw new Error("Bob's unit has no item");
+        expect(original.id.client).toBe(CUT_OPTIONS.clients.carol);
+        room.disconnect(bob);
+        deletesAt(bob.view, unitId, 1);
+        typesAs(bob.view, unitId, 2, "Q", "human:bob");
+        typesAs(carol.view, textblockId(carol.view.state.doc, "first"), 5, "q", "human:carol");
+        typesAs(carol.view, textblockId(carol.view.state.doc, "last"), 4, PASTE, "human:carol");
+        room.sync();
+        await room.settle();
+        alicePresses("Tab")(room, unitId);
+        room.sync();
+        await room.settle();
+        const messages = cutAsYgo(
+          room.server,
+          Y.encodeStateAsUpdate(room.server, Y.encodeStateVector(bob.doc)),
+          bob.doc
+        ).map((message) => Y.decodeUpdate(message));
+        read.order = [
+          messages.length,
+          messages.findIndex(({ ds }) => Y.isDeleted(ds, original.id)),
+          messages.findIndex(({ structs }) =>
+            structs.some(
+              (struct) =>
+                struct instanceof Y.Item &&
+                struct.parentSub === "blockId" &&
+                struct.content.getContent()[0] === unitId
+            )
+          ),
+        ];
+        room.reconnect(bob, answer);
+        await room.settle();
+        read.looks = [...room.pages.map((page) => page.doc), room.server].map((doc) =>
+          liveTokens(doc, unitId).map(({ look }) => describeLook(look))
+        );
+      })
+    );
+    return read;
+  };
+  /** Each plan, with how many pending records it keeps, how many it takes and how many units it carries. */
+  const counted = (plans: readonly string[]) =>
+    plans.map((plan) => {
+      const { pending, taken, units } = JSON.parse(plan) as CarryPlan;
+      return [pending.length, taken.length, units.length];
+    });
+  /** `plan` as it reads without the records it takes. */
+  const untaken = (plan: string | undefined) =>
+    plan === undefined ? undefined : JSON.stringify({ ...JSON.parse(plan), taken: [] });
+  const READ = Array.from({ length: 4 }, () => ["x", "y", "Q (by human:bob)"]);
+  const STEPS =
+    "in first and last, Carol writes the item xdy after first, which every page gets; while Bob is offline, he deletes d and types Q at its end, Carol types q in first and pastes 70,000 letters into last, and Alice Tabs; Bob reconnects, the answer, over 64 KiB, as ygo cuts it into four messages, the first deleting Carol's item and the third bringing Alice's copy";
+  test(`${STEPS}: Bob's page keeps the first's cut as a pending record, and reads the third with the series, which the replacement takes the record in, so it plans as from the answer in one frame: his d stays deleted and his Q stands once`, async () => {
+    const cut = await pastedBeforeTheTab("as ygo cuts it");
+    const one = await pastedBeforeTheTab("in one frame");
+    expect(cut.order).toEqual([4, 0, 2]);
+    expect(counted(cut.plans)).toEqual([
+      [1, 0, 0],
+      [0, 1, 1],
+    ]);
+    expect(one.plans).toHaveLength(1);
+    expect(untaken(cut.plans[1])).toBe(untaken(one.plans[0]));
+    expect([cut.looks, one.looks]).toEqual([READ, READ]);
+  });
+  test(`${STEPS}, each message read alone (a control): the third reads as the paste of the first's cut, and the record alone plans it as from the answer in one frame: his d stays deleted and his Q stands once`, async () => {
+    let alone = { order: [] as number[], looks: [] as string[][], plans: [] as string[] };
+    await withoutTheSeries(async () => {
+      alone = await pastedBeforeTheTab("as ygo cuts it");
+    });
+    const one = await pastedBeforeTheTab("in one frame");
+    expect(counted(alone.plans)).toEqual([
+      [1, 0, 0],
+      [0, 1, 1],
+    ]);
+    expect(untaken(alone.plans[1])).toBe(untaken(one.plans[0]));
+    expect(alone.looks).toEqual(READ);
+  });
+  test(`${STEPS}, with the third reading the series and still pasting the record (a control): both carry his Q, which stands twice`, async () => {
+    const pastes = ReplacedUnits.prototype.pasteInputs;
+    const both = spyOn(ReplacedUnits.prototype, "pasteInputs").mockImplementation(function (
+      this: ReplacedUnits
+    ) {
+      return pastes.call(this, new Set());
+    });
+    let cut = { order: [] as number[], looks: [] as string[][], plans: [] as string[] };
+    try {
+      cut = await pastedBeforeTheTab("as ygo cuts it");
+    } finally {
+      both.mockRestore();
+    }
+    expect(counted(cut.plans)).toEqual([
+      [1, 0, 0],
+      [0, 1, 2],
+    ]);
+    expect(cut.looks).toEqual(
+      Array.from({ length: 4 }, () => ["x", "y", "Q (by human:bob)", "Q (by human:bob)"])
+    );
   });
 });
 
