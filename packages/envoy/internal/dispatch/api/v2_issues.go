@@ -1125,7 +1125,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	read, reader, err := s.readIssueChecks(r.Context(), key, query.At, credential.ReadOnly, trees)
+	read, reader, _, err := s.readIssueChecks(r.Context(), key, query.At, credential.ReadOnly, nil, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -778,7 +778,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	body, _, err := s.readIssueChecks(r.Context(), issueKey, at, credential.ReadOnly, trees)
+	body, _, _, err := s.readIssueChecks(r.Context(), issueKey, at, credential.ReadOnly, nil, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -797,19 +797,22 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 // An issue with no Verification document answers no check and a nil reader. readOnly is whether
 // the caller's credential is read-only (model.Credential.ReadOnly), so the comparison writes
 // nothing it reads (comparisonReader.readOnly): a route's caller as its caller gate admitted it,
-// and false for the merge bot's read outside the routes (GateReader). trees is the request's own
-// reader of the checks' trees, nil for a caller that asked for none (checkBlocksIn); the caller
-// resolves it. At a cut it reads the checks of the Verification document's version then
-// (checkBlocksAtTheCut), reads nothing from GitHub, derives nothing and compares nothing, and
-// answers a nil reader (results_as_of.go).
-func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, trees *displayTreeReader) (issueCheckResults, *comparisonReader, error) {
+// and false for the merge bot's read outside the routes (GateReader). snapshot is the merge bot
+// gate's evidence of the pull request at at, from which the read answers each check CI proves and
+// lists no check run (deriveCIResults); nil for every other read, which lists them. The count it
+// answers is the number of heads the read selected for its checks CI proves, 0 where it has none.
+// trees is the request's own reader of the checks' trees, nil for a caller that asked for none
+// (checkBlocksIn); the caller resolves it. At a cut it reads the checks of the Verification
+// document's version then (checkBlocksAtTheCut), reads nothing from GitHub, derives nothing and
+// compares nothing, and answers a nil reader (results_as_of.go).
+func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, snapshot *ciSnapshotEvidence, trees *displayTreeReader) (issueCheckResults, *comparisonReader, int, error) {
 	artifact, held, err := s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
 	if err != nil {
-		return issueCheckResults{}, nil, err
+		return issueCheckResults{}, nil, 0, err
 	}
 	body := issueCheckResults{Checks: []displaymodel.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
 	if !held {
-		return body, nil, nil
+		return body, nil, 0, nil
 	}
 	_, atCut := asof.CutFrom(ctx)
 	var checks []displaymodel.CheckBlock
@@ -819,15 +822,15 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, readO
 		checks, err = s.checkBlocksOf(ctx, s.deps.Store.Pool, artifact, trees)
 	}
 	if err != nil {
-		return issueCheckResults{}, nil, err
+		return issueCheckResults{}, nil, 0, err
 	}
 	recorded, err := loadCheckResults(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {
-		return issueCheckResults{}, nil, err
+		return issueCheckResults{}, nil, 0, err
 	}
 	retracted, err := loadCheckResultRetractions(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {
-		return issueCheckResults{}, nil, err
+		return issueCheckResults{}, nil, 0, err
 	}
 	for index := range checks {
 		results := recorded[checks[index].BlockID]
@@ -845,20 +848,21 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, readO
 	// The reader shares one merge-time fill across the comparison and every CI head. A read at a
 	// cut reads nothing from GitHub and derives nothing.
 	var reader *comparisonReader
+	ciHeads := 0
 	if !atCut {
 		if s.deps.GitHub != nil {
 			if err := s.takeResultsRead(ctx); err != nil {
-				return issueCheckResults{}, nil, err
+				return issueCheckResults{}, nil, 0, err
 			}
 			defer func() { <-s.resultsReads }()
 		}
 		reader = newComparisonReader(ctx, s, at, readOnly)
 		reader.learn(ctx, checks)
-		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks)
+		headCI, heads, err := s.deriveCIResults(ctx, reader, issueKey, checks, snapshot)
 		if err != nil {
-			return issueCheckResults{}, nil, err
+			return issueCheckResults{}, nil, 0, err
 		}
-		reader.headCI = headCI
+		reader.headCI, ciHeads = headCI, heads
 	}
 	// Each result's observed text is registered for its tree once no check's results are replaced
 	// any more (deriveCIResults), since what is registered is a pointer into the row.
@@ -875,7 +879,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, readO
 		}
 	}
 	body.Checks = checks
-	return body, reader, nil
+	return body, reader, ciHeads, nil
 }
 
 // refusal is every refusal a result's own fields earn, before anything is read. The three counts
@@ -1048,7 +1052,7 @@ func (s *server) checkBlockAttributes(ctx context.Context, artifactID, blockID s
 }
 
 // validCICheck reports whether check, a block the results read loaded with its results, is one
-// CI proves: it carries ci_check and keeps the four rules of such a check, the three of
+// CI proves: it carries ci_check and keeps the five rules of such a check, the four of
 // docs.CICheckRule and that no result is recorded against it, which holdsRecordedResult answers
 // from the rows the read loaded. Only such a check is CI's to the results routes; any other is
 // an ordinary check, whatever its ci_check says.

@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -43,21 +44,26 @@ func newID(t *testing.T) uuid.UUID {
 	return id
 }
 
-// group is a group of repo chosen at passAt, with a member of each kind of delivery rank: one
-// whose issue has a priority, one with no Dispatch issue, and one whose issue could not be read.
+// The member and omitted issue inherit a private cross-project rank, so a round trip must retain
+// both own and effective facts, not only the display fields.
 func group(t *testing.T, pool *store.Pool, repo string, passAt time.Time) mergebot.Group {
 	t.Helper()
 	priority := 1
+	own := deliveryrank.Base{Issue: "ACME-7", Project: "ACME", Board: "a0", CreatedAt: day.Add(-time.Hour)}
+	omitted := deliveryrank.Base{Issue: "ACME-10", Project: "ACME", Board: "a1", CreatedAt: day.Add(-2 * time.Hour)}
+	lender := deliveryrank.Base{Issue: "OTHER-1", Project: "OTHER", Board: "00", CreatedAt: day.Add(-3 * time.Hour), Private: true}
 	return mergebot.Group{
 		Repo: repo, ID: newID(t), PassAt: passAt, Judgement: storetest.Judgement(t, pool, passAt), BaseSHA: passAt.Format(time.RFC3339Nano),
 		Members: []mergebot.Member{
-			{Number: 7, Head: "head-7", Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "ACME-7", Project: "ACME", Priority: &priority, BoardRank: "a0"}},
+			{Number: 7, Head: "head-7", Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: own.Issue, Project: own.Project,
+				Priority: &priority, BoardRank: own.Board, Ranked: deliveryrank.Ranked{Own: own, Effective: lender}}},
 			{Number: 8, Head: "head-8", Rank: mergewindow.DeliveryRank{Known: true}},
 			{Number: 9, Head: "head-9", Rank: mergewindow.DeliveryRank{Unread: "the issue of #9"}},
 		},
 		Size: 4,
 		LeftOut: []mergebot.LeftOut{
-			{Number: 10, Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "ACME-10", Project: "ACME", BoardRank: "a1"}, Reason: mergebot.LeftOutCheckNotPassed, Check: "lint"},
+			{Number: 10, Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: omitted.Issue, Project: omitted.Project,
+				BoardRank: omitted.Board, Ranked: deliveryrank.Ranked{Own: omitted, Effective: lender}}, Reason: mergebot.LeftOutCheckNotPassed, Check: "lint"},
 			{Number: 11, Rank: mergewindow.DeliveryRank{Known: true}, Reason: mergebot.LeftOutWaitsForLayer, Behind: 10},
 			{Number: 12, Rank: mergewindow.DeliveryRank{Unread: "the Dispatch issue of #12"}, Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactRank},
 			{Number: 13, Rank: mergewindow.DeliveryRank{Known: true}, Reason: mergebot.LeftOutBeyondSize},
@@ -129,6 +135,31 @@ func TestRecordGroupInsertsOnceAndAnswersWhetherTheRowIsNew(t *testing.T) {
 	if got, found, err := s.LastGroup(t.Context(), "cybermonklabs/legion"); err != nil || !found || !sameGroup(got, bare) {
 		t.Fatalf("LastGroup of a group that left nothing out = %+v, %t, %v; want %+v", got, found, err, bare)
 	}
+
+	t.Run("historical groups without ranked facts", func(t *testing.T) {
+		t.Parallel()
+		s, pool := openStore(t)
+		legacy := group(t, pool, "acme/widgets", day.Add(time.Hour))
+		legacy.Members, legacy.LeftOut = legacy.Members[:1], legacy.LeftOut[:1]
+		legacy.Members[0].Rank.Ranked, legacy.LeftOut[0].Rank.Ranked = deliveryrank.Ranked{}, deliveryrank.Ranked{}
+		members := `[{"number":7,"head":"head-7","rank":{"known":true,"has_issue":true,"issue_key":"ACME-7","project":"ACME","priority":1,"board_rank":"a0"}}]`
+		leftOut := `[{"number":10,"rank":{"known":true,"has_issue":true,"issue_key":"ACME-10","project":"ACME","board_rank":"a1"},"reason":"check_not_passed","check":"lint"}]`
+		if _, err := pool.Exec(t.Context(), `insert into merge_bot_groups
+			(repo, id, pass_at, base_sha, members, size, left_out, mode, judgement)
+			values ($1, $2, $3, $4, $5::jsonb, $6, $7::jsonb, $8, $9)`,
+			legacy.Repo, legacy.ID, legacy.PassAt, legacy.BaseSHA, members, legacy.Size, leftOut, legacy.Mode, legacy.Judgement); err != nil {
+			t.Fatal(err)
+		}
+		if got, found, err := s.LastGroup(t.Context(), legacy.Repo); err != nil || !found || !sameGroup(got, legacy) {
+			t.Fatalf("LastGroup of a historical rank = %+v, %t, %v; want %+v", got, found, err, legacy)
+		}
+		if got, err := s.DayGroups(t.Context(), legacy.Repo, day); err != nil || len(got) != 1 || !sameGroup(got[0], legacy) {
+			t.Fatalf("DayGroups of a historical rank = %+v, %v; want [%+v]", got, err, legacy)
+		}
+		if got, found, err := s.GroupAtOrBefore(t.Context(), legacy.Repo, legacy.PassAt, nil, nil); err != nil || !found || !sameGroup(got, legacy) {
+			t.Fatalf("GroupAtOrBefore of a historical rank = %+v, %t, %v; want %+v", got, found, err, legacy)
+		}
+	})
 }
 
 // LastGroup answers the newest accepted judgement, and false where none is.
