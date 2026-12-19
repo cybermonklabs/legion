@@ -16,11 +16,13 @@ import (
 // plan owner's ruling on INFRA-6168's A1). The event's project is its owner's, the row whose project
 // the append records on it (events.lockEventOwner): an issue's, or a document's that no issue owns.
 // A target of another private project is not named, so to a reader who does not read that project
-// the event tells its record from a key no row holds, which is never named, apart in no way; and a
-// target of no project - a file of an agent's conversation, an ask on one - is not named either,
-// since its reader is its conversation's party and not the event's (access.OwnedRowClause). A
-// reader who reads more than that resolves the rest through its own read, as every read of a count
-// already holds the count to its reader.
+// the event tells its record from a key no row holds, which is never named, apart in no way. While
+// a project is private, a target of no project - a file of an agent's conversation, an ask on one -
+// is not named either: a restricted member of the event's project reads none (spec v21's decision
+// d2, access.OpenClause), and only a private project makes a restricted reader (TD10407f's F2).
+// While no project is private, such a target is named as main names it (R10407f's R5). A reader who
+// reads more than that resolves the rest through its own read, as every read of a count already
+// holds the count to its reader.
 //
 // Each resolver of CountedChanges answers this test beside each row it reads (eventHides), in the
 // statement it already sends, so holding the targets to the event costs no statement of its own.
@@ -56,13 +58,14 @@ func ownerOfEvent(owner *store.Owner) (eventOwner, error) {
 
 // eventHides is the SQL test, over the projects row alias project of a target's project, of
 // whether the event of the owner the parameters issueParam and artifactParam name (eventOwner)
-// hides the target: the target belongs to no project (alias null), or to a private project the
-// event's is not (access.HiddenPrivateProjectClause, over a viewer that sees the event's project
-// alone). The event's project is read by a subquery of no row of the statement's, which Postgres
-// reads once: the issue owner's project, else the document owner's, its own or its issue's. An
-// owner the transaction has only queued - a new issue, a new project document - is no row the
-// subquery reads, so its event names no private target: the write is that owner's first, and its
-// readers read the owner's own content through their reads.
+// hides the target: the target belongs to a private project the event's is not
+// (access.HiddenPrivateProjectClause, over a viewer that sees the event's project alone), or to no
+// project (alias null) while some project is private. The event's project and whether a project
+// is private are read by subqueries of no row of the statement's, which Postgres reads once: the
+// issue owner's project, else the document owner's, its own or its issue's. An owner the
+// transaction has only queued - a new issue, a new project document - is no row the subquery
+// reads, so its event names no private target: the write is that owner's first, and its readers
+// read the owner's own content through their reads.
 func eventHides(project, issueParam, artifactParam string) string {
 	event := `coalesce(
 		(select event_issue.project_key from issues event_issue where event_issue.key = ` + issueParam + `),
@@ -70,7 +73,7 @@ func eventHides(project, issueParam, artifactParam string) string {
 		 from artifacts event_document
 		 left join issues event_document_issue on event_document_issue.key = event_document.issue_key
 		 where event_document.id = ` + artifactParam + `))`
-	return `(` + project + `.key is null or ` +
+	return `((` + project + `.key is null and exists (select 1 from projects any_private where any_private.visibility = 'private')) or ` +
 		access.HiddenPrivateProjectClause(project+`.key`, `jsonb_build_object('sees', jsonb_build_array(`+event+`))`) + `)`
 }
 

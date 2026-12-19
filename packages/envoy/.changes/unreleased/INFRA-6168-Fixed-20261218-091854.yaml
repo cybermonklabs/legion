@@ -16,7 +16,7 @@ body: |-
   no count. The lens read (`GET /api/v1/lenses`, `GET /api/v2/lenses`) of a node of such a project,
   by `on` or `chain`, answers `404` as the read of a node no row holds. A write's event written
   from this release on no longer names, in `references_changed`, a cited record of another
-  private project or a file of an agent's conversation.
+  private project, nor, while a project is private, a file of an agent's conversation.
 time: 2026-12-18T09:18:54Z
 custom:
     Issue: INFRA-6168
