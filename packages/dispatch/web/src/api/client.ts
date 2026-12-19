@@ -1152,13 +1152,10 @@ function headersOf(xhr: XMLHttpRequest): Headers {
 /**
  * An upload through `XMLHttpRequest`, the one transport whose upload progress every engine the
  * suite runs reports (`upload.onprogress`): `progress` runs as each piece of the body goes up, as
- * the response's headers arrive, and as each piece of the answer does. The browser reports a piece
- * as gone up once the connection's buffers take it, and they hold megabytes ahead of a slow line
- * (measured in Chromium 156 at 128 KiB/s: the last event said 12 MiB sent with 6.9 MiB read by the
- * server), so on such a line its events stop long before Dispatch has the body, and the upload's
- * deadline also counts Dispatch reporting more of it read (`exchange`). The request fails as
- * `fetch` does - a `TypeError` for a connection that failed, the signal's reason once `init.signal`
- * aborts.
+ * the response's headers arrive, and as each piece of the answer does. On a slow line its upload
+ * events stop long before Dispatch has the body (`askReceived` says why), so the upload's deadline
+ * also counts Dispatch reporting more of it read. The request fails as `fetch` does - a
+ * `TypeError` for a connection that failed, the signal's reason once `init.signal` aborts.
  */
 export function xhrUpload(
   makeXhr: () => XMLHttpRequest = () => new XMLHttpRequest()
@@ -1202,6 +1199,16 @@ export function xhrUpload(
     xhr.send(init.body as XMLHttpRequestBodyInit | null | undefined);
     return promise;
   };
+}
+
+/** Whether `init` goes by `upload`, the client's upload transport, if it has one: a multipart
+ *  form does. Only such a request reports its body going up, so only its upload asks Dispatch how
+ *  much of the body it has read (`askReceived`). */
+function goesByUpload(
+  init: RequestInit,
+  upload: UploadImplementation | undefined
+): upload is UploadImplementation {
+  return init.body instanceof FormData && upload !== undefined;
 }
 
 /** Watches body progress for `exchange`. With `quiet`, each pending pull owns the clock and
@@ -1299,15 +1306,13 @@ export class DispatchApiClient {
    *  deadline on Dispatch's silence - `deadlineMs`, or `REQUEST_DEADLINE_MS` for a GET that names
    *  none, and none for any other method that names none - that starts over as the upload
    *  transport reports the request's body going up, as the response's headers arrive and, for an
-   *  upload under a key, as Dispatch reports more of the body read (`askReceived`). The browser
-   *  reports a body as gone up once the connection's buffers take it, megabytes ahead of a slow
-   *  line, so Dispatch's report is what keeps such an upload; against a Dispatch that cannot report
-   *  (an earlier build, or a replica other than the one reading the body, which answer 404), a slow
-   *  upload can be given up while its bytes are still going out. For a body this method reads -
-   *  `read`'s, and a refusal's reason - it starts over as each piece arrives too: a response that
-   *  keeps arriving goes on however slowly, and one that stops fails as headers that never come do.
-   *  A body the caller reads (`bodyRead` "caller") owns the clock as `response` says. A caller's
-   *  `init.signal` still aborts the request, as itself. */
+   *  upload under a key, as Dispatch reports more of the body read (`askReceived`). Against a
+   *  Dispatch that cannot report (an earlier build, or a replica other than the one reading the
+   *  body, which answer 404), a slow upload can be given up while its bytes are still going out.
+   *  For a body this method reads - `read`'s, and a refusal's reason - it starts over as each piece
+   *  arrives too: a response that keeps arriving goes on however slowly, and one that stops fails
+   *  as headers that never come do. A body the caller reads (`bodyRead` "caller") owns the clock as
+   *  `response` says. A caller's `init.signal` still aborts the request, as itself. */
   private async exchange<T>(
     path: string,
     init: RequestInit,
@@ -1359,10 +1364,9 @@ export class DispatchApiClient {
     };
     const signal =
       caller === undefined ? deadline.signal : AbortSignal.any([caller, deadline.signal]);
-    const key =
-      init.body instanceof FormData && this.upload !== undefined
-        ? new Headers(init.headers).get(IDEMPOTENCY_KEY_HEADER)
-        : null;
+    const key = goesByUpload(init, this.upload)
+      ? new Headers(init.headers).get(IDEMPOTENCY_KEY_HEADER)
+      : null;
     const asking =
       key === null ? undefined : this.askReceived(key, limit, signal, () => movedAt, moved);
     try {
@@ -1394,15 +1398,19 @@ export class DispatchApiClient {
 
   /** While an upload under `key` waits for its answer, asks Dispatch how much of the key's body it
    *  has read (`GET /api/v1/request-keys/{key}/received`) each time the request has not moved for a
-   *  quarter of `limit`, one ask at a time, each given that quarter to answer. The first answer is
+   *  quarter of `limit`, one ask at a time, each given that quarter to answer. The browser reports
+   *  a piece of an upload as gone up once the connection's buffers take it, and they hold megabytes
+   *  ahead of a slow line (measured in Chromium 156 at 128 KiB/s: the last event said 12 MiB sent
+   *  with 6.9 MiB read by the server), so on such a line the upload's events stop long before
+   *  Dispatch has the body, and only Dispatch can say the bytes still arrive. The first answer is
    *  the baseline; each answer larger than the one before is progress, told to `moved` at the
    *  moment the ask before it went out, since Dispatch read the new bytes after it answered that
    *  ask: an upload whose bytes stop reaching Dispatch still fails within `limit` of the last byte
    *  Dispatch read. An ask refused (a Dispatch without the route, or a replica that is not reading
    *  the body, answers 404), failed or unanswered tells nothing. It goes straight to `fetchImpl`,
-   *  so it marks no route reachable or unreachable and is never sent again after a no-route
-   *  answer, and its quarters are a timer of the page's own (`sleep`), never the no-route retry's
-   *  `wait`. Answers the controller that stops the asking. */
+   *  so it marks no route reachable or unreachable, carries neither header `answered` adds, and is
+   *  never sent again after a no-route answer, and its quarters are a timer of the page's own
+   *  (`sleep`), never the no-route retry's `wait`. Answers the controller that stops the asking. */
   private askReceived(
     key: string,
     limit: number,
@@ -1425,22 +1433,23 @@ export class DispatchApiClient {
         // Moving on its own: the bound is the transport's to restart.
         if (performance.now() - movedAt() < everyMs) continue;
         const at = performance.now();
-        let received: unknown;
+        let received: number | undefined;
         try {
           const response = await this.fetchImpl(path, {
             credentials: "same-origin",
             headers: { Accept: "application/json" },
             signal: AbortSignal.any([asking, AbortSignal.timeout(everyMs)]),
           });
-          const answer: unknown = response.ok ? await response.json() : undefined;
-          if (typeof answer === "object" && answer !== null && "received" in answer) {
+          if (response.ok) {
+            const answer: Json200<Op<"/api/v1/request-keys/{key}/received", "get">> =
+              await response.json();
             received = answer.received;
           }
         } catch {
           received = undefined;
         }
         if (asking.aborted) return;
-        if (typeof received !== "number") continue;
+        if (received === undefined) continue;
         if (earlier !== undefined && received > earlier.received) moved(earlier.at);
         earlier = { received, at };
       }
@@ -1472,11 +1481,12 @@ export class DispatchApiClient {
     uploaded?: (loaded: number, total: number) => void,
     quiet?: () => void
   ): Promise<Response> {
-    // Every read and write of the page funnels through here, so this one line asks Dispatch for
-    // the display tree of every stored text it answers with (`Dispatch-Trees`); no other client
-    // sends it, and no other client's bytes change. It also names the page's build, which
-    // Dispatch writes on the request's log line and grants nothing by; a page with no build names
-    // none.
+    // Every read and write of the page funnels through here - all but an upload's ask of how much
+    // of its body Dispatch has read (`askReceived`), which carries neither header - so this one line
+    // asks Dispatch for the display tree of every stored text it answers with (`Dispatch-Trees`);
+    // no other client sends it, and no other client's bytes change. It also names the page's build,
+    // which Dispatch writes on the request's log line and grants nothing by; a page with no build
+    // names none.
     const build = runningBuild();
     const sent = {
       credentials: "same-origin",
@@ -1497,10 +1507,9 @@ export class DispatchApiClient {
         const header = timing?.attempt();
         const outgoing: RequestInit =
           header === undefined ? sent : { ...sent, headers: [...sent.headers, header] };
-        answer =
-          outgoing.body instanceof FormData && this.upload !== undefined
-            ? await this.upload(path, outgoing, progress)
-            : await this.fetchImpl(path, outgoing);
+        answer = goesByUpload(outgoing, this.upload)
+          ? await this.upload(path, outgoing, progress)
+          : await this.fetchImpl(path, outgoing);
       } catch (error) {
         // An abort is the deadline's or the caller's (`exchange`), never the network's.
         if (init.signal?.aborted === true) throw error;
