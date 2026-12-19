@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 )
 
 // TestTheGcloudLoginIsTheOneGcloudUses: with no Application Default Credentials, every call of a
@@ -305,15 +306,15 @@ func TestGcloudSettingsReadIsBestEffort(t *testing.T) {
 }
 
 func TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudThatAnswers' t.Setenv); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (testwait.OnTimeWithin).
+	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudThatAnswers' t.Setenv); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (stallwait.OnTimeWithin).
 	fake := gcptest.NewFakeSecretManager()
 	opts := gcptest.Failing(t)
 	gcptest.UseFake(t, &opts, fake)
 	gcptest.UseGcloudThatAnswers(t, &opts, "ada@example.com", "hang", "")
-	meter := testwait.StartStallMeter(t)
+	meter := stallwait.StartStallMeter(t)
 	started := time.Now()
 	_, err := openWriterWithin(t, opts, secretstore.CallDeadline(300*time.Millisecond))
-	took := testwait.OnTimeWithin(t, meter, "the sign-in whose `gcloud auth list` never answers", started, 300*time.Millisecond, testwait.LateSlack)
+	took := stallwait.OnTimeWithin(t, meter, "the sign-in whose `gcloud auth list` never answers", started, 300*time.Millisecond, stallwait.LateSlack)
 	if err == nil || !strings.Contains(err.Error(), "`gcloud auth list` did not answer within 300ms") {
 		t.Fatalf("OpenWriter after %s = %v; want a refusal naming the 300ms deadline", took, err)
 	}

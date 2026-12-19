@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 )
 
 // gcloudSignalAt is the variable that makes TestGcloudSignInSignalHelper interrupt itself at one
@@ -322,7 +323,7 @@ func TestGcloudSignInEndedByASignalKillsGcloudsChild(t *testing.T) {
 	child := gcptest.GcloudChild{PidFile: filepath.Join(t.TempDir(), "child.pid")}
 	t.Cleanup(func() { child.CleanUp(t) })
 	helper := startSignInHelper(t, child, gcloudSignInDeadline+"=1h")
-	seen := testwait.HeldBeforeGiveUp(t, func() bool {
+	seen := stallwait.HeldBeforeGiveUp(t, func() bool {
 		pid := child.Pid()
 		if pid == 0 {
 			return false
@@ -337,7 +338,7 @@ func TestGcloudSignInEndedByASignalKillsGcloudsChild(t *testing.T) {
 	if err := helper.cmd.Process.Signal(syscall.SIGINT); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := testwait.Received(t, helper.waited); !ok {
+	if _, ok := stallwait.Received(t, helper.waited); !ok {
 		helper.stop()
 		t.Fatalf("agent-secrets was still running after its interrupt, %s before the test binary's deadline; it said %q", waitMargin, helper.out.String())
 	}
@@ -409,7 +410,7 @@ func requireGcloudEndsWithAgentSecrets(t *testing.T, launcher string) {
 	t.Cleanup(func() { child.CleanUp(t) })
 	helper := startSignInHelper(t, child, gcloudSignInDeadline+"=1h", gcloudLauncher+"="+launcher)
 	var pid, childPid int
-	seen := testwait.HeldBeforeGiveUp(t, func() bool {
+	seen := stallwait.HeldBeforeGiveUp(t, func() bool {
 		if pid, childPid = gcloud.Pid(), child.Pid(); pid == 0 || childPid == 0 {
 			return false
 		}
@@ -431,7 +432,7 @@ func requireGcloudEndsWithAgentSecrets(t *testing.T, launcher string) {
 	// Wait for the stub gcloud first, killing it here if it still runs at the give-up; child.RequireGone
 	// checks the descendant and leaves killing it to child.CleanUp, once each.
 	var readErr error
-	gone := testwait.HeldBeforeGiveUp(t, func() bool {
+	gone := stallwait.HeldBeforeGiveUp(t, func() bool {
 		running, err := gcloud.Runs(pid)
 		readErr = err
 		return err != nil || !running

@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -90,7 +91,7 @@ func TestRegisterExecStillPinsTheReplacedProcess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sh must print its pid, got %q", out)
 	}
-	seen, ok := testwait.Received(t, requests)
+	seen, ok := stallwait.Received(t, requests)
 	if !ok {
 		t.Fatalf("the helper saw no register, %s before the test binary's deadline", waitMargin)
 	}
@@ -539,7 +540,7 @@ func TestRegisterSendsTheNearestLauncherAsRoot(t *testing.T) {
 	if code := cmdRegister([]string{"--session-id", "s"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("register --session-id: exit %d, stderr %q", code, stderr.String())
 	}
-	req, ok := testwait.Received(t, reqs)
+	req, ok := stallwait.Received(t, reqs)
 	if !ok {
 		t.Fatalf("the fake helper saw no request, %s before the test binary's deadline", waitMargin)
 	}
@@ -567,7 +568,7 @@ func TestRegisterWithNoLauncherStillAsksTheHelper(t *testing.T) {
 	if code != 0 || stdout.String() != "session-s\tenr-h\tenrolled\n" {
 		t.Fatalf("register with no launcher inside a session: exit %d, stdout %q, stderr %q; want 0 and the session's line", code, stdout.String(), stderr.String())
 	}
-	req, ok := testwait.Received(t, reqs)
+	req, ok := stallwait.Received(t, reqs)
 	if !ok {
 		t.Fatalf("the fake helper saw no request, %s before the test binary's deadline", waitMargin)
 	}
@@ -818,7 +819,7 @@ func TestRegisterFindsTheHelperOnItsDefaultSocket(t *testing.T) {
 	if got, want := stdout.String(), "h:1:1\tenr-h\tenrolled\n"; got != want {
 		t.Fatalf("register output: got %q, want %q", got, want)
 	}
-	req, ok := testwait.Received(t, reqs)
+	req, ok := stallwait.Received(t, reqs)
 	if !ok {
 		t.Fatalf("the helper on the default socket never saw a request, %s before the test binary's deadline", waitMargin)
 	}

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 )
 
 const notLoggedInNotice = "agent-secrets: this machine's agent-secrets-helper holds no credential at the secrets broker; not an agent session (the helper: no machine credential; run: agent-secrets machine login, and have a human approve it)\n"
@@ -53,14 +54,14 @@ func TestIdentityOnAHelperWithoutALauncherCredential(t *testing.T) {
 // the real helper while it holds no launcher credential: its enroll loop cannot succeed, so the
 // helper answers without holding the launch for the full wait. The launch still execs, warning
 // that the machine is not logged in, what the session's secrets calls do until it is, and the
-// login command. N outlasts the shared give-up (testwait.UntilGiveUp) by an hour, so a helper that
+// login command. N outlasts the shared give-up (stallwait.UntilGiveUp) by an hour, so a helper that
 // held the launch for that wait would not answer while the test waits. The command's answer,
 // not an elapsed-time measurement of another process, proves it did not hold the launch.
 func TestRegisterWaitReturnsAtOnceWithoutALauncherCredential(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
 	sock, _ := realHelper(t)
-	wait := strconv.Itoa(int((testwait.UntilGiveUp(t) + time.Hour) / time.Second))
+	wait := strconv.Itoa(int((stallwait.UntilGiveUp(t) + time.Hour) / time.Second))
 	cmd := exec.Command(binary, "register", "--wait", wait, "--exec", "--", "sh", "-c", "echo ran")
 	cmd.Env = append(os.Environ(), "AGENT_SECRETS_HELPER_SOCK="+sock, "AGENT_SECRETS_KEY_DIR=")
 	var stdout, stderr strings.Builder

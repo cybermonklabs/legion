@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -259,12 +260,12 @@ func (f closedSettlementFixture) waitFor(t *testing.T, description string, condi
 }
 
 // requireEnds is requireEnds, failing with the document's settlement state (settlementState). It
-// reads the socket's end as true or false (testwait.Received) rather than through
+// reads the socket's end as true or false (stallwait.Received) rather than through
 // testwait.Receive, whose give-up fails the test itself, so the state is read and reported when
 // the wait gives up.
 func (f closedSettlementFixture) requireEnds(t *testing.T, peer *docstest.Peer, what string) {
 	t.Helper()
-	if _, ended := testwait.Received(t, peer.Ended); !ended {
+	if _, ended := stallwait.Received(t, peer.Ended); !ended {
 		t.Fatalf("%s: the browser's socket was still open by the test's deadline\n%s", what, f.settlementState())
 	}
 }

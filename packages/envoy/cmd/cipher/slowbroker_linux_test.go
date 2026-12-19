@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 )
 
 // serveRealHelperWith serves a real helper.Server against the broker at brokerURL, sending its
@@ -63,7 +64,7 @@ func serveRealHelperWith(t *testing.T, brokerURL, operator string, client *http.
 	if srv.Clock == nil {
 		// Keep the exchange open past the test's client calls, including a client held between
 		// connect and write. Fake-clock rigs retain the five-second default.
-		srv.ExchangeBound = testwait.UntilGiveUp(t)
+		srv.ExchangeBound = stallwait.UntilGiveUp(t)
 	}
 	sock := filepath.Join(shortTempDir(t), "helper.sock")
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})

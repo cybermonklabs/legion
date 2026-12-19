@@ -105,6 +105,7 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/testwait/stallwait",
         "//packages/envoy/testexec",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",

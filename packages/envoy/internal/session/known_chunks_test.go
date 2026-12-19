@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 )
 
 // chunkSubjects is how many subjects under the chunk keys the known-session bucket's stream holds a
@@ -105,7 +106,7 @@ func newMarkerRig(t *testing.T, deny ...string) markerRig {
 	logs := &logtest.Buffer{}
 	known, err := OpenKnownSessions(testwait.Context(t), conn, WithKnownSessionReplicas(1), WithKnownSessionClock(clock.Now),
 		WithKnownSessionTimers(timers), WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
-		WithKnownSessionOpenWait(testwait.UntilGiveUp(t)), WithKnownSessionServeWait(testwait.UntilGiveUp(t)))
+		WithKnownSessionOpenWait(stallwait.UntilGiveUp(t)), WithKnownSessionServeWait(stallwait.UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}
@@ -348,7 +349,7 @@ func TestTheChunkMarkerPassLeavesARecordsOwnMarker(t *testing.T) {
 func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time, extra ...KnownSessionsOption) *KnownSessions {
 	t.Helper()
 	options := append([]KnownSessionsOption{WithKnownSessionReplicas(1), WithKnownSessionClock(now),
-		WithKnownSessionOpenWait(testwait.UntilGiveUp(t)), WithKnownSessionServeWait(testwait.UntilGiveUp(t))}, extra...)
+		WithKnownSessionOpenWait(stallwait.UntilGiveUp(t)), WithKnownSessionServeWait(stallwait.UntilGiveUp(t))}, extra...)
 	known, err := OpenKnownSessions(testwait.Context(t), conn, options...)
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
@@ -649,7 +650,7 @@ func TestAKnownSessionChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) 
 	logs := &logtest.Buffer{}
 	log := slog.New(slog.NewTextHandler(logs, nil))
 	known := newKnownSessions(conn, knownSessionsOpts{now: clock.Now, log: log})
-	kv, err := openKnownBucket(ctx, conn, 1, testwait.UntilGiveUp(t), testwait.UntilGiveUp(t))
+	kv, err := openKnownBucket(ctx, conn, 1, stallwait.UntilGiveUp(t), stallwait.UntilGiveUp(t))
 	if err != nil {
 		t.Fatal(err)
 	}

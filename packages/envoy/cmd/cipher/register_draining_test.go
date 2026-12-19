@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/helper"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 )
 
 // drainingHelper listens at a fresh socket and answers register DRAINING for its first drains
@@ -63,7 +63,7 @@ func TestRegisterStopsRetryingDrainingAtItsWait(t *testing.T) {
 	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (endsByItsDeadline at register_draining_test.go:72).
 	sock, _ := drainingHelper(t, 1<<30)
 	done := make(chan error, 1)
-	meter := testwait.StartStallMeter(t)
+	meter := stallwait.StartStallMeter(t)
 	start := time.Now()
 	go func() {
 		_, err := registerWithPatience(sock, helper.Request{WaitSeconds: 1}, 0)

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 )
 
 // TestASecretFormSignsItsRereadAsThisProcesssSession: a form run where this process has a broker
@@ -302,7 +303,7 @@ func TestASecretWriteDoesNotWaitOnAMachineRegistrationInProgress(t *testing.T) {
 			code           int
 		}
 		done := make(chan result, 1)
-		meter := testwait.StartStallMeter(t)
+		meter := stallwait.StartStallMeter(t)
 		start := time.Now()
 		go func() {
 			stdout, stderr, code := runSecretOn(t, store.stores(), "create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent")

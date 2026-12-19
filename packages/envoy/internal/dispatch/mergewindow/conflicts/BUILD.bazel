@@ -34,6 +34,7 @@ go_test(
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/testwait/stallwait",
         "//packages/envoy/testexec",
     ],
 )

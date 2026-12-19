@@ -1,4 +1,5 @@
-package testwait
+// Package stallwait holds the waits a row reads as true or false and the stall meter, on testwait's bounds.
+package stallwait
 
 import (
 	"fmt"
@@ -6,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The waits a row reads as true or false rather than failing the test itself, so the caller can
@@ -13,31 +16,25 @@ import (
 // its own, less the time this process was held up meanwhile. The agent-secrets CLI's tests and the
 // secret stores' tests share this one copy.
 
-// CleanupShare is how long a cleanup that runs after a wait gave up may wait for what it has just
-// ended (a call it released, a helper it interrupted) before it kills or reports it: a third of
-// Margin, so two such steps and the test's report still fit before go test's alarm. It bounds no
-// verdict of a row that has not failed already.
-const CleanupShare = Margin / 3
-
 // UntilGiveUp is how long is left before the moment every wait for a fact gives up: the test
-// binary's deadline less Margin, the clamp Bounded gives. The day passed to it stands for no bound
+// binary's deadline less Margin, the clamp testwait.Bounded gives. The day passed to it stands for no bound
 // of the wait's own: Bounded answers what is left before that moment when it is sooner, and the
 // day itself where there is no deadline (-timeout 0). It is negative once that moment has passed.
 func UntilGiveUp(t *testing.T) time.Duration {
-	return Bounded(t, 24*time.Hour, Margin)
+	return testwait.Bounded(t, 24*time.Hour, testwait.Margin)
 }
 
 // NoteGaveUp writes to stderr, at once, that a wait of t gave up at the binary's deadline less
-// Margin, as this package's own waits do (gaveUp): without -v a failed subtest's text is printed
+// Margin, as testwait's own waits do: without -v a failed subtest's text is printed
 // only when its parent test ends, and go test's alarm, should it come first, prints no running
 // test's log, so this line is what still names the test whose wait gave up. The caller then fails
 // the test with the text that says what it waited for.
 func NoteGaveUp(t *testing.T) {
-	_, _ = fmt.Fprintf(os.Stderr, "testwait: %s: gave up waiting %s before the test binary's deadline\n", t.Name(), Margin)
+	_, _ = fmt.Fprintf(os.Stderr, "testwait: %s: gave up waiting %s before the test binary's deadline\n", t.Name(), testwait.Margin)
 }
 
 func HeldBeforeGiveUp(t *testing.T, condition func() bool) bool {
-	if Holds(UntilGiveUp(t), Poll, condition) {
+	if testwait.Holds(UntilGiveUp(t), testwait.Poll, condition) {
 		return true
 	}
 	NoteGaveUp(t)
@@ -107,7 +104,7 @@ func StartStallMeter(t *testing.T) *StallMeter {
 	}()
 	t.Cleanup(func() {
 		close(stop)
-		Receive(t, "the stall meter to stop", stopped)
+		testwait.Receive(t, "the stall meter to stop", stopped)
 	})
 	return m
 }
@@ -222,7 +219,7 @@ func EndsByItsDeadline[T any](t *testing.T, meter *StallMeter, what string, star
 	t.Helper()
 	v, ok := Received(t, ch)
 	if !ok {
-		t.Fatalf("%s had not ended %s after it started, past its %s deadline, %s before the test binary's deadline", what, time.Since(start).Round(time.Millisecond), deadline, Margin)
+		t.Fatalf("%s had not ended %s after it started, past its %s deadline, %s before the test binary's deadline", what, time.Since(start).Round(time.Millisecond), deadline, testwait.Margin)
 	}
 	OnTimeWithin(t, meter, what, start, deadline, LateSlack)
 	return v

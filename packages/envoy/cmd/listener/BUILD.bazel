@@ -763,6 +763,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/testwait/stallwait",
         "//packages/envoy/internal/topology",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerwire",

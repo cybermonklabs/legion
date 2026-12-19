@@ -5,12 +5,12 @@ go_library(
     srcs = [
         "arm.go",
         "child.go",
+        "cleanup_share.go",
         "clock.go",
         "idle.go",
         "legacy.go",
         "remaining.go",
         "stacks.go",
-        "stall.go",
         "testwait.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/testwait",

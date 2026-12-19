@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 )
 
 // TestAChosenConfigurationSignsInWithItsLogin: CLOUDSDK_ACTIVE_CONFIG_NAME names a gcloud
@@ -189,7 +190,7 @@ func TestEachSourceOutranksEveryLaterOne(t *testing.T) {
 }
 
 func TestWithNoSourceTheRefusalNamesEverySource(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudConfigurations' t.Setenv, and its own); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (testwait.OnTimeWithin).
+	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudConfigurations' t.Setenv, and its own); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (stallwait.OnTimeWithin).
 	fake := gcptest.NewFakeSecretManager()
 	opts := gcptest.Failing(t)
 	gcptest.UseMetadataServer(&opts)
@@ -199,10 +200,10 @@ func TestWithNoSourceTheRefusalNamesEverySource(t *testing.T) {
 	// A port the test holds and nothing listens on, so no other process can take it and answer
 	// as a metadata server (testport.Refused).
 	t.Setenv("GCE_METADATA_HOST", testport.Refused(t))
-	meter := testwait.StartStallMeter(t)
+	meter := stallwait.StartStallMeter(t)
 	started := time.Now()
 	_, err := openWriter(t, opts)
-	testwait.OnTimeWithin(t, meter, "the sign-in with no source present", started, 0, testwait.LateSlack)
+	stallwait.OnTimeWithin(t, meter, "the sign-in with no source present", started, 0, stallwait.LateSlack)
 	if err == nil {
 		t.Fatal("OpenWriter signed in with no source present")
 	}

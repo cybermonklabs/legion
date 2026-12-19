@@ -28,6 +28,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 )
 
 // openPTY opens a pseudo-terminal: the controller, the side a terminal emulator writes what a
@@ -255,7 +256,7 @@ func stopReaderFirst(t *testing.T) (read func(fd, wake int, buf []byte, timeout 
 				}
 			}
 		} else {
-			_, joined = testwait.Received(t, ended)
+			_, joined = stallwait.Received(t, ended)
 		}
 		if !joined {
 			bound := fmt.Sprintf("%s before the test binary's deadline", waitMargin)
@@ -420,7 +421,7 @@ func TestPromptEndsAtTheValueDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, ended := stopReaderFirst(t)
-	meter := testwait.StartStallMeter(t)
+	meter := stallwait.StartStallMeter(t)
 	start := time.Now()
 	deadline := start.Add(500 * time.Millisecond)
 	answer := make(chan promptRead, 1)
@@ -701,7 +702,7 @@ func TestPromptClearsIEXTENWhileItReads(t *testing.T) {
 	if _, err := controller.Write([]byte("value\r")); err != nil {
 		t.Fatal(err)
 	}
-	got, ok := testwait.Received(t, answer)
+	got, ok := stallwait.Received(t, answer)
 	if !ok {
 		t.Fatalf("the reader had not returned, %s before the test binary's deadline", waitMargin)
 	}
@@ -896,14 +897,14 @@ func TestPromptRefusesAPasteCutShortByAHangUp(t *testing.T) {
 			if _, err := controller.Write([]byte(tc.paste)); err != nil {
 				t.Fatal(err)
 			}
-			if _, ok := testwait.Received(t, consumed); !ok {
+			if _, ok := stallwait.Received(t, consumed); !ok {
 				t.Fatalf("the reader had not read the paste, %s before the test binary's deadline", waitMargin)
 			}
 			if err := controller.Close(); err != nil {
 				t.Fatal(err)
 			}
 			hangUp()
-			got, ok := testwait.Received(t, answer)
+			got, ok := stallwait.Received(t, answer)
 			if !ok {
 				t.Fatalf("the reader had not returned after the hang-up, %s before the test binary's deadline", waitMargin)
 			}
@@ -961,7 +962,7 @@ func TestPromptCtrlCEndsTheProcessBySIGINT(t *testing.T) {
 			if _, err := controller.Write([]byte{0x03}); err != nil {
 				t.Fatal(err)
 			}
-			if _, ok := testwait.Received(t, done); !ok {
+			if _, ok := stallwait.Received(t, done); !ok {
 				// endChild, in the cleanup, ends the child's whole process group: a kill of the
 				// bash alone here would let the wait reap it first, and endChild would leave the
 				// prompt that bash started running.
@@ -1016,7 +1017,7 @@ func TestPromptQuitEndsTheProcessBySIGQUITWithNoCore(t *testing.T) {
 	if _, err := controller.Write([]byte{0x1c}); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := testwait.Received(t, done); !ok {
+	if _, ok := stallwait.Received(t, done); !ok {
 		t.Fatalf("the process had not quit after Ctrl-\\, %s before the test binary's deadline", waitMargin) // endChild ends it
 	}
 	status := cmd.ProcessState.Sys().(syscall.WaitStatus)

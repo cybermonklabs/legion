@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 )
 
 // keyPemFaults are the key.pem contents a loader refuses, each with the reason it names: a
@@ -233,7 +233,7 @@ func TestTheMachineCacheKeyIsNamedByTheCacheNeverItsPath(t *testing.T) {
 		if err := writeMachineCache(machineCacheDir(), key, "enr-machine"); err != nil {
 			t.Fatal(err)
 		}
-		meter := testwait.StartStallMeter(t)
+		meter := stallwait.StartStallMeter(t)
 		started := time.Now()
 		stdout, stderr, code := runIn(signArgs...)
 		// A cached session signs with no network call, so the sign waits for nothing: it is timed

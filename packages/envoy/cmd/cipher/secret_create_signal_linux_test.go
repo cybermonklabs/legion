@@ -30,7 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 )
 
 // TestCreateSignalHelper is the process the tests below signal. It creates on GCP's fake Secret
@@ -285,7 +285,7 @@ func helperCommand() *exec.Cmd {
 // these tests give up has passed (waitsGaveUp).
 func (p *createProcess) waitFor(want string) {
 	p.t.Helper()
-	if !testwait.HeldBeforeGiveUp(p.t, func() bool { return strings.Contains(p.out.String(), want) }) {
+	if !stallwait.HeldBeforeGiveUp(p.t, func() bool { return strings.Contains(p.out.String(), want) }) {
 		p.t.Fatalf("the create never printed %q, %s before the test binary's deadline: %q", want, waitMargin, p.out.String())
 	}
 }
@@ -305,7 +305,7 @@ func (p *createProcess) signal(sig syscall.Signal) {
 // show (endsAtOnceBy).
 func (p *createProcess) endedBy(sig syscall.Signal) string {
 	p.t.Helper()
-	if _, ok := testwait.Received(p.t, p.waited); !ok {
+	if _, ok := stallwait.Received(p.t, p.waited); !ok {
 		_ = p.cmd.Process.Kill()
 		<-p.waited
 		p.t.Fatalf("the create had not ended %s before the test binary's deadline, output %q; want it ended by %s by then", waitMargin, p.out.String(), sig)
@@ -626,7 +626,7 @@ func TestCreateSignalInheritedIgnoredStaysIgnored(t *testing.T) {
 			p.signal(syscall.SIGINT)
 			_, _ = io.WriteString(p.stdin, "piped-value")
 			_ = p.stdin.Close()
-			if _, ok := testwait.Received(t, p.waited); !ok {
+			if _, ok := stallwait.Received(t, p.waited); !ok {
 				t.Fatalf("the create had not ended after its value came, %s before the test binary's deadline; output %q", waitMargin, p.out.String())
 			}
 			if out := p.out.String(); p.waitErr != nil || !strings.Contains(out, "RETURNED 0") || !strings.Contains(out, "created NEW_TEST") || strings.Contains(out, "CALL DeleteSecret") {

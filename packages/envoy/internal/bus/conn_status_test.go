@@ -13,7 +13,7 @@ import (
 
 // proxiedClient is a client of its own through a handshake hold of its own (testnats.HandshakeHold),
 // whose connection's handshakes nats.go's own timeout does not end before the test's waits give up
-// (testnats.OwnConnectTimeout, testwait.UntilGiveUp), so a held handshake lasts until the row
+// (testnats.OwnConnectTimeout, stallwait.UntilGiveUp), so a held handshake lasts until the row
 // releases the hold. The hold is released and the proxy restored before the client closes, since
 // nats.go's Close waits for its connection lock, which a held handshake holds.
 func proxiedClient(t *testing.T, options ...ConnectOption) (*Client, *testnats.HandshakeHold) {

@@ -6,7 +6,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 )
 
 // A relay socket's replica publishes a session's receipt on its own NATS connection, which keeps
@@ -23,7 +23,7 @@ func TestAReceiptARelaySocketPublishesWhileNATSReconnectsFailsByName(t *testing.
 	client, _ := rig.open(t, session)
 	client.subscribeOwn(session)
 	rig.owner.storeEvent(t, contracts.LegacyAgentSubject(session))
-	frame := client.next(testwait.UntilGiveUp(t))
+	frame := client.next(stallwait.UntilGiveUp(t))
 	if frame.Op != "msg" {
 		t.Fatalf("the socket sent %s, want a msg", frame.raw)
 	}
@@ -31,7 +31,7 @@ func TestAReceiptARelaySocketPublishesWhileNATSReconnectsFailsByName(t *testing.
 	rig.proxy.Cut()
 	waitFor(t, "the socket replica's connection to start reconnecting", rig.client.Connection().IsReconnecting)
 	client.pub(frame.Reply, relayReplyDone)
-	if code, reason := client.closeCode(testwait.UntilGiveUp(t)); code != websocket.CloseTryAgainLater || reason != relaySocketReasonNATSUnavailable {
+	if code, reason := client.closeCode(stallwait.UntilGiveUp(t)); code != websocket.CloseTryAgainLater || reason != relaySocketReasonNATSUnavailable {
 		t.Fatalf("the socket closed %d %q, want %d %q", code, reason, websocket.CloseTryAgainLater, relaySocketReasonNATSUnavailable)
 	}
 

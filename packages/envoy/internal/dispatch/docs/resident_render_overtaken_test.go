@@ -9,7 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testwait/stallwait"
 )
 
 // A resident read whose build a commit overtakes answers its own reader the version it read and
@@ -57,7 +57,7 @@ func TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry(t *testing.T) {
 		blocks, err := service.Blocks(context.Background(), id)
 		overtaken <- answer{blocks, err}
 	}()
-	if _, ok := testwait.Received(t, entered); !ok {
+	if _, ok := stallwait.Received(t, entered); !ok {
 		t.Fatal("the resident build never reached its publish hold")
 	}
 	release := holdPeerEdit(t, service, id, &service.beforeObserveUpdate, replaceRun(read, overtaking))
@@ -66,7 +66,7 @@ func TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry(t *testing.T) {
 	// ran under the live document's write lock before that.
 	service.OnResidentBuildForTest(nil)
 	unhold()
-	got, ok := testwait.Received(t, overtaken)
+	got, ok := stallwait.Received(t, overtaken)
 	if !ok {
 		t.Fatal("the overtaken read did not answer")
 	}
