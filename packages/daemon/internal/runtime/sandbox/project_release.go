@@ -6,10 +6,10 @@ import (
 	"slices"
 	"strings"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -117,7 +117,7 @@ func (r *Runtime) DeleteProjectSandbox(ctx context.Context, name string) error {
 	}
 	defer release()
 	u, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
+	if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 		return nil
 	}
 	if err != nil {
