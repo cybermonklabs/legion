@@ -334,8 +334,8 @@ Run 37187574912 confirmed the metadata logging even with `provenance: false` and
 The build step's layer cache is the GitHub Actions cache under the image's own `worker-image` scope.
 The Envoy listener's build (`release-envoy-listener.yaml`, the default scope) therefore never replaces its index.
 Every build of this workflow reads it, but only a build on main writes it.
-`release.yaml` calls this workflow on main pushes.
-Off main, both `cache-to` lines are empty, which passes no `--cache-to`.
+`release.yaml` and worker-image-cache.yaml call this workflow on main pushes.
+Off main, the `cache-to` expression is empty, which passes no `--cache-to`.
 
 A branch's build, a dispatch of worker-image.yaml off main, reads the entries main wrote and writes none.
 GitHub never lets a main run restore another branch's entries, so neither can put a layer into the attested release build.
