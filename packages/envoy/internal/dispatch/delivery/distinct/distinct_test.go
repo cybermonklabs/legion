@@ -88,12 +88,12 @@ func TestAddingCostsAConstantNumberOfStepsAValue(t *testing.T) {
 	child := exec.CommandContext(ctx, "go", "test", "-count=1", "-timeout="+timeout, "-run", "^TestAddingEachValueThreeTimesKeepsItOnce$",
 		"-coverpkg=slices,"+self, "-covermode=atomic", "-coverprofile="+profile, ".")
 	child.Dir = testcheckout.Dir(t)
-	out, err := testgo.Output(child)
+	_, err := testgo.Output(child)
 	if ctx.Err() != nil {
-		t.Fatalf("UNKNOWN: the counting child go test did not end %s before the test binary's deadline, so nothing was counted: %v\n%s", childMargin, ctx.Err(), out)
+		t.Fatalf("UNKNOWN: the counting child go test did not end %s before the test binary's deadline, so nothing was counted: %v\n%v", childMargin, ctx.Err(), err)
 	}
 	if err != nil {
-		t.Fatalf("UNKNOWN: the counting child go test failed, so nothing was counted: %v\n%s", err, out)
+		t.Fatalf("UNKNOWN: the counting child go test failed, so nothing was counted: %v", err)
 	}
 	file, err := os.Open(profile)
 	if err != nil {

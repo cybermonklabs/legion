@@ -131,8 +131,8 @@ func standins(t *testing.T) (legion, omp string) {
 			if build.Dir, standinErr = testcheckout.Find(); standinErr != nil {
 				return
 			}
-			if out, err := testgo.Output(build); err != nil {
-				standinErr = fmt.Errorf("build %s: %v\n%s", source, err, out)
+			if _, err := testgo.Output(build); err != nil {
+				standinErr = fmt.Errorf("build %s: %v", source, err)
 				return
 			}
 		}

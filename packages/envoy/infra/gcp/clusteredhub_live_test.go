@@ -131,8 +131,8 @@ func installTool(ctx context.Context, dir string, tool liveTool) (string, error)
 	}
 	build := exec.CommandContext(ctx, "go", "-C", module, "build", "-o", path, tool.pkg)
 	build.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
-	if out, err := testgo.Output(build); err != nil {
-		return "", fmt.Errorf("go build %s in %s: %v\n%s", tool.pkg, tool.module, err, out)
+	if _, err := testgo.Output(build); err != nil {
+		return "", fmt.Errorf("go build %s in %s: %v", tool.pkg, tool.module, err)
 	}
 	return path, nil
 }

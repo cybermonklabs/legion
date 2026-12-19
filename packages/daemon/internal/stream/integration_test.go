@@ -240,9 +240,8 @@ func buildLegion(t *testing.T) string {
 		if build.Dir, legionErr = testcheckout.Find(); legionErr != nil {
 			return
 		}
-		out, err := testgo.Output(build)
-		if err != nil {
-			legionErr = fmt.Errorf("go build cmd/legion: %v\n%s", err, out)
+		if _, err := testgo.Output(build); err != nil {
+			legionErr = fmt.Errorf("go build cmd/legion: %v", err)
 		}
 	})
 	if legionErr != nil {

@@ -131,8 +131,8 @@ func buildEnvoy(command string) (string, error) {
 	binary := filepath.Join(dir, path.Base(command))
 	started := time.Now()
 	build := exec.Command("go", "build", "-C", module, "-o", binary, command)
-	if output, err := testgo.Output(build); err != nil {
-		return "", fmt.Errorf("build %s in %s: %v\n%s", command, module, err, output)
+	if _, err := testgo.Output(build); err != nil {
+		return "", fmt.Errorf("build %s in %s: %v", command, module, err)
 	}
 	fmt.Fprintf(os.Stderr, "testbuild: built %s in %s\n", command, time.Since(started).Round(time.Millisecond))
 	return binary, nil

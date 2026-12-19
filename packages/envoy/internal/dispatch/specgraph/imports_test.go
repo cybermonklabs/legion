@@ -19,7 +19,7 @@ func TestSpecgraphReachesNoStore(t *testing.T) {
 	list.Dir = testcheckout.Dir(t)
 	out, err := testgo.Output(list)
 	if err != nil {
-		t.Fatalf("go list -deps: %v\n%s", err, out)
+		t.Fatalf("go list -deps: %v", err)
 	}
 	deps := strings.Fields(string(out))
 	if !slices.Contains(deps, "github.com/sjawhar/envoy/internal/dispatch/specgraph") {

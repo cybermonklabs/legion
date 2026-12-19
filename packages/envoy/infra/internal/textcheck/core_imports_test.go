@@ -34,6 +34,6 @@ func moduleDeps(t *testing.T, pattern string) []string {
 	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", pattern)
 	list.Dir = testcheckout.In(t, filepath.Join("..", ".."))
 	out, err := testgo.Output(list)
-	require.NoError(t, err, string(out))
+	require.NoError(t, err)
 	return strings.Fields(string(out))
 }

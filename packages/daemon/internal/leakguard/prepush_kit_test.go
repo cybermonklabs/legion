@@ -300,8 +300,8 @@ func buildKit(t *testing.T, dir string, b kitBuild) *prepushKit {
 		list = b.list
 	}
 	ldflags := leakguardtest.LegionLinkFlags(filepath.Join(dir, "role-state"), filepath.Join(dir, "tls-stamps"), list, filepath.Join(k.hooks, "prepush-check"), b.deadline)
-	if out, err := buildLegion(testcheckout.Dir(t), ldflags, k.legion); err != nil {
-		t.Fatalf("go build legion: %v\n%s", err, out)
+	if err := buildLegion(testcheckout.Dir(t), ldflags, k.legion); err != nil {
+		t.Fatalf("go build legion: %v", err)
 	}
 	bound := b.bound
 	if bound == (prepushBound{}) {
@@ -351,11 +351,12 @@ var legionCompiled struct {
 // buildLegion builds legion with ldflags to out in dir, the checkout; a failure's error carries what
 // go build printed. A build runs alone until one has succeeded (legionCompiled), and beside the
 // others after.
-func buildLegion(dir, ldflags, out string) ([]byte, error) {
-	build := func() ([]byte, error) {
+func buildLegion(dir, ldflags, out string) error {
+	build := func() error {
 		command := exec.Command("go", "build", "-ldflags", ldflags, "-o", out, "github.com/sjawhar/legion/daemon/cmd/legion")
 		command.Dir = dir
-		return testgo.Output(command)
+		_, err := testgo.Output(command)
+		return err
 	}
 	legionCompiled.mu.Lock()
 	if legionCompiled.done {
@@ -363,9 +364,9 @@ func buildLegion(dir, ldflags, out string) ([]byte, error) {
 		return build()
 	}
 	defer legionCompiled.mu.Unlock()
-	printed, err := build()
+	err := build()
 	legionCompiled.done = err == nil
-	return printed, err
+	return err
 }
 
 // prepushJJForce is docker/jj's assignment of its force word, the `--config=git.executable-path=`

@@ -100,18 +100,18 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   Every name in it is an invented word, and its constants (`RulesHost`, `PairName` and `PairWord`, `Word`, and each rule's class) are what a test puts in the write it checks and looks for in the report, so a Go test of the guard assembles no name of any deployment's rules.
   It holds no file the guard refuses: a test of a refused rule file builds that file in its own body, often from `Rules` with one change.
 
-- Every go command a test or test helper starts in `packages/daemon`, `packages/envoy` or `packages/envoy/infra` goes through `packages/envoy/testgo`'s `Output`, so go's standard error reaches the test's output as go writes it.
-  A command whose output a test only buffers shows nothing until it returns, and a module download that stalls into the test's timeout never returns: the timeout's panic loses the buffer, and the log does not name the download.
-  `Output` returns standard output alone, refuses a command whose `Stdout` is set, and also writes stderr to a caller's existing `Stderr`; a failure names the command and carries both streams.
-  It is a public, standard-library-only package, so `packages/daemon` imports it through its existing replacement of `../envoy`.
-  The file-backed exception is `countedCommand` in `packages/envoy/internal/dispatch/pmdoc/counted_work_test.go`, which keeps stdout and stderr in separate files: its wait ends when go exits even while a process go started still holds those descriptors, where pipes keep a wait open until the last holder closes them.
-  The deliberate timeout fixture `packages/envoy/internal/dispatch/specgraph/testdata/gotest/cases/child/child_test.go` keeps its own go command because the command's timeout behavior is its subject.
-  This rule covers tests and test helpers, not production programs, standalone developer tools or the repository's other Go modules.
-
 - A test of an act that waits on the pane user's helper takes that helper from `packages/daemon/internal/paneuser/paneusertest`.
   `StandIn` is a switch whose helper is a shell script of the test's, run as the test's own user, and `Stops` and `WritesAnEndlessLine` are the two helpers every such act is held to: one the pane user stopped with SIGSTOP, and one that writes a line with no end.
   `Bound` gives the op a row sends a short bound of its own for the rest of the test, so a row that uses it is not parallel; `Ended`, `NamesTheBound` and `Gone` read the row's verdict.
   A new act that waits on the pane user gets a row of each helper through it.
+
+- Every go command a test or test helper starts in `packages/daemon`, `packages/envoy` or `packages/envoy/infra` goes through `packages/envoy/testgo`'s `Output`, so go's standard error reaches the test's output as go writes it.
+  A command whose output a test only buffers shows nothing until it returns, and a module download that stalls into the test's timeout never returns: the timeout's panic loses the buffer, and the log does not name the download.
+  `Output` returns standard output alone and refuses a command whose `Stdout` or `Stderr` is set; a failure names the command and carries both streams.
+  It is a public, standard-library-only package, so `packages/daemon` imports it through its existing replacement of `../envoy`.
+  The file-backed exception is `countedCommand` in `packages/envoy/internal/dispatch/pmdoc/counted_work_test.go`, which keeps stdout and stderr in separate files: its wait ends when go exits even while a process go started still holds those descriptors, where pipes keep a wait open until the last holder closes them.
+  The deliberate timeout fixture `packages/envoy/internal/dispatch/specgraph/testdata/gotest/cases/child/child_test.go` keeps its own go command because the command's timeout behavior is its subject.
+  This rule covers tests and test helpers, not production programs, standalone developer tools or the repository's other Go modules.
 
 - An in-test `go build` in `packages/envoy` goes through `internal/cmdtest`: `Build`, `BuildStamped`, or `BuildCommand` for a build that needs a directory, a target, flags or an environment of its own.
   One body holds `ENVOY_TEST_GO_OVERLAY`, the output and the failure, and runs the build through `testgo.Output`; the overlay that variable names must be an absolute path, because a build whose `Dir` is another directory reads it from there.
@@ -125,7 +125,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `goOutput` returns a promise and runs under Node as well as Bun, because Playwright loads the Dispatch e2e harness under Node; `goOutputSync` needs Bun and takes stdin and an environment for a caller that cannot wait on a promise.
   `goSpawnSync`, which `goOutputSync` runs, throws nothing: it answers go's exit code or the signal that ended it, its stdout and its kept stderr, for a caller that reads how go ended.
   An abort of `goOutput`'s `signal` sends go SIGINT and waits for go to exit, so a stopped stack start waits for its build to stop.
-  This rule covers the helpers in dispatch, envoy-client and pi-legion, independently of the Go directories above.
+  This rule covers the helpers in dispatch, envoy-client and pi-legion, and the tests in `scripts/e2e/lib`, independently of the Go directories above.
   One exception is `packages/dispatch/e2e/harness-bus.ts`, which starts `flock` rather than go to serialize its natsd build across runs of one checkout.
   The other is a go command under a part's bound, which runs through `spawnWithin` or `spawnWithinAsync` (`packages/test-fixtures/src/row-clock.ts`).
   Their bound kills go, and the failure that names the part carries the last 64 KiB of what go wrote on standard error before the kill.

@@ -33,8 +33,8 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "legion")
 	build := exec.Command("go", "build", "-o", binary, "./cmd/legion")
 	build.Dir = filepath.Join(root, "packages/daemon")
-	if out, err := testgo.Output(build); err != nil {
-		t.Fatalf("build legion: %v\n%s", err, out)
+	if _, err := testgo.Output(build); err != nil {
+		t.Fatalf("build legion: %v", err)
 	}
 	home := t.TempDir()
 	// `legion state` presents the daemon's operator bearer (--operator-token-file), which every

@@ -252,16 +252,16 @@ func readBrokerReference(t *testing.T) brokerReference {
 				cipherRefgenEnv, cipherRefgenEnv)
 		}
 		output, err = exec.Command(filepath.Join(srcdir, filepath.FromSlash(binary)), "--refusals", root).Output()
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			t.Fatalf("cipher-refgen --refusals: %v\n%s", err, exit.Stderr)
+		}
 	} else {
 		command := exec.Command("go", "run", "./cmd/cipher-refgen", "--refusals", root)
 		command.Dir = filepath.Join(root, "packages", "envoy")
 		output, err = testgo.Output(command)
 	}
 	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			t.Fatalf("cipher-refgen --refusals: %v\n%s", err, exit.Stderr)
-		}
 		t.Fatalf("cipher-refgen --refusals: %v", err)
 	}
 	reference, err := decodeBrokerReference(output)

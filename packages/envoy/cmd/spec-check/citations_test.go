@@ -584,8 +584,8 @@ func TestCitationsStatedLimitAForgedRun(t *testing.T) {
 	build := exec.Command("go", "test", "-count=1", "-run", "^$", "./a")
 	build.Dir = shared.repo
 	build.Env = append(build.Environ(), "GOWORK=off", "GOFLAGS=")
-	if out, err := testgo.Output(build); err != nil {
-		t.Fatalf("go %s: %v\n%s", strings.Join(build.Args[1:], " "), err, out)
+	if _, err := testgo.Output(build); err != nil {
+		t.Fatalf("go %s: %v", strings.Join(build.Args[1:], " "), err)
 	}
 	for _, row := range []struct {
 		name, print    string

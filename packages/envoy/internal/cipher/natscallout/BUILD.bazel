@@ -9,6 +9,7 @@ _STORM = ["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]
 # keep
 GO_LIST = [
     "TestOnlyTheDispatchServiceGetsTheRoomSubjects",
+    "TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject",
 ]
 
 _HUB_TIMEOUT = _STORM + [
@@ -83,6 +84,7 @@ go_test(
         "ossv_find_test.go",
         "parallel_rule_test.go",
         "proof_frontier_test.go",
+        "publishers_test.go",
         "queue_test.go",
         "race_disabled_test.go",
         "race_enabled_test.go",
@@ -104,6 +106,9 @@ go_test(
     ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = [
+        "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",  # keep
+    ],
     deadline = 1800,  # keep
     embed = [":natscallout"],
     race = "on",  # keep
@@ -673,7 +678,10 @@ go_test_part(
         anchored(GO_LIST),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
-    data = [":go_list_go_srcs"],
+    data = [
+        ":go_list_go_srcs",
+        "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",
+    ],
     race = "off",
     services = [],
     tags = [],

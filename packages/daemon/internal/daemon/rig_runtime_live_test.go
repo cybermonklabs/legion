@@ -86,8 +86,8 @@ func rigHeadListener(t *testing.T) (string, string) {
 	build := exec.Command("go", "build", "-buildvcs=true", "-o", binary, "./cmd/listener")
 	build.Dir = filepath.Join(root, "packages", "envoy")
 	build.Env = append(os.Environ(), "GOFLAGS=")
-	if out, err := testgo.Output(build); err != nil {
-		t.Fatalf("build listener from %s: %v\n%s", build.Dir, err, out)
+	if _, err := testgo.Output(build); err != nil {
+		t.Fatalf("build listener from %s: %v", build.Dir, err)
 	}
 	info, err := buildinfo.ReadFile(binary)
 	if err != nil || info.Path != "github.com/sjawhar/envoy/cmd/listener" {

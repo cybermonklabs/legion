@@ -454,8 +454,8 @@ func goGitProgram(t *testing.T, source string) string {
 	out := filepath.Join(t.TempDir(), "git")
 	build := exec.Command(goTool, "build", "-o", out, ".")
 	build.Dir = src
-	if output, err := testgo.Output(build); err != nil {
-		t.Fatalf("build a compiled git: %v: %s", err, output)
+	if _, err := testgo.Output(build); err != nil {
+		t.Fatalf("build a compiled git: %v", err)
 	}
 	return out
 }

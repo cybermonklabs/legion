@@ -70,7 +70,7 @@ type countedJudgment struct {
 func countedBinary(t *testing.T) string {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "specform.test")
-	countedCommand(t, "the build of the counted test binary", nil, "go", "test", "-c", "-o", binary,
+	countedGo(t, "the build of the counted test binary", "test", "-c", "-o", binary,
 		"-covermode=atomic", "-coverpkg="+strings.Join(countedPackages(t), ","), ".")
 	return binary
 }
@@ -81,7 +81,7 @@ func countedBinary(t *testing.T) string {
 // (text), golang.org/x/text and the rest.
 func countedPackages(t *testing.T) []string {
 	t.Helper()
-	listed := countedCommand(t, "go list of the packages this one imports", nil, "go", "list", "-deps",
+	listed := countedGo(t, "go list of the packages this one imports", "list", "-deps",
 		"-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", ".")
 	var packages []string
 	for _, line := range strings.Split(listed, "\n") {
@@ -95,25 +95,35 @@ func countedPackages(t *testing.T) []string {
 	return packages
 }
 
-// countedCommand runs name with args and env added to the test's own. Go commands stream stderr
-// and return stdout alone, so download diagnostics never become -coverpkg patterns. Measured
-// child binaries keep combined capture. A run that does not end before the shared wait's end
-// (testwait.Context), or that ends with an error, fails t with what it wrote.
-// Go's steps use its own pipes and the counted child starts no process, so no other process
-// holds this output open.
-func countedCommand(t *testing.T, what string, env []string, name string, args ...string) string {
+// countedGo runs go with args in the checkout (testcheckout) and returns its standard output alone,
+// so download diagnostics never become -coverpkg patterns. A run that does not end before the
+// shared wait's end (testwait.Context), or that ends with an error, fails t with what go wrote.
+func countedGo(t *testing.T, what string, args ...string) string {
 	t.Helper()
 	ctx := testwait.Context(t)
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = append(os.Environ(), env...)
-	var out []byte
-	var err error
-	if name == "go" {
-		cmd.Dir = testcheckout.Dir(t)
-		out, err = testgo.Output(cmd)
-	} else {
-		out, err = cmd.CombinedOutput()
+	cmd := exec.CommandContext(ctx, "go", args...)
+	cmd.Dir = testcheckout.Dir(t)
+	out, err := testgo.Output(cmd)
+	if ctx.Err() != nil {
+		t.Fatalf("testwait: %s: gave up waiting for %s at the shared wait's margin before the test binary's deadline: %v",
+			t.Name(), what, err)
 	}
+	if err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+	return string(out)
+}
+
+// countedCommand runs binary, a counted child, with args and env added to the test's own, and
+// returns what it wrote on both streams. A run that does not end before the shared wait's end
+// (testwait.Context), or that ends with an error, fails t with what it wrote. The counted child
+// starts no process, so no other process holds this output open.
+func countedCommand(t *testing.T, what string, env []string, binary string, args ...string) string {
+	t.Helper()
+	ctx := testwait.Context(t)
+	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Env = append(os.Environ(), env...)
+	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
 		t.Fatalf("testwait: %s: gave up waiting for %s at the shared wait's margin before the test binary's deadline: %v; its output:\n%s",
 			t.Name(), what, err, out)

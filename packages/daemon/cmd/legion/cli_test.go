@@ -114,8 +114,8 @@ func legionBuildCommand(dir, binary, ldflags string) (*exec.Cmd, error) {
 
 // runLegionBuild runs build and answers its failure with what go build printed.
 func runLegionBuild(build *exec.Cmd) error {
-	if out, err := testgo.Output(build); err != nil {
-		return fmt.Errorf("go build: %v\n%s", err, out)
+	if _, err := testgo.Output(build); err != nil {
+		return fmt.Errorf("go build: %v", err)
 	}
 	return nil
 }

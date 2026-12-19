@@ -432,6 +432,6 @@ func main() {
 		pulumiSDK, resolved, pulumiSDK, pinned)
 	build := exec.Command("go", "build", "./...")
 	build.Dir = dir
-	out, err := testgo.Output(build)
-	require.NoError(t, err, "go build ./... of the SDK consumer:\n%s", out)
+	_, err := testgo.Output(build)
+	require.NoError(t, err, "go build ./... of the SDK consumer")
 }

@@ -180,8 +180,8 @@ func buildPlugin() (string, error) {
 	if build.Dir, err = testcheckout.Find(); err != nil {
 		return dir, fmt.Errorf("build the plugin: %w", err)
 	}
-	if out, err := testgo.Output(build); err != nil {
-		return dir, fmt.Errorf("build the plugin: %v\n%s", err, out)
+	if _, err := testgo.Output(build); err != nil {
+		return dir, fmt.Errorf("build the plugin: %v", err)
 	}
 	return dir, nil
 }
