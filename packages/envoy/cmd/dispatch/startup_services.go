@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
@@ -214,6 +215,10 @@ func (startup *startupState) configureRuntime() {
 	// an earlier event to it (api.Deps.Metrics), and the outbox those of its fallback copies.
 	met := metrics.New()
 	registerStreamMetric(met, startup.presence)
+	laneRepublishes := bus.NewLaneRepublishCounter(met)
+	if startup.natsClient != nil {
+		startup.natsClient.CountLaneRepublishes(laneRepublishes)
+	}
 	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_entries", "Number of cached (document, version) entries in the question-blocks cache", func() int64 {
 		entries, _ := refs.DefaultQuestionBlocksCache().Stats()
 		return int64(entries)
