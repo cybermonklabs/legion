@@ -4,10 +4,10 @@
  * answers or declines its ask there. The reading column, or the reading view below its width,
  * keeps the thread while its box holds words the reader has not sent or holds the focus
  * (`paneRow` in `pane-selection.ts`), so the box, the words and the focus stay, the reader's next
- * letters land in the box rather than on the Inbox's single-key bindings, and the head says the
- * thread left the Inbox. A thread with nothing typed and no focus in its box leaves the column with
- * its row, as every other row does, and a kept thread lets the column move on once the reply is
- * sent or the reader picks another row.
+ * letters land in the box rather than on the Inbox's single-key bindings, and the page says the
+ * thread left the view, in that view's words. A thread with nothing typed and no focus in its box
+ * leaves the column with its row, as every other row does, and a kept thread lets the column move
+ * on once the reply is sent or the reader picks another row.
  */
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import type { QueryClient } from "@tanstack/react-query";
@@ -21,6 +21,7 @@ import { api } from "../../api/client";
 import type { Comment, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
+import { answersPage } from "./done-fixture";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import {
   address,
@@ -34,6 +35,7 @@ import {
   widenToReadingPane,
 } from "./inbox-page-fixture";
 import { buildInboxPath } from "./inbox-route";
+import { layDismissedRows } from "./inbox-window-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, so the file
 // loads the engine before its first row.
@@ -46,6 +48,7 @@ installInboxApiMocks();
 const THREAD = "reply:comment-1";
 const NEXT = "ask-b";
 const LEFT_LINE = "This item left your Inbox.";
+const LEFT_DONE = "This item left Done.";
 
 /**
  * Dispatch lists the comment thread `comment-1` (`reply:comment-1`), read, above the ask `ask-b`,
@@ -520,6 +523,139 @@ test("below the column's width, the bar's Dismiss of the open thread whose box h
     unmount();
     restoreWidth();
     dismisses.mockRestore();
+    reads.restore();
+  }
+});
+
+/**
+ * Done (`?show=done`) holding the dismissed comment threads `comment-1` and `comment-9`. `back`
+ * puts `comment-1` back into the Inbox, as a reply of someone else's does on Dispatch: from then on
+ * the Dismissed read leaves it out and the Inbox read lists it.
+ */
+function doneThreads() {
+  const thread = (id: string, dismissed: boolean): MyReplyRow =>
+    replyRow(id, {
+      ...(dismissed ? { dismissed_at: "2026-10-12T01:00:00Z" } : {}),
+      issue: { key: "CORE-1", title: "Fix the thing" },
+      subject: id === "comment-1" ? "The retry budget" : "Other",
+      unread: false,
+      unread_count: 0,
+    });
+  const state = {
+    dismissed: [thread("comment-1", true), thread("comment-9", true)],
+    inbox: [] as MyReplyRow[],
+  };
+  const page = (rows: readonly MyReplyRow[]): MyRepliesResponse => ({
+    as_of: "2026-10-12T02:00:00Z",
+    limit: 0,
+    offset: 0,
+    rows: [...rows],
+    total: rows.length,
+  });
+  const root = (id: string): Comment => ({
+    ...commentDeliveryFields(),
+    anchor: null,
+    ask_id: null,
+    author: { id: "bob", kind: "user" },
+    body: "The retry budget is too small.",
+    created_at: "2026-10-12T00:00:00Z",
+    edited_at: null,
+    id,
+    issue_key: "CORE-1",
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
+  });
+  const laid = layDismissedRows("inbox-list", false);
+  const mocks = [
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    mockIssueReads(),
+    spyOn(api, "listMyReplies").mockImplementation(async (asked) =>
+      page(asked.state === "dismissed" ? state.dismissed : state.inbox)
+    ),
+    spyOn(api, "listComments").mockResolvedValue([root("comment-1"), root("comment-9")]),
+    spyOn(api, "listAgents").mockResolvedValue([]),
+    spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([])),
+    spyOn(api, "listMyAgreements").mockResolvedValue({ limit: 200, offset: 0, rows: [], total: 0 }),
+  ];
+  return {
+    back: async (client: QueryClient) => {
+      state.dismissed = [thread("comment-9", true)];
+      state.inbox = [thread("comment-1", false)];
+      await act(async () => {
+        await client.invalidateQueries();
+      });
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      await afterFrameAndTasks();
+    },
+    restore: () => {
+      laid();
+      for (const mock of mocks) mock.mockRestore();
+    },
+  };
+}
+
+// In Done the row the reader is on leaves Done, not the Inbox: Dispatch moved it back into the
+// Inbox. The page's line names the view it left.
+test.each([1440, 1024])(
+  "in Done at %i px, a dismissed thread whose box holds words keeps its box when a reply of someone else's takes it back into the Inbox, and the page says it left Done",
+  async (px) => {
+    const user = userEvent.setup();
+    const restoreWidth = setInboxViewport({ width: px });
+    const reads = doneThreads();
+    const { queryClient, unmount } = renderInbox("/?show=done&group=none");
+    try {
+      await waitFor(() =>
+        expect([...rowIds()].sort()).toEqual(["reply:comment-1", "reply:comment-9"])
+      );
+      await user.click(shortRow(THREAD));
+      const shown = screen.queryByTestId("inbox-pane") ?? screen.getByTestId("inbox-reading-view");
+      const box = await within(shown).findByRole("textbox", { name: "Reply" });
+      await user.click(box);
+      await user.keyboard("Raise it");
+      expect(within(shown).getByRole("button", { name: /^Move to Inbox/ })).toBeTruthy();
+
+      await reads.back(queryClient);
+      expect(rowIds()).toEqual(["reply:comment-9"]);
+      expect(within(shown).getByRole("textbox", { name: "Reply" })).toBe(box);
+      expect(box).toHaveFocus();
+      expect(box).toHaveValue("Raise it");
+      expect(within(shown).queryByRole("button", { name: /^Move to Inbox/ })).toBeNull();
+      expect(screen.getByText(LEFT_DONE).getAttribute("role")).toBe("status");
+      expect(screen.queryByText(LEFT_LINE)).toBeNull();
+    } finally {
+      unmount();
+      restoreWidth();
+      reads.restore();
+    }
+  }
+);
+
+// Below the column's width a row that leaves on its own closes its reading view and the page says
+// so (`onOpenRowLeft`): in Done, that it left Done.
+test("in Done at 1024 px, a dismissed thread opened with nothing typed closes its reading view when it goes back into the Inbox, and the page says it left Done", async () => {
+  const restoreWidth = setInboxViewport({ width: 1024 });
+  const reads = doneThreads();
+  const { queryClient, unmount } = renderInbox(
+    `/?show=done&group=none&item=${encodeURIComponent(THREAD)}`
+  );
+  try {
+    await within(await screen.findByTestId("inbox-reading-view")).findByRole("textbox", {
+      name: "Reply",
+    });
+    expect(document.activeElement).toBe(document.body);
+
+    await reads.back(queryClient);
+    await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).toBeNull());
+    expect(rowIds()).toEqual(["reply:comment-9"]);
+    expect(screen.getByText(LEFT_DONE).getAttribute("role")).toBe("status");
+    expect(screen.queryByText(LEFT_LINE)).toBeNull();
+  } finally {
+    unmount();
+    restoreWidth();
     reads.restore();
   }
 });

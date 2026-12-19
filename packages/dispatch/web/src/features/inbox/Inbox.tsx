@@ -257,6 +257,14 @@ import { canListThreadRows } from "./write-scope";
  *  filter fields, the assignee control beside them, or Done's **Answered by**. */
 type InboxFilterPanel = InboxFilterField | "assignee" | "answered-by";
 
+/** The line a row the reader was reading says once it leaves the view they are in, in that view's
+ *  words: a dismissed thread leaves Done when it goes back into the Inbox, a reply of someone
+ *  else's on it, not when it leaves the Inbox. */
+const ROW_LEFT_WORDS: Record<InboxShow, string> = {
+  done: DONE_WORDS.left,
+  inbox: "This item left your Inbox.",
+};
+
 /** **Mark all read**'s glyph, drawn before its words where **More** lists it. */
 const MARK_ALL_GLYPH = textGlyph("✓");
 
@@ -4344,12 +4352,12 @@ function InboxBody({
   // What the reader's own writes left to say: a dismiss the server refused - the rows are back
   // where they were, and the page says so here, because the control that sent it was on a row
   // this write had already taken off the page - a dismiss of this view a reload ended without
-  // Dispatch's verdict, said here for the same reason, with Retry and Discard, and that the row
-  // they were reading left their Inbox. A sibling of the header rather than part of it, so the
-  // reading view below 1280 px, which hides the header with the list, still shows both where the
-  // reader is: a Dismiss pressed in the view's head is refused there. The selection bar stands
-  // over the list on its own (`selectionBar`), so `h` with rows marked reaches its Snooze from
-  // the view as well.
+  // Dispatch's verdict, said here for the same reason, with Retry and Discard, and that a row
+  // they were reading left the view they are in. A sibling of the header rather than part of it,
+  // so the reading view below 1280 px, which hides the header with the list, still shows both
+  // where the reader is: a Dismiss pressed in the view's head is refused there. The selection bar
+  // stands over the list on its own (`selectionBar`), so `h` with rows marked reaches its Snooze
+  // from the view as well.
   const notices = (subjectLeft: boolean) => (
     <>
       {dismissWrite.refusal === undefined ? null : (
@@ -4384,7 +4392,7 @@ function InboxBody({
         data-inbox-row-left=""
         role="status"
       >
-        {rowLeft || subjectLeft ? "This item left your Inbox." : null}
+        {rowLeft || subjectLeft ? ROW_LEFT_WORDS[show] : null}
       </p>
     </>
   );
@@ -4409,7 +4417,7 @@ function InboxBody({
   ): ReactNode => {
     const readingView = mode === "reading" && subject !== undefined;
     // A thread the column or the reading view keeps for the reader's reply after it left their
-    // Inbox has nothing in it that says so - a kept question's card draws its closed state - so
+    // view has nothing in it that says so - a kept question's card draws its closed state - so
     // the page says it, and its Dismiss has nothing to take.
     const subjectLeft =
       subject?.kind === "thread" && paneSelection.keptForWriting() && !inInbox(rowId(subject));
