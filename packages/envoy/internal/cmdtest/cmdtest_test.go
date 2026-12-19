@@ -31,6 +31,9 @@ const (
 	// it ("plain"): the processes the build rows (build_test.go) start, whose TestBuildChild builds
 	// hello.
 	buildChildEnv = "CMDTEST_BUILD_CHILD"
+	// leaderChildEnv makes TestAGroupLeaderEndsWithTheTestProcessThatStartedIt's copy of this test
+	// binary start the leader and write its pid to the file the variable names.
+	leaderChildEnv = "CMDTEST_LEADER_CHILD"
 )
 
 // TestMain runs this binary as the held-port child where heldPortChildEnv is set, and runs the
@@ -357,6 +360,70 @@ func TestATestsEndKillsWhatIsLeftInTheProcessGroupItsProcessLeads(t *testing.T) 
 	t.Cleanup(func() { _ = syscall.Kill(writer, syscall.SIGKILL) })
 	testwait.Until(t, fmt.Sprintf("the writer %d its group leader started to end with the leader's test", writer), func() (string, bool) {
 		return processEnded(writer)
+	})
+}
+
+// A process that leads a process group of its own and exits by itself takes with it what it
+// started that is still in that group, as it does at its test's end: here the leader is a shell
+// that starts the writer and exits at once, before the test ends.
+func TestAGroupLeaderThatExitsTakesWhatIsLeftInItsGroup(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	pidFile := filepath.Join(t.TempDir(), "writer.pid")
+	cmd := exec.Command("sh", "-c", `while :; do date >>"$1/log"; sleep 0.01; done >/dev/null 2>&1 & echo $! >"$2"`, "sh", dir, pidFile)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	leader := Start(t, "the group leader", cmd)
+	leader.WaitExit(t, "it started the writer")
+	b, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatalf("the writer's pid file holds %q: %v", b, err)
+	}
+	// No writer outlives this test, whatever the row finds.
+	t.Cleanup(func() { _ = syscall.Kill(writer, syscall.SIGKILL) })
+	testwait.Until(t, fmt.Sprintf("the writer %d to end with its group leader, which exited", writer), func() (string, bool) {
+		return processEnded(writer)
+	})
+}
+
+// A process that leads a process group of its own does not get the signal a terminal sends its
+// test process's group, a Ctrl-C, and a test process that a signal or a -timeout panic ends runs
+// none of its cleanups. So the leader ends with the test process that started it: here a copy of
+// this test binary starts the leader and is then killed, with SIGKILL, which no process can catch.
+func TestAGroupLeaderEndsWithTheTestProcessThatStartedIt(t *testing.T) {
+	t.Parallel()
+	if file := os.Getenv(leaderChildEnv); file != "" {
+		cmd := exec.Command("sleep", "3600")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		leader := Start(t, "the group leader", cmd)
+		if err := os.WriteFile(file, []byte(strconv.Itoa(leader.Cmd.Process.Pid)+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		select {} // until the row kills this copy
+	}
+	pidFile := filepath.Join(t.TempDir(), "leader.pid")
+	child := exec.Command(os.Args[0], "-test.run=^TestAGroupLeaderEndsWithTheTestProcessThatStartedIt$", "-test.timeout=2m")
+	child.Env = append(os.Environ(), leaderChildEnv+"="+pidFile)
+	copyOfTests := Start(t, "the copy of this test binary", child)
+	leader := testwait.Until(t, "the copy to write its leader's pid", func() (int, bool) {
+		b, err := os.ReadFile(pidFile)
+		if err != nil || !strings.HasSuffix(string(b), "\n") {
+			return 0, false
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+		return pid, err == nil && pid > 0
+	})
+	// No leader outlives this test, whatever the row finds.
+	t.Cleanup(func() { _ = syscall.Kill(leader, syscall.SIGKILL) })
+	if err := copyOfTests.Cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	copyOfTests.WaitExit(t, "SIGKILL")
+	testwait.Until(t, fmt.Sprintf("the leader %d to end with the copy that started it", leader), func() (string, bool) {
+		return processEnded(leader)
 	})
 }
 
