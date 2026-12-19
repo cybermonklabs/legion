@@ -32,7 +32,10 @@ fail() { echo "fail: $*" >&2; exit 1; }
 trap 'stop_pid "\${kept_pid:-}"; stop_pid "\${server_pid:-}"' EXIT
 ${body}`,
     ],
-    { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: scratch, TMPDIR: scratch }, timeout: 60_000 }
+    {
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: scratch, TMPDIR: scratch },
+      timeout: 60_000,
+    }
   );
   return { code: ran.exitCode, out: ran.stdout.toString(), err: ran.stderr.toString(), work };
 }

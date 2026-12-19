@@ -27,7 +27,14 @@ const portSetting = process.env.RESULTS_MANY_HEADS_PROXY_PORT ?? "";
 const port = portSetting === "" ? 0 : Number(portSetting);
 const upstream = process.env.RESULTS_MANY_HEADS_PROXY_UPSTREAM ?? "";
 const dir = process.env.RESULTS_MANY_HEADS_PROXY_DIR ?? "";
-if (!Number.isInteger(port) || port < 0 || port > 65535 || (portSetting !== "" && port === 0) || upstream === "" || dir === "") {
+if (
+  !Number.isInteger(port) ||
+  port < 0 ||
+  port > 65535 ||
+  (portSetting !== "" && port === 0) ||
+  upstream === "" ||
+  dir === ""
+) {
   process.stderr.write(
     "usage: [RESULTS_MANY_HEADS_PROXY_PORT=<port>] RESULTS_MANY_HEADS_PROXY_UPSTREAM=<url> RESULTS_MANY_HEADS_PROXY_DIR=<dir> bun results-many-heads-proxy.ts\n"
   );

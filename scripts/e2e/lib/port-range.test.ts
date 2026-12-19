@@ -14,7 +14,15 @@ function guard(range: string | null, label: string, ...ports: string[]) {
   const file = join(work, `range-${Math.random().toString(16).slice(2)}`);
   if (range !== null) writeFileSync(file, range);
   const run = Bun.spawnSync(
-    ["bash", "-c", '. "$1"; shift; ports_below_ephemeral_range "$@"', "guard", library, label, ...ports],
+    [
+      "bash",
+      "-c",
+      '. "$1"; shift; ports_below_ephemeral_range "$@"',
+      "guard",
+      library,
+      label,
+      ...ports,
+    ],
     { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", E2E_EPHEMERAL_RANGE_FILE: file } }
   );
   return { code: run.exitCode, out: run.stdout.toString(), err: run.stderr.toString() };

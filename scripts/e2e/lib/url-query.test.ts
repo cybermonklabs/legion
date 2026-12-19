@@ -6,17 +6,24 @@ import { sortQueryParameters } from "./url-query";
 // edge group is where a hand-split query string went wrong (a review of cybermonklabs/legion#10727):
 // each case there failed on the sorter of 02a5355b.
 const same = (a: string, b: string) => expect(sortQueryParameters(a)).toBe(sortQueryParameters(b));
-const differ = (a: string, b: string) => expect(sortQueryParameters(a)).not.toBe(sortQueryParameters(b));
+const differ = (a: string, b: string) =>
+  expect(sortQueryParameters(a)).not.toBe(sortQueryParameters(b));
 
 const checkRuns = "GET https://api.github.test/repos/o/r/commits/c0ffee/check-runs";
 
 describe("sortQueryParameters", () => {
   test("a GitHub URL's query in net/url's sorted order and in the hand-written order compare equal", () => {
-    same(`${checkRuns}?filter=all&page=1&per_page=100: 500`, `${checkRuns}?filter=all&per_page=100&page=1: 500`);
+    same(
+      `${checkRuns}?filter=all&page=1&per_page=100: 500`,
+      `${checkRuns}?filter=all&per_page=100&page=1: 500`
+    );
   });
 
   test("a query whose value differs still differs", () => {
-    differ(`${checkRuns}?filter=all&page=1&per_page=100: 500`, `${checkRuns}?filter=all&per_page=99&page=1: 500`);
+    differ(
+      `${checkRuns}?filter=all&page=1&per_page=100: 500`,
+      `${checkRuns}?filter=all&per_page=99&page=1: 500`
+    );
   });
 
   test("a repeated parameter keeps its values' order, which can carry meaning", () => {
