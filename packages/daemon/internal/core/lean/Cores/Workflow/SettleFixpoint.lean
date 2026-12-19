@@ -180,16 +180,20 @@ theorem held_mono (X : Stepping) (k : Nat) :
   unfold gateRead
   dsimp only
   generalize roundsWritten (X.s.tasks.length + 1) X = R at hR ⊢
-  have hQ := quiet_queue R R.s (R.s.tasks.getD k default)
-  have hQt := count_queue R R.s (R.s.tasks.getD k default)
-  generalize queueAttestationRead R R.s (R.s.tasks.getD k default) = Q at hQ hQt ⊢
-  have hW : Ext Q (waitAttestation Q k) := (frame_waitAttestation Q k).1.2.2.2
-  have hWc : doneCount (waitAttestation Q k).s.tasks = doneCount Q.s.tasks := by
-    rw [waitAttestation_setTasks, doneCount_set_wait]
-  have hRQ : Ext R (waitAttestation Q k) := hQ.1.trans hW
-  refine ⟨hR.1.trans hRQ, ?_, hRQ, ?_⟩
-  · rw [hWc, hQt]; exact hR.2
-  · rw [hWc, hQt]; exact Nat.le_refl _
+  have key : ∀ Q : Stepping, Ext R Q → Q.s.tasks = R.s.tasks →
+      Ext X (waitAttestation Q k) ∧ doneCount X.s.tasks ≤ doneCount (waitAttestation Q k).s.tasks ∧
+        Ext R (waitAttestation Q k) ∧ doneCount R.s.tasks ≤ doneCount (waitAttestation Q k).s.tasks := by
+    intro Q hQ hQt
+    have hW : Ext Q (waitAttestation Q k) := (frame_waitAttestation Q k).1.2.2.2
+    have hWc : doneCount (waitAttestation Q k).s.tasks = doneCount Q.s.tasks := by
+      rw [waitAttestation_setTasks, doneCount_set_wait]
+    have hRQ : Ext R (waitAttestation Q k) := hQ.trans hW
+    refine ⟨hR.1.trans hRQ, ?_, hRQ, ?_⟩
+    · rw [hWc, hQt]; exact hR.2
+    · rw [hWc, hQt]; exact Nat.le_refl _
+  split
+  · exact key R (Ext.refl R) rfl
+  · exact key _ (quiet_queue R R.s (R.s.tasks.getD k default)).1 (count_queue R R.s _)
 
 /-- **The loop's stop test is sound.** A pass of the settle that emits no effect and makes no task done (`PassQuiet`,
 the test `settleRounds` stops on) changes nothing: its input is a fixpoint. -/
@@ -301,15 +305,21 @@ theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
           rw [← hpc, hX]; exact hcount (k + 1) n hk (Nat.le_refl n)
         have hR : roundsWritten (x.s.tasks.length + 1) x = x :=
           roundsWritten_frozen _ x (Nat.le_trans hRY.le hYe) (Nat.le_trans hRc hYc)
-        have hG : gateRead x k = queueAttestationRead x x.s (x.s.tasks.getD k default) := by
+        have hQY : Ext (gateRead x k) (settleAt x (k + 1)) := by
+          rw [h]; exact (frame_waitAttestation _ k).1.2.2.2
+        have hGe : gateRead x k = if onMain (x.s.tasks.getD k default) = true then x
+            else queueAttestationRead x x.s (x.s.tasks.getD k default) := by
           unfold gateRead
           dsimp only
           rw [hR]
-        have hQ := quiet_queue x x.s (x.s.tasks.getD k default)
-        have hQY : Ext (queueAttestationRead x x.s (x.s.tasks.getD k default)) (settleAt x (k + 1)) := by
-          rw [h, hG]; exact (frame_waitAttestation _ k).1.2.2.2
-        have hQx : queueAttestationRead x x.s (x.s.tasks.getD k default) = x := hQ.eq (Nat.le_trans hQY.le hYe)
-        rw [h, hG, hQx]
+        have hGx : gateRead x k = x := by
+          rw [hGe] at hQY ⊢
+          split
+          · rfl
+          · rename_i hon
+            rw [if_neg hon] at hQY
+            exact (quiet_queue x x.s (x.s.tasks.getD k default)).eq (Nat.le_trans hQY.le hYe)
+        rw [h, hGx]
         exact waitAttestation_waiting x k hmv.1.2.1
   rw [hX]
   exact hall n (Nat.le_refl n)

@@ -449,6 +449,15 @@ theorem RunsAt.setAgentWaitFailure {st : Stepping} {episode : Core.EffectID} {fa
   obtain ⟨ws, hr⟩ := setAgentWaitFailure_eq st episode failed
   rw [hr]; exact h
 
+theorem RunsAt.leftFrom {st : Stepping} {t : Task} {d : Int64} (h : RunsAt a st) : RunsAt a (leftFrom st t d) := by
+  obtain ⟨ow, L, m, hr, -⟩ := leftFrom_eq st t d
+  rw [hr]; exact h
+
+theorem RunsAt.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step : LineStep} (h : RunsAt a st) :
+    RunsAt a (clearRejoinedRound st t place step) := by
+  obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame st t place step
+  rw [hr]; exact h
+
 theorem RunsAt.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
     (h : RunsAt a st) : RunsAt a (returnInput st id place why c) := by
   runs_unfold [Workflow.returnInput]
@@ -653,14 +662,59 @@ theorem containsAttestationHeads_low {sa sb : State} (ht : LowerLe sa.tasks sb.t
   · rw [hv]
   · rw [hv.2.2.2.1]
 
+theorem neededAttestationHeads_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks)
+    (he : sb.evidence = sa.evidence) (t : Task) : neededAttestationHeads sb t = neededAttestationHeads sa t := by
+  unfold neededAttestationHeads
+  rw [implementationInputs_low ht t, he]
+  simp only [reads_low ht]
+  congr 3
+  funext x r
+  obtain ⟨hok, hv⟩ := ht.taskOf x.task
+  generalize Workflow.taskOf sb.tasks x.task = p at hok hv
+  generalize Workflow.taskOf sa.tasks x.task = q at hok hv
+  obtain ⟨u, ok⟩ := p
+  obtain ⟨v, ok'⟩ := q
+  dsimp only at hok hv ⊢
+  subst hok
+  rcases hv with hv | hv
+  · rw [hv]
+  · rw [hv.2.2.2.1]
+
+/-- A read's inputs are ready only where the join is. -/
+theorem joinReady_of_readInputs {s : State} {t : Task} (h : (readInputs s t).2 = true) :
+    (joinInputs s.tasks t).2 = true := by
+  unfold readInputs at h
+  revert h
+  generalize joinInputs s.tasks t = p
+  obtain ⟨inputs, ready⟩ := p
+  cases ready
+  · simp
+  · intro _; rfl
+
+theorem readInputs_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb.evidence = sa.evidence) (t : Task)
+    (hr : (joinInputs sb.tasks t).2 = true) : readInputs sb t = readInputs sa t := by
+  unfold readInputs
+  rw [joinInputs_low ht t hr, neededAttestationHeads_low ht he t]
+
+/-- Where a read's inputs are ready on `sb`, a read of `t`'s own head stands on `sb` exactly where it stands on `sa`. -/
+theorem readStands_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb.evidence = sa.evidence) (t : Task)
+    (hr : (readInputs sb t).2 = true) : readStands sb t = readStands sa t := by
+  unfold readStands
+  rw [readInputs_low ht he t (joinReady_of_readInputs hr)]
+
 theorem readLacksInput_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb.evidence = sa.evidence)
     (t : Task) (h : readLacksInput sb t = true) : readLacksInput sa t = true := by
   unfold readLacksInput at h ⊢
   simp only [Bool.and_eq_true] at h ⊢
-  obtain ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩ := h
-  refine ⟨⟨⟨⟨h1, inputsDone_low ht t h2⟩, ?_⟩, h4⟩, ?_⟩
-  · rw [← joinInputs_low ht t h3]; exact h3
-  · rw [← joinedCurrent_low ht t h3, ← containsAttestationHeads_low ht he t]; exact h5
+  obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := h
+  have hr : (readInputs sb t).2 = true := by
+    unfold readStands at h3
+    simp only [Bool.and_eq_true] at h3
+    exact h3.1.1.1
+  have hj := joinReady_of_readInputs hr
+  refine ⟨⟨⟨h1, inputsDone_low ht t h2⟩, by rw [← readStands_low ht he t hr]; exact h3⟩, ?_⟩
+  rw [← joinedCurrent_low ht t hj, ← containsAttestationHeads_low ht he t]
+  exact h4
 
 /-- A run of the task's id at its place stands exactly where some run names that task and place. -/
 theorem latestRunAt_ran (runs : List Run) (task : String) (place : Int64) :
@@ -692,13 +746,15 @@ theorem latestRunAt_ran (runs : List Run) (task : String) (place : Int64) :
         simp [hx]
       · simp
 
-theorem unreadable_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks)
+theorem unreadable_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb.evidence = sa.evidence)
     (hr : ∀ r ∈ sa.runs, ∃ r' ∈ sb.runs, r'.task = r.task ∧ r'.place = r.place)
     (t : Task) (h : unreadable sb t = true) : unreadable sa t = true := by
   unfold unreadable at h ⊢
   simp only [Bool.and_eq_true, Bool.not_eq_true'] at h ⊢
-  obtain ⟨⟨h1, h2⟩, h3⟩ := h
-  refine ⟨⟨inputsDone_low ht t h1, h2⟩, ?_⟩
+  obtain ⟨⟨⟨h1, h2⟩, h4⟩, h3⟩ := h
+  refine ⟨⟨⟨inputsDone_low ht t h1, ?_⟩, ?_⟩, ?_⟩
+  · rw [← readInputs_low ht he t (joinReady_of_readInputs h2)]; exact h2
+  · rw [← readStands_low ht he t h2]; exact h4
   rw [latestRunAt_ran] at h3 ⊢
   rw [List.any_eq_false] at h3 ⊢
   intro r hrm hm
@@ -726,7 +782,7 @@ theorem returnsLacking_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : retu
   refine ⟨hA, ?_⟩
   rcases hE with hE | ⟨hi, hu⟩
   · exact Or.inl (readLacksInput_low h.tasks h.evidence t hE)
-  · exact Or.inr ⟨hi, unreadable_low h.tasks h.runs t hu⟩
+  · exact Or.inr ⟨hi, unreadable_low h.tasks h.evidence h.runs t hu⟩
 
 /-- A task the last pass rejoins on `sb` it rejoins on `sa`. -/
 theorem rejoinsUnread_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : rejoinsUnread sb t = true) :
@@ -735,7 +791,7 @@ theorem rejoinsUnread_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : rejoi
   rw [h.attests, h.lingers] at hl
   simp only [Bool.and_eq_true] at hl ⊢
   obtain ⟨hA, hu⟩ := hl
-  exact ⟨hA, unreadable_low h.tasks h.runs t hu⟩
+  exact ⟨hA, unreadable_low h.tasks h.evidence h.runs t hu⟩
 
 /-! ## The last pass leaves no return and no rejoin for the next -/
 
@@ -744,18 +800,18 @@ theorem no_case {s : State} {Y : Task} (hs : Y.state ≠ TaskPassed)
     (hw : Y.state = TaskRunning → Y.wait ≠ WaitAttestation) :
     returnsLacking s Y = false ∧ rejoinsUnread s Y = false := by
   have hp : (Y.state == TaskPassed) = false := by simpa using hs
+  have hc : (Y.state == TaskPassed || Y.state == TaskRunning && Y.wait == WaitAttestation && merges Y) = false := by
+    rw [hp, Bool.false_or]
+    cases h2 : (Y.state == TaskRunning)
+    · rfl
+    · have hw' : (Y.wait == WaitAttestation) = false := by simpa using hw (by simpa using h2)
+      rw [hw']; rfl
   refine ⟨?_, ?_⟩
-  · have hc : (Y.state == TaskPassed || Y.state == TaskRunning && Y.wait == WaitAttestation && merges Y) = false := by
-      rw [hp, Bool.false_or]
-      cases h2 : (Y.state == TaskRunning)
-      · rfl
-      · have hw' : (Y.wait == WaitAttestation) = false := by simpa using hw (by simpa using h2)
-        rw [hw']; rfl
-    unfold returnsLacking
+  · unfold returnsLacking
     rw [hc]
     simp
   · unfold rejoinsUnread
-    rw [hp]
+    rw [hc]
     simp
 
 theorem stepsPassed_of_state {Y : Task} (h : Y.state = TaskRunning ∨ Y.state = TaskAwaitingChildren) :
@@ -801,14 +857,9 @@ theorem lacking_task (st : Stepping) (hc : Contract st.s) (j : Nat) :
       · by_cases hok : (stepAt X (firstAttesting X)).2 = true
         · have hYr := hJ hq |>.1 hok
           subst hYr
-          have hXp : X.state = TaskPassed := by
-            unfold rejoinsUnread at hq
-            simp only [Bool.and_eq_true, beq_iff_eq] at hq
-            exact hq.1.1.2
           refine Or.inr ⟨⟨rfl, rfl, rfl, rfl, rejoined_stepsPassed X⟩, fun he => ?_, fun s => no_case ?_ ?_⟩
-          · have := congrArg Task.state he
-            rw [hXp] at this
-            exact absurd this (by show TaskRunning ≠ TaskPassed; decide)
+          · have := congrArg Task.pass he
+            exact int64_succ_ne' _ this
           · show TaskRunning ≠ TaskPassed; decide
           · intro _; show WaitJoin ≠ WaitAttestation; decide
         · exact Or.inl ((hJ hq).2 (by simpa using hok))
@@ -903,15 +954,8 @@ theorem returnLacking_again (st : Stepping) (hc : Contract st.s) :
     cases hok : (stepAt t (firstAttesting t)).2
     · rfl
     · have hrj := hJb.1 hok
-      have hXp : t.state = TaskPassed := by
-        have h0 := hq0
-        rw [← he] at h0
-        unfold rejoinsUnread at h0
-        simp only [Bool.and_eq_true, beq_iff_eq] at h0
-        exact h0.1.1.2
-      have := congrArg Task.state hrj
-      rw [hXp] at this
-      exact absurd this.symm (by show TaskRunning ≠ TaskPassed; decide)
+      have := congrArg Task.pass hrj
+      exact absurd this.symm (int64_succ_ne' _)
 
 /-- info: 'Workflow.LackingOnce.returnLacking_no_new_case' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnLacking_no_new_case
