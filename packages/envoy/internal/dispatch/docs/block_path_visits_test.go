@@ -20,7 +20,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -36,9 +36,7 @@ func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
 	if os.Getenv(blockPathProbeEnv) != "" {
 		t.Fatal("a counted child must not start another counted binary")
 	}
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		t.Skip(storetest.DatabaseURLEnv + " is not set")
-	}
+	testdb.SkipWithoutServer(t)
 
 	// Build once and subtract a child that stops just before the call. The counted child
 	// makes the weak load rendering and settlement deterministic before the two paths split.

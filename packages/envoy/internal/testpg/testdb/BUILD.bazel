@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "testdb",
     srcs = [
+        "server.go",
         "skip.go",
         "teardown.go",
         "testdb.go",
@@ -22,6 +23,7 @@ go_test(
     name = "testdb_test",
     srcs = [
         "drop_test.go",
+        "server_test.go",
         "testdb_test.go",
     ],
     embed = [":testdb"],

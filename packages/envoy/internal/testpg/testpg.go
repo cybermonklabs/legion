@@ -1,10 +1,10 @@
 // Package testpg gives a test that brings its own servers, as a natslive test does with testnats,
 // an empty Postgres database and the URL to hand a binary. The caller migrates it itself. URL is
-// the helper for a test that may have no server: it takes the one DISPATCH_TEST_DATABASE_URL
-// names, or starts a container when that variable is unset. A test that already holds the URL of
-// the server it runs on calls internal/testpg/testdb's DatabaseOn instead, which reads no variable,
-// starts nothing and links no testcontainers package. A test of Dispatch's store that wants a
-// migrated store rather than a URL calls internal/dispatch/store/storetest instead.
+// the helper for a test that may have no server: it takes the one testdb.Server answers, or starts
+// a container when none is set. A test that already holds the URL of the server it runs on calls
+// internal/testpg/testdb's DatabaseOn instead, which reads no variable, starts nothing and links no
+// testcontainers package. A test of Dispatch's store that wants a migrated store rather than a URL
+// calls internal/dispatch/store/storetest instead.
 package testpg
 
 import (
@@ -47,46 +47,32 @@ func image(t testing.TB) string {
 	return loaded
 }
 
-// databaseURLEnv names the Postgres server a test may be given instead of starting one. It is
-// spelled here rather than taken from internal/dispatch/store/storetest, which declares the same
-// name as DatabaseURLEnv: importing that package would pull Dispatch's whole store, and with it
-// its dependency tree, into every module that builds this one — among them packages/envoy/infra,
-// whose go.work.sum would grow for a test helper's one string. The two must stay in step; they
-// are one variable with one meaning, "the Postgres server this lane provides".
-const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
-
 // URL returns the loopback connection URL of an empty Postgres database of this test's own,
 // dropped when the test ends. It is reached two ways.
 //
-// With DISPATCH_TEST_DATABASE_URL set, the database is created on the server that variable names
-// and dropped from it afterwards: a job's Postgres service, or the target's own
-// //bazel/postgres:server when its go_test opts into bazel/go/defs.bzl's postgres service.
-// That variable is storetest's own, reused rather than doubled: it is how every Postgres-backed
-// Dispatch test is already told which server it has, and a second name would have to be set
-// beside it on every job, target and developer's shell for the same answer. Its database path is
-// ignored exactly as storetest ignores it: the admin connection uses the postgres database.
+// With a server set (testdb.Server: DISPATCH_TEST_DATABASE_URL, or the variable
+// DISPATCH_TEST_DATABASE_URL_FROM names), the database is created on that server and dropped from
+// it afterwards: a job's Postgres service, or the target's own //bazel/postgres:server when its
+// go_test opts into bazel/go/defs.bzl's postgres service. That is storetest's server, reused rather
+// than doubled: it is how every Postgres-backed Dispatch test is already told which server it has,
+// and a second name would have to be set beside it on every job, target and developer's shell for
+// the same answer. Its database path is ignored exactly as storetest ignores it: the admin
+// connection uses the postgres database.
 //
-// With it unset, image(t) is started as a container and the whole server ends with the test. A
+// With none set, image(t) is started as a container and the whole server ends with the test. A
 // developer with a container runtime and no server therefore needs no setup, and a lane that has
 // a server needs no runtime.
 func URL(t testing.TB) string {
 	t.Helper()
-	if server := os.Getenv(databaseURLEnv); server != "" {
-		return databaseOn(t, server)
+	raw, set, err := testdb.Server()
+	if !set {
+		return containerURL(t)
 	}
-	return containerURL(t)
-}
-
-// databaseOn creates a database of this test's own on the server raw names, and drops it when the
-// test ends: testdb.DatabaseOn over that server's postgres database, as storetest's admin
-// connection uses it.
-func databaseOn(t testing.TB, raw string) string {
-	t.Helper()
-	server, err := url.Parse(raw)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
-		t.Fatalf("%s does not parse", databaseURLEnv)
+		t.Fatal(err)
 	}
+	// testdb.Server refused a URL that does not parse.
+	server, _ := url.Parse(raw)
 	server.Path = "/postgres"
 	return testdb.DatabaseOn(t, server.String(), "", "testpg")
 }

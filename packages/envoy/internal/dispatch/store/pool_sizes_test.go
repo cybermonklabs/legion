@@ -78,7 +78,7 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 			t.Errorf("Open with WithPoolBudget(%d): %v, want the refusal naming store.MinBudget", bad, err)
 		}
 	}
-	testURL := testDatabaseURL(t)
+	testURL := testdb.SkipWithoutServer(t)
 	parsed, err := url.Parse(testURL)
 	if err != nil {
 		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
@@ -173,7 +173,7 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		}
 	}
 
-	testURL := testDatabaseURL(t)
+	testURL := testdb.SkipWithoutServer(t)
 	parsed, err := url.Parse(testURL)
 	if err != nil {
 		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
