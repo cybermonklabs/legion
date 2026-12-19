@@ -1,11 +1,10 @@
 package pmdoc
 
 import (
-	"encoding/json"
-	"os"
-	"strconv"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text/units16cases"
 )
 
 // TestPmdocReadsTheUTF16CasesAsADisplayPosition reads the shared UTF-16 cases
@@ -20,29 +19,10 @@ import (
 // read of a text does.
 func TestPmdocReadsTheUTF16CasesAsADisplayPosition(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile("../text/testdata/cases/units16.json")
-	if err != nil {
-		t.Fatalf("read the UTF-16 cases: %v", err)
-	}
-	var cases []struct {
-		Text     string `json:"text"`
-		Position int    `json:"position"`
-		Display  struct {
-			Offset int  `json:"offset"`
-			Inside bool `json:"inside"`
-		} `json:"display"`
-		Units int `json:"units"`
-	}
-	if err := json.Unmarshal(raw, &cases); err != nil || len(cases) == 0 {
-		t.Fatalf("read %d UTF-16 cases: %v", len(cases), err)
-	}
 	// read is a cut of a text as a read answers it, each byte that is not UTF-8 as U+FFFD.
 	read := func(cut string) string { return string([]rune(cut)) }
-	for _, c := range cases {
-		value, err := strconv.Unquote(`"` + c.Text + `"`)
-		if err != nil {
-			t.Fatalf("the text %q is not the inside of a Go string literal: %v", c.Text, err)
-		}
+	for _, c := range units16cases.Read(t, "../text/testdata/cases/units16.json") {
+		value := c.Text
 		at, end := c.Display.Offset, c.Display.Offset
 		if c.Display.Inside {
 			_, width := utf8.DecodeRuneInString(value[at:])

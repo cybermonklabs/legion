@@ -1,14 +1,12 @@
 package itemblocks
 
 import (
-	"encoding/json"
 	"errors"
-	"os"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/text/units16cases"
 )
 
 // TestItemBlocksReadTheUTF16CasesAsAWriteRange reads the shared UTF-16 cases
@@ -20,34 +18,16 @@ import (
 // text after enough of "a" to bring its one block to contracts.DispatchBlockUnits passes, and one
 // "a" more is refused as that block one unit over.
 func TestItemBlocksReadTheUTF16CasesAsAWriteRange(t *testing.T) {
-	raw, err := os.ReadFile("../text/testdata/cases/units16.json")
-	if err != nil {
-		t.Fatalf("read the UTF-16 cases: %v", err)
-	}
-	var cases []struct {
-		Text     string          `json:"text"`
-		Position int             `json:"position"`
-		Write    json.RawMessage `json:"write"`
-		Units    int             `json:"units"`
-	}
-	if err := json.Unmarshal(raw, &cases); err != nil || len(cases) == 0 {
-		t.Fatalf("read %d UTF-16 cases: %v", len(cases), err)
-	}
 	stored := []Stored{{ID: "b1", Position: 0}}
 	counted := map[string]bool{}
-	for _, c := range cases {
-		value, err := strconv.Unquote(`"` + c.Text + `"`)
-		if err != nil {
-			t.Fatalf("the text %q is not the inside of a Go string literal: %v", c.Text, err)
-		}
+	for _, c := range units16cases.Read(t, "../text/testdata/cases/units16.json") {
+		value := c.Text
 		carried, err := ReadCarried(stored, value, []Carried{{ID: "b1", From: c.Position}})
-		if string(c.Write) == `"refused"` {
+		if want, refused := units16cases.RefusedOr(t, c.Write); refused {
 			var refusal *CarriedError
 			if !errors.As(err, &refusal) || refusal.Field != "blocks[0].from" {
 				t.Errorf("ReadCarried(%q, from %d) = %v, %v; want refused naming blocks[0].from (write refused)", value, c.Position, carried, err)
 			}
-		} else if want, convErr := strconv.Atoi(string(c.Write)); convErr != nil {
-			t.Fatalf("the write column %s of %q at %d is neither a number nor \"refused\"", c.Write, value, c.Position)
 		} else if err != nil || len(carried) != 1 || carried[0].From != want {
 			t.Errorf("ReadCarried(%q, from %d) = %v, %v; want b1 from byte %d (write)", value, c.Position, carried, err, want)
 		}

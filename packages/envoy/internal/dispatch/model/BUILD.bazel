@@ -52,7 +52,10 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
     ],
     embed = [":model"],
-    deps = ["//packages/envoy/internal/contracts"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/text/units16cases",
+    ],
 )
 
 # The payload tests a check names, under one name at every head, and their one run in a CI run:

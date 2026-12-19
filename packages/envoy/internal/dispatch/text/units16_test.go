@@ -1,123 +1,14 @@
 package text
 
 import (
-	"bytes"
-	"encoding/json"
-	"maps"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf16"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text/units16cases"
 )
-
-// units16Case is one row of testdata/cases/units16.json: a text, a position in UTF-16 units and
-// an offset in bytes, with the answer of each meaning of a position. Each reader's test reads the
-// columns of its own meaning from the same file, by a path relative to its package:
-//   - text is written as Go writes the inside of a string literal, so a byte that is not UTF-8
-//     stands in it as \xff, which JSON cannot hold;
-//   - display: where the position falls as a display position (DisplayByte16), which clamps: the
-//     byte offset, and whether the position falls between the two units of a surrogate pair;
-//   - write: the position as a write range's offset (WriteByte16), a byte offset or "refused";
-//   - write_units: the byte offset as a write range's offset (WriteOffset16), a count of units or
-//     "refused";
-//   - units: the text's length in units (Units16).
-type units16Case struct {
-	Text     string `json:"text"`
-	Position int    `json:"position"`
-	Offset   int    `json:"offset"`
-	Display  struct {
-		Offset int  `json:"offset"`
-		Inside bool `json:"inside"`
-	} `json:"display"`
-	Write      json.RawMessage `json:"write"`
-	WriteUnits json.RawMessage `json:"write_units"`
-	Units      int             `json:"units"`
-}
-
-// units16Columns is every column a row of the table holds, each with a value.
-var units16Columns = []string{"text", "position", "offset", "display", "write", "write_units", "units"}
-
-// units16Texts are the texts the table holds rows of: empty, ASCII, a character of two bytes, two
-// of three, one above U+FFFF, that one between two ASCII characters, a byte that is not UTF-8, and
-// a mix of them all.
-var units16Texts = []string{"", "abc", "é", "日本", "😀", "a😀b", "\xff", "aé\xff日😀b"}
-
-// readUnits16Cases reads the table and holds its shape: every row holds each column and no other,
-// with a value, and its text unquoted; the rows' texts are units16Texts, and each text has a row
-// at every position from -1 to one past its last unit (0, inside each character above U+FFFF,
-// between characters, the end, one past it, and -1) and rows at the byte offsets -1, 0, its end
-// and one past it.
-func readUnits16Cases(t *testing.T) []units16Case {
-	t.Helper()
-	raw, err := os.ReadFile("testdata/cases/units16.json")
-	if err != nil {
-		t.Fatalf("read the UTF-16 cases: %v", err)
-	}
-	var rows []map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &rows); err != nil {
-		t.Fatalf("read the UTF-16 cases as rows: %v", err)
-	}
-	for index, row := range rows {
-		if columns := slices.Sorted(maps.Keys(row)); !slices.Equal(columns, slices.Sorted(slices.Values(units16Columns))) {
-			t.Errorf("row %d holds the columns %q, want %q", index, columns, units16Columns)
-		}
-		for column, value := range row {
-			if bytes.Equal(value, []byte("null")) {
-				t.Errorf("row %d holds null in %s, want a value", index, column)
-			}
-		}
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	var cases []units16Case
-	if err := decoder.Decode(&cases); err != nil {
-		t.Fatalf("decode the UTF-16 cases: %v", err)
-	}
-	positions, offsets := map[string]map[int]bool{}, map[string]map[int]bool{}
-	for index := range cases {
-		text, err := strconv.Unquote(`"` + cases[index].Text + `"`)
-		if err != nil {
-			t.Fatalf("row %d: the text %q is not the inside of a Go string literal: %v", index, cases[index].Text, err)
-		}
-		cases[index].Text = text
-		if positions[text] == nil {
-			positions[text], offsets[text] = map[int]bool{}, map[int]bool{}
-		}
-		positions[text][cases[index].Position] = true
-		offsets[text][cases[index].Offset] = true
-	}
-	if texts := slices.Sorted(maps.Keys(positions)); !slices.Equal(texts, slices.Sorted(slices.Values(units16Texts))) {
-		t.Errorf("the rows hold the texts %q, want %q", texts, units16Texts)
-	}
-	for _, text := range units16Texts {
-		for at := -1; at <= len(utf16.Encode([]rune(text)))+1; at++ {
-			if !positions[text][at] {
-				t.Errorf("no row of %q stands at the position %d", text, at)
-			}
-		}
-		for _, at := range []int{-1, 0, len(text), len(text) + 1} {
-			if !offsets[text][at] {
-				t.Errorf("no row of %q stands at the byte offset %d", text, at)
-			}
-		}
-	}
-	return cases
-}
-
-// refusedOr reads a write column: refused, or the number it holds.
-func refusedOr(t *testing.T, column json.RawMessage) (int, bool) {
-	t.Helper()
-	if string(column) == `"refused"` {
-		return 0, true
-	}
-	number, err := strconv.Atoi(string(column))
-	if err != nil {
-		t.Fatalf("the write column %s is neither a number nor \"refused\"", column)
-	}
-	return number, false
-}
 
 // Each function of units16.go answers every row of the shared UTF-16 cases by its meaning: the
 // counts (RuneUnits16 over each character, RunesUnits16, Units16) and the encoding (Encode16)
@@ -125,7 +16,7 @@ func refusedOr(t *testing.T, column json.RawMessage) (int, bool) {
 // answer its display column, and the two directions of a write range answer its write column
 // (WriteByte16, from the position) and its write_units column (WriteOffset16, from the offset).
 func TestEveryUTF16CaseHasOneAnswerForEachMeaning(t *testing.T) {
-	for _, c := range readUnits16Cases(t) {
+	for _, c := range units16cases.Read(t, "testdata/cases/units16.json") {
 		name := strconv.Quote(c.Text) + " at " + strconv.Itoa(c.Position) + " and byte " + strconv.Itoa(c.Offset)
 		t.Run(name, func(t *testing.T) {
 			if got := Units16(c.Text); got != c.Units {
@@ -153,11 +44,11 @@ func TestEveryUTF16CaseHasOneAnswerForEachMeaning(t *testing.T) {
 				t.Errorf("HeadUnits16 = %q, %t, want the text before the display offset, %q, cut %t", head, cut, wantHead, len(wantHead) < len(c.Text))
 			}
 
-			want, refused := refusedOr(t, c.Write)
+			want, refused := units16cases.RefusedOr(t, c.Write)
 			if got, err := WriteByte16(c.Text, c.Position); refused != (err != nil) || !refused && got != want {
 				t.Errorf("WriteByte16 = %d, %v, want write %s", got, err, c.Write)
 			}
-			want, refused = refusedOr(t, c.WriteUnits)
+			want, refused = units16cases.RefusedOr(t, c.WriteUnits)
 			if got, err := WriteOffset16(c.Text, c.Offset); refused != (err != nil) || !refused && got != want {
 				t.Errorf("WriteOffset16 = %d, %v, want write_units %s", got, err, c.WriteUnits)
 			}
@@ -165,39 +56,11 @@ func TestEveryUTF16CaseHasOneAnswerForEachMeaning(t *testing.T) {
 	}
 }
 
-// units16Seeds are strings whose UTF-16 length is easy to get wrong: characters of every UTF-8
-// width, the edges of the Basic Multilingual Plane and of Unicode, characters above U+FFFF whose
-// UTF-16 pairs agree on one unit, and bytes that are not UTF-8 at all.
-var units16Seeds = []string{
-	"",
-	"abc",
-	"\x00",
-	"\u00e9",           // two bytes in UTF-8
-	"\u26A1",           // three bytes in UTF-8
-	"\uFFFD",           // written literally, not standing for an invalid byte
-	"\uFFFF",           // the last character of one unit
-	"\U00010000",       // the first character of two units
-	"\U0010FFFF",       // the last character of Unicode
-	"\U0001F4CA",       // D83D DCCA
-	"\U0001F4CB",       // D83D DCCB, the same high surrogate
-	"\U0001F60A",       // D83D DE0A
-	"\U0001FA0A",       // D83E DE0A, the same low surrogate under another high one
-	"\xff",             // a lone invalid byte
-	"\xed\xa0\x80",     // an encoded surrogate, three invalid bytes
-	"\xf4\x90\x80\x80", // above U+10FFFF, four invalid bytes
-	"\xc3",             // a truncated two-byte sequence
-	"\xe2\x9a",         // a truncated three-byte sequence
-	"\xf0\x9f\x93",     // a truncated four-byte sequence
-	"a\u00e9\u26A1\U0001F4CA\x00z",
-	"\xff\U0001F60A\xe2\x9ab\uFFFD\xf4\x90\x80\x80",
-	"\U0001FA0A\xc3\U0010FFFF\xed\xa0\x80",
-}
-
 // Units16, RunesUnits16 and Encode16 agree with utf16.Encode on any string, valid UTF-8 or not,
 // invalid bytes (one U+FFFD each) included. Plain go test runs the seeds, every one of
-// units16Seeds and of the shared cases' texts.
+// units16cases.Seeds and of the shared cases' texts.
 func FuzzUnits16(f *testing.F) {
-	for _, value := range append(slices.Clone(units16Seeds), units16Texts...) {
+	for _, value := range append(slices.Clone(units16cases.Seeds), units16cases.Texts...) {
 		f.Add(value)
 	}
 	f.Fuzz(func(t *testing.T, value string) {

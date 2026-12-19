@@ -71,20 +71,16 @@ func Encode16(value string) []uint16 {
 // pair is kept whole or left out whole, and the answer is never more than limit units. A byte
 // that is not valid UTF-8 reads as U+FFFD, one unit, as the JSON encoder writes it. HeadBytes
 // bounds a text in bytes; this bounds it in UTF-16 code units, how the server counts a text. A
-// combining sequence can still be cut in two.
+// combining sequence can still be cut in two. The cut is the display position limit
+// (DisplayByte16), which falls before a character it would split, so one rule decides both.
 func HeadUnits16(value string, limit int) (string, bool) {
 	// A character never takes more UTF-16 units than UTF-8 bytes, so a value within limit in
 	// bytes is within it in units.
 	if len(value) <= limit {
 		return value, false
 	}
-	units := 0
-	for index, r := range value {
-		if units += RuneUnits16(r); units > limit {
-			return value[:index], true
-		}
-	}
-	return value, false
+	offset, _ := DisplayByte16(value, limit)
+	return value[:offset], offset < len(value)
 }
 
 // DisplayByte16 is where the display position at, counted in UTF-16 units, falls in value, as a

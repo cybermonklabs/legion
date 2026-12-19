@@ -27,7 +27,7 @@ type walker func(doc *Node, visit func(n *Node, path []int, pos, end int) bool)
 // referenceWalk is walk without the up-front measure: every node's end is asked of
 // referenceNodeSize as the node is visited. It is frozen here, not shared with walk, so that any
 // change to walk's visits shows up as a difference from it. It pins the walk's algorithm and,
-// through referenceLen16, len16; it shares isLeafNodeType with walk, since the schema's leaf list
+// through referenceUnits16, text.Units16; it shares isLeafNodeType with walk, since the schema's leaf list
 // is not the walk's to pin.
 func referenceWalk(doc *Node, visit func(n *Node, path []int, pos, end int) bool) {
 	if doc == nil || visit == nil {
@@ -65,7 +65,7 @@ func referenceNodeSize(node *Node) int {
 		return 0
 	}
 	if node.Type == "text" {
-		return referenceLen16(node.Text)
+		return referenceUnits16(node.Text)
 	}
 	if isLeafNodeType(node.Type) {
 		return 1
@@ -543,8 +543,8 @@ func checkWalkedTree(tree *Node) (mismatches int, first string, census walkCensu
 		if strings.ContainsFunc(value, func(r rune) bool { return r > 0xFFFF }) {
 			census.astralTexts++
 		}
-		if got, want := text.Units16(value), referenceLen16(value); got != want {
-			note(fmt.Sprintf("len16 = %d, want %d at %s", got, want, describeVisit(visit)))
+		if got, want := text.Units16(value), referenceUnits16(value); got != want {
+			note(fmt.Sprintf("text.Units16 = %d, want %d at %s", got, want, describeVisit(visit)))
 		}
 	}
 	if got, want := Size(tree), referenceNodeSize(tree); got != want {

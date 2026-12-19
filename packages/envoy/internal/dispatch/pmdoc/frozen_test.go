@@ -30,6 +30,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/units16cases"
 )
 
 func frozenFindAllUnits(haystack, needle []uint16) []int {
@@ -586,7 +587,7 @@ func FuzzUpdateYTextMatchesFrozen(f *testing.F) {
 func FuzzContext16MatchesFrozen(f *testing.F) {
 	// The pairs and the hard strings position_test.go's own tables hold, each cut whole and in
 	// halves, a cut inside a surrogate pair among them.
-	for _, value := range append([]string{"a" + pairA + "b"}, len16Cases...) {
+	for _, value := range append([]string{"a" + pairA + "b"}, units16cases.Seeds...) {
 		units := text.Units16(value)
 		f.Add(value, 0, units)
 		f.Add(value, units/2, units)

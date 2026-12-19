@@ -1267,7 +1267,7 @@ func normalizedRanges(value string) ([]rune, []range16) {
 	inWhitespace := false
 	whitespace := range16{}
 	for _, value := range []rune(value) {
-		width := text.Units16(string(value))
+		width := text.RuneUnits16(value)
 		if unicode.IsSpace(value) {
 			if !inWhitespace {
 				whitespace = range16{from: unitOffset, to: unitOffset + width}

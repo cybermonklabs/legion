@@ -1,16 +1,14 @@
 package api
 
 import (
-	"encoding/json"
 	"net/http"
-	"os"
-	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/text/units16cases"
 )
 
 // TestTheBlocksReadAndTheBodyCapCountTheUTF16Cases reads the shared UTF-16 cases
@@ -34,33 +32,16 @@ import (
 // an answer of contracts.DispatchEventBodyMax-1 of "a" and the same character.
 func TestTheBlocksReadAndTheBodyCapCountTheUTF16Cases(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile("../text/testdata/cases/units16.json")
-	if err != nil {
-		t.Fatalf("read the UTF-16 cases: %v", err)
-	}
-	var cases []struct {
-		Text       string          `json:"text"`
-		Offset     int             `json:"offset"`
-		WriteUnits json.RawMessage `json:"write_units"`
-	}
-	if err := json.Unmarshal(raw, &cases); err != nil || len(cases) == 0 {
-		t.Fatalf("read %d UTF-16 cases: %v", len(cases), err)
-	}
+	cases := units16cases.Read(t, "../text/testdata/cases/units16.json")
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "UTF", "UTF-16 cases", "A spec")
 
 	read := 0
 	for _, c := range cases {
-		value, err := strconv.Unquote(`"` + c.Text + `"`)
-		if err != nil {
-			t.Fatalf("the text %q is not the inside of a Go string literal: %v", c.Text, err)
-		}
-		if string(c.WriteUnits) == `"refused"` {
+		value := c.Text
+		units, refused := units16cases.RefusedOr(t, c.WriteUnits)
+		if refused {
 			continue
-		}
-		units, err := strconv.Atoi(string(c.WriteUnits))
-		if err != nil {
-			t.Fatalf("the write_units column %s of %q at byte %d is neither a number nor \"refused\"", c.WriteUnits, value, c.Offset)
 		}
 		cut := value[:c.Offset]
 		if !utf8.ValidString(cut) {
