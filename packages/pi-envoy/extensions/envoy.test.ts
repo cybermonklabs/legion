@@ -12893,6 +12893,7 @@ describe("envoy OMP extension", () => {
         failHandBacks,
         handBacksStillFailing,
         gateHandBack,
+        holdRegistration,
         tick,
       } = await gatedRoleFixture("abandoned-holds-two-sessions", "ses_tw");
       const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -12915,11 +12916,21 @@ describe("envoy OMP extension", () => {
       // A /new gives up ses_tw_n's hold too, and the listener fails its hand-back: that hold is
       // abandoned to the listener's reaping, under ses_tw_n.
       failHandBacks(2);
+      // Forcing only: the second /new's registration waits at the listener for 2 s of real time,
+      // on Atomics.waitAsync, whose timeout no fake clock holds; then the marker, then the release.
+      const stalled = holdRegistration("ses_tw_m");
+      const stall = stalled.reached
+        .then(() => Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2_000).value)
+        .then(() => {
+          writeFileSync(String(process.env.ROW1315_FORCED_MARKER), "held 2 s\n");
+          stalled.release();
+        });
       await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
       await fixture.handlers.get("session_switch")?.(
         { reason: "new" },
         live("ses_tw_m", { fresh: true })
       );
+      await stall;
       expect(holders.get(role)).toBe("ses_tw_n");
 
       // The first hand-back fails at last: ses_tw's hold is abandoned too, after ses_tw_n's.
