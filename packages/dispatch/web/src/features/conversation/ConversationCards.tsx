@@ -205,7 +205,6 @@ function ConversationReply({
   replyDisabled: boolean;
   root: MessageConversation;
 }): ReactNode {
-  const agents = useTabAgents();
   const queryClient = useQueryClient();
   const text = useAgentText(reply, root.root.target);
   const targetName = recipientOf(reply.deliveries ?? [], root.root.target);
@@ -216,7 +215,6 @@ function ConversationReply({
     method: "POST",
     write: (delivery, bounds) => api.createMessageDelivery(reply.id, delivery, bounds),
   });
-  const capabilities = capabilitiesForTarget(root.root.target, agents);
   const lastAttempt = (reply.deliveries ?? []).at(-1);
   const answer = root.replies.find(
     (candidate) => candidate.in_reply_to === reply.id && candidate.author.kind === "session"
@@ -256,7 +254,7 @@ function ConversationReply({
           : {
               answeredBy: answer?.author,
               attempts: deliveryAttempts(reply.deliveries ?? [], targetName, root.root.target),
-              retry: replyRetry(capabilities, retry),
+              retry: replyRetry({ tabTarget: root.root.target }, retry),
               targetName,
             }
       }
@@ -936,9 +934,6 @@ export function TargetedMessageTurn({
   register?: DwellRef;
   replyDisabled: boolean;
 }): ReactNode {
-  // The card judges its delivery's capabilities itself, so it is one of the few drawn again when
-  // the read of the delivery targets' rows settles (`useTabAgents`).
-  const agents = useTabAgents();
   const queryClient = useQueryClient();
   const text = useAgentText(item.root);
   const targetName = recipientOf(item.root.deliveries ?? [], item.root.target);
@@ -949,7 +944,6 @@ export function TargetedMessageTurn({
     method: "POST",
     write: (delivery, bounds) => api.createMessageDelivery(item.root.id, delivery, bounds),
   });
-  const capabilities = capabilitiesForTarget(item.root.target, agents);
   const asker = item.root.author;
 
   return (
@@ -965,9 +959,7 @@ export function TargetedMessageTurn({
           <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
         </>
       }
-      canAside={capabilities?.includes("aside") !== false}
-      canBtw={capabilities?.includes("btw") !== false}
-      canSteer={capabilities?.includes("steer") !== false}
+      capabilities={{ tabTarget: item.root.target }}
       current={current}
       deleted={postDeletion(item.root)}
       deliveries={deliveryAttempts(item.root.deliveries ?? [], targetName, item.root.target)}
