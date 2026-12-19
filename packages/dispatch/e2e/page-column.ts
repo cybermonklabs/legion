@@ -1,8 +1,9 @@
 /** Where a float stands against the column of the page it acts on
- *  (`web/src/hooks/useColumnEdges.ts`): the selection bar, `Jump to latest` and the shell's status
- *  corner are fixed to the window, and each must stand inside that column - the bar centred on it
- *  - meet none of the boxes beside the page, and be drawn under a dialog over it. The rows that
- *  read it are in `e2e/table-controls-interactions.e2e.ts` and `e2e/conversation.e2e.ts`. */
+ *  (`web/src/hooks/useColumnEdges.ts`): the selection bar, `Jump to latest`, the shell's status
+ *  corner and the chord indicator are fixed to the window, and each must stand inside that column
+ *  - the bar centred on it - meet none of the boxes beside the page, and be drawn under a dialog
+ *  over it. The rows that read it are in `e2e/table-controls-interactions.e2e.ts`,
+ *  `e2e/conversation.e2e.ts` and `e2e/issue-page-p.e2e.ts`. */
 import { settledValue } from "./settled";
 import type { Page } from "./test";
 
@@ -32,8 +33,8 @@ export const NAVIGATION_DRAWER = 'aside[role="dialog"][aria-label="Navigation"]'
 export interface ColumnAsk {
   /** The float. */
   readonly float: string;
-  /** The element whose content box is the column the float stands in, or whose border box where
-   *  `box` says so. */
+  /** The element whose content box, less its own scroll bar, is the column the float stands in,
+   *  or whose border box where `box` says so. */
   readonly column: string;
   /** Which box of `column` the float stands in: its content box, as a float of the page's column
    *  does; or its border box, as a float kept from the edges of the page's region does - the
@@ -49,13 +50,14 @@ export interface ColumnAsk {
 }
 
 /** What a reading answers, in whole CSS pixels: the float's box and the column's edges, null
- *  where either has no box; each box of `beside` and `under` that has one, by name; each name of
- *  `beside` the float meets by more than 1px on both axes; and each of the float's nine points -
- *  8px in from each side and its centre, 2px inside its top, its middle and 2px inside its
- *  bottom - that lies in a box of `under` and at which the float, not that dialog, is drawn. */
+ *  where either has no box; the width of the column's own vertical scroll bar; each box of
+ *  `beside` and `under` that has one, by name; each name of `beside` the float meets by more than
+ *  1px on both axes; and each of the float's nine points - 8px in from each side and its centre,
+ *  2px inside its top, its middle and 2px inside its bottom - that lies in a box of `under` and at
+ *  which the float, not that dialog, is drawn. */
 interface ColumnReading {
   readonly float: { left: number; right: number; top: number; bottom: number } | null;
-  readonly column: { left: number; right: number } | null;
+  readonly column: { left: number; right: number; scrollBar: number } | null;
   readonly shown: string[];
   readonly met: string[];
   readonly drawnOver: string[];
@@ -76,19 +78,23 @@ function readColumn(ask: ColumnAsk): ColumnReading {
   const float = floatElement?.getBoundingClientRect() ?? null;
   const columnElement = elementOf(ask.column);
   let column: ColumnReading["column"] = null;
-  if (columnElement !== null) {
+  if (columnElement instanceof HTMLElement) {
     const box = columnElement.getBoundingClientRect();
     const style = getComputedStyle(columnElement);
+    // The padding box less any scroll bar of the column's own: `clientLeft` and `clientWidth`.
+    const padding = box.left + columnElement.clientLeft;
+    const scrollBar =
+      columnElement.offsetWidth -
+      columnElement.clientWidth -
+      columnElement.clientLeft -
+      parseFloat(style.borderRightWidth);
     column =
       ask.box === "border"
-        ? { left: Math.round(box.left), right: Math.round(box.right) }
+        ? { left: Math.round(box.left), right: Math.round(box.right), scrollBar }
         : {
-            left: Math.round(
-              box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft)
-            ),
-            right: Math.round(
-              box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight)
-            ),
+            left: Math.round(padding + parseFloat(style.paddingLeft)),
+            right: Math.round(padding + columnElement.clientWidth - parseFloat(style.paddingRight)),
+            scrollBar,
           };
   }
   const shown: string[] = [];
@@ -131,12 +137,17 @@ function readColumn(ask: ColumnAsk): ColumnReading {
   };
 }
 
+/** A name of `needs` (`columnProblems`): the column's own vertical scroll bar, which a browser
+ *  launched without `--hide-scrollbars` draws. */
+export const SCROLL_BAR = "scroll bar of the column's own";
+
 /**
  * The problems of `ask` read on `page`, each prefixed with `cell`: no float or no column drawn, a
  * float that runs past either edge of the column by more than 1px, one off its centre by more
  * than 1px where `ask` asks it centred, each box of `beside` it meets, each point at which it is
- * drawn over a dialog of `under`, and each name of `needs` - a box of `beside` or `under` - with
- * no box, since a reading that found nothing to read the float against shows nothing. The page
+ * drawn over a dialog of `under`, and each name of `needs` - a box of `beside` or `under`, or
+ * `SCROLL_BAR`, the column's own vertical scroll bar - that is not drawn, since a reading that
+ * found nothing to read the float against shows nothing. The page
  * is read once two readings a poll apart agree (`settledValue`), so a page still laying itself
  * out after a resize or a press is not read halfway; `poll` sets that poll's intervals and
  * timeout, for a float that shows for a moment only.
@@ -153,10 +164,12 @@ export async function columnProblems(
     () => page.evaluate(readColumn, ask),
     poll
   );
-  const problems = needs
-    .filter((name) => !reading.shown.includes(name))
-    .map((name) => `${cell}: no ${name} drawn`);
   const { column, float } = reading;
+  const problems = needs
+    .filter((name) =>
+      name === SCROLL_BAR ? (column?.scrollBar ?? 0) < 1 : !reading.shown.includes(name)
+    )
+    .map((name) => `${cell}: no ${name} drawn`);
   if (float === null) return [...problems, `${cell}: no float drawn (${ask.float})`];
   if (column === null) return [...problems, `${cell}: no column drawn (${ask.column})`];
   const place = `x ${float.left}-${float.right} in a column at x ${column.left}-${column.right}`;

@@ -123,7 +123,7 @@ import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-writ
 import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator";
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
 import { type Write, writesOf } from "./features/writes/write-store";
-import { useColumnEdges } from "./hooks/useColumnEdges";
+import { useColumnEdges, useFloatEdges } from "./hooks/useColumnEdges";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
 import { rumTracking } from "./lib/rum";
@@ -760,10 +760,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
 
   const mainRef = useRef<HTMLElement | null>(null);
   useKeyboardFit(mainRef, fillsViewport);
-  // `<main>` is the page's column. Its edges go on the document element (`useColumnEdges`), so the
-  // floats of the page and the shell's own beside it keep clear of the Navigation, the margin and
-  // the rails beside the page.
-  useColumnEdges(mainRef, true, "document");
+  // `<main>` is the page's column. Its edges go to the floats of the page and the shell's own
+  // beside it (`useColumnEdges`), so they keep clear of the Navigation, the margin and the rails
+  // beside the page.
+  useColumnEdges(mainRef, true);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   // The status corner is the one float of the foot's status layer (`hooks/useFootInset.ts` lists
   // the foot's layers and the elements in each). The hook holds its height and its floor, so the
@@ -771,6 +771,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // indicator or the connection pill. An empty corner has no box, so it counts nothing.
   const statusCornerRef = useRef<HTMLDivElement>(null);
   useFootInset(statusCornerRef, true, "status");
+  useFloatEdges(statusCornerRef);
   // In the frame the navigation's sheet is what the rail's foot control and the header's `☰`
   // open over the page at every width, as the Menu control opens it below `xl` on every page.
   const drawer = useDialog<HTMLElement>({

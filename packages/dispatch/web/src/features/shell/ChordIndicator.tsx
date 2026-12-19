@@ -1,5 +1,6 @@
 import { type ReactNode, useRef } from "react";
 
+import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useFootInset } from "../../hooks/useFootInset";
 import { card, kbdHint, textMutedOnSurface } from "../../theme/shell-classes";
 import { usePendingChord } from "./keymap";
@@ -16,6 +17,7 @@ export function ChordIndicator(): ReactNode {
   const pending = usePendingChord();
   const indicatorRef = useRef<HTMLOutputElement>(null);
   useFootInset(indicatorRef, pending !== "", "chord");
+  useFloatEdges(indicatorRef, pending !== "");
   if (pending === "") {
     return null;
   }

@@ -19,6 +19,7 @@ import { api, issueStateRequest } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { Artifact, UserState } from "../../api/types";
+import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -481,6 +482,7 @@ export function ConversationTab({
     shown.length > 0;
   const jumpRef = useRef<HTMLButtonElement>(null);
   useFootInset(jumpRef, jumpShown, "top");
+  useFloatEdges(jumpRef, jumpShown);
 
   useEffect(() => {
     if (!visible || focus === undefined || scrolledToFocus.current === focus.id) {

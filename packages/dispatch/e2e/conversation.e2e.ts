@@ -1027,6 +1027,64 @@ test("a half-typed chord moves nothing at the Conversation's end and leaves no e
   }
 });
 
+// A drag of the Review margin's handle moves the page's column at each frame, and with it the
+// floats placed against the column's edges. The edges are written on each float, so a frame of
+// the drag restyles the floats and not the page: on a 40-message Conversation, a 40-step drag both
+// ways restyles, in all, fewer elements than the page holds, and no one style recalculation visits
+// a tenth of them. Read from a Chromium trace as the elements each recalculation visited
+// (UpdateLayoutTree's elementCount), which no load on the box changes.
+// SLOW(>=2s): forty messages seeded one at a time, and two traced drags.
+test("a drag of the margin's handle restyles the floats, not the page", async ({ browser }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const key = await seedLongConversation();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1600 });
+    await page.goto(`/issues/${key}/conversation`);
+    await expect(turn(page, "Long conversation message 40")).toBeVisible();
+    // Away from the end, so Jump to latest shows beside the status corner.
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight / 2));
+    await expect(page.getByTestId("jump-to-latest")).toBeVisible();
+    const elements = await page.evaluate(() => document.querySelectorAll("*").length);
+    const handle = page.getByRole("separator", { name: "Resize margin" }).first();
+    const problems: string[] = [];
+    for (const dx of [-200, 200]) {
+      const box = await handle.boundingBox();
+      if (box === null) throw new Error("no margin handle");
+      const x = box.x + box.width / 2;
+      const y = Math.max(box.y, 0) + 200;
+      const before = await handle.getAttribute("aria-valuenow");
+      await browser.startTracing(page, {
+        categories: ["devtools.timeline", "disabled-by-default-devtools.timeline"],
+      });
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + dx, y, { steps: 40 });
+      await page.mouse.up();
+      const trace = JSON.parse((await browser.stopTracing()).toString()) as {
+        traceEvents: { name: string; args?: Record<string, unknown> }[];
+      };
+      await expect(handle).not.toHaveAttribute("aria-valuenow", before ?? "");
+      let restyled = 0;
+      let largest = 0;
+      for (const event of trace.traceEvents) {
+        if (event.name !== "UpdateLayoutTree") continue;
+        const count = event.args?.elementCount;
+        if (typeof count !== "number") continue;
+        restyled += count;
+        largest = Math.max(largest, count);
+      }
+      const drag = `a drag of ${dx}px on a page of ${elements} elements`;
+      if (restyled >= elements) problems.push(`${drag} restyled ${restyled} elements in all`);
+      if (largest >= elements / 10) problems.push(`${drag}: one recalculation visited ${largest}`);
+    }
+    expect(problems).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
 test("the iPhone Conversation fits controls and keeps the composer above the review panel @phone @phone-only", async ({
   browser,
 }, testInfo) => {

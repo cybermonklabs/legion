@@ -16,6 +16,7 @@ import {
 import { focusOnDocument } from "../features/shell/roving";
 import { useMediaQuery } from "../features/shell/useDialog";
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import { useFloatEdges } from "../hooks/useColumnEdges";
 import { afterFootPass, footPassNow, useFootInset } from "../hooks/useFootInset";
 import { card, dangerText, focusVisibleRing, textPrimaryOnCanvas } from "../theme/shell-classes";
 import { DOTS_GLYPH } from "./bar-look";
@@ -1306,6 +1307,8 @@ function DrawnBar({
   const sm = useMediaQuery(SM_VIEWPORT_QUERY);
   const atFoot = standsAtFoot(phone !== undefined, sm);
   useFootInset(ref, atFoot, "page", roomProperty);
+  // Fixed over the list, it is placed against the edges of the list's column (`useFloatEdges`).
+  useFloatEdges(ref, phone === undefined);
   const [more, setMore] = useState<"closed" | "notice" | "actions">("closed");
   const overflowContent = useRef<HTMLDivElement>(null);
   useImperativeHandle(
