@@ -41,33 +41,10 @@ func fieldPaths(fields []field) []string {
 	return paths
 }
 
-// derivations cover the provisional mix's eight pairs without a usable recorded example.
-// issues status_changed has no upstream schema, so it is excluded instead of derived.
-var derivations = []derivation{
-	{Event: "workflow_run", Action: "in_progress", From: "workflow_run-requested.json"},
-	{
-		Event: "pull_request", Action: "edited", From: "pull_request-synchronize.json",
-		Add:    []field{{"changes", `{"title":{"from":"An earlier title of this pull request"}}`}},
-		Remove: []string{"before", "after"},
-	},
-	{
-		Event: "pull_request", Action: "dequeued", From: "pull_request-synchronize.json",
-		Add:    []field{{"reason", `"MANUAL"`}},
-		Remove: []string{"before", "after"},
-	},
-	{Event: "pull_request", Action: "enqueued", From: "pull_request-synchronize.json", Remove: []string{"before", "after"}},
-	{Event: "merge_group", Action: "destroyed", From: "merge_group-checks_requested.json", Add: []field{{"reason", `"merged"`}}},
-	{
-		Event: "pull_request_review", Action: "edited", From: "pull_request_review-submitted.json",
-		Add: []field{{"changes", `{"body":{"from":"An earlier text of this review"}}`}},
-	},
-	{Event: "pull_request_review", Action: "dismissed", From: "pull_request_review-submitted.json", Set: []field{{"review.state", `"dismissed"`}}},
-	{
-		Event: "issues", Action: "closed", From: "issues-edited.json",
-		Set:    []field{{"issue.state", `"closed"`}, {"issue.closed_at", `"2019-05-15T15:20:18Z"`}},
-		Remove: []string{"changes"},
-	},
-}
+// derivations cover the provisional mix's pairs without a usable recorded example: none since the
+// recorded payloads hold each of its pairs (#8551 recorded the last eight). issues status_changed
+// has no upstream schema, so it is excluded instead of derived.
+var derivations []derivation
 
 func findDerivationOf(event, action string) (derivation, bool) {
 	for _, d := range derivations {

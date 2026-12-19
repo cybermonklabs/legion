@@ -191,9 +191,9 @@ func TestATasksTurnRetiresItOnceWhicheverOfItsEndAndItsResultComesFirst(t *testi
 
 // A prompt Oh My Pi took and ran no turn for at all is the definitive form of what the wait for
 // the turn otherwise only times out on: the task goes back to waiting under its id, keeping its
-// read mark, and the prompt is charged like any other that came to nothing. The shim forgot the
-// delivery at that result, so the retry under the same id reaches Oh My Pi.
-func TestAPromptThatRanNoTurnIsChargedWhenItsResultSaysSo(t *testing.T) {
+// read mark. The result is an answer, so the agent is live and the prompt is charged nothing. The
+// shim forgot the delivery at that result, so the retry under the same id reaches Oh My Pi.
+func TestAPromptThatRanNoTurnIsChargedNothingWhenItsResultSaysSo(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -203,7 +203,7 @@ func TestAPromptThatRanNoTurnIsChargedWhenItsResultSaysSo(t *testing.T) {
 	h.must(StreamPromptResult{Claim: testToken, DeliveryID: first, AgentInvoked: false, Error: "the command ran locally",
 		Outcome: runtime.OutcomeNoTurnRun})
 
-	h.wantBudgets(Budgets{PromptFailures: 1})
+	h.wantBudgets(Budgets{})
 	p := h.pending()
 	if p.ID != first {
 		t.Fatalf("the task went back as %s, want its own id %s: one task keeps one delivery id", p.ID, first)
@@ -266,35 +266,28 @@ func TestABusyResultOfAnAcknowledgedPromptIsChargedNothingAndItsTurnsEndSendsThe
 	h.wantCalls("Suspend", 0)
 }
 
-// The control: an agent that answers nothing at all is still retired. Its results run no turn
-// and name no turn of its own — a prompt answered locally, a provider that refused before any
-// turn began — so each is charged, and the budget ends in the retirement and the relaunch it
-// always did.
-func TestAnAgentWhoseResultsRunNoTurnAndNameNoTurnOfItsOwnIsStillRetired(t *testing.T) {
+// An agent whose results run no turn and name no turn of its own — a prompt answered locally, a
+// provider that refused before any turn began — is still answering every prompt, so it is live,
+// and a live worker is not stopped for prompt failures: each result is charged nothing and the
+// sweep sends the task again, however many come back.
+func TestAnAgentWhoseResultsRunNoTurnAndNameNoTurnOfItsOwnIsNotStopped(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	unresponsive := h.locator()
 	h.must(RequestDeliver{Claim: testToken, Task: "the catch-up", Generation: 7})
 	base := len(h.prompts()) - 1
 
-	for sent := 1; sent <= 3; sent++ {
+	for sent := 1; sent <= 7; sent++ {
 		prompt := h.wantPrompts(base + sent)[base+sent-1]
 		h.must(StreamPromptResult{Claim: testToken, DeliveryID: prompt.DeliveryID, AgentInvoked: false,
 			Error: "No API key found for provider anthropic", Outcome: runtime.OutcomeNoTurnRun})
-		if sent < 3 {
-			h.wantBudgets(Budgets{PromptFailures: sent})
-			h.wantCalls("Suspend", 0)
-			h.observe(runtime.Alive) // the sweep re-sends it
-		}
+		h.wantBudgets(Budgets{})
+		h.wantCalls("Suspend", 0)
+		h.observe(runtime.Alive) // the sweep re-sends it
 	}
 
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != unresponsive {
-		t.Errorf("suspended %+v, want the unresponsive process", suspend.Locator)
-	}
-	h.wantCalls("Resume", 1)
-	h.wantBudgets(Budgets{PromptRetires: 1})
-	h.wantState(StateLaunching)
+	h.wantCalls("Resume", 0)
+	h.wantState(StateReady)
 }
 
 // A turn whose work ended in a provider error is still that prompt's turn: Oh My Pi reports the
