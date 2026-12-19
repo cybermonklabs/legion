@@ -322,6 +322,7 @@ test("wide Markdown tables size every column before scrolling in their own frame
 
 declare global {
   interface Window {
+    heldIdleCount?: () => number;
     runHeldIdle?: () => void;
   }
 }
@@ -339,6 +340,22 @@ function headerBoxes(table: Locator): Promise<{ height: number; width: number }[
 }
 
 async function expectHeadersKeepTheirBoxes(table: Locator, place: string): Promise<void> {
+  // The frames' controls are a chunk of their own that loads after the paint, and each frame asks
+  // for its idle callback as it mounts (`useFirstUse`): the headers are read before their controls
+  // come once every frame on the page has asked, so the held callbacks hold this table's.
+  await expect
+    .poll(
+      () =>
+        table
+          .page()
+          .evaluate(
+            () =>
+              (window.heldIdleCount?.() ?? 0) >=
+              document.querySelectorAll("[data-markdown-table-frame]").length
+          ),
+      { message: `${place}: every frame on the page asked for its idle callback` }
+    )
+    .toBe(true);
   const sortControls = table.getByRole("button", { name: /^Sort by / });
   expect(await sortControls.count(), `${place}: a sort control before the idle callbacks ran`).toBe(
     0
@@ -376,6 +393,7 @@ test("a header is as wide and as tall before its controls come as after @phone",
       return held.length;
     };
     window.cancelIdleCallback = () => undefined;
+    window.heldIdleCount = () => held.length;
     window.runHeldIdle = () => {
       for (const run of held.splice(0)) run();
     };
