@@ -4,15 +4,20 @@ body: |-
   enforces the rule once, before the handler: no credential, any signed-in caller, a bearer token,
   a person at a browser, a credential that holds `person`, one that holds `person` and `approve`,
   the caller's own session, the Legion daemon of the issue, a CI job's results token, a credential
-  that names an author, an ask's or a comment thread's follower, or a service account that
-  `DISPATCH_PROJECT_REPOSITORY_READERS` lists. The server refuses to start with a route or socket
+  that names an author, an ask's or a comment thread's follower, a service account that
+  `DISPATCH_PROJECT_REPOSITORY_READERS` lists, a service credential alone (the covered
+  repositories), a credential held to no project (Legion's admission blocks), the session a
+  subscription names or a person (a subscriber's removal), or the project's Legion daemon or a
+  person (a project's controller). The server refuses to start with a route or socket
   that declares no rule. The handlers no longer check the caller themselves, so a new route cannot
   forget the check. The route indexes and the OpenAPI documents give each route the same `auth`
   and `scopes` as before. A caller that a route's rule refuses gets that refusal before anything
   else of its request is read: before the as_of check, the query and body decoders, the id
-  resolver, the login and sign-in checks, and the sight check, so a restricted member or a reader
-  who does not see the row a path names gets the rule's refusal where Dispatch answered 404 or
-  `403 RESTRICTED_MEMBER` first. On `POST /api/v1/messages/{id}/deliveries/{attempt}/accept`,
+  resolver and the sight check, so a restricted member or a reader who does not see the row a path
+  names gets the rule's refusal where Dispatch answered 404 or `403 RESTRICTED_MEMBER` first. On a
+  write, a changed sign-in (`409 LOGIN_CHANGED`) and a machine's token that names no person (`403
+  SIGN_IN_REQUIRED`) are answered in the same order as before. On
+  `POST /api/v1/messages/{id}/deliveries/{attempt}/accept`,
   `POST /api/v1/messages/{id}/reply` and `POST /api/v1/comments/{id}/reply`, a request sent with
   no Idempotency-Key whose caller does not resolve is refused 401 by the router (503
   `SIGNIN_UNAVAILABLE` for a sign-in that could not be renewed) where the handler answered 403
