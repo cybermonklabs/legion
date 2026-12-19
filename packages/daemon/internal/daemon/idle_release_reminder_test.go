@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -281,14 +282,14 @@ func TestIdleOfAClaimThatOwesNothingGetsItsPodBackForItsNextWork(t *testing.T) {
 	}
 	rig.markPrompts()
 
-	// No false wake: forty passes of the rig's idle tick, and the claim stays released.
-	deadline := time.Now().Add(40 * idleRigTick)
-	for time.Now().Before(deadline) {
-		if state := rig.api.claim(token); state.State != string(supervise.StateSuspended) {
-			t.Fatalf("%s's %s is %s (suspended by %q) while it owes nothing, want it left released", issue.key, issue.role, state.State, state.SuspendedBy)
-		}
-		time.Sleep(idleRigTick)
-	}
+	// No false wake: forty passes of the rig's idle tick, each of its idle and its wake pass, and
+	// the claim stays released.
+	rig.settle("forty passes of the rig's idle tick with "+issue.key+" released", 40,
+		[]*atomic.Int64{&rig.passes.idle, &rig.passes.wake}, func() {
+			if state := rig.api.claim(token); state.State != string(supervise.StateSuspended) {
+				t.Fatalf("%s's %s is %s (suspended by %q) while it owes nothing, want it left released", issue.key, issue.role, state.State, state.SuspendedBy)
+			}
+		})
 	if prompts := rig.newPrompts(issue); len(prompts) != 0 {
 		t.Fatalf("%s's released %s was given %d tasks while it owed nothing: %v", issue.key, issue.role, len(prompts), idleRigTexts(prompts))
 	}
