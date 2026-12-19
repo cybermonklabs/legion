@@ -81,7 +81,11 @@ func TestTheRejoinClearsItsStepsRound(t *testing.T) {
 // LEGION's ruling (A) of 2026-12-19 12:50:38Z joins c again, whatever the person decided, and the held
 // approval stays on the row (rejoinedRow). Its reviewer then reports on the new join, and the approval decides
 // the round on that report: c passes. The control is (2a)'s recovery: with the second request for changes as
-// c's decision, the settle joins c again on the kept completion, the request for changes cleared.
+// c's decision, the settle joins c again on the kept completion, the request for changes cleared. The other
+// control is the head check: the held approval decides only at the head it approved. Where c's new join moves its
+// pull request's head to c2, the reviewer's report at c2 meets an approval of c1, which approves nothing
+// (approvalStands, review.go; the settle's gate reads Decision.Head == PullHead, attest.go): c stays at its reviewer,
+// waiting for a new decision.
 func TestAPersonsApprovalAfterTheRejoinWaitsForTheReviewersReport(t *testing.T) {
 	t.Parallel()
 	approval := ReviewDecision{State: DecisionApproved, Head: "c1", Body: "ok", Person: true}
@@ -89,8 +93,11 @@ func TestAPersonsApprovalAfterTheRejoinWaitsForTheReviewersReport(t *testing.T) 
 		name     string
 		decision ReviewDecision
 		held     ReviewDecision
+		moved    bool
 	}{
 		{name: "a person's approval on the report before the rejoin", decision: approval, held: approval},
+		{name: "control: the join moves c's head, and the held approval of c1 decides nothing", decision: approval,
+			held: approval, moved: true},
 		{name: "control: (2a), a request for changes after the rejoin joins c again",
 			decision: ReviewDecision{State: DecisionChangesRequested, Head: "c1", Body: "again", Person: true}},
 	} {
@@ -122,16 +129,33 @@ func TestAPersonsApprovalAfterTheRejoinWaitsForTheReviewersReport(t *testing.T) 
 			if tc.held.State == "" {
 				return
 			}
-			// The join ends and c's reviewer, started on the new join (entry 2), reports at c1: the held approval
-			// decides the round on that report.
+			// The join ends and c's reviewer, started on the new join (entry 2), reports at the head the join left:
+			// the held approval decides the round on that report where it approved that head, and nothing where the
+			// join moved it.
+			head := "c1"
+			if tc.moved {
+				head = "c2"
+				out.PullRequest.Head, out.Tasks[1].PullHead, out.Tasks[1].JoinedHead = head, head, head
+			}
 			out.Tasks[1].Wait = ""
 			out.Runs = putRun(out.Runs, Run{Task: "c", Place: 1, Role: Reviewer, Claim: "v", Entry: 2, MovedBack: true, Given: true})
 			report := Report{Key: "c-review-2", Claim: "v", Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 2,
-				Commit: "c1", Summary: "review", Body: `{"review":2}`, Record: "c-review-2", Version: 2, Session: "s-rev"}
+				Commit: head, Summary: "review", Body: `{"review":2}`, Record: "c-review-2", Version: 2, Session: "s-rev"}
 			passed, effects := Step(out, NewReport(400, report))
-			if c := passed.Tasks[1]; c.State != TaskPassed {
-				t.Errorf("after c's reviewer's report on the new join, c = state %s, place %d, wait %q (%v); want it passed on the held approval",
-					c.State, c.At, c.Wait, kindsOf(effects))
+			c = passed.Tasks[1]
+			end, _ = rowOf(passed.Rows, "c", 1, Reviewer)
+			t.Logf("after c's reviewer's report at %s: effects %v; c = state %s, place %d, wait %q, passed head %q; c's reviewer's row: commit %q, decision %+v",
+				head, kindsOf(effects), c.State, c.At, c.Wait, c.PassedHead, end.Commit, end.Decision)
+			if tc.moved {
+				if c.State != TaskRunning || c.At != 1 || c.Wait != "" {
+					t.Errorf("after c's reviewer's report at the moved head c2, c = state %s, place %d, wait %q (%v); want it running at its reviewer: the held approval of c1 approves nothing at c2",
+						c.State, c.At, c.Wait, kindsOf(effects))
+				}
+				return
+			}
+			if c.State != TaskPassed || c.PassedHead != "c1" {
+				t.Errorf("after c's reviewer's report on the new join, c = state %s, place %d, wait %q, passed head %q (%v); want it passed at c1 on the held approval",
+					c.State, c.At, c.Wait, c.PassedHead, kindsOf(effects))
 			}
 		})
 	}
