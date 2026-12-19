@@ -7243,6 +7243,31 @@
       "name": "Workflow.Faults.SignOffRefused.plant_acceptance_alone",
       "module": "Cores.Workflow.Faults.SignOffRefused",
       "test": "TestLean_Faults_SignOffRefused_plant_acceptance_alone"
+    },
+    {
+      "name": "Workflow.SignOffRules.signsOff_not_joining",
+      "module": "Cores.Workflow.SignOffRules",
+      "test": "TestLean_SignOffRules_signsOff_not_joining"
+    },
+    {
+      "name": "Workflow.SignOffRules.join_wait_refused",
+      "module": "Cores.Workflow.SignOffRules",
+      "test": "TestLean_SignOffRules_join_wait_refused"
+    },
+    {
+      "name": "Workflow.SignOffRules.sign_off_rule",
+      "module": "Cores.Workflow.SignOffRules",
+      "test": "TestLean_SignOffRules_sign_off_rule"
+    },
+    {
+      "name": "Workflow.Faults.SignOffBeforeJoin.plant_moves",
+      "module": "Cores.Workflow.Faults.SignOffBeforeJoin",
+      "test": "TestLean_Faults_SignOffBeforeJoin_plant_moves"
+    },
+    {
+      "name": "Workflow.Faults.SignOffBeforeJoin.copy_refuses",
+      "module": "Cores.Workflow.Faults.SignOffBeforeJoin",
+      "test": "TestLean_Faults_SignOffBeforeJoin_copy_refuses"
     }
   ],
   "faults": [
@@ -9549,6 +9574,16 @@
       "test": "TestLean_Faults_SignOffRefused_refutes_alone",
       "valid": "Workflow.Faults.SignOffRefused.control",
       "valid_test": "TestLean_Faults_SignOffRefused_control"
+    },
+    {
+      "id": "sign-off-before-join",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SignOffBeforeJoin",
+      "refutes": "Workflow.SignOffRules.sign_off_rule",
+      "witness": "Workflow.Faults.SignOffBeforeJoin.refutes",
+      "test": "TestLean_Faults_SignOffBeforeJoin_refutes",
+      "valid": "Workflow.Faults.SignOffBeforeJoin.control",
+      "valid_test": "TestLean_Faults_SignOffBeforeJoin_control"
     }
   ]
 }

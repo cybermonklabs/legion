@@ -211,6 +211,7 @@ import Cores.Workflow.MergePullRules
 import Cores.Workflow.Faults.MergePullIgnored
 import Cores.Workflow.SignOffRules
 import Cores.Workflow.Faults.SignOffRefused
+import Cores.Workflow.Faults.SignOffBeforeJoin
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
