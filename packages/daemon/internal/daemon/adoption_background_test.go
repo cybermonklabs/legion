@@ -1152,3 +1152,153 @@ func TestALaterHoldByAnOldReportStartsTheBoundAtItsFirstDecision(t *testing.T) {
 	rig.requireHeld("the implementer's old report held the task again")
 	rig.requireUnrefused(refusals, "the second hold had just begun")
 }
+
+// The bound counts only time the gate can vouch for. While the waiting claim's own agent is in a
+// turn, no decision looks at the working copy, so a hold met when that turn ends is the same hold
+// only where the store dates it from before the turn began. Here the implementer's subagent holds
+// the tester's task, and then a message starts a turn of the tester's own agent that lasts four
+// hours and two minutes. In the freed case the subagent ends a minute into that turn and the
+// implementer starts a fresh turn a minute before it ends: other claims held the copy for two
+// minutes in all, and the turn met at the end is a minute old, so nothing is refused (found by the
+// pull request's deep review). In the held case the subagent runs throughout, and the send is
+// refused, as held since the subagent's report.
+func TestAHoldThatEndedInTheWaitingClaimsOwnTurnDoesNotCountTowardTheNextHold(t *testing.T) {
+	t.Parallel()
+	const bound = 4 * time.Hour
+	for _, tc := range []struct {
+		name  string
+		freed bool
+	}{
+		{name: "freed in the turn", freed: true},
+		{name: "held through the turn"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			refusals := &adoptionRefusals{}
+			rig := newBackgroundRigWith(t, func(d *supervise.Deps) {
+				d.AdoptionBackgroundLimit, d.AdoptionRefused = bound, refusals.tell
+			})
+			start := rig.clock.Now()
+			launch, testerLaunch := rig.writing.Claim().Generation, rig.waiting.Claim().Generation
+			rig.reports.put(rig.implementer, launch, supervise.ActivityReport{At: start, Background: true, Kinds: []string{"subagent"}})
+			rig.deliverTesterTask()
+			rig.requireHeld("the implementer's subagent ran")
+			if err := rig.waiting.Handle(rig.ctx, supervise.StreamTurnStart{Claim: rig.tester}); err != nil {
+				t.Fatalf("the start of the tester's own turn: %v", err)
+			}
+			rig.waiting.Wait()
+			if c := rig.waiting.Claim(); c.State != supervise.StateWorking || c.Pending == nil || c.Pending.ID != "outbox:2" {
+				t.Fatalf("the tester is %s holding %+v, want it working with outbox:2 still pending", c.State, c.Pending)
+			}
+			rig.clock.advance(time.Minute)
+			if tc.freed {
+				rig.reports.put(rig.implementer, launch, supervise.ActivityReport{At: rig.clock.Now()})
+			}
+			rig.clock.advance(bound)
+			if tc.freed {
+				if err := rig.writing.Handle(rig.ctx, supervise.StreamTurnStart{Claim: rig.implementer}); err != nil {
+					t.Fatalf("the start of the implementer's fresh turn: %v", err)
+				}
+				rig.writing.Wait()
+			}
+			rig.clock.advance(time.Minute)
+			rig.reports.put(rig.tester, testerLaunch, supervise.ActivityReport{At: rig.clock.Now()})
+			if err := rig.waiting.Handle(rig.ctx, supervise.StreamTurnEnd{Claim: rig.tester}); err != nil {
+				t.Fatalf("the end of the tester's own turn: %v", err)
+			}
+			rig.waiting.Wait()
+			rig.requireHeld("another claim held the copy at the end of the tester's own turn")
+			if tc.freed {
+				rig.requireUnrefused(refusals, "other claims held the copy two minutes in all, the last of them a minute-old turn")
+				return
+			}
+			if view := rig.storedTask(); view.SendFailures != 1 {
+				t.Fatalf("sendFailures = %d after the subagent held through the tester's own turn, want 1", view.SendFailures)
+			}
+			if told := refusals.all(); len(told) != 1 || !told[0].refusal.FirstHeld.Equal(start) {
+				t.Fatalf("the controller was told %+v after the subagent held through the tester's own turn, want one refusal of a hold since %s", told, start)
+			}
+		})
+	}
+}
+
+// The controller's suspend and resume_agent relaunch the waiting claim, and no decision looks at
+// the working copy between. A hold that ended while the claim was suspended does not count toward
+// the hold met at the resumed claim's ready: here the subagent ends at the suspend, the copy is
+// free for four hours, and the implementer's turn met at the ready is a minute old, so nothing is
+// refused (found by the pull request's deep review). A hold that runs across the suspension is
+// still refused at once, as the main test of the bound holds.
+func TestAHoldThatEndedDuringASuspensionDoesNotCountAfterTheResume(t *testing.T) {
+	t.Parallel()
+	const bound = 4 * time.Hour
+	refusals := &adoptionRefusals{}
+	rig := newBackgroundRigWith(t, func(d *supervise.Deps) {
+		d.AdoptionBackgroundLimit, d.AdoptionRefused = bound, refusals.tell
+	})
+	launch := rig.writing.Claim().Generation
+	rig.reports.put(rig.implementer, launch, supervise.ActivityReport{At: rig.clock.Now(), Background: true, Kinds: []string{"subagent"}})
+	rig.deliverTesterTask()
+	rig.clock.advance(time.Hour)
+	rig.wake()
+	rig.requireHeld("the subagent ran an hour")
+	if err := rig.waiting.Handle(rig.ctx, supervise.RequestSuspend{Claim: rig.tester, By: supervise.SuspendedByController,
+		Reason: "the controller suspends the waiting claim", Asked: true}); err != nil {
+		t.Fatalf("the controller's suspend of the tester: %v", err)
+	}
+	rig.waiting.Wait()
+	rig.reports.put(rig.implementer, launch, supervise.ActivityReport{At: rig.clock.Now()})
+	rig.wake()
+	rig.clock.advance(bound)
+	if err := rig.writing.Handle(rig.ctx, supervise.StreamTurnStart{Claim: rig.implementer}); err != nil {
+		t.Fatalf("the start of the implementer's fresh turn: %v", err)
+	}
+	rig.writing.Wait()
+	rig.clock.advance(time.Minute)
+	if err := rig.waiting.Handle(rig.ctx, supervise.RequestResume{Claim: rig.tester, By: supervise.SuspendedByController}); err != nil {
+		t.Fatalf("the controller's resume_agent of the tester: %v", err)
+	}
+	rig.waiting.Wait()
+	rig.sayReady(rig.tester, rig.waiting)
+	rig.waiting.Wait()
+	rig.requireHeld("the implementer's minute-old turn held the copy at the resumed tester's ready")
+	rig.requireUnrefused(refusals, "the hold met at the resumed ready was a minute old, after four free hours")
+}
+
+// While the waiting claim stays idle in one launch, the gate decides at every sweep, and holds that
+// follow one another between two decisions are one hold: the gate never saw the copy free. Here the
+// implementer's subagent holds the tester's task from the start, and two hours in it ends and the
+// implementer starts a turn before the next decision. Four hours after the start the send is
+// refused, as held since the subagent's report. Dating the turn anew because it began after the
+// last decision would start the bound again at each change of what holds, and a holder that
+// alternates jobs and turns would hold the task with no refusal, as before this change.
+func TestAHolderThatTurnsFromBackgroundWorkToATurnBetweenDecisionsKeepsTheBound(t *testing.T) {
+	t.Parallel()
+	const bound = 4 * time.Hour
+	refusals := &adoptionRefusals{}
+	rig := newBackgroundRigWith(t, func(d *supervise.Deps) {
+		d.AdoptionBackgroundLimit, d.AdoptionRefused = bound, refusals.tell
+	})
+	start := rig.clock.Now()
+	launch := rig.writing.Claim().Generation
+	rig.reports.put(rig.implementer, launch, supervise.ActivityReport{At: start, Background: true, Kinds: []string{"subagent"}})
+	rig.deliverTesterTask()
+	rig.clock.advance(2*time.Hour - 30*time.Second)
+	rig.wake()
+	rig.requireHeld("the subagent ran two hours")
+	rig.clock.advance(30 * time.Second)
+	rig.reports.put(rig.implementer, launch, supervise.ActivityReport{At: rig.clock.Now()})
+	if err := rig.writing.Handle(rig.ctx, supervise.StreamTurnStart{Claim: rig.implementer}); err != nil {
+		t.Fatalf("the start of the implementer's turn: %v", err)
+	}
+	rig.writing.Wait()
+	rig.clock.advance(30 * time.Second)
+	rig.wake()
+	rig.requireHeld("the implementer's turn held the copy")
+	rig.requireUnrefused(refusals, "the hold had lasted two hours")
+	rig.clock.advance(2*time.Hour - 30*time.Second)
+	rig.wake()
+	rig.requireHeld("the implementer's turn still held the copy four hours after the start")
+	if told := refusals.all(); len(told) != 1 || !told[0].refusal.FirstHeld.Equal(start) {
+		t.Fatalf("the controller was told %+v four hours into holds no decision saw end, want one refusal of a hold since %s", told, start)
+	}
+}

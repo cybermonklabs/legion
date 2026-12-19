@@ -80,14 +80,44 @@ type adoptionTurnHold struct {
 // the bound of a hold that spans it: the holder's activity report of running work (its time) or
 // the holder's open turn (its start), no earlier than the delivery was queued. A hold by a send in
 // flight with no open turn, or by a turn report that has not come, has no stored start, and starts
-// at that decision. An in-process rebuild keeps all of it. written is the refusal last written on
-// the delivery, and told the bound period and the waiting claim's launch the controller was last
-// told of; each is zero before.
+// at that decision. The bound counts only time the gate can vouch for: while the waiting claim is
+// in a turn of its own, or between its launches (a suspension and resume_agent, a death and its
+// relaunch), no decision looks at the copy, so the first decision after such a gap
+// (adoptionUnwatched) keeps the hold only where the store dates it from before the last decision
+// that saw it (seen), and otherwise starts it anew from the store's date, or at that decision where
+// the store keeps none. Holds that follow one another while the claim stays idle in one launch are
+// one hold, since a decision runs at every sweep and none saw the copy free. An in-process rebuild
+// keeps all of it. written is the refusal last written on the delivery, and told the bound period
+// and the waiting claim's launch the controller was last told of; each is zero before.
 type adoptionFirstHold struct {
-	delivery string
-	since    time.Time
-	written  adoptionRefusalWritten
-	told     adoptionRefusalTold
+	delivery       string
+	since          time.Time
+	seen           time.Time
+	seenGeneration uint64
+	written        adoptionRefusalWritten
+	told           adoptionRefusalTold
+}
+
+// adoptionUnwatched is whether no decision could look at the working copy since the last one that
+// found the claim's pending task held (adoptionFirstHold.seen): the claim has started a turn of its
+// own since, or runs another launch. The gate does not run while the claim is in a turn, suspended
+// or launching (sendPending), so a hold that ended then is one no decision saw end.
+func (m *Machine) adoptionUnwatched(first adoptionFirstHold) bool {
+	ownTurn := !m.claim.LastTurnStart.IsZero() && !m.claim.LastTurnStart.Before(first.seen)
+	return first.seenGeneration != m.claim.Generation || ownTurn
+}
+
+// storedHoldStart is when a hold began as the bound counts it, from dated, its start as the store
+// keeps it: dated, no earlier than queued (the delivery's queueing), and now where the store keeps
+// no start or dates it at or after now.
+func storedHoldStart(now, dated, queued time.Time) time.Time {
+	if dated.IsZero() || !dated.Before(now) {
+		return now
+	}
+	if dated.Before(queued) {
+		return queued
+	}
+	return dated
 }
 
 // adoptionRefusalWritten is what a refusal wrote on the delivery and in the log: a later refusal
@@ -307,16 +337,15 @@ func backgroundHoldWords(hold AdoptionBackgroundHold) string {
 func (m *Machine) refuseHeldSend(ctx context.Context, delivery Delivery, holder claim.Token, hold string, dated time.Time) {
 	now := m.deps.Clock.Now()
 	first := &m.adoptionFirstHold
-	if first.delivery != delivery.ID || first.since.IsZero() {
-		since := now
-		if first.delivery != delivery.ID && !dated.IsZero() && dated.Before(now) {
-			since = dated
-			if since.Before(delivery.QueuedAt) {
-				since = delivery.QueuedAt
-			}
-		}
-		*first = adoptionFirstHold{delivery: delivery.ID, since: since}
+	switch {
+	case first.delivery != delivery.ID:
+		*first = adoptionFirstHold{delivery: delivery.ID, since: storedHoldStart(now, dated, delivery.QueuedAt)}
+	case first.since.IsZero():
+		*first = adoptionFirstHold{delivery: delivery.ID, since: now}
+	case m.adoptionUnwatched(*first) && (dated.IsZero() || dated.After(first.seen)):
+		*first = adoptionFirstHold{delivery: delivery.ID, since: storedHoldStart(now, dated, delivery.QueuedAt)}
 	}
+	first.seen, first.seenGeneration = now, m.claim.Generation
 	bound, age := m.deps.AdoptionBackgroundLimit, now.Sub(first.since)
 	p := m.claim.Pending
 	if bound <= 0 || age < bound || p == nil || p.ID != delivery.ID {
