@@ -43,7 +43,7 @@ set +e
 msg=$(PATH="$work/stubs:/usr/bin:/bin" tmux -V 2>&1)
 status=$?
 set -e
-check "tmux, which no tool provides, says a cacheable test may not run it" "$(is "$status:$(contains "$msg" '^tmux: this test runs tmux, which no declared tool of bazel/tools/defs.bzl provides')" 127:true)"
+check "tmux names the tmux tool" "$(is "$status:$(contains "$msg" 'Name the tmux tool')" 127:true)"
 table=$(grep -v -E '^(#|$)' "$here/undeclared-tools.txt")
 written=$(find "$work/stubs" -maxdepth 1 -type f | wc -l | tr -d ' ')
 check "one refusal for each of the table's $(wc -l <<< "$table" | tr -d ' ') names" "$(is "$written" "$(wc -l <<< "$table" | tr -d ' ')")"
@@ -53,6 +53,18 @@ for program in "$work"/stubs/*; do
 done
 check "each is a compiled program, no script (scripts:${scripts:- none})" "$(is "$scripts" "")"
 check "jq, the platform's, has no refusal" "$(is "$([ -e "$work/stubs/jq" ] && echo written || echo absent)" absent)"
+
+echo "case: a name the table gives - says no declared tool provides it"
+# No row of the table gives - now, so a copy of the script beside a table of one such row.
+mkdir -p "$work/fixture"
+cp "$here/undeclared-tool-stubs.sh" "$work/fixture/"
+printf 'nodeclared -\n' > "$work/fixture/undeclared-tools.txt"
+bash "$work/fixture/undeclared-tool-stubs.sh" "$work/fixture-stubs" > /dev/null
+set +e
+msg=$(PATH="$work/fixture-stubs:/usr/bin:/bin" nodeclared 2>&1)
+status=$?
+set -e
+check "it exits 127 and says a cacheable test may not run it" "$(is "$status:$(contains "$msg" '^nodeclared: this test runs nodeclared, which no declared tool of bazel/tools/defs.bzl provides')" 127:true)"
 
 echo "case: a declared tool earlier on PATH answers its name"
 mkdir -p "$work/declared"

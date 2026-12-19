@@ -138,7 +138,7 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 		}
 	}})
 	_, pem := githubtest.Key(t)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.setup", PEM: pem}, base, ownTransport(t))
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.setup", PEM: pem}, base, githubapp.WithHTTPClient(githubtest.HTTPClient(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,8 +241,6 @@ func TestStagingSetupUsesWorkflowStepIdentityNotMessageWords(t *testing.T) {
 		{"Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9", true},
 		{"Read what this leg's part needs", true},
 		{"Read the service's settings back", true},
-		{"Check the service allows the tests' Dispatch processes", true},
-		{"Install the prepush strace recorder", true},
 		{"Stop when the queue no longer holds this run's group", true},
 		{"Run ./.github/actions/install-elan", true},
 		// The runner's closing steps, which no workflow names either.
@@ -258,7 +256,11 @@ func TestStagingSetupUsesWorkflowStepIdentityNotMessageWords(t *testing.T) {
 		// A Post step is setup only where its step is, and ci-leg.sh's evidence step is the leg's own.
 		{"Post Judge this leg", false},
 		{"Keep the ordinary run's evidence", false},
-		// Steps of retired workflows and retired legs, which the bot's push run does not run.
+		// Steps of retired workflows and retired legs, which the bot's push run does not run: the
+		// service check, whose allowance internal/dispatch/testlimits' Go tests now hold, and the
+		// strace recorder, now the prepush_strace tool of bazel/tools/defs.bzl.
+		{"Check the service allows the tests' Dispatch processes", false},
+		{"Install the prepush strace recorder", false},
 		{"Install pinned Quint for model replay", false},
 		{"Upload the go test events", false},
 		{"Restore the previous build", false},

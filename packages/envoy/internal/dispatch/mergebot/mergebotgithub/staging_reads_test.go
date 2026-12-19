@@ -37,7 +37,7 @@ func stagingAPI(t *testing.T, handle http.HandlerFunc) (mergebotgithub.Reads, *g
 		}
 	}})
 	_, pem := githubtest.Key(t)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.staging", PEM: pem}, base, ownTransport(t))
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.staging", PEM: pem}, base, githubapp.WithHTTPClient(githubtest.HTTPClient(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestRunJobsReadsASetupFailureByItsFirstFailedStep(t *testing.T) {
 			step("Pull the test container images", "failure"), step("Set up Bazel", "skipped"), step("Validate this leg's selection", "skipped"),
 			step("Run this leg's ordinary bazel test", "skipped"), step("Keep this leg's evidence", "success"), step(mergebot.FailedTargetsStep, "failure")}, true},
 		{"a test leg whose service check failed", []any{step("Set up job", "success"), checkout,
-			step("Check the service allows the tests' Dispatch processes", "failure"), step("Run this leg's ordinary bazel test", "skipped"),
+			step("Read the service's settings back", "failure"), step("Run this leg's ordinary bazel test", "skipped"),
 			step("Keep this leg's evidence", "success"), step(mergebot.FailedTargetsStep, "failure")}, true},
 		{"a test that failed before a later setup step", []any{step("Set up job", "success"), checkout,
 			step("Run this leg's ordinary bazel test", "failure"), step(mergebot.FailedTargetsStep, "failure"), step("Set up Bazel for the graph checks", "failure")}, false},
