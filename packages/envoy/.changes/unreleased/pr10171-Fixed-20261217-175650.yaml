@@ -10,4 +10,4 @@ body: |-
   `unique_violation` or an `exclusion_violation` still keeps them for the next pass.
 time: 2026-12-17T17:56:50Z
 custom:
-  Issue: INFRA-9171
+  Issue: pr10171
