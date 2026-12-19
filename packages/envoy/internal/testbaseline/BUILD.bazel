@@ -5,4 +5,5 @@ go_library(
     srcs = ["testbaseline.go"],
     importpath = "github.com/sjawhar/envoy/internal/testbaseline",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/testcheckout"],
 )

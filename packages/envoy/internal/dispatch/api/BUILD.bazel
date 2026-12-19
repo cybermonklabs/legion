@@ -1,5 +1,5 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":test_groups.bzl", "GROUPS", "NO_DATABASE")  # keep
 
@@ -1017,6 +1017,7 @@ go_test(
         "answered_delivery_store_test.go",
         "answers_test.go",
         "api_codes_test.go",
+        "api_retirements_test.go",
         "approval_carry_approved_test.go",
         "approval_carry_newer_test.go",
         "approval_carry_record_test.go",
@@ -2437,6 +2438,33 @@ go_test_part(
     env = {},
     services = [],
     tags = [],
+)
+
+# The tests of api_test's //go:build basebuild files, in its build with that tag: the comparison of
+# both versions of the API this build serves with those of the commit the change lands onto
+# (TestNoRouteOrFieldTheForkPointServedIsGone, which BASELINE_SHA names; .github/scripts/ci-leg.sh
+# exports it from LEGION_BASE_SHA, and the comparison skips under the no-base fact
+# CI_COMPARISON_KIND=none), and the checks of its comparison rules. The comparison reads that
+# commit's OpenAPI documents through git in the checkout, and git fetches a file of the base that
+# the blobless checkout lacks as it reads it: no-sandbox, requires-network. They start no
+# database. The committed OpenAPI entries in its data make a contract-document change select it.
+# keep
+go_tagged_test(
+    name = "api_basebuild_test",
+    of = "api_test",
+    data = ["//packages/contracts:files_schemas_dispatch_openapiany_all"],
+    deadline = 300,
+    env = {},
+    env_inherit = [
+        "BASELINE_SHA",
+        "CI_COMPARISON_KIND",
+    ],
+    services = [],
+    tag = "basebuild",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # The rows the race build cannot judge, alone (exclusive) in the plain build: the issue-list
