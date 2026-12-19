@@ -398,6 +398,21 @@ const ROWS: readonly (readonly [string, Row])[] = [
     },
   ],
   [
+    "work that ran on when the process ended stays incomplete through an undated run of the ended process",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 3, ended: "c1", state: "completed" },
+        { processGone: 10 },
+        { at: 5, running: "c1" },
+        { running: "c1" },
+      ],
+      returned: [true, true, false, true, false],
+      calls: { A: "incomplete" },
+      states: { c1: { startedAt: 1, state: "incomplete" } },
+    },
+  ],
+  [
     "a run the ended process recorded, read after its end, leaves ended work incomplete, and the next process runs it",
     {
       steps: [

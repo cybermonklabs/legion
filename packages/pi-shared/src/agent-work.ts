@@ -207,6 +207,7 @@ export class AgentWork<T> {
       work.endedAt = undefined;
       this.#end(work, "incomplete", undefined, undefined, false);
       work.stateAt = at;
+      work.goneAt = gone;
       this.#report();
       return true;
     }
