@@ -53,7 +53,7 @@ const server = Bun.serve({
       // is then the listener's bytes under the listener's headers.
       headers.delete("accept-encoding");
       const answer = await fetch(`${upstream}${url.pathname}${url.search}`, {
-        body: ["GET", "HEAD"].includes(request.method) ? undefined : await request.arrayBuffer(),
+        body: ["GET", "HEAD"].includes(request.method) ? null : await request.arrayBuffer(),
         headers,
         method: request.method,
         redirect: "manual",

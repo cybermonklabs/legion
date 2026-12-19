@@ -190,20 +190,20 @@ test("the session read by ids and the interest reads by subject answer as the re
     ];
     expect((await putFixture(origin, "/__fixture/interests", interests)).status).toBe(200);
     const subject = encodeURIComponent("notifications.dispatch.issue.CORE-1.marker");
-    expect(await read(`/v1/interests/?subject=${subject}`)).toEqual([
+    expect(await read<FakeInterest[]>(`/v1/interests/?subject=${subject}`)).toEqual([
       { session_id: "planner", topics: [legacy] },
       { session_id: "reviewer", topics: [project, "notifications.dispatch.issue.*.marker"] },
     ]);
-    expect(await read("/v1/interests/")).toEqual(interests);
-    expect(await read(`/v1/interests/planner?subject=${subject}`)).toEqual({
+    expect(await read<FakeInterest[]>("/v1/interests/")).toEqual(interests);
+    expect(await read<FakeInterest>(`/v1/interests/planner?subject=${subject}`)).toEqual({
       session_id: "planner",
       topics: [legacy],
     });
-    expect(await read(`/v1/interests/writer?subject=${subject}`)).toEqual({
+    expect(await read<FakeInterest>(`/v1/interests/writer?subject=${subject}`)).toEqual({
       session_id: "writer",
       topics: [],
     });
-    expect(await read("/v1/interests/planner")).toEqual(interests[0]);
+    expect(await read<FakeInterest>("/v1/interests/planner")).toEqual(interests[0]);
   } finally {
     await stop();
   }

@@ -132,6 +132,11 @@ owed as (
     join comment_mentions m on m.comment_id = b.id
     where m.target ~ '^(session|role):.+$'
 ),
+destinations as (
+    select b.id as comment_id, d.subject, regexp_replace(d.subject, '^notifications\.role\.', '') as name
+    from base b
+    cross join lateral unnest(b.destinations) as d(subject)
+),
 -- The target each destination of the comment's event names, read as Dispatch reads a name it
 -- recorded (internal/dispatch/subjectnames). A session's agent subject in the old form, or under a
 -- project key, _ or *, names the session, its last token. A role topic names the key of the claim
@@ -140,24 +145,22 @@ owed as (
 -- (legion-<token>-...), and <project>.<role> otherwise; any other shape is the name after the
 -- prefix. A name holding a wildcard, and an agent subject of any other shape, names nothing.
 readings as (
-    select b.id as comment_id,
+    select d.comment_id,
            case
                when d.subject ~ '^notifications\.agent\.(([A-Z][A-Z0-9]{1,9}|_|\*)\.)?[^.]+$'
                     and split_part(d.subject, '.', -1) not in ('*', '>')
                    then 'session:' || split_part(d.subject, '.', -1)
-               when d.subject ~ '^notifications\.role\.' and r.name <> '' and r.name !~ '[*>]'
+               when d.subject ~ '^notifications\.role\.' and d.name <> '' and d.name !~ '[*>]'
                    then 'role:' || case
-                       when r.name ~ '^(_|[A-Z][A-Z0-9]{1,9})\.[^.]+$'
-                            and (split_part(r.name, '.', 1) = '_'
-                                 or (split_part(r.name, '.', 2) ~ '^legion-[a-z0-9]+-.'
-                                     and upper(split_part(split_part(r.name, '.', 2), '-', 2)) ~ '^[A-Z][A-Z0-9]{1,9}$'))
-                           then split_part(r.name, '.', 2)
-                       else r.name
+                       when d.name ~ '^(_|[A-Z][A-Z0-9]{1,9})\.[^.]+$'
+                            and (split_part(d.name, '.', 1) = '_'
+                                 or (split_part(d.name, '.', 2) ~ '^legion-[a-z0-9]+-.'
+                                     and upper(split_part(split_part(d.name, '.', 2), '-', 2)) ~ '^[A-Z][A-Z0-9]{1,9}$'))
+                           then split_part(d.name, '.', 2)
+                       else d.name
                    end
            end as target
-    from base b
-    cross join lateral unnest(b.destinations) as d(subject)
-    cross join lateral (select regexp_replace(d.subject, '^notifications\.role\.', '') as name) r
+    from destinations d
 ),
 addressed as (
     select distinct comment_id, target from readings where target is not null
