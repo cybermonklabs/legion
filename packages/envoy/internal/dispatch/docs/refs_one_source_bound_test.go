@@ -103,7 +103,7 @@ func TestEachSeedBatchHoldsUnderItsBoundAndAnUnbatchedSeedDoesNot(t *testing.T) 
 	}
 	var unbatched []time.Duration
 	for range 10 {
-		batch, err := refs.SeedOneSourceBatch(ctx, database.Pool, 1_000_000, clock.Real())
+		batch, err := refs.SeedOneSourceBatch(ctx, database.Pool, 1_000_000, testOrigins, clock.Real())
 		if err != nil {
 			t.Fatalf("run the planted unbatched seed: %v", err)
 		}

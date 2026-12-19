@@ -76,7 +76,7 @@ func (s *Service) seedOneSource(ctx context.Context, seeder *oneSourceSeeder, bu
 		if err := ctx.Err(); err != nil {
 			return spent, err
 		}
-		batch, err := refs.SeedOneSourceBatch(ctx, s.store.Pool, seeder.size, seeder.clock)
+		batch, err := refs.SeedOneSourceBatch(ctx, s.store.Pool, seeder.size, s.origins, seeder.clock)
 		if err != nil {
 			return spent, err
 		}

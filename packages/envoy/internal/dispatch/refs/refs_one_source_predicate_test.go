@@ -218,3 +218,41 @@ func TestTheSeedsPredicatesHoldEveryTextWhoseEdgesTheCodeRuleMoves(t *testing.T)
 		t.Fatal("a backtick alone misses no text whose edges the code rule moves: the check cannot fail")
 	}
 }
+
+// The seed's parse (OneSourceCodeRuleMoves) owes a text exactly where the code rule moves an edge
+// of it: over the same corpus it agrees with the test's own reading (codeRuleMoves, every
+// candidate resolved from a map of its own) on every text, and it owes none of four texts the
+// pre-filter holds for whose code holds no bare candidate: a key in prose beside a code span, an
+// address in a code span, a key after a fence, a key glued to a word. The seed's own control, a
+// planted text the pre-filter holds for that the seed does not owe, is
+// TestTheBatchedSeedOwesWhatTheOneStatementSeedOwed's.
+func TestTheSeedsParseOwesExactlyTheTextsWhoseEdgesTheCodeRuleMoves(t *testing.T) {
+	t.Parallel()
+	corpus := predicateCorpus()
+	agree, moved := 0, 0
+	for _, body := range corpus {
+		want := codeRuleMoves(t, body)
+		got, err := OneSourceCodeRuleMoves(body, testOrigins)
+		if err != nil {
+			t.Fatalf("parse %q: %v", body, err)
+		}
+		if got != want {
+			t.Fatalf("the seed's parse owes %q = %t, want %t: the code rule moves an edge of it = %t", body, got, want, want)
+		}
+		agree++
+		if want {
+			moved++
+		}
+	}
+	t.Logf("%d texts: the seed's parse agrees on each, and owes the %d whose edges the code rule moves", agree, moved)
+	for _, body := range []string{
+		"Run `ls` first. Blocked on CORE-1.\n",
+		"Run `dispatch://CORE-1` now.\n",
+		"```\nmake test\n```\nThen CORE-2.\n",
+		"Run `xCORE-1` now.\n",
+	} {
+		if moved, err := OneSourceCodeRuleMoves(body, testOrigins); err != nil || moved {
+			t.Fatalf("the seed's parse owes %q (%v), whose code holds no bare candidate", body, err)
+		}
+	}
+}

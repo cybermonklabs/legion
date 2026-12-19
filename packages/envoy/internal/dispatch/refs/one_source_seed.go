@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -9,19 +10,23 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
-// The predicates of the one source seed: which stored text the rule that gives each mention one
-// source can index differently from the release before (RefsOneSourceSeedOwed). Each is a
-// superset of the texts whose edges move: the drain indexes a text again by this build's rule, and
-// a text whose edges that rule leaves as they are is written as it was. The sampled count an
-// operator runs on production reads the same words (testdata/refs_one_source_seed_sample.sql,
-// TestTheSampledCountReadsTheSeedsOwnPredicates), and
-// TestTheSeedsPredicatesHoldEveryTextWhoseEdgesTheCodeRuleMoves holds them to the readers.
+// The pre-filter of the one source seed: which stored text the rule that gives each mention one
+// source can index differently from the release before (RefsOneSourceSeedOwed). Each predicate is
+// a superset of the texts whose edges move, cheap to run in the batch's own read; the seed then
+// parses each text a predicate holds for and owes only the ones whose edges do move
+// (oneSourceMoves). The sampled count an operator runs on production reads the same words
+// (testdata/refs_one_source_seed_sample.sql, TestTheSampledCountReadsTheSeedsOwnPredicates), so it
+// counts the texts the seed parses, and TestTheSeedsPredicatesHoldEveryTextWhoseEdgesTheCodeRuleMoves
+// holds the predicates to the readers.
 //
 // The code rule (text.Indexed) moves an edge of a text only where the text writes a bare key or a
 // bare `#id` inside a code context, since an address written there is a reference still
-// (text.Located.Address). So a text owes the index only where it holds both a code marker and a
+// (text.Located.Address). So a text can owe the index only where it holds both a code marker and a
 // bare candidate (OneSourceCodeOwed):
 //
 //   - OneSourceCodeMarker: what opens each of the three code contexts text.CodeRanges reads. A
@@ -77,44 +82,49 @@ type oneSourceSeedKind struct {
 	first, after string
 }
 
-// oneSourceSeedBatch builds a kind's two batch statements around batch, which selects the kind's
-// next rows in primary key order with the columns its predicate reads (filtered by $2, a key, in
-// the statement past a key, and limited by $1): owed inserts the ids that predicate holds for into
-// RefsOneSourceSeedOwed, and the statement answers how many rows the batch read, the last key it
-// read, null where it read none, and how many rows it owed.
-func oneSourceSeedBatch(kind, read, predicate string) oneSourceSeedKind {
+// oneSourceSeedRead builds a kind's two batch statements around read, which selects the kind's
+// next rows in primary key order with the columns its predicate reads (filtered past $2, a key,
+// in the statement past a key, and limited by $1). Each answers one row for every source the
+// batch read, in key order: its id, whether the kind's predicate holds for it (a candidate), and,
+// for a candidate alone, the text columns the seed parses (columns, over the candidate flag c):
+// a text, an ask's options and answer as JSON, and whether a document block holds the ask. The
+// predicate is a cheap pre-filter, a superset of the texts whose edges move; the seed parses each
+// candidate's text in Go and owes only the ones whose edges do (oneSourceMoves).
+func oneSourceSeedRead(read, predicate, columns string) oneSourceSeedKind {
 	statement := func(past string) string {
 		return `
-			with batch as (` + fmt.Sprintf(read, past) + `),
-			owed as (
-				insert into refs_one_source_seed_owed (kind, id)
-				select '` + kind + `', id from batch where ` + predicate + `
-				on conflict (kind, id) do nothing
-				returning 1
-			)
-			select (select count(*) from batch)::int,
-			       (select id::text from batch order by id desc limit 1),
-			       (select count(*) from owed)::bigint`
+			select b.id::text, c.candidate, ` + columns + `
+			  from (` + fmt.Sprintf(read, past) + `) b
+			  cross join lateral (select coalesce(` + predicate + `, false) as candidate) c
+			 order by b.id`
 	}
 	return oneSourceSeedKind{first: statement(""), after: statement("where id > $2::uuid")}
 }
 
-// oneSourceSeedKinds is each kind's batch statements (oneSourceSeedBatch). A message without an
+// oneSourceTextColumns is a comment's or an issue message's candidate columns: its text, and no
+// options, answer or block.
+const oneSourceTextColumns = `case when c.candidate then b.%s end, null::jsonb, null::jsonb, false`
+
+// oneSourceSeedKinds is each kind's batch statements (oneSourceSeedRead). A message without an
 // issue is indexed by nothing, so its batch reads it and owes nothing for it. A document's batch
 // reads the artifacts' keys alone and then, for each, its latest markdown version, the one the
 // drain indexes (docs.Service.latestDocumentVersion), by artifact_versions' primary key; an
 // artifact with no markdown version owes nothing.
 var oneSourceSeedKinds = map[string]oneSourceSeedKind{
-	"ask": oneSourceSeedBatch("ask",
+	"ask": oneSourceSeedRead(
 		`select id, block_id, question, options, answer from asks %s order by id limit $1`,
-		OneSourceAskOwed),
-	"comment": oneSourceSeedBatch("comment",
+		OneSourceAskOwed,
+		`case when c.candidate then b.question end, case when c.candidate then coalesce(b.options, '[]'::jsonb) end,
+		 case when c.candidate then b.answer end, b.block_id is not null`),
+	"comment": oneSourceSeedRead(
 		`select id, body from comments %s order by id limit $1`,
-		OneSourceCodeOwed("body")),
-	"message": oneSourceSeedBatch("message",
+		OneSourceCodeOwed("body"),
+		fmt.Sprintf(oneSourceTextColumns, "body")),
+	"message": oneSourceSeedRead(
 		`select id, issue_key, body from messages %s order by id limit $1`,
-		`issue_key is not null and `+OneSourceCodeOwed("body")),
-	"artifact": oneSourceSeedBatch("artifact",
+		`issue_key is not null and `+OneSourceCodeOwed("body"),
+		fmt.Sprintf(oneSourceTextColumns, "body")),
+	"artifact": oneSourceSeedRead(
 		`select a.id, v.markdown
 		   from (select id from artifacts %s order by id limit $1) a
 		   left join lateral (
@@ -122,7 +132,110 @@ var oneSourceSeedKinds = map[string]oneSourceSeedKind{
 		     where artifact_id = a.id and markdown is not null
 		     order by number desc limit 1
 		   ) v on true`,
-		OneSourceCodeOwed("markdown")+` or (`+fmt.Sprintf(OneSourceAskOpener, "markdown")+`)`),
+		OneSourceCodeOwed("markdown")+` or (`+fmt.Sprintf(OneSourceAskOpener, "markdown")+`)`,
+		`case when c.candidate then b.markdown end, null::jsonb, null::jsonb, coalesce(`+
+			fmt.Sprintf(OneSourceAskOpener, "b.markdown")+`, false)`),
+}
+
+// oweOneSourceQuery inserts into RefsOneSourceSeedOwed the sources of kind $1 whose ids $2 holds.
+const oweOneSourceQuery = `
+	insert into refs_one_source_seed_owed (kind, id)
+	select $1, unnest($2::uuid[])
+	on conflict (kind, id) do nothing`
+
+// oneSourceCandidate is a source a batch's pre-filter holds for, with the columns its text is
+// parsed from (oneSourceSeedRead). unparsed is that the source is owed whatever its text: an ask
+// a document block holds, and a document that can hold an old ask opener's answer.
+type oneSourceCandidate struct {
+	id              string
+	text            string
+	options, answer []byte
+	unparsed        bool
+}
+
+// oneSourceEveryCandidate is the mention resolver the seed parses a text with: it resolves every
+// bare key the text writes to an issue and every `#id` to a question block, whether or not one
+// stands under it now, since the rule before indexed the keys that named an issue when the text
+// was written, and an issue or a block made or gone since moves nothing the seed can see. So the
+// parse answers every reference any resolution could give the text, and the seed owes the text
+// where any of them is one the code rule drops. A short id stays as the text writes it: it stands
+// in an address, and an address is a reference wherever it is written.
+type oneSourceEveryCandidate struct{ body string }
+
+func (r oneSourceEveryCandidate) Issues(keys []string) (map[string]bool, error) {
+	found := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		found[key] = true
+	}
+	return found, nil
+}
+
+// Questions answers each run of block-id bytes after a `#` in the text as a question block, the
+// run mentions.Mentions reads as a `#id` (bareCandidates).
+func (r oneSourceEveryCandidate) Questions() (map[string]text.Ref, error) {
+	ids := map[string]text.Ref{}
+	for index := 0; index < len(r.body); index++ {
+		if r.body[index] != '#' {
+			continue
+		}
+		end := index + 1
+		for end < len(r.body) && mentions.IsBlockIDByte(r.body[end]) {
+			end++
+		}
+		if end > index+1 {
+			id := r.body[index+1 : end]
+			ids[id] = text.Ref{Kind: "ask", ID: id}
+		}
+		index = end - 1
+	}
+	return ids, nil
+}
+
+func (r oneSourceEveryCandidate) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }
+
+// OneSourceCodeRuleMoves reports whether the code rule moves an edge of body: whether its scan, as
+// the indexer scans it (mentions.Mentions) with every candidate resolved (oneSourceEveryCandidate),
+// holds a reference written bare in code, the one kind text.Indexed drops that the rule before
+// indexed.
+func OneSourceCodeRuleMoves(body string, origins text.Origins) (bool, error) {
+	located, err := mentions.Mentions(body, origins, oneSourceEveryCandidate{body: body})
+	if err != nil {
+		return false, err
+	}
+	return len(text.Indexed(located)) != len(located), nil
+}
+
+// oneSourceMoves reports whether this build's rule moves an edge of the candidate, a source of
+// kind. An ask a document block holds and a document that can hold an old ask opener's answer are
+// owed unparsed (oneSourceCandidate.unparsed): the rule before indexed the first's question and
+// options as its own edges, which this one leaves to the document (AskIndexedText), and every
+// reference in the second's answer moves, an address included (DocumentIndexed). Any other text
+// is owed where the code rule moves an edge of it (OneSourceCodeRuleMoves); an ask is read part
+// by part, as its index reads it (AskParts).
+func oneSourceMoves(origins text.Origins, kind string, candidate oneSourceCandidate) (bool, error) {
+	if candidate.unparsed {
+		return true, nil
+	}
+	if kind != "ask" {
+		return OneSourceCodeRuleMoves(candidate.text, origins)
+	}
+	ask := model.Ask{ID: candidate.id, Question: candidate.text}
+	if err := json.Unmarshal(candidate.options, &ask.Options); err != nil {
+		return false, fmt.Errorf("decode the options of ask %s: %w", candidate.id, err)
+	}
+	if len(candidate.answer) > 0 {
+		var answer model.AskAnswer
+		if err := json.Unmarshal(candidate.answer, &answer); err != nil {
+			return false, fmt.Errorf("decode the answer of ask %s: %w", candidate.id, err)
+		}
+		ask.Answer = &answer
+	}
+	for _, part := range AskParts(ask) {
+		if moved, err := OneSourceCodeRuleMoves(part.Text, origins); err != nil || moved {
+			return moved, err
+		}
+	}
+	return false, nil
 }
 
 // oneSourceSeedCursorQuery takes the cursor row of the first kind the seed has not finished, in
@@ -145,10 +258,10 @@ const oneSourceSeedLeftQuery = `select exists (select 1 from refs_one_source_see
 type OneSourceSeedBatch struct {
 	// Kind is the kind the batch read, empty where every kind was seeded before it began.
 	Kind string
-	// Read is how many sources it read, and Owed how many rows it inserted into
-	// RefsOneSourceSeedOwed.
-	Read int
-	Owed int64
+	// Read is how many sources it read, Candidates how many of them its pre-filter held for and it
+	// parsed, and Owed how many rows it inserted into RefsOneSourceSeedOwed.
+	Read, Candidates int
+	Owed             int64
 	// NewKind is that the batch read its kind to its end, so the next batch reads another kind,
 	// from its start; Done that no kind is left to seed.
 	NewKind, Done bool
@@ -160,9 +273,11 @@ type OneSourceSeedBatch struct {
 // SeedOneSourceBatch runs one batch of the one source seed in a transaction of its own and commits
 // it: it takes the cursor of the first kind not yet seeded (refs_one_source_seed_cursor, migration
 // 20261219031707), reads up to limit sources of that kind past the cursor's key in primary key
-// order, inserts into RefsOneSourceSeedOwed each one the kind's predicate holds for, and moves
-// the cursor to the last key it read. A batch that reads fewer than limit has read the kind to its
-// end and marks it finished. It answers what it did and how long its transaction ran on clk.
+// order, parses each the kind's pre-filter holds for (oneSourceMoves, reading with origins as the
+// indexer does), inserts into RefsOneSourceSeedOwed each one whose edges this build's rule moves,
+// and moves the cursor to the last key it read. A batch that reads fewer than limit has read the
+// kind to its end and marks it finished. It answers what it did and how long its transaction ran on
+// clk.
 //
 // Why batches by primary key, and why here. One statement over every stored text would hold the
 // deploy's migrate step for as long as the corpus takes to read, regex tests and detoasting
@@ -173,11 +288,20 @@ type OneSourceSeedBatch struct {
 // only RefsOneSourceSeedOwed, which no writer of either build inserts into, and its cursor row, so
 // no write waits for it, and it takes no lock on a source table beyond its read.
 //
+// Why parse. The drain indexes each owed source again, a write of its edges, its blocks and its
+// queues' rows, and the pre-filter held for most stored comments (INFRA-4847's production sample).
+// The parse reads the text with the indexer's own scanner (OneSourceCodeRuleMoves) and needs no
+// read beyond the batch's, so a text the pre-filter holds for whose code holds no bare candidate is
+// owed nothing: a key or a `#id` written in prose beside a code span, one glued to a word, a code
+// span holding an address alone. Resolution is the one thing it does not narrow: every bare
+// candidate counts as resolved (oneSourceEveryCandidate), since an issue or a block made or gone
+// since the text was written moves nothing the seed can see.
+//
 // A source written after its kind's cursor passed its key is not read again, nor need it be: the
 // relay owes each text the release before indexes and settles (migration 20261219031706), and this
 // build indexes its own writes by its own rule. A source read twice, by the seed and the relay, is
 // indexed once, and a complete index clears its row of each queue (settleRelayedFormsStatement).
-func SeedOneSourceBatch(ctx context.Context, pool Pool, limit int, clk clock.Clock) (OneSourceSeedBatch, error) {
+func SeedOneSourceBatch(ctx context.Context, pool Pool, limit int, origins text.Origins, clk clock.Clock) (OneSourceSeedBatch, error) {
 	if limit < 1 {
 		limit = 1
 	}
@@ -204,14 +328,30 @@ func SeedOneSourceBatch(ctx context.Context, pool Pool, limit int, clk clock.Clo
 	if !known {
 		return OneSourceSeedBatch{}, fmt.Errorf("the one source seed's cursor names %q, a kind it does not read", batch.Kind)
 	}
-	var last *string
 	statement, args := statements.first, []any{limit}
 	if after != nil {
 		statement, args = statements.after, []any{limit, *after}
 	}
-	row := tx.QueryRow(ctx, statement, args...)
-	if err := row.Scan(&batch.Read, &last, &batch.Owed); err != nil {
-		return OneSourceSeedBatch{}, fmt.Errorf("seed a batch of %s sources owed the one source index: %w", batch.Kind, err)
+	candidates, last, err := readOneSourceBatch(ctx, tx, statement, args, &batch)
+	if err != nil {
+		return OneSourceSeedBatch{}, fmt.Errorf("read a batch of %s sources the one source seed owes: %w", batch.Kind, err)
+	}
+	var owed []string
+	for _, candidate := range candidates {
+		moved, err := oneSourceMoves(origins, batch.Kind, candidate)
+		if err != nil {
+			return OneSourceSeedBatch{}, fmt.Errorf("parse %s %s for the one source seed: %w", batch.Kind, candidate.id, err)
+		}
+		if moved {
+			owed = append(owed, candidate.id)
+		}
+	}
+	if len(owed) > 0 {
+		tag, err := tx.Exec(ctx, oweOneSourceQuery, batch.Kind, owed)
+		if err != nil {
+			return OneSourceSeedBatch{}, fmt.Errorf("owe %d %s sources the one source index: %w", len(owed), batch.Kind, err)
+		}
+		batch.Owed = tag.RowsAffected()
 	}
 	batch.NewKind = batch.Read < limit
 	if _, err := tx.Exec(ctx, moveOneSourceSeedCursorQuery, batch.Kind, last, batch.NewKind); err != nil {
@@ -229,4 +369,33 @@ func SeedOneSourceBatch(ctx context.Context, pool Pool, limit int, clk clock.Clo
 	}
 	batch.Held = clk.Now().Sub(began)
 	return batch, nil
+}
+
+// readOneSourceBatch runs a kind's batch statement and answers its candidates and the last key
+// it read, nil where it read none, counting the rows read and the candidates in batch.
+func readOneSourceBatch(ctx context.Context, tx pgx.Tx, statement string, args []any, batch *OneSourceSeedBatch) ([]oneSourceCandidate, *string, error) {
+	rows, err := tx.Query(ctx, statement, args...)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	var candidates []oneSourceCandidate
+	var last *string
+	for rows.Next() {
+		var id string
+		var candidate bool
+		var body *string
+		var options, answer []byte
+		var unparsed bool
+		if err := rows.Scan(&id, &candidate, &body, &options, &answer, &unparsed); err != nil {
+			return nil, nil, err
+		}
+		batch.Read++
+		last = &id
+		if candidate && body != nil {
+			candidates = append(candidates, oneSourceCandidate{id: id, text: *body, options: options, answer: answer, unparsed: unparsed})
+		}
+	}
+	batch.Candidates = len(candidates)
+	return candidates, last, rows.Err()
 }
