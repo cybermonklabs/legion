@@ -1,7 +1,13 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 
-import { cgroupCpuLimit, metadataMachineType, nodeType } from "../tools/carry-timing-pod";
+import {
+  cgroupCpuLimit,
+  DIRECT_BOUND_MS,
+  getDirect,
+  metadataMachineType,
+  nodeType,
+} from "../tools/carry-timing-pod";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
@@ -66,8 +72,55 @@ test("the metadata server's machine type is the last segment of its answer, aske
   ).toBeUndefined();
 });
 
+/** How `getDirect` ends against a stand-in server that `fetch` answers for: its answer's status,
+ *  or its rejection's message, and whether it came within `DIRECT_BOUND_MS` and a second more for
+ *  a loaded machine. */
+async function directAgainst(fetch: () => Response | Promise<Response>) {
+  const server = Bun.serve({ fetch, hostname: "127.0.0.1", port: 0 });
+  try {
+    const url = `http://127.0.0.1:${server.port}/computeMetadata/v1/instance/machine-type`;
+    const started = performance.now();
+    const outcome = await getDirect(url, { "Metadata-Flavor": "Google" }).then(
+      ({ status }) => `answered ${status}`,
+      (error: Error) => error.message
+    );
+    return { outcome, url, withinBound: performance.now() - started < DIRECT_BOUND_MS + 1_000 };
+  } finally {
+    await server.stop(true);
+  }
+}
+
+test("a metadata read ends at its bound where the server trickles its answer, a byte every 250 ms for 10 s, which no idle timeout ends", async () => {
+  const { outcome, url, withinBound } = await directAgainst(() => {
+    let sent = 0;
+    return new Response(
+      new ReadableStream({
+        async pull(controller) {
+          // Real time: the bound is a real timer racing a real socket, which fake timers hold still.
+          await Bun.sleep(250);
+          controller.enqueue(new TextEncoder().encode("x"));
+          sent += 1;
+          if (sent === 40) controller.close();
+        },
+      })
+    );
+  });
+  expect({ outcome, withinBound }).toEqual({
+    outcome: `no whole answer from ${url} within ${DIRECT_BOUND_MS} ms`,
+    withinBound: true,
+  });
+});
+
+test("a metadata read ends at its bound where the server takes the request and never answers", async () => {
+  const { outcome, url, withinBound } = await directAgainst(() => new Promise<Response>(() => {}));
+  expect({ outcome, withinBound }).toEqual({
+    outcome: `no whole answer from ${url} within ${DIRECT_BOUND_MS} ms`,
+    withinBound: true,
+  });
+});
+
 test(
-  "the metadata server is asked straight at its address: in a child whose HTTP_PROXY and http_proxy name a stand-in proxy, which would answer Bun's fetch, the request reaches the stand-in server and never the proxy",
+  "the metadata server is asked straight at its address: in a child whose HTTP_PROXY and http_proxy name a stand-in proxy, Bun's fetch of that address reaches the proxy, and the request reaches the stand-in server and never the proxy",
   async () => {
     const proxied: string[] = [];
     const proxy = Bun.serve({
@@ -89,7 +142,10 @@ test(
     try {
       const url = `http://127.0.0.1:${server.port}/computeMetadata/v1/instance/machine-type`;
       const script = `import { getDirect } from ${JSON.stringify(podModule)};
-console.log(JSON.stringify(await getDirect(${JSON.stringify(url)}, { "Metadata-Flavor": "Google" })));`;
+const headers = { "Metadata-Flavor": "Google" };
+const direct = await getDirect(${JSON.stringify(url)}, headers);
+const fetched = await fetch(${JSON.stringify(url)}, { headers });
+console.log(JSON.stringify({ direct, fetched: { body: await fetched.text(), status: fetched.status } }));`;
       const proxyUrl = `http://127.0.0.1:${proxy.port}`;
       const { code, stderr, stdout } = await runBounded({
         argv: ["bun", "-e", script],
@@ -105,9 +161,12 @@ console.log(JSON.stringify(await getDirect(${JSON.stringify(url)}, { "Metadata-F
       });
       expect({ code, proxied, stderr, stdout }).toEqual({
         code: 0,
-        proxied: [],
+        proxied: [url],
         stderr: "",
-        stdout: `${JSON.stringify({ body: "projects/1/machineTypes/direct-1", status: 200 })}\n`,
+        stdout: `${JSON.stringify({
+          direct: { body: "projects/1/machineTypes/direct-1", status: 200 },
+          fetched: { body: "projects/1/machineTypes/from-the-proxy-1", status: 200 },
+        })}\n`,
       });
     } finally {
       await proxy.stop(true);

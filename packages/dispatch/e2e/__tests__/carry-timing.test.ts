@@ -685,8 +685,16 @@ test("a node whose name GKE cut, c2d-highcp of a c2d-highcpu-112, runs paired: t
 });
 
 /** The runs the tool refuses before it times or bundles anything, none of which reaches git: each
- *  a pod, the page `CARRY_TIMING_BASELINE` names or none, and the reason. */
-const REFUSED: readonly { readonly on: Pod; readonly page?: string; readonly reason: string }[] = [
+ *  a pod, the page `CARRY_TIMING_BASELINE` names or none, and the reason. Those marked
+ *  `pastHost` are refused after the pod's own readings, the architecture, the cgroup and the
+ *  metadata server, which differ from host to host, so only a run with stubbed readings reaches
+ *  their reason. */
+const REFUSED: readonly {
+  readonly on: Pod;
+  readonly page?: string;
+  readonly reason: string;
+  readonly pastHost?: true;
+}[] = [
   {
     on: pod(E2_MEDIUM_NODE),
     page: CARRY_TIMING_PAGE,
@@ -698,22 +706,29 @@ const REFUSED: readonly { readonly on: Pod; readonly page?: string; readonly rea
   },
   {
     on: pod(C2D_NODE),
+    pastHost: true,
     reason: `the gates on node "${C2D_NODE}" of type c2d-highcpu need c04d7c22's page, and none was given`,
   },
   {
     on: pod(HIGHMEM_NODE),
+    pastHost: true,
     reason: `the gates on node "${HIGHMEM_NODE}" of type e2-highmem need c04d7c22's page, and none was given`,
   },
   {
     on: pod(""),
+    pastHost: true,
     reason: `the gates on node "" of type unknown need c04d7c22's page, and none was given`,
   },
   {
     on: pod(C2D_HIGHMEM_NODE),
     page: MISSING_PAGE,
+    pastHost: true,
     reason: `"${MISSING_PAGE}" is not the page of ${C04D_COMMIT}: no file resolves from it (ENOENT)`,
   },
 ];
+
+/** The refused runs that no reading of the host decides, which the tool itself shows. */
+const REFUSED_BEFORE_HOST = REFUSED.filter(({ pastHost }) => pastHost === undefined);
 
 test("the run on a shared-core machine type, with no CPU request and limit, on any node but e2-standard with no c04d7c22 page, or with one that names no file, measures nothing and is refused with exit 2", async () => {
   for (const { on, page, reason } of REFUSED) {
@@ -734,9 +749,9 @@ test("the run on a shared-core machine type, with no CPU request and limit, on a
 });
 
 test(
-  "on a shared-core machine type, where the Job hands in no CPU request and limit, on any node but e2-standard where CARRY_TIMING_BASELINE names no page, or where it names no file, the tool times nothing: it says it did not run and exits 2",
+  "on a shared-core machine type, or where the Job hands in no CPU request and limit, the tool is refused before any check of the host and times nothing: it says it did not run and exits 2",
   async () => {
-    for (const { on, page, reason } of REFUSED) {
+    for (const { on, page, reason } of REFUSED_BEFORE_HOST) {
       const { code, stderr, stdout } = await runBounded({
         argv: ["bun", "e2e/tools/carry-timing.ts"],
         bound: "short",
@@ -758,7 +773,7 @@ test(
       });
     }
   },
-  rowLimit(...REFUSED.map(() => "short" as const))
+  rowLimit(...REFUSED_BEFORE_HOST.map(() => "short" as const))
 );
 
 test("a baseline that names the head's own page, in the head's tree, is refused as c04d7c22's with exit 2 and nothing timed, where the same checkout at the commit expected is timed", async () => {

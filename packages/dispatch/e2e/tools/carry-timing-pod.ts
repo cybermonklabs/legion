@@ -48,17 +48,22 @@ export function cgroupCpuLimit(
  *  `projects/<number>/machineTypes/<type>`, to a request that carries `Metadata-Flavor: Google`. */
 const METADATA_MACHINE_TYPE = "http://169.254.169.254/computeMetadata/v1/instance/machine-type";
 
+/** How long a request of `getDirect` may take, from its start to the last byte of its answer. */
+export const DIRECT_BOUND_MS = 2_000;
+
 /** A GET of `url` with `headers`, straight to its host: Bun's fetch sends a request through the
  *  proxy `HTTP_PROXY` or `http_proxy` names, loopback and link-local hosts included, where
  *  node:http with no agent takes no proxy from the environment, so no proxy can answer for the
- *  metadata server. It answers the status and the body, and rejects where the socket is idle for
- *  2 s. */
+ *  metadata server. It answers the status and the body, and rejects where the whole answer has
+ *  not come within `DIRECT_BOUND_MS` of the request, whatever the socket does meanwhile: an idle
+ *  timeout never ends a server that trickles its answer, and Bun's does not end a connection to
+ *  an address that drops packets. */
 export function getDirect(
   url: string,
   headers: Readonly<Record<string, string>>
 ): Promise<{ readonly status: number; readonly body: string }> {
   const { promise, reject, resolve } = Promise.withResolvers<{ status: number; body: string }>();
-  const request = http.get(url, { agent: false, headers, timeout: 2_000 }, (response) => {
+  const request = http.get(url, { agent: false, headers }, (response) => {
     let body = "";
     response.setEncoding("utf8");
     response.on("data", (chunk: string) => {
@@ -67,14 +72,17 @@ export function getDirect(
     response.on("end", () => resolve({ body, status: response.statusCode ?? 0 }));
     response.on("error", reject);
   });
-  request.on("timeout", () => request.destroy(new Error(`no answer from ${url} within 2 s`)));
   request.on("error", reject);
-  return promise;
+  const bound = setTimeout(() => {
+    reject(new Error(`no whole answer from ${url} within ${DIRECT_BOUND_MS} ms`));
+    request.destroy();
+  }, DIRECT_BOUND_MS);
+  return promise.finally(() => clearTimeout(bound));
 }
 
 /** The machine type the metadata server names for this instance, or undefined where it names
- *  none within 2 s: no server, a refusal such as a 404, or an answer of another shape. `get` is
- *  the request, `getDirect` but in a row. */
+ *  none within `DIRECT_BOUND_MS`: no server, a refusal such as a 404, or an answer of another
+ *  shape. `get` is the request, `getDirect` but in a row. */
 export async function metadataMachineType(
   get: typeof getDirect = getDirect
 ): Promise<string | undefined> {

@@ -26,8 +26,9 @@
  *  slowdown that garbage collection causes: the node's machine type is no shared-core type
  *  (`SHARED_CORE_TYPES` of carry-timing-pod.ts), the CPU request and limit are 4,000 and 8,000
  *  millicores, this process runs on x64, and Chromium sees 8 cores
- *  (`navigator.hardwareConcurrency`, read in every pass). It holds the figures the Job states to
- *  what the pod can read itself (`podReadings`): the limit to the quota its cgroup enforces
+ *  (`navigator.hardwareConcurrency`, read in every pass). It makes these checks before anything
+ *  else (`podReadings`), the cores apart, which only a pass reads, and holds the figures the Job
+ *  states to what the pod can read itself: the limit to the quota its cgroup enforces
  *  (`cgroupCpuLimit`), and the type the node's name begins to the machine type the metadata server
  *  names (`metadataMachineType`), where that server answers; where it does not, the run goes on
  *  with the name alone, and the line says the type is unverified. Otherwise it prints
@@ -363,8 +364,7 @@ export interface Measurement {
  *  limit in millicores as the downward API gives them, undefined where the Job hands none, the
  *  architecture of this process, the CPU limit its cgroup enforces (`cgroupCpuLimit` of
  *  `carry-timing-pod.ts`), and the machine type the metadata server names (`metadataMachineType`
- *  there), read once: on an e2-standard name before the run decides whether to pair, and
- *  otherwise with the cgroup, where the run reaches them (`podReadings`). */
+ *  there). `podReadings` reads each once. */
 export interface Pod {
   readonly node: string;
   readonly cpuRequest: string | undefined;
@@ -457,16 +457,28 @@ export function baselineProvenance({ commit, env, page }: Baseline): Provenance 
 
 /**
  * The machine type the metadata server names for `pod`, undefined where it names none, or why the
- * run is refused, the pod's own readings held to what the Job states: this process runs on x64,
- * the pod's cgroup can be read and enforces the CPU limit the Job states, and the server names no
- * shared-core machine type and none that the type `nameType` of the node's name does not begin.
- * A run makes these checks after the checks of its page, which read nothing of the host, so that
- * a refused page reads the same on every host.
+ * run is refused: every check of what the Job states and of what the pod reads itself. The node's
+ * name `nameType` holds no shared-core type; the CPU request and limit are the e2 gates' Job's;
+ * this process runs on x64; the pod's cgroup can be read and enforces the CPU limit the Job
+ * states; and the server names no shared-core machine type and none that `nameType` does not
+ * begin. A run makes them before it decides whether to pair, which the server's answer decides
+ * for an e2-standard name.
  */
 async function podReadings(
   pod: Pod,
   nameType: string | undefined
 ): Promise<{ readonly machineType: string | undefined } | string> {
+  if (nameType !== undefined && SHARED_CORE_TYPES.includes(nameType)) {
+    return `node "${pod.node}" is of type ${nameType}, a shared-core type`;
+  }
+  if (
+    pod.cpuRequest !== String(BASE_CPU_REQUEST_MILLICORES) ||
+    pod.cpuLimit !== String(BASE_CPU_LIMIT_MILLICORES)
+  ) {
+    const millicores = (figure: string | undefined) =>
+      figure === undefined ? "unset" : `${figure}m`;
+    return `the pod's CPU request is ${millicores(pod.cpuRequest)} and its limit ${millicores(pod.cpuLimit)}, not ${BASE_CPU_REQUEST_MILLICORES}m and ${BASE_CPU_LIMIT_MILLICORES}m`;
+  }
   if (pod.arch !== BASE_ARCH) return `this process runs on ${pod.arch}, not ${BASE_ARCH}`;
   const enforced = pod.cgroupCpuLimit();
   if (enforced === undefined) {
@@ -487,16 +499,16 @@ async function podReadings(
 }
 
 /**
- * The run in `pod`. It times nothing and is refused (exit 2) on a shared-core machine type, with a
- * CPU request or limit other than the e2 gates' Job's, where a paired run has no c04d7c22 page or
- * the page fails `baselineProvenance`, and where the pod's own readings do not hold
- * (`podReadings`); and it stops, refused, at the first pass in which Chromium sees other than 8
- * cores. Only an e2-standard name the metadata server confirms times the head's page once; on a
- * node of any other type, an unconfirmed e2-standard, a cut or `unknown` name included, it times
- * `PASSES` passes, each timing c04d7c22's page, from the real path the check resolved, and the
- * head's in turn, c04d7c22's first on odd passes. It judges the head (`judge`) and answers the
- * line, each gate a case is over, and the exit status. The main block is this with Chromium as
- * the measurers and the pod's own figures, so a row reaches every choice the tool makes.
+ * The run in `pod`. It times nothing and is refused (exit 2) where what the Job states or what the
+ * pod reads itself does not hold (`podReadings`), and where a paired run has no c04d7c22 page or
+ * the page fails `baselineProvenance`; and it stops, refused, at the first pass in which Chromium
+ * sees other than 8 cores. Only an e2-standard name the metadata server confirms times the head's
+ * page once; on a node of any other type, an unconfirmed e2-standard, a cut or `unknown` name
+ * included, it times `PASSES` passes, each timing c04d7c22's page, from the real path the check
+ * resolved, and the head's in turn, c04d7c22's first on odd passes. It judges the head (`judge`)
+ * and answers the line, each gate a case is over, and the exit status. The main block is this
+ * with Chromium as the measurers and the pod's own figures, so a row reaches every choice the
+ * tool makes.
  */
 export async function run(
   pod: Pod,
@@ -508,29 +520,13 @@ export async function run(
     stderr: [`CARRY-TIMING not run: ${reason}`],
     stdout: [],
   });
-  if (nameType !== undefined && SHARED_CORE_TYPES.includes(nameType)) {
-    return refuse(`node "${pod.node}" is of type ${nameType}, a shared-core type`);
-  }
-  if (
-    pod.cpuRequest !== String(BASE_CPU_REQUEST_MILLICORES) ||
-    pod.cpuLimit !== String(BASE_CPU_LIMIT_MILLICORES)
-  ) {
-    const millicores = (figure: string | undefined) =>
-      figure === undefined ? "unset" : `${figure}m`;
-    return refuse(
-      `the pod's CPU request is ${millicores(pod.cpuRequest)} and its limit ${millicores(pod.cpuLimit)}, not ${BASE_CPU_REQUEST_MILLICORES}m and ${BASE_CPU_LIMIT_MILLICORES}m`
-    );
-  }
-  let asked: Promise<string | undefined> | undefined;
-  const machineType = () => {
-    asked ??= pod.machineType();
-    return asked;
-  };
+  const readings = await podReadings(pod, nameType);
+  if (typeof readings === "string") return refuse(readings);
   // A name is the Job's word, so only an e2-standard the metadata server confirms gets the fixed
   // gates; paired gates are never looser than they are.
   const unpaired =
     nameType === BASE_NODE_TYPE &&
-    ((await machineType())?.startsWith(`${BASE_NODE_TYPE}-`) ?? false);
+    (readings.machineType?.startsWith(`${BASE_NODE_TYPE}-`) ?? false);
   let paired:
     | { readonly provenance: Provenance; readonly measure: () => Promise<Measurement> }
     | undefined;
@@ -549,8 +545,6 @@ export async function run(
     if (typeof provenance === "string") return refuse(provenance);
     paired = { measure: given.measure(provenance.path), provenance };
   }
-  const readings = await podReadings({ ...pod, machineType }, nameType);
-  if (typeof readings === "string") return refuse(readings);
   const verified = readings.machineType !== undefined;
   const type = readings.machineType ?? nameType ?? "unknown";
   const order: string[] = [];
