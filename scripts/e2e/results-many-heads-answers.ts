@@ -46,6 +46,9 @@ const printedTimePattern =
 /** An age a client may print beside a time: `12 minutes ago`, `3h ago`. */
 const agePattern =
   /\b\d+(?:\.\d+)?\s?(?:ms|s|m|h|d|w|secs?|seconds?|mins?|minutes?|hours?|days?|weeks?|months?|years?)\s+ago\b/g;
+/** A URL with a query, up to the first character no query of a read here holds (white space, a
+ *  quote or the `:` an error puts after the URL): the address, then its `&`-joined parameters. */
+const urlQueryPattern = /(https?:\/\/[^\s?"']+)\?([^\s"':]+)/g;
 
 /** One normalized value with what the normalization replaced: each id to the name it took, in the
  *  order the walk met them, and how many times it replaced. */
@@ -78,17 +81,23 @@ function normalizeString(
   });
 }
 
-/** An answer with its generated ids and times replaced and its object keys sorted, so two answers
- *  of one state are equal as JSON text. A string field holding a UUID anywhere (a result's id, a
- *  document's id, a reference that carries one) takes `<id:n>`; one holding a time (`created_at`,
- *  a basis's `learned_at.at`, a retraction's time) takes `<time>`. Nothing else changes: an
- *  answer, a reason, a commit, a pull request's number, an array's order and a count all compare
- *  as they are. */
+/** An answer with its generated ids and times replaced, each URL's query parameters sorted and its
+ *  object keys sorted, so two answers of one state are equal as JSON text. A string field holding a
+ *  UUID anywhere (a result's id, a document's id, a reference that carries one) takes `<id:n>`; one
+ *  holding a time (`created_at`, a basis's `learned_at.at`, a retraction's time) takes `<time>`. A
+ *  read an error names (`GET http://…/check-runs?filter=all&per_page=100&page=1`) is the same read
+ *  whatever order its client wrote the parameters in. Nothing else changes: an answer, a reason, a
+ *  commit, a pull request's number, an array's order and a count all compare as they are. */
 export function normalizeAnswer(answer: JsonValue): Normalized<JsonValue> {
   const ids = new Map<string, string>();
   const count = { times: 0 };
   const walk = (value: JsonValue): JsonValue => {
-    if (typeof value === "string") return normalizeString(value, ids, count, [isoTimePattern]);
+    if (typeof value === "string") {
+      return normalizeString(value, ids, count, [isoTimePattern]).replace(
+        urlQueryPattern,
+        (_, url: string, query: string) => `${url}?${query.split("&").sort().join("&")}`
+      );
+    }
     if (Array.isArray(value)) return value.map(walk);
     if (!isObject(value)) return value;
     const sorted: JsonObject = {};

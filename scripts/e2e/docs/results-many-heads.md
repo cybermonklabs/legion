@@ -133,6 +133,7 @@ The manifest the seed writes holds the case's keys, the fake's seed, and what a 
 "Equal to the oracle" means the two answers are equal as JSON after this normalization, applied to both (`normalizeAnswer` in `results-many-heads-answers.ts`):
 every UUID wherever it stands in a string becomes `<id:n>`, numbered in the order a walk of the answer with sorted keys meets them;
 every RFC 3339 time becomes `<time>`;
+every URL's query parameters are sorted, so a read an error names (`GET http://…/check-runs?filter=all&per_page=100&page=1`) is the same read whatever order its client wrote them in;
 and object keys are sorted.
 Nothing else changes: an answer, a reason, a commit, a pull request's number, a count and the order of every array compare as they are.
 The mapping of each id is kept beside each oracle's normalized answer.
