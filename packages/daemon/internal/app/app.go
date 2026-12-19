@@ -30,7 +30,7 @@ func (e usageError) Unwrap() error { return e.error }
 // Main runs the daemon command with the given arguments and streams.
 func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err := api.ContractRegistryError(); err != nil {
-		fmt.Fprintf(redact.Writer(stderr), "legiond: %v\n", err)
+		_, _ = fmt.Fprintf(redact.Writer(stderr), "legiond: %v\n", err)
 		return 1
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -88,10 +88,10 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case errors.As(err, &code):
 		return int(code)
 	case errors.As(err, &usage):
-		fmt.Fprintf(root.ErrOrStderr(), "%s: %v\nRun '%s --help' for usage.\n", cmd.CommandPath(), usage.error, cmd.CommandPath())
+		_, _ = fmt.Fprintf(root.ErrOrStderr(), "%s: %v\nRun '%s --help' for usage.\n", cmd.CommandPath(), usage.error, cmd.CommandPath())
 		return 2
 	default:
-		fmt.Fprintf(root.ErrOrStderr(), "%s: %v\n", cmd.CommandPath(), err)
+		_, _ = fmt.Fprintf(root.ErrOrStderr(), "%s: %v\n", cmd.CommandPath(), err)
 		return 1
 	}
 }

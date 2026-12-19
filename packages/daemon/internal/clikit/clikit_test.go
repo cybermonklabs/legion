@@ -91,7 +91,7 @@ func TestExecSiblingPreservesArgumentsEnvironmentAndStreams(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer src.Close()
+		defer func() { _ = src.Close() }()
 		if err := programfile.Write(operator, os.O_EXCL, 0700, src); err != nil {
 			t.Fatal(err)
 		}

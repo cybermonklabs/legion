@@ -1493,7 +1493,7 @@ func runRestart(ctx context.Context, team string, stderr io.Writer) int {
 	}
 	executable, err := clikit.Sibling("legiond")
 	if err != nil {
-		fmt.Fprintf(stderr, "legion restart: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "legion restart: %v\n", err)
 		return 1
 	}
 	if registry.Alive(entry) {
@@ -1509,11 +1509,11 @@ func runRestart(ctx context.Context, team string, stderr io.Writer) int {
 		return status
 	}
 	if err := ctx.Err(); err != nil {
-		fmt.Fprintf(stderr, "legion restart: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "legion restart: %v\n", err)
 		return 1
 	}
 	if err := clikit.Exec(executable, "start", "--config", entry.ConfigPath); err != nil {
-		fmt.Fprintf(stderr, "legion restart: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "legion restart: %v\n", err)
 		return 1
 	}
 	return 0
@@ -1627,7 +1627,7 @@ func environmentOf(environ []string) map[string]string {
 func main() {
 	if route := forwardAtStartup(os.Args[1:]); route != "" {
 		err := clikit.ExecSibling("legiond", os.Args[1:]...)
-		fmt.Fprintf(redact.Writer(os.Stderr), "legion %s: %v\n", route, err)
+		_, _ = fmt.Fprintf(redact.Writer(os.Stderr), "legion %s: %v\n", route, err)
 		os.Exit(1)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

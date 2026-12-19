@@ -143,7 +143,7 @@ func TestCancelledForwardDoesNotExecLegiond(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer src.Close()
+		defer func() { _ = src.Close() }()
 		if err := programfile.Write(child, os.O_EXCL, 0700, src); err != nil {
 			t.Fatal(err)
 		}
@@ -232,7 +232,7 @@ func TestForwardDoesNotLoseSIGTERMBeforeExec(t *testing.T) {
 				t.Fatalf("%v trial %d at %s: exit = %v; output %q", args, i, delay, err, out.String())
 			}
 			status, ok := exit.Sys().(syscall.WaitStatus)
-			if !ok || !(exit.ExitCode() == 143 || status.Signaled() && status.Signal() == syscall.SIGTERM) {
+			if !ok || exit.ExitCode() != 143 && (!status.Signaled() || status.Signal() != syscall.SIGTERM) {
 				t.Fatalf("%v trial %d at %s: unexpected status %v", args, i, delay, err)
 			}
 			if bytes.Contains(out.Bytes(), []byte("daemon-started\n")) {

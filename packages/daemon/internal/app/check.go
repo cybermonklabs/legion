@@ -169,53 +169,53 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	if checked.DaemonServiceAccount != "" {
 		ok += " nats-daemon-service-account=" + checked.DaemonServiceAccount
 	}
-	fmt.Fprintln(stdout, ok)
+	_, _ = fmt.Fprintln(stdout, ok)
 	for _, warning := range slices.Concat(cfg.Warnings, warnings) {
-		fmt.Fprintln(stdout, warning)
+		_, _ = fmt.Fprintln(stdout, warning)
 	}
 	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
-		fmt.Fprintln(stdout, productionCheckLine(key, cfg.Projects[key]))
-		fmt.Fprintln(stdout, defaultStepsLine(key, cfg.Projects[key]))
+		_, _ = fmt.Fprintln(stdout, productionCheckLine(key, cfg.Projects[key]))
+		_, _ = fmt.Fprintln(stdout, defaultStepsLine(key, cfg.Projects[key]))
 		if line := watchedWorkflowsLine(key, cfg.Projects[key]); line != "" {
-			fmt.Fprintln(stdout, line)
+			_, _ = fmt.Fprintln(stdout, line)
 		}
 	}
-	fmt.Fprintln(stdout, modelsLine(cfg))
+	_, _ = fmt.Fprintln(stdout, modelsLine(cfg))
 	if line, ok := planGuidanceLine(cfg); ok {
-		fmt.Fprintln(stdout, line)
+		_, _ = fmt.Fprintln(stdout, line)
 	}
 	for _, role := range cfg.Roles {
-		fmt.Fprintln(stdout, roleLine(role))
+		_, _ = fmt.Fprintln(stdout, roleLine(role))
 	}
 	for _, rename := range cfg.RepositoryRenames.Pairs() {
-		fmt.Fprintf(stdout, "repository rename: %s and %s are one repository wherever the daemon compares a name; keep the pair configured for as long as any record names %s\n",
+		_, _ = fmt.Fprintf(stdout, "repository rename: %s and %s are one repository wherever the daemon compares a name; keep the pair configured for as long as any record names %s\n",
 			rename.From, rename.To, rename.From)
 	}
 	deployment := daemon.Deployment(cfg)
 	for _, gap := range deployment.OpenFromConfiguration() {
-		fmt.Fprintln(stdout, gap.OpenLine())
+		_, _ = fmt.Fprintln(stdout, gap.OpenLine())
 	}
 	if setting, unavailable := pause.Unavailable(cfg); unavailable {
-		fmt.Fprintln(stdout, "pause unavailable: "+string(setting))
+		_, _ = fmt.Fprintln(stdout, "pause unavailable: "+string(setting))
 	}
 	if line, derived := daemon.IntakeHandlerLimitLine(cfg); derived {
-		fmt.Fprintln(stdout, line)
+		_, _ = fmt.Fprintln(stdout, line)
 	}
 	if cfg.Runtime.Name == "kubernetes" {
 		if line := deployment.BurstableLine(); line != "" {
-			fmt.Fprintln(stdout, "resources: "+line)
+			_, _ = fmt.Fprintln(stdout, "resources: "+line)
 		}
 		if line, derived := daemon.ProbeBudgetLine(cfg); derived {
-			fmt.Fprintln(stdout, line)
+			_, _ = fmt.Fprintln(stdout, line)
 		}
 		if pod := cfg.Runtime.Kubernetes.Pod; pod.ControllerServiceAccount != "" {
-			fmt.Fprintln(stdout, controllerAccountLine(pod, cfg.Runtime.Kubernetes.RepositoryCache))
+			_, _ = fmt.Fprintln(stdout, controllerAccountLine(pod, cfg.Runtime.Kubernetes.RepositoryCache))
 		}
 		cache := cfg.Runtime.Kubernetes.RepositoryCache
-		fmt.Fprintf(stdout, "repository cache: a %s volume for each repository a live record names, fetched from GitHub every %d minutes, kept %d hours after no live record names it; its container reserves cpu %s, memory %s, ephemeral storage %s under %s\n",
+		_, _ = fmt.Fprintf(stdout, "repository cache: a %s volume for each repository a live record names, fetched from GitHub every %d minutes, kept %d hours after no live record names it; its container reserves cpu %s, memory %s, ephemeral storage %s under %s\n",
 			cache.Volume, cache.RefreshMinutes, cache.RetainHours, reservedUnder(cache.Resources.CPURequest, cache.Resources.CPU),
 			reservedUnder(cache.Resources.MemoryRequest, cache.Resources.Memory), cache.Resources.EphemeralStorageRequest, cache.Resources.EphemeralStorage)
-		fmt.Fprintln(stdout, pluginsLine(cfg))
+		_, _ = fmt.Fprintln(stdout, pluginsLine(cfg))
 	}
 	return 0
 }

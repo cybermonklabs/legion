@@ -49,7 +49,7 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 	if inherited != nil {
 		// daemon.Run closes it once it stops serving; this close is for a refusal before then, and
 		// is a harmless second close after.
-		defer inherited.Close()
+		defer func() { _ = inherited.Close() }()
 	}
 	cfg, err := config.Load(configPath, nil)
 	if err != nil {
@@ -125,7 +125,7 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 		return 1
 	}
 	if !claimed {
-		fmt.Fprintf(stderr, "legion start: %s is already running (pid %d)\n", cfg.Project, held.PID)
+		_, _ = fmt.Fprintf(stderr, "legion start: %s is already running (pid %d)\n", cfg.Project, held.PID)
 		return 1
 	}
 	// Only this process's own entry: a daemon that replaced it owns the team now.
