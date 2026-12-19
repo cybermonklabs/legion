@@ -407,14 +407,10 @@ func NewSettle(at core.Time) Event {
 	return Event{Kind: EventSettle, At: at}
 }
 
-// NewSettleStart runs the settle before a start of task's step at place (the engine's settleStart):
-// it ends the issue's own runs that are over, the run of that place among them.
-func NewSettleStart(at core.Time, task string, place int64) Event {
-	return Event{Kind: EventSettleStart, At: at, Starting: StartPlace{Task: task, Place: place}}
-}
-
-// NewSettleStartAgain is NewSettleStart before a start that runs the run of entry and role again
-// at place (the engine's startAgainAt).
+// NewSettleStartAgain runs the settle before a start of task's step at place (the engine's
+// settleStart): it ends the issue's own runs that are over, the run of that place among them. entry
+// and role are those of the run the start runs again at place (the engine's startAgainAt), 0 and ""
+// for a start of a new entry.
 func NewSettleStartAgain(at core.Time, task string, place, entry int64, role string) Event {
 	return Event{Kind: EventSettleStart, At: at, Starting: StartPlace{Task: task, Place: place, Entry: entry, Role: role}}
 }

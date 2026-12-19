@@ -385,7 +385,7 @@ func (g *wfGen) agentEvent() (daemon.WorkflowEvent, bool) {
 	if a.IntN(4) == 0 {
 		place = 1 + a.Int64N(int64(len(t.Line)))
 	}
-	return daemon.WorkflowCoreEvent(is.Issue, workflow.NewSettleStart(g.at, t.ID, place)), true
+	return daemon.WorkflowCoreEvent(is.Issue, workflow.NewSettleStartAgain(g.at, t.ID, place, 0, "")), true
 }
 
 func (g *wfGen) start() daemon.WorkflowState {

@@ -82,11 +82,11 @@ func (e Events) Settle(ctx context.Context, tx pgx.Tx, issue, key string) error 
 
 // SettleStart has the core end the issue's own runs that are over before a start of task's step at
 // place (place a record.TaskPlace, the step the start begins at), in the fact's transaction
-// (workflow.NewSettleStart): the run of that place among them, whatever its generation and its open
-// retro, so the end of the run the issue leaves, or that its place held, reaches Dispatch before the
-// start. place is mapped to the core's place on the task's line of the issue's plan in force (0 for a
-// place that line does not hold), as the loader maps a run's place. An issue the record does not
-// hold ends nothing, nor does a record key that is no issue key, which records no step. key names
+// (workflow.NewSettleStartAgain): the run of that place among them, whatever its generation and its
+// open retro, so the end of the run the issue leaves, or that its place held, reaches Dispatch before
+// the start. place is mapped to the core's place on the task's line of the issue's plan in force (0
+// for a place that line does not hold), as the loader maps a run's place. An issue the record does
+// not hold ends nothing, nor does a record key that is no issue key, which records no step. key names
 // the start; the event spends no key (Core.Spent). Its source time is the engine's clock (Engine.Now).
 func (e Events) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, entry int64, role string) error {
 	if !claim.IsIssueKey(issue) {
