@@ -228,7 +228,7 @@ func (tr *tracer) index(file *ast.File) {
 			for _, field := range n.Type.Params.List {
 				for _, name := range field.Names {
 					if param, ok := tr.info.Defs[name].(*types.Var); ok {
-						tr.opaque[param] = "a parameter of a function literal, whose calls the rule does not follow"
+						_ = param // control (h): the rule no longer refuses a function literal's parameter
 					}
 				}
 			}
