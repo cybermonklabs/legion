@@ -948,6 +948,7 @@ test.each(["ordinary", "check", "retro"] as const)(
         {
           daemon: createLegionDaemonClient(String(server.url), { pluginContract: PLUGIN_CONTRACT }),
           claim: () => claim,
+          env: paneEnv,
           handoffReport: async (_issue, _role, options) => {
             options?.signal?.throwIfAborted()
             localCalls += 1
@@ -1029,7 +1030,8 @@ test("R1 Claude cancellation during local work prevents a late grant and complet
     {
       daemon: client,
       claim: () => implementer,
-      handoffReport: (_phase, _role, _pullRequest, options) => {
+      env: paneEnv,
+      handoffReport: (_issue, _role, options) => {
         local.signal = options?.signal
         entered.resolve()
         return report
