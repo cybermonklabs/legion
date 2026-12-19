@@ -1,3 +1,4 @@
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("//bazel/go:defs.bzl", "all_files")
 load("//bazel/sh:defs.bzl", "harness_test")
 load(":cores.bzl", "lean_cores")
@@ -16,6 +17,20 @@ label_flag(
 )
 
 cc_library(name = "no_link")
+
+# True in the configuration that links the Lean copies (cores.bzl's lean_go_tests and
+# lean_fuzz_binary), where //bazel/go:vet_by_config gives nogo every vet analyzer but cgocall.
+bool_flag(
+    name = "lean_linked",
+    build_setting_default = False,
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+config_setting(
+    name = "lean_linked_on",
+    flag_values = {":lean_linked": "True"},
+    visibility = ["//bazel/go:__pkg__"],
+)
 
 # What leancores reads to write modules.bzl: the Lean files and the entries, and the file, which
 # leancores_test holds to what leancores writes.
