@@ -1086,12 +1086,12 @@ func TestTheParseAnswersTheStandInsOfItsOwnAlignment(t *testing.T) {
 	for _, row := range alignStandRows() {
 		t.Run(row.name, func(t *testing.T) {
 			_, _, live, _ := liveMarkdown(t, row.live)
-			parsed, read, err := ParseWritten(row.upload, live)
+			parsed, aligned, _, err := ParseWritten(row.upload, live)
 			if err != nil {
 				t.Fatalf("ParseWritten: %v", err)
 			}
 			uploaded := asUploadedCopy(parsed)
-			stands, err := read.StandIns.In(live, uploaded)
+			stands, err := aligned.In(live, uploaded)
 			if err != nil {
 				t.Fatalf("the parse's stand-ins in the uploaded copy: %v", err)
 			}
@@ -1113,11 +1113,11 @@ func TestTheParseAnswersTheStandInsOfItsOwnAlignment(t *testing.T) {
 func TestTheParsesStandInsRefuseATreeWhoseBlocksStandElsewhere(t *testing.T) {
 	t.Parallel()
 	_, _, live, _ := liveMarkdown(t, "Intro words.\n\n- item one\n- item two\n\nOutro words.\n")
-	parsed, read, err := ParseWritten("Intro words.\n\n- item one\n- item three\n\nOutro words.\n", live)
+	parsed, aligned, _, err := ParseWritten("Intro words.\n\n- item one\n- item three\n\nOutro words.\n", live)
 	if err != nil {
 		t.Fatalf("ParseWritten: %v", err)
 	}
-	if stands, err := read.StandIns.In(live, asUploadedCopy(parsed)); err != nil || len(stands) == 0 {
+	if stands, err := aligned.In(live, asUploadedCopy(parsed)); err != nil || len(stands) == 0 {
 		t.Fatalf("the stand-ins in a copy of the parsed tree are %d, refused: %v; want each block's", len(stands), err)
 	}
 	for _, test := range []struct {
@@ -1127,24 +1127,24 @@ func TestTheParsesStandInsRefuseATreeWhoseBlocksStandElsewhere(t *testing.T) {
 		{"a copy missing its last block", func() (map[*Node]*Node, error) {
 			uploaded := asUploadedCopy(parsed)
 			uploaded.Children = uploaded.Children[:len(uploaded.Children)-1]
-			return read.StandIns.In(live, uploaded)
+			return aligned.In(live, uploaded)
 		}},
 		{"a copy holding a paragraph where the parse put the list", func() (map[*Node]*Node, error) {
 			uploaded := asUploadedCopy(parsed)
 			uploaded.Children[1] = &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Other."}}}
-			return read.StandIns.In(live, uploaded)
+			return aligned.In(live, uploaded)
 		}},
 		{"a copy whose list holds an item more", func() (map[*Node]*Node, error) {
 			uploaded := asUploadedCopy(parsed)
 			list := uploaded.Children[1]
 			list.Children = append(list.Children, cloneNode(list.Children[0]))
-			return read.StandIns.In(live, uploaded)
+			return aligned.In(live, uploaded)
 		}},
 		{"a live document other than the one the parse aligned", func() (map[*Node]*Node, error) {
-			return read.StandIns.In(cloneNode(live), asUploadedCopy(parsed))
+			return aligned.In(cloneNode(live), asUploadedCopy(parsed))
 		}},
 		{"no live document", func() (map[*Node]*Node, error) {
-			return read.StandIns.In(nil, asUploadedCopy(parsed))
+			return aligned.In(nil, asUploadedCopy(parsed))
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1155,14 +1155,14 @@ func TestTheParsesStandInsRefuseATreeWhoseBlocksStandElsewhere(t *testing.T) {
 	}
 	// A parse over no live document has no stand-ins, which read as none over no live document
 	// and are refused over one.
-	fresh, none, err := ParseWritten("Intro words.\n", nil)
+	fresh, none, _, err := ParseWritten("Intro words.\n", nil)
 	if err != nil {
 		t.Fatalf("ParseWritten: %v", err)
 	}
-	if stands, err := none.StandIns.In(nil, asUploadedCopy(fresh)); err != nil || len(stands) != 0 {
+	if stands, err := none.In(nil, asUploadedCopy(fresh)); err != nil || len(stands) != 0 {
 		t.Errorf("a parse over no live document reads %d stand-ins, refused: %v; want none", len(stands), err)
 	}
-	if _, err := none.StandIns.In(live, asUploadedCopy(fresh)); err == nil {
+	if _, err := none.In(live, asUploadedCopy(fresh)); err == nil {
 		t.Error("a parse over no live document reads stand-ins for a live one, want a refusal")
 	}
 }

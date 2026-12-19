@@ -266,7 +266,7 @@ func parseStampedAt(markdown string, at origin, leading leadingMark, budget *Wri
 // ParseWritten is this parse with that read-back, for a write that goes on to read the same
 // rendering.
 func ParseForWrite(markdown string, live *Node) (*Node, error) {
-	doc, _, err := ParseWritten(markdown, live)
+	doc, _, _, err := ParseWritten(markdown, live)
 	return doc, err
 }
 
@@ -274,20 +274,21 @@ func ParseForWrite(markdown string, live *Node) (*Node, error) {
 // otherwise already made: the markdown the document is stored as and that markdown's tree
 // (WrittenReadBack). A write that stores that rendering and reads it again - for its task items,
 // for its blocks - shares this parse rather than making a second one of the same markdown. A
-// refused parse answers the zero read-back.
+// refused parse answers no stand-ins and the zero read-back.
 //
-// The read-back holds the stand-ins of the alignment that carried live's ids (StandIns), which an
-// upload's anchor rule reads, so an upload aligns once.
-func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
+// Beside the read-back it answers the stand-ins of the alignment that carried live's ids
+// (StandIns), nil for a parse over no live document, which an upload's anchor rule reads
+// (StandIns.In), so an upload aligns once.
+func ParseWritten(markdown string, live *Node) (*Node, *StandIns, WrittenReadBack, error) {
 	doc, stands, err := parseForWrite(markdown, live, NewWriteBudget())
 	if err != nil {
-		return nil, WrittenReadBack{}, err
+		return nil, nil, WrittenReadBack{}, err
 	}
 	doc, read, err := withWrittenReadBack(doc)
-	if err == nil {
-		read.StandIns = stands
+	if err != nil {
+		return nil, nil, WrittenReadBack{}, err
 	}
-	return doc, read, err
+	return doc, stands, read, nil
 }
 
 // ParseWrittenAsReplacement is ParseWritten of markdown as the most permissive replacement of a

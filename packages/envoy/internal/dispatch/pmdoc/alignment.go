@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/encoding"
 )
 
 // pairKind is the rule of the alignment that paired two blocks (alignUpload).
@@ -39,13 +40,12 @@ type alignedPair struct {
 
 // blockAlignment is the one alignment of an upload with the live document that the id carry and
 // the stand-ins read (alignUpload). pairs is keyed by the block of the compared live tree. classes
-// is the content class of each node of both trees, one class for each content. reads counts the
-// content keys the alignment read, one for each node, charged the work its walks were charged
-// within the budget, and fellBack whether a step took its path past the budget.
+// is the content class of each node of both trees, one class for each content. charged is the
+// work its walks were charged within the budget, and fellBack whether a step took its path past
+// the budget.
 type blockAlignment struct {
 	pairs    map[*Node]alignedPair
 	classes  map[*Node]int
-	reads    int
 	charged  int
 	fellBack bool
 }
@@ -117,7 +117,7 @@ func alignUpload(live, next *Node, written map[string]string, budget int) *block
 		a.queue = a.queue[1:]
 		a.alignChildren(pair.live, pair.next)
 	}
-	return &blockAlignment{pairs: a.pairs, classes: a.classes, reads: a.reads, charged: a.charged, fellBack: a.fellBack}
+	return &blockAlignment{pairs: a.pairs, classes: a.classes, charged: a.charged, fellBack: a.fellBack}
 }
 
 // aligner is one run of alignUpload.
@@ -129,14 +129,13 @@ type aligner struct {
 	namers  map[string]int
 	holders map[string][]*Node
 	// classes is each node's content class, classOf the class of each content key, key the key
-	// being written and entries the attributes being read into it; reads counts the keys read.
+	// being written and entries the attributes being read into it.
 	classes map[*Node]int
 	classOf map[string]int
 	key     []byte
 	entries []attrEntry
 	// unknown numbers each attribute value of a kind no reader of a document makes (rawKey).
 	unknown int
-	reads   int
 	// keys is each block's key.
 	keys map[*Node]blockKey
 	// parent and index place each block of both trees among its parent's block children.
@@ -210,7 +209,6 @@ func (a *aligner) classify(node *Node, live bool) int {
 		a.classify(child, live)
 	}
 	a.key = a.contentKey(a.key[:0], node, a.idTerm(node, live))
-	a.reads++
 	class, known := a.classOf[string(a.key)]
 	if !known {
 		class = len(a.classOf) + 1
@@ -294,6 +292,9 @@ const (
 	keyFloats
 	keyObject
 	keyAttributes
+	keyInt64
+	keyBigInt
+	keyBytes
 	keyUnknown
 )
 
@@ -335,11 +336,14 @@ func (a *aligner) carriedKey(key []byte, value any) []byte {
 }
 
 // rawKey writes a value as sameRawAttrValue reads it, inside an object: a float64 or a float32
-// equal only to one of its own type, as sameAttrNumber reads it; a list, a list of numbers and an
-// object by their items, a nil one apart from an empty one; and a string or a boolean by its
-// value. A value of any other kind, which no reader of a document makes, is written as no other
-// value, so its node is a class of its own: two such values never share a class, where a key
-// could otherwise hold two values reflect.DeepEqual tells apart.
+// equal only to one of its own type, as sameAttrNumber reads it; an int64, a bigint
+// (encoding.BigInt) and a list of bytes - the integers and binaries a read from Yjs makes - equal
+// only to one of its own type holding the same, a nil list of bytes apart from an empty one, as
+// reflect.DeepEqual reads them; a list, a list of numbers and an object by their items, a nil one
+// apart from an empty one; and a string or a boolean by its value. A value of any other kind,
+// which no reader of a document makes, is written as no other value, so its node is a class of
+// its own: two such values never share a class, where a key could otherwise hold two values
+// reflect.DeepEqual tells apart.
 func (a *aligner) rawKey(key []byte, value any) []byte {
 	switch v := value.(type) {
 	case nil:
@@ -355,6 +359,12 @@ func (a *aligner) rawKey(key []byte, value any) []byte {
 		return appendKeyNumber(append(key, keyFloat64), v)
 	case float32:
 		return appendKeyNumber(append(key, keyFloat32), float64(v))
+	case int64:
+		return binary.LittleEndian.AppendUint64(append(key, keyInt64), uint64(v))
+	case encoding.BigInt:
+		return binary.LittleEndian.AppendUint64(append(key, keyBigInt), uint64(v))
+	case []byte:
+		return append(binary.AppendUvarint(appendKeyNil(append(key, keyBytes), v == nil), uint64(len(v))), v...)
 	case []any:
 		key = binary.AppendUvarint(appendKeyNil(append(key, keyRawList), v == nil), uint64(len(v)))
 		for _, item := range v {

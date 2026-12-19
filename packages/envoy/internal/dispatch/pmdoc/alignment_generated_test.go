@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/reearth/ygo/encoding"
 )
 
 // alignGenSeeds is how many documents the generated test draws, each uploaded twice - once as it
@@ -131,6 +133,22 @@ func TestTheReferenceClassesAgreeWithUnchangedNode(t *testing.T) {
 				[]any{map[string]any{"k": "v"}, []any{}}, []any{map[string]any{"k": "v"}, []any{}},
 			},
 			classes: []string{"one", "one", "an int64 inside", "a nil inside", "zero", "zero", "a list", "a list", "two", "two", "NaN", "NaN", "none", "none", "nested", "nested"},
+		},
+		{
+			name:   "paragraphs of one text holding the integers and bytes a read from Yjs makes, equal and not",
+			live:   strings.Repeat("Same.\n\n", 12),
+			upload: func(rendered string) string { return rendered },
+			objects: []any{
+				map[string]any{"n": int64(1)}, map[string]any{"n": int64(1)},
+				map[string]any{"n": int64(2)},
+				map[string]any{"n": encoding.BigInt(1)}, map[string]any{"n": encoding.BigInt(1)},
+				map[string]any{"n": []byte{1}}, map[string]any{"n": []byte{1}},
+				map[string]any{"n": []byte{2}},
+				[]byte{1}, []byte{1},
+				encoding.BigInt(2), encoding.BigInt(2),
+			},
+			classes: []string{"int64 one", "int64 one", "int64 two", "bigint one", "bigint one", "bytes one", "bytes one", "bytes two",
+				"bytes", "bytes", "bigint", "bigint"},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1140,13 +1158,13 @@ func (c alignGenCheck) atBudget(ref *alignRef, got *blockAlignment, budget int, 
 	var result *Node
 	var stands map[*Node]*Node
 	if budget == alignBudget {
-		parsed, read, err := ParseWritten(upload, c.live)
+		parsed, aligned, _, err := ParseWritten(upload, c.live)
 		if err != nil {
 			fail("parse", "ParseWritten refused the upload: %v", err)
 			return
 		}
 		result = asUploadedCopy(parsed)
-		if stands, err = read.StandIns.In(c.live, result); err != nil {
+		if stands, err = aligned.In(c.live, result); err != nil {
 			fail("parse", "the parse's stand-ins in a copy of its tree: %v", err)
 			return
 		}

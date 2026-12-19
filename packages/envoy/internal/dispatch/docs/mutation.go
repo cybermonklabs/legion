@@ -949,7 +949,7 @@ func SeedRendering(markdown string) (string, error) {
 // it, so the two refuse a text alike and store the same rendering of it, and the text is parsed
 // once and rendered once.
 func seedRendering(markdown string) (renderedTree, pmdoc.WrittenReadBack, error) {
-	tree, read, err := parseWrittenReplacing(nil, markdown)
+	tree, _, read, err := parseWrittenReplacing(nil, markdown)
 	if err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
@@ -1154,7 +1154,8 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		// The parse's refusal and the render's below are refusals of the markdown alone, which
 		// the write answers in their own words (textRefusalError).
 		var target *pmdoc.Node
-		target, read, err = parseWrittenReplacing(current, markdown)
+		var aligned *pmdoc.StandIns
+		target, aligned, read, err = parseWrittenReplacing(current, markdown)
 		if err != nil {
 			return &textRefusalError{err}
 		}
@@ -1211,7 +1212,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 				keys[index] = row.markRef()
 			}
 			marks := pmdoc.FindMarks(current, keys)
-			stands, err := read.StandIns.In(current, target)
+			stands, err := aligned.In(current, target)
 			if err != nil {
 				return err
 			}

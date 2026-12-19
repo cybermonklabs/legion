@@ -13,7 +13,7 @@ func TestABarePersonAddressIsStoredAsWritten(t *testing.T) {
 		"Ask dispatch://person/john.doe@example.com now.\n",
 		"Ask dispatch://person/person-2@example.com now.\n",
 	} {
-		doc, written, err := ParseWritten(markdown, nil)
+		doc, _, written, err := ParseWritten(markdown, nil)
 		if err != nil {
 			t.Fatalf("ParseWritten(%q) = %v", markdown, err)
 		}

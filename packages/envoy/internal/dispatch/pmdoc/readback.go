@@ -35,14 +35,9 @@ func (s skip) has(name string) bool { return s.all || s.names[name] }
 // which a caller compares with the markdown it stored before it shares the tree: a write that
 // renders the tree it stores otherwise - an upload whose server-owned attributes are taken off
 // before it is rendered (docs' asUploaded) - stored another rendering, which this is not.
-//
-// StandIns is what ParseWritten's alignment of the markdown with the live document it replaces
-// found standing in for each live block, nil for a parse over no live document: an upload's
-// anchor step reads it (StandIns.In) rather than align the two again.
 type WrittenReadBack struct {
 	Markdown string
 	Tree     *Node
-	StandIns *StandIns
 }
 
 func ReadBack(doc *Node) (*Node, error) {
