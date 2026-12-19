@@ -174,6 +174,18 @@ bun_test(
     script = None,
 )
 
+# Job test-arm64: the frozen Kubernetes index and ways-back guide (`bun test
+# scripts/kubernetes-guide-index-frozen.test.ts` from the root), which reads the two files and
+# holds their lines.
+bun_test(
+    name = "bun_test_kubernetes_guide_index_frozen",
+    srcs = ["kubernetes-guide-index-frozen.test.ts"],
+    bun_args = ["scripts/kubernetes-guide-index-frozen.test.ts"],
+    data = ["//:reads_scripts_guides"],
+    directory = "",
+    script = None,
+)
+
 # Job test-arm64: the typecheck of the guides' layout checker and its tests (`bunx tsc --noEmit -p
 # scripts/tsconfig.guide-layout.json` from the root). Its data are the files that project includes,
 # whose two kubernetes patterns may match none.
