@@ -52,8 +52,8 @@ Two boots' snapshot rows of one project can share an `event_id`: a change of vis
 ## What a deployment must provide
 
 - The database `events`, made before the first migration, with the `Replicated` engine: the migrations' access statements run `ON CLUSTER events`, the cluster of that database.
-- ClickHouse's access entities (roles, settings profiles and grants) in replicated storage, a `<replicated>` entry of `<user_directories>`. A server that keeps them in `local_directory` holds each one on the replica that made it alone, and the migrations run once, so a replica the autoscaler adds later has no role and refuses its users' queries.
-- The schema login (`DISPATCH_CLICKHOUSE_SCHEMA_USER`) with, on `events.*`, SELECT and INSERT with the grant option and every CREATE, ALTER and DROP of tables and views; CREATE ROLE and CREATE SETTINGS PROFILE; and `GRANT CLUSTER ON *.*`, which an `ON CLUSTER` statement needs. It is the definer of every view, so it keeps those grants for as long as the store runs.
+- ClickHouse's access entities (roles and grants) in replicated storage, a `<replicated>` entry of `<user_directories>`. A server that keeps them in `local_directory` holds each one on the replica that made it alone, and the migrations run once, so a replica the autoscaler adds later has no role and refuses its users' queries.
+- The schema login (`DISPATCH_CLICKHOUSE_SCHEMA_USER`) with, on `events.*`, SELECT and INSERT with the grant option and every CREATE, ALTER and DROP of tables and views; CREATE ROLE; and `GRANT CLUSTER ON *.*`, which an `ON CLUSTER` statement needs. It holds no CREATE SETTINGS PROFILE: the readers' limits are their roles' own settings, and that grant alone would let a leaked schema password make every login read-only. It is the definer of every view, so it keeps those grants for as long as the store runs.
 - A user of `legion_bus_writer` for the reader, with a URL-safe password, and the reader's network reach: the hub's NATS port and ClickHouse's native port.
 - The users of `legion_reader` and `legion_dispatch_reader`.
 

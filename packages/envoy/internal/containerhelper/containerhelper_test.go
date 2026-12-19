@@ -1,4 +1,4 @@
-package helper
+package containerhelper
 
 import (
 	"context"
@@ -24,15 +24,26 @@ import (
 // once its removal begins, and "parent" starts a helper as a test binary does and calls
 // Helper.Start on it, until it is killed. dirEnv names the directory their markers are in.
 const (
-	roleEnv = "STOREIMAGE_TEST_ROLE"
-	dirEnv  = "STOREIMAGE_TEST_DIR"
+	roleEnv = "CONTAINERHELPER_TEST_ROLE"
+	dirEnv  = "CONTAINERHELPER_TEST_DIR"
 )
+
+// FakeArgs and FakeReply are a start's arguments and reply in these tests: net/rpc serves a method
+// whose argument types are exported.
+type FakeArgs struct{ Log string }
+
+func (a FakeArgs) LogPath() string { return a.Log }
+func (FakeArgs) What() string      { return "fake" }
+
+type FakeReply struct{ ID, URL string }
+
+func (r FakeReply) StartID() string { return r.ID }
 
 func TestMain(m *testing.M) {
 	switch os.Getenv(roleEnv) {
 	case "helper":
 		dir := os.Getenv(dirEnv)
-		os.Exit(run(fakeStart(dir), func() { _ = os.WriteFile(filepath.Join(dir, "closed"), nil, 0o644) }))
+		os.Exit(run("fake", fakeStart(dir), func() { _ = os.WriteFile(filepath.Join(dir, "closed"), nil, 0o644) }))
 	case "parent":
 		os.Exit(runParent(os.Getenv(dirEnv)))
 	}
@@ -43,23 +54,23 @@ func TestMain(m *testing.M) {
 // writes first, as Docker creates a container before the server in it is ready. It then writes
 // dir/starting and waits, ignoring ctx as a start already under way at Docker would, for at most a
 // minute until the test writes dir/proceed. Its removal removes dir/container.
-func fakeStart(dir string) Starter {
-	return func(_ context.Context, _ StartArgs, _ *os.File) (StartReply, func() error, error) {
+func fakeStart(dir string) Starter[FakeArgs, FakeReply] {
+	return func(_ context.Context, _ FakeArgs, _ *os.File) (FakeReply, func() error, error) {
 		ctr := filepath.Join(dir, "container")
 		if err := os.WriteFile(ctr, nil, 0o644); err != nil {
-			return StartReply{}, nil, err
+			return FakeReply{}, nil, err
 		}
 		if err := os.WriteFile(filepath.Join(dir, "starting"), nil, 0o644); err != nil {
-			return StartReply{}, nil, errors.Join(err, os.Remove(ctr))
+			return FakeReply{}, nil, errors.Join(err, os.Remove(ctr))
 		}
 		proceed := filepath.Join(dir, "proceed")
 		proceeded := func() bool { _, err := os.Stat(proceed); return err == nil }
 		deadline := time.Now().Add(time.Minute)
 		waitErr := testwait.InHelper("fakeStart", "the test to write "+proceed, func() bool { return proceeded() || time.Now().After(deadline) })
 		if waitErr != nil || !proceeded() {
-			return StartReply{}, nil, errors.Join(errors.New("the test wrote no proceed"), waitErr, os.Remove(ctr))
+			return FakeReply{}, nil, errors.Join(errors.New("the test wrote no proceed"), waitErr, os.Remove(ctr))
 		}
-		return StartReply{ID: "fake", ClickHouseURL: "http://127.0.0.1:1", NATSURL: "nats://127.0.0.1:2"}, func() error { return os.Remove(ctr) }, nil
+		return FakeReply{ID: "fake", URL: "nats://127.0.0.1:2"}, func() error { return os.Remove(ctr) }, nil
 	}
 }
 
@@ -69,8 +80,8 @@ type pipes struct {
 	io.WriteCloser
 }
 
-// startHelper starts this binary as a helper in dir, as telemetrytest starts storeimage, and
-// answers it and an RPC client of it.
+// startHelper starts this binary as a helper in dir, as a test binary starts an image helper
+// command, and answers it and an RPC client of it.
 func startHelper(dir string) (*exec.Cmd, *rpc.Client, error) {
 	helper := exec.Command(os.Args[0])
 	helper.Env = append(os.Environ(), roleEnv+"=helper", dirEnv+"="+dir)
@@ -89,10 +100,10 @@ func startHelper(dir string) (*exec.Cmd, *rpc.Client, error) {
 	return helper, jsonrpc.NewClient(pipes{stdout, stdin}), nil
 }
 
-// callStart calls Helper.Start on client for a store, answering its reply.
-func callStart(client *rpc.Client) (StartReply, error) {
-	var reply StartReply
-	err := client.Call("Helper.Start", StartArgs{Kind: KindStore}, &reply)
+// callStart calls Helper.Start on client, answering its reply.
+func callStart(client *rpc.Client) (FakeReply, error) {
+	var reply FakeReply
+	err := client.Call("Helper.Start", FakeArgs{}, &reply)
 	return reply, err
 }
 
@@ -149,7 +160,7 @@ func TestAStartAStopAndTheInputsEnd(t *testing.T) {
 	ctr := filepath.Join(dir, "container")
 
 	reply, err := callStart(client)
-	if err != nil || reply.ID != "fake" || reply.NATSURL != "nats://127.0.0.1:2" {
+	if err != nil || reply.ID != "fake" || reply.URL != "nats://127.0.0.1:2" {
 		t.Fatalf("Start answered %+v, %v; want the fake start's reply", reply, err)
 	}
 	if _, err := os.Stat(ctr); err != nil {
@@ -249,14 +260,14 @@ func (f *flakyTermination) terminate() error {
 }
 
 // helperWith is a Helper holding one run, id, whose removal is term, and that run's open log.
-func helperWith(t *testing.T, id string, term *flakyTermination) (*Helper, *os.File) {
+func helperWith(t *testing.T, id string, term *flakyTermination) (*Helper[FakeArgs, FakeReply], *os.File) {
 	t.Helper()
-	log, err := os.Create(filepath.Join(t.TempDir(), "reader.log"))
+	log, err := os.Create(filepath.Join(t.TempDir(), "server.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = log.Close() })
-	return &Helper{running: map[string]*running{id: {terminate: term.terminate, log: log}}}, log
+	return &Helper[FakeArgs, FakeReply]{running: map[string]*running{id: {terminate: term.terminate, log: log}}}, log
 }
 
 // A run whose removal fails at Stop stays this process's, so removeAll removes it when the
@@ -292,8 +303,8 @@ func TestAContainerWhoseRemovalFailsIsRemovedAtTheEnd(t *testing.T) {
 }
 
 // A run whose removal fails at removeAll too stays registered, and removeAll answers the error
-// naming it; one removed at Stop is not removed again. A store's run, which has no log, is removed
-// as one with a log is.
+// naming it; one removed at Stop is not removed again. A run with no log is removed as one with a
+// log is.
 func TestRemoveAllKeepsAndNamesAContainerItCouldNotRemove(t *testing.T) {
 	term := &flakyTermination{fails: 2}
 	h, _ := helperWith(t, "c1", term)
@@ -308,7 +319,7 @@ func TestRemoveAllKeepsAndNamesAContainerItCouldNotRemove(t *testing.T) {
 	}
 
 	done := &flakyTermination{}
-	h2 := &Helper{running: map[string]*running{"c2": {terminate: done.terminate}}}
+	h2 := &Helper[FakeArgs, FakeReply]{running: map[string]*running{"c2": {terminate: done.terminate}}}
 	if err := h2.Stop("c2", &removed); err != nil || !removed {
 		t.Fatalf("Stop of a run with no log answered removed=%v, %v", removed, err)
 	}
@@ -323,15 +334,15 @@ func TestRemoveAllKeepsAndNamesAContainerItCouldNotRemove(t *testing.T) {
 func TestALateStartWhoseRemovalFailsFailsTheEnd(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	term := &flakyTermination{fails: 1}
-	log := filepath.Join(t.TempDir(), "reader.log")
-	h := &Helper{ctx: context.Background(), running: map[string]*running{}, start: func(context.Context, StartArgs, *os.File) (StartReply, func() error, error) {
+	log := filepath.Join(t.TempDir(), "server.log")
+	h := &Helper[FakeArgs, FakeReply]{ctx: context.Background(), running: map[string]*running{}, start: func(context.Context, FakeArgs, *os.File) (FakeReply, func() error, error) {
 		close(entered)
 		<-release
-		return StartReply{ID: "late"}, term.terminate, nil
+		return FakeReply{ID: "late"}, term.terminate, nil
 	}}
 	started := make(chan error, 1)
-	go func() { started <- h.Start(StartArgs{Kind: KindReader, Log: log}, &StartReply{}) }()
-	<-entered
+	go func() { started <- h.Start(FakeArgs{Log: log}, &FakeReply{}) }()
+	testwait.Receive(t, "the late start to enter its starter", entered)
 	ended := make(chan error, 1)
 	go func() { ended <- h.removeAll() }()
 	testwait.Eventually(t, "removeAll to close the helper", func() bool {
@@ -340,10 +351,10 @@ func TestALateStartWhoseRemovalFailsFailsTheEnd(t *testing.T) {
 		return h.closed
 	})
 	close(release)
-	if err := <-started; err == nil || !strings.Contains(err.Error(), "late") {
+	if err := testwait.Receive(t, "the late Start to answer", started); err == nil || !strings.Contains(err.Error(), "late") {
 		t.Fatalf("the late Start answered %v; want an error naming what it ran", err)
 	}
-	err := <-ended
+	err := testwait.Receive(t, "removeAll to answer", ended)
 	if err == nil || !strings.Contains(err.Error(), "late") {
 		t.Fatalf("removeAll answered %v after the late start's removal failed; want an error naming what it ran", err)
 	}

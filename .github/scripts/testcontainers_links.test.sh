@@ -240,7 +240,7 @@ gofile "$work/envoy/internal/testpg/testpg.go" 'package testpg' '' \
   'func Count() int { return testcontainers.Processes }'
 gofile "$work/envoy/internal/testnats/cmd/natsimage/main.go" 'package main' '' \
   'import "github.com/sjawhar/envoy/internal/testpg"' '' 'func main() { println(testpg.Count()) }'
-gofile "$work/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storeimage/main.go" 'package main' '' \
+gofile "$work/envoy/internal/eventstoreimage/main.go" 'package main' '' \
   'import "github.com/sjawhar/envoy/internal/testpg"' '' 'func main() { println(testpg.Count()) }'
 gofile "$work/envoy/cmd/other/main.go" 'package main' '' \
   'import "github.com/sjawhar/envoy/internal/testpg"' '' 'func main() { println(testpg.Count()) }'
@@ -249,11 +249,11 @@ check "exits 1, for the other command" "$(is "$status" 1)"
 check "says the NATS image helper is exempt" \
   "$(contains "$out" '^envoy: github.com/sjawhar/envoy/internal/testnats/cmd/natsimage is exempt: a test binary starts it at most once')"
 check "says the store image helper is exempt" \
-  "$(contains "$out" '^envoy: github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storeimage is exempt: a test binary starts it at most once')"
+  "$(contains "$out" '^envoy: github.com/sjawhar/envoy/internal/eventstoreimage is exempt: a test binary starts it at most once')"
 check "names the other command" "$(contains "$out" '^::error::envoy: the command github.com/sjawhar/envoy/cmd/other links testcontainers-go')"
 check "does not name the NATS image helper as an offender" \
   "$(is "$(contains "$out" '::error::envoy: the command github.com/sjawhar/envoy/internal/testnats/cmd/natsimage')" false)"
 check "does not name the store image helper as an offender" \
-  "$(is "$(contains "$out" '::error::envoy: the command github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storeimage')" false)"
+  "$(is "$(contains "$out" '::error::envoy: the command github.com/sjawhar/envoy/internal/eventstoreimage')" false)"
 
 summary "testcontainers_links.py"

@@ -334,6 +334,32 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	}
 }
 
+// The schema login holds no CREATE SETTINGS PROFILE, and the migrations apply as it
+// (migratedStore): Dispatch's read limits are the role legion_dispatch_reader's own settings,
+// which TestTheReaderRolesReadTheStoreUnderTheirLimits reads, and no settings profile holds them.
+// On ClickHouse 26.8 that grant alone would let a leaked schema password make a profile of
+// readonly = 1 TO ALL, which makes every login read-only, is kept in Keeper, and the default user
+// cannot drop; the login is refused a profile of its own. Control: the profile path restored, a
+// migration that makes the profile and a schema login that holds the grant, fails each check here,
+// and the migration alone, under the login's grants, fails to apply.
+func TestTheSchemaLoginHoldsNoSettingsProfileGrant(t *testing.T) {
+	store := migratedStore(t)
+	if grants := store.Query(t, telemetrytest.Admin, "SHOW GRANTS FOR "+telemetrytest.Schema.User); strings.Contains(grants, "SETTINGS PROFILE") {
+		t.Errorf("legion_schema holds %q, which names CREATE SETTINGS PROFILE: the migrations need no settings profile", grants)
+	}
+	if profiles := store.Query(t, telemetrytest.Admin, "SELECT count() FROM system.settings_profiles WHERE name = 'legion_dispatch_reader'"); profiles != "0" {
+		t.Errorf("the migrations made %s settings profiles named legion_dispatch_reader, want none: the limits are the role's own settings", profiles)
+	}
+	t.Cleanup(func() {
+		if err := store.Client(telemetrytest.Admin).Exec(context.Background(), "DROP SETTINGS PROFILE IF EXISTS legion_schema_probe"); err != nil {
+			t.Errorf("drop the probe's settings profile: %v", err)
+		}
+	})
+	if err := store.Client(telemetrytest.Schema).Exec(t.Context(), "CREATE SETTINGS PROFILE legion_schema_probe SETTINGS readonly = 1"); !telemetry.IsCode(err, accessDenied) {
+		t.Errorf("legion_schema making a settings profile of readonly = 1 = %v, want ACCESS_DENIED", err)
+	}
+}
+
 // threadsOf is the thread count getSetting('max_threads') answers, which ClickHouse writes as the
 // number or as auto(<number>); -1 for an answer that holds no number.
 func threadsOf(answer string) int {

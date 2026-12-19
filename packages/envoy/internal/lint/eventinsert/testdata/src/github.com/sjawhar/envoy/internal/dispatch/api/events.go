@@ -28,5 +28,6 @@ func appendEvent(exec func(string, ...any)) {
 	exec("INSERT INTO events.project_visibility (project_key) values ($1)")    // allowed: a table of the database events, the event store's, not the event log
 }
 
-// eventInsertPattern is the rule's own pattern, its words apart by \s+.
+// eventInsertPattern is a pattern of the rule's words, apart by \s+ as program.EventInsertStatement
+// writes them, so its source folds to no insert.
 var eventInsertPattern = regexp.MustCompile(`\binsert\s+into\s+events\b`) // allowed: the pattern folds to no insert

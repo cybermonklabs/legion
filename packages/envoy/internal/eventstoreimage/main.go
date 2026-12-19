@@ -1,10 +1,12 @@
-// Command storeimage runs the event store's servers and its reader in containers for one test
+// Command eventstoreimage runs the event store's servers and its reader in containers for one test
 // binary, through Testcontainers, and removes them when that binary is done with them. The test
 // binaries of cmd/dispatch and cmd/listener start themselves again, so neither they nor
-// telemetrytest, which they import, link testcontainers-go, whose package init each start would
-// pay (.github/scripts/testcontainers_links.py says what it costs). This command links it instead,
+// Dispatch's event store fixture (internal/dispatch/telemetry/telemetrytest), which they import,
+// link testcontainers-go, whose package init each start would pay
+// (.github/scripts/testcontainers_links.py says what it costs). This command links it instead,
 // and a test binary starts it at most once, on its first store, and keeps it until the binary ends
-// (telemetrytest, storeimage.go). It is internal/testnats/cmd/natsimage's shape for the store.
+// (telemetrytest, storeimage.go). It is internal/testnats/cmd/natsimage's shape for the store, and
+// both serve internal/containerhelper's lifecycle.
 //
 // It serves the helper package's service over its standard input and output, which removes every
 // container and network it started when that input ends or the command is signalled. A store is a
@@ -13,10 +15,12 @@
 // clickHouseAlias; a start answers once ClickHouse answers /ping. A reader is Redpanda Connect on
 // a store's network or on the host's, its output written to the start's Log file as it comes. A
 // Postgres is the server a test of the store runs Dispatch on where its target names no Postgres
-// service (a requires-docker target takes none): internal/testpg's container, its settings copied.
+// service (a requires-docker target takes none): internal/testpg's container (testpg.StartContainer)
+// with CI's connection settings (postgresCommand).
 //
-// It is a test fixture: nothing deployed runs it, and it lives under telemetrytest so nothing
-// outside this module imports it.
+// It is a test fixture: nothing deployed runs it. It sits outside internal/dispatch, whose
+// packages reach Envoy's internal ones only through its public ones (.golangci-boundaries.yml), so
+// it starts testpg's Postgres rather than a copy of it.
 package main
 
 import (
@@ -36,9 +40,10 @@ import (
 	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storeimage/helper"
+	"github.com/sjawhar/envoy/internal/containerhelper/containerlog"
+	"github.com/sjawhar/envoy/internal/eventstoreimage/helper"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testpg"
 )
 
 // Image is the ClickHouse server the store's tests run: ghcr.io/cybermonklabs/legion/ci, the copy
@@ -50,13 +55,6 @@ const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:8b28eb09479c36c4533eec7a62
 // ghcr.io/cybermonklabs/legion/ci, the copy of redpandadata/connect 4.123.0 (.github/ci-images.yaml).
 // keep it a single-line string constant: CI reads it.
 const ReaderImage = "ghcr.io/cybermonklabs/legion/ci@sha256:ab3201976be78c5c3cf96abe4931a208b450cea368ad181c0e3e413429b2fc3e"
-
-// PostgresImage is the Postgres a Postgres start runs: CI's Postgres service, PostgreSQL 18.6 with
-// pgvector 0.8.7 and pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch
-// row), the image internal/testpg starts (testpg.Image), copied here because Dispatch reaches
-// Envoy's internal packages only through its public ones (.golangci-boundaries.yml). keep it a
-// single-line string constant: CI reads it.
-const PostgresImage = "ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6"
 
 // The containers' names on the store's network, where the reader reaches them.
 const (
@@ -185,15 +183,16 @@ func startStore(ctx context.Context, args helper.StartArgs) (helper.StartReply, 
 
 // removeNetwork removes a store's network, trying again within networkRemoval while Docker refuses
 // it, since a reader of the store being removed at the same moment may still hold an endpoint on
-// it. The command has no test deadline, so the wait (testwait.InHelper) ends at networkRemoval.
+// it.
 func removeNetwork(bridge *testcontainers.DockerNetwork) error {
 	deadline := time.Now().Add(networkRemoval)
-	var err error
-	waitErr := testwait.InHelper("storeimage", "Docker to remove the store's network "+bridge.Name, func() bool {
-		err = bridge.Remove(context.Background())
-		return err == nil || time.Now().After(deadline)
-	})
-	return errors.Join(err, waitErr)
+	for {
+		err := bridge.Remove(context.Background())
+		if err == nil || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
 }
 
 // startReader runs args' reader on args' configuration file, its output appended to log: on the
@@ -207,7 +206,7 @@ func startReader(ctx context.Context, args helper.StartArgs, log *os.File) (help
 	options := []testcontainers.ContainerCustomizer{
 		testcontainers.WithFiles(testcontainers.ContainerFile{HostFilePath: args.ReaderConfig, ContainerFilePath: "/connect.yaml", FileMode: 0o644}),
 		testcontainers.WithCmd("run", "/connect.yaml"),
-		testcontainers.WithLogConsumers(&logTo{file: log}),
+		testcontainers.WithLogConsumers(containerlog.To(log)),
 		testcontainers.WithEnv(args.Env),
 	}
 	if args.Store != "" {
@@ -240,22 +239,6 @@ func startReader(ctx context.Context, args helper.StartArgs, log *os.File) (help
 	return reply, func() error { return testcontainers.TerminateContainer(reader) }, nil
 }
 
-// postgresImage is the image a Postgres start runs: PostgresImage, or the tag args name, which a
-// requires-docker target's Docker holds PostgresImage under (LEGION_TEST_PG_IMAGE, as testpg reads
-// it): a loaded tarball records no registry digest, so PostgresImage would make that Docker pull,
-// which it cannot. A tag ends in the first eight hex of its row's digest (bazel/images/tags.bzl);
-// one that does not end in PostgresImage's names another image, and is refused, as testpg refuses
-// it.
-func postgresImage(loaded string) (string, error) {
-	if loaded == "" {
-		return PostgresImage, nil
-	}
-	if want := "-" + PostgresImage[strings.LastIndex(PostgresImage, ":")+1:][:8]; !strings.HasSuffix(loaded, want) {
-		return "", fmt.Errorf("the Postgres image %s does not end in %s, the start of PostgresImage's digest: the target loads another image than PostgresImage (%s)", loaded, want, PostgresImage)
-	}
-	return loaded, nil
-}
-
 // postgresCommand is the server command of a Postgres start: the connection and extension settings
 // of every CI lane's Postgres (bazel/postgres/pg_server.sh, and .github/scripts/
 // postgres-service-settings.sh), since the tests that take this server run Dispatch processes,
@@ -271,50 +254,17 @@ var postgresCommand = []string{
 	"-c", "pg_textsearch.compress_segments=off",
 }
 
-// startPostgres runs args' Postgres as testpg starts its own (testpg's containerURL, its settings
-// copied but its command, postgresCommand), waits for it to finish its first initialization and be
-// ready again, and answers its postgres database's loopback connection URL.
+// startPostgres runs testpg's Postgres (testpg.StartContainer) from the image args name, ""
+// for testpg.Image (testpg.ImageFor, which refuses a loaded tag of another image), with
+// postgresCommand, and answers its postgres database's loopback connection URL.
 func startPostgres(ctx context.Context, args helper.StartArgs) (helper.StartReply, func() error, error) {
-	image, err := postgresImage(args.PostgresImage)
+	image, err := testpg.ImageFor(args.PostgresImage)
 	if err != nil {
 		return helper.StartReply{}, nil, err
 	}
-	postgres, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-		ContainerRequest: testcontainers.ContainerRequest{
-			Image:        image,
-			Cmd:          postgresCommand,
-			ExposedPorts: []string{"5432/tcp"},
-			Env:          map[string]string{"POSTGRES_PASSWORD": "test"},
-			// The data directory's parent on tmpfs leaves no anonymous volume behind (the image
-			// declares one at /var/lib/postgresql, and its PostgreSQL 18 entrypoint refuses a mount at
-			// the old /var/lib/postgresql/data), and with it the server fits in two CPUs and 2 GiB, as
-			// every container the repository's tests start is capped on a shared host; tmpfs counts
-			// against that memory.
-			Tmpfs:              map[string]string{"/var/lib/postgresql": "rw"},
-			HostConfigModifier: limited(2_000_000_000, 2<<30),
-			WaitingFor:         wait.ForLog("database system is ready to accept connections").WithOccurrence(2),
-		},
-		Started: true,
-	})
+	server, err := testpg.StartContainer(ctx, image, postgresCommand...)
 	if err != nil {
-		return helper.StartReply{}, nil, errors.Join(fmt.Errorf("start Postgres from %s: %w", image, err), testcontainers.TerminateContainer(postgres))
+		return helper.StartReply{}, nil, err
 	}
-	remove := func() error { return testcontainers.TerminateContainer(postgres) }
-	endpoint, err := postgres.PortEndpoint(ctx, "5432/tcp", "")
-	if err != nil {
-		return helper.StartReply{}, nil, errors.Join(fmt.Errorf("read Postgres's address: %w", err), remove())
-	}
-	return helper.StartReply{ID: postgres.GetContainerID(), PostgresURL: "postgres://postgres:test@" + endpoint + "/postgres?sslmode=disable"}, remove, nil
-}
-
-// logTo appends a container's output to its file as it comes.
-type logTo struct {
-	mu   sync.Mutex
-	file *os.File
-}
-
-func (l *logTo) Accept(line testcontainers.Log) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	_, _ = l.file.Write(line.Content)
+	return helper.StartReply{ID: server.ID, PostgresURL: server.URL}, server.Remove, nil
 }
