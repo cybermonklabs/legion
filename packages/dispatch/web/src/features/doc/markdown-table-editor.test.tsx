@@ -161,6 +161,13 @@ async function editorWith(markdown: string, ydoc = new Y.Doc(), row?: EditorRowT
   if (handle === undefined) throw new Error("the editor was not built");
   const frame = view.container.querySelector<HTMLElement>("[data-markdown-table-frame]");
   if (frame === null) throw new Error("the editor drew no table frame");
+  // The frames and their controls are a chunk of their own, which loads once the editor reports
+  // its first table (`editor-table-frames-part.tsx`): a row presses them once they are in.
+  await waitFor(() => {
+    if (frame.querySelector("[data-markdown-table-header-controls] button") === null) {
+      throw new Error("the editor's table frame has no controls yet");
+    }
+  });
   for (const table of view.container.querySelectorAll("[data-markdown-table-frame] table")) {
     const blockId = table.getAttribute("data-block-id");
     if (blockId === null) throw new Error("a table has no block id");
@@ -758,6 +765,15 @@ test("a row's words and its editor keep one view of a table from the same node, 
     const edited = [...view.container.querySelectorAll<HTMLElement>("[data-markdown-table-frame]")];
     expect(edited, "the editor draws a table for each block").toHaveLength(3);
     const [editedA, editedB, editedAsk] = edited;
+    // The editor's frames and their controls are a chunk of their own, which loads once the
+    // editor reports its tables (`editor-table-frames-part.tsx`).
+    await waitFor(() => {
+      for (const frame of edited) {
+        if (frame.querySelector("[data-markdown-table-header-controls] button") === null) {
+          throw new Error("the editor's table frames have no controls yet");
+        }
+      }
+    });
     const [readA, readB, readAsk] = [
       await reading("note-a"),
       await reading("note-b"),
