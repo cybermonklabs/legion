@@ -1,6 +1,8 @@
+import { SHARED_FRAME_MARKS } from "@legion/proof-editor/table-frame-shared-marks";
 import { type RefObject, useLayoutEffect } from "react";
 
 import { SCROLLER_LABELS } from "./scroller-labels";
+import { TABLE_SCROLL_LABEL } from "./table-scroll-label";
 
 /** The class `mermaid-diagrams.ts`'s `drawBlock` gives a drawn diagram's preview, which scrolls
  *  sideways when the diagram is wider than the words (`styles.css`). */
@@ -11,7 +13,7 @@ const DIAGRAM_PREVIEW = "dispatch-mermaid-preview";
  *  an ask block's footer), and a drawn diagram's preview (`DIAGRAM_PREVIEW`) - and one whose own
  *  `style` sets its overflow. A row's words hold hundreds of elements, and a style read for each
  *  of them cost seconds of a large issue's load, so a pass reads the style only of these. */
-const SCROLLABLE = `pre, table, .${DIAGRAM_PREVIEW}, [style*="overflow"]`;
+const SCROLLABLE = `pre, table, [${SHARED_FRAME_MARKS.scroll}], .${DIAGRAM_PREVIEW}, [style*="overflow"]`;
 
 /** The mark of a scroller that keeps a Tab stop of its own, so that a tree's keys can tell it from
  *  a row's other controls. A key the browser scrolls it by (the arrows, Home and End), pressed on
@@ -56,6 +58,7 @@ function typedInEditor(record: MutationRecord): boolean {
  *  word for content. */
 function scrollerName(scroller: HTMLElement): string {
   if (scroller.localName === "pre") return SCROLLER_LABELS.code;
+  if (scroller.hasAttribute(SHARED_FRAME_MARKS.scroll)) return TABLE_SCROLL_LABEL;
   if (scroller.localName === "table" || scroller.querySelector(":scope > table") !== null) {
     return SCROLLER_LABELS.table;
   }
@@ -237,7 +240,12 @@ export function observeScrollers(
     if (found.length > 0) activeWithScrollers.add(watcher);
     else activeWithScrollers.delete(watcher);
 
-    const owned = found.filter((scroller) => ownerOf(scroller) === watcher && scrolls(scroller));
+    const owned = found.filter(
+      (scroller) =>
+        ownerOf(scroller) === watcher &&
+        !(scroller.localName === "table" && scroller.closest(`[${SHARED_FRAME_MARKS.scroll}]`)) &&
+        scrolls(scroller)
+    );
     const kept = new Map<HTMLElement, string>(
       namesOverflowing
         ? owned

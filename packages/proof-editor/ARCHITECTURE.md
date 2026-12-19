@@ -9,6 +9,12 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 
 `package.json`'s `exports` splits the package so that a host loads only what a view needs:
 
+- `src/table-frame-view.ts`: opt-in table and header node views, host control slots and the transaction filter for frozen tables.
+  Projected rows and controls stay outside editable content, so displaying a sorted or filtered table does not reorder the shared document.
+  The host keeps the table model and view choices; the editor keeps the authored rows.
+
+- `src/cell-line-widths.ts`: natural column measurements use decoration widgets in authored cells and display-only properties in projected or painted cells, so measuring a sorted table changes no editable content.
+
 - The editor (`.`): editing, with marks, typed blocks and collaboration.
 
 - The display view (`./display`): draws a shown document with no editor and no collaboration library.

@@ -1903,7 +1903,7 @@ test("a node whose read sends no reading of its text draws nothing while the eng
 // nor the page does. The row's own blocks are the ones a rule of `styles.css` gives that scroll,
 // drawn as a block held to the width of what holds it; the widths are the browser suite's to
 // read, since no DOM of a unit test lays any out.
-test("a table and a code block in a row's words each scroll sideways on their own", () => {
+test("a table and a code block in a row's words each scroll sideways on their own", async () => {
   const text = "| One | Two |\n| --- | --- |\n| 1 | 2 |\n\n```\nconst wide = true;\n```";
   const sheet = wordsScrollSheet();
   try {
@@ -1912,7 +1912,8 @@ test("a table and a code block in a row's words each scroll sideways on their ow
       node({ id: "notes-md#b-n1", text, tree: displayTree(text), type: "callout" })
     );
     try {
-      for (const block of ["table", "pre"]) {
+      await frameControlsIn(view.container);
+      for (const block of ["[data-markdown-table-scroll]", "pre"]) {
         const drawn = view.container.querySelector(`[data-node-words] ${block}`);
         if (drawn === null) throw new Error(`the row's words draw no ${block}`);
         const style = getComputedStyle(drawn);
@@ -1932,20 +1933,23 @@ test("a table and a code block in a row's words each scroll sideways on their ow
 // Decision 317: the outline is one tab stop, and only the focused row's scrollers keep a tab stop
 // of their own, each named, so a reader on the keyboard can scroll a wide code block or table
 // sideways; every other row's stay out of the tab order. The row hands its focus to its words.
-test("out of the tab order, a focused row's code block and table keep their tab stop, named, and an unfocused row's do not", () => {
+test("out of the tab order, a focused row's code block and table keep their tab stop, named, and an unfocused row's do not", async () => {
   const text = "| One | Two |\n| --- | --- |\n| 1 | 2 |\n\n```\nconst wide = true;\n```";
   // The rules that make each block scroll, which the hook reads through the computed style, and
   // each block's content laid out past its box, as a wide one's is.
   const sheet = wordsScrollSheet();
   document.head.append(sheet);
-  const restore = overflowing("[data-node-words] pre, [data-node-words] table");
-  const drawn = (focused: boolean) => {
+  const restore = overflowing(
+    "[data-node-words] pre, [data-node-words] [data-markdown-table-scroll]"
+  );
+  const drawn = async (focused: boolean) => {
     const view = renderRow(
       node({ id: "notes-md#b-n1", text, tree: displayTree(text), type: "callout" }),
       { body: false, focused }
     );
     try {
-      return ["pre", "table"].map((block) => {
+      await frameControlsIn(view.container);
+      return ["pre", "[data-markdown-table-scroll]"].map((block) => {
         const scroller = view.container.querySelector(`[data-node-words] ${block}`);
         if (scroller === null) throw new Error(`the row's words draw no ${block}`);
         return {
@@ -1959,11 +1963,11 @@ test("out of the tab order, a focused row's code block and table keep their tab 
     }
   };
   try {
-    expect(drawn(true)).toEqual([
+    expect(await drawn(true)).toEqual([
       { label: SCROLLER_LABELS.code, role: "region", tabIndex: "0" },
-      { label: SCROLLER_LABELS.table, role: null, tabIndex: "0" },
+      { label: SCROLLER_LABELS.table, role: "region", tabIndex: "0" },
     ]);
-    expect(drawn(false)).toEqual([
+    expect(await drawn(false)).toEqual([
       { label: null, role: null, tabIndex: "-1" },
       { label: null, role: null, tabIndex: "-1" },
     ]);
@@ -1972,6 +1976,20 @@ test("out of the tab order, a focused row's code block and table keep their tab 
     sheet.remove();
   }
 });
+
+/** Waits until every frame of a table under `root` holds its line and its header controls: they
+ *  are a chunk of their own that mounts after the paint (`useRenderedMarkdown`'s
+ *  `paintedTableFrames`), so a row reads the frame as the page shows it, and their chunk lands
+ *  inside the wait rather than after the row. */
+async function frameControlsIn(root: HTMLElement): Promise<void> {
+  await waitFor(() => {
+    const slots = root.querySelectorAll(
+      "[data-markdown-table-bar], [data-markdown-table-header-controls]"
+    );
+    expect(slots.length, "the row's words draw no framed table").toBeGreaterThan(0);
+    for (const slot of slots) expect(slot.childElementCount).toBeGreaterThan(0);
+  });
+}
 
 // Part G's R4, the tester's F20: a decision's text holds the source of a typed block inside its
 // own block, and the row draws the block's words but none of its source lines, whether it draws

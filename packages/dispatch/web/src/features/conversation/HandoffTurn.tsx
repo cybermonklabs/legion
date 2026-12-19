@@ -64,6 +64,7 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
           taskComments={WHOLE_TEXT}
           markdown={handoff.data.body}
           surface="conversation-handoff-body"
+          tableKey={`handoff:${handoffId}`}
           tree={trees !== undefined && Object.hasOwn(trees, "") ? trees[""] : undefined}
           wholeText
         />
@@ -81,6 +82,7 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
                 taskComments={WHOLE_TEXT}
                 markdown={text}
                 surface="conversation-handoff-body"
+                tableKey={`handoff:${handoffId}:${path}`}
                 tree={trees !== undefined && Object.hasOwn(trees, path) ? trees[path] : undefined}
                 wholeText
               />

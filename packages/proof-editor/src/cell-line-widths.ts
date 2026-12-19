@@ -11,11 +11,12 @@
  * past it in Chromium, WebKit and Firefox alike: a box at `width: max-content; max-width: 24em`
  * gives the column that narrowest width, and caps it there too. So each cell carries its one-line
  * width as a length, which the page's rules cap. In a body the page paints (`"body"`) it is the
- * custom property `--proof-cell-line` on the cell itself. In the editor (`"editor"`) it is the
+ * custom property `--proof-cell-line` on the cell itself. In the editor's authored cells it is the
  * `width` attribute of an empty `<svg>` in a hidden box at the end of each cell, drawn by
- * `./cell-line-widths-plugin.ts`: a host writes nothing into the editor's own nodes, and nothing
- * in the editor's DOM carries a style attribute, which a browser extension that recolours pages
- * rewrites there.
+ * `./cell-line-widths-plugin.ts`: authored editor nodes carry no style attributes, which a browser
+ * extension that recolours pages rewrites. Projected rows have no editor widgets and lie outside
+ * its editable content, so their cells use the body's custom property even under an editor's
+ * watch.
  *
  * The width is read from a copy of the cell's blocks, put inside a hidden box in the cell and
  * drawn at `width: max-content`, so the copy takes every rule the words take - a header's weight,
@@ -29,6 +30,8 @@
  * copies in one layout. While the reader composes text in the editor, its cells wait for the
  * composition's end: nothing is put in the editor's DOM meanwhile.
  */
+
+import { SHARED_FRAME_MARKS } from "./table-frame-shared-marks";
 
 /** The custom property a body's cell holds its one-line width in, in pixels. */
 const CELL_LINE = "--proof-cell-line";
@@ -92,16 +95,26 @@ export function editorCellLineBox(document: Document): HTMLElement {
   return box;
 }
 
-/** The editor's box at the end of `cell`, where it drew one. */
-function editorBox(cell: HTMLTableCellElement): HTMLElement | undefined {
-  const last = cell.lastElementChild;
+/** A framed header's controls are not authored blocks and must never enter the width copies. */
+function cellContent(cell: HTMLTableCellElement): Element {
+  const text = cell.firstElementChild?.firstElementChild;
+  return text?.hasAttribute(SHARED_FRAME_MARKS.headerText) ? text : cell;
+}
+
+/** The editor's box at the end of a cell's authored content, where it drew one. */
+function editorBox(content: Element): HTMLElement | undefined {
+  const last = content.lastElementChild;
   return last instanceof HTMLElement && last.classList.contains(CELL_LINE_CLASS) ? last : undefined;
 }
 
-/** Whether `lines` reads `cell`: a body reads each cell under it, the editor each cell it drew a
- *  box in, and so no cell of a body drawn inside the editor. */
+/** Projected rows have no editor widgets; other undecorated cells inside an editor belong to
+ *  bodies with their own watches and must not be measured as editable content. */
 function reads(lines: CellLines, cell: HTMLTableCellElement): boolean {
-  return lines.host === "body" || editorBox(cell) !== undefined;
+  return (
+    lines.host === "body" ||
+    editorBox(cellContent(cell)) !== undefined ||
+    cell.closest(`tbody[${SHARED_FRAME_MARKS.projected}]`) !== null
+  );
 }
 
 /** What a table's words are drawn in, read where a change of it can change a one-line width
@@ -231,7 +244,7 @@ function forget(lines: CellLines, table: HTMLTableElement): void {
 
 interface CellRead {
   readonly cell: HTMLTableCellElement;
-  readonly lines: CellLines;
+  readonly host: CellLineHost;
   readonly box: HTMLElement;
   readonly copies: readonly HTMLElement[];
 }
@@ -251,21 +264,30 @@ function readWaitingCells(): void {
       waiting.set(cell, lines);
       continue;
     }
-    const box = lines.host === "body" ? cellLineBox(cell.ownerDocument) : editorBox(cell);
-    if (box === undefined) continue;
+    const content = cellContent(cell);
+    const editor = lines.host === "editor" ? editorBox(content) : undefined;
+    if (
+      editor === undefined &&
+      lines.host === "editor" &&
+      cell.closest(`tbody[${SHARED_FRAME_MARKS.projected}]`) === null
+    ) {
+      continue;
+    }
+    const host = editor === undefined ? "body" : "editor";
+    const box = editor ?? cellLineBox(cell.ownerDocument);
     const copies: HTMLElement[] = [];
-    for (const block of cell.children) {
+    for (const block of content.children) {
       if (block.classList.contains(CELL_LINE_CLASS)) continue;
       const copy = block.cloneNode(true) as HTMLElement;
       copy.classList.add(COPY_CLASS);
       copies.push(copy);
     }
     box.append(...copies);
-    if (lines.host === "body") {
+    if (host === "body") {
       made.add(box);
-      cell.append(box);
+      content.append(box);
     }
-    placed.push({ box, cell, copies, lines });
+    placed.push({ box, cell, copies, host });
   }
   // One layout for every cell and copy on the page, read before any copy is taken out. A copy's
   // used width, not its box on screen, so a transform on an ancestor (an opening dialog's scale)
@@ -278,9 +300,9 @@ function readWaitingCells(): void {
     return { ...placing, drawn, width: Math.max(0, ...widths) };
   });
   const undrawn = new Set<HTMLTableElement>();
-  for (const { box, cell, copies, drawn, lines, width } of read) {
+  for (const { box, cell, copies, drawn, host, width } of read) {
     for (const copy of copies) copy.remove();
-    if (lines.host === "body") box.remove();
+    if (host === "body") box.remove();
     // A cell with no box is hidden or skipped: nothing is written, and its table is read again
     // once it is drawn.
     if (!drawn) {
@@ -290,7 +312,7 @@ function readWaitingCells(): void {
     }
     // Up to the layout's own 1/64 px, never under it: a column at a cell's width fits its line.
     const length = `${Math.ceil(width * 64) / 64}px`;
-    if (lines.host === "body") {
+    if (host === "body") {
       if (cell.style.getPropertyValue(CELL_LINE) !== length) {
         cell.style.setProperty(CELL_LINE, length);
       }

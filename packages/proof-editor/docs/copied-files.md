@@ -40,7 +40,10 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 15. `src/dispatch-mark-events.ts` reads the mark a click or a hover names from `./record-mark-target` instead of taking the innermost mark span.
 
-16. `src/dispatch-action-bar.ts`'s Comment, Suggest and Ask buttons and its exported `commentOnSelection` take one path, `ActionBarController.act`, which marks nothing for an empty or stale range or a read-only view, and `src/lib.ts` exposes `commentOnSelection` on the handle.
+16. `src/dispatch-action-bar.ts`'s Comment, Suggest and Ask buttons and its exported `commentOnSelection` take one path, `ActionBarController.act`, and `src/lib.ts` exposes `commentOnSelection` on the handle.
+    `act` marks nothing for an empty or stale range or a read-only view. It also refuses actions while `selectionIsElsewhere` from `./table-frame-view` finds the page's selection in a frozen table's copied rows or its bar.
+    The bar's `selectionchange` handler, `update` and touch settle timer check that condition through `elsewhere` and keep the bar hidden. `wasElsewhere` records it so the bar returns when those same words are selected again: ProseMirror reads that return as no change and makes no view update.
+    The module's comment describes the refusal.
 
 17. Comments on a read-only document.
     `src/lib.ts`'s `readOnly` option and `setReadOnly` give way to the `access` option and `setAccess` (`'edit' | 'comment' | 'read'`), which make the view editable for `'edit'` alone and hand the mode to the bar's own `setAccess`.
@@ -57,7 +60,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 21. Asks whose content breaks the ask's rule.
     `src/lib.ts` installs no `typedBlockRemarkPlugin`: its typed-block step is `remarkLiveTypedBlocks` from `./read-only-directives`, the `'live'` mode of the parse list's typed-block step (59), after the mark plugins.
-    `src/lib.ts` calls `relaxAskContentCheck(schema)` from `./ask-content` before it binds the shared document, and installs `./ask-content-plugin`'s `keepUnselectedAskBlocks` (`.use(keepUnselectedAskBlocks)`) and its `brokenAskInputGuards` through the view's direct props, composed as kinds 65 and 66 describe.
+    `src/lib.ts` calls `relaxAskContentCheck(schema)` from `./ask-content` before it binds the shared document, and installs `./ask-content-plugin`'s `keepUnselectedAskBlocks` (`.use(keepUnselectedAskBlocks)`) and its `brokenAskInputGuards` through the view's direct props, composed as kinds 65, 66 and 84 describe.
     `src/lib-headless.ts` builds its schema through `createProofSchema` (`./proof-schema.ts`), which calls `relaxAskContentCheck` after building the schema, and `src/lib-headless.ts`'s `parseMarkdown` and `readOnly` comments name the live editor's step.
     `src/lib-remark-directive-plugin.ts` drops `typedBlockRemarkPlugin`.
     `src/typed-block-commands.ts`'s `retype` and `canRetype` take the body through `retypedBody`, which requires the typed node's content to match it, so a block is never retyped into an ask it cannot be.
@@ -192,7 +195,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 63. What Dispatch's editor widget module and its node views take from the editing entry (`.`), so that the web app imports no editor library itself.
     `src/lib.ts` re-exports `DOMSerializer` and `ProseMirrorNode` from `./display`, `TextSelection` from `@milkdown/kit/prose/state`, `EditorView`, `NodeView`, `NodeViewConstructor` and `ViewMutationRecord` from `@milkdown/kit/prose/view`, and Yjs's `Doc` as `YDoc`.
-    It re-exports legion's own `createProofDoc` from `./proof-doc`, `holdEditsToBlock` from `./block-edit-hold`, and `AnchoredBlockView`, `askBlockEditingPlugin`, `editingAskBlockPos`, `portalSlot`, `readingsInOpenAsks`, `readingsInOpenAsksPlugin`, `SlottedBlockView`, `AnchoredBlock`, `AnchoredBlockHost` and `AskStateOf` from `./typed-block-views`.
+    It re-exports legion's own `createProofDoc` from `./proof-doc`, `holdEditsToBlock` from `./block-edit-hold`, and `AnchoredBlockView`, `AnchoredTableView`, `askBlockEditingPlugin`, `editingAskBlockPos`, `portalSlot`, `readingsInOpenAsks`, `readingsInOpenAsksPlugin`, `SlottedBlockView`, `AnchoredBlock`, `AnchoredBlockHost` and `AskStateOf` from `./typed-block-views`.
 
 64. `src/directive-factories.ts`'s `valueUnquoted` stands between a `jscpd:ignore-start` mark, whose line says why, and a `jscpd:ignore-end` mark: micromark repeats `shortcut`'s code there, and the clone gate (`bun run check:clones` in `packages/dispatch`) reads a repeat of 50 tokens and 5 lines as a new copy unless it is marked.
 
@@ -202,7 +205,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     The direct `handleKeyDown` asks `menuKeyDown` before the ask guard; an Undo or Redo key goes before both, through the wrapper that 66 names.
     The handle adds `setInsertHost`, `resolvePendingPicture` (using the editor's `parserCtx`), `removePendingPicture` and `insertPendingPicture`.
     `src/lib.ts` re-exports `EditorInsertHost`, `FileInsertion`, `PendingPicture` and `RetryPlace`.
-    `src/lib.css` positions and styles the editor menu, its gutter buttons and the link address box (`.proof-link-box`).
+    `src/lib.css` positions and styles the editor menu, its gutter buttons and the link address box (`.proof-link-box`), with muted refused menu items and no refused hover highlight.
     `src/block-schema.ts` exports `elementVersions`, which `./link-box` reads to find whether the editor may create the link mark.
 
 66. Shared Undo in `src/lib.ts`, through `./shared-undo`.
@@ -282,6 +285,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `tests/issue-scalar.test.ts` covers command, paste, roundtrip and creation boundaries.
 
 79. `src/lib.ts` installs `cellLineWidthsPlugin` from `./cell-line-widths-plugin`, with a comment naming `./cell-line-widths.ts`: a hidden box at the end of each table cell holds the cell's one-line width for the host's table rules, written into the box's own DOM, so no transaction redraws the view.
+    A framed header keeps that box inside its authored text slot (`data-markdown-table-header-text`); `./cell-line-widths` reads only the blocks in that slot, never the host's controls or resize slot.
 
 80. A table cell whose column aligns nowhere holds `"none"`.
     `src/lib.ts` installs `liveTableCellSchemas` from `./table-cell-alignment` right after `sublistOnMarkerLineSchema`, with a comment saying why: they replace the block-id plugins' `table_cell` and `table_header` with schemas whose Markdown parser stores `"none"` for a `---` column, where the preset's stores `null`.
@@ -335,6 +339,14 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 90. A load that no Undo takes back.
     `src/lib.ts`'s `setMarkdown` and `setDocumentJSON` put their document in place through `loadDocument` from `./document-load`, legion's own, which empties both undo histories and keeps the load out of them, in place of dispatching the load themselves.
     `setMarkdown` takes `options` (`DocumentLoadOptions`, imported from the same module), whose `undoable` makes the load an undo step for a text the person chose, and the handle's doc comments on both say so.
+
+85. Markdown table frames (`./table-frame-view`).
+    `src/lib.ts`'s `tableFrame` option (`CreateProofEditorOptions.tableFrame`, typed `TableFrameOptions`) installs `tableFramePlugin(opts.tableFrame)` right after `mermaidCodeBlockPlugin` when given, and `src/lib.ts` re-exports `tableFrameNodeViews` and the types `EditorTableFrame`, `TableFrameHeaderSlot`, `TableFrameNodeViews` and `TableFrameOptions`.
+    `setMarkdown` and `setDocumentJSON` tag their whole-document replacement transactions with `asHostLoad`, and `applyRemoteMarks` runs `applyRemoteMarksMutation` inside `dispatchingHostLoads`, so the frozen-table transaction filter passes host loads and server mark projections.
+    `markOffsets` checks once whether the editor holds a frozen table (`FROZEN_FRAME`) and, while it does, reads each mark span's fold anchor (`foldAnchor`) through `shownTop`, so a span in a hidden body row of a frozen table takes the top of its table's frame, unless a fold hides that frame too, and returns to its own top once neither hides it.
+    The handle's new `selectionIsElsewhere` answers that module's `selectionIsElsewhere`: whether the page's selection has an end in a frozen table's copied rows or bar, where the editor reads none of it.
+    The handle's `commentOnSelection` answers false while it does, and its comment says so.
+    With shared Undo (66), the direct `handleDOMEvents.keydown` and `handleDOMEvents.beforeinput` ask that module's `consumesSharedUndo` before `withSharedUndoKeys`' own handlers, so an undo or a redo while a table is frozen reaches no Yjs undo manager.
 
 ## The two micromark copies
 

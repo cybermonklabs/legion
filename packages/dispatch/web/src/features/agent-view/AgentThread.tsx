@@ -190,6 +190,21 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
   );
 };
 
+/** The session whose transcript this is, which keys the tables of its turns (`usePartTableKey`). */
+const AgentSession = createContext("");
+
+/** The key of the tables of the turn's part being drawn (`MarkdownBody`'s `tableKey`): the
+ *  session, the turn (`useTurnKey`) and the part's place in it, so a table keeps its view while
+ *  the turn streams and each frame paints it again. A turn is no record, so it has no `source`
+ *  to key them by. */
+function usePartTableKey(): string {
+  const session = useContext(AgentSession);
+  const turn = useTurnKey();
+  const { query } = useAui().part;
+  const part = query !== null && "index" in query ? query.index : 0;
+  return `agent:${session}:${turn}:${part}`;
+}
+
 /** A text part of a turn the session wrote, rendered as Markdown - re-parsed as the streamed
  *  text grows, so a heading or a list formats the moment its syntax closes; until then the
  *  partial syntax reads as the literal characters, at the surrounding text's size. A single
@@ -217,6 +232,7 @@ const MarkdownText: TextMessagePartComponent = ({ text }) => {
       resolveReferences={!running}
       softBreaks="line"
       surface="agent-turn-text"
+      tableKey={usePartTableKey()}
       wholeText
     />
   );
@@ -248,6 +264,7 @@ const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
   const wordsId = useId();
   const draft = useFrameCoalesced(text);
   const markdown = running ? draft : text;
+  const tableKey = usePartTableKey();
   return (
     <div className="my-1" data-testid="agent-reasoning">
       <DisclosureToggle
@@ -271,6 +288,7 @@ const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
             resolveReferences={!running}
             softBreaks="line"
             surface="agent-turn-reasoning"
+            tableKey={tableKey}
             wholeText
           />
         ) : null}
@@ -1374,13 +1392,15 @@ export function AgentThread({
                   {empty}
                 </p>
               </ThreadPrimitive.Empty>
-              <SendControls.Provider value={sends}>
-                <SendAgainContext.Provider
-                  value={sendAgain === undefined ? null : { ...sendAgain, held }}
-                >
-                  <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
-                </SendAgainContext.Provider>
-              </SendControls.Provider>
+              <AgentSession.Provider value={sessionId}>
+                <SendControls.Provider value={sends}>
+                  <SendAgainContext.Provider
+                    value={sendAgain === undefined ? null : { ...sendAgain, held }}
+                  >
+                    <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
+                  </SendAgainContext.Provider>
+                </SendControls.Provider>
+              </AgentSession.Provider>
             </div>
           </ThreadPrimitive.Viewport>
           {follow.atEnd ? null : (

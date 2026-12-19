@@ -203,12 +203,14 @@ test("useOutOfTabOrder with out=false names overflowing scrollers without moving
 test("RowText keeps a focused row's scrollers as named Tab stops and takes an unfocused row's out of the tab order", async () => {
   const sheet = wordsScrollSheet();
   document.head.append(sheet);
-  const restore = overflowing("[data-node-words] pre, [data-node-words] table");
+  const restore = overflowing(
+    "[data-node-words] pre, [data-node-words] [data-markdown-table-scroll]"
+  );
   const markdown = "```sh\nlong command\n```\n\n| a | b |\n| - | - |\n| 1 | 2 |\n";
   const tree = displayTree(markdown);
   const view = render(
     wrap(
-      <div data-node-words="">
+      <div data-node-row="" data-node-words="">
         <RowText focused={false} markdown={markdown} tabStops={false} tree={tree} />
       </div>
     )
@@ -219,7 +221,7 @@ test("RowText keeps a focused row's scrollers as named Tab stops and takes an un
     });
     await codeHighlightsSettled(view.container);
     const pre = view.container.querySelector("[data-node-words] pre");
-    const table = view.container.querySelector("[data-node-words] table");
+    const table = view.container.querySelector("[data-node-words] [data-markdown-table-scroll]");
     // Unfocused outline row: useOutOfTabOrder takes both out of tab order and leaves both unnamed;
     // MarkdownBody must not override that with a name or role.
     expect(readScroller(pre)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
@@ -228,7 +230,7 @@ test("RowText keeps a focused row's scrollers as named Tab stops and takes an un
     // Focused outline row: useOutOfTabOrder keeps and names both with data-kept-scroller.
     view.rerender(
       wrap(
-        <div data-node-words="">
+        <div data-node-row="" data-node-words="">
           <RowText focused markdown={markdown} tabStops={false} tree={tree} />
         </div>
       )
@@ -242,14 +244,14 @@ test("RowText keeps a focused row's scrollers as named Tab stops and takes an un
     expect(readScroller(table)).toEqual({
       kept: true,
       label: SCROLLER_LABELS.table,
-      role: null,
+      role: "region",
       tabIndex: "0",
     });
 
     // Losing focus restores unnamed + tabindex="-1".
     view.rerender(
       wrap(
-        <div data-node-words="">
+        <div data-node-row="" data-node-words="">
           <RowText focused={false} markdown={markdown} tabStops={false} tree={tree} />
         </div>
       )
@@ -279,7 +281,7 @@ function ManagedBody({
   const box = useRef<HTMLDivElement>(null);
   useOutOfTabOrder(box, true, { rowFocus });
   return (
-    <div data-node-words="" ref={box}>
+    <div data-node-row="" data-node-words="" ref={box}>
       <MarkdownBody
         taskComments={WHOLE_TEXT}
         markdown={markdown}
@@ -293,7 +295,9 @@ function ManagedBody({
 test("a MarkdownBody that names its own scrollers yields them to the useOutOfTabOrder around it, whether its row holds the focus or not", async () => {
   const sheet = wordsScrollSheet();
   document.head.append(sheet);
-  const restore = overflowing("[data-node-words] pre, [data-node-words] table");
+  const restore = overflowing(
+    "[data-node-words] pre, [data-node-words] [data-markdown-table-scroll]"
+  );
   const markdown = "```sh\nlong command\n```\n\n| a | b |\n| - | - |\n| 1 | 2 |\n";
   const tree = displayTree(markdown);
   const draw = (rowFocus: RowFocus): ReactNode =>
@@ -308,7 +312,7 @@ test("a MarkdownBody that names its own scrollers yields them to the useOutOfTab
     // would show here.
     await codeHighlightsSettled(view.container);
     const pre = view.container.querySelector("[data-node-words] pre");
-    const table = view.container.querySelector("[data-node-words] table");
+    const table = view.container.querySelector("[data-node-words] [data-markdown-table-scroll]");
     expect(readScroller(pre)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
     expect(readScroller(table)).toEqual({ kept: false, label: null, role: null, tabIndex: "-1" });
 
@@ -323,7 +327,7 @@ test("a MarkdownBody that names its own scrollers yields them to the useOutOfTab
     expect(readScroller(table)).toEqual({
       kept: true,
       label: SCROLLER_LABELS.table,
-      role: null,
+      role: "region",
       tabIndex: "0",
     });
 
@@ -415,12 +419,14 @@ function isParked(element: Element | null): boolean {
 test("a scroller held out for a row that does not hold the focus is marked parked, until the row holds the focus or the watcher ends", async () => {
   const sheet = wordsScrollSheet();
   document.head.append(sheet);
-  const restore = overflowing("[data-node-words] pre, [data-node-words] table");
+  const restore = overflowing(
+    "[data-node-words] pre, [data-node-words] [data-markdown-table-scroll]"
+  );
   const markdown = "```sh\nlong command\n```\n\n| a | b |\n| - | - |\n| 1 | 2 |\n";
   const tree = displayTree(markdown);
   const draw = (focused: boolean, tabStops = false): ReactNode =>
     wrap(
-      <div data-node-words="">
+      <div data-node-row="" data-node-words="">
         <RowText focused={focused} markdown={markdown} tabStops={tabStops} tree={tree} />
       </div>
     );
@@ -431,7 +437,7 @@ test("a scroller held out for a row that does not hold the focus is marked parke
     });
     await codeHighlightsSettled(view.container);
     const pre = view.container.querySelector("[data-node-words] pre");
-    const table = view.container.querySelector("[data-node-words] table");
+    const table = view.container.querySelector("[data-node-words] [data-markdown-table-scroll]");
     const parked = () => [isParked(pre), isParked(table)];
     expect(parked(), "a row that holds no focus does not park its scrollers").toEqual([true, true]);
     expect(readScroller(pre).tabIndex).toBe("-1");

@@ -15,6 +15,7 @@ import { KEPT_SCROLLER, overflows } from "../../components/scroll-box-names";
 import { STAGED_DOCUMENT_LABEL } from "../../components/scroller-labels";
 import { HOST_WRITES_ATTRIBUTE } from "../conversation/textarea-edit";
 import type { EditorHandle } from "../doc/editor";
+import type { EditorRowTables } from "../doc/editor-table-frames";
 import { type DocumentToolbar, ProofDocument } from "../doc/ProofDocument";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { useReportAdmission } from "./document-admission";
@@ -76,6 +77,7 @@ export function StagedDocument({
   onEditorHandle,
   onToolbarChange,
   onVersionChange,
+  rowTables,
   showDiff,
 }: {
   artifact: Artifact;
@@ -88,6 +90,10 @@ export function StagedDocument({
   onEditorHandle?: (handle: EditorHandle | undefined) => void;
   onToolbarChange: (toolbar: DocumentToolbar | undefined) => void;
   onVersionChange: (version: number | null) => void;
+  /** The block and table-view key of the row holding the editor, taken from the node the row
+   *  draws (`useNodeEditing.ts`): each table inside it keeps the view the row's words keep it
+   *  under. */
+  rowTables?: EditorRowTables;
   showDiff: boolean;
 }): ReactNode {
   const user = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
@@ -147,6 +153,7 @@ export function StagedDocument({
             onToolbarChange={onToolbarChange}
             onVersionChange={onVersionChange}
             owner={{ key: issueKey, kind: "issue" }}
+            rowTables={rowTables}
             showDiff={showDiff}
             undo={ROW_EDITOR_UNDO}
             user={user.data}

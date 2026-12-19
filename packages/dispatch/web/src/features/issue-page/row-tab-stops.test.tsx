@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-marks";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
@@ -9,6 +10,7 @@ import { installIntersectionObserver } from "../../__tests__/intersection-observ
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import type { RowFocus } from "../../components/scroll-box-names";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
+import { TABLE_SCROLL_LABEL } from "../../components/table-scroll-label";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { CutWords } from "./CutWords";
@@ -375,7 +377,9 @@ async function drawWideBlocks(tabStops: boolean) {
   try {
     const blocks = () => {
       const pre = view.container.querySelector<HTMLElement>("[data-node-words] pre");
-      const table = view.container.querySelector<HTMLElement>("[data-node-words] table");
+      const table = view.container.querySelector<HTMLElement>(
+        `[data-node-words] [${TABLE_FRAME_MARKS.scroll}]`
+      );
       if (pre === null || table === null) throw new Error("the words draw no code block or table");
       return [pre, table];
     };
@@ -488,6 +492,50 @@ test("useOutOfTabOrder with a held row focus keeps a code block and a table's wr
   } finally {
     view.unmount();
     restore();
+  }
+});
+
+function FramedTableScroller({ rowFocus }: { readonly rowFocus: RowFocus }): ReactNode {
+  const box = useRef<HTMLDivElement>(null);
+  useOutOfTabOrder(box, true, { rowFocus });
+  return (
+    <div ref={box}>
+      <div data-markdown-table-frame="">
+        <div {...{ [TABLE_FRAME_MARKS.scroll]: "" }}>
+          <table>
+            <tbody>
+              <tr>
+                <td>value1</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+test("useOutOfTabOrder with a held row focus keeps a table frame's scroll box in the tab order, named as a table", () => {
+  const sheet = document.createElement("style");
+  sheet.textContent = `[${TABLE_FRAME_MARKS.scroll}] { overflow-x: auto; }`;
+  document.head.append(sheet);
+  const selector = `[${TABLE_FRAME_MARKS.scroll}]`;
+  const restore = overflowing(selector);
+  const view = draw(<FramedTableScroller rowFocus="held" />);
+  try {
+    expect(keptState(view.container, [selector])).toEqual([
+      { label: TABLE_SCROLL_LABEL, role: "region", tabIndex: "0" },
+    ]);
+    expect(view.container.querySelector(selector)).toHaveAttribute("data-kept-scroller", "");
+    view.redraw(<FramedTableScroller rowFocus="elsewhere" />);
+    expect(keptState(view.container, [selector])).toEqual([
+      { label: null, role: null, tabIndex: "-1" },
+    ]);
+    expect(view.container.querySelector(selector)).not.toHaveAttribute("data-kept-scroller");
+  } finally {
+    view.unmount();
+    restore();
+    sheet.remove();
   }
 });
 

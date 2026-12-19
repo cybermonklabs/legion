@@ -3,6 +3,7 @@ import {
   type Column,
   type ColumnDef,
   type ColumnFiltersState,
+  createTable,
   type ExpandedState,
   type FilterFn,
   flexRender,
@@ -28,7 +29,7 @@ import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import { Fragment, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { putTheBoxAt } from "../features/doc/readers-place";
 import { ViewportAnchor } from "../features/shell/ViewportAnchor";
-import { tableResizeActive, tableResizeHover, textMutedOnCanvas } from "../theme/classes";
+import { textMutedOnCanvas } from "../theme/classes";
 import {
   borderDefault,
   surfaceBg,
@@ -41,14 +42,18 @@ import { ColumnFilter } from "./ColumnFilter";
 import { CONTROL, type ControlSize } from "./control-names";
 import { ARM_ON_PRESS, focusableIn, inSightNow, landNearest, useFocusPlace } from "./focus-place";
 import { Pager, type PagerOptions } from "./Pager";
+import { TableResizeEdge } from "./TableHeaderControls";
 import { TruncatedText } from "./TruncatedText";
 import { type FocusRow, type RowKeymap, useRowKeymap } from "./table-keys";
 import { reorder, type TableLayoutModel } from "./table-layout";
 
 /** TanStack's own renderer for a header or a cell, re-exported: the core is the one place the
  *  table library is imported as a value, and a page that draws its own rows needs this to turn
- *  a column's definition into what the row shows. */
-export { flexRender };
+ *  a column's definition into what the row shows. The factory of a headless table and the row
+ *  models a Markdown table's lazy model builds (`markdown-table-model.ts`) are re-exported from
+ *  this same seam; the first load holds each already, for `useReactTable` and the row models
+ *  every table here takes. */
+export { createTable, flexRender, getCoreRowModel, getFilteredRowModel, getSortedRowModel };
 
 /** The extra rows drawn past each edge of a virtual window, here and in the Dismissed Inbox. */
 export const WINDOW_OVERSCAN = 12;
@@ -614,12 +619,11 @@ function TableHeaderCell<TData>({
           : null}
       </span>
       {column.getCanResize() ? (
-        <span
-          aria-hidden
-          className={`absolute top-0 right-0 h-full w-1.5 cursor-col-resize touch-none select-none ${column.getIsResizing() ? tableResizeActive : tableResizeHover}`}
+        <TableResizeEdge
           onDoubleClick={() => column.resetSize()}
           onMouseDown={header.getResizeHandler()}
           onTouchStart={header.getResizeHandler()}
+          resizing={column.getIsResizing()}
         />
       ) : null}
     </th>

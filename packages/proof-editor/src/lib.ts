@@ -211,6 +211,15 @@ import {
   withNullAlignmentsAsNone,
 } from "./table-cell-alignment";
 import { proofTableEditingPlugin } from "./table-editing";
+import {
+  consumesSharedUndo,
+  dispatchingHostLoads,
+  FROZEN_FRAME,
+  selectionIsElsewhere,
+  shownTop,
+  type TableFrameOptions,
+  tableFramePlugin,
+} from "./table-frame-view";
 import { tableMenuPlugin } from "./table-menu";
 import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
 import { taskFormCommentPlugin } from "./task-form-comment-plugin";
@@ -285,6 +294,13 @@ export type {
   ReferencePickerCaret,
 } from "./reference-picker";
 export type { ScrollerLabels } from "./scroller-names";
+export {
+  type EditorTableFrame,
+  type TableFrameHeaderSlot,
+  type TableFrameNodeViews,
+  type TableFrameOptions,
+  tableFrameNodeViews,
+} from "./table-frame-view";
 export type {
   TypedBlockAttributes,
   TypedBlockAttributeValue,
@@ -297,6 +313,7 @@ export {
   type AnchoredBlock,
   type AnchoredBlockHost,
   AnchoredBlockView,
+  AnchoredTableView,
   type AskStateOf,
   askBlockEditingPlugin,
   editingAskBlockPos,
@@ -420,6 +437,11 @@ export interface CreateProofEditorOptions {
    *  mark the editor wrote: for a host whose text takes no comment, suggestion or ask - a field
    *  it saves as markdown. */
   proofMarks?: boolean;
+  /** The host's Markdown table frames: when given, the editor draws each GFM table in the
+   *  frame's DOM, reports mounted tables through `onTablesChange`, and refuses local edits to
+   *  tables the host freezes (`./table-frame-view.ts`). Without it, tables keep ProseMirror's
+   *  default view. */
+  tableFrame?: TableFrameOptions;
   /** Accessible names the host gives overflowing scroll boxes the editor draws (a wide table, a
    *  wide Mermaid preview, or a wide code block). Without one, the editor leaves them unnamed. */
   scrollerLabels?: ScrollerLabels;
@@ -484,9 +506,14 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   ): RemarkOutcome;
   /** Starts a comment on the current selection exactly as the selection bar's Comment button
    *  does, `onMarkAction` included, and answers whether it did: false for an empty selection,
-   *  while the document is read-only and takes no comments, where the bar offers no Comment, and
-   *  in an editor built with `proofMarks: false`, which has no bar. */
+   *  while the document is read-only and takes no comments, where the bar offers no Comment, in
+   *  an editor built with `proofMarks: false`, which has no bar, and while the page's selection
+   *  stands elsewhere (`selectionIsElsewhere`). */
   commentOnSelection(): boolean;
+  /** Whether the page's selection has an end in a frozen table's copied rows or its bar
+   *  (`./table-frame-view.ts`), where the editor reads none of it: the editor's own selection is
+   *  then not the one the reader sees, and a command on it does nothing. */
+  selectionIsElsewhere(): boolean;
   /** Defines the current selection exactly as the selection bar's Define button does, `onDefine`
    *  included, and answers whether it did: false for a selection that holds no text, for an
    *  editor given no `onDefine`, and in an editor built with `proofMarks: false`, which has no
@@ -928,6 +955,7 @@ async function theConstruction(
     // while a selection covers it in an editable view
     .use(taskFormCommentPlugin)
     .use(mermaidCodeBlockPlugin(opts.drawMermaid, opts.scrollerLabels))
+    .use(opts.tableFrame ? tableFramePlugin(opts.tableFrame) : [])
     .use(codeHighlightingPlugin(opts.highlightCode))
     .use(copySelectionPlugin)
     .use(scrollerNamesPlugin(opts.scrollerLabels))
@@ -1004,15 +1032,30 @@ async function theConstruction(
 
   // No input throws in an off-rule ask (./ask-content-plugin.ts), the menus take their keys before
   // the ask guard (./editor-menu.ts), and an Undo or Redo key, shared or local, goes before both
-  // (./shared-undo.ts).
+  // (./shared-undo.ts). A frozen table consumes an undo or a redo before the shared Undo, which
+  // writes Yjs where no transaction filter reads it (./table-frame-view.ts).
+  const inputProps = (sharedUndo ? withSharedUndoKeys : withLocalUndoKeys)({
+    ...brokenAskInputGuards,
+    handleKeyDown(view, event) {
+      if (menuKeyDown(view, event)) return true;
+      return brokenAskInputGuards.handleKeyDown?.(view, event) ?? false;
+    },
+  });
+  const undoHandlers = inputProps.handleDOMEvents;
   view.setProps(
-    (sharedUndo ? withSharedUndoKeys : withLocalUndoKeys)({
-      ...brokenAskInputGuards,
-      handleKeyDown(view, event) {
-        if (menuKeyDown(view, event)) return true;
-        return brokenAskInputGuards.handleKeyDown?.(view, event) ?? false;
-      },
-    })
+    sharedUndo
+      ? {
+          ...inputProps,
+          handleDOMEvents: {
+            ...undoHandlers,
+            keydown: (view, event) =>
+              consumesSharedUndo(view, event) || (undoHandlers?.keydown?.(view, event) ?? false),
+            beforeinput: (view, event) =>
+              consumesSharedUndo(view, event) ||
+              (undoHandlers?.beforeinput?.(view, event) ?? false),
+          },
+        }
+      : inputProps
   );
   let currentAccess: ProofEditorAccess = opts.access ?? "edit";
   const applyAccess = (access: ProofEditorAccess) => {
@@ -1105,7 +1148,9 @@ async function theConstruction(
       const parsed = withoutLeafMarks(withoutRefusedMarks(importParser(markdown)));
       if (opts.blockSchema && currentAccess === "edit")
         assertCreatable(opts.blockSchema, parsed.content);
-      loadDocument(editor.ctx, view, parsed.content, options);
+      // A load (./document-load.ts), and the host's, which a frozen table's filter passes
+      // (./table-frame-view.ts).
+      dispatchingHostLoads(view, () => loadDocument(editor.ctx, view, parsed.content, options));
     },
     setDocumentJSON(tree: DocumentJSON): void {
       // No parser runs: the tree is a document already, and this only rebuilds it against this
@@ -1118,15 +1163,22 @@ async function theConstruction(
       const document = withNullAlignmentsAsNone(
         withoutLeafMarks(withoutRefusedMarks(documentFromJSON(editor.ctx.get(schemaCtx), tree)))
       );
-      loadDocument(editor.ctx, view, document.content);
+      // A load too, and the host's, which a frozen table's filter passes (./table-frame-view.ts).
+      dispatchingHostLoads(view, () => loadDocument(editor.ctx, view, document.content));
     },
     markOffsets(): Map<string, number> {
       const offsets = new Map<string, number>();
       const rootTop = root.getBoundingClientRect().top;
+      const frozen = view.dom.querySelector(FROZEN_FRAME) !== null;
       for (const span of view.dom.querySelectorAll<HTMLElement>("[data-id]")) {
         const id = span.dataset.id;
-        if (id && !offsets.has(id))
-          offsets.set(id, foldAnchor(span).getBoundingClientRect().top - rootTop);
+        if (id && !offsets.has(id)) {
+          const anchor = foldAnchor(span) as HTMLElement;
+          offsets.set(
+            id,
+            (frozen ? shownTop(anchor) : anchor.getBoundingClientRect().top) - rootTop
+          );
+        }
       }
       return offsets;
     },
@@ -1139,7 +1191,7 @@ async function theConstruction(
       options?: { hydrateAnchors?: boolean }
     ): void {
       if (view.isDestroyed) return;
-      applyRemoteMarksMutation(view, metadata, options);
+      dispatchingHostLoads(view, () => applyRemoteMarksMutation(view, metadata, options));
     },
     removeMark(markId: string): void {
       if (view.isDestroyed) return;
@@ -1161,8 +1213,11 @@ async function theConstruction(
       return remarkRecordMark(view, markId, kind, opts.user.name, quote, placement);
     },
     commentOnSelection(): boolean {
-      if (view.isDestroyed) return false;
+      if (view.isDestroyed || selectionIsElsewhere(view)) return false;
       return commentOnSelection(view);
+    },
+    selectionIsElsewhere(): boolean {
+      return !view.isDestroyed && selectionIsElsewhere(view);
     },
     defineSelection(): boolean {
       if (view.isDestroyed) return false;

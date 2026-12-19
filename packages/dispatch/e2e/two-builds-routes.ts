@@ -54,6 +54,10 @@ export const lazyPieces = {
   "issue-map":
     "the map of an issue tree, visible inside #issue-children-panel once its read has answered " +
     "(features/issue/ChildrenTab.tsx)",
+  "markdown-table-model":
+    "the part of a Markdown table's frame that builds its model, with the table library " +
+    "(components/markdown-table-model-parts.tsx), which a frame loads as it mounts its controls " +
+    "(components/MarkdownTableFrame.tsx)",
   "markdown-worker":
     "the Markdown parse worker (features/refs/markdown-parse.worker.ts), which a body longer " +
     "than markdownWorkerThreshold is parsed in rather than on the page's own thread " +

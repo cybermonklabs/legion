@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Markdown tables in Dispatch documents and posts now support column resizing, sorting, search and filters.
+  Wide tables scroll in their own frames, and view controls leave stored text unchanged.
+  Natural column sizing also applies to sorted and filtered editor rows.
+  The Edit table control follows the visible header while rows are sorted or filtered and returns to the caret's row after Clear, even with its menu closed.
+  It stays beside the row when the table bar wraps.
+time: 2026-12-05T23:05:26Z
+custom:
+  Issue: pr7141

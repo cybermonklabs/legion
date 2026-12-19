@@ -42,6 +42,10 @@
  * On a view only read, a press inside the words Define stands over is taken
  * as a press on words, so it places a caret or starts a selection rather than
  * clearing or dragging those words (`pressOnDefinedWords`).
+ *
+ * While the page's selection has an end in a frozen table's copied rows or its
+ * bar (`selectionIsElsewhere`), the editor's own selection stays over words
+ * that no longer show as selected: the bar hides, and its actions do nothing.
  */
 
 import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
@@ -55,6 +59,7 @@ import { createAskMark, removeAskMark } from "./dispatch-marks";
 import { createFrameRead } from "./frame-read";
 import { coordsOutsideFolds } from "./outliner-folds";
 import { placementOf } from "./record-mark-retype";
+import { selectionIsElsewhere } from "./table-frame-view";
 
 const actionBarKey = new PluginKey("dispatch-action-bar");
 const MARGIN = 12;
@@ -191,6 +196,10 @@ class ActionBarController {
   private selectionSettleTimer: ReturnType<typeof setTimeout> | null = null;
   /** The buttons only an editable view offers. */
   private readonly editButtons: HTMLButtonElement[] = [];
+  /** Whether the bar was last hidden for a page selection away from the editor's own
+   *  (`elsewhere`): ProseMirror reads its return to the words the editor kept as no change, and
+   *  draws no update for it, so that return draws the bar again. */
+  private wasElsewhere = false;
   /** Comment, which a view only read takes no press of. */
   private commentButton: HTMLButtonElement | undefined;
   /** The selection the reader last pressed Define on, over which the bar stays hidden: the host's
@@ -209,9 +218,16 @@ class ActionBarController {
   });
 
   private readonly handleSelectionChange = () => {
+    if (this.elsewhere()) {
+      this.hideBar();
+      return;
+    }
+    const returned = this.wasElsewhere;
+    this.wasElsewhere = false;
     const range = getSelectionRange(this.view);
     if (!this.isTouchSelection()) {
       if (range) this.lastRange = range;
+      if (returned) this.update(this.view);
       return;
     }
 
@@ -323,12 +339,11 @@ class ActionBarController {
     if (this.commentButton) this.commentButton.hidden = access === "read";
     const range = getSelectionRange(view);
     if (!sameRange(range, this.definedRange)) this.definedRange = null;
-    // A read-only view offers Comment where it takes comments and Define where the host offers
-    // it, each only where the selection holds text, and nothing elsewhere.
     if (
       !range ||
       this.definedRange ||
       this.lostFocus() ||
+      this.elsewhere() ||
       !offersActions(view, range, this.defines)
     ) {
       this.lastRange = range;
@@ -369,6 +384,15 @@ class ActionBarController {
     return this.editorLostFocus && this.view.editable;
   }
 
+  /** Whether the page's selection has an end in a frozen table's copied rows or its bar
+   *  (`selectionIsElsewhere`), where the editor's own selection stays over words that no longer
+   *  show as selected, so the bar offers nothing for them. */
+  private elsewhere(): boolean {
+    if (!selectionIsElsewhere(this.view)) return false;
+    this.wasElsewhere = true;
+    return true;
+  }
+
   private scheduleTouchBar(): void {
     this.clearSelectionSettleTimer();
     if (this.pointerDown || !this.lastRange || this.lostFocus()) return;
@@ -381,6 +405,7 @@ class ActionBarController {
         if (
           this.pointerDown ||
           this.lostFocus() ||
+          this.elsewhere() ||
           this.definedRange ||
           !this.isTouchSelection() ||
           !isRangeValid(this.view, this.lastRange) ||
@@ -410,13 +435,14 @@ class ActionBarController {
   }
 
   /** The one path from a selection to an action, for the bar's buttons, `commentOnSelection` and
-   *  `defineSelection`. It acts on nothing and answers false for an empty or stale range, or for a
-   *  kind the view does not offer: Define where the host offers none or the range holds no text;
-   *  on a read-only view, Suggest and Ask, and Comment too unless the view takes comments there
-   *  and the range holds text to quote, where it writes no mark and reports a `quote-comment`
-   *  instead. */
+   *  `defineSelection`. It acts on nothing and answers false for an empty or stale range, while
+   *  the page's selection stands in a frozen table's copied rows or its bar
+   *  (`selectionIsElsewhere`), or for a kind the view does not offer: Define where the host offers
+   *  none or the range holds no text; on a read-only view, Suggest and Ask, and Comment too unless
+   *  the view takes comments there and the range holds text to quote, where it writes no mark and
+   *  reports a `quote-comment` instead. */
   act(kind: BarActionKind, range: MarkRange | null): boolean {
-    if (!isRangeValid(this.view, range)) return false;
+    if (!isRangeValid(this.view, range) || selectionIsElsewhere(this.view)) return false;
     if (kind === "define") {
       const onDefine = this.options.onDefine;
       if (!onDefine || !holdsText(this.view, range)) return false;

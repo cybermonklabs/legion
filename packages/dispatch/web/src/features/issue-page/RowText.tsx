@@ -14,7 +14,7 @@ import type { DisplayTree } from "../../api/types";
 import { KEPT_SCROLLER, observeScrollers, type RowFocus } from "../../components/scroll-box-names";
 import { useAgentText } from "../refs/AgentName";
 import { registerCopiedReferences } from "../refs/copy-references";
-import { MarkdownBody } from "../refs/MarkdownBody";
+import { MarkdownBody, sourceTableKey } from "../refs/MarkdownBody";
 import { TextAskCard } from "../refs/markdown-cards";
 import { useLoadedEngine } from "../refs/parsed-references";
 import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
@@ -37,6 +37,7 @@ import {
   rowReferenceNames,
   rowReferences,
   rowReferenceWords,
+  textNodesUnder,
 } from "./row-references";
 import { titleReading } from "./statement-rules";
 
@@ -96,6 +97,7 @@ export function RowText({
   focused,
   markdown,
   onRedrawn,
+  row,
   source,
   tabStops = false,
   tree,
@@ -112,6 +114,10 @@ export function RowText({
    *  takes the name that came to it - so the row measures its cut again, as it does for words of
    *  another value (`NodeRow.tsx`'s `useClamp`). */
   onRedrawn?: () => void;
+  /** The row this text is drawn in, among the rows the page draws of its record at once - a
+   *  node's id - which keys its tables' views apart from theirs (`rowTableKey`): the rows of one
+   *  document share it as their `source`. */
+  row?: string;
   /** The record the text is (`MarkdownBody`'s `source`). */
   source?: TextSource;
   /** Whether the controls inside the text keep their place in the tab order: false in the
@@ -121,6 +127,7 @@ export function RowText({
    *  text, markup, and links than the `markdown` fallback. */
   tree?: DisplayTree;
 }): ReactNode {
+  const tableKey = row === undefined ? undefined : rowTableKey(row, source);
   const { engine, failed } = useLoadedEngine();
   const parsed = useMemo(() => {
     if (tree !== undefined) return undefined;
@@ -134,11 +141,17 @@ export function RowText({
       markdown={markdown}
       onRedrawn={onRedrawn}
       source={source}
+      tableKey={tableKey}
       tabStops={tabStops}
       taskComments={blockTextScope(tree)}
       tree={reading}
     />
   );
+}
+
+/** A row's renderer and editor share a table view, isolated from other rows of the same source. */
+export function rowTableKey(row: string, source: TextSource | undefined): string {
+  return `${source === undefined ? "row" : sourceTableKey(source)}:${row}`;
 }
 
 /** What a row draws the references of its words by (`useRowNames`): what it names them by, which
@@ -284,17 +297,10 @@ export function withoutDirectiveLines(text: string): string {
  *  that held nothing else is drawn as none. Run again after every paint; it finds nothing to do
  *  twice. */
 function dropDirectiveLines(root: HTMLElement): void {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const texts: Text[] = [];
-  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    if (
-      node instanceof Text &&
-      node.data.includes(":::") &&
-      node.parentElement?.closest("code, pre") == null
-    ) {
-      texts.push(node);
-    }
-  }
+  const texts = textNodesUnder(
+    root,
+    (node) => node.data.includes(":::") && node.parentElement?.closest("code, pre") == null
+  );
   for (const text of texts) {
     const kept = withoutDirectiveLines(text.data);
     if (kept === text.data) continue;
@@ -415,6 +421,7 @@ function DrawnText({
   markdown,
   onRedrawn,
   source,
+  tableKey,
   tabStops,
   taskComments,
   tree,
@@ -423,6 +430,7 @@ function DrawnText({
   markdown: string;
   onRedrawn: (() => void) | undefined;
   source: TextSource | undefined;
+  tableKey: string | undefined;
   tabStops: boolean;
   taskComments: TaskCommentScope;
   tree: DisplayTree;
@@ -492,6 +500,7 @@ function DrawnText({
             referenceText=""
             source={source}
             surface="node-row-words"
+            tableKey={tableKey}
             tree={tree}
           />
         </WordedLinksMarked.Provider>

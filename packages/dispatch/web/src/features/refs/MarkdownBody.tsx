@@ -1,10 +1,11 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { type ReactNode, useCallback, useRef } from "react";
+import { type ReactNode, useCallback, useId, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import { useNamedScrollers } from "../../components/scroll-box-names";
-import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
+import { markdownClassName } from "./markdown-class-name";
+import { loadedTablePart, type MarkdownEngine, type SoftBreaks } from "./markdown-engine";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
 import { nodeCount, type SliceYield } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
@@ -22,8 +23,8 @@ import {
 } from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
 
-/** Draw task checkboxes and unwrap tight list paragraphs, on either paint path; the snippet
- *  pass's test draws its lists through it too (`github-snippets.test.ts`). */
+/** Draw task checkboxes, unwrap tight list paragraphs and frame tables, on either paint path; the
+ *  snippet pass's test draws its lists through it too (`github-snippets.test.ts`). */
 export function finishBlock(element: HTMLElement): void {
   drawTaskCheckboxes(element);
   for (const item of element.querySelectorAll("li[data-spread='false']")) {
@@ -32,6 +33,8 @@ export function finishBlock(element: HTMLElement): void {
       paragraph.replaceWith(...paragraph.childNodes);
     }
   }
+  // Only a paint that drew a table reads the table's code (`loadedTablePart`).
+  if (element.querySelector("table") !== null) loadedTablePart().frameTables(element);
 }
 
 // Chromium reports text paint for a layout container, not every ancestor of the text.
@@ -43,9 +46,14 @@ function markFirstTextBlock(root: HTMLElement, marker: string | null): void {
 }
 
 /** The body whole. A task form's comment draws as nothing: the tree serialized is the one
- *  `drawnTree` answers, which is `parsed` itself where nothing of it is hidden. */
+ *  `drawnTree` answers, which is `parsed` itself where nothing of it is hidden. Each of its tables
+ *  is marked with its node's place (`serializerMarkingTables`); hiding a comment drops no table, so
+ *  the places are `parsed`'s. */
 const paintBlock: PaintMarkdown = (element, parsed, serializer, taskComments, beforeAttach) => {
-  const fragment = serializer.serializeFragment(drawnTree(parsed, taskComments).content);
+  const drawn = drawnTree(parsed, taskComments);
+  const fragment = loadedTablePart()
+    .serializerMarkingTables(serializer, drawn)
+    .serializeFragment(drawn.content);
   beforeAttach?.(fragment);
   element.replaceChildren(fragment);
   finishBlock(element);
@@ -103,7 +111,8 @@ function* appendNode(
 
 /** Builds the same body as `paintBlock` off-page, yielding between serialized pieces, from the
  *  same tree it serializes (`drawnTree`), so a piece serialized apart from its item draws the
- *  task form's paragraph as the whole body does. */
+ *  task form's paragraph as the whole body does: each table marked with its node's place
+ *  (`serializerMarkingTables`) and framed (`finishBlock`) as there. */
 function* buildBlockInSlices(
   parsed: ProseMirrorNode,
   engine: MarkdownEngine,
@@ -111,8 +120,12 @@ function* buildBlockInSlices(
 ): Generator<undefined, HTMLElement> {
   const element = document.createElement("div");
   const drawn = drawnTree(parsed, taskComments);
+  const marking = {
+    ...engine,
+    serializer: loadedTablePart().serializerMarkingTables(engine.serializer, drawn),
+  };
   for (let block = 0; block < drawn.childCount; block += 1) {
-    yield* appendNode(element, drawn.child(block), engine);
+    yield* appendNode(element, drawn.child(block), marking);
   }
   finishBlock(element);
   return element;
@@ -216,6 +229,15 @@ interface MarkdownBodyProps {
    *  draws nothing from it: it names the surface a mount draws, which is how the list's unit
    *  test ties each mount to its row (`surface-lists.test.ts`). */
   surface?: DispatchReadingSurface;
+  /** The key of this body's tables in the page's store of their views
+   *  (`components/markdown-table-state.ts`): the n-th table of the body is `${tableKey}:${n}`,
+   *  so its widths, its sort, its search and its filters stay while the body paints again. By
+   *  default `${source.kind}:${source.id}`, the record this text is, and for a text of no record
+   *  a key of this mounted body alone, whose views then live while it is mounted. A surface that
+   *  paints a text of no record again - a handoff, an agent's turn - names its own; one that
+   *  draws one field of a record as several bodies - a document's rows, a decision's blocks -
+   *  adds the row or the block, so two bodies drawn at once never share a view. */
+  tableKey?: string;
   /** Which `<!-- -->` nodes of `tree` are the task form's comment, which the body draws as
    *  nothing (`TaskCommentScope`): `WHOLE_TEXT` for a complete stored text and the producer's
    *  cut scope for a tree or text cut out of one. */
@@ -295,10 +317,29 @@ interface MarkdownBodyProps {
  * handler on the document (`useRenderedMarkdown`), which reads the whole selection, not one body:
  * a selection that starts outside every body, in a turn's head, or that runs from one body into
  * the next, keeps the address of each reference in each body it crosses.
+ *
+ * In `block`, each Markdown table is drawn in its frame (`components/MarkdownTableFrame.tsx`):
+ * the line above it with the count of its rows, the Columns menu and **Search and filter**, a
+ * sort control and an edge to drag in each header, and the box that scrolls it sideways. The
+ * paint puts each table in its frame (`finishBlock`, on the whole paint and the sliced one
+ * alike, whatever route the parsed document came by), and the controls are drawn once the paint
+ * is complete, under the view the store keeps for each table (`tableKey`), so a sort or a width
+ * stays while the body paints again. A paint that keeps its nodes (`preservePaintedNodes`) keeps
+ * each frame it keeps with the controls drawn into it, and patches the frame's rows as any other
+ * node. A copy of a selection that covers a framed table writes the rows that show, in the order
+ * they show (`components/markdown-table-copy.ts`). `inline` draws a table's cells on one line,
+ * with no frame.
  */
 export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
   const host = useReferenceHost();
   return hostDrawsMarkup(host) ? <PaintedBody {...props} /> : props.markdown;
+}
+
+/** The key of a record's tables in the page's store of their views (`MarkdownBody`'s
+ *  `tableKey`): `${source.kind}:${source.id}`, which a surface that draws one field of a record
+ *  as several bodies follows with the row, the block or the place of each. */
+export function sourceTableKey(source: TextSource): string {
+  return `${source.kind}:${source.id}`;
 }
 
 /** The body as a host that draws markup draws it: painted, with its references linked where the
@@ -313,6 +354,7 @@ function PaintedBody({
   resolveReferences = true,
   softBreaks = "space",
   source,
+  tableKey,
   taskComments,
   tree,
   variant = "block",
@@ -340,6 +382,8 @@ function PaintedBody({
     { wholeText }
   );
   const references = resolveReferences ? reading : undefined;
+  const mounted = useId();
+  const tables = tableKey ?? (source === undefined ? `body${mounted}` : sourceTableKey(source));
   // A link's title is read by the `RefLink` its portal mounts, so on a page that gathers its
   // reads the page's reads wait until this body has drawn the links of its current references -
   // however long its engine, its worker or its slices take - and the titles those links read
@@ -359,6 +403,7 @@ function PaintedBody({
       rawHtml: "text",
       references,
       softBreaks,
+      tableKey: inline ? undefined : tables,
       tracksDrawnReferences: gathered,
       taskComments,
       // wholeText describes referenceText, while the literal paint draws markdown.

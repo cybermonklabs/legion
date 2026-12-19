@@ -69,6 +69,9 @@ function AskEventBody({
         onRendered={onRendered}
         source={source}
         surface="activity-event-body"
+        // An ask's events each draw its question, and an answer beside it: each text of each
+        // event keeps its tables' views apart.
+        tableKey={`event:${event.id}:question`}
         tree={payloadTree(event, "payload.question")}
         wholeText
       />
@@ -89,6 +92,7 @@ function AskEventBody({
                 onRendered={onRendered}
                 source={source}
                 surface="activity-event-body"
+                tableKey={`event:${event.id}:answer`}
                 tree={payloadTree(event, "payload.answer.text")}
                 wholeText
               />
@@ -239,6 +243,7 @@ export function EventBody({
           onRendered={onRendered}
           source={textSourceOf(message ? "message" : "comment", event.payload.id, event.issue_key)}
           surface="activity-event-body"
+          tableKey={`event:${event.id}:body`}
           tree={payloadTree(event, "payload.body")}
           wholeText
         />

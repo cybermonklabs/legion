@@ -1064,7 +1064,8 @@ html:has([data-issue-page])
    which its paragraph inherits, and in the editor as the `width` attribute of the `<svg>` in the
    hidden box at the end of each cell, since nothing in the editor's DOM carries a style
    attribute. A long word breaks inside its column rather than widen it. */
-:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) > p {
+:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) > p,
+:is(.dispatch-doc .milkdown, .dispatch-markdown) .dispatch-table-header-text > p {
   margin: 0;
   min-width: max(1em, min(var(--proof-cell-line, 0px), 24em));
   overflow-wrap: anywhere;
@@ -1073,7 +1074,8 @@ html:has([data-issue-page])
 /* The hidden box at the end of a cell that a cell's copies are read in: no height, out of sight
    and out of reach of a press or a selection, and the containing block of each copy, so no copy
    widens a scroll box while it is read. */
-:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) > .proof-cell-line {
+:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) > .proof-cell-line,
+:is(.dispatch-doc .milkdown, .dispatch-markdown) .dispatch-table-header-text > .proof-cell-line {
   display: block;
   position: relative;
   height: 0;
@@ -1085,7 +1087,11 @@ html:has([data-issue-page])
 
 /* The editor's one-line width: its box is as wide as this `<svg>` while the table is sized, up to
    24em. */
-:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) > .proof-cell-line > svg {
+:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) > .proof-cell-line > svg,
+:is(.dispatch-doc .milkdown, .dispatch-markdown)
+  .dispatch-table-header-text
+  > .proof-cell-line
+  > svg {
   display: block;
   height: 0;
   max-width: 24em;
@@ -1095,6 +1101,10 @@ html:has([data-issue-page])
 :is(.dispatch-doc .milkdown, .dispatch-markdown)
   :is(th, td)
   > .proof-cell-line
+  > .proof-cell-line-copy,
+:is(.dispatch-doc .milkdown, .dispatch-markdown)
+  .dispatch-table-header-text
+  > .proof-cell-line
   > .proof-cell-line-copy {
   position: absolute;
   top: 0;
@@ -1103,6 +1113,146 @@ html:has([data-issue-page])
   min-width: 0;
   max-width: none;
   margin: 0;
+}
+
+/* A table that a frame holds (`components/markdown-table-dom-host.ts` and the editor's
+   node views) is a native table inside the frame's own scroll box, so a resized column keeps the
+   width it is given: the box scrolls, and the table is as wide as its columns, a short one too. */
+:where(.dispatch-doc .milkdown, .dispatch-markdown) .dispatch-table-frame {
+  margin-block: 1em;
+}
+
+:is(.dispatch-doc .milkdown, .dispatch-markdown) .dispatch-table-scroll {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+:is(.dispatch-doc .milkdown, .dispatch-markdown) .dispatch-table-scroll > table {
+  display: table;
+  width: max-content;
+  max-width: none;
+  margin: 0;
+  overflow: visible;
+  border-collapse: collapse;
+}
+
+/* Natural columns wrap within the frame once their measured minimums fit; a resized table
+   keeps the widths the reader chose even when they run past it. */
+:is(.dispatch-doc .milkdown, .dispatch-markdown)
+  .dispatch-table-scroll
+  > table:not([data-markdown-table-resized="true"]) {
+  max-width: 100%;
+}
+
+:is(.dispatch-doc .milkdown, .dispatch-markdown) .dispatch-table-bar {
+  margin-block-end: 0.375rem;
+}
+
+/* The line above the table and the controls of a header: the reader's selection, and so a copy,
+   takes none of their words. End each selector with its class so the browser can index it
+   directly. */
+:is(.dispatch-doc .milkdown, .dispatch-markdown) .dispatch-table-bar,
+:is(.dispatch-doc .milkdown, .dispatch-markdown) .dispatch-table-header-controls,
+:is(.dispatch-doc .milkdown, .dispatch-markdown) .dispatch-table-header-resize {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* A header's controls stand beside its text on the same line, at its right end, and add their
+   width to its column; the edge a drag moves stands at the header's right. */
+:is(.dispatch-doc .milkdown, .dispatch-markdown) th[data-markdown-table-header] {
+  position: relative;
+}
+
+/* The edge's slot draws no box of its own: the edge in it stands against the header cell, and the
+   cell lays out its inner box alone, with no line around an empty slot. */
+:is(.dispatch-doc .milkdown, .dispatch-markdown) .dispatch-table-header-resize {
+  display: contents;
+}
+
+:is(.dispatch-doc .milkdown, .dispatch-markdown) .dispatch-table-header-inner {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.25rem;
+}
+
+:is(.dispatch-doc .milkdown, .dispatch-markdown) .dispatch-table-header-text {
+  flex: 1 1 auto;
+}
+
+/* The slot is never smaller than the compact sort control it holds (`TableSortButton`'s
+   `min-h-6 min-w-6`), so a header is as wide while the frame has yet to draw its controls
+   (`useFirstUse`) as once it has. */
+:is(.dispatch-doc .milkdown, .dispatch-markdown) .dispatch-table-header-controls {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.125rem;
+  min-width: 1.5rem;
+  min-height: 1.5rem;
+  font-weight: 400;
+}
+
+/* Below `xl` (1280 px at a 16 px default font), where a pointer of the device is coarse, the
+   empty slot reserves the 44 px button floor before the controls mount, so a header keeps its
+   size when they come. Opening Search and filter mounts its column filters there only once the
+   controls are present. The resize edge (`TableResizeEdge`) is a separate out-of-flow `span` that
+   takes no button floor. */
+@media (width < 80rem) and (any-pointer: coarse) {
+  :is(.dispatch-doc .milkdown, .dispatch-markdown) .dispatch-table-header-controls {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+/* Once a width is set, the table lays its columns out at the widths of its `<col>`s, and each
+   paragraph fills its column, so a column can be narrower than its text, down to its floor; a
+   header's controls then go under its text where the two do not fit beside each other. */
+:is(.dispatch-doc .milkdown, .dispatch-markdown) table[data-markdown-table-resized="true"] {
+  table-layout: fixed;
+}
+
+:is(.dispatch-doc .milkdown, .dispatch-markdown)
+  table[data-markdown-table-resized="true"]
+  :is(th, td)
+  > p,
+:is(.dispatch-doc .milkdown, .dispatch-markdown)
+  table[data-markdown-table-resized="true"]
+  .dispatch-table-header-text
+  > p {
+  width: auto;
+  min-width: 1em;
+  max-width: 100%;
+}
+
+:is(.dispatch-doc .milkdown, .dispatch-markdown)
+  table[data-markdown-table-resized="true"]
+  .dispatch-table-header-inner {
+  flex-wrap: wrap;
+}
+
+:is(.dispatch-doc .milkdown, .dispatch-markdown)
+  table[data-markdown-table-resized="true"]
+  .dispatch-table-header-text {
+  min-width: 0;
+}
+
+/* While a sort, a search or a filter is on in the editor, the rows that take edits are hidden
+   under the header row and the projected rows show in their place. The editor drops the
+   projected body's `hidden` then, which Tailwind's preflight holds at `display: none`. A post's
+   frame moves its own rows and never sets the attribute. */
+:is(.dispatch-doc .milkdown, .dispatch-markdown)
+  [data-markdown-table-active="true"]
+  tbody[data-markdown-table-content]
+  > tr:not(:first-child) {
+  display: none;
+}
+
+:is(.dispatch-doc .milkdown, .dispatch-markdown)
+  [data-markdown-table-active="true"]
+  tbody[data-markdown-table-projected] {
+  display: table-row-group;
 }
 
 /* The library mounts the editor with Tailwind Typography's `prose`, whose 65ch cap left the
@@ -1565,7 +1715,9 @@ html:has([data-issue-page])
    `.body`): they take the row's 15 px on 24 px lines, and its paragraphs, lists, quotes and code
    stand 6 px apart and a heading 6 px under what precedes it, rather than at the spacing
    `prose` gives a whole document. */
-[data-node-words] .dispatch-markdown :where(p, ul, ol, pre, blockquote, table) {
+[data-node-words]
+  .dispatch-markdown
+  :where(p, ul, ol, pre, blockquote, table, .dispatch-table-frame) {
   margin: 0 0 6px;
 }
 
@@ -1784,11 +1936,13 @@ html:has([data-issue-page])
   color: inherit;
 }
 
+/* A table cell's paragraph keeps the table's own spacing, a framed header's in its text slot
+   too. */
 :is(.dispatch-doc, .dispatch-markdown)
   .proof-typed-block-ask
   [data-dispatch-ask-footer]
   .dispatch-markdown
-  :is(p, ul, ol, blockquote, pre):not(:where(th > p, td > p)) {
+  :is(p, ul, ol, blockquote, pre):not(:where(th > p, td > p, .dispatch-table-header-text > p)) {
   margin-block: 1.1428571em;
 }
 

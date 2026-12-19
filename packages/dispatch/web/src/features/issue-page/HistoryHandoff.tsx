@@ -267,6 +267,7 @@ function HandoffFields({
           taskComments={WHOLE_TEXT}
           markdown={body.body}
           surface="issue-page-history-handoff-body"
+          tableKey={`handoff:${handoffId}`}
           tree={trees !== undefined && Object.hasOwn(trees, "") ? trees[""] : undefined}
           wholeText
         />
@@ -305,6 +306,7 @@ function HandoffFields({
                     taskComments={WHOLE_TEXT}
                     markdown={row.text}
                     surface="issue-page-history-handoff-body"
+                    tableKey={`handoff:${handoffId}:${path}`}
                     tree={
                       trees !== undefined && Object.hasOwn(trees, path) ? trees[path] : undefined
                     }

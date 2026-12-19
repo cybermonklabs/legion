@@ -52,7 +52,7 @@ import {
 } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { setModelRules } from "./fake-model-helpers";
-import { answerEntries, askCard, inboxPane, openAnswered, selectRow } from "./inbox-pane";
+import { answerEntries, askCard, inboxPane, inboxRow, openAnswered, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
 import { openDetails } from "./issue-page";
@@ -125,6 +125,19 @@ export type PlaceMount = "post" | "editor";
 export function tableIn(scope: Locator, mount: PlaceMount): Locator {
   return scope.locator(mount === "post" ? POST_TABLE : "table");
 }
+
+/** The group of the table controls' post row (`markdown-table-controls`), which no other row
+ *  visits: the six post places the frame is read in, in this order: a comment in the margin, a
+ *  reply in the reading pane of the Inbox, an ask's card, a message in the Conversation tab, a
+ *  handoff in the Conversation tab, and an agent's turn in the live view. */
+export const CONTROL_POST_SURFACES: readonly DispatchReadingSurface[] = [
+  "margin-comment-body",
+  "inbox-thread-turn",
+  "ask-card-question",
+  "conversation-message",
+  "conversation-handoff-body",
+  "agent-turn-text",
+];
 
 interface PostPlace {
   alternate?: NamedPlace;
@@ -503,12 +516,13 @@ const READING_MOUNTS: Partial<
  * `page`'s. `everyMount` visits, beside each row's own route and its alternate host, the routes of
  * the row's other block-body mounts (`READING_MOUNTS`); the table rows, which read one table in
  * each row, leave it off. `rowText` visits, after the spec, the one place of `ROW_TEXT_PLACES` it
- * names and nothing else. */
+ * names and nothing else. The group `control-posts` visits `CONTROL_POST_SURFACES` and nothing
+ * else. */
 export async function visitBlockPlaces(
   browser: Browser,
   page: Page,
   project: string,
-  group: BlockPlaceGroup,
+  group: BlockPlaceGroup | "control-posts",
   blockMarkdown: (citation?: string) => string,
   visit: (place: string, scope: Locator, mount: PlaceMount, stored?: StoredSource) => Promise<void>,
   options: {
@@ -729,10 +743,11 @@ export async function visitBlockPlaces(
         AGENT
       );
     }
-    if (group === "conversation" || group === "issue-page") {
+    if (group === "conversation" || group === "issue-page" || group === "control-posts") {
       // The legacy Conversation and new History read the same stored handoff field.
       await createHandoff(key, "implement", { phase: "implement", summary: markdown }, AGENT.actor);
     }
+    let askCardId: string | undefined;
     const routes: Partial<Record<DispatchReadingSurface, PostPlace>> = {
       "activity-event-body": turns(async () => {
         await createComment(key, { body: markdown }, AGENT);
@@ -856,6 +871,7 @@ export async function visitBlockPlaces(
       }),
       "ask-card-question": asks(async () => {
         const asked = await ask(markdown);
+        askCardId = asked.id;
         return openAsk(asked.id);
       }),
       "ask-edit-history": asks(async () => {
@@ -1067,6 +1083,27 @@ export async function visitBlockPlaces(
         return record;
       }),
     };
+    if (group === "control-posts") {
+      for (const surface of CONTROL_POST_SURFACES) {
+        const route = routes[surface];
+        if (route === undefined) {
+          throw new Error(`${surface}: missing route for a framed post`);
+        }
+        await test.step(surface, async () => {
+          await visit(surface, await route.open(), "post");
+          if (surface === "ask-card-question" && askCardId !== undefined) {
+            // inbox-ask-row is listed in noBlockTable as MarkdownPreview: one-line draws no frame.
+            const row = inboxRow(page, askCardId);
+            await expect(row, "inbox-ask-row is drawn beside the ask card").toBeVisible();
+            await expect(
+              row.locator("[data-markdown-table-frame]"),
+              "inbox-ask-row (one-line MarkdownPreview) draws no table frame"
+            ).toHaveCount(0);
+          }
+        });
+      }
+      return;
+    }
     // The routes of the block-body mounts a row's own route does not reach (`READING_MOUNTS`),
     // each in its row's group.
     const mountRoutes: Partial<Record<DispatchReadingSurface, readonly NamedPlace[]>> = {

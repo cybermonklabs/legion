@@ -18,7 +18,7 @@ import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { decisionHeading, useDecisionHeadingWords } from "../issue/decision-heading";
-import { MarkdownBody } from "../refs/MarkdownBody";
+import { MarkdownBody, sourceTableKey } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { type TextSource, textSourceOf } from "../refs/text-references";
@@ -34,16 +34,21 @@ import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
  *  joined, read as a piece and spelled as one for the parse that draws it (`pieceMarkdown`),
  *  since `blocksBelowHeading` drops a whole text's one leading byte order mark before it splits
  *  and every block is a piece of the text.
+ *  The document holds other decisions' passages too, so the passage's tables are keyed by the
+ *  card's item as well (`item`, one placement of one decision); with no document, by the item
+ *  alone.
  *  The card hands its renderer a new text object on each of its renders - a placement the margin
  *  moved, a hover, the card selected - so the body is made again only when the words, their
  *  reading, their extent or the name change: a body made from a reading holds a new copy of it
  *  (`tree`), which paints the passage again and takes a reader's selection of its words off the
  *  page. */
 function MarginDecisionText({
+  item,
   name,
   source,
   text,
 }: {
+  readonly item: string;
   readonly name: string | undefined;
   readonly source: TextSource | undefined;
   readonly text: DecisionText;
@@ -55,6 +60,7 @@ function MarginDecisionText({
       markdown={body.markdown}
       source={source}
       surface="margin-decision-passage"
+      tableKey={source === undefined ? item : `${sourceTableKey(source)}:${item}`}
       tree={body.tree}
       wholeText={body.wholeText}
     />
@@ -142,6 +148,7 @@ export function DecisionCard({
     paths: { ...cardPaths(issueKey, undefined), decision: href },
     renderText: (text) => (
       <MarginDecisionText
+        item={item.id}
         name={decision.question === null ? shown.heading : undefined}
         source={source}
         text={text}

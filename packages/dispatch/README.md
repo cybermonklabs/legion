@@ -38,6 +38,15 @@ opening a thread uses a full-height view with a bottom-pinned composer. Below th
 is coarse. A touch screen is a coarse pointer. With only a mouse, each control keeps the size set
 by its own classes.
 
+Sorting, searching or filtering a document table changes only its displayed rows, not its stored text.
+While any of these is active, the **Edit table** menu disables its add and delete actions and explains why.
+Use **Clear** in **Search and filter** to enable those actions again.
+
+On a narrow screen, document tables reserve enough left gutter for the **Edit table** control without covering cell text.
+They use free space in the right margin to preserve the scroll viewport's width, without extending beyond the window.
+The gutter remains when focus leaves the table or its sort and filters change.
+Desktop tables and tables in posts keep their layout.
+
 In the agent live view, a scrolled-back reader's line stays in place while rows above it arrive or change.
 Such rows include the ones a session writes above a waiting Send.
 The view turns off the browser's scroll anchoring and moves the scroll itself.

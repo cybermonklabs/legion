@@ -476,7 +476,7 @@ export async function openMarginThread(
   );
   const card = openedThreadCard(page, project, rootId);
   await expect(card).toBeVisible();
-  await expect(card.locator('button[aria-expanded="false"]')).toHaveCount(0);
+  await expect(card.locator(':scope > button[aria-expanded="false"]')).toHaveCount(0);
   return card;
 }
 

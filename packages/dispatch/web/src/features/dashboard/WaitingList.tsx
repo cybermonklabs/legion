@@ -10,7 +10,7 @@ import {
   pageQuietText,
 } from "../../theme/shell-classes";
 import { cardPaths, fromEntry, withStatementTexts } from "../decision-card/adapters";
-import { decisionDocumentId } from "../decision-card/change-anchor";
+import { decisionBlockId, decisionDocumentId } from "../decision-card/change-anchor";
 import {
   type CardPalette,
   DecisionCard,
@@ -136,15 +136,17 @@ function StaleItem({
  *  nodes a reader has scrolled, selected or focused in. */
 function WaitingDecisionText({
   name,
+  row,
   source,
   text,
 }: {
   readonly name: string | undefined;
+  readonly row: string;
   readonly source: TextSource | undefined;
   readonly text: DecisionText;
 }): ReactNode {
   const body = useTextBelowHeading(text, name);
-  return <RowText markdown={body.markdown} source={source} tabStops tree={body.tree} />;
+  return <RowText markdown={body.markdown} row={row} source={source} tabStops tree={body.tree} />;
 }
 
 /** A decision to review, by the decision card with its author line and level word on (R5), its
@@ -174,14 +176,25 @@ function DecisionItem({
     () => withStatementTexts(card, (reference) => ({ text: names.excerptOf(reference) })),
     [card, names]
   );
-  // The heading's reading as the card's heading draws it, made again only for a new reading:
-  // a new copy paints the heading again and replaces its nodes.
+  // A document holds several decisions, so each keys its tables' views by its own identity
+  // (`RowText`'s `row`: its block id, or its node's where it has none), apart from every other
+  // decision's on the list, and its heading's apart from its text's.
+  const row = decisionBlockId(decision) ?? decision.node.id;
+  // A new copy of the heading's reading would replace its painted nodes.
   const headingReading = useMemo(() => headingWords(headingTree), [headingTree]);
   const props: DecisionCardProps = {
     authorLine: true,
     decision: shown,
     heading: {
-      node: <RowText markdown={card.heading} source={source} tabStops tree={headingReading} />,
+      node: (
+        <RowText
+          markdown={card.heading}
+          row={`${row}:heading`}
+          source={source}
+          tabStops
+          tree={headingReading}
+        />
+      ),
       words: name,
     },
     marks: textMarks,
@@ -190,6 +203,7 @@ function DecisionItem({
     renderText: (text) => (
       <WaitingDecisionText
         name={decision.question === null ? shown.heading : undefined}
+        row={row}
         source={source}
         text={text}
       />

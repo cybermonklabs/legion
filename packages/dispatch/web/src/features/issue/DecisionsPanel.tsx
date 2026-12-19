@@ -23,7 +23,7 @@ import { StatementNamesError } from "../decision-card/StatementNamesError";
 import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { issueDecisionsQuery } from "../doc/spec-marks";
-import { MarkdownBody } from "../refs/MarkdownBody";
+import { MarkdownBody, sourceTableKey } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
@@ -160,8 +160,11 @@ function Section({
  *  plain-text reading rather than parsed. The blocks are read once per answer of the decisions
  *  read, so a repaint of the tab repaints no body it already drew. Below a reading every block's
  *  references are read from the decision's whole markdown with the decision's extent; with none,
- *  each block's from its own markdown as a piece (`DecisionBlock.wholeText`). */
+ *  each block's from its own markdown as a piece (`DecisionBlock.wholeText`). Each block's tables
+ *  are keyed by the decision (`decision`, its block id, or its node's where it has none) and the
+ *  block's place in its text, since one document holds several decisions' texts. */
 function DecisionBlocks({
+  decision,
   markdown,
   name,
   plainOptions,
@@ -169,6 +172,9 @@ function DecisionBlocks({
   tree,
   wholeText,
 }: {
+  /** The decision's own identity (`decisionBlockId`, else its node's id), which keys its
+   *  tables' views apart from every other decision's. */
+  decision: string;
   markdown: string;
   /** The decision's own heading where the card's title is the decision's words rather than an
    *  ask's question; undefined for an ask. */
@@ -197,6 +203,7 @@ function DecisionBlocks({
     return readDecisionBlocks(markdown, tree, name, wholeText);
   }, [markdown, name, plainOptions, tree, wholeText]);
   return blocks.map((block, index) => {
+    const tableKey = `${source === undefined ? "decision" : sourceTableKey(source)}:${decision}:${index}`;
     return block.unsure ? (
       <div
         className={`border-l-2 pl-2 ${decisionUnsureAccent}`}
@@ -210,6 +217,7 @@ function DecisionBlocks({
           referenceText={block.references}
           source={source}
           surface="issue-decision"
+          tableKey={tableKey}
           tree={block.tree}
           wholeText={block.wholeText}
         />
@@ -223,6 +231,7 @@ function DecisionBlocks({
         referenceText={block.references}
         source={source}
         surface="issue-decision"
+        tableKey={tableKey}
         tree={block.tree}
         wholeText={block.wholeText}
       />
@@ -289,6 +298,7 @@ function TabDecision({
     paths: { ...cardPaths(issueKey, spec), decision: path },
     renderText: (text) => (
       <DecisionBlocks
+        decision={blockId}
         markdown={text.markdown}
         name={decision.question === null ? shown.heading : undefined}
         plainOptions={plainOptions}

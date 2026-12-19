@@ -2,8 +2,9 @@ import { expect, test } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
-import { drawCellLineWidths } from "../src/cell-line-widths";
+import { drawCellLineWidths, editorCellLineBox } from "../src/cell-line-widths";
 import { cellLineWidthsPlugin } from "../src/cell-line-widths-plugin";
+import { frameHeaderCell, tableParts } from "../src/table-frame-dom";
 import { withDomWindow } from "./dom-window";
 import { typeText, withMarksEditor } from "./marks-editor";
 import { documentTable, placeInCell, TABLE_ACTIONS, TABLE_DOCUMENT } from "./table-actions";
@@ -139,6 +140,138 @@ async function withGlobals(
       else Object.defineProperty(globalThis, name, descriptor);
     }
   }
+}
+
+for (const host of ["body", "editor"] as const) {
+  test(`${host} framed headers measure authored text, never controls`, async () => {
+    await withDomWindow(async (window) => {
+      let read: FrameRequestCallback | undefined;
+      await withGlobals(
+        {
+          Element: window.Element,
+          HTMLElement: window.HTMLElement,
+          HTMLTableElement: window.HTMLTableElement,
+          MutationObserver: window.MutationObserver,
+          cancelAnimationFrame: () => {
+            read = undefined;
+          },
+          getComputedStyle: window.getComputedStyle.bind(window),
+          requestAnimationFrame: (callback: FrameRequestCallback) => {
+            read = callback;
+            return 1;
+          },
+        },
+        async () => {
+          const document = window.document as unknown as Document;
+          const root = document.createElement("div");
+          document.body.append(root);
+          root.innerHTML =
+            '<table><tr><th><p style="width: 123.125px">Heading</p></th></tr><tr><td><p style="width: 67.5px">Body</p></td></tr></table>';
+          const header = root.querySelector("th");
+          const body = root.querySelector("td");
+          if (header === null || body === null) throw new Error("expected a header and body cell");
+          const { controls, resize, text } = frameHeaderCell(header);
+          controls.innerHTML = '<button style="width: 999px">Sort and filter</button>';
+          resize.textContent = "Resize";
+          const inner = controls.parentElement;
+          if (inner === null) throw new Error("expected the header's inner box");
+          inner.style.width = "999px";
+          resize.style.width = "999px";
+          if (host === "editor") {
+            text.append(editorCellLineBox(document));
+            body.append(editorCellLineBox(document));
+          }
+          for (const cell of [header, body]) {
+            cell.getBoundingClientRect = () => new window.DOMRect(0, 0, 100, 20);
+          }
+          const table = header.closest("table");
+          if (table === null) throw new Error("expected the cells' table");
+          const { projected } = tableParts(document);
+          projected.hidden = false;
+          table.append(projected);
+          const project = (width: number): HTMLTableCellElement => {
+            const row = document.createElement("tr");
+            const cell = document.createElement("td");
+            cell.innerHTML = `<p style="width: ${width}px">Projected words</p>`;
+            cell.getBoundingClientRect = () => new window.DOMRect(0, 0, 100, 20);
+            row.append(cell);
+            projected.replaceChildren(row);
+            return cell;
+          };
+          const first = project(567.5);
+          const stop = drawCellLineWidths(root, host);
+          const readWidths = (): void => {
+            const next = read;
+            read = undefined;
+            if (next === undefined) throw new Error("expected the cells' width read");
+            next(0);
+          };
+          try {
+            readWidths();
+            const widths = [header, body].map((cell) =>
+              host === "body"
+                ? cell.style.getPropertyValue("--proof-cell-line")
+                : cell.querySelector(`.${BOX} > svg`)?.getAttribute("width")
+            );
+            expect(widths, "the authored header and unframed body widths").toEqual([
+              "123.125px",
+              "67.5px",
+            ]);
+            expect(controls.textContent).toBe("Sort and filter");
+            expect(resize.textContent).toBe("Resize");
+            expect(text.textContent).toBe("Heading");
+            expect(body.textContent).toBe("Body");
+            expect(first.style.getPropertyValue("--proof-cell-line")).toBe("567.5px");
+            expect(first.querySelector(`.${BOX}, svg`)).toBeNull();
+            for (const width of [725.25, 13.125]) {
+              read = undefined;
+              const cell = project(width);
+              await until(
+                "the replacement projected row queued its width read",
+                () => read !== undefined
+              );
+              readWidths();
+              expect(cell.style.getPropertyValue("--proof-cell-line")).toBe(`${width}px`);
+              expect(cell.querySelector(`.${BOX}, svg`)).toBeNull();
+              expect(cell.textContent).toBe("Projected words");
+            }
+            if (host === "editor") {
+              expect(header.hasAttribute("style")).toBe(false);
+              expect(body.hasAttribute("style")).toBe(false);
+              expect(text.querySelectorAll(`.${BOX} > svg`)).toHaveLength(1);
+              expect(body.querySelectorAll(`.${BOX} > svg`)).toHaveLength(1);
+              expect(text.querySelector("svg")?.getAttribute("width")).toBe("123.125px");
+              expect(body.querySelector("svg")?.getAttribute("width")).toBe("67.5px");
+            }
+            expect(root.querySelector(".proof-cell-line-copy")).toBeNull();
+            read = undefined;
+            projected.replaceChildren();
+            await until(
+              "clearing the projection queued the remaining cells",
+              () => read !== undefined
+            );
+            stop();
+            expect(read).toBeUndefined();
+            let delivered = false;
+            const delivery = new MutationObserver(() => {
+              delivered = true;
+            });
+            try {
+              delivery.observe(projected, { childList: true });
+              project(900);
+              await until("the stopped watch's root changed", () => delivered);
+              expect(read).toBeUndefined();
+            } finally {
+              delivery.disconnect();
+            }
+          } finally {
+            stop();
+            root.remove();
+          }
+        }
+      );
+    });
+  });
 }
 
 // A table a body's watch observes for its size, taken out of the body while it has no size, as

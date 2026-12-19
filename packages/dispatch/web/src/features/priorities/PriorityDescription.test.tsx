@@ -105,6 +105,7 @@ function described(description: string, canWrite = true, tree?: DisplayTree, exa
               madeOn.push(on);
               return onSave(next, from);
             }}
+            priorityId="P1"
           />
           <BeforeEffects step={step} />
         </DocumentRuntime.Provider>

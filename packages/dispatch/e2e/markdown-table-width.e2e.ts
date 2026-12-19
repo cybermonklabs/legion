@@ -16,424 +16,400 @@ import { inboxPane, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
 import { pinFontFaces } from "./layout-check";
 import {
+  expectLayout,
+  keepReading,
+  readTable,
+  type TableLayout,
+  type TableReading,
+  WIDTH_TOLERANCE,
+} from "./markdown-table-measurement";
+import {
   type BlockPlaceGroup,
   POST_TABLE,
   SPEC_PLACE,
   tableIn,
   visitBlockPlaces,
 } from "./markdown-table-places";
+import {
+  CAP_EM,
+  DESKTOP,
+  expectPixels,
+  LONG_TOKEN,
+  markdownTable,
+  openCommentTable,
+  openSpecTables,
+  PLACE_HEADERS,
+  PX_TOLERANCE,
+  placeTable,
+  SEEDED_HEADERS,
+  SEEDED_ROW_COUNT,
+  seedTableSpecAndComment,
+  shortTable,
+} from "./markdown-table-seed";
+import { expectNoneOf } from "./none-of";
 import { engineTables } from "./read-back";
 import { isPhone, READING_PANE_WIDTH } from "./reading-pane";
 import { conversationTurn, expandedComment, referenceSession } from "./reference-surfaces";
 import { settledValue, standingValue } from "./settled";
-import { expect, type Locator, type Page, type TestInfo, test } from "./test";
+import { expect, type Locator, type TestInfo, test } from "./test";
 import { assertPageFits } from "./unclipped";
 
-const DESKTOP = { height: 900, width: 1652 };
 /** The window the three wide places are read in. */
 const WIDE = { height: 900, width: 1440 };
-/** The tolerance of a look's read: a gap or an edge. */
-const PX_TOLERANCE = 2;
-/** The tolerance of a width's read: 1 px, and the float error of a difference of two subpixel
- *  lengths. */
-const WIDTH_TOLERANCE = 1.001;
-/** The most a column's narrowest width may be, in ems of its cell's font size. */
-const NARROWEST_EM = 24;
 const AGENT = asSession(referenceSession);
-const SHORT_TOKEN = "read".repeat(10);
-const LONG_TOKEN = "read".repeat(33);
 const LONG_PROSE =
   "Check the cache before opening the gate for traffic. ".repeat(8).trim() +
   " Then read the logs now again today slowly.";
-const HEADERS = [
-  "Recommendation",
-  "Tag",
-  "Plan",
-  "Sample",
-  "Token",
-  "Stage",
-  "Owner",
-  "Result",
-  "Note",
-  "Next step",
-  "Center",
-  "Sum",
-];
-const PLACE_HEADERS = ["A", "Words", "C", "D"];
 /** A document name far wider than 24em on one line. */
 const LONG_NAME =
   "Release checklist for the Dispatch table layout, measured in the Inbox, the Conversation tab and on the spec page at every width";
 
-/** GFM's existing table shape, with text chosen to exercise column geometry rather than parsing. */
-function markdownTable(
-  headings: readonly string[],
-  rows: readonly (readonly string[])[],
-  aligns: Readonly<Record<number, string>> = {}
-): string {
-  return [headings, headings.map((_, column) => aligns[column] ?? "---"), ...rows]
-    .map((cells) => `|${cells.join("|")}|`)
-    .join("\n");
-}
-
-const wideTable = markdownTable(
-  HEADERS,
-  Array.from({ length: 19 }, (_, row) => [
-    "Ready",
-    "yes",
-    LONG_PROSE,
-    row === 0 ? SHORT_TOKEN : "seen",
-    row === 0 ? LONG_TOKEN : "none",
-    "Preflight checks",
-    "Release team",
-    "Under review",
-    "No change today",
-    "Wait for approval",
-    row === 0 ? "mid" : "Middle of row",
-    row === 0 ? "edge" : "Right aligned total",
-  ]),
-  { 10: ":---:", 11: "---:" }
-);
-const shortTable = markdownTable(["One", "Two", "Three"], [["a", "b", "c"]]);
-// Three broad-glyph cells drive overflow alongside the 60-word cell. For a backlink,
-// 12 glyphs apiece leave room for the citation within the server's 240-character excerpt.
-function placeTable(citation?: string): string {
-  const wideCell = "W".repeat(citation === undefined ? 32 : 12);
-  return markdownTable(
-    PLACE_HEADERS,
-    [
-      [wideCell, `${"m ".repeat(59)}m`, wideCell, wideCell],
-      ["a", "b", "c", "d"],
-      ["a", "b", "c", "d"],
-      ["a", "b", "c", "d"],
-      ["a", "b", "c", citation ?? "d"],
-    ],
-    { 2: "---:" }
-  );
-}
-
-async function seedSpecAndComment() {
-  await createProject({ key: "CORE", name: "Core" });
-  const spec = `${wideTable}\n\n${shortTable}\n`;
-  const issue = await createIssue({ project: "CORE", spec, title: "Markdown table columns" });
-  const comment = await createComment(issue.key, { body: wideTable }, { login: "bob" });
-  return { comment, issue };
-}
-
-async function openSpecTables(page: Page, key: string): Promise<Locator> {
-  await page.goto(`/issues/${key}/spec`);
-  const tables = documentEditor(page).locator("table");
-  await expect(tables).toHaveCount(2);
-  return tables;
-}
-
-async function openCommentTable(page: Page, key: string, id: string): Promise<Locator> {
-  await page.goto(`/issues/${key}/conversation`);
-  if (isPhone(page)) {
-    const comment = conversationTurn(page, "comment", id);
-    await comment.getByRole("button", { name: "Expand thread" }).click();
-    return page.getByRole("dialog", { name: "Thread" }).locator(POST_TABLE);
-  }
-  const turn = await expandedComment(page, id);
-  return turn.locator(POST_TABLE);
-}
-
-function expectPixels(
-  actual: number,
-  expected: number,
-  message: string,
-  tolerance = PX_TOLERANCE
-): void {
-  expect(
-    Math.abs(actual - expected),
-    `${message}: ${actual}px, expected ${expected}px`
-  ).toBeLessThanOrEqual(tolerance);
-}
-
-/** One column of a table as the page draws it, and its cells' widths on one line. */
-interface ColumnReading {
-  /** The first row's cell less its padding and borders: in the collapsing border model, the half
-   *  of each border its border box holds (CSS 2.1, 17.6.2). */
-  content: number;
-  /** 24em at the font size of the column's first cell. */
-  em24: number;
-  /** The first cell's words. */
-  heading: string;
-  /** How many lines each cell's words are drawn on, row by row. */
-  lines: number[];
-  /** Each cell's narrowest width: its one-line width, up to 24em at its own font size. */
-  narrowests: number[];
-  /** Each cell's words on one line, as the probe draws them. */
-  oneLines: number[];
-  /** The first cell's padding, left and right together. */
-  padding: number;
-}
-
-/** A table as the page draws it, read off the page once its fonts loaded and two frames ran. */
-interface TableReading {
-  /** A cell's border width, which collapsed borders draw once between two columns. */
-  border: number;
-  /** The scroll box's `clientWidth`. */
-  client: number;
-  columns: ColumnReading[];
-  /** The content width of the scroll box's containing block. */
-  frame: number;
-  overflow: string;
-  /** `document.scrollingElement`'s `clientWidth` and `scrollWidth`. */
-  page: { client: number; scroll: number };
-  /** The first `a.dispatch-reference` in the table: its box, its title's whole width and 24em at
-   *  its cell's font size. */
-  reference?: { em24: number; whole: number; width: number };
-  /** The first row's width. */
-  row: number;
-  /** The scroll box's `scrollWidth`. */
-  scroll: number;
-  /** Whether a scroll of the scroll box to its end moved it. */
-  scrolls: boolean;
-  /** The scroll box's own width. */
-  width: number;
-}
-
-/** The style element and the root attribute of the one-line probe. */
-const PROBE_SHEET = "markdown-table-width-probe";
-const PROBE_ATTRIBUTE = "data-markdown-table-width-probe";
-
-/**
- * Reads `table` - the frame, the scroll box, the first row, each column's content width and each
- * cell's lines - once its words are final, its fonts have loaded and two frames have run, and
- * then until two reads a poll apart agree. A cell's width is written in a frame asked for after
- * its words are drawn, and a frame asked for later runs after it, so two frames taken once the
- * words are final come after every such write. A Markdown body keeps `data-markdown-pending`
- * until its last slice is in and asks for that frame before the mark goes, so the words are final
- * once no ancestor of the table carries it; an editor's table has no such ancestor and passes at
- * once. The wait is taken once, before the poll, so no read of the poll waits for a frame, which
- * headless WebKit can hold back for seconds. Each cell's one-line width is the probe's own: for
- * one layout, a sheet draws every cell's paragraph at `width: max-content`, with no minimum or
- * maximum, so it reads the words as drawn - their weight, a code span's face, a reference's
- * title - whatever rule the page sets on the paragraph, and the sheet is off again before
- * anything draws.
- */
-async function readTable(where: string, table: Locator): Promise<TableReading> {
+async function expectWideColumns(table: Locator, place: string): Promise<void> {
+  await expect(table, `${place}: table is drawn`).toBeVisible();
+  await expect(table.locator("tr"), `${place}: row count`).toHaveCount(SEEDED_ROW_COUNT + 1);
   await expect(
-    table.locator("xpath=ancestor::*[@data-markdown-pending]"),
-    `${where}: the table's body has drawn all of its words`
-  ).toHaveCount(0);
-  await table.evaluate(() => document.fonts.ready.then(() => undefined));
-  // A face lands in the frame after it loads, and the page may answer it in the frame after.
-  await nextFrames(table.page());
-  // A host can draw its Markdown again after these waits, each time with a new table, as the
-  // look's read in `readPlaceTable` meets too: a read of a table that has left the page answers
-  // nothing, and the table is found again.
-  return settledValue(`${where}: the table's widths`, () =>
-    standingValue(`${where}: the table`, () => readTableOnce(table))
-  );
-}
-
-/** One read of `table`'s boxes and the probe's widths (`readTable`), which waits for nothing:
- *  `readTable` has waited for the fonts and two frames before its poll. It answers `null` for a
- *  table that has left the page. */
-function readTableOnce(table: Locator): Promise<TableReading | null> {
-  return table.evaluate(
-    (element, { attribute, em, sheet }) => {
-      if (!(element instanceof HTMLTableElement)) throw new Error("expected a table");
-      if (!element.isConnected) return null;
-      const px = (value: string): number => Number.parseFloat(value) || 0;
-      let holder = element.parentElement;
-      while (holder !== null && ["contents", "inline"].includes(getComputedStyle(holder).display)) {
-        holder = holder.parentElement;
-      }
-      if (holder === null) throw new Error("the table has no containing block");
-      const around = getComputedStyle(holder);
-      const sides = px(around.borderLeftWidth) + px(around.borderRightWidth);
-      const scrollbar = Math.max(0, Math.round(holder.offsetWidth - sides - holder.clientWidth));
-      const frame =
-        holder.getBoundingClientRect().width -
-        sides -
-        px(around.paddingLeft) -
-        px(around.paddingRight) -
-        scrollbar;
-      const range = document.createRange();
-      // The lines a paragraph's words are drawn on: the bands its rectangles fall in.
-      const linesOf = (paragraph: Element): number => {
-        range.selectNodeContents(paragraph);
-        const rects = Array.from(range.getClientRects())
-          .filter((rect) => rect.width > 0 && rect.height > 0)
-          .sort((one, other) => one.top - other.top);
-        let lines = 0;
-        let bottom = Number.NEGATIVE_INFINITY;
-        for (const rect of rects) {
-          if ((rect.top + rect.bottom) / 2 > bottom) {
-            lines += 1;
-            bottom = rect.bottom;
-          } else {
-            bottom = Math.max(bottom, rect.bottom);
+    table.locator("[data-markdown-table-header-text] > p"),
+    `${place}: header cells`
+  ).toHaveText([...SEEDED_HEADERS]);
+  await expect(
+    table.locator("a svg[data-status-glyph]").first(),
+    `${place}: references have drawn their status glyphs`
+  ).toBeVisible();
+  await readTable(place, table);
+  // readTable settled the cells and loaded fonts, so this probe compares one final layout with same-font copies.
+  const measured = await table.evaluate(async (element, capEm) => {
+    if (!(element instanceof HTMLTableElement)) throw new Error("expected a table");
+    const scrollBox = element.closest("[data-markdown-table-scroll]");
+    if (!(scrollBox instanceof HTMLElement)) {
+      throw new Error("expected table inside [data-markdown-table-scroll]");
+    }
+    await document.fonts.ready;
+    const probes = document.createElement("div");
+    probes.style.cssText =
+      "position:fixed;top:0;left:0;width:0;height:0;overflow:hidden;visibility:hidden";
+    const rows = [...element.rows].map((row) =>
+      [...row.cells].map((cell) => {
+        const isHeader = cell.tagName === "TH";
+        const paragraph = isHeader
+          ? cell.querySelector("[data-markdown-table-header-text] > p")
+          : cell.querySelector(":scope > p");
+        if (!(paragraph instanceof HTMLParagraphElement)) {
+          throw new Error(
+            isHeader
+              ? "header cell has no [data-markdown-table-header-text] > p"
+              : "body cell has no paragraph"
+          );
+        }
+        const style = getComputedStyle(paragraph);
+        const box = getComputedStyle(cell);
+        const probe = document.createElement("span");
+        probe.style.cssText = "display:inline-block;width:max-content;white-space:nowrap";
+        for (const property of [
+          "font-family",
+          "font-size",
+          "font-style",
+          "font-weight",
+          "font-stretch",
+          "font-variant",
+          "font-kerning",
+          "font-feature-settings",
+          "font-variation-settings",
+          "letter-spacing",
+          "word-spacing",
+          "text-transform",
+        ]) {
+          probe.style.setProperty(property, style.getPropertyValue(property));
+        }
+        for (const child of paragraph.childNodes) {
+          const clone = child.cloneNode(true);
+          if (clone instanceof HTMLElement) {
+            if (clone.classList.contains("dispatch-reference-text")) continue;
+            for (const hidden of clone.querySelectorAll(".dispatch-reference-text")) {
+              hidden.remove();
+            }
+          }
+          probe.append(clone);
+        }
+        probes.append(probe);
+        let extra = 0;
+        if (isHeader) {
+          const controls = cell.querySelector("[data-markdown-table-header-controls]");
+          const inner = cell.querySelector(".dispatch-table-header-inner");
+          if (!(controls instanceof HTMLElement) || !(inner instanceof HTMLElement)) {
+            throw new Error("header cell has no controls slot");
+          }
+          const innerStyle = getComputedStyle(inner);
+          const gap =
+            Number.parseFloat(innerStyle.columnGap) || Number.parseFloat(innerStyle.gap) || 0;
+          extra = controls.getBoundingClientRect().width + gap;
+        }
+        const cap = capEm * Number.parseFloat(style.fontSize);
+        const edges = [box.paddingLeft, box.paddingRight, box.borderLeftWidth, box.borderRightWidth]
+          .map((width) => Number.parseFloat(width))
+          .reduce((sum, width) => sum + width, 0);
+        return { cap, cell, edges, extra, paragraph, probe };
+      })
+    );
+    const expected: number[] = [];
+    const broken: { column: number; lines: number; row: number; word: string }[] = [];
+    const range = document.createRange();
+    let proseLines = 0;
+    document.body.append(probes);
+    try {
+      for (const [row, cells] of rows.entries()) {
+        for (const [column, { cap, edges, extra, paragraph, probe }] of cells.entries()) {
+          const oneLine = probe.getBoundingClientRect().width;
+          expected[column] = Math.max(
+            expected[column] ?? 0,
+            Math.min(cap, oneLine) + extra + edges
+          );
+          const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+            if (!(node instanceof Text)) continue;
+            const parent = node.parentElement;
+            if (
+              parent !== null &&
+              (parent.closest(".dispatch-reference-text") !== null ||
+                getComputedStyle(parent).display === "none")
+            ) {
+              continue;
+            }
+            for (const word of node.data.matchAll(/\S+/gu)) {
+              range.setStart(node, word.index);
+              range.setEnd(node, word.index + word[0].length);
+              const lines = new Set([...range.getClientRects()].map((rect) => Math.round(rect.top)))
+                .size;
+              if (lines !== 1) broken.push({ column, lines, row, word: word[0] });
+            }
+          }
+          if (row === 1 && column === 3) {
+            range.selectNodeContents(paragraph);
+            proseLines = new Set([...range.getClientRects()].map((rect) => Math.round(rect.top)))
+              .size;
           }
         }
-        return lines;
-      };
-      const rows = Array.from(element.rows, (row) =>
-        Array.from(row.cells, (cell) => {
-          const paragraph = cell.querySelector(":scope > p");
-          if (paragraph === null) throw new Error("a cell holds no paragraph");
-          const style = getComputedStyle(cell);
-          const em24 = em * px(style.fontSize);
-          return { cell, em24, lines: linesOf(paragraph), paragraph, style };
-        })
-      );
-      const first = rows[0];
-      const firstRow = element.rows[0];
-      const head = first?.[0];
-      if (first === undefined || firstRow === undefined || head === undefined) {
-        throw new Error("the table has no first row");
       }
-      const scrolling = document.scrollingElement ?? document.documentElement;
-      const drawn = {
-        border: px(head.style.borderLeftWidth),
-        client: element.clientWidth,
-        frame,
-        overflow: getComputedStyle(element).overflowX,
-        page: { client: scrolling.clientWidth, scroll: scrolling.scrollWidth },
-        row: firstRow.getBoundingClientRect().width,
-        scroll: element.scrollWidth,
-        width: element.getBoundingClientRect().width,
-      };
-      const left = element.scrollLeft;
-      element.scrollLeft = element.scrollWidth;
-      const scrolls = element.scrollLeft > left;
-      element.scrollLeft = left;
-      const title = element.querySelector("a.dispatch-reference");
-      const reference =
-        title instanceof HTMLElement
-          ? {
-              em24: em * px(getComputedStyle(title.closest("td, th") ?? title).fontSize),
-              whole: title.scrollWidth,
-              width: title.getBoundingClientRect().width,
-            }
-          : undefined;
-      if (document.getElementById(sheet) === null) {
-        const probe = document.createElement("style");
-        probe.id = sheet;
-        probe.textContent = `html[${attribute}] :is(th, td) > p { width: max-content !important; min-width: 0 !important; max-width: none !important; }`;
-        document.head.append(probe);
+    } finally {
+      probes.remove();
+    }
+    const header = rows[0] ?? [];
+    const lastCell = header.at(-1)?.cell;
+    if (lastCell === undefined) throw new Error("table has no rightmost cell");
+    const widths = header.map(({ cell }) => cell.getBoundingClientRect().width);
+    const before = scrollBox.scrollLeft;
+    const frameLeft = scrollBox.getBoundingClientRect().left + scrollBox.clientLeft;
+    const frameRight = frameLeft + scrollBox.clientWidth;
+    const lastRightBefore = lastCell.getBoundingClientRect().right;
+    scrollBox.scrollLeft = scrollBox.scrollWidth;
+    const last = lastCell.getBoundingClientRect();
+    const scroll = {
+      after: scrollBox.scrollLeft,
+      before,
+      client: scrollBox.clientWidth,
+      frameLeft,
+      frameRight,
+      lastLeft: last.left,
+      lastRight: last.right,
+      lastRightBefore,
+      overflow: getComputedStyle(scrollBox).overflowX,
+      width: scrollBox.scrollWidth,
+    };
+    const token = rows[1]?.[5];
+    if (token === undefined) throw new Error("table has no token cell");
+    return {
+      broken,
+      columnsPerRow: rows.map((cells) => cells.length),
+      expected,
+      proseLines,
+      scroll,
+      tokenCap: token.cap,
+      tokenWidth: token.paragraph.getBoundingClientRect().width,
+      widths,
+    };
+  }, CAP_EM);
+
+  expect(measured.columnsPerRow, `${place}: columns per row`).toEqual(
+    Array(SEEDED_ROW_COUNT + 1).fill(SEEDED_HEADERS.length)
+  );
+  for (const [column, width] of measured.widths.entries()) {
+    expectPixels(width, measured.expected[column], `${place}: width of ${SEEDED_HEADERS[column]}`);
+  }
+  expect(measured.broken, `${place}: only the 132-character token can break`).toEqual([
+    { column: 5, lines: expect.any(Number), row: 1, word: LONG_TOKEN },
+  ]);
+  expect(measured.broken[0].lines, `${place}: long token wraps`).toBeGreaterThan(1);
+  expect(measured.proseLines, `${place}: long prose wraps`).toBeGreaterThan(1);
+  expectPixels(measured.tokenWidth, measured.tokenCap, `${place}: token paragraph cap`);
+  const scroll = measured.scroll;
+  expect(scroll.overflow, `${place}: table scroll box allows sideways scrolling`).toBe("auto");
+  expect(scroll.width, `${place}: table content is wider than its frame`).toBeGreaterThan(
+    scroll.client
+  );
+  expect(scroll.lastRightBefore, `${place}: last column ends beyond the frame`).toBeGreaterThan(
+    scroll.frameRight
+  );
+  expect(scroll.after, `${place}: table scroll box actually scrolled`).toBeGreaterThan(
+    scroll.before
+  );
+  expect(scroll.lastLeft, `${place}: last column starts inside the frame`).toBeGreaterThanOrEqual(
+    scroll.frameLeft - PX_TOLERANCE
+  );
+  expect(scroll.lastRight, `${place}: last column ends inside the frame`).toBeLessThanOrEqual(
+    scroll.frameRight + PX_TOLERANCE
+  );
+  await assertPageFits(table.page());
+}
+
+// SLOW(>=2s): stores a document and comment, opens both, and measures their cells after layout.
+// @webkit @firefox: each engine must use the capped paragraph's intrinsic width for auto table layout.
+test("wide Markdown tables size every column before scrolling in their own frame @phone @webkit @firefox", async ({
+  page,
+}) => {
+  if (!isPhone(page)) await page.setViewportSize(DESKTOP);
+  const { comment, issue } = await seedTableSpecAndComment();
+  const tables = await openSpecTables(page, issue.key);
+  await expectWideColumns(tables.first(), "spec");
+  const short = tables.last();
+  await expect(short.locator("[data-markdown-table-header-text] > p")).toHaveText([
+    "One",
+    "Two",
+    "Three",
+  ]);
+  const small = await short.evaluate((element) => {
+    const scrollBox = element.closest("[data-markdown-table-scroll]");
+    if (!(scrollBox instanceof HTMLElement)) {
+      throw new Error("short table has no [data-markdown-table-scroll]");
+    }
+    const range = document.createRange();
+    let columns = 0;
+    let natural = 0;
+    for (const heading of element.querySelectorAll("th")) {
+      const words = heading.querySelector("[data-markdown-table-header-text] > p");
+      const controls = heading.querySelector("[data-markdown-table-header-controls]");
+      const inner = heading.querySelector(".dispatch-table-header-inner");
+      if (words === null || controls === null || inner === null) {
+        throw new Error("the short table's header lacks its text or controls slot");
       }
-      document.documentElement.setAttribute(attribute, "");
-      const oneLines = rows.map((cells) =>
-        cells.map(({ paragraph }) => paragraph.getBoundingClientRect().width)
-      );
-      document.documentElement.removeAttribute(attribute);
-      // A collapsed border is shared, and a cell's border box holds half of it.
-      const shared = getComputedStyle(element).borderCollapse === "collapse" ? 2 : 1;
-      const columns = first.map(({ cell, em24, style }, column) => {
-        const cells = rows.map((row) => {
-          const found = row[column];
-          if (found === undefined) throw new Error(`a row has no cell in column ${column + 1}`);
-          return found;
-        });
-        const widths = oneLines.map((row) => row[column] ?? 0);
-        const padding = px(style.paddingLeft) + px(style.paddingRight);
-        const borders = (px(style.borderLeftWidth) + px(style.borderRightWidth)) / shared;
-        return {
-          content: cell.getBoundingClientRect().width - padding - borders,
-          em24,
-          heading: cell.textContent?.trim() ?? "",
-          lines: cells.map(({ lines }) => lines),
-          narrowests: cells.map(({ em24: cap }, row) => Math.min(widths[row] ?? 0, cap)),
-          oneLines: widths,
-          padding,
-        };
-      });
-      return { ...drawn, columns, reference, scrolls };
-    },
-    { attribute: PROBE_ATTRIBUTE, em: NARROWEST_EM, sheet: PROBE_SHEET }
+      range.selectNodeContents(words);
+      const style = getComputedStyle(heading);
+      const innerStyle = getComputedStyle(inner);
+      const gap = Number.parseFloat(innerStyle.columnGap) || Number.parseFloat(innerStyle.gap) || 0;
+      columns += heading.getBoundingClientRect().width;
+      natural +=
+        range.getBoundingClientRect().width +
+        controls.getBoundingClientRect().width +
+        gap +
+        Number.parseFloat(style.paddingLeft) +
+        Number.parseFloat(style.paddingRight) +
+        // Collapsed adjacent borders contribute one half on either side of each cell.
+        (Number.parseFloat(style.borderLeftWidth) + Number.parseFloat(style.borderRightWidth)) / 2;
+    }
+    return {
+      client: scrollBox.clientWidth,
+      columns,
+      frame: element.getBoundingClientRect().width,
+      natural,
+      scroll: scrollBox.scrollWidth,
+    };
+  });
+  expect(small.scroll - small.client, "short table fits without a scrollbar").toBeLessThanOrEqual(
+    1
+  );
+  expectPixels(small.frame, small.columns, "short table fits its columns");
+  expectPixels(small.frame, small.natural, "short table does not stretch its columns");
+  await expectWideColumns(await openCommentTable(page, issue.key, comment.id), "comment");
+});
+
+declare global {
+  interface Window {
+    heldIdleCount?: () => number;
+    runHeldIdle?: () => void;
+  }
+}
+
+function headerBoxes(table: Locator): Promise<{ height: number; width: number }[]> {
+  return table.evaluate((element) =>
+    [...element.querySelectorAll("th")].map((cell) => {
+      const box = cell.getBoundingClientRect();
+      return {
+        height: Math.round(box.height * 100) / 100,
+        width: Math.round(box.width * 100) / 100,
+      };
+    })
   );
 }
 
-/** Logs `reading` and attaches it, for a person to read. */
-async function keepReading(
-  where: string,
-  reading: TableReading,
-  testInfo: TestInfo
-): Promise<void> {
-  const columns = reading.columns.map((column) => ({
-    content: column.content,
-    em24: column.em24,
-    heading: column.heading,
-    lines: Math.max(...column.lines),
-    narrowest: Math.max(...column.narrowests),
-    oneLine: Math.max(...column.oneLines),
-  }));
-  const summary = { ...reading, columns };
-  console.log(`TABLE ${where} ${JSON.stringify(summary)}`);
-  await testInfo.attach(`${where}.json`, {
-    body: JSON.stringify(summary, null, 2),
-    contentType: "application/json",
+async function expectHeadersKeepTheirBoxes(table: Locator, place: string): Promise<void> {
+  // The frames' controls are a chunk of their own that loads after the paint, and each frame asks
+  // for its idle callback as it mounts (`useFirstUse`): the headers are read before their controls
+  // come once every frame on the page has asked, so the held callbacks hold this table's.
+  await expect
+    .poll(
+      () =>
+        table
+          .page()
+          .evaluate(
+            () =>
+              (window.heldIdleCount?.() ?? 0) >=
+              document.querySelectorAll("[data-markdown-table-frame]").length
+          ),
+      { message: `${place}: every frame on the page asked for its idle callback` }
+    )
+    .toBe(true);
+  const sortControls = table.getByRole("button", { name: /^Sort by / });
+  expect(await sortControls.count(), `${place}: a sort control before the idle callbacks ran`).toBe(
+    0
+  );
+  const before = await headerBoxes(table);
+  await table.page().evaluate(() => window.runHeldIdle?.());
+  await expect(sortControls).toHaveCount(SEEDED_HEADERS.length);
+  const after = await headerBoxes(table);
+  expectNoneOf(
+    after.map((box, index) => ({
+      header: SEEDED_HEADERS[index],
+      height: box.height - (before[index]?.height ?? 0),
+      width: box.width - (before[index]?.width ?? 0),
+    })),
+    {
+      amongAtLeast: SEEDED_HEADERS.length,
+      are: (moved) => Math.abs(moved.width) > 0.5 || Math.abs(moved.height) > 0.5,
+      matched: `${place}: headers whose box moved when their controls came`,
+      measured: `${place}: headers read before and after their controls came`,
+    }
+  );
+}
+
+// SLOW(>=2s): stores a document and a comment, opens each with the page's idle callbacks held,
+// and measures every header before and after its controls come.
+test("a header is as wide and as tall before its controls come as after @phone", async ({
+  page,
+}) => {
+  if (!isPhone(page)) await page.setViewportSize(DESKTOP);
+  // Holding the idle callbacks reads headers before their controls mount (`useFirstUse`).
+  await page.addInitScript(() => {
+    const held: (() => void)[] = [];
+    window.requestIdleCallback = (callback) => {
+      held.push(() => callback({ didTimeout: true, timeRemaining: () => 0 }));
+      return held.length;
+    };
+    window.cancelIdleCallback = () => undefined;
+    window.heldIdleCount = () => held.length;
+    window.runHeldIdle = () => {
+      for (const run of held.splice(0)) run();
+    };
   });
-}
-
-/** Which of a table's three layouts the frame and the probe's widths call for. */
-type TableLayout = "one line" | "frame" | "scroll";
-
-/**
- * A table's layout, read against the probe's widths: where its columns' one-line widths fit in
- * the frame, the table is as wide as its text; where only their narrowest widths fit, its first
- * row is as wide as the frame, each column is at least its narrowest width and only a column
- * whose words wrap is wider than that; otherwise it scrolls in its own box, each column at its
- * narrowest width. Answers the layout it read.
- */
-function expectLayout(where: string, reading: TableReading): TableLayout {
-  const { client, columns, frame, scroll } = reading;
-  // Collapsed borders: one between two columns, and one more at each side of the table.
-  const edges =
-    columns.reduce((sum, { padding }) => sum + padding, 0) + (columns.length + 1) * reading.border;
-  const oneLine = columns.map(({ oneLines }) => Math.max(...oneLines));
-  const narrowest = columns.map(({ narrowests }) => Math.max(...narrowests));
-  const oneLineWidth = oneLine.reduce((sum, width) => sum + width, edges);
-  const narrowestWidth = narrowest.reduce((sum, width) => sum + width, edges);
-  for (const [name, width] of [
-    ["one-line", oneLineWidth],
-    ["narrowest", narrowestWidth],
-  ] as const) {
-    expect(
-      Math.abs(width - frame),
-      `${where}: its ${name} width, ${width}px, is too close to its ${frame}px frame to read`
-    ).toBeGreaterThan(WIDTH_TOLERANCE);
-  }
-  expect(reading.overflow, `${where}: the table is its own scroll box`).toBe("auto");
-  const column = (at: number) => `${where}: column ${at + 1} (${columns[at]?.heading})`;
-  if (oneLineWidth <= frame) {
-    expect(scroll, `${where}: a table whose text fits does not scroll`).toBeLessThanOrEqual(
-      client + 1
-    );
-    expectPixels(reading.width, oneLineWidth, `${where}: as wide as its text`, WIDTH_TOLERANCE);
-    for (const [at, { content }] of columns.entries()) {
-      const width = oneLine[at] ?? 0;
-      expectPixels(content, width, `${column(at)}: its one-line width`, WIDTH_TOLERANCE);
-    }
-    return "one line";
-  }
-  if (narrowestWidth <= frame) {
-    const fits = `${where}: a table whose narrowest widths fit does not scroll`;
-    expect(scroll, fits).toBeLessThanOrEqual(client + 1);
-    expectPixels(reading.row, frame, `${where}: the first row is the frame`, WIDTH_TOLERANCE);
-    for (const [at, { content }] of columns.entries()) {
-      const least = narrowest[at] ?? 0;
-      expect(content, `${column(at)}: at least its narrowest width`).toBeGreaterThanOrEqual(
-        least - WIDTH_TOLERANCE
-      );
-      if ((oneLine[at] ?? 0) <= least) {
-        const kept = `${column(at)}: its words do not wrap, so it is no wider than its narrowest`;
-        expect(content, kept).toBeLessThanOrEqual(least + WIDTH_TOLERANCE);
-      }
-    }
-    return "frame";
-  }
-  expect(scroll, `${where}: the table is wider than its frame`).toBeGreaterThan(client + 1);
-  expect(reading.scrolls, `${where}: the table scrolls sideways in its own box`).toBe(true);
-  for (const [at, { content }] of columns.entries()) {
-    const least = narrowest[at] ?? 0;
-    expectPixels(content, least, `${column(at)}: its narrowest width`, WIDTH_TOLERANCE);
-  }
-  return "scroll";
-}
+  const { comment, issue } = await seedTableSpecAndComment();
+  await expectHeadersKeepTheirBoxes((await openSpecTables(page, issue.key)).first(), "spec");
+  await page.goto(`/issues/${issue.key}/conversation`);
+  const turn = conversationTurn(page, "comment", comment.id);
+  // Pointer entry activates the frame before the held-idle measurement.
+  await turn.getByRole("button", { name: "Expand thread" }).press("Enter");
+  const commentTable = isPhone(page)
+    ? page.getByRole("dialog", { name: "Thread" }).locator(POST_TABLE)
+    : turn.locator(POST_TABLE);
+  await expect(commentTable).toBeVisible();
+  await expectHeadersKeepTheirBoxes(commentTable, "comment");
+});
 
 /** A table the three wide places draw, the layout its widths call for there, and any read its
  *  own shape adds to the layout's. */
@@ -566,7 +542,10 @@ async function readWideTable(
   testInfo: TestInfo
 ): Promise<void> {
   await expect(table, `${where}: one table`).toHaveCount(1);
-  await expect(table.locator("th"), `${where}: the table's headings`).toHaveText(wide.headings);
+  await expect(
+    table.locator("[data-markdown-table-header-text] > p"),
+    `${where}: the table's headings`
+  ).toHaveText(wide.headings);
   const reading = await readTable(where, table);
   await keepReading(where, reading, testInfo);
   expect(expectLayout(where, reading), `${where}: the table's layout`).toBe(wide.layout);
@@ -729,7 +708,7 @@ test("a Markdown table in a comment looks like the table in a document @webkit @
   page,
 }) => {
   await page.setViewportSize(DESKTOP);
-  const { comment, issue } = await seedSpecAndComment();
+  const { comment, issue } = await seedTableSpecAndComment();
   const looks = async (place: string, table: Locator) => {
     await page.emulateMedia({ colorScheme: "light" });
     const light = await tableLook(`light ${place}`, table);
@@ -807,15 +786,20 @@ test("a table in a reply under a document's decision block keeps the document's 
   const editor = documentEditor(page);
   const block = editor.locator('[data-dispatch-ask-block="naming"]');
   const replyTable = block.getByTestId(`thread-${ask.id}`).locator(POST_TABLE);
-  await expect(replyTable.locator("th")).toHaveText(["One", "Two", "Three"]);
+  // A framed header holds its words in its text slot; a body cell holds them itself.
+  const headerWords = "[data-markdown-table-header-text] > p";
+  await expect(replyTable.locator(headerWords)).toHaveText(["One", "Two", "Three"]);
   const specTable = editor.locator("table").first();
-  await expect(specTable.locator("th")).toHaveText(["One", "Two", "Three"]);
+  await expect(specTable.locator(headerWords)).toHaveText(["One", "Two", "Three"]);
   for (const [place, table] of [
     ["spec", specTable],
     ["decision reply", replyTable],
   ] as const) {
-    for (const cell of ["th", "td"]) {
-      const paragraph = table.locator(`${cell} > p`).first();
+    for (const [cell, words] of [
+      ["th", headerWords],
+      ["td", "td > p"],
+    ] as const) {
+      const paragraph = table.locator(words).first();
       await expect(paragraph, `${place}: ${cell} paragraph top margin`).toHaveCSS(
         "margin-top",
         "0px"
@@ -848,7 +832,7 @@ test("a document table edits the clicked cells and saves their words @webkit @fi
   const editor = documentEditor(page);
   await expect(editor).toHaveAttribute("contenteditable", "true");
   const table = editor.locator("table");
-  const cells = table.locator("th, td");
+  const cells = table.locator("[data-markdown-table-header-text] > p, td");
   await expect(cells).toHaveText([...headings, ...firstRow, ...secondRow]);
 
   const longWord = "walkthrough";
@@ -925,69 +909,100 @@ async function readPlaceTable(
   await expect(table, `${place}: one table`).toHaveCount(1);
   await expect(table, `${place}: table is drawn`).toBeVisible();
   await expect(table.locator("tr"), `${place}: row count`).toHaveCount(6);
-  await expect(table.locator("th"), `${place}: column headers`).toHaveText(PLACE_HEADERS);
-  await table.page().evaluate(() => document.fonts.ready.then(() => undefined));
+  await expect(
+    table.locator("[data-markdown-table-header-text] > p"),
+    `${place}: column headers`
+  ).toHaveText([...PLACE_HEADERS]);
+  const reading = await readTable(place, table);
   // A host can draw its Markdown again just after its first draw, each time with a new table. A
   // table read after such a draw has left the page, so the read answers nothing and the table is
   // found again.
   const measured = await standingValue(`${place}: the table`, () =>
-    table.evaluate((element, place) => {
-      if (!element.isConnected) return null;
-      const cells = [
-        ["header cell", "th:first-child"],
-        ["body cell", "td:nth-child(2)"],
-        ["right-aligned cell", "td:nth-child(3)"],
-      ] as const;
-      const look: Record<string, string> = {};
-      for (const [label, selector] of cells) {
-        const cell = element.querySelector(selector);
-        const paragraph = cell?.querySelector(":scope > p");
-        if (cell == null || paragraph == null) {
-          throw new Error(`${place}: no paragraph in ${label} (${selector})`);
+    table.evaluate(
+      async (element, { capEm, place }) => {
+        if (!element.isConnected) return null;
+        await document.fonts.ready;
+        const scrollBox = element.closest("[data-markdown-table-scroll]");
+        if (!(scrollBox instanceof HTMLElement)) {
+          throw new Error(`${place}: table has no [data-markdown-table-scroll]`);
         }
-        const style = getComputedStyle(cell);
-        const paragraphStyle = getComputedStyle(paragraph);
-        for (const side of ["top", "right", "bottom", "left"]) {
-          look[`${label} border-${side}-width`] = style.getPropertyValue(`border-${side}-width`);
-          look[`${label} border-${side}-color`] = style.getPropertyValue(`border-${side}-color`);
-          look[`${label} padding-${side}`] = style.getPropertyValue(`padding-${side}`);
-          const margin = `margin-${side}`;
-          look[`${label} paragraph ${margin}`] = paragraphStyle.getPropertyValue(margin);
+        const cells = [
+          ["header cell", "th:first-child", "[data-markdown-table-header-text] > p"],
+          ["body cell", "td:nth-child(2)", ":scope > p"],
+          ["right-aligned cell", "td:nth-child(3)", ":scope > p"],
+        ] as const;
+        const look: Record<string, string> = {};
+        for (const [label, selector, words] of cells) {
+          const cell = element.querySelector(selector);
+          const paragraph = cell?.querySelector(words);
+          if (cell == null || paragraph == null) {
+            throw new Error(`${place}: no paragraph in ${label} (${selector})`);
+          }
+          const style = getComputedStyle(cell);
+          const paragraphStyle = getComputedStyle(paragraph);
+          for (const side of ["top", "right", "bottom", "left"]) {
+            look[`${label} border-${side}-width`] = style.getPropertyValue(`border-${side}-width`);
+            look[`${label} border-${side}-color`] = style.getPropertyValue(`border-${side}-color`);
+            look[`${label} padding-${side}`] = style.getPropertyValue(`padding-${side}`);
+            const margin = `margin-${side}`;
+            look[`${label} paragraph ${margin}`] = paragraphStyle.getPropertyValue(margin);
+          }
+          if (label === "header cell") {
+            look[`${label} font-weight`] = style.fontWeight;
+            look[`${label} background-color`] = style.backgroundColor;
+          }
+          if (label === "right-aligned cell") look[`${label} text-align`] = style.textAlign;
         }
-        if (label === "header cell") {
-          look[`${label} font-weight`] = style.fontWeight;
-          look[`${label} background-color`] = style.backgroundColor;
+        // Count only body rows: the editor puts the header in the same tbody.
+        const shortCell = element.querySelectorAll("tr > td:nth-child(3)")[1];
+        const short = shortCell?.querySelector(":scope > p");
+        if (shortCell == null || short == null) {
+          throw new Error(`${place}: no paragraph in the short right-aligned cell`);
         }
-        if (label === "right-aligned cell") look[`${label} text-align`] = style.textAlign;
-      }
-      // Count only body rows: the editor puts the header in the same tbody.
-      const shortCell = element.querySelectorAll("tr > td:nth-child(3)")[1];
-      const short = shortCell?.querySelector(":scope > p");
-      if (shortCell == null || short == null) {
-        throw new Error(`${place}: no paragraph in the short right-aligned cell`);
-      }
-      const range = document.createRange();
-      range.selectNodeContents(short);
-      const text = range.getBoundingClientRect();
-      const bounds = shortCell.getBoundingClientRect();
-      const shortStyle = getComputedStyle(shortCell);
-      const long = element.querySelector("td:nth-child(2) > p");
-      if (long === null) throw new Error(`${place}: no long column`);
-      return {
-        alignment: {
-          leftGap: text.left - bounds.left - Number.parseFloat(shortStyle.paddingLeft),
-          rightGap: bounds.right - text.right - Number.parseFloat(shortStyle.paddingRight),
-        },
-        columns: Array.from(element.querySelectorAll("tr"), (row) => row.children.length),
-        look,
-        words: long.textContent?.trim().split(/\s+/u).length,
-      };
-    }, place)
+        const range = document.createRange();
+        range.selectNodeContents(short);
+        const text = range.getBoundingClientRect();
+        const bounds = shortCell.getBoundingClientRect();
+        const shortStyle = getComputedStyle(shortCell);
+        const header = element.querySelector("th:nth-child(2)");
+        const long = element.querySelector("td:nth-child(2) > p");
+        if (header === null || long === null) throw new Error(`${place}: no long column`);
+        const style = getComputedStyle(header);
+        const cap = capEm * Number.parseFloat(getComputedStyle(long).fontSize);
+        return {
+          alignment: {
+            leftGap: text.left - bounds.left - Number.parseFloat(shortStyle.paddingLeft),
+            rightGap: bounds.right - text.right - Number.parseFloat(shortStyle.paddingRight),
+          },
+          columns: Array.from(element.querySelectorAll("tr"), (row) => row.children.length),
+          look,
+          words: long.textContent?.trim().split(/\s+/u).length,
+          width: {
+            actual: header.getBoundingClientRect().width,
+            client: scrollBox.clientWidth,
+            expected:
+              cap +
+              Number.parseFloat(style.paddingLeft) +
+              Number.parseFloat(style.paddingRight) +
+              Number.parseFloat(style.borderLeftWidth) +
+              Number.parseFloat(style.borderRightWidth),
+            overflow: getComputedStyle(scrollBox).overflowX,
+            scroll: scrollBox.scrollWidth,
+          },
+        };
+      },
+      { capEm: CAP_EM, place }
+    )
   );
-  const { alignment, columns, look, words } = measured;
+  const { alignment, columns, look, width, words } = measured;
   expect(columns, `${place}: four columns in every row`).toEqual([4, 4, 4, 4, 4, 4]);
   expect(words, `${place}: a 60-word cell`).toBe(60);
-  const reading = await readTable(place, table);
+  expectPixels(width.actual, width.expected, `${place}: capped column`);
+  expect(width.overflow, `${place}: the scroll box allows sideways scrolling`).toBe("auto");
+  expect(
+    width.scroll,
+    `${place}: table content exceeds its ${width.client}px frame`
+  ).toBeGreaterThan(width.client);
   await keepReading(place, reading, testInfo);
   expect(expectLayout(place, reading), `${place}: the table's layout`).toBe("scroll");
   await test.step(`${place}: page does not scroll sideways`, () => assertPageFits(table.page()));

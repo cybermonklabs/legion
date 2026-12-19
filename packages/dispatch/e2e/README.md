@@ -20,6 +20,21 @@ place of each row's own HOME, and the directory and its variable go when the
 run ends (`e2e/cli-transpiler-cache.ts`). A run of the stubbed layer alone
 makes none.
 
+The table layout fixtures separate editor readiness from their layout assertions:
+a page's `load` event can precede its lazy editor chunks, so those assertions do not spend
+their budget on application startup.
+
+`e2e/markdown-table-measurement.ts` holds the read of a table's widths and the layout assertion
+that `e2e/markdown-table-width.e2e.ts` and the `each place` rows of
+`e2e/markdown-table-controls.e2e.ts` share. It measures each cell's one-line width itself, caps
+it at 24em, and adds a header's controls and their gap after that cap. From those widths it holds
+a table to one of three layouts: as wide as its text, as wide as its frame, or scrolling in its
+own box with each column at its narrowest width. The width rows hold each fixture to the layout
+its row names, within 1 px. The `each place` rows hold each place to the layout its own widths
+call for, within 2 px, and hold the new issue page's editor box and the live agent turn to their
+frame's width, with the long column wider than 24em plus its padding. Each of those rows logs its
+reading and attaches it before it asserts the layout.
+
 Playwright runs under Node, which reads `@legion/contracts` from that package's
 built `dist/`, and a fresh checkout has no `dist/`: `bun install` makes none.
 The hook does not build it and cannot. Playwright loads
@@ -1271,6 +1286,8 @@ Dismissed page's read ran.
 `chromium-alone` also runs `e2e/conversation-large.e2e.ts`, which holds the Conversation of an
 issue larger than the largest in production to every card drawn within 10 s of the press, with no
 long task over 500 ms, at 1440 px and at 390 px, and to a failed comments read that the tab says.
+`chromium-alone` also runs `e2e/markdown-table-speed.e2e.ts`, which times the first draw of
+a spec of twenty framed tables.
 
 `chromium-alone` also runs `e2e/deep-documents.e2e.ts`, one row for each of the five deep corpus
 documents (the chained and nested lists, the 100-deep quotes and the 32-deep typed blocks).
@@ -1313,7 +1330,8 @@ Run wall-clock tests with one worker so that other rows do not affect the readin
 `e2e/nested-directive.e2e.ts` if the run uses more than one worker.
 `e2e/agent-workspace-budget.e2e.ts`, `e2e/agent-workspace-timing.e2e.ts`,
 `e2e/selection-in-view-cost.e2e.ts`, `e2e/block-places.e2e.ts`,
-`e2e/deep-documents.e2e.ts` and `e2e/inbox-dismissed-timing.e2e.ts` read their own clocks and
+`e2e/deep-documents.e2e.ts`, `e2e/inbox-dismissed-timing.e2e.ts` and
+`e2e/markdown-table-speed.e2e.ts` read their own clocks and
 take the one worker from the command that runs them.
 Run `bun run e2e:clock` to select all three projects with `--workers=1`. To run just the
 workspace budget check, use
@@ -1693,10 +1711,13 @@ WebKit runs the rows a WebKit decision can change, and nothing else: it selects 
 `@webkit` tag, so each row it runs carries that tag and a comment naming the clause below it
 exercises. Every clause here names one engine behaviour and the rows that exercise it.
 Auto table layout over each column's narrowest and one-line widths, and a reference's cap in a
-cell: `markdown-table-width`'s wide-places rows.
+cell: `markdown-table-width`'s wide-places rows, and `markdown-table-controls`'s row that sorts a
+column a worded link to an issue sets.
 Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
 Column widths and scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
+A sorted table's `columnheader` and `aria-sort` states, and its natural collator order in the
+rows an editor's and a post's table show: `markdown-table-controls`'s sort row.
 Native textarea editing and undo: the tagged rows of `textarea-undo`, in which each box's own undo history (`web/src/features/conversation/textarea-history.ts`) answers this engine's keys and editing events, and the rows assert text and, where checked, caret or selection after edits and undo.
 They cover a typed run and what ends one, a pick, a list Tab over a selection, a quote, an attachment's reference, two boxes of one draft, a write of the whole draft, and a page that changes between two keys: a list, a refusal line, a reference, a read mark, a turn, or a read that folds, hides or moves a node.
 An arrow key that an open list takes moves no caret, so the typed run goes on across it.
@@ -1990,10 +2011,13 @@ Firefox runs the rows a Firefox decision can change, and nothing else: it select
 `@firefox` tag, so each row it runs carries that tag and a comment naming the clause below it
 exercises. Every clause here names one engine behaviour and the rows that exercise it.
 Auto table layout over each column's narrowest and one-line widths, and a reference's cap in a
-cell: `markdown-table-width`'s wide-places rows.
+cell: `markdown-table-width`'s wide-places rows, and `markdown-table-controls`'s row that sorts a
+column a worded link to an issue sets.
 Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
 Column widths and scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
+A sorted table's `columnheader` and `aria-sort` states, and its natural collator order in the
+rows an editor's and a post's table show: `markdown-table-controls`'s sort row.
 Native textarea editing and undo: the tagged rows of `textarea-undo`, in which each box's own undo history (`web/src/features/conversation/textarea-history.ts`) answers this engine's keys and editing events, and the rows assert text and, where checked, caret or selection after edits and undo.
 They cover a typed run and what ends one, a pick, a list Tab over a selection, a quote, an attachment's reference, two boxes of one draft, a write of the whole draft, and a page that changes between two keys: a list, a refusal line, a reference, a read mark, a turn, or a read that folds, hides or moves a node.
 An arrow key that an open list takes moves no caret, so the typed run goes on across it.
@@ -2165,7 +2189,8 @@ the run to that: its guard fails a measuring row in a run of more than one worke
 letting it report a reading of what the other workers were running, so such a reading survives
 only where it was taken alone, whatever project it was taken in. `agent-workspace-timing.e2e.ts`,
 `agent-workspace-budget.e2e.ts`, `selection-in-view-cost.e2e.ts`, `block-places.e2e.ts`,
-`deep-documents.e2e.ts` and `inbox-dismissed-timing.e2e.ts` read their own clocks rather than
+`deep-documents.e2e.ts`, `inbox-dismissed-timing.e2e.ts` and `markdown-table-speed.e2e.ts` read
+their own clocks rather than
 using that guard.
 For those files, the refusal at the top of `e2e/playwright.config.ts` (`timingFile`) prints `--workers=1`, and
 `bun run e2e:clock` names it too.
@@ -2189,6 +2214,8 @@ engine the timed halves are claimed for (the untimed halves of those checks stay
 and `iphone`, in `agent-view-cost.e2e.ts` and `agents-window.e2e.ts`).
 `agent-workspace-budget.e2e.ts` also runs only in `chromium-alone`. It times a sleeping
 conversation's wake after exercising the pane and subscription budget.
+`markdown-table-speed.e2e.ts` also runs only in `chromium-alone`. Its row times the first draw
+of twenty framed tables.
 `selection-in-view-cost.e2e.ts` runs only in `chromium-alone` too, the one engine whose task time
 it reads (the CDP `TaskDuration` metric).
 `block-places.e2e.ts` also runs only in `chromium-alone`, since it profiles placement work with CDP.

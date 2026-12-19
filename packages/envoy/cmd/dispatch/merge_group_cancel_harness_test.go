@@ -489,8 +489,16 @@ func (h *groupCancelHarness) checkLogs(t *testing.T, stoppedName, survivorName s
 	}
 	h.awaitOutcomeLogs(t, wantOutcomes)
 	outputs := map[string]string{}
+	// A committed decision precedes its outcome log and the pipe reader that captures it.
+	testwait.Until(t, "all decided groups' outcome lines reach process output", func() (withOutput[int], bool) {
+		for _, name := range groupCancelProcesses {
+			outputs[name] = h.processes[name].Output.String()
+		}
+		both := outputs[groupCancelProcesses[0]] + outputs[groupCancelProcesses[1]]
+		count := len(groupCancelLines(both, "dispatch: merge group cancel outcome"))
+		return readWith(count, h.outputs()), count >= 5
+	})
 	for _, name := range groupCancelProcesses {
-		outputs[name] = h.processes[name].Output.String()
 		if strings.Contains(outputs[name], "ghs_") {
 			t.Errorf("%s logged an installation token", name)
 		}

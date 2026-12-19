@@ -44,8 +44,9 @@ const NO_STRETCHES: readonly WordStretch[] = [];
 
 /** Whether a link to an issue whose words its author wrote draws the issue's status mark before
  *  those words: true in a rendered body, the default, and false where a surface keeps such a
- *  link exactly as its author wrote it - the new issue page's rows, which draw the mark only on
- *  the references they name themselves (`row-references.ts`), as the document editor does. */
+ *  link exactly as its author wrote it, as the document editor does - the new issue page's rows,
+ *  which draw the mark only on the references they name themselves (`row-references.ts`), and the
+ *  rows a document editor's table shows while a sort or a filter is on, which sit in its place. */
 export const WordedLinksMarked = createContext(true);
 
 export interface ReferenceAnchor {
@@ -772,8 +773,12 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
   // `dispatchOrigins`, which answers the same list while whoami names no new one.
   const appOrigins = dispatchOrigins();
   const targets: ReferenceAnchor[] = [];
+  // Skip picture anchors (`DispatchPicture`) and anchors a row's own reference pass owns
+  // (`issue-page/row-references.ts`'s `data-row-reference`, which replaces its children on rename).
   const anchors = Array.from(
-    root.querySelectorAll<HTMLAnchorElement>("a:not([data-dispatch-picture])")
+    root.querySelectorAll<HTMLAnchorElement>(
+      "a:not([data-dispatch-picture]):not([data-row-reference])"
+    )
   );
   // Read before any anchor is rewritten below: a link a hard break cuts is told by the anchors
   // that stand against it, each still carrying the address its author wrote.

@@ -316,6 +316,7 @@ function excerptSource(node: GraphEdge["node"]): TextSource | undefined {
 function Excerpt({
   rendered,
   source,
+  tableKey,
   text,
   tokens,
   tree,
@@ -327,6 +328,9 @@ function Excerpt({
   source: TextSource | undefined;
   text: string;
   tokens: { readonly excerpt: string; readonly link: string };
+  /** The key of the excerpt's tables (`MarkdownBody`'s `tableKey`): its edge's, since several
+   *  excerpts of one record - its blocks that each cite the target - are drawn at once. */
+  tableKey: string;
   /** The server's reading of the head as it cut it, so the page parses none of it. The head is a
    *  cut of its text, so each mount draws it with the cut's scope: the server reads the tree with
    *  the task form's comment already left out where it can tell, and names none to hide, so the
@@ -348,6 +352,7 @@ function Excerpt({
           markdown={text}
           source={source}
           surface="referenced-by-excerpt"
+          tableKey={tableKey}
           taskComments={EMPTY_CUT}
           tree={tree}
           wholeText={wholeText}
@@ -388,6 +393,7 @@ function Excerpt({
               markdown={text}
               source={source}
               surface="referenced-by-excerpt"
+              tableKey={tableKey}
               taskComments={EMPTY_CUT}
               tree={tree}
               wholeText={wholeText}
@@ -665,6 +671,7 @@ export function ReferencedBy({
                         <Excerpt
                           rendered={excerptIsBody(edge)}
                           source={excerptSource(edge.node)}
+                          tableKey={`referenced-by:${edge.node.kind}:${edge.node.id}:${edge.kind}:${edge.direction}:${edge.block?.id ?? ""}`}
                           text={edge.excerpt.text}
                           tokens={tokens}
                           tree={edge.excerpt.text_tree}

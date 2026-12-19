@@ -10,7 +10,7 @@
   *
   * ./editor/plugins/mark-selection-bar.ts has no extension point — its button
   * set (Comment/Flag/Suggest) is built by a private `buildButtons()` method
-@@ -25,16 +25,36 @@
+@@ -25,16 +25,41 @@
   * host is expected to collect the actual comment/suggestion body through its
   * own UI, correlated by `markId`. If the hook's promise rejects, the local
   * mark is removed.
@@ -31,6 +31,10 @@
 + * On a view only read, a press inside the words Define stands over is taken
 + * as a press on words, so it places a caret or starts a selection rather than
 + * clearing or dragging those words (`pressOnDefinedWords`).
++ *
++ * While the page's selection has an end in a frozen table's copied rows or its
++ * bar (`selectionIsElsewhere`), the editor's own selection stays over words
++ * that no longer show as selected: the bar hides, and its actions do nothing.
   */
  
 -import { $prose } from "@milkdown/kit/utils";
@@ -49,10 +53,11 @@
 +import { createFrameRead } from "./frame-read";
 +import { coordsOutsideFolds } from "./outliner-folds";
 +import { placementOf } from "./record-mark-retype";
++import { selectionIsElsewhere } from "./table-frame-view";
  
  const actionBarKey = new PluginKey("dispatch-action-bar");
  const MARGIN = 12;
-@@ -43,8 +63,16 @@ const TOUCH_SELECTION_SETTLE_DELAY = 400;
+@@ -43,8 +68,16 @@ const TOUCH_SELECTION_SETTLE_DELAY = 400;
  export interface ActionBarOptions {
    by: string;
    onMarkAction?: (action: MarkAction) => void | Promise<void>;
@@ -69,7 +74,7 @@
  function getSelectionRange(view: EditorView): MarkRange | null {
    const { from, to } = view.state.selection;
    if (from === to) return null;
-@@ -57,8 +85,9 @@ function isRangeValid(view: EditorView, range: MarkRange | null): range is MarkR
+@@ -57,8 +90,9 @@ function isRangeValid(view: EditorView, range: MarkRange | null): range is MarkR
  }
  
  function getAnchorBox(view: EditorView, range: MarkRange) {
@@ -81,7 +86,7 @@
    return {
      top: Math.min(from.top, to.top),
      bottom: Math.max(from.bottom, to.bottom),
-@@ -68,12 +97,14 @@ function getAnchorBox(view: EditorView, range: MarkRange) {
+@@ -68,12 +102,14 @@ function getAnchorBox(view: EditorView, range: MarkRange) {
  }
  
  /** Centers the bar horizontally on the selection's anchor box, clamped to the
@@ -102,7 +107,7 @@
  export function positionBar(bar: HTMLElement, view: EditorView, range: MarkRange): void {
    try {
      const anchorBox = getAnchorBox(view, range);
-@@ -96,10 +127,15 @@ export function positionBar(bar: HTMLElement, view: EditorView, range: MarkRange
+@@ -96,10 +132,15 @@ export function positionBar(bar: HTMLElement, view: EditorView, range: MarkRange
          ? belowTop
          : Math.max(minTop, Math.min(anchorBox.top, maxTop));
      const center = (anchorBox.left + anchorBox.right) / 2;
@@ -122,7 +127,7 @@
      bar.style.left = `${left}px`;
      bar.style.top = `${top}px`;
    } catch {
-@@ -107,17 +143,70 @@ export function positionBar(bar: HTMLElement, view: EditorView, range: MarkRange
+@@ -107,22 +148,86 @@ export function positionBar(bar: HTMLElement, view: EditorView, range: MarkRange
    }
  }
  
@@ -174,6 +179,10 @@
    private selectionSettleTimer: ReturnType<typeof setTimeout> | null = null;
 +  /** The buttons only an editable view offers. */
 +  private readonly editButtons: HTMLButtonElement[] = [];
++  /** Whether the bar was last hidden for a page selection away from the editor's own
++   *  (`elsewhere`): ProseMirror reads its return to the words the editor kept as no change, and
++   *  draws no update for it, so that return draws the bar again. */
++  private wasElsewhere = false;
 +  /** Comment, which a view only read takes no press of. */
 +  private commentButton: HTMLButtonElement | undefined;
 +  /** The selection the reader last pressed Define on, over which the bar stays hidden: the host's
@@ -192,8 +201,20 @@
 +  });
  
    private readonly handleSelectionChange = () => {
++    if (this.elsewhere()) {
++      this.hideBar();
++      return;
++    }
++    const returned = this.wasElsewhere;
++    this.wasElsewhere = false;
      const range = getSelectionRange(this.view);
-@@ -144,6 +233,11 @@ class ActionBarController {
+     if (!this.isTouchSelection()) {
+       if (range) this.lastRange = range;
++      if (returned) this.update(this.view);
+       return;
+     }
+ 
+@@ -144,6 +249,11 @@ class ActionBarController {
      if (this.isTouchSelection()) this.hideBar();
    };
  
@@ -205,7 +226,7 @@
    private readonly handleTouchStart = () => {
      this.lastPointerType = "touch";
      this.pointerDown = true;
-@@ -176,6 +270,7 @@ class ActionBarController {
+@@ -176,6 +286,7 @@ class ActionBarController {
    constructor(view: EditorView, options: ActionBarOptions) {
      this.view = view;
      this.options = options;
@@ -213,7 +234,7 @@
      this.bar = document.createElement("div");
      this.bar.className = "dispatch-action-bar";
      this.bar.style.display = "none";
-@@ -186,6 +281,7 @@ class ActionBarController {
+@@ -186,6 +297,7 @@ class ActionBarController {
  
      const container = view.dom.parentElement ?? document.body;
      container.appendChild(this.bar);
@@ -221,7 +242,7 @@
      this.buildButtons();
  
      document.addEventListener("selectionchange", this.handleSelectionChange);
-@@ -193,6 +289,7 @@ class ActionBarController {
+@@ -193,6 +305,7 @@ class ActionBarController {
      document.addEventListener("touchend", this.handlePointerUp);
      document.addEventListener("touchcancel", this.handlePointerUp);
      view.dom.addEventListener("pointerdown", this.handlePointerDown);
@@ -229,7 +250,7 @@
      view.dom.addEventListener("touchstart", this.handleTouchStart);
      view.dom.addEventListener("focusin", this.handleEditorFocusIn);
      view.dom.addEventListener("focusout", this.handleEditorFocusOut);
-@@ -201,12 +298,15 @@ class ActionBarController {
+@@ -201,12 +314,15 @@ class ActionBarController {
    }
  
    destroy(): void {
@@ -245,7 +266,7 @@
      this.view.dom.removeEventListener("touchstart", this.handleTouchStart);
      this.view.dom.removeEventListener("focusin", this.handleEditorFocusIn);
      this.view.dom.removeEventListener("focusout", this.handleEditorFocusOut);
-@@ -218,8 +318,19 @@ class ActionBarController {
+@@ -218,8 +334,18 @@ class ActionBarController {
  
    update(view: EditorView): void {
      this.view = view;
@@ -255,18 +276,17 @@
      const range = getSelectionRange(view);
 -    if (!range || this.editorLostFocus) {
 +    if (!sameRange(range, this.definedRange)) this.definedRange = null;
-+    // A read-only view offers Comment where it takes comments and Define where the host offers
-+    // it, each only where the selection holds text, and nothing elsewhere.
 +    if (
 +      !range ||
 +      this.definedRange ||
 +      this.lostFocus() ||
++      this.elsewhere() ||
 +      !offersActions(view, range, this.defines)
 +    ) {
        this.lastRange = range;
        this.hideBar();
        return;
-@@ -236,7 +347,7 @@ class ActionBarController {
+@@ -236,7 +362,7 @@ class ActionBarController {
      this.clearSelectionSettleTimer();
      delete this.bar.dataset.touch;
      this.bar.style.display = "flex";
@@ -275,7 +295,7 @@
    }
  
    private isTouchSelection(): boolean {
-@@ -249,9 +360,18 @@ class ActionBarController {
+@@ -249,9 +375,27 @@ class ActionBarController {
      }
    }
  
@@ -288,6 +308,15 @@
 +    return this.editorLostFocus && this.view.editable;
 +  }
 +
++  /** Whether the page's selection has an end in a frozen table's copied rows or its bar
++   *  (`selectionIsElsewhere`), where the editor's own selection stays over words that no longer
++   *  show as selected, so the bar offers nothing for them. */
++  private elsewhere(): boolean {
++    if (!selectionIsElsewhere(this.view)) return false;
++    this.wasElsewhere = true;
++    return true;
++  }
++
    private scheduleTouchBar(): void {
      this.clearSelectionSettleTimer();
 -    if (this.pointerDown || !this.lastRange || this.editorLostFocus) return;
@@ -295,12 +324,13 @@
  
      const elapsed = this.selectionChangedAt === null ? 0 : Date.now() - this.selectionChangedAt;
      this.selectionSettleTimer = setTimeout(
-@@ -260,9 +380,11 @@ class ActionBarController {
+@@ -260,9 +404,12 @@ class ActionBarController {
          this.selectionSettleTimer = null;
          if (
            this.pointerDown ||
 -          this.editorLostFocus ||
 +          this.lostFocus() ||
++          this.elsewhere() ||
 +          this.definedRange ||
            !this.isTouchSelection() ||
 -          !isRangeValid(this.view, this.lastRange)
@@ -309,7 +339,7 @@
          ) {
            return;
          }
-@@ -282,10 +404,49 @@ class ActionBarController {
+@@ -282,10 +429,50 @@ class ActionBarController {
    }
  
    private hideBar(): void {
@@ -319,13 +349,14 @@
    }
  
 +  /** The one path from a selection to an action, for the bar's buttons, `commentOnSelection` and
-+   *  `defineSelection`. It acts on nothing and answers false for an empty or stale range, or for a
-+   *  kind the view does not offer: Define where the host offers none or the range holds no text;
-+   *  on a read-only view, Suggest and Ask, and Comment too unless the view takes comments there
-+   *  and the range holds text to quote, where it writes no mark and reports a `quote-comment`
-+   *  instead. */
++   *  `defineSelection`. It acts on nothing and answers false for an empty or stale range, while
++   *  the page's selection stands in a frozen table's copied rows or its bar
++   *  (`selectionIsElsewhere`), or for a kind the view does not offer: Define where the host offers
++   *  none or the range holds no text; on a read-only view, Suggest and Ask, and Comment too unless
++   *  the view takes comments there and the range holds text to quote, where it writes no mark and
++   *  reports a `quote-comment` instead. */
 +  act(kind: BarActionKind, range: MarkRange | null): boolean {
-+    if (!isRangeValid(this.view, range)) return false;
++    if (!isRangeValid(this.view, range) || selectionIsElsewhere(this.view)) return false;
 +    if (kind === "define") {
 +      const onDefine = this.options.onDefine;
 +      if (!onDefine || !holdsText(this.view, range)) return false;
@@ -359,7 +390,7 @@
    private async runAction(kind: SelectionBarActionKind, range: MarkRange): Promise<void> {
      const quote = this.view.state.doc.textBetween(range.from, range.to, "\n", "\n");
      let markId: string;
-@@ -305,7 +466,17 @@ class ActionBarController {
+@@ -305,7 +492,17 @@ class ActionBarController {
      const onMarkAction = this.options.onMarkAction;
      if (!onMarkAction) return;
  
@@ -378,7 +409,7 @@
      try {
        await onMarkAction(action);
      } catch (error) {
-@@ -321,7 +492,7 @@ class ActionBarController {
+@@ -321,7 +518,7 @@ class ActionBarController {
    private buildButtons(): void {
      this.bar.innerHTML = "";
  
@@ -387,7 +418,7 @@
        const button = document.createElement("button");
        button.type = "button";
        button.textContent = label;
-@@ -330,21 +501,46 @@ class ActionBarController {
+@@ -330,21 +527,46 @@ class ActionBarController {
          event.stopPropagation();
        });
        button.addEventListener("click", () => {

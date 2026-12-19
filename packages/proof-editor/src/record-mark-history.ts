@@ -6,7 +6,9 @@ import { isRecordMarkRemoval, RECORD_MARK_TYPES } from "./record-mark-retype";
 
 const stamped = new WeakSet<Transaction>();
 
-function isRecordMarkStep(step: Step): step is AddMarkStep | RemoveMarkStep {
+/** Whether `step` writes or takes off a comment's, a suggestion's or an ask's mark: no text of
+ *  the document changes. */
+export function isRecordMarkStep(step: Step): step is AddMarkStep | RemoveMarkStep {
   return (
     (step instanceof AddMarkStep || step instanceof RemoveMarkStep) &&
     RECORD_MARK_TYPES.has(step.mark.type.name)

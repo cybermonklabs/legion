@@ -11,7 +11,7 @@
  
  .proof-editor {
    --sab: env(safe-area-inset-bottom, 0px);
-@@ -50,6 +51,126 @@
+@@ -50,6 +51,131 @@
    position: relative;
  }
  
@@ -72,8 +72,13 @@
 +  cursor: pointer;
 +}
 +
++.proof-editor-menu [role="menuitem"][aria-disabled="true"] {
++  color: color-mix(in srgb, var(--text-color) 55%, transparent);
++  cursor: not-allowed;
++}
++
 +.proof-editor-menu-trigger:hover,
-+.proof-editor-menu [role="menuitem"]:hover,
++.proof-editor-menu [role="menuitem"]:not([aria-disabled="true"]):hover,
 +.proof-editor-menu [role="menuitem"][data-active] {
 +  background: color-mix(in srgb, var(--text-color) 12%, var(--code-bg));
 +}
@@ -138,7 +143,7 @@
  .milkdown .editor {
    outline: none;
    min-height: 400px;
-@@ -64,6 +185,7 @@
+@@ -64,6 +190,7 @@
    position: relative;
    word-wrap: break-word;
    white-space: pre-wrap;
@@ -146,7 +151,7 @@
    white-space: break-spaces;
    -webkit-font-variant-ligatures: none;
    font-variant-ligatures: none;
-@@ -103,6 +225,38 @@
+@@ -103,6 +230,38 @@
    margin-top: 0.5em;
  }
  
@@ -185,7 +190,7 @@
  span[data-proof="suggestion"][data-kind="insert"] {
    background-color: rgba(34, 197, 94, 0.25);
    border-bottom: 2px solid #22c55e;
-@@ -645,6 +799,9 @@ span[data-proof="suggestion"][data-kind="replace"] {
+@@ -645,6 +804,9 @@ span[data-proof="suggestion"][data-kind="replace"] {
    padding: 0;
    color: inherit;
  }
@@ -195,7 +200,7 @@
  .proof-code-block {
    margin-bottom: 1em;
  }
-@@ -671,12 +828,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
+@@ -671,12 +833,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
    overflow-x: auto;
    padding: 24px;
  }
@@ -208,7 +213,7 @@
  .proof-mermaid-status {
    padding: 14px 16px 0;
    color: #b91c1c;
-@@ -718,9 +869,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
+@@ -718,9 +874,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
    .proof-mermaid-preview {
      padding: 16px;
    }
@@ -218,7 +223,7 @@
  }
  .milkdown blockquote {
    border-left: 4px solid var(--blockquote-border);
-@@ -816,68 +964,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
+@@ -816,68 +969,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
    margin: 2em 0;
  }
  
@@ -287,7 +292,7 @@
  /*
   * @sjawhar/proof-editor additions.
   * Comment/Suggest/Ask selection bar (see ../dispatch-action-bar.ts), the
-@@ -948,3 +1034,48 @@ span[data-dispatch="ask"] {
+@@ -948,3 +1039,48 @@ span[data-dispatch="ask"] {
    animation: dispatch-mark-pulse 1.2s ease-out;
    border-radius: 2px;
  }

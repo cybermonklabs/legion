@@ -19,6 +19,7 @@ import type { RawHtml, SoftBreaks } from "@legion/proof-editor/headless";
 import { useLayoutEffect, useState } from "react";
 
 import type { DisplayTree } from "../../api/types";
+import type * as TablePartModule from "../../components/markdown-table-part";
 import { compiledBlockSchema } from "../doc/schema";
 import { renderAskBlockShell, renderTypedBlock } from "../doc/typed-block-drawing";
 import type { TextExtent } from "./code-ranges";
@@ -68,6 +69,10 @@ export interface MarkdownEngine {
    *  from the engine chunk so the first route does not parse prosemirror-model's classes
    *  (`markdown-serializer.ts`). */
   readonly renderSpec: RenderSpecWithAttrs;
+  /** The headless editor's own Markdown writer (`HeadlessProofEditor.serializeMarkdown`): a
+   *  document of `schema` or `displaySchema` written back as GitHub-flavoured Markdown, as the
+   *  copy of a framed table's shown rows writes its `text/plain` (`markdown-table-copy.ts`). */
+  serializeMarkdown(doc: ProseMirrorNode): string;
   /** The schema this engine parses with, which the parse worker is built from too: what turns
    *  the worker's answer, a document as `ProseMirrorNode.toJSON()` gives it, back into a document
    *  of this page's own schema, the one carrying its `renderBlock`. */
@@ -128,6 +133,39 @@ let loadingEngine: Promise<MarkdownEngine> | undefined;
  *  throws no longer evicts it - the headless editor drops only its own refused parser. */
 let readyEngine: MarkdownEngine | undefined;
 
+type TablePart = typeof TablePartModule;
+
+let loadingTablePart: Promise<TablePart> | undefined;
+/** The table frame's code once its chunk is in (`markdown-table-part.ts`). */
+let readyTablePart: TablePart | undefined;
+
+/** Loads the code of a table's frame (`markdown-table-part.ts`), once: the engine loads it with
+ *  itself, and so does the editor (`createEditor`), so a paint or an editor's build reads it
+ *  synchronously (`loadedTablePart`). A load that fails is forgotten, so the next one tries again,
+ *  as the engine's own chunks are. */
+export function loadTablePart(): Promise<TablePart> {
+  loadingTablePart ??= import("../../components/markdown-table-part").then(
+    (part) => {
+      readyTablePart = part;
+      return part;
+    },
+    (error: unknown) => {
+      loadingTablePart = undefined;
+      throw error;
+    }
+  );
+  return loadingTablePart;
+}
+
+/** The table frame's code, which a paint or an editor's build reads as it draws a table: in by
+ *  then, since the engine and the editor each load it with themselves (`loadTablePart`). */
+export function loadedTablePart(): TablePart {
+  if (readyTablePart === undefined) {
+    throw new Error("A table was drawn before the code of its frame loaded");
+  }
+  return readyTablePart;
+}
+
 function loadEngine(): Promise<MarkdownEngine> {
   if (loadingEngine !== undefined) {
     return loadingEngine;
@@ -135,8 +173,9 @@ function loadEngine(): Promise<MarkdownEngine> {
   headlessModule ??= import("@legion/proof-editor/headless");
   // The serializer travels with the headless editor rather than with this module: it is written
   // against prosemirror-model's own classes, and nothing can build one before that editor's
-  // schema exists (`markdown-serializer.ts`).
-  const created = Promise.all([headlessModule, import("./markdown-serializer")])
+  // schema exists (`markdown-serializer.ts`). The table frame's code comes in with them, so a
+  // paint frames its tables with it.
+  const created = Promise.all([headlessModule, import("./markdown-serializer"), loadTablePart()])
     .then(async ([{ createHeadlessProof }, { buildEngine }]) =>
       buildEngine(
         await createHeadlessProof({
@@ -534,10 +573,6 @@ export function renderWithEngine(
     cancelAnswer?.();
   };
 }
-
-/** `.dispatch-markdown` in styles.css overrides Tailwind Typography's fixed palette, heading
- * scale and font size, so a rendered body takes the surrounding text's size and colour. */
-export const markdownClassName = "dispatch-markdown prose prose-sm break-words";
 
 /** What one reference a projected text writes resolved to, under its `dispatch://` reference
  *  (`MarkdownHeadline.addresses`): `name`, what the reference reads as standing on its own as its
