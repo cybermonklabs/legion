@@ -248,6 +248,50 @@ func (l Locking) ExecIndexBuildOutlivingCancel(ctx context.Context, conn *pgx.Co
 	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent)
 }
 
+// IndexDrop is a concurrent drop of one index whose name its caller holds as data, such as an index
+// a release retires. The runner writes the statement from these parts, DROP INDEX CONCURRENTLY IF
+// EXISTS Schema.Index, so it reads no text with libpg_query, whose cost to a serving process
+// IndexBuild states.
+type IndexDrop struct {
+	// Name names the drop in its errors and log lines, as a migration's file name does.
+	Name string
+	// Schema and Index are unquoted names: the index's schema and the index. An empty Schema finds
+	// the index on the search_path that RESET gives (resetSettings).
+	Schema, Index string
+}
+
+// migration is drop as the marked migration that holds its statement, and that statement as
+// concurrentIndex reads it.
+func (d IndexDrop) migration() (Migration, concurrentStatement) {
+	index := pgx.Identifier{d.Index}
+	if d.Schema != "" {
+		index = pgx.Identifier{d.Schema, d.Index}
+	}
+	sql := "drop index concurrently if exists " + index.Sanitize()
+	return Migration{Name: d.Name, SQL: sql, NonTransactional: true}, concurrentStatement{Drop: true}
+}
+
+// ExecIndexDrop runs drop as ExecNonTransactional runs a marked migration that drops one index: the
+// same pinned session, each lock wait bounded by l's IndexBuildTimeout, the same lock watch, a
+// timed-out wait answered as a *LockTimeoutError marked Drop, and the session's settings given
+// back. It calls no parser (IndexDrop). Its caller tries a timed-out drop again itself, so the
+// error is marked CallerRetries too, and says so rather than that the service must start again.
+func (l Locking) ExecIndexDrop(ctx context.Context, conn *pgx.Conn, drop IndexDrop, signIn func(context.Context, *pgx.ConnConfig) error) error {
+	migration, statement := drop.migration()
+	if err := l.timeoutRefusal(); err != nil {
+		return fmt.Errorf("migration %s: %w", migration.Name, err)
+	}
+	if conn.PgConn().TxStatus() != 'I' {
+		return fmt.Errorf("migration %s must run outside a transaction", migration.Name)
+	}
+	err := l.execConcurrent(ctx, conn, migration, statement, signIn, nil)
+	var timedOut *LockTimeoutError
+	if errors.As(err, &timedOut) {
+		timedOut.CallerRetries = true
+	}
+	return err
+}
+
 func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
 	if err := l.timeoutRefusal(); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)

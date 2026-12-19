@@ -1,6 +1,10 @@
 package store
 
-import "github.com/sjawhar/envoy/internal/clock"
+import (
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock"
+)
 
 const LargeArgumentBytesForTest = largeArgumentBytes
 
@@ -19,3 +23,15 @@ func CountedArgumentBytesForTest(arg any) int {
 // keeps its own Deadline, and a Store Open returns keeps the zero value, production's. The field
 // has no lock, so the caller sets it before s runs anything that reads it.
 func (s *Store) SetLockingDeadlineForTest(d clock.Deadline) { s.locking.Deadline = d }
+
+// RetiredIndexRebuildsForTest is, for each index this release retires (RetiredIndexes), the
+// statement that builds it again as its migration built it, concurrently: the rebuild a rollback
+// onto a build that reads the index runs first, and a test runs on a database whose index
+// RetireIndexes already dropped (storetest's template) to have one to retire.
+func RetiredIndexRebuildsForTest() []string {
+	statements := make([]string, len(retiredIndexes))
+	for i, index := range retiredIndexes {
+		statements[i] = "create index concurrently if not exists " + pgx.Identifier{index.name}.Sanitize() + " on " + index.qualifiedTable() + " " + index.build
+	}
+	return statements
+}
