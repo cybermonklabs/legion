@@ -134,6 +134,11 @@ func (b *scratchBroker) mint(session, project string, legionStatus bool, jkt str
 	if legionStatus {
 		answer.Scope = "legion-status"
 	}
+	return b.store(answer)
+}
+
+// store keeps answer as the introspection of a new token and answers the token.
+func (b *scratchBroker) store(answer ciphertest.Introspection) string {
 	token := "scratch-broker-token-" + rand.Text()
 	b.tokens.Store(token, answer)
 	return token
