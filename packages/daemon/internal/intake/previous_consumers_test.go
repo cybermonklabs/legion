@@ -33,7 +33,7 @@ import (
 //     the three it opens; and on a stream holding both, a start deletes every earlier name, by one
 //     delete each, and keeps every current one.
 //   - Under the grant the NATS auth service answers a daemon with (natsgrant.Daemon()), whose
-//     publish allow list holds no consumer delete, the start still opens its three consumers, and
+//     publish allow list holds no consumer delete, the start still opens its four consumers, and
 //     ends after the delete's own bound and within that bound and deleteBoundMargin: the server
 //     refuses the delete and never answers it, the delete waits out its bound, the daemon's warn
 //     line names the consumer, the delete's subject, the bound and the error, and the earlier
@@ -42,7 +42,7 @@ import (
 //     at once and logs no warn line: the daemon stops, and the delete was cut by that, not by its
 //     own bound.
 //   - Under that grant, a start whose context's deadline falls while the refused delete waits
-//     opens its three consumers, ends at that deadline, before the delete's own bound, and logs the
+//     opens its four consumers, ends at that deadline, before the delete's own bound, and logs the
 //     warn line: the delete was not answered in time, and the daemon starts.
 func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 	// Not parallel: its third and fifth rows bound the start on the wall clock (previousConsumerDeleteBound, deleteBoundMargin), which the load of tests beside it can cross.
@@ -288,7 +288,7 @@ func daemonGrantStream(t *testing.T, spec ConsumerSpec, earlier []string) (*test
 	return hub, stream, js
 }
 
-// openCurrentConsumers opens spec's project's three consumers on js as a boot of this release
+// openCurrentConsumers opens spec's project's four consumers on js as a boot of this release
 // opens them, so a later start updates them as it does a restarted daemon's.
 func openCurrentConsumers(t *testing.T, js jetstream.JetStream, pool store.TxPool, spec ConsumerSpec) {
 	t.Helper()
