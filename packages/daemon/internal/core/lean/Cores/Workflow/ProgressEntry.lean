@@ -185,8 +185,9 @@ theorem Keeps.step {P Q : List (String × Int64)} {a b : Stepping} (h : Keeps P 
 /-! ## What the invariant reads -/
 
 /-- What the invariant reads of a task: its id, line and needs (the contract), its place, state and wait (the ledger),
-whether its owner's retro holds it (`claimOf`), whether its children hold its agent (`NoHolds`), and where its own
-pull request merged (`onMainByOwnPullRequest`, read by `Carried` of a passed task). -/
+whether its owner's retro holds it (`claimOf`), whether its children hold its agent (`NoHolds`), and its own pull
+request's state and where it merged (the merge clauses of `Carried` and `IdleCarried`, which read the task's own pull
+request since the take rule). -/
 structure View where
   id : String
   line : List LineStep
