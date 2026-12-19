@@ -15,8 +15,8 @@ import (
 // as at its TTL, and the durable takes the hold again and records a take-over's start. Then the
 // first hold's token write, recordBound's subject alone, reaches the database: one it had sent and
 // given up on, which the database ran only now. The durable keeps one holder id for its whole life,
-// so the row names the late write's holder; the write must still find a token it did not expect
-// (duty.Hold.SetToken's compare-and-set), answer the loss, and leave the start. Had it replaced the
+// so the row names the late write's holder; the write must still find a write id it did not expect
+// (duty.Hold.SetToken's guard), answer the loss, and leave the start. Had it replaced the
 // start, the next holder would create the durable after the stream's last message, and the
 // messages from the start on would never be delivered.
 //
