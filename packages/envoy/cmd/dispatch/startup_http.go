@@ -82,7 +82,6 @@ func (state *startupState) prepareServer() {
 	// no fill at all: the process says so once, with whether each table the fill writes holds a row
 	// (searchFillTableRows). A process that does not start the job has nothing to wait for.
 	serving := state.serving
-		// Held duty.
 	var fillStopped <-chan struct{}
 	if runner.allows(jobKeywordFill) {
 		if boot.SearchFillOff {
@@ -93,6 +92,7 @@ func (state *startupState) prepareServer() {
 			slog.Info(searchFillDeferredLine, append([]any{"setting", "DISPATCH_SEARCH_FILL", "value", "off"},
 				searchFillTableRows(ctx, database.Pool, clock.Real(), bounds)...)...)
 		} else {
+			// Held duty.
 			fillStopped = runner.startTrackedJob(jobKeywordFill, func() {
 				if err := textversions.Run(ctx, textversions.Config{
 					Leases:         leases.keywordFill,

@@ -54,7 +54,6 @@ func (startup *startupState) startGitHubLoops() {
 		runner.startJob(jobGitHubReadsCopy, func() { gitHubReadCopy.Run(ctx, attempts.All, gitHubReadsWake, slog.Default()) })
 	}
 
-		// Timer that stays.
 	var sweeper *redeliver.Sweeper
 	var err error
 	if runner.allows(jobWebhookRedelivery) {
@@ -70,6 +69,7 @@ func (startup *startupState) startGitHubLoops() {
 		if sweeper != nil {
 			sweeper.GitHubReads = recordGitHubRead
 			slog.Info("dispatch: redelivering the GitHub App webhook's failed deliveries", "client_id", appCfg.ClientID, "interval", redeliveryInterval, "hook", sweeper.Hook)
+			// Timer that stays.
 			runner.startJob(jobWebhookRedelivery, func() { sweeper.Run(ctx, redeliveryInterval, leases.jobs[jobWebhookRedelivery]) })
 		} else {
 			slog.Info("dispatch: webhook redelivery off: it needs NATS and the GitHub App private key")
@@ -229,10 +229,10 @@ func (startup *startupState) startGitHubLoops() {
 	// of its own, so a log store reads the line's fields where the rest of the log is text. It reads
 	// with the API's client, which counts on gitHubCalls with the CI reconcile's, and needs the
 	// App's private key.
-		// Timer that stays.
 	if runner.allows(jobGitHubRateReading) {
 		if gitHub := appCtx.GitHub(); gitHub != nil {
 			slog.Info("dispatch: reading the GitHub rate counters of each installation of the App", "client_id", appCfg.ClientID, "interval", githubrate.Interval)
+			// Timer that stays.
 			runner.startJob(jobGitHubRateReading, func() {
 				runRateReading(ctx, gitHub, slog.New(slog.NewJSONHandler(os.Stderr, nil)),
 					cmp.Or(boot.RateReadingBeforeReset, githubrate.BeforeReset))

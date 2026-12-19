@@ -226,11 +226,11 @@ func (startup *startupState) startStoreLoops() {
 	// DISPATCH_TEXT_TREE_FILL=off starts neither the fill nor its retention: the lease it would take
 	// stays reserved, the cursor stays where the last pass left it, and a read of a text with no tree
 	// still reads the markdown and stores the tree, as it does with the fill on.
-		// Timer that stays.
 	if runner.allows(jobDisplayTreeFill) {
 		if boot.TextTreeFillOff {
 			slog.Info(textTreeFillDeferredLine, "setting", "DISPATCH_TEXT_TREE_FILL", "value", "off")
 		} else {
+			// Timer that stays.
 			runner.startJob(jobDisplayTreeFill, func() {
 				texttreefill.Run(ctx, database.Pool, leases.jobs[jobDisplayTreeFill], buildCommit, boot.LeaseInterval)
 			})
