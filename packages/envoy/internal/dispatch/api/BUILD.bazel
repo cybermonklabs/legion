@@ -1643,6 +1643,7 @@ go_test(
         "private_project_document_removal_test.go",
         "private_project_document_socket_test.go",
         "private_project_documents_test.go",
+        "private_project_rig_test.go",
         "private_project_short_ids_test.go",
         "private_project_sweep_test.go",
         "private_project_writes_test.go",
