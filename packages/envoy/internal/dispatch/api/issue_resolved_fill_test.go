@@ -28,10 +28,10 @@ func TestRunIssueResolvedFillStopsWhenItsProgressTableIsGone(t *testing.T) {
 // as a deployment that boots this release serves it. Over the corpus of production's counts with
 // component attachments of every kind, the test empties issue_resolved and sets the fill's record
 // back to its start, which is what this release's migrations leave over issues stored before the
-// triggers. The server then sends the stored text, which walks each row's chain, and keeps sending
-// it while the fill runs in the background in batches, every answer the same bytes as the first;
-// once the record reads done, and the server has read it again (at most a fillRecordReread later),
-// it sends the resolved text, which answers those bytes still.
+// triggers. The server then sends the indexed builder's stored text, which walks each row's
+// chain, and keeps sending it while the fill runs, every answer the same bytes as the first and
+// the independent general statement's. Once the record reads done and the server reads it again
+// (at most a fillRecordReread later), its resolved text must still answer those bytes.
 func TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -45,12 +45,17 @@ func TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns(t *testing.T) {
 	}
 	trace := &speedTrace{}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
+	general, generalTrace := newGeneralListingServer(t, corpus.database)
 	target := "/api/v1/issues?advances=" + corpus.priorities[0]
 	first, sent := listingRequest(t, handler, trace, target)
-	if sent.sql != listingTextsV1.stored.unpaged {
+	if sent.sql != priorityPageTexts.stored.unpaged {
 		t.Fatalf("%s sent a statement that is not the stored text before the fill of issue_resolved", target)
 	}
 	want := first.Body.Bytes()
+	oracle, _ := listingRequest(t, general, generalTrace, target)
+	if !bytes.Equal(want, oracle.Body.Bytes()) {
+		t.Fatalf("%s answered other bytes than the general statement before the fill", target)
+	}
 
 	filled := make(chan error, 1)
 	go func() {
@@ -69,7 +74,7 @@ func TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns(t *testing.T) {
 		}
 		response, sent := listingRequest(t, handler, trace, target)
 		reads++
-		if sent.sql != listingTextsV1.stored.unpaged && sent.sql != listingTextsV1.resolved.unpaged {
+		if sent.sql != priorityPageTexts.stored.unpaged && sent.sql != priorityPageTexts.resolved.unpaged {
 			t.Fatalf("%s sent a statement that is neither the stored text nor the resolved one during the fill", target)
 		}
 		if !bytes.Equal(response.Body.Bytes(), want) {
@@ -83,11 +88,15 @@ func TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns(t *testing.T) {
 		t.Fatalf("the server does not read the fill of issue_resolved done after it finished")
 	}
 	response, sent := listingRequest(t, handler, trace, target)
-	if sent.sql != listingTextsV1.resolved.unpaged {
+	if sent.sql != priorityPageTexts.resolved.unpaged {
 		t.Fatalf("%s sent a statement that is not the resolved text after the fill of issue_resolved", target)
 	}
 	if !bytes.Equal(response.Body.Bytes(), want) {
 		t.Fatalf("%s answered other bytes after the fill than before it", target)
+	}
+	oracle, _ = listingRequest(t, general, generalTrace, target)
+	if !bytes.Equal(response.Body.Bytes(), oracle.Body.Bytes()) {
+		t.Fatalf("%s answered other bytes than the general statement after the fill", target)
 	}
 	t.Logf("%s answered the same %d bytes on %d reads during the fill and after it", target, len(want), reads+2)
 }

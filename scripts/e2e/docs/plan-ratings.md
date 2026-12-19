@@ -25,7 +25,7 @@ before them the script refuses a host with no `bun` or no `node_modules`, and ex
 | check | what it holds |
 | :--- | :--- |
 | `prerequisites` | as for [`handoff-records.sh`](./handoff-records.md#handoff-recordssh) |
-| `broker` | that `nats-server`, with JetStream, listening on 127.0.0.1 and ready |
+| `broker` | that `nats-server`, with JetStream, listening on a loopback address of the run's own and ready |
 | `driver` | a test binary of `TestPlanRatingsLive` (`internal/daemon/plan_ratings_live_test.go`, `-tags e2e`) |
 | `proof` | the steps below, each printing what it drove and what it read back between its own `== <name>` and `ok <name>` |
 
@@ -51,9 +51,9 @@ What the proof stands in for is what [`step-records.sh`](./step-records.md#step-
 Each check ends the run non-zero on the first fault below that it meets.
 The four of the library name themselves in their `FAIL` line; a step of the proof that fails is the last `== <name>` before the test's own failure, which `FAIL proof` follows.
 
-- `prerequisites`: no `LEGION_TEST_PG_DSN`, no `go`, `awk` or `python3` on PATH, a DSN whose host is not loopback (exit 2), or no `nats-server` named or installable; before it the script refuses a host with no `bun` or no `node_modules`.
+- `prerequisites`: no `LEGION_TEST_PG_DSN`, no `go`, `awk` or `python3` on PATH, a DSN whose host is not loopback (exit 2), or no `nats-server` named or buildable; before it the script refuses a host with no `bun` or no `node_modules`.
 
-- `broker`: a `nats-server` that does not come up with JetStream on 127.0.0.1.
+- `broker`: a `nats-server` that does not come up with JetStream on a loopback address of the run's own.
 
 - `driver`: a test binary of `TestPlanRatingsLive` that does not build with `-tags e2e`.
 

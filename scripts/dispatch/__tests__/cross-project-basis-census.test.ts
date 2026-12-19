@@ -2,7 +2,10 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BUN_START_MS } from "@legion/test-fixtures/process-bounds";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { cliRefusals } from "../../../packages/envoy-client/src/dispatch-cli.ts";
 import fixture from "../__fixtures__/cross-project-basis-census.json" with { type: "json" };
 import {
@@ -14,11 +17,13 @@ import {
   type LogEvent,
   OPENED_LINE,
 } from "../cross-project-basis-census.ts";
+import { censusBun, censusChildEnvironment } from "./census-child-environment.ts";
 
 /** The whole event log of the scratch Dispatch the fixture's `about` describes. */
 const events = fixture.events as unknown as readonly LogEvent[];
 const script = join(import.meta.dir, "..", "cross-project-basis-census.ts");
 const makeDirectory = temporaryDirectories("cross-project-basis-census");
+const childHome = temporaryDirectory("cross-project-basis-census-home");
 const servers: Array<{ stop: (force?: boolean) => void }> = [];
 
 afterEach(() => {
@@ -237,11 +242,9 @@ async function spawnCensus(
   environment: Record<string, string> = {},
   options?: { readonly cwd?: string; readonly isolatedEnv?: Record<string, string> }
 ): Promise<CensusRun> {
-  // DISPATCH_TOKEN_FILE outranks DISPATCH_TOKEN, so a pane's own token file would reach the stub.
-  const { DISPATCH_TOKEN_FILE: _paneTokenFile, ...inherited } = process.env;
-  const census = Bun.spawn(["bun", script, ...args], {
+  const census = Bun.spawn([censusBun, script, ...args], {
     cwd: options?.cwd,
-    env: options?.isolatedEnv ?? { ...inherited, ...environment },
+    env: options?.isolatedEnv ?? censusChildEnvironment(childHome, environment),
     stdout: "pipe",
     stderr: "pipe",
   });

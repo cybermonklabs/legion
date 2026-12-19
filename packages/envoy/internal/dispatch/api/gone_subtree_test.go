@@ -330,19 +330,22 @@ func TestANodeTakenGoneTakesItsWholePartOfSubtree(t *testing.T) {
 // the document (spec v59 R5): gone is final, and a stale node and everything under it are answered
 // as gone ones. The removal deleted the document's row, through which no read finds the issue the
 // lens stands under any more, so the gone check reads the issue the document's address spells
-// (refs.GoneStandingIssueSQL). On reasoningRig's issue alice makes a document D by typing a title,
-// invokes a pre-mortem LD on it, adds a finding FD to LD and writes a risk RD under it, and invokes
-// a trade-off analysis LA on D reserved for herself, which bob may not see; a second document E
-// holds the same nodes, LE, FE, RE and LB. Her DELETE /api/v1/artifacts/{id} of D takes LD, FD, RD
-// and LA gone with it, and E is removed as the release before this one removes it
-// (removeAsTheReleaseBefore): its row deleted and no node written, so LE, FE, RE and LB read live
-// in the store, stale. Then on each document her overtaken through the state route on the lens,
-// the finding, the risk and her own analysis, a finding she adds to the lens and a risk she writes
-// under it each answer 409 NODE_GONE naming the node written on, and a lens she invokes on D
-// answers the same naming D, whose node the removal took gone too. Bob's overtaken on her own
-// analysis, and a finding he adds to it, answer byte for byte once the id is substituted what the
-// same write on a lens nobody wrote answers, 404 NOT_FOUND, on either document. None of the
-// refused writes stores a lens, a part_of tuple or a state tuple.
+// (refs.GoneStandingIssueSQL). This build's delete keeps the row and removes nothing
+// (TestANewLensFindingOrRiskUnderADeletedDocumentIsRefused); a build before this one removes a
+// document while a release rolls. On reasoningRig's issue alice makes a document D by typing a
+// title, invokes a pre-mortem LD on it, adds a finding FD to LD and writes a risk RD under it, and
+// invokes a trade-off analysis LA on D reserved for herself, which bob may not see; a second
+// document E holds the same nodes, LE, FE, RE and LB. D is removed as a build that states the
+// document's node gone removes it (removeAsABuildStatingTheNodeGone), and the block-index tick's
+// sweep (sweepAsTheTick) takes LD, FD, RD and LA gone with it; E is removed as the release before
+// this one removes it (removeAsTheReleaseBefore): its row deleted and no node written, so LE, FE,
+// RE and LB read live in the store, stale. Then on each document her overtaken through the state
+// route on the lens, the finding, the risk and her own analysis, a finding she adds to the lens and
+// a risk she writes under it each answer 409 NODE_GONE naming the node written on, and a lens she
+// invokes on D answers the same naming D, whose node that removal stated gone. Bob's overtaken on
+// her own analysis, and a finding he adds to it, answer byte for byte once the id is substituted
+// what the same write on a lens nobody wrote answers, 404 NOT_FOUND, on either document. None of
+// the refused writes stores a lens, a part_of tuple or a state tuple.
 func TestAWriteOnALensOnARemovedDocumentIsRefusedAsGone(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -415,15 +418,16 @@ func TestAWriteOnALensOnARemovedDocumentIsRefusedAsGone(t *testing.T) {
 	}
 
 	d, e := makeLensed("Notes D.md"), makeLensed("Notes E.md")
-	removedDocument(t, rig.handler, d.document.ID)
-	requireHeld("after alice's removal of D", d, graphstore.StateGone)
+	removeAsABuildStatingTheNodeGone(t, rig.database, d.document)
+	sweepAsTheTick(t, rig.database)
+	requireHeld("after D's removal as a build stating its node gone removes it, and the sweep", d, graphstore.StateGone)
 	removeAsTheReleaseBefore(t, rig.database, e.document)
 	requireHeld("after E's removal as the release before this one removes it", e, graphstore.StateLive)
 
 	lenses, partOfs := rig.counts(graphstore.KindLens, graphstore.TuplePartOf)
 	states := stateTupleCount(t, rig.database)
-	requireRefusedAsGone("after alice's removal of D", d)
-	requireGoneNamed("after alice's removal of D, a lens alice invokes on D",
+	requireRefusedAsGone("after D's removal", d)
+	requireGoneNamed("after D's removal, a lens alice invokes on D",
 		rig.post("/lenses", map[string]any{"on": d.address, "kind": "trade-off"}, "alice"), d.address)
 	requireRefusedAsGone("after E's removal as the release before this one removes it", e)
 	if nodes, tuples := rig.counts(graphstore.KindLens, graphstore.TuplePartOf); nodes != lenses || tuples != partOfs {

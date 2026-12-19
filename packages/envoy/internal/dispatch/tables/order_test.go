@@ -59,9 +59,6 @@ func TestEachModuleOfTheOrderHasOneNote(t *testing.T) {
 					problems = append(problems, id+".md sets the key "+key+"; a module note uses only title, parent, depends_on and paths")
 				}
 			}
-			if strings.TrimSpace(note.Prose) != "" {
-				problems = append(problems, id+".md has a body; a module note has front matter only")
-			}
 		}
 	}
 	for _, note := range model.Components {
@@ -75,6 +72,22 @@ func TestEachModuleOfTheOrderHasOneNote(t *testing.T) {
 			problems = append(problems, id+".md is absent")
 		case note.Parent != notesUnderModules[id]:
 			problems = append(problems, id+".md has the parent "+note.Parent+", not "+notesUnderModules[id])
+		}
+	}
+	if len(problems) > 0 {
+		t.Errorf("%d problems:\n%s", len(problems), strings.Join(problems, "\n"))
+	}
+}
+
+func TestEveryNoteHoldsOnlyItsFrontMatter(t *testing.T) {
+	model, err := readArchitectureNotes(os.DirFS(repositoryRoot(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var problems []string
+	for _, note := range model.Components {
+		if strings.TrimSpace(note.Prose) != "" {
+			problems = append(problems, note.ID+".md has a body; a note has front matter only")
 		}
 	}
 	if len(problems) > 0 {

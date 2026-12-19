@@ -3,16 +3,26 @@
 # and the checks that say it held. This is the one implementation of that rule, and both places
 # that start this store run it: the shard job of .github/workflows/dispatch-browser.yaml, for the
 # browser suite's file store, and tests3.Start (seaweedfs.go beside this file, which embeds it),
-# inside the Go tests' SeaweedFS container. So the order of its steps, its waits and its checks
-# cannot drift apart between the two.
+# for the Go tests' SeaweedFS server. So the order of its steps, its waits and its checks cannot
+# drift apart between the two.
 #
-#   one-collection.sh prepare <collection> <server log>   once the S3 port answers, before any write
-#   one-collection.sh check <collection> <server log>     after writes
+#   one-collection.sh prepare <collection> <server log> [<master> [<filer>]]
+#       once the S3 port answers, before any write
+#   one-collection.sh check <collection> <server log> [<master> [<filer>]]
+#       after writes
+#   one-collection.sh check-log <collection> <server log> [<master> [<filer>]]
+#       after writes, when a stop signal that also reached the store ended the run: check's read of
+#       the log alone, which asks the store nothing
 #
-# It drives the `weed server` on this machine's default ports (master 127.0.0.1:9333, filer
-# 127.0.0.1:8888) with `weed shell` and `wget`, which both images carry (busybox's in the
-# SeaweedFS image), and reads that server's log from the file named. It stays POSIX: the
-# SeaweedFS image's sh is busybox's, and the shard job runs its steps with `sh -e`. On a failure
+# It drives the `weed server` whose master and filer are at the addresses given. Without positional
+# addresses, SEAWEED_MASTER_PORT and SEAWEED_FILER_PORT select their loopback HTTP ports and the
+# corresponding SEAWEED_*_GRPC_PORT variables select gRPC ports; unset variables retain the defaults
+# master 127.0.0.1:9333 and filer 127.0.0.1:8888. Positional addresses take precedence.
+# An address is weed's own form, <host>:<port> or <host>:<port>.<gRPC port>: a `weed shell` reaches
+# an unnamed gRPC port at its HTTP port plus 10000, which can pass 65535 for an assigned port.
+# It runs `weed shell`, the first `weed` on PATH (tests3 puts its runfiles' first), and `wget`,
+# and reads the server's log from the file named. It stays POSIX: SeaweedFS's image uses busybox,
+# and the shard job runs its steps with `sh -e`. On a failure
 # it prints a `::error::` line naming what failed, what it read, and the end of the server's log,
 # and exits 1.
 #
@@ -33,18 +43,30 @@
 # its own, and TestOneCollectionFailsWhenTheRuleDoesNotHold (one_collection_test.go) has a case
 # that ends in each.
 #
-# The log lines this reads are SeaweedFS 3.97's, which .github/ci-images.yaml pins by digest for
-# both images; whoever moves that row reads them again.
+# The log lines this reads are SeaweedFS 3.97's: the images .github/ci-images.yaml pins by digest,
+# and the release archives MODULE.bazel pins for opted-in Go tests; whoever moves either reads
+# them again.
 set -eu
 
 usage() {
-  echo "::error::usage: one-collection.sh prepare|check <collection> <server log>; it was given: $*" >&2
+  echo "::error::usage: one-collection.sh prepare|check|check-log <collection> <server log> [<master> [<filer>]]; it was given: $*" >&2
   exit 1
 }
-[ $# -eq 3 ] || usage "$@"
+[ $# -ge 3 ] && [ $# -le 5 ] || usage "$@"
 step=$1
 collection=$2
 log=$3
+master_default=127.0.0.1:${SEAWEED_MASTER_PORT:-9333}
+filer_default=127.0.0.1:${SEAWEED_FILER_PORT:-8888}
+[ -z "${SEAWEED_MASTER_GRPC_PORT:-}" ] || master_default=$master_default.$SEAWEED_MASTER_GRPC_PORT
+[ -z "${SEAWEED_FILER_GRPC_PORT:-}" ] || filer_default=$filer_default.$SEAWEED_FILER_GRPC_PORT
+master=${4:-$master_default}
+filer=${5:-$filer_default}
+# The master's HTTP address, which wget asks: the address without a .<gRPC port> after its port.
+case $master in
+  *:*.*) master_http=${master%.*} ;;
+  *) master_http=$master ;;
+esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -72,7 +94,7 @@ fail() {
 run_shell() {
   shell_seconds=$1 out=$2
   shift 2
-  printf '%s\n' "$@" | timeout -s KILL "$shell_seconds" weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 > "$out" 2>&1
+  printf '%s\n' "$@" | timeout -s KILL "$shell_seconds" weed shell -master="$master" -filer="$filer" > "$out" 2>&1
 }
 
 shell() {
@@ -87,7 +109,7 @@ shell() {
 # as for a shell, and the file says so; the wait that sent it tries again until its own seconds
 # run out.
 master() {
-  timeout -s KILL 10 wget -q -O - "http://127.0.0.1:9333$1" > "$2" 2>&1 || {
+  timeout -s KILL 10 wget -q -O - "http://$master_http$1" > "$2" 2>&1 || {
     status=$?
     echo "(no answer: exit $status; 137 is the 10 s bound ending it)" >> "$2"
     return "$status"
@@ -212,11 +234,23 @@ alone_before_writes() {
 # being made; the grow of step 2 logs `volumeGrowHandler received` instead. A log that is missing
 # or empty is a failure, not a pass: nothing could be read from it. The log is read before the
 # store is asked anything, so a growth is named even when the store has stopped since.
-check() {
+#
+# check-log is that read of the log alone, for a run that a stop signal ended and that reached the
+# store as well. A signal to the process group that holds the store, as Bazel's timeout sends to a
+# test's, stops the store too: SeaweedFS 3.97's master then drops its volume server at once
+# ("remove volume server ..., online volume server: map[]") while the volume server waits 10 s
+# before it exits, so a master asked then lists no volume server, and check would name a stopped
+# store for what was the run's own stop. A growth written before the signal is in the log all the
+# same.
+check_log() {
   [ -s "$log" ] || fail "the server's log $log is missing or empty, so no growth can be read from it"
   if grep 'volume grow &' "$log" > "$work/growths.txt"; then
     fail "a write grew the store's storage: the master grew a collection for a write that found no writable volume" "$work/growths.txt"
   fi
+}
+
+check() {
+  check_log
   registered 0
   list
   alone "collection:\"$collection\"" ||
@@ -235,5 +269,6 @@ prepare() {
 case $step in
   prepare) prepare ;;
   check) check ;;
+  check-log) check_log ;;
   *) usage "$@" ;;
 esac

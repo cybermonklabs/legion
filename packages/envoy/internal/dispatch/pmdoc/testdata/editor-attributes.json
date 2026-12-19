@@ -151,7 +151,7 @@
     "table_cell": {
       "alignment": {
         "hasDefault": true,
-        "default": "left"
+        "default": "none"
       },
       "blockId": {
         "hasDefault": true,
@@ -173,7 +173,7 @@
     "table_header": {
       "alignment": {
         "hasDefault": true,
-        "default": "left"
+        "default": "none"
       },
       "blockId": {
         "hasDefault": true,

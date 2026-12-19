@@ -1220,8 +1220,6 @@ async function setup() {
         throw new Error(notice.message)
       },
       log: (message, error) => console.error(message, error),
-      // This verification peer serves no Legion claim, so it drops task frames.
-      onTaskValue: () => undefined,
     },
     publish: (reply, body) => nats.publish(reply, codec.encode(body)),
     persist: () => true,

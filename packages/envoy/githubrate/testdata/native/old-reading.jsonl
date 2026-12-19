@@ -1,0 +1,1 @@
+{"msg":"github_rate_reading","program":"dispatch","process":"dispatch-0","app_id":"4242","installation_id":"101","core_used":1,"core_limit":5000,"core_own":{"merge_window":1},"graphql_used":7,"graphql_limit":5000,"graphql_own":{"merge_window":1}}

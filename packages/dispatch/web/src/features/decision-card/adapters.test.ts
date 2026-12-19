@@ -62,6 +62,7 @@ test("an entry with no decider or reason reads its high uncertainty as unsure an
     uncertainty: "high",
     unsure: true,
     waiting_review: true,
+    whole_text: false,
   });
 });
 
