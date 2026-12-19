@@ -118,6 +118,7 @@ func newMarkBoot(t *testing.T) *markBoot {
 	r.o.workflowTokens = &workflowTokenRecorder{}
 	r.o.githubAPI = admissionIssuesGitHub(t)
 	r.o.outboxSweep = time.Hour
+	r.o = bootEnviron(r.cfg, r.o)
 	r.watchGatewayRows()
 	return r
 }
