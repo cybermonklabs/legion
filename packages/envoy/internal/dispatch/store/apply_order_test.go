@@ -639,7 +639,11 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"message_id": "'00000000-0000-4000-8000-000000000002'"},
 		},
 	},
-	"handoffs.phase":        {meets: "handoffs_phase_check", literal: "'implement'"},
+	"handoffs.phase": {meets: "handoffs_phase_check", literal: "'implement'"},
+	"issue_backlink_counts": {
+		meets: "issue_backlink_counts_part_check, the empty part and an author's",
+		rows:  []map[string]string{{"part": "''"}, {"part": "'author:seed'"}},
+	},
 	"issue_components.mode": {meets: "issue_components_mode_check and issue_components_check", literal: "'explicit'"},
 	"issue_filings.class":   {meets: "issue_filings_class_check", literal: "'in_tree_at_design'"},
 	"issue_links": {
