@@ -55,6 +55,13 @@ const (
 	// relayGapRepositoryWithheld is relayHeaderGapReason's value for a gap of GitHub events the
 	// edge withheld because no fresh repository answer could say they were the session's.
 	relayGapRepositoryWithheld = "repository_withheld"
+	// relayHeaderWithheld is "true" on an edge relay socket's done answer for a frame it withheld
+	// from its session (relaySocket.withhold): the relay acknowledges the frame and sends it no
+	// receipt, since the session never received it (settleOwedReceipt). The answer stays the word
+	// done, which a relay of an earlier release acknowledges as it always has; a relay socket of an
+	// earlier release sets no header, so during a roll a frame such a socket withholds still sends
+	// its receipt.
+	relayHeaderWithheld = "Envoy-Relay-Withheld"
 )
 
 // The replies a session sends on a frame's reply subject, each exactly one ASCII word, beside the
@@ -1282,6 +1289,13 @@ type relayFrame struct {
 	// socket withholding it on a replica with no fresh answer), so onReply re-marks the session by
 	// this, and the mark is not lost to a frame that never reached the client.
 	gapMark string
+	// receipt is the receipt the frame owes its sender once the session answers it done
+	// (bus.Keep.Receipt, from the stored message's headers: owedReceipt), the zero KeptReceipt for
+	// a frame that owes none; item is the frame's envelope and storedAt when the stream stored it,
+	// which the receipt names (keptRoleReceipt). They are set for a frame that owes a receipt alone.
+	receipt  bus.KeptReceipt
+	item     contracts.Envelope
+	storedAt time.Time
 }
 
 // relayEdgeInFlight is how many of a session's frames an edge listener's relay holds in flight,
@@ -2713,6 +2727,13 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	reply := bus.SessionReplySubject(m.inbox, run.sessionID)
 	token := reply[strings.LastIndexByte(reply, '.')+1:]
 	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, gapMark: owed, streamID: streamID, streamSeq: msg.StreamSeq}
+	if receipt := bus.KeepOf(msg.Header).Receipt; receipt.ID != "" {
+		// A frame whose envelope will not decode owes a receipt that names nothing: it is sent
+		// none, and its done is acknowledged as any other's.
+		if json.Unmarshal(msg.Data, &frame.item) == nil {
+			frame.receipt, frame.storedAt = receipt, msg.StoredAt
+		}
+	}
 	m.framesMu.Lock()
 	run.sentSeq++
 	frame.sentSeq = run.sentSeq
@@ -2994,6 +3015,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		takenAt      time.Time
 		evicted      relayEvictedLine
 		notedAt      time.Time
+		owesReceipt  bool
 	)
 	switch reply {
 	case relayReplyNak:
@@ -3008,6 +3030,12 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		} else {
 			takenLine = false
 		}
+		// A done for a frame an edge's relay socket withheld from its session acknowledges the
+		// frame with no receipt: the session never received it (relayHeaderWithheld).
+		if owesReceipt = frame.receipt.ID != "" && msg.Header.Get(relayHeaderWithheld) != "true"; owesReceipt {
+			// Counted here for the same reason: a stop waits for the receipt's send.
+			m.lines.Add()
+		}
 	}
 	if reply == relayReplyDone || reply == relayReplyNak {
 		delete(m.frames, token)
@@ -3020,7 +3048,16 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	case relayReplyProgress:
 		err = frame.acker.InProgress()
 	case relayReplyDone:
-		err = frame.acker.Ack()
+		if owesReceipt {
+			// The receipt's publish runs off the callback, and the frame is acknowledged, or sent
+			// again, once it is answered (settleOwedReceipt).
+			go func() {
+				defer m.lines.Done()
+				m.settleOwedReceipt(frame)
+			}()
+		} else {
+			err = frame.acker.Ack()
+		}
 	case relayReplyNak:
 		err = frame.acker.NakWithDelay(relayNakDelayFor(m.nakDelay, frame.delivered))
 		if frame.gapMark != "" {

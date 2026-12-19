@@ -287,6 +287,7 @@ func TestACopiedRoleMessageCarriesEveryFieldAmongManyKeys(t *testing.T) {
 		Source:            "agent",
 		SourceEventID:     "src-every-field",
 		SourceSession:     "ses_every_field_sender",
+		SourceDedupeKey:   "legion-outbox:every-field",
 		Topic:             contracts.RoleTopicPrefix + "reader",
 		DedupeKey:         "dedupe-every-field",
 		IssuedAt:          1795191371979,

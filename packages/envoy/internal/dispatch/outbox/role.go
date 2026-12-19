@@ -971,7 +971,8 @@ var errHandoverProbeFailed = errors.New("the probe after the failed handover fou
 // sweep, up to its interval later - behind every event the holder takes meanwhile.
 //
 // The forward carries the time of the keep itself (contracts.Envelope.KeptAt), as the drain's
-// forward of a copy carries the stream's store time of it, so a holder can judge the message's
+// forward of a copy carries the time its message was first kept (the copy's store time, or a
+// takeover's copy's first keep, bus.Keep.Since), so a holder can judge the message's
 // age however it was reached. It is the copy the holder sees: every holder is reached through the
 // stream, which collapses the two forwards into whichever arrives first, and that is this one
 // unless a drain that read the cursor before this handover reaches the agent subject ahead of it.

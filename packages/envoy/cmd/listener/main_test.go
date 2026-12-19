@@ -4125,6 +4125,7 @@ func newListenerDeliveryHarnessAt(t *testing.T, client *bus.Client, now func() t
 		// The walk's other counts, and its dead letters stored as main.go stores them, on the
 		// sender's agent subject of this test's own stream.
 		roleDeadLetters:       met.NewCounter("test_role_dead_letters", "test"),
+		roleReceipts:          met.NewCounter("test_role_receipts", "test"),
 		roleKeptExpiryNotices: met.NewCounter("test_role_kept_expiry_notices", "test"),
 		roleKeptUndecodable:   met.NewCounter("test_role_kept_undecodable", "test"),
 		roleKeptSweepWalked:   met.NewCounter("test_role_kept_sweep_walked", "test"),
