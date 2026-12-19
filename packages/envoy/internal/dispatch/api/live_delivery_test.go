@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -67,7 +68,7 @@ func (rig deliveryRig) sendStamps(t *testing.T, exec func(ctx context.Context, p
 		defer close(done)
 		rig.delivery.SendCommits(ctx, exec)
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		cancel()
 		<-done
 	})
@@ -84,7 +85,7 @@ func (rig deliveryRig) listenStamps(t *testing.T) {
 		defer close(done)
 		(&pglisten.Listener{Owner: "dispatch", Dial: rig.database.Pool.Listener, Channels: []string{store.CommitsChannel}, OnNotify: rig.delivery.Heard}).Run(ctx)
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		cancel()
 		<-done
 	})
@@ -152,7 +153,7 @@ func (rig deliveryRig) begin(t *testing.T) pgx.Tx {
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
 	return tx
 }
 
@@ -262,7 +263,7 @@ func TestALiveFrameIsTimedFromItsCommit(t *testing.T) {
 		turns <- struct{}{}
 		// The gate opens for good as the test ends, before the rig waits for the sockets to close.
 		ungated := make(chan struct{})
-		t.Cleanup(func() { close(ungated) })
+		testcleanup.Add(t, func() { close(ungated) })
 		rig.served.liveWriterBeforePick = func(socket *liveSocket, _ bool) {
 			mu.Lock()
 			if first == nil {
@@ -305,12 +306,12 @@ func TestALiveFrameIsTimedFromItsCommit(t *testing.T) {
 			}
 			upgraded <- conn
 		}))
-		t.Cleanup(server.Close)
+		testcleanup.Add(t, server.Close)
 		client, _, err := gws.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
 		if err != nil {
 			t.Fatalf("dial: %v", err)
 		}
-		t.Cleanup(func() { _ = client.Close() })
+		testcleanup.Add(t, func() { _ = client.Close() })
 		conn := testwait.Receive(t, "the server's end of the socket", upgraded)
 		socket := newLiveSocket(context.Background(), conn, nil, nil)
 		socket.delivery = delivery

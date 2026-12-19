@@ -14,7 +14,11 @@ import (
 
 // createdWithoutJITExempt names the functions that create a database and leave JIT as the server
 // has it, by file and function, each with why.
-var createdWithoutJITExempt = map[string]string{}
+var createdWithoutJITExempt = map[string]string{
+	"loadtest/copy_largest.go rankCopyDatabase": "the load test's ranking copy, a file copy of the copy's " +
+		"source on the run's own Postgres, which a server of the head reads once to rank issues by the bytes " +
+		"of their answers; no test runs on it and no time of its reads is judged, and JIT changes no answer",
+}
 
 // Every database a Go file of this module creates runs with JIT off, as production's does
 // (docs/testing.md, "A database a Go test creates"): a function whose body holds a string literal

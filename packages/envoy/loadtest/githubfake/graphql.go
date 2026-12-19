@@ -462,6 +462,11 @@ func (f *Fake) pullRequestObject(full string, number int) *graphQLObject {
 	actor := func(login string) func() *graphQLObject {
 		return func() *graphQLObject { return objectOf("User", fields{"login": scalar(login)}) }
 	}
+	// GitHub's decision follows the reviews the head draws: each is an approval.
+	decision := "REVIEW_REQUIRED"
+	if ReviewCount(head) > 0 {
+		decision = "APPROVED"
+	}
 	review := func(i int) *graphQLObject {
 		return objectOf("PullRequestReview", fields{
 			"databaseId": scalar(int64(number)*1000 + int64(i)), "state": scalar("APPROVED"),
@@ -483,6 +488,7 @@ func (f *Fake) pullRequestObject(full string, number int) *graphQLObject {
 		"isCrossRepository": scalar(false),
 		"isDraft":           scalar(false),
 		"mergeable":         scalar("MERGEABLE"),
+		"reviewDecision":    scalar(decision),
 		"stack": scalar(graphQLNull{of: func() *graphQLObject {
 			return objectOf("PullRequestStack", fields{"number": scalar(number), "baseRefName": scalar("main")})
 		}}),

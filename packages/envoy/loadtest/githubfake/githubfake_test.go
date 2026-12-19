@@ -428,6 +428,38 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 					t.Errorf("the close answered state %q; want closed", state)
 				}
 			}},
+		{name: "a pull request's merge", class: "PUT /repos/{owner}/{repo}/pulls/{number}/merge", method: "PUT", path: "/repos/acme/widgets/pulls/7/merge", token: "installation",
+			body: map[string]string{"merge_method": "squash", "sha": headSHA}, status: 200,
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				merge := decode[struct {
+					SHA    string `json:"sha"`
+					Merged bool   `json:"merged"`
+				}](t, body)
+				if !merge.Merged || !wholeSHA.MatchString(merge.SHA) {
+					t.Errorf("the merge answered %+v; want merged, with a whole merge commit", merge)
+				}
+			}},
+		{name: "a pull request's background merge", class: "PUT /repos/{owner}/{repo}/pulls/{number}/merge-async", method: "PUT", path: "/repos/acme/widgets/pulls/7/merge-async", token: "installation",
+			body: map[string]string{"merge_method": "squash", "sha": headSHA}, status: 202,
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				if id := decode[struct {
+					UUID string `json:"uuid"`
+				}](t, body).UUID; id == "" {
+					t.Errorf("the background merge answered %s; want its request id", body)
+				}
+			}},
+		{name: "a background merge's state", class: "GET /repos/{owner}/{repo}/pulls/{number}/merge-async/{id}", method: "GET", path: "/repos/acme/widgets/pulls/7/merge-async/r1", token: "installation", status: 200,
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				state := decode[struct {
+					Status  string `json:"status"`
+					Details struct {
+						SHA string `json:"sha"`
+					} `json:"details"`
+				}](t, body)
+				if state.Status != "merged" || !wholeSHA.MatchString(state.Details.SHA) {
+					t.Errorf("the background merge's state is %+v; want merged, with a whole merge commit", state)
+				}
+			}},
 		{name: "a pull request's first commit", class: "GET /repos/{owner}/{repo}/pulls/{number}/commits", method: "GET", path: "/repos/acme/widgets/pulls/7/commits?per_page=1", token: "installation", status: 200,
 			check: func(t *testing.T, _ http.Header, body []byte) {
 				commits := decode[[]struct {
@@ -490,22 +522,6 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 		{name: "a workflow's runs", class: "GET /repos/{owner}/{repo}/actions/workflows/{workflow}/runs", method: "GET",
 			path: "/repos/acme/widgets/actions/workflows/ci.yaml/runs?created=2026-12-01T00:00:00Z..2026-12-02T00:00:00Z&per_page=100&page=1", token: "installation", status: 200,
 			check: hasList("workflow_runs")},
-		{name: "a workflow's dispatch", class: "POST /repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches", method: "POST", path: "/repos/acme/widgets/actions/workflows/ci.yaml/dispatches", token: "installation",
-			body: map[string]any{"ref": "main", "inputs": map[string]string{"merge-bot-intent": "x"}}, status: 204,
-			check: func(t *testing.T, _ http.Header, body []byte) {
-				if len(body) != 0 {
-					t.Errorf("the dispatch answered %q; want no body", body)
-				}
-			}},
-		{name: "a workflow's dispatch that asks for the run", class: "POST /repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches", method: "POST", path: "/repos/acme/widgets/actions/workflows/ci.yaml/dispatches", token: "installation",
-			body: map[string]any{"ref": "main", "return_run_details": true}, status: 200,
-			check: func(t *testing.T, _ http.Header, body []byte) {
-				if run := decode[struct {
-					RunID int64 `json:"workflow_run_id"`
-				}](t, body).RunID; run <= 0 {
-					t.Errorf("the dispatch answered %s; want the new run's id", body)
-				}
-			}},
 		{name: "a commit's workflow runs", class: "GET /repos/{owner}/{repo}/actions/runs", method: "GET", path: "/repos/acme/widgets/actions/runs?head_sha=" + headSHA, token: "installation", status: 200,
 			check: hasList("workflow_runs")},
 		{name: "a workflow run", class: "GET /repos/{owner}/{repo}/actions/runs/{run}", method: "GET", path: "/repos/acme/widgets/actions/runs/77", token: "installation", status: 200,
@@ -538,7 +554,6 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 		{name: "a repository's artifacts of a name", class: "GET /repos/{owner}/{repo}/actions/artifacts", method: "GET", path: "/repos/acme/widgets/actions/artifacts?name=spec-report&per_page=100&page=1", token: "installation", status: 200,
 			check: hasList("artifacts")},
 		{name: "an artifact's download, of an artifact the fake holds none of", class: "GET /repos/{owner}/{repo}/actions/artifacts/{artifact}/zip", method: "GET", path: "/repos/acme/widgets/actions/artifacts/5/zip", token: "installation", status: 404},
-		{name: "a run's cancel", class: "POST /repos/{owner}/{repo}/actions/runs/{run}/cancel", method: "POST", path: "/repos/acme/widgets/actions/runs/77/cancel", token: "installation", status: 202},
 		{name: "a run's force-cancel", class: "POST /repos/{owner}/{repo}/actions/runs/{run}/force-cancel", method: "POST", path: "/repos/acme/widgets/actions/runs/77/force-cancel", token: "installation", status: 202},
 	}
 	tokens := map[string]string{"installation": installation, "app_jwt": appJWT, "none": ""}
