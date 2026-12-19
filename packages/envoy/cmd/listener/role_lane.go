@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -312,7 +313,7 @@ type roleForwarder struct {
 	// Its cause is errRoleLaneStopped, which a step the stop cut reads with context.Cause.
 	stopCtx    context.Context
 	cancelStop context.CancelCauseFunc
-	// Handler-side keeps survive stopCtx, but end at the wall-clock keepBy.
+	// Handler-side keeps survive stopCtx, but end at keepBy, on the listener's clock (keepHeldNow).
 	handlerCtx    context.Context
 	cancelHandler context.CancelFunc
 	// keepNow is closed once the lane's own client has drained (keepHeldNow), and only then does
@@ -322,8 +323,9 @@ type roleForwarder struct {
 	// to be kept at all.
 	keepNow     chan struct{}
 	keepNowOnce sync.Once
-	// keepBy is the deadline every parked message's end runs under once keepNow is closed
-	// (keepHeldNow), set before the close, so a message that reads it after the close reads it set.
+	// keepBy is the deadline, on the listener's clock (listenerDeliveryHandlerConfig.clk), every
+	// parked message's end runs under once keepNow is closed (keepHeldNow), set before the close, so
+	// a message that reads it after the close reads it set.
 	keepBy time.Time
 	// full is set while the handler has had to wait for a slot and the slots have not fallen to
 	// half since, fullSince when it was set (acquire, release): the pair of ERROR lines that report
@@ -1159,9 +1161,9 @@ const roleKeepRefusedLine = "listener role message refused by its keep"
 // (roleKeptAtShutdown), or it reached roleHoldBound (roleKeptPastHoldBound, with cause, the failure
 // that would have held it once more) - and the end of a message the lane takes once the listener
 // stopped. Its slot is freed when it holds one and the message ends. by is the deadline the whole
-// end runs under: the stop's (keepHeldNow) for a message parked at the stop, so its end, its own
-// line included, comes before the drain's wait does; zero for every other end, each of whose steps
-// takes its own window.
+// end runs under, on the listener's clock: the stop's (keepHeldNow) for a message parked at the
+// stop, so its end, its own line included, comes before the drain's wait does; zero for every other
+// end, each of whose steps takes its own window.
 //
 // A message a forward of which may already be stored (roleHeld.pinned) makes that forward once more
 // first (forwardPinnedOnceMore), and is kept only once that forward's copy is withdrawn, which
@@ -1192,13 +1194,13 @@ const roleKeepRefusedLine = "listener role message refused by its keep"
 func (f *roleForwarder) keepHeld(ctx context.Context, item contracts.Envelope, held roleHeld, reason roleKeepReason, cause error, by time.Time) {
 	if !by.IsZero() {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, by)
+		ctx, cancel = f.cfg.clk().WithDeadline(ctx, by)
 		defer cancel()
 	}
 	// The lane reads a message's role by the one rule the relay and a takeover pass read it by.
 	role, _ := roleOfLaneTopic(item.Topic)
 	if held.pinned != "" {
-		switch end, attrs, unknown := f.forwardPinnedOnceMore(ctx, item, held, reason); end {
+		switch end, attrs, unknown := f.forwardPinnedOnceMore(ctx, item, held, reason, by); end {
 		case pinnedEnded:
 			f.releaseHeld(held)
 			return
@@ -1286,22 +1288,31 @@ var (
 // a copy that is the message's delivery ends it forwarded, and a withdrawn one, which no takeover
 // copy can follow, leaves the message to the keep, whose handover reaches the role's holder, as
 // the only copy. A refusal under a rule ends the message as a later refusal of a message whose
-// copy may be stored ends (endForward). Under the stop's deadline the read, the forward and its
-// judgement share the part of ctx's time reforwardShare leaves before the end's own line, each
-// step ending by that part's end, and none is made when that part cannot fit a forward. Every
-// other way leaves the outcome unknown, returned as its cause with the attributes of the
-// message's end line: why no forward was made where none was (no_forward), and whether the pinned
-// holder's record stands. A pinned holder whose record could not be read gets no forward.
-func (f *roleForwarder) forwardPinnedOnceMore(ctx context.Context, item contracts.Envelope, held roleHeld, reason roleKeepReason) (pinnedEnd, []slog.Attr, error) {
+// copy may be stored ends (endForward). Under the stop's deadline by the read, the forward and
+// its judgement share the part of by's time reforwardShare leaves before the end's own line, on
+// the listener's clock, each step ending by that part's end, and none is made when that part
+// cannot fit a forward. Every other way leaves the outcome unknown, returned as its cause with the
+// attributes of the message's end line: why no forward was made where none was (no_forward), and
+// whether the pinned holder's record stands. A pinned holder whose record could not be read gets
+// no forward.
+func (f *roleForwarder) forwardPinnedOnceMore(ctx context.Context, item contracts.Envelope, held roleHeld, reason roleKeepReason, by time.Time) (pinnedEnd, []slog.Attr, error) {
 	attrs := []slog.Attr{slog.String("reason", string(reason)), slog.Int("attempts", held.attempts)}
-	share, cancel, fits := reforwardShare(ctx)
+	share, cancel, shareEnds, fits := reforwardShare(ctx, f.cfg.clk(), by)
 	defer cancel()
+	// Inside the stop's share a forward waits at most what is left of the share on the listener's
+	// clock: a fake clock's share context reports no deadline for forwardWindow to read.
+	shareWindow := func() time.Duration {
+		if shareEnds.IsZero() {
+			return forwardWindow(share, f.cfg.client)
+		}
+		return min(cmp.Or(f.cfg.client.RequestWait(), roleForwardTimeout), shareEnds.Sub(f.cfg.clk().Now()))
+	}
 	var stands bool
 	var err error
 	switch {
 	case !fits:
 		err = errStopLeftNoForward
-	case held.pastDuplicateWindow(f.cfg.now(), forwardWindow(share, f.cfg.client)):
+	case held.pastDuplicateWindow(f.cfg.now(), shareWindow()):
 		err = errPastDuplicateWindow
 	default:
 		stands, err = pinnedHolderStands(share, f.cfg, held.pinned)
@@ -1313,7 +1324,7 @@ func (f *roleForwarder) forwardPinnedOnceMore(ctx context.Context, item contract
 	if err == nil {
 		forward := held.pinnedForward(item)
 		subject := contracts.LegacyAgentSubject(held.pinned)
-		window := forwardWindow(share, f.cfg.client)
+		window := shareWindow()
 		var ack bus.StoredAck
 		ack, err = f.cfg.forwardAndWait(share, subject, forward.forwarded(), forward.msgID(subject), window, bus.Keep{}, f.cfg.holdBoundOf(held))
 		switch {
@@ -1389,24 +1400,26 @@ func (f *roleForwarder) settleBeforeTheDrop(ctx context.Context, item contracts.
 	return true
 }
 
-// reforwardShare is the part of ctx's time a pinned message's forward once more may take at its
-// end (forwardPinnedOnceMore): what is left before ctx's deadline less the keep's share, which is
-// half of it and at most roleKeepPublishWindow, so a keep after a forward once more whose copy was
-// withdrawn still has time to store the message. It reports false, and no forward once more is
-// made, when that part is shorter than roleStopForwardMin. A ctx with no deadline - every end but
-// the stop's - shares nothing: the read and the forward take their own windows.
-func reforwardShare(ctx context.Context) (context.Context, context.CancelFunc, bool) {
-	deadline, ok := ctx.Deadline()
-	if !ok {
-		return ctx, func() {}, true
+// reforwardShare is the part of the stop's deadline by a pinned message's forward once more may
+// take at its end (forwardPinnedOnceMore), on clk, the listener's clock: what is left before by
+// less the keep's share, which is half of it and at most roleKeepPublishWindow, so a keep after a
+// forward once more whose copy was withdrawn still has time to store the message. It returns the
+// part's end with it, which a fake clock's context keeps to itself (clock.WithShownTimeout), and
+// reports false, and no forward once more is made, when that part is shorter than
+// roleStopForwardMin. A zero by - every end but the stop's - shares nothing: the read and the
+// forward take their own windows.
+func reforwardShare(ctx context.Context, clk clock.Clock, by time.Time) (context.Context, context.CancelFunc, time.Time, bool) {
+	if by.IsZero() {
+		return ctx, func() {}, time.Time{}, true
 	}
-	left := time.Until(deadline)
+	now := clk.Now()
+	left := by.Sub(now)
 	share := left - min(roleKeepPublishWindow, left/2)
 	if share < roleStopForwardMin {
-		return ctx, func() {}, false
+		return ctx, func() {}, time.Time{}, false
 	}
-	shared, cancel := context.WithTimeout(ctx, share)
-	return shared, cancel, true
+	shared, cancel := clock.WithShownTimeout(clk, ctx, share)
+	return shared, cancel, now.Add(share), true
 }
 
 // stopHolding ends the forwarder's further delivery attempts: no slot is given out from now on, a
@@ -1425,9 +1438,10 @@ var errRoleLaneStopped = errors.New("the role lane stopped")
 
 // keepHeldNow keeps every message parked by the stop, and every one parked after it
 // (keepWhenTheLaneHasDrained), and returns when the drain's wait for them ends: roleStopWait from
-// now. Each of those ends runs under one deadline, keepBy, roleStopLineReserve before that, so
-// every step of it - a pinned message's read and forward once more, then its keep - ends in time
-// for its own line before the wait does (keepHeld). The shutdown runs it once the lane's own
+// now on the listener's clock (listenerDeliveryHandlerConfig.clk), which is the wall clock in
+// production. Each of those ends runs under one deadline, keepBy, roleStopLineReserve before that,
+// so every step of it - a pinned message's read and forward once more, then its keep - ends in
+// time for its own line before the wait does (keepHeld). The shutdown runs it once the lane's own
 // client has drained, so the handler's keeps of the messages the subscription still held are
 // already made: both sets of keeps go over the main connection, and a listener holding its bound
 // has up to roleForwardWaitLimit held messages against a handful the handler still holds. It runs
@@ -1435,8 +1449,9 @@ var errRoleLaneStopped = errors.New("the role lane stopped")
 // drains keeps nothing.
 func (f *roleForwarder) keepHeldNow() time.Time {
 	f.keepNowOnce.Do(func() {
-		f.keepBy = time.Now().Add(roleStopWait - roleStopLineReserve)
-		time.AfterFunc(time.Until(f.keepBy), f.cancelHandler)
+		clk := f.cfg.clk()
+		f.keepBy = clk.Now().Add(roleStopWait - roleStopLineReserve)
+		clk.AfterFunc(roleStopWait-roleStopLineReserve, f.cancelHandler)
 		close(f.keepNow)
 	})
 	return f.keepBy.Add(roleStopLineReserve)
@@ -1602,7 +1617,7 @@ func (l roleLane) drain(logger *logging.Logger, timeout time.Duration) {
 			}
 		}
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), l.forwards.keepHeldNow())
+	ctx, cancel := l.forwards.cfg.clk().WithDeadline(context.Background(), l.forwards.keepHeldNow())
 	defer cancel()
 	if !l.forwards.wait(ctx) {
 		logger.Warn("role forwards still waiting at shutdown", slog.Int("outstanding", l.forwards.outstanding()))

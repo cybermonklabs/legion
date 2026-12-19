@@ -309,8 +309,11 @@ type listenerDeliveryHandlerConfig struct {
 	// the pause before a publish is made again under a message id the stream refused as still in
 	// process (inProcessPause, publishPastInProcess) for the keep's publish (storeKeptRoleCopy), a
 	// handover's copy to the successor (handOverDirectFrame) and a takeover's copy and withdrawal
-	// mark (keepTakenRoleFrame, withdrawLateForward), and the kept-role sweep's loop, which reads
-	// the time and waits for each pass on it (startKeptRoleSweep, startSweep). It is nil in main.go,
+	// mark (keepTakenRoleFrame, withdrawLateForward), the kept-role sweep's loop, which reads
+	// the time and waits for each pass on it (startKeptRoleSweep, startSweep), and the role lane's
+	// stop deadline: keepBy and the end of the handler's keeps at it (roleForwarder.keepHeldNow),
+	// a parked message's end under it (keepHeld), a pinned message's share of it for its forward
+	// once more (reforwardShare) and the drain's wait (roleLane.drain). It is nil in main.go,
 	// and clk reads it as clock.Real then. A test that asserts one of those bounds or pauses sets a
 	// clocktest.Fake here before it wires the role forwarder (wireRoleForwarder copies the
 	// configuration), waits for the deadline armed on it (clocktest.Fake.AwaitArmedAt) and moves

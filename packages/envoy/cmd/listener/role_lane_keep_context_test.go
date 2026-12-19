@@ -15,7 +15,7 @@ import (
 )
 
 func handlerKeepEndsAtKeepBy(t *testing.T) {
-	// The existing wall-clock 1.75-second keep deadline is each row's subject.
+	// The stop's 1.75-second keep deadline (keepBy, on the forwarder's clock) is each row's subject.
 	for _, site := range []string{"enqueue_failed_acquire", "publish_hold_bound", "hold_failed_acquire", "hold_next_attempt_bound", "delayed_retry_bound", "parked_shutdown", "stopped_first_delivery"} {
 		t.Run(site, func(t *testing.T) {
 			prefix := "handler_keep_ends_at_keepBy/" + site
@@ -49,7 +49,7 @@ func handlerKeepEndsAtKeepBy(t *testing.T) {
 			}
 			app := clocktest.New(time.Now())
 			cfg.now = app.Now
-			if site == "delayed_retry_bound" {
+			if site == "delayed_retry_bound" || site == "parked_shutdown" {
 				cfg.clock = app
 			}
 			f := newRoleForwarderLimited(cfg, 1)
@@ -121,9 +121,16 @@ func handlerKeepEndsAtKeepBy(t *testing.T) {
 				testwait.Receive(t, prefix+": real keep attempt whose answer is withheld", began)
 			}
 			f.stopHolding()
-			f.keepHeldNow()
+			keepBy := f.keepHeldNow().Add(-roleStopLineReserve)
 			if site == "parked_shutdown" || site == "stopped_first_delivery" {
 				testwait.Receive(t, prefix+": real keep attempt after its stop release", began)
+			}
+			// On app, the clock of delayed_retry_bound and parked_shutdown, the stop's deadline ends
+			// a keep only where the row moves app there; heldBounds, every other site's, ends the
+			// handler's keeps at keepBy on a real timer.
+			if site == "delayed_retry_bound" || site == "parked_shutdown" {
+				app.AwaitArmedAt(t, prefix+": the stop's deadline for the keep", keepBy)
+				app.Set(keepBy)
 			}
 			testwait.Receive(t, prefix+": actual keep operation to end before the proxy releases its answer", ended)
 			if !f.pending.wait(testwait.Context(t)) {
