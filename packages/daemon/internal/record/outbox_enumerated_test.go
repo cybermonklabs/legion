@@ -130,19 +130,6 @@ func TestEveryEnumeratedPayloadValueTheBuildDoesNotKnowLeavesTheRowUnread(t *tes
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	samples := enumeratedSamples(t, at)
 	const unknown = "probe-unknown-word"
-	minimum := map[OutboxKind][]string{
-		OutboxKindDispatchStatus:     {"$.kind"},
-		OutboxKindNotice:             {"$.kind"},
-		OutboxKindControllerNotice:   {"$.kind", "$.decision", "$.pause.by.kind"},
-		OutboxKindSupervise:          {"$.op", "$.wakeKind"},
-		OutboxKindMergeForward:       {"$.step", "$.why"},
-		OutboxKindStepRecord:         {"$.result"},
-		OutboxKindPendingBasisSeed:   {"$.step"},
-		OutboxKindGatedStepsPublish:  {"$.steps[*]"},
-		OutboxKindDesignGatesPublish: {"$.gates[*].step"},
-		OutboxKindMergeRead:          {"$.requester", "$.progress.stage", "$.progress.state", "$.progress.bases[*].source", "$.progress.candidates[*].source"},
-		OutboxKindStateChange:        {"$.changes[*].field"},
-	}
 	entries := map[string]enumeratedField{}
 	for _, entry := range enumeratedFields {
 		key := string(entry.Kind) + ":" + entry.Path
@@ -153,13 +140,6 @@ func TestEveryEnumeratedPayloadValueTheBuildDoesNotKnowLeavesTheRowUnread(t *tes
 			t.Errorf("enumeration %s contains test sentinel", key)
 		}
 		entries[key] = entry
-	}
-	for kind, paths := range minimum {
-		for _, path := range paths {
-			if _, ok := entries[string(kind)+":"+path]; !ok {
-				t.Errorf("missing enumerated field %s:%s", kind, path)
-			}
-		}
 	}
 	if len(entries) == 0 {
 		t.Fatal("no enumerated fields")

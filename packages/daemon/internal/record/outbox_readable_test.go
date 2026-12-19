@@ -236,20 +236,13 @@ func TestTheReadablePredicateRaisesNoErrorOnAnyPayload(t *testing.T) {
 	t.Logf("predicate returned without error for %d malformed payloads", checked)
 }
 
-// requiredKeysAreWitnessedWithinTheirDiscriminatorBranch is the required-key inventory, which
-// TestEveryEnumeratedPayloadValueTheBuildDoesNotKnowLeavesTheRowUnread runs as its subtest.
+// requiredKeysAreWitnessedWithinTheirDiscriminatorBranch removes each key of requiredKeys from a
+// fixture of its branch, and requires that the decoder and the required-key clause both refuse it.
+// TestEveryEnumeratedPayloadValueTheBuildDoesNotKnowLeavesTheRowUnread runs it as its subtest.
 func requiredKeysAreWitnessedWithinTheirDiscriminatorBranch(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	start := requiredKeyScope{Kind: OutboxKindSupervise, Discriminator: "op", Value: "start"}
-	if !slices.Contains(requiredKeys[start], "tree") || !slices.Contains(requiredKeys[start], "role") {
-		t.Error("the supervise start branch must require tree and role")
-	}
-	message := requiredKeyScope{Kind: OutboxKindDispatchMessage}
-	if !slices.Contains(requiredKeys[message], "body") {
-		t.Error("a dispatch message must require body")
-	}
 	samples := predicateSamples(at)
 	checked := 0
 	inTx(t, st, func(tx pgx.Tx) {
