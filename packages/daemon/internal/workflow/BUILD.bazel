@@ -468,6 +468,7 @@ go_test(
         "sign_off_start_test.go",
         "sign_off_tasks_test.go",
         "signoff_implements_nothing_test.go",
+        "signoff_join_wait_test.go",
         "silence_entry_test.go",
         "silence_test.go",
         "silent_phase_worker_test.go",
