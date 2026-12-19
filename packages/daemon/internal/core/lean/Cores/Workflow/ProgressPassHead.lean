@@ -923,8 +923,9 @@ theorem Ph.reenterReview {st : Stepping} {ti : Nat} (h : Ph st) : Ph (reenterRev
   unfold Workflow.reenterReview
   dsimp only
   split
-  · change Ph (enter { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := "" } }
-      { st.s.tasks.getD ti default with wait := "" } false default "" default)
+  · change Ph (Workflow.enter
+      { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := "" } }
+      ({ st.s.tasks.getD ti default with wait := "" } : Task) false default "" default)
     exact Ph.enter h
   · exact h
 

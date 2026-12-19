@@ -593,7 +593,7 @@ theorem reenterReview_keeps {P Q : List (String × Int64)} {st : Stepping} (h : 
   have hTm : T ∈ st.s.tasks := hT ▸ getD_mem hi
   have hK1 : Keeps ((T.id, T.«at») :: P) { st with s.tasks := putTask st.s.tasks ti { T with wait := "" } } := by
     refine putTask_keeps (Or.inr hI) hi _ (by rw [hT]) (by rw [hT]) (by rw [hT]) ?_ ?_ ?_ ?_
-      (Or.inl ⟨List.mem_cons_self, by decide⟩)
+      (Or.inl ⟨List.mem_cons_self, by change "" ≠ WaitAgent; decide⟩)
     · intro _
       refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hrun]; decide)
     · exact always_of_ne (by dsimp only; rw [hrun]; decide)
