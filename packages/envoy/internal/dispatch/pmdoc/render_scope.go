@@ -112,27 +112,28 @@ func (r *renderer) inTightItemBelowQuotes() bool {
 // item is spread and goldmark's looseness, which this parser leaves that item's list to, reads
 // the list's spread as it is (loosenessReadsSpread), unless the document holds a shape this
 // parser cannot decide the spacing of (browserOnlyShape), where it is refused: render writes
-// such a document again with the fences alone (bareEmptyCode).
-func (r *renderer) emptyCodeWrittenBare() bool {
+// such a document again with the fences alone (bareEmptyCode). blank reports a block written with
+// that line, which the document written again writes bare.
+func (r *renderer) emptyCodeWrittenBare() (bare, blank bool) {
 	typed := false
 	for index := len(r.scopes) - 1; index >= 0; index-- {
 		switch r.scopes[index].node.Type {
 		case "blockquote":
-			return false
+			return false, false
 		case "footnote_definition":
-			return true
+			return true, false
 		case "list_item":
 			if !typed {
 				continue
 			}
 			if r.bareEmptyCode || !listSpread(r.scopes[index].node).Value() || !r.scopes[index].listReadsLoose {
-				return true
+				return true, false
 			}
 			r.wroteBlankEmptyCode = true
-			return false
+			return false, true
 		default:
 			typed = true
 		}
 	}
-	return false
+	return false, false
 }
