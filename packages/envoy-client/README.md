@@ -1521,20 +1521,23 @@ Once a renewal has failed, a call made while the token in hand is live goes on w
 The identity the client trades depends on the sign-ins on the machine (`brokerTokenClient`). With
 no sign-in, the client trades the machine. The machine's identity is the subject, and the session
 name is the caller's own session, else `AGENT_SECRETS_SESSION`. Where `AGENT_SECRETS_KEY_DIR`
-names a directory, the DPoP key is the agent-secrets key in it, the `key.pem` there. A `key.pem`
-that cannot be read or holds no P-256 key fails the call naming the variable. A directory with no
-`key.pem` proves a key this process makes, but in a pod, where the call fails the same way.
+names a directory and the identity is `kubernetes` or `metadata`, the DPoP key is the
+agent-secrets key in it, the `key.pem` there. A `key.pem` that cannot be read or holds no P-256
+key fails the call naming the variable. A directory with no `key.pem` proves a key this process
+makes, but in a pod, where the call fails the same way.
 
 - In a pod, where `AGENT_SECRETS_MACHINE_IDENTITY` is `kubernetes`, it is the role's own key, which
   `agent-secrets keygen` wrote and the broker holds the pod session's trade to.
-- In an agent box, it is its session's key, which the person's launcher enrolled under the
-  session's name. The broker holds that name for the person, and admits the machine's trade under
-  it only when the trade proves the key of the person's own live enrollment of the name, so the
-  box presents its session's token to the Envoy hub and no other process of the machine does. The
-  token names the machine's fleet and no person, so it writes nothing to Dispatch that needs a
-  person.
+- In an agent box, where it is `metadata`, it is its session's key, which the person's launcher
+  enrolled under the session's name. The broker holds that name for the person, and admits the
+  machine's trade under it only when the trade proves the key of the person's own live enrollment
+  of the name, so the box presents its session's token and every process that cannot read the key
+  is refused the name. The token names the machine's fleet and no person: the Envoy hub and
+  listener take it as the session, and Dispatch reads as the session and refuses every write it
+  makes.
 
-Everywhere else the DPoP key is one this process makes. Where a person ran `agent-secrets login`
+Everywhere else, `pool` and `github-actions` included, the DPoP key is one this process makes. A
+host session names no key directory. Where a person ran `agent-secrets login`
 on the machine, the client trades that person, as the Go client does:
 
 - The subject is the person's Google identity token. The client renews it at every trade, from

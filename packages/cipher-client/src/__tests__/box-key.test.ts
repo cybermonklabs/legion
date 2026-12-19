@@ -5,21 +5,28 @@
 // when it proves that key, so the box's client proves the key in its AGENT_SECRETS_KEY_DIR.
 
 import { describe, expect, test } from "bun:test";
-import { createPublicKey, generateKeyPairSync } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { calculateJwkThumbprint, type JWK } from "jose";
 import { serveMetadataIdentity } from "../../test/metadata-server";
+import { writeRoleKey } from "../../test/role-key";
 import {
   BROKER_URL_VAR,
   brokerTokenClient,
   IDENTITY_VAR,
   KEY_DIR_VAR,
   MACHINE_AUDIENCE_VAR,
+  MACHINE_TOKEN_FILE_VAR,
+  POOL_ACCOUNT_VAR,
+  POOL_AUDIENCE_VAR,
   ROLE_KEY_FILE,
 } from "../environment";
+import {
+  ACTIONS_ID_TOKEN_REQUEST_TOKEN_VAR,
+  ACTIONS_ID_TOKEN_REQUEST_URL_VAR,
+} from "../github-actions-identity";
 import { FORM_SESSION, SUBJECT_TOKEN_TYPE_GOOGLE } from "../wire";
 import { accepted, refusalOf, stubBroker } from "./stub";
 
@@ -48,11 +55,7 @@ describe("an agent box's machine trade", () => {
 
   test("proves the key its person's launcher enrolled, the key.pem in AGENT_SECRETS_KEY_DIR", async () => {
     const keyDir = makeDirectory();
-    const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
-    const pem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
-    await writeFile(join(keyDir, ROLE_KEY_FILE), pem, { mode: 0o600 });
-    const { kty, crv, x, y } = createPublicKey(pem).export({ format: "jwk" });
-    const enrolled = await calculateJwkThumbprint({ kty, crv, x, y } as JWK);
+    const enrolled = await writeRoleKey(keyDir);
     const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
     try {
       // Two clients, as two processes of the box make: each proves the one enrolled key.
@@ -90,9 +93,46 @@ describe("an agent box's machine trade", () => {
     }
   });
 
+  test("another machine identity beside a key.pem proves a key of its own", async () => {
+    // Only a pod role's and a box's directory hold the key the broker knows their session by; a
+    // pool or GitHub Actions identity keeps a key held in its process alone, as before.
+    const keyDir = makeDirectory();
+    const enrolled = await writeRoleKey(keyDir);
+    for (const env of [
+      {
+        [IDENTITY_VAR]: "pool",
+        [MACHINE_TOKEN_FILE_VAR]: join(keyDir, "token"),
+        [MACHINE_AUDIENCE_VAR]: "https://broker.example/machines",
+        [POOL_AUDIENCE_VAR]: "//iam.example/pool",
+        [POOL_ACCOUNT_VAR]: "pool@example.iam.example",
+      },
+      {
+        [IDENTITY_VAR]: "github-actions",
+        [ACTIONS_ID_TOKEN_REQUEST_URL_VAR]: "https://actions.example/token",
+        [ACTIONS_ID_TOKEN_REQUEST_TOKEN_VAR]: fixtureSecret("actions"),
+        [MACHINE_AUDIENCE_VAR]: "https://broker.example/machines",
+      },
+    ]) {
+      const made = await brokerTokenClient(
+        {
+          [BROKER_URL_VAR]: "http://broker.test",
+          [KEY_DIR_VAR]: keyDir,
+          AGENT_SECRETS_SIGNIN_DIR: join(makeDirectory(), "signins"),
+          ...env,
+        },
+        "box-session"
+      );
+      if (made === undefined)
+        throw new Error(`the factory made no client for ${env[IDENTITY_VAR]}`);
+      expect(await calculateJwkThumbprint(made.client.key.publicJwk)).not.toBe(enrolled);
+      made.client.close();
+    }
+  });
+
   test("a key.pem that cannot be read or parsed refuses the trade, naming AGENT_SECRETS_KEY_DIR and not the path", async () => {
+    const pasted = "madeUpKeyDirToken0123456789abcdef";
     const root = makeDirectory();
-    const notPem = join(root, "not-pem");
+    const notPem = join(root, `not-pem-${pasted}`);
     await mkdir(notPem);
     await writeFile(join(notPem, ROLE_KEY_FILE), `${fixtureSecret("notkey")}\n`, { mode: 0o600 });
     const notFile = join(root, "not-file");
@@ -114,7 +154,11 @@ describe("an agent box's machine trade", () => {
         );
         expect(refusal).toBeInstanceOf(Error);
         expect(refusal?.message).toBe(want);
+        expect(refusal?.cause).toBeUndefined();
         expect(refusal?.message).not.toContain(root);
+        for (let at = 0; at + 10 <= pasted.length; at += 1) {
+          expect(refusal?.message).not.toContain(pasted.slice(at, at + 10));
+        }
       }
       expect(broker.trades).toHaveLength(0);
     } finally {

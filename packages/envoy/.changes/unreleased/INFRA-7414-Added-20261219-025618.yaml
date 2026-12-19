@@ -1,16 +1,20 @@
 kind: Added
 body: |-
   The token exchange admits a machine's own trade (a Google identity token as the subject) whose
-  token names no person under a session name another principal holds, when its DPoP proof is
-  signed with the key of that holder's own live session enrollment of the name. The name stays the
-  holder's: the claim extends the holder's hold and changes no holder, and the token names what the
-  machine's entry gives it. So a person's agent box, whose session key the person's launcher
-  enrolled under the session's name, presents that session's token to the Envoy hub with its
-  machine's identity, and every other process of the machine, which holds the same identity token
-  and not the key, is refused the name. A key enrolled under another name, one whose enrollment
-  ended or lapsed, a token acting for a person, a token of another kind of credential and a name
-  the configuration fixes are refused as before. Ending the enrollment refuses the next such
-  trade; a token already minted lives to its own expiry. Each such trade logs
+  token names no person and no project under a session name another principal holds, when its
+  DPoP proof is signed with the key of that holder's own live session enrollment of the name. The
+  name stays the holder's: the claim extends the holder's hold and changes no holder. So a person's
+  agent box, whose session key the person's launcher enrolled under the session's name, presents
+  that session's token with its machine's identity, and every process that cannot read the key is
+  refused the name. The key alone is the credential: any listed machine whose entry names no person
+  qualifies with it. The token names the machine's fleet and no person; the Envoy hub and listener
+  take it as the session, and Dispatch reads as the session and refuses every write it makes
+  (`SIGN_IN_REQUIRED`). While Dispatch holds the name's holder, the trade is refused, and every
+  token the rule minted under that holder's name answers held at introspection. A key enrolled
+  under another name, one whose enrollment ended or lapsed, a token acting for a person, a job
+  entry's machine, a token of another kind of credential and a name the configuration fixes are
+  refused as before. Ending the enrollment refuses the next such trade; a token already minted
+  lives out its `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default). Each such trade logs
   `broker: the token exchange wrote under a session name with the key of its holder's own
   enrollment of it` at INFO, naming the session, the holder, the trade's principal and the
   enrollment.

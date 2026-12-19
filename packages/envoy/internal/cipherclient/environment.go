@@ -266,8 +266,8 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 // key that does not parse is refused in fixed words, with none of the parser's. It reaches the
 // daemon's boot refusal (daemon.go). Every other machine proves a fresh key of this process's own.
 // The TypeScript client keeps the same rule for a pod role (packages/cipher-client/src/environment.ts,
-// machineKey), and proves the directory's key for every other machine identity too, which an agent
-// box's trade needs; no Go caller trades from a box.
+// machineKey), and proves the directory's key for the metadata identity too, which an agent box's
+// trade needs; no Go caller trades from a box.
 func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {
 	dir := strings.TrimSpace(getenv(KeyDirVar))
 	if strings.TrimSpace(getenv(IdentityVar)) != IdentityKubernetes || dir == "" {

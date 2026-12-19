@@ -199,15 +199,20 @@ func TestOnlyTheKeyAPersonEnrolledUnderTheNameWritesUnderIt(t *testing.T) {
 }
 
 // TestOnlyAMachinesPersonlessTradeWritesWithTheKey: the enrolled key admits a machine's own trade
-// whose token names no person, and nothing else. A machine whose entry names a person, the holder
-// or anyone else, mints tokens acting for that person, and a pod's token is another kind of
-// credential; each is refused the holder's name with the same key, as any other principal is.
-// Control: the fleet whose entry names no person writes under the name with that key.
+// whose token names no person and no project, the one token Dispatch refuses every write of, and
+// nothing else. A machine whose entry names a person, the holder or anyone else, mints tokens
+// acting for that person; a job entry's machine names no person but writes to its projects; and a
+// pod's token is another kind of credential. Each is refused the holder's name with the same key,
+// as any other principal is. Control: the fleet whose entry names no person writes under the name
+// with that key. The key alone is the credential: another listed fleet that names no person
+// writes with it too, since nothing the enrollment records names the box's own machine.
 func TestOnlyAMachinesPersonlessTradeWritesWithTheKey(t *testing.T) {
 	t.Parallel()
 	const (
 		holdersMachine = "example-ada-box@example-project.iam.gserviceaccount.com"
 		othersMachine  = "example-mallory-box@example-project.iam.gserviceaccount.com"
+		jobBoxMachine  = "example-job-box@example-project.iam.gserviceaccount.com"
+		otherFleet     = "example-other-fleet@example-project.iam.gserviceaccount.com"
 		personlessPod  = "system:serviceaccount:example-ns:example-personless"
 		session        = "box-trades-of-every-kind"
 	)
@@ -217,8 +222,10 @@ func TestOnlyAMachinesPersonlessTradeWritesWithTheKey(t *testing.T) {
 	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Exchange.Projects = access },
 		listing([]kubernetes.AccountEntry{{Account: personlessPod}}, nil,
 			google.GoogleEntry{Account: signInMachine, Service: signInFleet},
+			google.GoogleEntry{Account: otherFleet, Service: "example-other-fleet"},
 			google.GoogleEntry{Account: holdersMachine, Service: "example-ada-fleet", Project: project, Person: person},
-			google.GoogleEntry{Account: othersMachine, Service: "example-mallory-fleet", Project: project, Person: otherPerson}))
+			google.GoogleEntry{Account: othersMachine, Service: "example-mallory-fleet", Project: project, Person: otherPerson},
+			google.GoogleEntry{Account: jobBoxMachine, Service: "example-job-fleet", Job: jobList(t, project)}))
 	key := newKey(t)
 	f.enrolsBox(t, key, session)
 	// The pod is registered for the name, so what refuses it is the claim alone.
@@ -230,6 +237,7 @@ func TestOnlyAMachinesPersonlessTradeWritesWithTheKey(t *testing.T) {
 	}{
 		{"a machine whose entry names the name's holder", f.boxTrade(t, holdersMachine, session)},
 		{"a machine whose entry names another person", f.boxTrade(t, othersMachine, session)},
+		{"a job entry's machine, which names no person and writes to its projects", f.boxTrade(t, jobBoxMachine, session)},
 		{"a pod whose entry names no person", exchangeForm(f.podTokenOf(t, personlessPod, "pod-uid-personless"), oauthwire.SubjectTokenTypeKubernetes, session)},
 	} {
 		t.Run(trade.name, func(t *testing.T) {
@@ -238,7 +246,103 @@ func TestOnlyAMachinesPersonlessTradeWritesWithTheKey(t *testing.T) {
 		})
 	}
 	f.exchanged(t, f.boxTrade(t, signInMachine, session), key)
+	t.Run("another listed fleet that names no person, with the enrolled key", func(t *testing.T) {
+		f.exchanged(t, f.boxTrade(t, otherFleet, session), key)
+	})
 	if got, want := f.holderOf(t, session), exchange.PersonPrincipal(person); got != want {
 		t.Fatalf("the name %s is held by %q, want %q still", session, got, want)
 	}
+}
+
+// TestTheHoldersDispatchHoldStopsTheBoxsTokens: a box's token under its person's session name is
+// held to that person's Dispatch hold, as the person's own tokens are. While Dispatch holds the
+// person the box's trade is refused, as any principal's under the name is, and a token the box
+// was minted before the hold answers held at every introspection, which the hub and the Envoy
+// listener refuse MEMBERSHIP_HELD. Control: before the hold the trade is admitted and its token
+// is not held.
+func TestTheHoldersDispatchHoldStopsTheBoxsTokens(t *testing.T) {
+	t.Parallel()
+	d := newHoldDispatch(t, nil, person)
+	f := newSignInFixtureWith(t, d.configure)
+	key := newKey(t)
+	const session = "box-held-person"
+	f.enrolsBox(t, key, session)
+	ctx := context.Background()
+
+	token := f.exchanged(t, f.boxTrade(t, signInMachine, session), key)
+	answer, err := f.provider.Introspect(ctx, token)
+	if err != nil || !answer.Active || answer.Held || answer.Person != "" {
+		t.Fatalf("Introspect of the box's token before the hold = %+v, %v; want active, not held and naming no person", answer, err)
+	}
+
+	d.hold(person)
+	status, body := f.exchange(t, f.boxTrade(t, signInMachine, session), key)
+	refusedTheName(t, status, body, session)
+	answer, err = f.provider.Introspect(ctx, token)
+	if err != nil || !answer.Active || !answer.Held || answer.Person != "" {
+		t.Fatalf("Introspect of the box's earlier token while Dispatch holds %s = %+v, %v; want active and held, naming no person", person, answer, err)
+	}
+}
+
+// TestTheConfigurationAndALapsedHoldKeepTheirOwnRules: the enrolled key admits nothing under a
+// name the configuration holds, and it does not stand in for the configuration's own claim, and
+// it keeps a lapsed name for its holder. Each name is enrolled before the fixture's first trade,
+// as a box enrolls before it trades, so the person holds it when the configuration's reservations
+// are written, and they leave it with the person.
+//
+//   - A name an entry fixes for another principal (a pod's account here), with the person's
+//     ordinary hold still on it, is refused to the box's trade, the enrolled key and all.
+//   - A machine whose own entry fixes the name makes a fixed claim, which takes the name for the
+//     machine as the configuration says; the key the person enrolled under it does not keep it the
+//     person's.
+//   - A name whose hold has run out while the person's enrollment of it is live is renewed for the
+//     person by the box's trade, and not taken by the machine, as a lapsed name otherwise is.
+func TestTheConfigurationAndALapsedHoldKeepTheirOwnRules(t *testing.T) {
+	t.Parallel()
+	const (
+		reservingPod = "system:serviceaccount:example-ns:example-reserving"
+		fixedMachine = "example-fixed@example-project.iam.gserviceaccount.com"
+		reservedName = "box-reserved"
+		fixedName    = "box-fixed"
+		lapsedName   = "box-lapsed-hold"
+	)
+	ctx := context.Background()
+	f := newSignInFixtureWith(t, func(*oauth.Config) {},
+		listing([]kubernetes.AccountEntry{{Account: reservingPod, Session: reservedName}}, nil,
+			google.GoogleEntry{Account: signInMachine, Service: signInFleet},
+			google.GoogleEntry{Account: fixedMachine, Service: "example-fixed-fleet", Session: fixedName}))
+	keys := map[string]*ecdsa.PrivateKey{}
+	for _, name := range []string{reservedName, fixedName, lapsedName} {
+		keys[name] = newKey(t)
+		f.enrolsBox(t, keys[name], name)
+	}
+
+	t.Run("a name an entry fixes for another principal", func(t *testing.T) {
+		status, body := f.exchange(t, f.boxTrade(t, signInMachine, reservedName), keys[reservedName])
+		refusedTheName(t, status, body, reservedName)
+		if got, want := f.holderOf(t, reservedName), exchange.PersonPrincipal(person); got != want {
+			t.Errorf("the name %s is held by %q after the refusal, want %q still", reservedName, got, want)
+		}
+	})
+
+	t.Run("a machine whose entry fixes the name", func(t *testing.T) {
+		f.exchanged(t, f.boxTrade(t, fixedMachine, fixedName), keys[fixedName])
+		if got, want := f.holderOf(t, fixedName), google.Principal(fixedMachine); got != want {
+			t.Errorf("the name %s is held by %q after the fixed claim, want %q: a fixed claim takes the name as its entry says, and the enrolled key does not keep it the person's", fixedName, got, want)
+		}
+	})
+
+	t.Run("a name whose hold lapsed while its holder's enrollment is live", func(t *testing.T) {
+		if _, err := f.pool.Exec(ctx, `update oauth_session_bindings set expires_at = now() - interval '1 minute' where session = $1`, lapsedName); err != nil {
+			t.Fatalf("lapse the hold: %v", err)
+		}
+		f.exchanged(t, f.boxTrade(t, signInMachine, lapsedName), keys[lapsedName])
+		if got, want := f.holderOf(t, lapsedName), exchange.PersonPrincipal(person); got != want {
+			t.Errorf("the name %s is held by %q after the box's trade, want %q: the enrollment keeps a lapsed name its holder's", lapsedName, got, want)
+		}
+		var live bool
+		if err := f.pool.QueryRow(ctx, `select expires_at > now() from oauth_session_bindings where session = $1`, lapsedName).Scan(&live); err != nil || !live {
+			t.Errorf("the hold on %s is live = %t (%v) after the box's trade, want it renewed", lapsedName, live, err)
+		}
+	})
 }

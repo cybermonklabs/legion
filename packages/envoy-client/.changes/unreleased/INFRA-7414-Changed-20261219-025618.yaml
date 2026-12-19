@@ -1,12 +1,13 @@
 kind: Changed
 body: |-
-  A machine's trade proves the agent-secrets key in the directory `AGENT_SECRETS_KEY_DIR` names
-  (`key.pem`) for every machine identity, not only `kubernetes`. In an agent box, which trades its
-  machine's Google identity (`metadata`), that is its session's key, which the person's launcher
-  enrolled under the session's name: the broker admits the box's trade under that name, which it
-  holds for the person, only with that key. A directory with no `key.pem` proves a key of the
-  process's own; a `key.pem` that cannot be read or is no P-256 key fails the trade naming the
-  variable, as it does in a pod.
+  A machine's trade with the `metadata` identity proves the agent-secrets key in the directory
+  `AGENT_SECRETS_KEY_DIR` names (`key.pem`), as a `kubernetes` trade already did. That is an agent
+  box: its session's key, which the person's launcher enrolled under the session's name, and the
+  broker admits the box's trade under that name, which it holds for the person, only with that
+  key. A box's directory with no `key.pem` proves a key of the process's own; a `key.pem` that
+  cannot be read or is no P-256 key fails the trade naming the variable, as it does in a pod. A
+  host session names no key directory, and the `pool` and `github-actions` identities keep a key of
+  their process's own, as before.
 time: 2026-12-19T02:56:18Z
 custom:
     Issue: INFRA-7414

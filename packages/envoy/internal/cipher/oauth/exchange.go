@@ -119,6 +119,13 @@ const (
 	// to the microsecond (cutLayout). It is absent from every token whose trade named no cut, and
 	// only a trade that asks for oauthwire.ScopeRead may name one (readCut).
 	ClaimAsOf = "as_of"
+	// ClaimHeldFor is the person who held the session name when a machine's trade under it was
+	// offered the enrolled-key rule (enrolledKeyHolder, oauthstore.ExchangeClaim.Key): the token
+	// names no person, and introspection holds every use of it to this person's Dispatch hold
+	// (withHold), as it holds that person's own tokens, so a token minted before a hold is refused
+	// from the hold on. Nothing else reads it: it gives the token none of the person's authority.
+	// It is absent from every other token.
+	ClaimHeldFor = "held_for"
 )
 
 // subjectTokenAlgorithms are the signature algorithms a JWT subject token may be signed with: the
@@ -681,6 +688,13 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
+	// The holder whose enrolled key may admit this trade, asked of Dispatch's hold here, before the
+	// transaction, so that no Dispatch read holds a row lock.
+	keyHolder, err := p.enrolledKeyHolder(ctx, subjectTokenType, session)
+	if err != nil {
+		p.writeError(ctx, w, request, err)
+		return
+	}
 	// A lifetime the decision held the token to counts from here, the last answer of Dispatch that
 	// admitted it, and not from the mint, which waits on the transaction below.
 	session.StartAccessLifetime(p.exchange.lifetimeClock().Now())
@@ -785,7 +799,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
-	taken, fixed, err := p.claimSession(txCtx, session, subjectTokenType, proved)
+	taken, fixed, err := p.claimSession(txCtx, session, keyHolder, proved)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
 		return
@@ -1611,17 +1625,15 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType string, s
 // claim. A declared handover refused for another holder logs that holder for the operator alone
 // before returning the same invalid_grant as any held name.
 //
-// A machine's own trade (a Google identity token as the subject) whose token names no person
-// writes under a name another principal holds when its DPoP proof is signed with proved, the key
-// of the holder's own live session enrollment of that name, and the name stays the holder's
-// (oauthstore.ExchangeClaim.Key). That is how an agent box, whose person's launcher enrolled the
-// session's key under the session's name, presents that session's token to the Envoy hub. The
-// rule is held to the one kind of trade it was made for: a provider added later is offered it
-// only by being named here.
+// A trade enrolledKeyHolder answered a holder for writes under the name that holder holds when its
+// DPoP proof is signed with proved, the key of the holder's own live session enrollment of that
+// name, and the name stays the holder's (oauthstore.ExchangeClaim.Key). That is how an agent box,
+// whose person's launcher enrolled the session's key under the session's name, presents that
+// session's token with its machine's identity.
 //
 // A name another principal holds and the claimant may not take is invalid_grant, because the
 // subject token is sound and it is the broker's state that refuses.
-func (p *Provider) claimSession(ctx context.Context, session *oauthstore.ExchangeSession, subjectTokenType, proved string) (take oauthstore.SessionTake, fixed bool, err error) {
+func (p *Provider) claimSession(ctx context.Context, session *oauthstore.ExchangeSession, keyHolder, proved string) (take oauthstore.SessionTake, fixed bool, err error) {
 	name, _ := session.Extra[ClaimSession].(string)
 	expires := session.GetExpiresAt(oauth2.AccessToken)
 	if name == "" || session.Principal == "" || expires.IsZero() {
@@ -1632,8 +1644,8 @@ func (p *Provider) claimSession(ctx context.Context, session *oauthstore.Exchang
 	claim := oauthstore.ExchangeClaim{
 		Session: name, Principal: session.Principal, Fixed: fixed, Expires: expires, Registrar: session.Registrar,
 	}
-	if subjectTokenType == oauthwire.SubjectTokenTypeGoogle && personOf(session) == "" {
-		claim.Key = proved
+	if keyHolder != "" {
+		claim.Key, claim.KeyHolder = proved, keyHolder
 	}
 	take, err = p.store.BindExchangeSession(ctx, claim)
 	if err != nil {
@@ -1649,6 +1661,65 @@ func (p *Provider) claimSession(ctx context.Context, session *oauthstore.Exchang
 		return take, false, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
 	return take, fixed, nil
+}
+
+// enrolledKeyOffered reports whether a trade is offered the enrolled-key rule
+// (oauthstore.ExchangeClaim.Key): a machine's own trade, a Google identity token as the subject,
+// whose token names no person, no project and the person project scope, the one shape of token
+// Dispatch refuses every write of (SIGN_IN_REQUIRED) and reads as its session. It is a closed list
+// of one token type rather than the registry's launcher kind (identity.LauncherMachine), which is
+// the same type today and would offer the rule to any machine launcher a provider registers later:
+// a new kind of credential reaches a rule that writes under a person's name only by a change here.
+// A job entry's machine, which names no person and writes to its projects, is not offered it.
+func enrolledKeyOffered(subjectTokenType string, session *oauthstore.ExchangeSession) bool {
+	scope, _ := session.Extra[ClaimProjectScope].(string)
+	projects, _ := session.Extra[ClaimProjects].(string)
+	return subjectTokenType == oauthwire.SubjectTokenTypeGoogle && personOf(session) == "" &&
+		scope == oauthwire.ProjectScopePerson && projects == ""
+}
+
+// enrolledKeyHolder answers the holder of the session name a trade the enrolled-key rule is
+// offered to (enrolledKeyOffered) asks to write under, read with no lock before the exchange's
+// transaction so that no Dispatch read holds a row lock, or "" where the rule is not offered: a
+// trade it does not fit, a name nobody holds, and a name whose holder is a person Dispatch holds.
+// A person Dispatch holds gets no token minted under their names by this rule, as no credential of
+// theirs is minted one (heldRefusal); the trade meets the ordinary claim, which refuses it naming
+// no holder, and the broker logs the hold for the operator. For a person not held it writes that
+// person onto the token (ClaimHeldFor), so every later use of the token is held to their hold too.
+// While Dispatch's hold of that person cannot be read, the trade is temporarily_unavailable,
+// naming no one. The claim admits by key only while the holder it locks is the one asked about
+// here (ExchangeClaim.KeyHolder).
+func (p *Provider) enrolledKeyHolder(ctx context.Context, subjectTokenType string, session *oauthstore.ExchangeSession) (string, error) {
+	if !enrolledKeyOffered(subjectTokenType, session) {
+		return "", nil
+	}
+	name, _ := session.Extra[ClaimSession].(string)
+	if _, fixed := p.reservations[name]; fixed {
+		// A name the configuration fixes never reaches the rule (the claim's configHeld), so the
+		// token carries no holder's hold either.
+		return "", nil
+	}
+	holder, err := p.store.SessionHolder(ctx, name)
+	if err != nil {
+		return "", oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+	}
+	login, person := strings.CutPrefix(holder, exchange.PersonPrincipal(""))
+	if !person || login == "" {
+		return holder, nil
+	}
+	switch v := p.exchange.Hold.Decide(ctx, login); v.Kind {
+	case hold.Served:
+		session.Extra[ClaimHeldFor] = login
+		return holder, nil
+	case hold.Held:
+		slog.WarnContext(ctx, "broker: the token exchange offered no enrolled key's write under a session name whose holder Dispatch holds",
+			"session", name, "holder", holder, "principal", session.Principal)
+		return "", nil
+	case hold.BrokerRefused:
+		return "", refusedByDispatch(v.Err)
+	default:
+		return "", oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked whether the holder of this session name is held; try again.").WithWrap(v.Err).WithDebugError(v.Err)
+	}
 }
 
 // liveCredential holds the launcher credential a machine access token names

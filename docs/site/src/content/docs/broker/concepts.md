@@ -1873,25 +1873,36 @@ A later pod of the same account trades normally after its own registration, and 
 declaration after a swap does not return the name.
 A refused handover's mismatched holder is logged for operators alone, not returned in `invalid_grant`.
 
-A machine's own trade (a Google identity token as the subject) whose token names no person writes
-under a name another principal holds when its DPoP proof is signed with the key of the holder's own
-live session enrollment of that name, and the name stays the holder's
-(`oauthstore/session_bindings.go`, `ExchangeClaim.Key`).
-That is how a person's agent box presents its session's token to the Envoy hub: the person's
-launcher enrols the session's key under the session's name, which binds the name to the person, and
-the box trades its machine's Google identity under that name with a DPoP proof of that key.
-Every other process of the machine holds the same identity token and not the key, so it is refused
-the name, as is a key enrolled under another name and one whose enrollment has ended or lapsed.
-No other trade is offered the rule: a token that acts for a person, the holder included, and a token
-of another kind of credential are refused the name as before.
-The token names what the machine's entry gives it, its fleet and no person, so it writes nothing to
-Dispatch that needs a person.
+A machine's own trade (a Google identity token as the subject) whose token names no person and no
+project, the person project scope, writes under a name another principal holds when its DPoP proof
+is signed with the key of the holder's own live session enrollment of that name, and the name stays
+the holder's (`oauthstore/session_bindings.go`, `ExchangeClaim.Key`).
+That is how a person's agent box presents its session's token: the person's launcher enrols the
+session's key under the session's name, which binds the name to the person, and the box trades its
+machine's Google identity under that name with a DPoP proof of that key.
+The key alone is the credential: any listed machine whose entry names no person qualifies with it,
+not only the box's own; a fleet account that every developer's box shares is one such machine.
+Every process that cannot read the key is refused the name, as is a key enrolled under another
+name and one whose enrollment has ended or lapsed.
+On the box's host, every process of the user that launched the box can read the key.
+No other trade is offered the rule: a token that acts for a person, the holder included, a job
+entry's machine, which writes to its projects, and a token of another kind of credential are
+refused the name as before.
+The token names the machine's fleet as its service and no person, and it is not limited to the
+Envoy hub: the hub and the Envoy listener take it as the session, and Dispatch reads as the session
+and refuses every write it makes (`SIGN_IN_REQUIRED`).
+The listener records such a session's principal as the fleet's service, which every box of that
+fleet shares, and its handover and successor-reply fences compare that principal.
+While Dispatch holds the name's holder, the trade is refused, and every token the rule minted under
+that holder's name answers held at introspection, which the hub and the listener refuse as they
+refuse the person's own tokens.
 The rule changes no holder, and takes no name the configuration fixes; fixed names, account pairs
 and declared handovers keep the rules above.
 A name whose holder's hold has run out while that holder's enrollment of it is still live is
 renewed for the holder by such a trade, not taken by the trader: the enrollment says the name is
 still in use.
-Ending the enrollment refuses the next such trade; a token already minted lives to its own expiry.
+Ending the enrollment refuses the next such trade; a token already minted lives out its own
+lifetime, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default).
 The broker logs each such trade at INFO once it has committed:
 `broker: the token exchange wrote under a session name with the key of its holder's own enrollment
 of it`, naming the session, the holder, the trade's principal and the enrollment.
