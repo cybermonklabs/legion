@@ -112,12 +112,12 @@ func refuseContentSniffing(next http.Handler) http.Handler {
 	})
 }
 
-// issuers are the two OIDC issuers the process discovers in the background, as /healthz reports
-// them: the sign-in issuer's code flow and the service-account token verifier, each nil when boot
-// configures none.
+// issuers are the OIDC issuers the process discovers in the background, as /healthz reports them:
+// the sign-in issuer's code flow and the service-account token verifiers, each nil when boot
+// configures none. service_tokens is true once every service-token issuer is discovered.
 type issuers struct {
 	signIn        *oidc.CodeFlow
-	serviceTokens *oidc.LazyVerifier
+	serviceTokens *oidc.VerifierSet
 }
 
 // gitHubReads is what /healthz names the GitHub reads from (githubreads): which of the four this
