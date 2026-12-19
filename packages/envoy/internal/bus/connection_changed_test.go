@@ -7,23 +7,29 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A publish that waits for NATS to reconnect is woken by the reconnect itself: it returns within
-// 100 ms of the connection becoming connected again, and its wait loop passes a bounded number of
-// times over a 2 s outage instead of polling the connection's status every few milliseconds. The
-// wait also reads the status again every reconnectRecheck without an event, so the bound is one
-// pass for the first wait, one for each reconnectRecheck the publish spent waiting, and one for a
-// connection event that woke it before the connection was connected: about 5 over the outage and
-// nats.go's reconnect wait of up to 1.1 s, where a 10 ms poll would pass some 300 times.
+// A publish that waits for NATS to reconnect is woken by the reconnect itself, and its wait loop
+// passes a bounded number of times over a 2 s outage instead of polling the connection's status
+// every few milliseconds. The wait reads the status again at each connection event and at every
+// reconnectRecheck on the client's own clock (WithClock). The client's clock here never moves, so
+// no recheck can fire: a publish that returns was woken by a connection event, the reconnect's, and
+// its loop passed once for its first wait and at most once more for an event that woke it before
+// the connection was connected. The row waits until the publish is in its wait before the server
+// starts again, so a publish that ran only after the reconnect, and so never waited, cannot pass
+// it. A 10 ms poll would pass some 300 times. The time from the reconnect to the publish's return
+// is logged, not checked: it measures how soon a loaded runner schedules the publish's goroutine,
+// not what woke it.
 func TestAPublishWaitingForAReconnectWakesOnTheReconnect(t *testing.T) {
 	t.Parallel()
 	const outage = 2 * time.Second
 	server, url := testnats.Start(t)
-	client, err := Connect([]string{url})
+	held := clocktest.New(time.Now())
+	client, err := Connect([]string{url}, WithClock(held))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -51,6 +57,10 @@ func TestAPublishWaitingForAReconnectWakesOnTheReconnect(t *testing.T) {
 		err := client.PublishCoreContext(context.Background(), item.Topic, item)
 		published <- outcome{err: err, at: time.Now()}
 	}()
+	testwait.Until(t, "the publish to wait for the reconnect (the last read is how many times its wait loop passed)", func() (uint64, bool) {
+		waits := client.reconnectWaits.Load() - waitsBefore
+		return waits, waits > 0
+	})
 	time.Sleep(outage)
 	server.Start(t)
 
@@ -63,11 +73,8 @@ func TestAPublishWaitingForAReconnectWakesOnTheReconnect(t *testing.T) {
 	lag := result.at.Sub(reconnectedAt)
 	waits := client.reconnectWaits.Load() - waitsBefore
 	t.Logf("the publish returned %s after the reconnect; its wait loop passed %d times", lag, waits)
-	if lag > 100*time.Millisecond {
-		t.Fatalf("the publish returned %s after the reconnect, want within 100ms", lag)
-	}
-	if allowed := 2 + uint64(result.at.Sub(started)/reconnectRecheck); waits > allowed {
-		t.Fatalf("the publish's wait loop passed %d times over %s of waiting, want at most %d", waits, result.at.Sub(started), allowed)
+	if waits > 2 {
+		t.Fatalf("the publish's wait loop passed %d times over %s of waiting with no recheck able to fire, want at most 2: its first wait and one connection event before the reconnect's", waits, result.at.Sub(started))
 	}
 }
 

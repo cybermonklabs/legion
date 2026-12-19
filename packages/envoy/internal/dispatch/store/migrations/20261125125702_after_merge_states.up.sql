@@ -1,3 +1,4 @@
+-- replaces: 20261125125702_after_merge_states.up.sql sha256:a8befc85b8bc53b6679e2d6f7829ca99018c6492df49baeaeaf04facbd61bd1c
 -- 20261125125702_after_merge_states.up.sql
 --
 -- What the results read needs to say whether a result's commit holds the merge of the work, which
@@ -56,20 +57,18 @@
 -- defaults serve every row it writes while it still serves (cmd/dispatch/README.md, "Database
 -- migrations"). The census answers 0.
 --
--- The way back is an image rollback alone. By hand, with no process of this release serving, the
--- block below, which is 20261125125702_after_merge_states.down.sql, also takes the schema back: it
--- loses every stored hold, deploy, merge commit, merge time and mark, and its last statement makes
--- the next boot of this release apply this migration again, which then reads each hold from GitHub
--- again, refreshes each merge it must order, and holds no deploy until the next one is recorded.
+-- The way back is an image rollback alone. By hand, with no process of this release serving,
+-- 20261125125702_after_merge_states.down.sql also takes the schema back: it loses every stored
+-- hold, deploy, merge commit, merge time and mark, and it deletes this migration's version row, so
+-- the next boot of this release applies this migration again, which then reads each hold from
+-- GitHub again, refreshes each merge it must order, and holds no deploy until the next one is
+-- recorded. Run that file as it is: it is one statement, so its drops and its delete are one
+-- transaction however it is run, and a failure of any part leaves the schema and the version row.
 --
--- drop index check_results_live;
--- alter table check_results drop column check_program, drop column check_subject;
--- drop table deploys;
--- drop table commit_holds;
--- drop index pull_request_heads_merged_head_ref;
--- alter table pull_request_heads drop column merged_at, drop column merge_commit_sha;
--- alter table delivery_runs drop column run_attempt;
--- delete from schema_migrations where version = 20261125125702;
+-- The first text of this version, which the replaces line above names, differs in its comment
+-- alone: it copied the down file's drops and delete as separate statements, which psql with
+-- autocommit commits one by one. A database that recorded it keeps its row of this version, which
+-- the replaces line accepts.
 alter table pull_request_heads add column merge_commit_sha text not null default '';
 alter table pull_request_heads add column merged_at timestamptz;
 alter table delivery_runs add column run_attempt integer;
