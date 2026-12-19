@@ -84,7 +84,8 @@
 #       that App and no DISPATCH_DEV_SIGNIN. Before the copy's Dispatch starts, copy (and start
 #       --reuse-copy) write the copy's pull request heads at its multiple (loadgen pr-heads, into
 #       /work/copy/seeded-heads.json) and start the fake on their repositories, listing their open
-#       pull requests (ConfigMap github-fake-heads, the fake's -heads); with
+#       pull requests and finding their merged ones (ConfigMap github-fake-heads, the fake's
+#       -heads); with
 #       --ci-revisions-seed, once Dispatch serves, loadgen ci-revisions-seed fills the copy of
 #       intake's CI record for every head through Dispatch's own reader. replay-mix then reads the
 #       fake's counts at the window's start and end (loadgen run -github-fake), and with
@@ -5601,8 +5602,8 @@ github_fake_opts() {
 # first call to GitHub reaches the fake: the copy's pull request heads at its multiple (loadgen
 # pr-heads in the runner, which lists every head in seeded-heads.json and writes none twice), then
 # the fake's Deployment and Service, serving an installation for each owner of those heads'
-# repositories and answering each repository's open pull requests from those heads (-heads, read
-# from ConfigMap github-fake-heads).
+# repositories, answering each repository's open pull requests from those heads and finding its
+# merged ones in a search (-heads, read from ConfigMap github-fake-heads).
 github_fake_start() {
   [ -n "$(state '.github_fake // empty | .latency')" ] || return 0
   local script repos heads=$RUN_DIR/tmp/seeded-heads.json size

@@ -28,7 +28,8 @@ graphql %d an hour), so the server's own GitHub counter and the fake's counts ag
 sha is HeadSHA of its repository and number, and its check runs are drawn from the sample's
 check-run counts with the sha as the seed, as loadgen pr-heads seeds them; its reviews are drawn
 from its sha too (ReviewCount). A repository's open pull requests are the open heads of -heads, the
-seeded-heads.json loadgen pr-heads writes, and none without it. A path no route names, and a
+seeded-heads.json loadgen pr-heads writes, a search of its merged pull requests finds its merged
+heads, and neither finds any without it. A path no route names, and a
 GraphQL query of a field the fake does not hold, is answered 501 and counted unhandled, so a call
 the fake misses shows as a count.
 
@@ -57,7 +58,7 @@ func RegisterFlags(fs *flag.FlagSet) *Flags {
 		listen:  fs.String("listen", ":9022", "the address the fake listens on"),
 		latency: fs.String("latency", string(LatencySample), "sample: wait as long as the sample's read of each endpoint class took; 0: answer at once"),
 		repos:   fs.String("repos", "", "the copy's repositories, owner/name, comma separated: one installation for each owner (required)"),
-		heads:   fs.String("heads", "", "the seeded-heads.json loadgen pr-heads writes: each open head is an open pull request the fake lists (none without it)"),
+		heads:   fs.String("heads", "", "the seeded-heads.json loadgen pr-heads writes: each open head is an open pull request the fake lists, and each merged head one its search finds (none without it)"),
 	}
 }
 

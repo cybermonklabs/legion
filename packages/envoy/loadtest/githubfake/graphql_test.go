@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -42,8 +43,9 @@ var drivenQueries = map[string]string{
 // code holds whole is answered, and each query the server makes, the ones it makes at run time
 // among them, is sent through the server's own client and read by the server's own decoder, which
 // finds in the answer what the fake holds: the copy's open heads as open pull requests at their
-// seeded heads, with the reviews each head draws, a head's rollup by its check runs, a repository's
-// main and id as its REST reads answer them, and no merge queue, merged pull request or removal.
+// seeded heads, with the reviews each head draws, a head's rollup by its check runs, the copy's
+// merged heads as the merged pull requests a search of the backfill's window finds, a repository's
+// main and id as its REST reads answer them, and no merge queue or removal.
 // The merge window's and the CI reconcile's passes write what they decoded to a Dispatch
 // database, so those two skip without DISPATCH_TEST_DATABASE_URL.
 func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
@@ -66,6 +68,7 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 	}
 	heads := []githubfake.Head{
 		{Repository: repository, Number: paged, State: "open"}, {Repository: repository, Number: reviewed, State: "open"},
+		{Repository: repository, Number: 7, State: "merged"}, {Repository: repository, Number: 8, State: "merged"},
 		{Repository: repository, Number: 9, State: "closed"},
 	}
 	base := serve(t, githubfake.Options{Latency: githubfake.LatencyNone, Sample: sample, Heads: heads})
@@ -157,10 +160,44 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 
 	t.Run("the merged pull requests' search", func(t *testing.T) {
 		defer answeredAll(t)()
-		until := time.Now().UTC().Truncate(time.Second)
-		found, err := delivery.SearchMergedPullRequests(t.Context(), clock.Real(), client, owner, name, nil, until.Add(-24*time.Hour), until)
-		if err != nil || len(found) != 0 {
-			t.Errorf("SearchMergedPullRequests over the fake found %v, %v; want none, as the fake holds no merged pull request", found, err)
+		until := time.Now().UTC().Truncate(time.Second).Add(time.Second)
+		since := until.Add(-delivery.BackfillWindow)
+		search := func(from, to time.Time) map[int]delivery.FetchedPullRequest {
+			found, err := delivery.SearchMergedPullRequests(t.Context(), clock.Real(), client, owner, name, []string{"legion-bot"}, from, to)
+			if err != nil {
+				t.Fatalf("SearchMergedPullRequests over the fake, %s..%s: %v", from, to, err)
+			}
+			byNumber := map[int]delivery.FetchedPullRequest{}
+			for _, pull := range found {
+				if _, twice := byNumber[pull.Number]; twice {
+					t.Errorf("the search of %s..%s found pull request %d twice", from, to, pull.Number)
+				}
+				byNumber[pull.Number] = pull
+			}
+			return byNumber
+		}
+		whole := search(since, until)
+		if !slices.Equal(slices.Sorted(maps.Keys(whole)), []int{7, 8}) {
+			t.Fatalf("the search of the backfill's window found pull requests %v; want the merged heads 7 and 8", slices.Sorted(maps.Keys(whole)))
+		}
+		for number, pull := range whole {
+			if pull.MergedAt == nil || pull.MergedAt.Before(since) || !pull.MergedAt.Before(until) || pull.Author != "legion-bot" {
+				t.Errorf("merged head %d read as merged at %v by %q; want a merge time in %s..%s, by the author searched", number, pull.MergedAt, pull.Author, since, until)
+			}
+		}
+		middle := since.Add(until.Sub(since) / 2)
+		halves := search(since, middle)
+		for number := range search(middle, until) {
+			if _, twice := halves[number]; twice {
+				t.Errorf("both halves of the backfill's window found pull request %d", number)
+			}
+			halves[number] = delivery.FetchedPullRequest{}
+		}
+		if len(halves) != len(whole) {
+			t.Errorf("the halves of the backfill's window found %d pull requests; want the %d of the whole", len(halves), len(whole))
+		}
+		if before := search(since.Add(-24*time.Hour), since); len(before) != 0 {
+			t.Errorf("the day before the backfill's window found %v; want none, as each merged head merged inside it", slices.Sorted(maps.Keys(before)))
 		}
 	})
 

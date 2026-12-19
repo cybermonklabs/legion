@@ -21,14 +21,15 @@
 # DISPATCH_GITHUB_API_BASE names the fake, writes project E2E of 10 x M issues, each with a
 # Verification document holding a check CI proves, and pull request heads on clone issues 1 to 9
 # (1-6 open, 7-8 merged, 9 closed), then copy.json, loadgen pr-heads, the fake again with those
-# heads (-heads, so it lists their open pull requests), with --seed-intake loadgen
-# ci-revisions-seed (for a build that reads intake's revisions; without it the copy of intake's
-# record stays empty), a replay of the results route for D (default 10m) at R (default 2) times
-# 432,000 requests a day with half moved to the checks route, the sampler, the statements,
-# judge-input and judge (loadgen judge -h gives the results.* and github.* measures). It prints
-# each results and GitHub line of OUT/step/report.json and the fake's final counts, and stops
-# every process it started. --multiple (1 to 99, default 1), --duration, --rate-multiple and
-# --latency (default sample) change the run's size, length, rate and the fake's delay.
+# heads (-heads, so it lists their open pull requests and finds their merged ones), with
+# --seed-intake loadgen ci-revisions-seed (for a build that reads intake's revisions; without it
+# the copy of intake's record stays empty), a replay of the results route for D (default 10m) at
+# R (default 2) times 432,000 requests a day with half moved to the checks route, the sampler,
+# the statements, judge-input and judge (loadgen judge -h gives the results.* and github.*
+# measures). It prints each results and GitHub line of OUT/step/report.json and the fake's final
+# counts, and stops every process it started. --multiple (1 to 99, default 1), --duration,
+# --rate-multiple and --latency (default sample) change the run's size, length, rate and the
+# fake's delay.
 #
 # From the repository root:
 #   LOADTEST_ROOT=<root> packages/envoy/loadtest/stack.sh setup
@@ -193,9 +194,10 @@ jq '.routes = [.routes[0] | .route = "/api/v1/issues/{key}/results" | .family = 
   "$here/testdata/mix/mix-fixture.json" >"$step/mix-2026-11-30.json" || die "could not write the mix"
 
 "$loadgen" pr-heads -pg-file "$run/pg-url" -copy "$run/copy.json" -out "$run/seeded-heads.json" || die "loadgen pr-heads failed"
-# The fake answers each repository's open pull requests from the heads (-heads), which exist only
-# once pr-heads has written them, after Dispatch first called the fake: start it again on its port
-# with them, before the replay's window, whose counts it reads at the window's start and end.
+# The fake answers each repository's open and merged pull requests from the heads (-heads), which
+# exist only once pr-heads has written them, after Dispatch first called the fake: start it again
+# on its port with them, before the replay's window, whose counts it reads at the window's start
+# and end.
 kill "$fake_pid" && wait "$fake_pid" 2>/dev/null || true
 "$loadgen" github-fake -listen "127.0.0.1:$fake_port" -latency "$latency" -repos acme/widgets -heads "$run/seeded-heads.json" >>"$run/fake.log" 2>&1 &
 fake_pid=$!

@@ -90,10 +90,10 @@ func (p *graphQLParser) name() (string, error) {
 // advance reads the next token, past white space, commas and comments, which GraphQL ignores.
 func (p *graphQLParser) advance() error {
 	for p.at < len(p.source) {
-		switch c := p.source[p.at]; {
-		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ',':
+		switch p.source[p.at] {
+		case ' ', '\t', '\n', '\r', ',':
 			p.at++
-		case c == '#':
+		case '#':
 			for p.at < len(p.source) && p.source[p.at] != '\n' {
 				p.at++
 			}
