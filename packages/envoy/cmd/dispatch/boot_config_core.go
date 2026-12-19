@@ -126,6 +126,9 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	if boot.SearchHedgeAfter, err = searchHedgeAfter(env); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.MeaningVectorArms, err = meaningVectorArms(env); err != nil {
+		return bootConfig{}, err
+	}
 	if boot.MeaningVectorsFillPacing, err = meaningVectorsFillPacing(env); err != nil {
 		return bootConfig{}, err
 	}
@@ -284,6 +287,23 @@ func fillOff(env settingValues, name string) (bool, error) {
 		return true, nil
 	default:
 		return false, fmt.Errorf("%s=%q (expected on or off)", name, value)
+	}
+}
+
+// meaningVectorArms reads DISPATCH_MEANING_VECTOR_ARMS, whether a search of the present runs the
+// document and comment meaning arms over meaning_vectors (api.Deps.MeaningVectors). off, or unset,
+// runs none, and the process prewarms no partition; on runs them. Any other value refuses the boot,
+// naming the variable. It turns the read side alone on or off: the copies, the hides' deletes and
+// wants, the repair and the stale-copy sweep run either way, so a partition is current when the
+// arms are turned on.
+func meaningVectorArms(env settingValues) (bool, error) {
+	switch value := env.get("DISPATCH_MEANING_VECTOR_ARMS"); value {
+	case "", "off":
+		return false, nil
+	case "on":
+		return true, nil
+	default:
+		return false, fmt.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q (expected on or off)", value)
 	}
 }
 

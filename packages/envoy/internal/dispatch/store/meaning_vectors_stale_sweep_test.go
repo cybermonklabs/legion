@@ -53,12 +53,12 @@ func TestTheStaleCopySweepDeletesUnreadableCopiesAndLeavesTheRest(t *testing.T) 
 					t.Fatalf("before the stale writes LABL holds %d copies of %s, want 1", n, owner)
 				}
 			}
-			exec("move the comment's issue with the repair's triggers off", `alter table issues disable trigger meaning_vectors_issue_changed;
-				update issues set project_key = 'MVTO', number = 1000 where key = 'LABL-1';
-				alter table issues enable trigger meaning_vectors_issue_changed`)
-			exec("mark the document deleted with the mark's trigger off", `alter table artifact_deletions disable trigger meaning_vectors_document_marked;
-				insert into artifact_deletions (artifact_id, deleted_at, deleted_by) values ($1::uuid, now(), '{"kind":"user","id":"alice"}');
-				alter table artifact_deletions enable trigger meaning_vectors_document_marked`, marked)
+			exec("turn the move's repair trigger off", `alter table issues disable trigger meaning_vectors_issue_changed`)
+			exec("move the comment's issue", `update issues set project_key = 'MVTO', number = 1000 where key = 'LABL-1'`)
+			exec("turn the move's repair trigger on", `alter table issues enable trigger meaning_vectors_issue_changed`)
+			exec("turn the mark's trigger off", `alter table artifact_deletions disable trigger meaning_vectors_document_marked`)
+			exec("mark the document deleted", `insert into artifact_deletions (artifact_id, deleted_at, deleted_by) values ($1::uuid, now(), '{"kind":"user","id":"alice"}')`, marked)
+			exec("turn the mark's trigger on", `alter table artifact_deletions enable trigger meaning_vectors_document_marked`)
 			if sweep {
 				done := false
 				for pass := 0; !done; pass++ {

@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
@@ -35,6 +36,29 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for _, value := range []string{"0", "0s", "-9s", "15s", "1m", "9", "nine seconds"} {
 			refusedWith(t, map[string]string{"DISPATCH_SEARCH_HEDGE_AFTER": value},
 				`DISPATCH_SEARCH_HEDGE_AFTER="`+value+`" (expected a positive Go duration below 15s`)
+		}
+	},
+	"DISPATCH_MEANING_VECTOR_ARMS": func(t *testing.T) {
+		// on hands the router a meaning vector residency, the one it was handed where there is one,
+		// so the prewarm and the search share it; unset or off hands it none, whatever it was
+		// handed (a server with no arm, api.Deps.MeaningVectors). Any other value refuses the boot,
+		// naming the variable and the value.
+		for value, on := range map[string]bool{"": false, "off": false, "on": true} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_MEANING_VECTOR_ARMS": value})
+			if boot.MeaningVectorArms != on {
+				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q: MeaningVectorArms = %v, want %v", value, boot.MeaningVectorArms, on)
+			}
+			handed := api.NewMeaningVectorResidency()
+			if options := appContextOptions(boot, routes.AppContextOptions{MeaningVectors: handed}); (options.MeaningVectors == handed) != on || (options.MeaningVectors == nil) == on {
+				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q: the router is handed the residency %t, any residency %t; want %t and %t",
+					value, options.MeaningVectors == handed, options.MeaningVectors != nil, on, on)
+			}
+			if options := appContextOptions(boot, routes.AppContextOptions{}); (options.MeaningVectors != nil) != on {
+				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q with no residency made: the router is handed one %t, want %t", value, options.MeaningVectors != nil, on)
+			}
+		}
+		for _, value := range []string{"ON", "On", " on", "1", "true", "yes", "enabled"} {
+			refusedWith(t, map[string]string{"DISPATCH_MEANING_VECTOR_ARMS": value}, `DISPATCH_MEANING_VECTOR_ARMS="`+value+`" (expected on or off)`)
 		}
 	},
 })

@@ -17,5 +17,7 @@ var _ = declareSettingGroup(settingGroup{
 				"rows. In one past production measurement, the keyword statement for `merge window` took 3.7 s. " +
 				"The request log sets `search_fallback` to `keyword` when the keyword read decides the " +
 				"response. It sets `keyword-cancelled` when Dispatch discards that read."},
+		{Name: "DISPATCH_MEANING_VECTOR_ARMS", Default: "`off`", Required: "no",
+			Description: "`on` runs the document and comment meaning arms of a search of the present over `meaning_vectors`: a project with at most 10,000 copies of a kind is read exactly, a larger one through its partition's graph once the process's prewarm pass has read it into shared buffers, and a larger one whose graph is not ready is skipped, its answer marked `degraded: \"meaning_partial\"`. `off`, or unset, runs neither the arms nor the prewarm, and a search ranks documents and comments by their keyword arms and the meaning of their own windows, as before the arms. Any other value refuses the boot. Read once at boot, so turning it on or off rolls the server's pods, with no rebuild of the image. It turns the read side alone: the copies, a hiding write's delete of its owner's copies and its rebuild want, the owner repair and the stale-copy sweep run either way, so the partitions are current when the arms are turned on."},
 	},
 })

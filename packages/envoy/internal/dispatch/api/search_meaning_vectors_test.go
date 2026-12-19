@@ -48,7 +48,13 @@ func newVectorArmWorld(t *testing.T, project string) *vectorArmWorld {
 // newVectorArmWorldWith is newVectorArmWorld on a server of options, its residency set.
 func newVectorArmWorldWith(t *testing.T, project string, options testServerOptions) *vectorArmWorld {
 	t.Helper()
-	residency := NewMeaningVectorResidency()
+	return buildVectorArmWorld(t, project, options, NewMeaningVectorResidency())
+}
+
+// buildVectorArmWorld is newVectorArmWorld on a server of options with residency, nil for a server
+// the deployment builds with DISPATCH_MEANING_VECTOR_ARMS off (cmd/dispatch's appContextOptions).
+func buildVectorArmWorld(t *testing.T, project string, options testServerOptions, residency *MeaningVectorResidency) *vectorArmWorld {
+	t.Helper()
 	options.meaningVectors = residency
 	const title, spec = "Rig the schooner", "The rigging plan."
 	w := &vectorArmWorld{searchAtCutWorld: newSearchAtCutWorldWith(t, options, project, title, spec),

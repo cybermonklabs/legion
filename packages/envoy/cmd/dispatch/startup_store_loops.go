@@ -86,9 +86,10 @@ func (startup *startupState) startStoreLoops() {
 	// built or rebuilt since and after a server restart (api.MeaningVectorResidency). Until then
 	// the search skips that project's document and comment meaning arms and marks its answer
 	// meaning_partial; a project of at most store.MeaningVectorExactWindows copies of a kind is read
-	// exactly and needs no pass. A process with no embedder runs no meaning search, so it reads none
-	// of them.
-	if startup.embedder != nil {
+	// exactly and needs no pass. A process with no embedder runs no meaning search, and one with
+	// DISPATCH_MEANING_VECTOR_ARMS off runs no vector arm (its residency is nil), so neither reads
+	// any of them. The copies, the hides' deletes and the sweep run either way.
+	if startup.embedder != nil && startup.built.MeaningVectors != nil {
 		go api.RunMeaningVectorPrewarm(ctx, database, startup.built.MeaningVectors)
 	}
 	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every item

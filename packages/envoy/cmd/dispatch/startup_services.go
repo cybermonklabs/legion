@@ -173,9 +173,12 @@ func (startup *startupState) configureRuntime() {
 		RewriteDefine:  rewriteDefine,
 		TestModels:     testModels,
 		AnswersLatency: answersLatency,
-		// The meaning vector partitions this process reads into shared buffers, which
-		// startStoreLoops prewarms (api.RunMeaningVectorPrewarm) and a search reads.
-		MeaningVectors: api.NewMeaningVectorResidency(),
+	}
+	// The meaning vector partitions this process reads into shared buffers, which startStoreLoops
+	// prewarms (api.RunMeaningVectorPrewarm) and a search reads, where DISPATCH_MEANING_VECTOR_ARMS
+	// is on; off, there is none (appContextOptions).
+	if boot.MeaningVectorArms {
+		built.MeaningVectors = api.NewMeaningVectorResidency()
 	}
 	// The API's Attributor owes the merge window the reads this process's does (mergeWindow), and
 	// its tail route plans the removal of a queue's tail for those repositories alone, at the caps
@@ -399,6 +402,16 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.IssueCreateScope = boot.IssueCreateScope
 	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
+	// A search walks meaning_vectors only where DISPATCH_MEANING_VECTOR_ARMS is on, through the
+	// residency configureRuntime made, which startStoreLoops prewarms (api.RunMeaningVectorPrewarm);
+	// a caller that made none gets one here. Off, the residency is nil, a server with no arm
+	// (api.Deps.MeaningVectors), whatever the caller handed in.
+	switch {
+	case !boot.MeaningVectorArms:
+		built.MeaningVectors = nil
+	case built.MeaningVectors == nil:
+		built.MeaningVectors = api.NewMeaningVectorResidency()
+	}
 	// main starts the search items worker (startStoreLoops, api.RunSearchItemsWorker) before it
 	// serves, in every process, so no search drains the queue itself (api.Deps.SearchItemsWorkerRuns).
 	built.SearchItemsWorkerRuns = true

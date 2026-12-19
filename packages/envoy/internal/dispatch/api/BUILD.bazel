@@ -1871,6 +1871,7 @@ go_test(
         "search_meaning_unindexed_kinds_test.go",
         "search_meaning_vectors_author_test.go",
         "search_meaning_vectors_lock_test.go",
+        "search_meaning_vectors_off_test.go",
         "search_meaning_vectors_test.go",
         "search_meaning_vectors_twin_test.go",
         "search_no_replica_test.go",

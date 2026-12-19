@@ -582,6 +582,10 @@ The startup prewarm and the cold path it gives are in "The search arm and its re
 
 ### The search arm and its residency precondition
 
+The arms run only where `DISPATCH_MEANING_VECTOR_ARMS` is `on`; it is `off` by default, and off a search sends the statement it sent before the arms (documents and comments by their keyword arms and the meaning of their own windows) and the process prewarms nothing (`api.TestTheArmsSettingOffDarkensTheReadSideAlone`).
+The setting is read once at boot, so turning it on or off rolls the server's pods one at a time, with no rebuild of the image.
+It turns the read side alone: the copies, a hiding write's delete of its owner's copies and its rebuild want, the owner repair and the stale-copy sweep run either way, so the partitions are current when the arms are turned on.
+
 The document and comment meaning arms of a search of the present (`api/search_meaning_vectors.go`) reach each project the search reads per kind, decided in the search's own transaction (`store.ReadMeaningVectorReach`):
 
 - A project whose partition holds at most `store.MeaningVectorExactWindows` (10,000) copies of the arm's kind is read exactly: every such copy sorted by its full `halfvec(1536)` distance, its owner, access, current-project, source-hash, model and filter tests read in that order until the arm's candidates are found.

@@ -91,6 +91,7 @@ func TestAHidingWriteDeletesItsOwnersCopiesInItsOwnTransaction(t *testing.T) {
 				exec("seed the ask", `insert into asks (id, issue_key, author, question) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Question?')`, ask)
 				exec("seed the issue", `insert into issues (key, project_key, number, title, created_by, rank)
 					values ('LABL-9', 'LABL', 9, 'An issue', '{"kind":"user","id":"alice"}', '00000009')`)
+				exec("take away the windows the owners' triggers wrote", `delete from embeddings where kind = $1`, tc.kind)
 				exec("embed the owner's windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 					select $1, case when g = 1 then $2 else $2 || g end, 'text', 'h', 'h', `+readableCopiesVector+`, 'model', now()
 					  from generate_series(1, $3::int) g`, tc.kind, tc.id, tc.windows)

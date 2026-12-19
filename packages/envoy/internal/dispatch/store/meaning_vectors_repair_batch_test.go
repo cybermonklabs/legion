@@ -95,11 +95,12 @@ func TestALargeOwnersRepairFinishesInBatches(t *testing.T) {
 				if added := copies("MVTO") - before; added > 100 {
 					t.Errorf("repair step %d copied %d windows, want at most 100", steps, added)
 				}
-				left := copies("LABL")
-				switch {
-				case steps == 1 && left > 0:
-					t.Errorf("after the repair's first step LABL still holds %d of the comment's copies, want none", left)
-				case left == 0 && queued() > 0:
+				// The first call that copies also deletes LABL's copies (the first step may only
+				// observe the queued repair, which waits for older transactions), and the repair stays
+				// queued for the batches that copy the rest into MVTO.
+				if left, copied := copies("LABL"), copies("MVTO"); copied > 0 && left > 0 {
+					t.Errorf("after repair step %d MVTO holds %d copies and LABL still %d of the comment's copies, want none in LABL once copying began", steps, copied, left)
+				} else if left == 0 && queued() > 0 {
 					sweptWhileQueued++
 				}
 			}

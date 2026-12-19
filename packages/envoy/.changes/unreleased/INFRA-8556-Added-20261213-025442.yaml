@@ -1,8 +1,11 @@
 kind: Added
 body: |-
-  A search of the present finds comments and documents by meaning again, through the project
-  partitions of meaning_vectors, each of which holds only copies every reader of its project may
-  read. A write that hides an owner (a soft or hard delete of a post, a hard delete of an issue,
+  With DISPATCH_MEANING_VECTOR_ARMS=on (default off; read at boot, so turning it on or off rolls the
+  pods with no rebuild), a search of the present finds comments and documents by meaning again,
+  through the project partitions of meaning_vectors, each of which holds only copies every reader
+  of its project may read. Off, a search sends the statement it sent before; the copies, hides,
+  wants, repairs and the stale-copy sweep run either way. A write that hides an owner (a soft or
+  hard delete of a post, a hard delete of an issue,
   document or ask, and a document's deleted mark, which no route of this build writes and which
   guards a mark an earlier build left) deletes the owner's copies in its own transaction, at its
   commit, through the owner index; the functions are migration 20261215200438's, and each owner
