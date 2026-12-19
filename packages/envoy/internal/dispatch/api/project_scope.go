@@ -78,17 +78,19 @@ package api
 // holds from an object it cannot see. Nothing is read out that way: no GET route is
 // project-scoped.
 //
-// Beside the list, this check holds one kind of write to what its caller reads now: one whose path
-// names a document by its id (readsDocumentByID). There a document of a private project that the
-// credential names, whose caller does not read that project (requestViewer, the read the document
-// check behind reuses), gets this refusal too, so it answers as an id no document has, the answer
-// the document check gives every other caller (withinSeenDocument). On every other write the list
-// alone decides here, and the check reads no caller's projects: a token naming a private project,
-// held by a person that the project's access list does not name, passes this check. A document
-// such a write names by its issue's or its project's key is then the document check's to answer,
-// with the 404 of a document, an issue or a project that does not exist, where a key nobody holds
-// gets this refusal; and its writes of the project's issues, asks, comments, messages and results
-// reach their handlers, a gap left to row security.
+// Beside the list, this check holds two kinds of write to what its caller reads now: one whose
+// path names a document by its id (readsDocumentByID), and one whose path names an ask by its id.
+// There a document of a private project that the credential names, whose caller does not read
+// that project (requestViewer, the read the document check behind reuses), gets this refusal too,
+// so it answers as an id no document has, the answer the document check gives every other caller
+// (withinSeenDocument); and so does an ask the hidden-ask layer outside marked (withinSeenAsk),
+// which answers as an id no ask has. On every other write the list alone decides here, and the
+// check reads no caller's projects: a token naming a private project, held by a person that the
+// project's access list does not name, passes this check. A document such a write names by its
+// issue's or its project's key is then the document check's to answer, with the 404 of a
+// document, an issue or a project that does not exist, where a key nobody holds gets this
+// refusal; and its writes of the project's issues, comments, messages and results reach their
+// handlers, a gap left to row security.
 //
 // A third check stands outside both, in front of every mutating row whatever its class
 // (writeNeedsASignedInPerson): a broker credential that names a service and no person writes only
@@ -502,6 +504,12 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 			// caller cannot tell it from an id nobody holds. The check does not hide which ids
 			// exist, and it does not claim to (the file comment).
 			if belongsTo == "" || !access.CredentialCovers(credential, belongsTo, private) {
+				s.writeHandlerError(w, r, outsideProjectScopeError(covers))
+				return
+			}
+			if hidesAsk(r.Context(), r.PathValue("id")) {
+				// An ask its caller does not read (withinSeenAsk) resolves to nothing here, as an id
+				// no ask has, whatever list the credential carries.
 				s.writeHandlerError(w, r, outsideProjectScopeError(covers))
 				return
 			}

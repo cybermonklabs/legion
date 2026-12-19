@@ -243,17 +243,19 @@ func throughChain(t *testing.T, served *server, reads *projectReads, name string
 
 // TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed: the unlisted person's
 // broker token that names the private project is held to its list alone on every project-scoped
-// write whose path names no document by its id: an issue's PATCH, a message posted on the issue
-// and the edit of a message its own session posted, an ask's resolve, a comment's resolve, the
-// retraction of a result its own session recorded, the delivery-rank and related-searches POST
-// reads, and gated-steps, a write of the project's key. Each reaches its handler through the
-// route's own chain, which reads what the caller reads of the projects not once (throughChain),
-// and the whole server answers each as the route's handler answers it: each write is taken, the
-// delivery rank is read, and the related-item check's handler answers a project its caller does
-// not read 404 PROJECT_NOT_FOUND, as an unknown project. That such a token writes the objects of a
-// project its person does not read is R-33's open gap, which the project check leaves to row
-// security; only a write whose path names a document by its id answers it as a missing id
-// (TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads).
+// write whose path names no document and no ask by its id: an issue's PATCH, a message posted on
+// the issue and the edit of a message its own session posted, a comment's resolve, the retraction
+// of a result its own session recorded, the delivery-rank and related-searches POST reads, and
+// gated-steps, a write of the project's key. Each reaches its handler through the route's own
+// chain, which reads what the caller reads of the projects not once (throughChain), and the whole
+// server answers each as the route's handler answers it: each write is taken, the delivery rank is
+// read, and the related-item check's handler answers a project its caller does not read 404
+// PROJECT_NOT_FOUND, as an unknown project. That such a token writes the objects of a project its
+// person does not read is R-33's open gap, which the project check leaves to row security; a write
+// whose path names a document by its id answers it as a missing id
+// (TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads), and so does one whose path names
+// an ask by its id (withinSeenAsk): the token's resolve of the private project's ask answers
+// exactly as its resolve of an ask that does not exist, and resolves nothing.
 func TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed(t *testing.T) {
 	t.Parallel()
 	reads := &projectReads{}
@@ -284,7 +286,6 @@ func TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed(t *t
 		{"POST /api/v1/issues/{key}/messages", "/api/v1/issues/" + hidden.issue + "/messages", map[string]any{"body": "Posted by a token whose person does not read it."},
 			http.StatusCreated},
 		{"PATCH /api/v1/messages/{id}", "/api/v1/messages/" + hidden.message, map[string]any{"body": "Edited by a token whose person does not read it."}, http.StatusOK},
-		{"POST /api/v1/asks/{id}/resolve", "/api/v1/asks/" + hidden.ask + "/resolve", map[string]any{"kind": "resolved", "reason": "Answered elsewhere."}, http.StatusOK},
 		{"POST /api/v1/comments/{id}/resolve", "/api/v1/comments/" + hidden.comment + "/resolve", map[string]any{}, http.StatusOK},
 		{"POST /api/v1/results/{id}/retract", "/api/v1/results/" + hidden.result + "/retract", map[string]any{"reason": "The run was against the wrong commit."},
 			http.StatusCreated},
@@ -304,6 +305,25 @@ func TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed(t *t
 			t.Errorf("%s %s by the unlisted person's token naming the private project: %d %s, want %d",
 				method, write.path, taken.Code, strings.TrimSpace(taken.Body.String()), write.status)
 		}
+	}
+	resolve := map[string]any{"kind": "resolved", "reason": "Answered elsewhere."}
+	var before, after string
+	read := func(into *string) {
+		if err := rig.database.Pool.QueryRow(context.Background(), `select row_to_json(a)::text from asks a where a.id = $1::uuid`, hidden.ask).Scan(into); err != nil {
+			t.Fatalf("read the private project's ask: %v", err)
+		}
+	}
+	read(&before)
+	resolved := rig.send(t, unlisted, http.MethodPost, "/api/v1/asks/"+hidden.ask+"/resolve", resolve)
+	read(&after)
+	missing := rig.send(t, unlisted, http.MethodPost, "/api/v1/asks/"+missingAsk+"/resolve", resolve)
+	if differences := answerDifferences(resolved, missing, strings.NewReplacer(missingAsk, hidden.ask)); len(differences) > 0 {
+		t.Errorf("POST /api/v1/asks/{id}/resolve by the unlisted person's token naming the private project: the private project's ask %s",
+			strings.Join(differences, "; "))
+	}
+	if after != before {
+		t.Errorf("POST /api/v1/asks/{id}/resolve by the unlisted person's token naming the private project changed the ask from %s to %s, want nothing written",
+			before, after)
 	}
 }
 
