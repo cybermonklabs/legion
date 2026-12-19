@@ -475,7 +475,7 @@ steps() {
   phase contracts "build:contracts"
   bun run build:contracts
   phase web "build:web"
-  bun run build:web
+  bun --bun run build:web
   disk
 
   # 4. The spec, alone.

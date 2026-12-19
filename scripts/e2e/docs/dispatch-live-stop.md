@@ -149,9 +149,10 @@ Callers who override a default must supply their own suitable bound.
 Native Bun dependency installs, contracts builds and plugin packing additionally run with soft and hard Linux `RLIMIT_AS` at most `3221225472` bytes (3 GiB), retaining either inherited limit when stricter.
 The subprocess-local `ulimit -v` uses `3145728` KiB and fails the build if it cannot set the bound.
 The native contracts bundle has completed under this 3 GiB address-space limit.
-Bun's native bundler does not obey `NODE_OPTIONS`.
+Bun does not obey `NODE_OPTIONS`.
 
-The browser build receives the separate Node/V8 old-space heap bound, not an added address-space limit that could prevent V8 from reserving virtual memory.
+The browser builds run Vite on Bun (`bun --bun run build:web`), as each commit's image build does, so `NODE_OPTIONS` does not bound them, and they get no added address-space limit: under the 3 GiB limit, Vite's build on Bun runs out of memory before it writes a file.
+They run one at a time, so the largest of them sets their peak.
 `GOMEMLIMIT` is Go's soft runtime memory target and `GOGC` its collection setting, not hard native-memory limits.
 None of these is a process-tree RSS or cgroup ceiling.
 Each build log records the effective environment, and each bounded native command records `/proc/self/limits`.

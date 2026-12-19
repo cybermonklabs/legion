@@ -178,7 +178,7 @@ note "Oh My Pi $omp; Chromium $chromium; $("$nats_bin" --version)"
 sha256sum -- "$omp" >"$evidence/omp.sha256"
 note "$(cat "$evidence/omp.sha256")"
 note "build defaults: Node old-space 2048 MiB; GOGC 40; GOMEMLIMIT 1GiB (caller values retained)"
-note "native install/contracts/plugin builds: RLIMIT_AS <= 3221225472 bytes per process, not RSS; browser build: NODE_OPTIONS heap bound, no added address-space limit"
+note "native install/contracts/plugin builds: RLIMIT_AS <= 3221225472 bytes per process, not RSS; browser builds: Vite on Bun, which reads no NODE_OPTIONS and runs out of memory under that limit, so no memory bound, one build at a time"
 
 check=builds
 archive() {
@@ -193,10 +193,13 @@ install_tree() {
   ) >"$evidence/logs/deps-$1.log" 2>&1 ||
     fail "$1 dependencies or contracts did not build; see deps-$1.log"
 }
+# Each tree's SPA is built on Bun (`--bun`), as its image build does, whatever its own script
+# says: under the host's Node, Rollup's diagnostic report lists every network interface of the
+# host, which can take minutes while containers add and remove interfaces.
 web() {
   (
     build_environment
-    cd -- "$work/$1/packages/dispatch" && DISPATCH_BUILD="$2" bun run build:web
+    cd -- "$work/$1/packages/dispatch" && DISPATCH_BUILD="$2" bun --bun run build:web
   ) >"$evidence/logs/web-$1.log" 2>&1 ||
     fail "$1 SPA did not build; see web-$1.log"
 }
