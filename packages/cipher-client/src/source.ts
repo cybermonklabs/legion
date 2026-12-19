@@ -29,7 +29,9 @@ export interface TokenSource {
    */
   read(signal?: AbortSignal): Promise<SubjectToken>;
   /** Names the identity in a refusal, without naming the token: the file read, the metadata
-   *  server asked, the pool federated at, or the person whose sign-in it is. */
+   *  server asked, the pool federated at, or the person whose sign-in it is. The token client
+   *  prints it whole while it retries a trade, so a setting that may hold a secret pasted there is
+   *  named by its variable, and a value only where it is a clean URL or an email address. */
   describe(): string;
   /** The person whose sign-in this is, where it is one: a broker refusal that names a person is
    *  printed only where it names this one (`isKnownBrokerRefusal`). */

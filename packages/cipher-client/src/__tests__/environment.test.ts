@@ -93,9 +93,14 @@ test("each identity is read from its own variables", () => {
   );
   const machine = machineIdentity({
     [IDENTITY_VAR]: "metadata",
-    [MACHINE_AUDIENCE_VAR]: "example-audience",
+    [MACHINE_AUDIENCE_VAR]: "https://audience.example",
   });
-  expect(machine?.describe()).toContain("example-audience");
+  expect(machine?.describe()).toContain("https://audience.example");
+  // An audience that is no clean URL is named by its variable: it may be a secret pasted there.
+  const pasted = fixtureSecret("audience");
+  const named = machineIdentity({ [IDENTITY_VAR]: "metadata", [MACHINE_AUDIENCE_VAR]: pasted });
+  expect(named?.describe().toLowerCase()).not.toContain(pasted.toLowerCase());
+  expect(named?.describe()).toContain(`the audience ${MACHINE_AUDIENCE_VAR} names`);
 });
 
 test("an identity named with its variables missing is refused naming them", () => {
@@ -321,7 +326,9 @@ test("the projects a person's trade names are AGENT_SECRETS_PROJECTS, read by th
     ["priv", '"priv" is not a project key'],
     ["PRIV,PUB", '"PRIV,PUB" is not a project key'],
     ["P", '"P" is not a project key'],
-    ["PRIV PUB PRIV", "PRIV is named twice"],
+    // The key is not named: the refusal prints whole (`SettingError`), and a key of the project
+    // shape may be a secret pasted into the variable.
+    ["PRIV PUB PRIV", "names a project twice"],
     [seventeen.join(" "), "at most 16"],
   ] as const) {
     expect(() => tradeProjects({ [PROJECTS_VAR]: bad })).toThrow(says);

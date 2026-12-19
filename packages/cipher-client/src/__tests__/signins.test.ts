@@ -11,6 +11,7 @@ import { basename, join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { signedIn, signInPath, writeSignIn } from "../../test/sign-ins";
+import { SettingError } from "../error-text";
 import {
   chooseSignIn,
   DEFAULT_SIGNIN_ISSUER,
@@ -109,14 +110,15 @@ test("two sign-ins and nobody named is refused naming both, until one is named",
   );
 });
 
-test("a person named who is not signed in here is refused naming who is", async () => {
+test("a person named who is not signed in here is refused naming who is, never the name given", async () => {
   const dir = join(makeDirectory(), "signins");
   await writeSignIn(dir, await signedIn("ada@example.com"));
   const refusal = await refusalOf(() =>
     chooseSignIn({ [SIGNIN_DIR_VAR]: dir, [PERSON_VAR]: "Mallory@example.com" })
   );
+  expect(refusal).toBeInstanceOf(SettingError);
   expect(refusal?.message).toBe(
-    `${PERSON_VAR} names mallory@example.com, who is not signed in on this machine; signed in here: ada@example.com; run: ${SIGNIN_COMMAND}`
+    `${PERSON_VAR} names someone who is not signed in on this machine; set it to one of the people signed in here (ada@example.com), or sign that person in with: ${SIGNIN_COMMAND}`
   );
 });
 
@@ -140,11 +142,14 @@ test("with the person trade off, no sign-in is chosen and the store is not read"
   ).toBeUndefined();
   // Blank is unset: the one record is chosen.
   expect(await chooseSignIn({ [SIGNIN_DIR_VAR]: dir, [PERSON_TRADE_VAR]: " " })).toEqual(ada);
-  // Any other value is refused naming the variable and quoting the value, before the store.
+  // Any other value is refused naming the variable, never its value, before the store.
   const refusal = await refusalOf(() =>
     chooseSignIn({ [SIGNIN_DIR_VAR]: notADirectory, [PERSON_TRADE_VAR]: "no" })
   );
-  expect(refusal?.message).toStartWith(`${PERSON_TRADE_VAR} is "no" and takes off or nothing: `);
+  expect(refusal?.message).toStartWith(
+    `${PERSON_TRADE_VAR} holds a value other than off: it takes off or nothing; `
+  );
+  expect(refusal?.message).not.toContain('"no"');
 });
 
 test("a record missing a person, a refresh token or a box key is refused naming its file", async () => {

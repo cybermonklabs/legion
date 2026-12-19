@@ -152,12 +152,17 @@ function dpopKey(privateKey: KeyObject, publicJwk: JWK): DpopKey {
 /**
  * The public JWK of `privateKey`, kept to `kty`, `crv`, `x` and `y`, so a proof of either kind of
  * key carries one header shape; or the refusal of a key that is not P-256, since ES256 is the one
- * algorithm the broker accepts. `name` says whose key it is.
+ * algorithm the broker accepts. `name` says whose key it is; `Refusal` is the class the refusal is
+ * thrown as.
  */
-function publicJwkOf(privateKey: KeyObject, name: string): JWK {
+function publicJwkOf(
+  privateKey: KeyObject,
+  name: string,
+  Refusal: new (message: string) => Error = Error
+): JWK {
   const { kty, crv, x, y } = createPublicKey(privateKey).export({ format: "jwk" });
   if (kty !== "EC" || crv !== "P-256" || typeof x !== "string" || typeof y !== "string") {
-    throw new Error(
+    throw new Refusal(
       `${name} is not a P-256 key (${kty} ${crv ?? "with no curve"}), and a DPoP proof is signed ${ALGORITHM}`
     );
   }
@@ -188,14 +193,20 @@ export function dpopKeyOf(privateKey: KeyObject, name: string): DpopKey {
  * name. A key that is not P-256 is refused. A key that does not parse is refused in this
  * package's own words, naming what was read, with none of the runtime's text and no cause: a
  * parse error can quote the bytes it was handed, which here are key material, and a cause is
- * printed with the error wherever the error is printed whole.
+ * printed with the error wherever the error is printed whole. Each refusal is a `Refusal`, a
+ * plain `Error` unless the caller says otherwise: a caller whose `name` quotes nothing a setting
+ * or a file holds passes `SettingError` (`error-text.ts`), which a log prints whole.
  */
-export async function importDpopKey(pkcs8Pem: string, name: string): Promise<DpopKey> {
+export async function importDpopKey(
+  pkcs8Pem: string,
+  name: string,
+  Refusal: new (message: string) => Error = Error
+): Promise<DpopKey> {
   let privateKey: KeyObject;
   try {
     privateKey = createPrivateKey(pkcs8Pem);
   } catch {
-    throw new Error(`read ${name}: it does not parse as a PKCS#8 PEM private key`);
+    throw new Refusal(`read ${name}: it does not parse as a PKCS#8 PEM private key`);
   }
-  return dpopKey(privateKey, publicJwkOf(privateKey, name));
+  return dpopKey(privateKey, publicJwkOf(privateKey, name, Refusal));
 }

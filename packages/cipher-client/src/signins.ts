@@ -21,7 +21,8 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isHttpUrl } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
-import { messageOf, readErrorCode } from "./error-text";
+import { messageOf, readErrorCode, SettingError } from "./error-text";
+import { PERSON_ADDRESS } from "./refusal-text";
 
 /** Names the directory a machine keeps its sign-ins in, for a deployment that places it itself
  *  (Go's `SignInDirVar`). Unset, {@link signInDirectory} answers the XDG state directory. */
@@ -216,9 +217,26 @@ export async function listSignIns(dir: string): Promise<SignInRecord[]> {
   return records.sort((a, b) => (a.person < b.person ? -1 : a.person > b.person ? 1 : 0));
 }
 
-/** The people signed in here, for a refusal to name them (Go's `namesOf`). */
+/** How a text this package writes names the person a sign-in record holds: the address where it
+ *  is one ({@link PERSON_ADDRESS}), and otherwise words of its own, since a record's `person` is
+ *  any string its file holds. */
+export function personNamed(person: string): string {
+  return PERSON_ADDRESS.test(person) ? person : "a person whose sign-in names no email address";
+}
+
+/** How a text this package writes names the sign-in a record holds: the person's sign-in where the
+ *  person is an address ({@link PERSON_ADDRESS}), and otherwise words of its own. A trade's own
+ *  words carry it (`describe` in `person-identity.ts`), and the token client prints them whole. */
+export function signInNamed(person: string): string {
+  return PERSON_ADDRESS.test(person)
+    ? `${person}'s sign-in`
+    : "a sign-in that names no email address";
+}
+
+/** The people signed in here, for a refusal to name them (Go's `namesOf`), each as
+ *  {@link personNamed} names them. */
 function namesOf(records: readonly SignInRecord[]): string {
-  return records.map((record) => record.person).join(", ");
+  return records.map((record) => personNamed(record.person)).join(", ");
 }
 
 /**
@@ -233,8 +251,10 @@ export function personTradeOff(env: Environment): boolean {
   const written = (env[PERSON_TRADE_VAR] ?? "").trim();
   if (written === "") return false;
   if (written === "off") return true;
-  throw new Error(
-    `${PERSON_TRADE_VAR} is "${written}" and takes off or nothing: set it to off where this process's own credentials trade this machine and never a person signed in on it, and leave it unset where they trade the person signed in here`
+  // Its value is not quoted: it may be a secret pasted into the wrong variable. So the refusal names
+  // the variable and its cure, and prints whole (`SettingError`).
+  throw new SettingError(
+    `${PERSON_TRADE_VAR} holds a value other than off: it takes off or nothing; set it to off where this process's own credentials trade this machine and never a person signed in on it, and leave it unset where they trade the person signed in here`
   );
 }
 
@@ -260,12 +280,14 @@ export async function chooseSignIn(env: Environment): Promise<SignInRecord | und
   if (person !== "") {
     const named = records.find((record) => record.person.toLowerCase() === person);
     if (named !== undefined) return named;
-    throw new Error(
-      `${PERSON_VAR} names ${person}, who is not signed in on this machine; signed in here: ${namesOf(records)}; run: ${SIGNIN_COMMAND}`
+    // The person named is not quoted: the value may be a secret pasted into the wrong variable.
+    // So the refusal names the variable, who is signed in here, and its cure (`SettingError`).
+    throw new SettingError(
+      `${PERSON_VAR} names someone who is not signed in on this machine; set it to one of the people signed in here (${namesOf(records)}), or sign that person in with: ${SIGNIN_COMMAND}`
     );
   }
   if (records.length === 1) return records[0];
-  throw new Error(
+  throw new SettingError(
     `${records.length} people are signed in on this machine (${namesOf(records)}), so this session must say which one it acts for: set ${PERSON_VAR} to one of them`
   );
 }
@@ -296,7 +318,7 @@ export async function signInFlow(env: Environment): Promise<SignInFlow | undefin
   const secretFile = (env[SIGNIN_CLIENT_SECRET_FILE_VAR] ?? "").trim();
   if (clientId === "" && secretFile === "") return undefined;
   if (clientId === "" || secretFile === "") {
-    throw new Error(
+    throw new SettingError(
       `a person's sign-in needs both ${SIGNIN_CLIENT_ID_VAR} and ${SIGNIN_CLIENT_SECRET_FILE_VAR}; this machine has one of them`
     );
   }
@@ -305,14 +327,14 @@ export async function signInFlow(env: Environment): Promise<SignInFlow | undefin
     secret = await readFile(secretFile, "utf8");
   } catch (error) {
     // No `cause`: the runtime's read error repeats the path.
-    throw new Error(
+    throw new SettingError(
       `read the sign-in client's secret: ${SIGNIN_CLIENT_SECRET_FILE_VAR} names a file that could not be read (${readErrorCode(error)})`
     );
   }
   const issuer = (env[SIGNIN_ISSUER_VAR] ?? "").trim();
   // Not quoted: a value that is no URL may be a secret pasted into the variable.
   if (issuer !== "" && !isHttpUrl(issuer))
-    throw new Error(`${SIGNIN_ISSUER_VAR} is not an http or https URL`);
+    throw new SettingError(`${SIGNIN_ISSUER_VAR} is not an http or https URL`);
   return {
     issuer: withoutTrailingSlashes(issuer === "" ? DEFAULT_SIGNIN_ISSUER : issuer),
     clientId,

@@ -5,7 +5,7 @@ import { BrokerTokenClient } from "@legion/cipher-client/token-client";
 import { bearerCredential } from "../bearer";
 import { DispatchClient } from "../dispatch-http";
 import { messageFor } from "../errors";
-import { tradeFailureReason } from "../nats-credential";
+import { tradeFailureReason } from "../trade-failure";
 import { createEnvoyClient } from "../transport";
 
 // The backstop under every rule that names no peer's text: each line the clients print passes the

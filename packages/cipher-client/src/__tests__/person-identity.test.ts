@@ -102,6 +102,18 @@ test("a refresh token the issuer no longer honours ends the sign-in, naming agen
   expect(refusal?.cause).toBeUndefined();
 });
 
+test("an ended sign-in whose person is no address keeps the person nowhere a printer reads", () => {
+  // A record's `person` is any string its file holds, and may be a secret written there. An error
+  // printed whole (`Bun.inspect`, a cause) shows each own property, not only the message.
+  const person = fixtureSecret("person");
+  const ended = new SignInEndedError("https://issuer.test", person);
+  expect(ended.message).toBe(
+    `https://issuer.test no longer honours a sign-in that names no email address on this machine; run: ${SIGNIN_COMMAND}`
+  );
+  expect(Bun.inspect(ended), "the error printed whole quotes the person").not.toContain(person);
+  expect(Object.keys(ended)).not.toContain("person");
+});
+
 // An issuer, or anything at AGENT_SECRETS_SIGNIN_ISSUER, can put the refresh token and the client
 // secret it was sent in its refusal's text, so the text is withheld and the status and code name
 // the refusal (#4140, S1).

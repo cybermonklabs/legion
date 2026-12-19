@@ -5,6 +5,7 @@ import { signedIn, stubIssuer, writeSignIn } from "@legion/cipher-client/test/si
 import { SignInEndedError } from "@legion/cipher-client/token-errors"
 import { MESSAGE_NOT_SENT_PREFIX } from "@legion/contracts"
 import type { RequestCredential } from "@legion/envoy-client/bearer"
+import { LoggableError } from "@legion/envoy-client/errors"
 import { EnvoySendUnconfirmedError, type KeyTakenResult } from "@legion/envoy-client/transport"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
@@ -182,7 +183,7 @@ function waitingCredential(words: string, ready: () => string | undefined = () =
         const token = ready()
         if (token !== undefined) return { Authorization: `DPoP ${token}` }
         const { promise, reject } = Promise.withResolvers<Readonly<Record<string, string>>>()
-        signal?.addEventListener("abort", () => reject(new Error(words)), { once: true })
+        signal?.addEventListener("abort", () => reject(new LoggableError(words)), { once: true })
         return promise
       },
       stale: () => {},
@@ -475,7 +476,7 @@ test("envoy-send whose sign-in the issuer ended says it sent, and on one stderr 
     expect(sent.stderr).toBe(
       "Claude Envoy sent the message without this machine's Envoy credential, which this listener does not ask for; " +
         "the credential was refused for good, so no retry mints it, and a listener that asks for it refuses every send from this machine until the refusal is cured: " +
-        `${issuer.url} no longer honours ${PERSON}'s sign-in on this machine; run: agent-secrets login\n`,
+        "the issuer no longer honours the sign-in on this machine; run: agent-secrets login\n",
     )
     expect(sent.code).toBe(0)
     expect(requests.map((one) => one.authorization)).toEqual([null])
@@ -484,6 +485,28 @@ test("envoy-send whose sign-in the issuer ended says it sent, and on one stderr 
     issuer.stop()
     broker.stop(true)
   }
+}, 30_000)
+
+// A credential whose failure quotes a setting's value (a secret pasted into the wrong setting,
+// which nothing holds) is named by its class alone on the went-without line, as every line naming
+// a failed trade names it.
+test("envoy-send whose credential fails quoting a setting's value names that failure withheld", async () => {
+  requests.length = 0
+  const pasted = fixtureSecret("pasted")
+  const env = {
+    ...(await signedInEnvironment("http://127.0.0.1:1", "http://127.0.0.1:1")),
+    // A project key is quoted in the client's refusal of it, which is therefore withheld.
+    AGENT_SECRETS_PROJECTS: pasted,
+  }
+  const sent = await runEnvoySend(["ses_receiver", "sent", "without"], { env })
+  expect(sent.stderr, "the went-without line quotes the pasted value").not.toContain(pasted)
+  expect(sent.stdout).toBe("Sent Envoy message to ses_receiver.\n")
+  expect(sent.stderr).toBe(
+    "Claude Envoy sent the message without this machine's Envoy credential, which this listener does not ask for; " +
+      "the credential could not be minted: Error (message withheld)\n",
+  )
+  expect(sent.code).toBe(0)
+  expect(requests.map((one) => one.authorization)).toEqual([null])
 }, 30_000)
 
 // A credential a later trade may still mint (the broker answers 503) is named as one that could

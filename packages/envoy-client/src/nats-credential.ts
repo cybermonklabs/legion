@@ -16,21 +16,13 @@
 // service decides again.
 
 import type { BrokerEnvironment } from "@legion/cipher-client/environment";
-import { SIGNIN_COMMAND } from "@legion/cipher-client/signins";
 import { DEFAULT_RENEW_BEFORE_MS, renewalAt } from "@legion/cipher-client/token-client";
 import {
-  BrokerRefusedError,
-  BrokerTradeFailedError,
-  DeviceLoginEndedError,
-  DeviceLoginReplacedError,
   isFinalRefusal,
   RegistrationPendingError,
-  SignInEndedError,
-  TokenClientClosedError,
   TradeRetryingError,
   TradeUnansweredError,
 } from "@legion/cipher-client/token-errors";
-import { scrub } from "@legion/contracts/held-secrets";
 // Types alone: `envoySettings` imports this module, and every bundle of it — the `dispatch`
 // command's, each hook's — would otherwise carry nats.js whole.
 import type { Auth, ErrorCode, Events, NatsConnection, Status } from "nats";
@@ -43,6 +35,7 @@ import {
 } from "./broker-credential";
 import type { NatsSeed } from "./envoy-settings";
 import { LoggableError, natsFailureReason } from "./errors";
+import { tradeFailureReason } from "./trade-failure";
 
 /** The variable that names which credential a session's NATS connection presents: `broker` or
  *  `none`. `envoy.natsAuth` names it in the file, and the variable overrides that field. */
@@ -178,42 +171,6 @@ export const TRADE_DEADLINE_MS = 20_000;
 /** Why `ready` failed: the broker has not answered the trade the setting `source` chose. */
 function tradeUnanswered(source: string, deadlineMs: number): string {
   return `${source} is broker, but the secrets broker did not answer the trade for the session's token within ${deadlineMs / 1000} s`;
-}
-
-/**
- * Why a trade for the session's token failed, as a log may print it. A refusal is the broker's
- * HTTP status, OAuth code and what it said where that is one of its known refusals, else "(its
- * text is withheld)" (`BrokerRefusedError.said`: a peer at AGENT_SECRETS_URL can put the subject
- * token it was sent in its text); a trade the token client's retry loop is still trading again is
- * cipher-client's own line for its last failure, naming the session where its registration is
- * pending (`RegistrationPendingError`, `TradeRetryingError`); a trade that got no answer, or an
- * answer that is not the grant's, is cipher-client's own text, which names the broker as
- * `urlForText` does and the failure by its class (`BrokerTradeFailedError`); a closed client is
- * its own words (`TokenClientClosedError`); an ended sign-in is its remedy; a device login the
- * broker ended, or one another `dispatch login --device` replaced in its file, is cipher-client's
- * own words with its cure (`DeviceLoginEndedError`, `DeviceLoginReplacedError`), which name the
- * login and its file as fixed text and a command, and nothing the file holds; and any other failure
- * goes by `natsFailureReason`'s allowlist, which prints this package's own reasons
- * (`LoggableError`) whole, since any other text is the runtime's or the transport's, which quotes
- * what it was handed.
- */
-export function tradeFailureReason(error: unknown): string {
-  if (error instanceof BrokerRefusedError) {
-    const code = error.shownCode === "" ? "" : ` ${error.shownCode}`;
-    const said = error.said === "" ? "" : `: ${scrub(error.said)}`;
-    return `the secrets broker refused the identity traded: HTTP ${error.status}${code}${said}`;
-  }
-  if (error instanceof RegistrationPendingError) return scrub(error.message);
-  if (error instanceof TradeRetryingError) return scrub(error.message);
-  if (error instanceof TradeUnansweredError) return scrub(error.message);
-  if (error instanceof SessionMovedError) return error.message;
-  if (error instanceof BrokerTradeFailedError) return scrub(error.message);
-  if (error instanceof TokenClientClosedError) return error.message;
-  if (error instanceof SignInEndedError)
-    return `the issuer no longer honours the sign-in on this machine; run: ${SIGNIN_COMMAND}`;
-  if (error instanceof DeviceLoginEndedError) return scrub(error.message);
-  if (error instanceof DeviceLoginReplacedError) return scrub(error.message);
-  return natsFailureReason(error);
 }
 
 /** Whether `error` says the caller's deadline ended with no trade answered: an
